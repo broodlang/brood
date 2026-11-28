@@ -892,6 +892,7 @@ impl GpuWindow {
                 self.config.format,
                 fw,
                 fh,
+                frame_tag(frame),
                 path,
             );
         }

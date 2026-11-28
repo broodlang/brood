@@ -935,6 +935,14 @@ pub enum Op {
         id: u32,
         vol: f32,
     },
+    /// Name this frame `n` (`[:tag n]`): draws nothing, and every paint that draws this
+    /// frame writes `# frame-tag n` into `BROOD_GUI_DUMP`'s PPM, in the same write as its
+    /// pixels, so a script reading the dump knows WHICH of the app's frames it holds — the
+    /// window keeps only the newest frame handed to it, and a frame that arrives before the
+    /// last was painted replaces it unpainted. The first tag of a frame wins; a fragment
+    /// holding one is spliced (it is read from the whole frame). The terminal ignores it
+    /// (ADR-851).
+    Tag(i64),
     /// Turn LIGHTING on for this frame: what is drawn before the frame's `Overlay` (all
     /// of it, without one) is multiplied by a light map that starts at `color` — the light
     /// where no `Light` reaches — and adds every `Light` on top. Without an `Ambient` op a

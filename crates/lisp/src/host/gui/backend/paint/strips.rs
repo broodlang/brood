@@ -29,7 +29,7 @@ pub(super) fn op_band(op: &Op, dy: isize, rows: &RowMap) -> Option<(isize, isize
         Op::Clear => Some((isize::MIN, isize::MAX)),
         Op::CursorZone { .. } => None,
         // A sound paints nothing.
-        Op::Sound { .. } | Op::Music { .. } | Op::Ambience { .. } => None,
+        Op::Sound { .. } | Op::Music { .. } | Op::Ambience { .. } | Op::Tag(_) => None,
         // An event and state that paint nothing themselves.
         Op::Burst { .. } => None,
         // Lighting, post-processing and particles reach the whole frame (a frame carrying any
@@ -653,6 +653,7 @@ pub(super) fn region_extent(
         | Op::Sound { .. }
         | Op::Music { .. }
         | Op::Ambience { .. }
+        | Op::Tag(_)
         | Op::Burst { .. } => true,
         Op::Text { .. }
         | Op::Cursor { .. }
