@@ -3656,6 +3656,7 @@ pub(super) fn bare_scene() -> Scene {
         ground: [0.0; 3],
         ambient_sh: None,
         exposure: 1.0,
+        show: 0,
         ambient_occlusion: None,
         emitters: Vec::new(),
         background: [0.0; 4],
@@ -3817,7 +3818,8 @@ fn scene_words(
             width as f32,
             height as f32,
             emitters.emitters.len().min(MAX_EMITTERS) as f32,
-            0.0,
+            // the term drawn alone (`:show`), 0 the picture
+            scene.show as f32,
         ],
     );
     // the shapes glossy surfaces show (`mesh::PlannedEmitter`, the shader's `Emitter`)

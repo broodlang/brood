@@ -1719,6 +1719,9 @@ pub struct Scene {
     pub emitters: Vec<Emitter>,
     /// Scales the light before tone mapping.
     pub exposure: f32,
+    /// A diagnostic (`:show`): one term of the shading drawn alone in place of the picture, by
+    /// its number ([`shown_term`]); 0 the picture itself. The GPU painter's alone.
+    pub show: u32,
     /// What the rect shows where no mesh is: straight RGBA 0 … 1, transparent by default.
     pub background: [f32; 4],
     /// Joint matrices (column-major, 16 floats each), one list per skeleton.
@@ -3253,6 +3256,37 @@ pub fn shade_scattered(
         }
     }
     out
+}
+
+/// The terms `:show` can draw alone, each by its name and the number the shader takes it by
+/// (`scene.picture.w`): a surface's albedo; the normal it is shaded with and its mesh's own; the
+/// light alone (every diffuse term on a white surface: the lights, their shadows, the ambient);
+/// the specular alone (every light's lobes and every reflection); the reflections of one layer
+/// (a skin's first and second lobe, the coat); the ambient's occlusion; the first light's shadow.
+pub const SHOWN_TERMS: [(&str, u32); 13] = [
+    ("albedo", 1),
+    ("normal", 2),
+    ("surface-normal", 3),
+    ("light", 4),
+    ("specular", 5),
+    ("lobe-a", 6),
+    ("lobe-b", 7),
+    ("coat", 8),
+    ("occlusion", 9),
+    ("shadow", 10),
+    // the first emitter in the first lobe, as plain numbers (not tone mapped): how much of the
+    // lobe lands on it (0 … 1), the lobe's spread (radians), its reach on the emitter (metres)
+    ("coverage", 11),
+    ("spread", 12),
+    ("reach", 13),
+];
+
+/// The number of the term `:show name` draws alone ([`SHOWN_TERMS`]), if it is one.
+pub fn shown_term(name: &str) -> Option<u32> {
+    SHOWN_TERMS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, number)| *number)
 }
 
 /// Linear light after `exposure`, tone mapped (ACES, Narkowicz's fit) and sRGB-encoded.
@@ -5948,6 +5982,7 @@ mod tests {
             ground: [0.1, 0.1, 0.1],
             ambient_sh: None,
             exposure: 1.0,
+            show: 0,
             ambient_occlusion: None,
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],
