@@ -7879,6 +7879,19 @@ mod tests {
     }
 
     #[test]
+    fn show_names_each_term_once() {
+        // ADR-850: every name `:show` takes has a number of its own, none 0 (the picture)
+        let mut numbers: Vec<u32> = SHOWN_TERMS.iter().map(|(_, number)| *number).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), SHOWN_TERMS.len());
+        assert!(!numbers.contains(&0));
+        assert_eq!(shown_term("albedo"), Some(1));
+        assert_eq!(shown_term("lobe-a"), Some(6));
+        assert_eq!(shown_term("picture"), None);
+    }
+
+    #[test]
     fn an_occlusion_map_darkens_the_ambient_and_not_the_lights() {
         // no light: the triangle is its ambient, which a black occlusion map takes away; lit
         // head on, the light stays
