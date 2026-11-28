@@ -2109,6 +2109,30 @@ fn scene_spec(
         Some(item) if is_number(item) && num(item).is_finite() => num(item).max(0.0),
         _ => 1.0,
     };
+    // `:show :albedo` (… `mesh::SHOWN_TERMS`): one term of the shading drawn alone, a diagnostic
+    let show = match get(map, "show") {
+        None | Some(Value::Nil) => 0,
+        Some(given) => {
+            let name = match given {
+                Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+                _ => "",
+            };
+            match crate::host::gui::mesh::shown_term(name) {
+                Some(number) => number,
+                None => {
+                    return Err(format!(
+                        ":show is one of {}, not {}",
+                        crate::host::gui::mesh::SHOWN_TERMS
+                            .iter()
+                            .map(|(known, _)| format!(":{known}"))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        crate::syntax::printer::print(heap, given)
+                    ));
+                }
+            }
+        }
+    };
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
     let ambient_sh = match get(map, "ambient-sh") {
@@ -2270,6 +2294,7 @@ fn scene_spec(
         ground: three(get(map, "ground"), [0.1, 0.08, 0.06]),
         ambient_sh,
         exposure,
+        show,
         ambient_occlusion,
         emitters,
         background,

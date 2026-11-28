@@ -729,7 +729,7 @@ struct SceneU {
     ambient_sh: array<vec4<f32>, 9>,    // L00, L1-1, L10, L11, L2-2, L2-1, L20, L21, L22 (rgb)
     shadows: array<ShadowView, 24>,
     occlusion: vec4<f32>,       // ambient occlusion radius (metres; 0: none), strength, view + 1 (0: none), the `:contact-caster` view + 1 (ADR-837; 0: none)
-    picture: vec4<f32>,         // the picture's width and height in pixels, how many emitters
+    picture: vec4<f32>,         // the picture's width and height in pixels, how many emitters, the term shown alone (`:show`, 0: the picture)
     emitters: array<Emitter, 8>,
 };
 struct DrawU {
@@ -1575,6 +1575,11 @@ fn cs_garment_push_out(@builtin(global_invocation_id) id: vec3<u32>) {
 // this fragment's regions (ADR-826): its roughness (below 0: the material's), how much its scatter,
 // detail tile and coat are scaled
 var<private> region: vec4<f32> = vec4<f32>(-1.0, 1.0, 1.0, 1.0);
+// the term drawn alone (`:show`, `mesh::SHOWN_TERMS`: 1 albedo, 2 normal, 3 surface normal, 4 light,
+// 5 specular, 6 / 7 / 8 the reflections of the first lobe, the second, the coat, 9 occlusion,
+// 10 the first light's shadow), 0 the picture; and the first light's shadow, kept for 10
+var<private> shown: u32 = 0u;
+var<private> shown_shadow: f32 = 1.0;
 
 // the roughness a surface is lit with: a skin region's where its map gives one, else the material's
 fn surface_roughness() -> f32 {
@@ -3220,6 +3225,10 @@ fn has_sheen() -> bool {
 // not go under: `normal` and `surface_normal` but for an `:eye` under its cornea, ADR-796)
 fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>) -> vec3<f32> {
     var out = base * ambient(diffuse_normal) * occlusion;
+    if (shown >= 5u) {
+        // (a specular term alone: no ambient diffuse under it)
+        out = vec3<f32>(0.0);
+    }
     // what the occlusion took away given back in part by the surroundings' colour (ADR-831):
     // inside her mouth the gums' red, so a shadowed tooth goes dim and warm, not grey
     if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 0.5) {
@@ -3411,6 +3420,17 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             diffuse = diffuse + (scattered - vec3<f32>(lambert)) * scattered_seen;
         }
         var lit = base * diffuse + vec3<f32>(specular * seen);
+        if (slot == 0u) {
+            shown_shadow = seen;
+        }
+        if (shown == 4u) {
+            // (the light alone: `base` is white here)
+            lit = base * diffuse;
+        } else if (shown == 5u) {
+            lit = vec3<f32>(specular * seen);
+        } else if (shown >= 6u) {
+            lit = vec3<f32>(0.0);
+        }
         if (has_sheen()) {
             // a cloth's sheen under each light (ADR-836): Charlie's distribution, Neubelt's
             // visibility, under the light's shadow; the base layer kept as above. Times π: this
@@ -3444,6 +3464,10 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         if (weight <= 0.0) {
             continue;
         }
+        if (shown == 4u || (shown >= 6u && shown <= 8u && shown != 6u + layer) || (shown >= 11u && layer != 0u)) {
+            // (the light alone has no reflections; one layer's alone, only its own)
+            continue;
+        }
         let roughness = roughnesses[layer];
         let reflectance = reflectances[layer];
         let lobe = lobe_exponent(roughness);
@@ -3455,6 +3479,17 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let spread = lobe_spread(lobe, reflection_turn);
         for (var index = 0u; index < emitter_count; index = index + 1u) {
             let emitter = scene.emitters[index];
+            if (shown >= 11u && index == 0u) {
+                // (the first emitter in the first lobe, as numbers: `mesh_lit` draws `shown_shadow`)
+                let toward_it = max(-dot(reflected, emitter.facing.xyz), 1e-4);
+                let height_over = dot(world - emitter.centre.xyz, emitter.facing.xyz);
+                shown_shadow = emitter_coverage(emitter, world, reflected, spread);
+                if (shown == 12u) {
+                    shown_shadow = spread;
+                } else if (shown == 13u) {
+                    shown_shadow = height_over / toward_it * spread / sqrt(toward_it);
+                }
+            }
             var left = 1.0;
             let owner = u32(emitter.facing.w);
             if (owner > 0u) {
@@ -3698,7 +3733,21 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     if (draw.flags.x == 5u) {
         strand = safe_normalize(fragment.tangent.xyz);
     }
-    var lit = tone(shade(base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea), scene.params.x);
+    // (`:show`: one term alone. The light alone is every diffuse term on a white surface)
+    shown = u32(scene.picture.w);
+    let shaded_base = select(base, vec3<f32>(1.0), shown == 4u);
+    var lit = tone(shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea), scene.params.x);
+    if (shown == 1u) {
+        lit = linear_to_srgb(base);
+    } else if (shown == 2u) {
+        lit = normal * 0.5 + vec3<f32>(0.5);
+    } else if (shown == 3u) {
+        lit = surface_normal * 0.5 + vec3<f32>(0.5);
+    } else if (shown == 9u) {
+        lit = vec3<f32>(occlusion);
+    } else if (shown >= 10u) {
+        lit = vec3<f32>(shown_shadow);
+    }
     // a see-through draw (ADR-842: `:see-through`, `DrawU::material.z` on any surface but
     // `:fibres`): opaque, its colour mixed by the share toward what was drawn behind it at this
     // pixel before the see-through draws (never another of them: the colour pass is split), both
