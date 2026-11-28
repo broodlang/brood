@@ -687,6 +687,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "for measuring what hair costs on the card (ADR-802): `=1` hair drawn by its coverage alone, lit by nothing; `=2` without its hair-on-hair shadow",
     ),
     f(
+        "BROOD_GUI_CONTACT_SKIP",
+        HOST,
+        "a diagnostic for stills: `=relax,smooth,ring` (any of them) leaves out those passes of the contact press on the GPU: the squeezed skin's relax (ADR-822), the press's smoothing (ADR-844), the ring along the skin (ADR-849) — to show which of them makes a fault",
+    ),
+    f(
         "BROOD_GUI_DUMP",
         HOST,
         "`=<path.ppm>`: write the painted frame as a PPM after every paint (the CPU canvas, or a readback of the GPU frame under BROOD_GUI_GPU) — look at the raster (text AA, hairlines, sprites) from a script",

@@ -2573,18 +2573,29 @@ impl MeshGpu {
                 let [gather, mask, even, odd, scatter] = &self.contact_relax_pipelines;
                 let [press_gather, press_out, press_back, press_scatter] =
                     &self.contact_press_pipelines;
-                let mut steps: Vec<(&wgpu::ComputePipeline, bool, bool)> = vec![
-                    (&self.contact_depth_pipeline, false, false),
-                    (gather, true, true),
-                    (mask, true, true),
-                ];
-                for iteration in 0..RELAX_ITERATIONS {
+                // (`BROOD_GUI_CONTACT_SKIP=relax,smooth,ring`: a diagnostic, those passes left out)
+                let skipped = contact_skips();
+                let mut steps: Vec<(&wgpu::ComputePipeline, bool, bool)> =
+                    vec![(&self.contact_depth_pipeline, false, false)];
+                if !skipped.relax {
+                    steps.push((gather, true, true));
+                    steps.push((mask, true, true));
+                }
+                for iteration in 0..if skipped.relax { 0 } else { RELAX_ITERATIONS } {
                     steps.push((if iteration % 2 == 0 { even } else { odd }, true, true));
                 }
-                steps.push((scatter, false, true));
+                if !skipped.relax {
+                    steps.push((scatter, false, true));
+                }
                 steps.push((&self.contact_deform_pipeline, false, false));
-                steps.push((press_gather, true, true));
-                for iteration in 0..PRESS_SMOOTH_ITERATIONS {
+                if !skipped.smooth {
+                    steps.push((press_gather, true, true));
+                }
+                for iteration in 0..if skipped.smooth {
+                    0
+                } else {
+                    PRESS_SMOOTH_ITERATIONS
+                } {
                     steps.push((
                         if iteration % 2 == 0 {
                             press_out
@@ -2595,11 +2606,13 @@ impl MeshGpu {
                         true,
                     ));
                 }
-                steps.push((press_scatter, false, true));
+                if !skipped.smooth {
+                    steps.push((press_scatter, false, true));
+                }
                 // (the press's ring along the skin, ADR-849: its distance spread, each point's ring
                 // marked, each vertex lifted)
                 let [ring_out, ring_back, ring_mark, ring_lift] = &self.skin_ring_pipelines;
-                for iteration in 0..SKIN_RING_PASSES {
+                for iteration in 0..if skipped.ring { 0 } else { SKIN_RING_PASSES } {
                     steps.push((
                         if iteration % 2 == 0 {
                             ring_out
@@ -2610,8 +2623,10 @@ impl MeshGpu {
                         true,
                     ));
                 }
-                steps.push((ring_mark, true, true));
-                steps.push((ring_lift, false, true));
+                if !skipped.ring {
+                    steps.push((ring_mark, true, true));
+                    steps.push((ring_lift, false, true));
+                }
                 // (a garment carried by its skin, every draw's own passes done, ADR-846)
                 steps.push((&self.garment_carry_pipeline, false, false));
                 steps.push((&self.garment_push_out_pipeline, false, false));
@@ -3683,6 +3698,28 @@ pub(super) fn scene_uniform_len() -> usize {
     )
     .len()
         * 4
+}
+
+/// The contact press's passes a diagnostic leaves out (`BROOD_GUI_CONTACT_SKIP`).
+#[derive(Clone, Copy, Default)]
+struct ContactSkips {
+    relax: bool,
+    smooth: bool,
+    ring: bool,
+}
+
+/// `BROOD_GUI_CONTACT_SKIP=relax,smooth,ring` read once: which of the press's passes to leave out.
+fn contact_skips() -> ContactSkips {
+    static SKIPS: std::sync::OnceLock<ContactSkips> = std::sync::OnceLock::new();
+    *SKIPS.get_or_init(|| {
+        let given = std::env::var("BROOD_GUI_CONTACT_SKIP").unwrap_or_default();
+        let names: Vec<&str> = given.split(',').map(str::trim).collect();
+        ContactSkips {
+            relax: names.contains(&"relax"),
+            smooth: names.contains(&"smooth"),
+            ring: names.contains(&"ring"),
+        }
+    })
 }
 
 /// The words of `scene`'s `SceneU`: its camera, its lights, its ambient and exposure, and the
