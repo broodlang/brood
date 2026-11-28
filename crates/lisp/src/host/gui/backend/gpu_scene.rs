@@ -1980,6 +1980,146 @@ fn a_see_through_draw_shows_what_is_behind_it_never_another_garment_on_the_gpu()
 }
 
 #[test]
+fn one_term_of_the_shading_is_drawn_alone_on_the_gpu() {
+    // ADR-850 `:show`: a matte orange square seen from above under one white light straight down,
+    // no ambient. The picture is orange; its albedo alone is its colour as displayed, whatever the
+    // light; its normal alone is +Y as a colour; the light alone is grey (the surface taken as
+    // white); the specular alone is black (it has none); its occlusion and the first light's
+    // shadow are white (nothing occludes or shades it). The GPU only.
+    let side = 64u32;
+    let half = 0.2f32;
+    let corners = [[-half, half], [half, half], [half, -half], [-half, -half]];
+    let positions: Vec<f32> = corners.iter().flat_map(|[x, z]| [*x, 0.0, *z]).collect();
+    let normals: Vec<f32> = (0..4).flat_map(|_| [0.0, 1.0, 0.0]).collect();
+    let uvs: Vec<f32> = corners.iter().flat_map(|[x, z]| [*x, -*z]).collect();
+    let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+        .iter()
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    let square = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&positions),
+            normals: bytes_of(&normals),
+            uvs: bytes_of(&uvs),
+            indices,
+            ..MeshParts::default()
+        })
+        .expect("a whole square"),
+    );
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.view_proj = [
+        4.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -4.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [0.5, 0.5, 0.5])];
+    scene.sky = [0.0, 0.0, 0.0];
+    scene.ground = [0.0, 0.0, 0.0];
+    scene.draws = vec![Draw {
+        loose: None,
+        mesh: 1,
+        model: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material: Material {
+            double_sided: true,
+            specular: 0.0,
+            color: [0.5, 0.2, 0.05, 1.0],
+            ..Material::default()
+        },
+    }];
+    let shown = |name: &str| {
+        let mut scene = scene.clone();
+        scene.show = crate::host::gui::mesh::shown_term(name).expect("a term :show knows");
+        scene
+    };
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let at = |pixels: &[u8]| {
+        let mut sum = [0i32; 3];
+        for column in 28..36u32 {
+            for row in 28..36u32 {
+                let start = (row * side + column) as usize * 3;
+                for channel in 0..3 {
+                    sum[channel] += i32::from(pixels[start + channel]);
+                }
+            }
+        }
+        sum.map(|total| total / 64)
+    };
+    let near = |seen: [i32; 3], meant: [i32; 3]| {
+        seen.iter()
+            .zip(meant.iter())
+            .all(|(one, other)| (one - other).abs() <= 3)
+    };
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &square);
+        let mut paint = |scene: &Scene| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            at(&gpu.read_pixels())
+        };
+        let picture = paint(&scene);
+        let albedo = paint(&shown("albedo"));
+        let normal = paint(&shown("normal"));
+        let light = paint(&shown("light"));
+        let specular = paint(&shown("specular"));
+        let occlusion = paint(&shown("occlusion"));
+        let shadow = paint(&shown("shadow"));
+        eprintln!(
+            "{name}: picture {picture:?}, albedo {albedo:?}, normal {normal:?}, light {light:?}, specular {specular:?}, occlusion {occlusion:?}, shadow {shadow:?}"
+        );
+        if picture[0] < picture[1] + 30 || picture[1] < picture[2] + 20 {
+            failures.push(format!("{name}: the picture is not orange: {picture:?}"));
+        }
+        // (0.5, 0.2 and 0.05 as displayed: sRGB's 188, 124 and 63)
+        if !near(albedo, [188, 124, 63]) {
+            failures.push(format!(
+                "{name}: its albedo alone is not its colour: {albedo:?}"
+            ));
+        }
+        if !near(normal, [128, 255, 128]) {
+            failures.push(format!("{name}: its normal alone is not +Y: {normal:?}"));
+        }
+        if (light[0] - light[1]).abs() > 2 || (light[1] - light[2]).abs() > 2 || light[0] < 60 {
+            failures.push(format!(
+                "{name}: the light alone is not a lit grey: {light:?}"
+            ));
+        }
+        if !near(specular, [0, 0, 0]) {
+            failures.push(format!(
+                "{name}: a matte surface's specular alone is not black: {specular:?}"
+            ));
+        }
+        if !near(occlusion, [255, 255, 255]) {
+            failures.push(format!(
+                "{name}: its occlusion alone is not white: {occlusion:?}"
+            ));
+        }
+        if !near(shadow, [255, 255, 255]) {
+            failures.push(format!(
+                "{name}: the first light's shadow alone is not white: {shadow:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn a_cloths_stretch_is_shown_live_red_where_drawn_wider_than_made_on_the_gpu() {
     // ADR-842 `:show-stretch`: a square of cloth, UVs in metres as made, seen from above. Drawn as
     // made it is at rest: white. Drawn 30 % wider (its model matrix: the pose's stretch, which the
