@@ -1034,8 +1034,21 @@ fn ring_point_count() -> u32 {
     return ring_index[0];
 }
 
+// (the scene's ring, ADR-852: one for every pressed draw of the scene, its points welded across
+// draws of one skin; a vertex is named by its place in the scene's posed buffer, and a draw with
+// no rings has `RING_NONE` for each of its vertices)
+const RING_NONE: u32 = 0xffffffffu;
+
 fn ring_weld(vertex: u32) -> u32 {
     return ring_index[2u + vertex];
+}
+
+// this draw's vertex `vertex`'s point in the scene's ring, `RING_NONE` when the draw has none
+fn ring_point_of(vertex: u32) -> u32 {
+    if (ring_point_count() == 0u) {
+        return RING_NONE;
+    }
+    return ring_weld(draw.deform.y + vertex);
 }
 
 fn ring_rep(point: u32) -> u32 {
@@ -1066,11 +1079,11 @@ fn ring_set_work(at: u32, value: vec4<f32>) {
 
 // a point's posed place and the normal its bones and keys carry there
 fn ring_posed(point: u32) -> vec3<f32> {
-    return posed_out[(draw.deform.y + ring_rep(point)) * POSED_STRIDE].xyz;
+    return posed_out[ring_rep(point) * POSED_STRIDE].xyz;
 }
 
 fn ring_carried(point: u32) -> vec3<f32> {
-    return safe_normalize(posed_out[(draw.deform.y + ring_rep(point)) * POSED_STRIDE + 1u].xyz);
+    return safe_normalize(posed_out[ring_rep(point) * POSED_STRIDE + 1u].xyz);
 }
 
 // each point as posed, into the work and its first half
@@ -1165,8 +1178,11 @@ fn cs_relax_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= draw.deform.w) {
         return;
     }
-    let count = ring_point_count();
-    posed_out[(draw.deform.y + id.x) * POSED_STRIDE] = vec4<f32>(ring_work(count + ring_weld(id.x)).xyz, 1.0);
+    let point = ring_point_of(id.x);
+    if (point == RING_NONE) {
+        return;
+    }
+    posed_out[(draw.deform.y + id.x) * POSED_STRIDE] = vec4<f32>(ring_work(ring_point_count() + point).xyz, 1.0);
 }
 
 // pass B: each posed vertex pressed (`mesh::deform_by_contacts`), its tangent kept square to its
@@ -1183,8 +1199,9 @@ fn cs_contact_deform(@builtin(global_invocation_id) id: vec3<u32>) {
     let softness = contact_softness(id.x);
     if (softness <= 0.0) {
         // (no patch here: its seed for the ring along the skin written every frame all the same)
-        if (ring_point_count() > 0u && ring_rep(ring_weld(id.x)) == id.x) {
-            ring_set_work(3u * ring_point_count() + ring_weld(id.x), vec4<f32>(SKIN_RING_FAR, 0.0, 0.0, 0.0));
+        let point = ring_point_of(id.x);
+        if (point != RING_NONE && ring_rep(point) == draw.deform.y + id.x) {
+            ring_set_work(3u * ring_point_count() + point, vec4<f32>(SKIN_RING_FAR, 0.0, 0.0, 0.0));
         }
         return;
     }
@@ -1192,7 +1209,8 @@ fn cs_contact_deform(@builtin(global_invocation_id) id: vec3<u32>) {
     let count = min(contact_list.count.x, 64u);
     // (the ring along the skin, ADR-849, for a mesh with rings: its patch and ring here, lifted
     // later; a mesh with none is ringed straight to the contact, below)
-    let along = ring_point_count() > 0u;
+    let ring_point = ring_point_of(id.x);
+    let along = ring_point != RING_NONE;
     var in_patch = false;
     var crest_here = 0.0;
     var width_here = 0.0;
@@ -1265,9 +1283,8 @@ fn cs_contact_deform(@builtin(global_invocation_id) id: vec3<u32>) {
     posed_out[at + 1u] = vec4<f32>(normal, 0.0);
     posed_out[at + 2u] = vec4<f32>(safe_normalize(tangent.xyz - normal * dot(normal, tangent.xyz)), tangent.w);
     if (along) {
-        let point_index = ring_weld(id.x);
-        if (ring_rep(point_index) == id.x) {
-            ring_set_work(3u * ring_point_count() + point_index,
+        if (ring_rep(ring_point) == draw.deform.y + id.x) {
+            ring_set_work(3u * ring_point_count() + ring_point,
                 vec4<f32>(select(SKIN_RING_FAR, 0.0, in_patch), select(0.0, crest_here, in_patch), width_here, 0.0));
         }
     }
@@ -1345,7 +1362,10 @@ fn cs_press_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let count = ring_point_count();
-    let point = ring_weld(id.x);
+    let point = ring_point_of(id.x);
+    if (point == RING_NONE) {
+        return;
+    }
     let at = (draw.deform.y + id.x) * POSED_STRIDE;
     posed_out[at] = vec4<f32>(ring_work(count + point).xyz + ring_work(point).xyz, 1.0);
 }
@@ -1428,10 +1448,14 @@ fn cs_skin_ring_mark(@builtin(global_invocation_id) id: vec3<u32>) {
 // each vertex lifted along its normal by its point's ring, its normal tilted by the ring's slope
 @compute @workgroup_size(64)
 fn cs_skin_ring_lift(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= draw.deform.w || ring_point_count() == 0u) {
+    if (id.x >= draw.deform.w) {
         return;
     }
-    let ring = ring_work(4u * ring_point_count() + ring_weld(id.x));
+    let point = ring_point_of(id.x);
+    if (point == RING_NONE) {
+        return;
+    }
+    let ring = ring_work(4u * ring_point_count() + point);
     if (ring.w == 0.0 && dot(ring.xyz, ring.xyz) == 0.0) {
         return;
     }
