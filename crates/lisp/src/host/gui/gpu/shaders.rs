@@ -3495,10 +3495,19 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             if (owner > 0u) {
                 left = shaping[owner - 1u];
             }
+            if (shown == 14u) {
+                // (the first lobe's reflections with the lights' shaping left out)
+                left = 1.0;
+            }
             if (left <= 0.0) {
                 continue;
             }
-            out = out + emitter.radiance.rgb * (mirrored * left * emitter_coverage(emitter, world, reflected, spread));
+            var covered = emitter_coverage(emitter, world, reflected, spread);
+            if (shown == 15u) {
+                // (… and with every emitter filling the lobe: its coverage left out)
+                covered = 1.0;
+            }
+            out = out + emitter.radiance.rgb * (mirrored * left * covered);
         }
     }
     return out;
@@ -3745,7 +3754,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         lit = surface_normal * 0.5 + vec3<f32>(0.5);
     } else if (shown == 9u) {
         lit = vec3<f32>(occlusion);
-    } else if (shown >= 10u) {
+    } else if (shown >= 10u && shown <= 13u) {
         lit = vec3<f32>(shown_shadow);
     }
     // a see-through draw (ADR-842: `:see-through`, `DrawU::material.z` on any surface but

@@ -3263,7 +3263,7 @@ pub fn shade_scattered(
 /// light alone (every diffuse term on a white surface: the lights, their shadows, the ambient);
 /// the specular alone (every light's lobes and every reflection); the reflections of one layer
 /// (a skin's first and second lobe, the coat); the ambient's occlusion; the first light's shadow.
-pub const SHOWN_TERMS: [(&str, u32); 13] = [
+pub const SHOWN_TERMS: [(&str, u32); 15] = [
     ("albedo", 1),
     ("normal", 2),
     ("surface-normal", 3),
@@ -3279,6 +3279,10 @@ pub const SHOWN_TERMS: [(&str, u32); 13] = [
     ("coverage", 11),
     ("spread", 12),
     ("reach", 13),
+    // the first lobe's reflections with one factor left out: the lights' shaping of their own
+    // emitters (shadow, cone and range), the emitters' coverage of the lobe
+    ("lobe-a-unshaped", 14),
+    ("lobe-a-uncovered", 15),
 ];
 
 /// The number of the term `:show name` draws alone ([`SHOWN_TERMS`]), if it is one.
