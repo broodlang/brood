@@ -679,6 +679,7 @@ struct GuiOpTags {
     sound_t: value::Symbol,
     music_t: value::Symbol,
     ambience_t: value::Symbol,
+    tag_t: value::Symbol,
     ambient_t: value::Symbol,
     light_t: value::Symbol,
     overlay_t: value::Symbol,
@@ -719,6 +720,7 @@ impl GuiOpTags {
             sound_t: value::intern("sound"),
             music_t: value::intern("music"),
             ambience_t: value::intern("ambience"),
+            tag_t: value::intern("tag"),
             ambient_t: value::intern("ambient"),
             light_t: value::intern("light"),
             overlay_t: value::intern("overlay"),
@@ -1265,6 +1267,12 @@ fn parse_gui_ops(
             } else {
                 crate::host::gui::Op::Ambience { id, vol }
             });
+        } else if tag == tags.tag_t {
+            // `[:tag n]`: the frame's name for `BROOD_GUI_DUMP` (ADR-851); a tag that is not
+            // an integer names nothing.
+            if let Value::Int(n) = arg(&parts, 1) {
+                ops.push(crate::host::gui::Op::Tag(n));
+            }
         } else if tag == tags.ambient_t {
             // `[:ambient color]` — a colour lighting cannot read is no lighting.
             let Some(color) = face_rgb(heap, arg(&parts, 1)) else {
@@ -4345,6 +4353,26 @@ mod gui_music_op_tests {
             "{} ops",
             ops.len()
         );
+    }
+
+    // `[:tag n]` names the frame for `BROOD_GUI_DUMP` (ADR-851); a tag that is not an
+    // integer names nothing.
+    #[test]
+    fn a_tag_op_reads_its_number() {
+        let heap = Heap::new();
+        let tag = value::intern("tag");
+        let parsed = vec![
+            (tag, vec![Value::Keyword(tag), Value::int(42)]),
+            (tag, vec![Value::Keyword(tag), Value::Float(1.5)]),
+            (tag, vec![Value::Keyword(tag)]),
+        ];
+        let ops = parse_gui_ops(
+            &heap,
+            parsed,
+            &GuiOpTags::new(),
+            &mut super::fragments::FragmentPass::empty(),
+        );
+        assert!(ops == vec![Op::Tag(42)], "{} ops", ops.len());
     }
 
     // `[:ambience snd vol]` reads as `[:music …]` does, into its own op.

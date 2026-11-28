@@ -227,6 +227,7 @@ fn frame_global(op: &Op) -> bool {
         Op::Sound { .. }
         | Op::Music { .. }
         | Op::Ambience { .. }
+        | Op::Tag(_)
         | Op::Ambient { .. }
         | Op::Light { .. }
         | Op::Overlay
