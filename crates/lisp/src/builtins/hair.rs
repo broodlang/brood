@@ -93,18 +93,19 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     );
     primitives.def(
         "%cords-solved",
-        Arity::range(3, 4),
+        Arity::range(3, 5),
         Sig::new(
             vec![
                 bytes_ty,
                 vec_ty,
                 crate::types::Ty::of_tags(&[Tag::Vector, Tag::Nil]),
                 crate::types::Ty::of_tags(&[Tag::Vector, Tag::Nil]),
+                crate::types::Ty::of_tags(&[Tag::Vector, Tag::Nil]),
             ],
             vec_ty,
         ),
-        &["packed", "worlds", "key-weights", "ends"],
-        "Every cord `packed` (`%cords-packed`) drawn taut over her skin as womanblend's `cords-solved` draws it: each sphere's centre moved by its keys at `key-weights` (`[[target weight] …]`, her body's keys this frame; nil or [] for none) and each point and sphere started where its skin carries it through `worlds` (16 numbers a joint), then `:passes` passes of each inner point drawn toward its neighbours' middle (`:pull` of the way, at most `:step` metres) and every point put out of the deepest of its spheres (their radius and `:radius`, up to `:tries` times), its ends pinned where their skin carries them, or where `ends` puts them (optional: a vector with an entry a cord in the packed order, each nil (as packed) or `[start end]`, each `[x y z]` in the world or nil for that end alone: the piece each end is sewn to as drawn). A vector a cord of `[points bone-worlds]`: its points `[[x y z] …]` and each bone's world matrix (16 numbers), turned from its rest direction to its segment and stretched along it (ADR-843).",
+        &["packed", "worlds", "key-weights", "ends", "loose"],
+        "Every cord `packed` (`%cords-packed`) drawn taut over her skin as womanblend's `cords-solved` draws it: each sphere's centre moved by its keys at `key-weights` (`[[target weight] …]`, her body's keys this frame; nil or [] for none) and each point and sphere started where its skin carries it through `worlds` (16 numbers a joint), then `:passes` passes of each inner point drawn toward its neighbours' middle (`:pull` of the way, at most `:step` metres) and every point put out of the deepest of its spheres (their radius and `:radius`, up to `:tries` times), its ends pinned where their skin carries them, or where `ends` puts them (optional: a vector with an entry a cord in the packed order, each nil (as packed) or `[start end]`, each `[x y z]` in the world or nil for that end alone: the piece each end is sewn to as drawn). A vector a cord of `[points bone-worlds]`: its points `[[x y z] …]` and each bone's world matrix (16 numbers), turned from its rest direction to its segment and stretched along it (ADR-843). A cord packed with a `:skin` is kept out of that skin instead of its spheres: each skin vertex moved by its keys and posed about its centre as `gui/posed-positions` poses it, drawn toward where `loose` (optional: nil, or `[palette amount]`, the body's lagging palette, 16 numbers a joint, and its draw's loose amount) puts it by its softness times the amount, and each point pushed out of the half-space of its nearest skin vertex among its `:near` (ADR-854).",
         cords_solved,
     );
 }
@@ -244,12 +245,89 @@ fn cords_packed(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
                     rotations.len()
                 ));
             }
+            // (and the body's skin it is kept out of, where it has one: ADR-854)
+            let skin = match field(heap, map, "skin") {
+                Value::Nil => None,
+                given => {
+                    let places = vectors(heap, field(heap, given, "rest"), ":skin :rest")?;
+                    let vertices = places.len();
+                    let normals = vectors(heap, field(heap, given, "normals"), ":skin :normals")?;
+                    let pivots = vectors(heap, field(heap, given, "pivots"), ":skin :pivots")?;
+                    let weights = items(heap, field(heap, given, "skins"), ":skin :skins")?
+                        .into_iter()
+                        .map(|skin| skin_of(skin, ":skin :skins"))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let deltas = items(heap, field(heap, given, "deltas"), ":skin :deltas")?
+                        .into_iter()
+                        .map(|each| {
+                            items(heap, each, ":skin :deltas")?
+                                .into_iter()
+                                .map(|delta| match numbers(heap, delta, ":skin :deltas")?.as_slice() {
+                                    [target, x, y, z] if *target >= 0.0 => {
+                                        Ok((*target as usize, [*x, *y, *z]))
+                                    }
+                                    _ => Err("a skin vertex's delta is not [target dx dy dz]".to_string()),
+                                })
+                                .collect::<Result<Vec<_>, String>>()
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let softness = numbers(heap, field(heap, given, "softness"), ":skin :softness")?;
+                    let skin_near = items(heap, field(heap, given, "near"), ":skin :near")?
+                        .into_iter()
+                        .map(|indices| {
+                            numbers(heap, indices, ":skin :near")?
+                                .into_iter()
+                                .map(|index| {
+                                    let index = index as usize;
+                                    if index < vertices {
+                                        Ok(index)
+                                    } else {
+                                        Err(format!(":skin :near names vertex {index} of {vertices}"))
+                                    }
+                                })
+                                .collect::<Result<Vec<usize>, String>>()
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    if normals.len() != vertices
+                        || pivots.len() != vertices
+                        || weights.len() != vertices
+                        || deltas.len() != vertices
+                        || softness.len() != vertices
+                    {
+                        return Err(format!(
+                            "a cord's skin of {vertices} vertices has {} normals, {} pivots, {} skins, {} deltas and {} softness",
+                            normals.len(),
+                            pivots.len(),
+                            weights.len(),
+                            deltas.len(),
+                            softness.len()
+                        ));
+                    }
+                    if skin_near.len() < rest.len() {
+                        return Err(format!(
+                            "a cord of {} points has {} :skin :near",
+                            rest.len(),
+                            skin_near.len()
+                        ));
+                    }
+                    Some(crate::host::cords::CordSkin {
+                        rest: places,
+                        normals,
+                        skins: weights,
+                        deltas,
+                        pivots,
+                        softness,
+                        near: skin_near,
+                    })
+                }
+            };
             Ok(Cord {
                 rest,
                 skins,
                 near,
                 spheres,
                 rotations,
+                skin,
             })
         })
         .collect::<Result<Vec<_>, String>>()
@@ -330,7 +408,7 @@ fn cords_solved(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
         }
     }
     let mut ends: Vec<crate::host::cords::Ends> = Vec::new();
-    if args.len() > 3 {
+    if args.len() > 3 && !matches!(arg(args, 3), Value::Nil) {
         let point = |value: Value| -> Result<Option<[f64; 3]>, String> {
             if matches!(value, Value::Nil) {
                 return Ok(None);
@@ -353,13 +431,32 @@ fn cords_solved(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
             }
         }
     }
+    // (the body's lag, `[palette amount]`, which the cords' skins follow: optional)
+    let lagging: Option<(Vec<f32>, f64)> = match args.get(4).copied() {
+        None | Some(Value::Nil) => None,
+        Some(given) => match items(heap, given, "the loose").map_err(fail)?.as_slice() {
+            [palette, amount] => Some((
+                numbers(heap, *palette, "the loose palette")
+                    .map_err(fail)?
+                    .into_iter()
+                    .map(|value| value as f32)
+                    .collect(),
+                number(heap, *amount, "the loose amount").map_err(fail)?,
+            )),
+            _ => return Err(fail("the loose is not [palette amount] or nil".to_string())),
+        },
+    };
     let solved = crate::host::cords::cords_solved(
         &prepared.cords,
         &prepared.meshes,
+        &prepared.skin_meshes,
         &worlds,
         &prepared.inverse_binds,
         &weights,
         &ends,
+        lagging
+            .as_ref()
+            .map(|(palette, amount)| (palette.as_slice(), *amount)),
         &prepared.constants,
     );
     let mut out = Vec::with_capacity(solved.len());
