@@ -35,6 +35,12 @@ pub const MAX_SHADOW_VIEWS: usize = MAX_SHADOWS * 6;
 pub const MIN_SHADOW_SIDE: u32 = 16;
 pub const MAX_SHADOW_SIDE: u32 = 4096;
 pub const DEFAULT_SHADOW_SIDE: u32 = 1024;
+/// A garment carried by its skin (ADR-846): wholly within this distance (metres) of the skin it
+/// lies on as skinned, it moves as that skin is pressed; past [`GARMENT_CARRY_FAR`] not at all,
+/// smoothly between. The mesh shader's `CARRY_NEAR` / `CARRY_FAR` are these (a test holds them
+/// equal), and `gui/garment-carry` hands them to a game's CPU model of the carry.
+pub const GARMENT_CARRY_NEAR: f64 = 0.008;
+pub const GARMENT_CARRY_FAR: f64 = 0.03;
 /// The most texels a scene's shadow maps may hold together: the GPU target keeps them as one
 /// array of layers as big as the largest, so `views × side²` — 128 MiB of 32-bit depth.
 pub const MAX_SHADOW_TEXELS: u64 = 1 << 25;

@@ -171,6 +171,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: :shadow (from the start of the first shadow-map pass to the end of the last) and :scene (the colour pass: rasterising, shading, the multisample resolve), summed over the frame's scenes, with :scenes, how many were timed (at most 4). Read from the card's timestamp queries a few frames after the frame they measure, so nothing waits on it. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, BROOD_GUI_GPU_TIMES=0. One log for the process. BROOD_GUI_TRACE=1 prints the newest beside each paint line. ADR-801.",
         gui_scene_gpu_times);
     primitives.def(
+        "%gui-garment-carry",
+        Arity::exact(0),
+        Sig::new(vec![], map_ty),
+        &[],
+        "The garment carry's reach (ADR-846) as the GPU uses it: {:near m :far m}, a garment vertex wholly carried by the pressed skin it lies on within :near metres of it, not at all past :far, smoothly between. The mesh shader's own numbers (a test holds them equal), for a game that models the carry on the CPU.",
+        gui_garment_carry);
+    primitives.def(
         "%gui-scene-push-outs",
         Arity::exact(0),
         Sig::new(vec![], vec_ty),

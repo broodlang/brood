@@ -42,6 +42,7 @@ wasm_unsupported_builtins!(
     gui_latency_histogram,
     gui_scene_gpu_times,
     gui_scene_push_outs,
+    gui_garment_carry,
     gui_scene_request_posed,
     gui_scene_posed,
     gui_scene_watch_displacements,
