@@ -689,7 +689,7 @@ pub const FLAGS: &[DebugFlag] = &[
     f(
         "BROOD_GUI_CONTACT_SKIP",
         HOST,
-        "a diagnostic for stills: `=relax,smooth,ring,keyed` (any of them) leaves out those passes of the contact press on the GPU: the squeezed skin's relax (ADR-822), the press's smoothing (ADR-844), the ring along the skin (ADR-849), the relax's keyed rest (ADR-856: it then keeps the uploaded rest) — to show which of them makes a fault, or what one costs",
+        "a diagnostic for stills: `=relax,smooth,ring,keyed,keyed-squeeze` (any of them) leaves out those passes of the contact press on the GPU: the squeezed skin's relax (ADR-822), the press's smoothing (ADR-844), the ring along the skin (ADR-849), the relax's keyed rest (ADR-856: it then keeps the uploaded rest), or only the keyed rest's squeeze measure (`keyed-squeeze`: the squeeze against the plain rest, the keyed offsets still restored) — to show which of them makes a fault, or what one costs",
     ),
     f(
         "BROOD_GUI_DUMP",

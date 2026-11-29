@@ -447,7 +447,7 @@ pub(super) struct MeshGpu {
     /// Whether a refused `:carried-by` has been said (once, ADR-846).
     carry_refused: bool,
     /// The relax passes (ADR-822): gather, mask, even, odd, scatter.
-    contact_relax_pipelines: [wgpu::ComputePipeline; 7],
+    contact_relax_pipelines: [wgpu::ComputePipeline; 8],
     /// The press smoothed so it cannot fold her skin (ADR-844): gather, out, back, scatter.
     contact_press_pipelines: [wgpu::ComputePipeline; 4],
     /// the press ring along the skin (ADR-849): spread out, back, mark, lift
@@ -1379,6 +1379,7 @@ impl MeshGpu {
             contact_pipeline("cs_relax_even"),
             contact_pipeline("cs_relax_odd"),
             contact_pipeline("cs_relax_scatter"),
+            contact_pipeline("cs_relax_mask_plain"),
         ];
         let contact_press_pipelines = [
             contact_pipeline("cs_press_gather"),
@@ -2574,8 +2575,16 @@ impl MeshGpu {
                 // scattered back; then the push-out net, a garment's vertices, every other draw
                 // returning at once). Each step: its pipeline, whether it runs by point, and whether
                 // it needs the mesh's rings (skipped for a mesh without)
-                let [rest_place, rest_offset, gather, mask, even, odd, scatter] =
-                    &self.contact_relax_pipelines;
+                let [
+                    rest_place,
+                    rest_offset,
+                    gather,
+                    mask,
+                    even,
+                    odd,
+                    scatter,
+                    mask_plain,
+                ] = &self.contact_relax_pipelines;
                 let [press_gather, press_out, press_back, press_scatter] =
                     &self.contact_press_pipelines;
                 // (`BROOD_GUI_CONTACT_SKIP=relax,smooth,ring`: a diagnostic, those passes left out)
@@ -2590,7 +2599,17 @@ impl MeshGpu {
                         steps.push((rest_offset, true, true));
                     }
                     steps.push((gather, true, true));
-                    steps.push((mask, true, true));
+                    // (`keyed-squeeze`: the squeeze measured against the plain rest, the keyed
+                    // offsets still restored: a diagnostic, one of ADR-856's two changes alone)
+                    steps.push((
+                        if skipped.keyed_squeeze {
+                            mask_plain
+                        } else {
+                            mask
+                        },
+                        true,
+                        true,
+                    ));
                 }
                 for iteration in 0..if skipped.relax { 0 } else { RELAX_ITERATIONS } {
                     steps.push((if iteration % 2 == 0 { even } else { odd }, true, true));
@@ -3719,6 +3738,9 @@ struct ContactSkips {
     ring: bool,
     /// The relax's keyed rest (ADR-856) left out: it keeps the rest the mesh was uploaded with.
     keyed: bool,
+    /// The squeeze measured against the plain rest, the keyed offsets still restored (ADR-856's
+    /// mask change left out alone).
+    keyed_squeeze: bool,
 }
 
 /// `BROOD_GUI_CONTACT_SKIP=relax,smooth,ring,keyed` read once: which of the press's passes to
@@ -3733,6 +3755,7 @@ fn contact_skips() -> ContactSkips {
             smooth: names.contains(&"smooth"),
             ring: names.contains(&"ring"),
             keyed: names.contains(&"keyed"),
+            keyed_squeeze: names.contains(&"keyed-squeeze"),
         }
     })
 }

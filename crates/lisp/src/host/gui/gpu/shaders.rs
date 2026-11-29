@@ -1149,29 +1149,53 @@ fn cs_relax_gather(@builtin(global_invocation_id) id: vec3<u32>) {
 // each point's squeeze: its most squeezed ring edge, posed against that edge at rest (skin squeezed
 // one way is often stretched the other, so a mean stays near whole where it buckles), as a mask
 // rising from nothing at `SQUEEZE_FROM` to whole at `SQUEEZE_WHOLE`
-@compute @workgroup_size(64)
-fn cs_relax_mask(@builtin(global_invocation_id) id: vec3<u32>) {
+// a point's place at its PLAIN rest, without the frame's keys: what the squeeze is measured against
+// under `BROOD_GUI_CONTACT_SKIP=keyed-squeeze` (a diagnostic, ADR-856: does measuring the squeeze
+// against the keyed rest's edges, shortened where a key pulls skin together, make the relax act
+// less in a fold?)
+fn ring_plain_place(point: u32) -> vec3<f32> {
+    return vertex_at(ring_rep(point)).position;
+}
+
+fn relax_mask(id: u32, plain: bool) {
     let count = ring_point_count();
-    if (id.x >= count) {
+    if (id >= count) {
         return;
     }
-    let start = ring_offset(id.x);
-    let end = ring_offset(id.x + 1u);
-    let rest = ring_data[id.x].w;
+    let start = ring_offset(id);
+    let end = ring_offset(id + 1u);
+    let rest = ring_data[id].w;
     if (end <= start || rest <= 0.0) {
         return;
     }
-    let here = ring_work(id.x);
-    let home = ring_rest_place(id.x);
+    let here = ring_work(id);
+    var home = ring_rest_place(id);
+    if (plain) {
+        home = ring_plain_place(id);
+    }
     var squeeze = 1.0;
     for (var slot = start; slot < end; slot = slot + 1u) {
         let other = ring_neighbour(slot);
-        let at_rest = length(ring_rest_place(other) - home);
+        var there = ring_rest_place(other);
+        if (plain) {
+            there = ring_plain_place(other);
+        }
+        let at_rest = length(there - home);
         if (at_rest > 1e-6) {
             squeeze = min(squeeze, length(ring_work(other).xyz - here.xyz) / at_rest);
         }
     }
-    ring_set_work(id.x, vec4<f32>(here.xyz, 1.0 - smoothstep(SQUEEZE_WHOLE, SQUEEZE_FROM, squeeze)));
+    ring_set_work(id, vec4<f32>(here.xyz, 1.0 - smoothstep(SQUEEZE_WHOLE, SQUEEZE_FROM, squeeze)));
+}
+
+@compute @workgroup_size(64)
+fn cs_relax_mask(@builtin(global_invocation_id) id: vec3<u32>) {
+    relax_mask(id.x, false);
+}
+
+@compute @workgroup_size(64)
+fn cs_relax_mask_plain(@builtin(global_invocation_id) id: vec3<u32>) {
+    relax_mask(id.x, true);
 }
 
 // one relax pass from one half of the work into the other: a squeezed point moved toward its
