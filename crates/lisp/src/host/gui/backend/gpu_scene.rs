@@ -2719,6 +2719,139 @@ fn a_press_ring_rises_beside_the_dent_measured_along_the_skin_on_the_gpu() {
 }
 
 #[test]
+fn a_keyed_bump_keeps_its_height_where_the_relax_slides_squeezed_skin_on_the_gpu() {
+    let _turn = READBACK_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // ADR-856: a soft slab (1 m, 24 cells) drawn shrunk to 0.7 in its own plane, so every ring
+    // edge is squeezed past the relax's whole mask (0.75), with a key that raises its middle point
+    // 1 cm toward its normal (-z). The relax measured against the plain rest slid that bump back
+    // toward the flat slab; measured against the keyed rest, the bump is part of the shape it keeps.
+    // And with the key at 0 the slab stays flat: the keyed rest adds nothing of its own.
+    use crate::host::gui::mesh::Contact;
+    use crate::host::gui::scene_posed;
+    let cells = 24usize;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    for row in 0..=cells {
+        for column in 0..=cells {
+            positions.extend_from_slice(&[
+                column as f32 / cells as f32 - 0.5,
+                row as f32 / cells as f32 - 0.5,
+                0.5,
+            ]);
+            normals.extend_from_slice(&[0.0, 0.0, -1.0]);
+        }
+    }
+    let mut indices = Vec::new();
+    for row in 0..cells {
+        for column in 0..cells {
+            let corner = (row * (cells + 1) + column) as u32;
+            let next = corner + (cells + 1) as u32;
+            indices.extend_from_slice(&[corner, corner + 1, next, corner + 1, next + 1, next]);
+        }
+    }
+    let count = (cells + 1) * (cells + 1);
+    let middle = cells / 2 * (cells + 1) + cells / 2;
+    let mut bump = vec![0.0f32; count * 3];
+    bump[middle * 3 + 2] = -0.01;
+    let skin = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&positions),
+            normals: bytes_of(&normals),
+            indices: indices
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            indices_wide: true,
+            softness: bytes_of(&vec![1.0; count]),
+            morphs: vec![(bytes_of(&bump), Vec::new())],
+            ..MeshParts::default()
+        })
+        .expect("a slab"),
+    );
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    // (the bump's height as drawn: its ring's mean z less its own, toward -z)
+    let height_with = |weight: f32, adapter: &wgpu::Adapter| -> Option<f32> {
+        let mut scene = self::scene();
+        scene.w = 32.0;
+        scene.h = 32.0;
+        scene.lights = vec![Light::directional([0.6, -0.5, 0.6], [1.0, 1.0, 1.0])];
+        scene.draws = vec![Draw {
+            loose: None,
+            mesh: 1,
+            model: [
+                0.7, 0.0, 0.0, 0.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: None,
+            morphs: vec![(0, weight)],
+            material: Material {
+                deform: true,
+                double_sided: true,
+                ..Material::default()
+            },
+        }];
+        // (a contact far from the slab: the contact passes run, nothing is pressed)
+        scene.contacts = vec![Contact::Sphere {
+            centre: [5.0, 5.0, 5.0],
+            radius: 0.01,
+        }];
+        let mut gpu = GpuWindow::offscreen(adapter, 32, 32).ok()?;
+        gpu.upload_mesh(1, &skin);
+        scene_posed::request(0);
+        for _ in 0..8 {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if let Some(sample) = scene_posed::latest()
+                && scene_posed::requested().is_none()
+            {
+                let z = |vertex: usize| sample.positions[vertex * 3 + 2];
+                let ring = [
+                    middle - 1,
+                    middle + 1,
+                    middle - (cells + 1),
+                    middle + cells + 1,
+                ];
+                let around = ring.iter().map(|&vertex| z(vertex)).sum::<f32>() / 4.0;
+                return Some(around - z(middle));
+            }
+        }
+        None
+    };
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let (Some(keyed), Some(unkeyed)) = (height_with(1.0, adapter), height_with(0.0, adapter))
+        else {
+            failures.push(format!("{name}: never read back"));
+            continue;
+        };
+        eprintln!(
+            "{name}: the keyed bump drawn {keyed:.4} m high (keyed 0.0100), unkeyed {unkeyed:.4}"
+        );
+        // (its ring keeps a little of its own share of the bump: the key moved only the middle)
+        if keyed < 0.008 {
+            failures.push(format!(
+                "{name}: the relax slid the keyed bump away: {keyed:.4} m of 0.01"
+            ));
+        }
+        if unkeyed.abs() > 0.0005 {
+            failures.push(format!(
+                "{name}: a slab with no key is not flat: {unkeyed:.4} m"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn eight_influences_skin_on_the_gpu_as_on_the_cpu() {
     // (the posed and displacement read-backs are one per process: tests that ask for them take turns)
     let _turn = READBACK_TURN

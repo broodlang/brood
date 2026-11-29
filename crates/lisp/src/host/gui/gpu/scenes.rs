@@ -109,7 +109,9 @@ pub(super) const PRESS_SMOOTH_ITERATIONS: u32 = 4;
 /// ends where it began.
 pub(super) const SKIN_RING_PASSES: u32 = 24;
 
-/// A pressed mesh's relax data (ADR-822), built once from its rest shape.
+/// A pressed mesh's relax data (ADR-822), built once from its rest shape. Its rest offsets and
+/// rest places are written again each frame from the draw's keyed rest (`cs_relax_rest_place`,
+/// `cs_relax_rest_offset`, ADR-856); these are what a draw with no keys gets.
 fn mesh_ring(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh) -> Option<MeshRing> {
     let mut points: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::new();
     let mut reps: Vec<u32> = Vec::new();
@@ -445,7 +447,7 @@ pub(super) struct MeshGpu {
     /// Whether a refused `:carried-by` has been said (once, ADR-846).
     carry_refused: bool,
     /// The relax passes (ADR-822): gather, mask, even, odd, scatter.
-    contact_relax_pipelines: [wgpu::ComputePipeline; 5],
+    contact_relax_pipelines: [wgpu::ComputePipeline; 7],
     /// The press smoothed so it cannot fold her skin (ADR-844): gather, out, back, scatter.
     contact_press_pipelines: [wgpu::ComputePipeline; 4],
     /// the press ring along the skin (ADR-849): spread out, back, mark, lift
@@ -1370,6 +1372,8 @@ impl MeshGpu {
         // (and before it a garment carried by its skin, ADR-846)
         let garment_carry_pipeline = contact_pipeline("cs_garment_carry");
         let contact_relax_pipelines = [
+            contact_pipeline("cs_relax_rest_place"),
+            contact_pipeline("cs_relax_rest_offset"),
             contact_pipeline("cs_relax_gather"),
             contact_pipeline("cs_relax_mask"),
             contact_pipeline("cs_relax_even"),
@@ -2570,7 +2574,8 @@ impl MeshGpu {
                 // scattered back; then the push-out net, a garment's vertices, every other draw
                 // returning at once). Each step: its pipeline, whether it runs by point, and whether
                 // it needs the mesh's rings (skipped for a mesh without)
-                let [gather, mask, even, odd, scatter] = &self.contact_relax_pipelines;
+                let [rest_place, rest_offset, gather, mask, even, odd, scatter] =
+                    &self.contact_relax_pipelines;
                 let [press_gather, press_out, press_back, press_scatter] =
                     &self.contact_press_pipelines;
                 // (`BROOD_GUI_CONTACT_SKIP=relax,smooth,ring`: a diagnostic, those passes left out)
@@ -2578,6 +2583,10 @@ impl MeshGpu {
                 let mut steps: Vec<(&wgpu::ComputePipeline, bool, bool)> =
                     vec![(&self.contact_depth_pipeline, false, false)];
                 if !skipped.relax {
+                    // (the rest the relax keeps, this frame's keyed rest, ADR-856: each point's
+                    // place, then its offset from its ring, which reads its neighbours' places)
+                    steps.push((rest_place, true, true));
+                    steps.push((rest_offset, true, true));
                     steps.push((gather, true, true));
                     steps.push((mask, true, true));
                 }

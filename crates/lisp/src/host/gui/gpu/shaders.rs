@@ -1018,8 +1018,9 @@ fn cs_contact_depth(@builtin(global_invocation_id) id: vec3<u32>) {
 // only eight storage buffers): its indices (the point and vertex counts, each vertex's point, each
 // point's first vertex, each point's ring as `points + 1` offsets, then the rings) and its vec4s
 // (each point at rest: its offset from its ring's centroid along its normal and across its frame's
-// two tangents, its ring's mean edge length; then the frame's work, three a point: as posed with
-// its squeeze mask in w, then two halves relaxed between)
+// two tangents, its ring's mean edge length; each point's rest place; both written again each
+// frame from its KEYED rest, ADR-856; then the frame's work, three a point: as posed with its
+// squeeze mask in w, then two halves relaxed between)
 @group(3) @binding(17) var<storage, read> ring_index: array<u32>;
 @group(3) @binding(18) var<storage, read_write> ring_data: array<vec4<f32>>;
 // each pass moves a squeezed point this share of the way to where its ring puts it
@@ -1071,6 +1072,66 @@ fn ring_posed(point: u32) -> vec3<f32> {
 
 fn ring_carried(point: u32) -> vec3<f32> {
     return safe_normalize(posed_out[(draw.deform.y + ring_rep(point)) * POSED_STRIDE + 1u].xyz);
+}
+
+// a point's place and normal at its KEYED rest (ADR-856): its rest place and normal plus the
+// frame's morph, the shape its keys give it before its bones move it
+fn ring_keyed_rest(point: u32) -> array<vec3<f32>, 2> {
+    let vertex = ring_rep(point);
+    let input = vertex_at(vertex);
+    var position = input.position;
+    var normal = input.normal;
+    if (draw.morph_info.x != 0u) {
+        let at = (draw.morph_info.w + vertex) * 2u;
+        position = position + morphs[at].xyz;
+        normal = normal + morphs[at + 1u].xyz;
+    }
+    return array<vec3<f32>, 2>(position, safe_normalize(normal));
+}
+
+// each point's rest place, this frame's keyed rest (ADR-856): what its ring's edges are measured
+// against and its offset is taken from, so a key's move is part of the shape the relax keeps
+@compute @workgroup_size(64)
+fn cs_relax_rest_place(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = ring_point_count();
+    if (id.x >= count) {
+        return;
+    }
+    ring_data[count + id.x] = vec4<f32>(ring_keyed_rest(id.x)[0], 0.0);
+}
+
+// each point's rest offset from its ring's centroid, along its keyed normal and across the frame
+// its first neighbour makes, and its ring's mean edge: `scenes::mesh_ring`'s, from the keyed rest
+// places (ADR-856; written once from the plain rest at upload, it relaxed a key's move away
+// wherever the bones squeezed it)
+@compute @workgroup_size(64)
+fn cs_relax_rest_offset(@builtin(global_invocation_id) id: vec3<u32>) {
+    let count = ring_point_count();
+    if (id.x >= count) {
+        return;
+    }
+    let start = ring_offset(id.x);
+    let end = ring_offset(id.x + 1u);
+    if (end <= start) {
+        ring_data[id.x] = vec4<f32>(0.0);
+        return;
+    }
+    let here = ring_rest_place(id.x);
+    let normal = ring_keyed_rest(id.x)[1];
+    var centroid = vec3<f32>(0.0);
+    var edges = 0.0;
+    for (var slot = start; slot < end; slot = slot + 1u) {
+        let there = ring_rest_place(ring_neighbour(slot));
+        centroid = centroid + there;
+        edges = edges + length(there - here);
+    }
+    let size = f32(end - start);
+    centroid = centroid / size;
+    let toward = ring_rest_place(ring_neighbour(start)) - here;
+    let tangent = safe_normalize(toward - normal * dot(toward, normal));
+    let other = cross(normal, tangent);
+    let offset = here - centroid;
+    ring_data[id.x] = vec4<f32>(dot(offset, normal), dot(offset, tangent), dot(offset, other), edges / size);
 }
 
 // each point as posed, into the work and its first half
