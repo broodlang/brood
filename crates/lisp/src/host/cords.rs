@@ -289,6 +289,12 @@ pub fn cord_solved(
             points[k] = add(point, scale(toward, moved / distance));
         }
         for (k, point) in points.iter_mut().enumerate() {
+            // (an end given where the piece it is sewn to is drawn stays on it: cleared of her
+            // skin it stood 2 to 12 mm off the cup's corner as she moved, the back cord parted from
+            // the cups; an end her skin carries is cleared, lying on her as a string does)
+            if (k == 0 && ends[0].is_some()) || (k == last && ends[1].is_some()) {
+                continue;
+            }
             *point = match (skin, cord.skin.as_ref()) {
                 (Some(posed), Some(kept)) => {
                     out_of_skin(*point, posed, kept.near.get(k).unwrap_or(&none), constants)
@@ -1001,6 +1007,54 @@ mod tests {
         assert_eq!(points[0], start, "the given start");
         assert_eq!(points[4], cord.rest[4], "the end left to its skin");
         assert!(points[1][1] > 0.0, "the cord drawn toward the moved start");
+    }
+
+    #[test]
+    fn a_given_end_inside_a_sphere_stays_on_its_pin_and_a_carried_one_is_cleared() {
+        // (an end sewn to a piece stays where the piece is drawn: cleared, the bikini's back cord
+        // stood off the cups' corners 2 to 12 mm, womanblend 2026-11-29)
+        let sphere = Sphere {
+            centre: [0.0, -0.005, 0.0],
+            radius: 0.01,
+            skin: vec![(0, 1.0)],
+            deltas: Vec::new(),
+            pivot: None,
+        };
+        let mut near = vec![Vec::new(); 5];
+        near[0] = vec![0];
+        let cord = straight(5, vec![sphere], near);
+        let start = [0.0, 0.0, 0.0];
+        let (pinned, _) = &cords_solved(
+            std::slice::from_ref(&cord),
+            &[None],
+            &[None],
+            &[IDENTITY],
+            &[IDENTITY],
+            &[],
+            &[[Some(start), None]],
+            None,
+            &constants(),
+        )[0];
+        assert_eq!(
+            pinned[0], start,
+            "the given end on its pin, inside the sphere"
+        );
+        let (carried, _) = &cords_solved(
+            std::slice::from_ref(&cord),
+            &[None],
+            &[None],
+            &[IDENTITY],
+            &[IDENTITY],
+            &[],
+            &[],
+            None,
+            &constants(),
+        )[0];
+        let distance = length(subtract(carried[0], [0.0, -0.005, 0.0]));
+        assert!(
+            (distance - 0.0119).abs() < 1e-9,
+            "the end its skin carries, cleared: {distance}"
+        );
     }
 
     #[test]
