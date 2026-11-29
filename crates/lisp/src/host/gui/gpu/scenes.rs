@@ -2629,7 +2629,9 @@ impl MeshGpu {
                 }
                 // (a garment carried by its skin, every draw's own passes done, ADR-846)
                 steps.push((&self.garment_carry_pipeline, false, false));
-                steps.push((&self.garment_push_out_pipeline, false, false));
+                if !skipped.push {
+                    steps.push((&self.garment_push_out_pipeline, false, false));
+                }
                 for (pipeline, by_point, needs_ring) in steps.iter() {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
@@ -3706,6 +3708,7 @@ struct ContactSkips {
     relax: bool,
     smooth: bool,
     ring: bool,
+    push: bool,
 }
 
 /// `BROOD_GUI_CONTACT_SKIP=relax,smooth,ring` read once: which of the press's passes to leave out.
@@ -3718,6 +3721,7 @@ fn contact_skips() -> ContactSkips {
             relax: names.contains(&"relax"),
             smooth: names.contains(&"smooth"),
             ring: names.contains(&"ring"),
+            push: names.contains(&"push"),
         }
     })
 }
