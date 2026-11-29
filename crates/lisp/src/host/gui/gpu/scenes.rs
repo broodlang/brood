@@ -2585,8 +2585,10 @@ impl MeshGpu {
                 if !skipped.relax {
                     // (the rest the relax keeps, this frame's keyed rest, ADR-856: each point's
                     // place, then its offset from its ring, which reads its neighbours' places)
-                    steps.push((rest_place, true, true));
-                    steps.push((rest_offset, true, true));
+                    if !skipped.keyed {
+                        steps.push((rest_place, true, true));
+                        steps.push((rest_offset, true, true));
+                    }
                     steps.push((gather, true, true));
                     steps.push((mask, true, true));
                 }
@@ -3715,9 +3717,12 @@ struct ContactSkips {
     relax: bool,
     smooth: bool,
     ring: bool,
+    /// The relax's keyed rest (ADR-856) left out: it keeps the rest the mesh was uploaded with.
+    keyed: bool,
 }
 
-/// `BROOD_GUI_CONTACT_SKIP=relax,smooth,ring` read once: which of the press's passes to leave out.
+/// `BROOD_GUI_CONTACT_SKIP=relax,smooth,ring,keyed` read once: which of the press's passes to
+/// leave out.
 fn contact_skips() -> ContactSkips {
     static SKIPS: std::sync::OnceLock<ContactSkips> = std::sync::OnceLock::new();
     *SKIPS.get_or_init(|| {
@@ -3727,6 +3732,7 @@ fn contact_skips() -> ContactSkips {
             relax: names.contains(&"relax"),
             smooth: names.contains(&"smooth"),
             ring: names.contains(&"ring"),
+            keyed: names.contains(&"keyed"),
         }
     })
 }
