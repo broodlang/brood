@@ -149,7 +149,36 @@ come from `*module-files*`).
 
 ;; One file's part of the staleness key.
 (defn- stamp-of (f)
-  (if (file/exists? f) (str f ":" (file/size f) ":" (file/mtime f)) (str f ":missing")))
+  (stamp-at f (file/mtime f)))
+
+;; `f`'s stamp with the mtime already read (nil: the file is missing).
+(defn- stamp-at (f mtime)
+  (if mtime (str f ":" (file/size f) ":" mtime) (str f ":missing")))
+
+;; Each of `files`' stamps, as `{path stamp}`.
+(defn- file-stamps (files)
+  (fold files {} (fn (m f) (%map-assoc m f (stamp-of f)))))
+
+;; The source and dependency files as a build is about to read them: `:stamps` `{path stamp}`,
+;; what its image may claim and nothing later (compared again before the write), and `:mtimes`
+;; `{path mtime}` from the same look, what the process may say it holds
+;; (`project/note-image-current`).
+(defn- read-files (files)
+  (fold (append files (project-dep-module-files))
+    {:stamps {} :mtimes {}}
+    (fn (acc f)
+      (let (mtime (file/mtime f))
+        {:stamps (%map-assoc (get acc :stamps) f (stamp-at f mtime))
+         :mtimes (%map-assoc (get acc :mtimes) f (or mtime 0))}))))
+
+;; Only the stamps of `read-files`, for a comparison.
+(defn- read-stamps (files)
+  (get (read-files files) :stamps))
+
+;; The files whose stamps differ between `a` and `b` (one added or removed included), sorted.
+(defn- stamps-moved (a b)
+  (sort (seq/filter (seq/distinct (append (keys a) (keys b)))
+          (fn (f) (not (= (get a f) (get b f)))))))
 
 ;; The part of the staleness key a partial rebuild cannot work around (ADR-419): the build, the
 ;; contract mode, and the dependency and included files. When it moved, every section may be
@@ -441,7 +470,7 @@ permanent rather than transient.
         (map (sort (keys kept))
           (fn (k) (let ([off len] (get kept k)) [k [:copy off len]])))))))
 
-(defn write-image (root:string before:any &optional reloaded:any kept:any -> any)
+(defn write-image (root:string before:any &optional reloaded:any kept:any read:any -> any)
   "Snapshot the bindings this project load produced into `root`'s image, grouped into
 per-module sections. `before` is the `(reflect/global-names)` list captured *before* the sources
 were loaded. Returns the entry count. Written from a scope in which registrations owned by
@@ -456,21 +485,44 @@ in the image now on disk: those are copied byte for byte rather than re-encoded,
 the rebuild did not touch need not be materialised to be written again. Beside the image goes
 the record the next partial rebuild reads.
 
+`read` is the source and dependency files' stamps as this build was about to read them
+(`read-stamps`). When any file's stamp has moved since — edited, added or removed while the
+build ran — no image is written, the moved files are named on stderr, and the result is nil:
+an image stamped at the write would carry the new file's stamp beside bindings made from the
+old text, and every later run would believe it fresh (womanblend, 2026-11-27). Nil `read`
+checks nothing.
+
     (project-image/write-image \"/path/to/proj\" before)   ;~> 5310 — entries written to /path/to/proj/.brood/image-<slot>.bin"
   (let (dir (path/dirname (image-path root)))
     (when (not (file/dir? dir)) (file/mkdir dir))
     ;; Before the fingerprint below, which reads this list back.
     (file/spit (slot-file root ".includes")
       (string/join (%included-files) "\n"))
+    ;; The fingerprint and the record's stamps are taken ONCE, here, before the check: a file
+    ;; edited after the check, while the image is written, then leaves them older than the
+    ;; file, which the next run sees as stale, never the other way round.
     (let (fp (project-image-fingerprint root)
-          previous (if reloaded (read-modules-record root) nil)
-          regs (stdimage/registrations-by-module)
-          n (%isolate (fn ()
-                        (image-prune-foreign-registrations regs)
-                        (%image-write (image-path root) (project-partial-sections before kept) fp))))
-      (write-modules-record! root fp regs reloaded previous)
-      (prune-image-slots root)
-      n)))
+          sources (sorted-source-files root)
+          stamps (file-stamps sources)
+          moved (if read (stamps-moved read (read-stamps sources)) nil))
+      (if (not (empty? moved))
+        (do
+          (io/puts (str "note: "
+                     (string/join moved ", ")
+                     " changed while the project was loading: no image written, so the next"
+                     " run loads it again")
+            :to *err*)
+          nil)
+        (let (previous (if reloaded (read-modules-record root) nil)
+              regs (stdimage/registrations-by-module)
+              n (%isolate (fn ()
+                            (image-prune-foreign-registrations regs)
+                            (%image-write (image-path root)
+                              (project-partial-sections before kept)
+                              fp))))
+          (write-modules-record! root fp stamps regs reloaded previous)
+          (prune-image-slots root)
+          n)))))
 
 ;; The registrations each project or dependency module's load wrote, as `module -> [[registry
 ;; key-path] …]` — what a partial rebuild removes before that module loads again, so an entry
@@ -518,7 +570,7 @@ the record the next partial rebuild reads.
 
 ;; Best-effort, like the image: a record that cannot be written costs the next edit a full
 ;; rebuild, never a wrong answer.
-(defn- write-modules-record! (root fp regs reloaded previous)
+(defn- write-modules-record! (root fp stamps regs reloaded previous)
   ;; check-allow :discarded-catch — a best-effort cache write: the next edit rebuilds whole
   (check-allow :discarded-catch
     (try
@@ -528,9 +580,8 @@ the record the next partial rebuild reads.
         (pr-str
           {:fingerprint fp
            :global (image-global-key)
-           :files (fold (sorted-source-files root)
-                    {}
-                    (fn (m f) (%map-assoc m f (stamp-of f))))
+           ;; the stamps the image's fingerprint was taken with, not a later look
+           :files stamps
            :owners (project-module-owners regs reloaded previous)
            ;; the registries the root section carries — see `project-redeclare-registries!`
            :registries (seq/filter (%registry-names)
@@ -864,6 +915,9 @@ program's and the LSP's protocol channel stays clean.
     (project-image/load-sources-cached \"/path/to/proj\")   ;~> the project loaded, from its image when current, else from source (writing a new image)"
   (let (t-a (os/now-ns)
         files (sorted-source-files root)
+        ;; the files as this run is about to read them, BEFORE the fingerprint: an edit
+        ;; between the two then makes the run believe less, never more
+        read (read-files files)
         t-b (os/now-ns)
         fp (fingerprint-of files)
         t-c (os/now-ns)
@@ -876,7 +930,11 @@ program's and the LSP's protocol channel stays clean.
                     ;; whole project. `nest run` uses `setup-lazy-image` instead. The image
                     ;; holds exactly the files its fingerprint was taken over, so a long-lived
                     ;; image (the LSP, `nest mcp`) can ask `project/reload-changed` later.
-                    else (do (materialize-all) (project/note-image-current files) n)))
+                    else
+                      (do
+                        (materialize-all)
+                        (project/note-image-current files (get read :mtimes))
+                        n)))
               else nil)
         t-d (os/now-ns)
         _ (when (os/env "BROOD_IMAGE_TRACE")
@@ -901,19 +959,24 @@ program's and the LSP's protocol channel stays clean.
           (if partial
             ;; a partial rebuild leaves the image current for every file: the edited ones
             ;; reloaded from source, the rest restored as their fingerprint took them
-            (let (result (project-report-partial root name partial before started))
-              (project/note-image-current files)
+            (let (result (project-report-partial root
+                           name
+                           partial
+                           before
+                           started
+                           (get read :stamps)))
+              (project/note-image-current files (get read :mtimes))
               result)
-            (project-build-whole root opts files name started before))))))
+            (project-build-whole root opts files name started before (get read :stamps)))))))
 
 ;; The partial rebuild's tail: write the image again and say what was reloaded.
-(defn- project-report-partial (root name partial before started)
+(defn- project-report-partial (root name partial before started read)
   (let (reloaded (get partial :reloaded)
         t-load (math/quot (- (os/now-ns) started) 1000000)
         ;; check-allow :discarded-catch — best-effort, as on a whole build: the next edit rebuilds whole
         wrote (check-allow :discarded-catch
                 (try
-                  (write-image root before reloaded (get partial :kept))
+                  (write-image root before reloaded (get partial :kept) read)
                   (catch _ nil)))
         t-all (math/quot (- (os/now-ns) started) 1000000)
         n (count reloaded))
@@ -929,7 +992,7 @@ program's and the LSP's protocol channel stays clean.
       :to *err*)
     nil))
 
-(defn- project-build-whole (root opts files name started before)
+(defn- project-build-whole (root opts files name started before read)
   (let (n (count files)
         _ (io/puts (str "Building " name " (" n " file" (if (= n 1) "" "s") ")") :to *err*)
         _ (/apply project/load-sources (cons root opts))
@@ -942,7 +1005,7 @@ program's and the LSP's protocol channel stays clean.
         wrote (cond
                 (image-usable?)
                   (try
-                    (write-image root before)
+                    (write-image root before nil nil read)
                     (catch e
                       ;; No once-per-key guard needed: this is the cold path, which
                       ;; already prints Building/Built exactly once per build.
