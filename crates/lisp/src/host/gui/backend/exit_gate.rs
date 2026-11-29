@@ -106,11 +106,20 @@ pub(crate) fn close_at_exit() {
         unsafe {
             libc::atexit(close_gate);
         }
+        eprintln!("brood gui trace: exit gate registered");
     });
 }
 
 #[cfg(feature = "gui-gpu")]
 extern "C" fn close_gate() {
+    // SAFETY: a plain write to stderr.
+    unsafe {
+        libc::write(
+            2,
+            b"brood gui trace: exit gate shutting\n".as_ptr().cast(),
+            36,
+        )
+    };
     // Bounded: an event blocked on something the exit stopped would hold the exit for ever.
     if !EXIT_GATE.shut(EVENT_IN_HAND_WAIT) {
         eprintln!(

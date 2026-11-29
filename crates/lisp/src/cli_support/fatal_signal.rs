@@ -433,6 +433,8 @@ mod unix {
         mkdirs: Vec<CString>,
         /// The record's path.
         file: CString,
+        /// The stack dump's path, beside the record (`crash-<pid>.stack`).
+        stack_file: CString,
         /// The record's fixed fields, ` :pid N :version "…" …`, ready to copy.
         fixed: Vec<u8>,
         /// The handler each fatal signal had before ours, by the index in [`FATAL`].
@@ -489,6 +491,10 @@ mod unix {
         let Some(file) = cstring(&dir.join(format!("crash-{pid}.blsp"))) else {
             return;
         };
+        let Some(stack_file) = cstring(&dir.join(format!("crash-{pid}.stack"))) else {
+            return;
+        };
+        stack_dump::prime();
         let argv: Vec<String> = std::env::args_os()
             .take(8)
             .map(|argument| super::literal_safe(&argument.to_string_lossy(), 200))
@@ -525,6 +531,7 @@ mod unix {
             dir: dir.to_string_lossy().into_owned(),
             mkdirs,
             file,
+            stack_file,
             fixed,
             prior,
         };
@@ -708,10 +715,114 @@ mod unix {
         }
     }
 
+    /// The faulting thread's stack, written beside the record: the registers the kernel saved
+    /// at the fault, glibc's unwind of the stack (`backtrace_symbols_fd`: no allocation once
+    /// `prime` has loaded the unwinder), the raw words above the faulting stack pointer (frames
+    /// in a driver without unwind tables are found among them), and `/proc/self/maps` to place
+    /// every address in its library. Async-signal-safe after `prime`.
+    mod stack_dump {
+        unsafe extern "C" {
+            fn backtrace(buffer: *mut *mut libc::c_void, size: libc::c_int) -> libc::c_int;
+            fn backtrace_symbols_fd(
+                buffer: *const *mut libc::c_void,
+                size: libc::c_int,
+                fd: libc::c_int,
+            );
+        }
+
+        /// The first `backtrace` dlopens libgcc_s, which allocates: done at startup, never
+        /// first in the handler.
+        pub(super) fn prime() {
+            let mut frames = [std::ptr::null_mut::<libc::c_void>(); 4];
+            // SAFETY: writes at most 4 pointers into a 4-pointer buffer.
+            unsafe { backtrace(frames.as_mut_ptr(), 4) };
+        }
+
+        unsafe fn put_hex(fd: libc::c_int, value: u64) {
+            let mut digits = [0u8; 18];
+            digits[0] = b'0';
+            digits[1] = b'x';
+            for (index, slot) in digits[2..].iter_mut().enumerate() {
+                let nibble = (value >> ((15 - index) * 4)) & 0xf;
+                *slot = b"0123456789abcdef"[nibble as usize];
+            }
+            // SAFETY: async-signal-safe write of a stack buffer.
+            unsafe { super::write_all(fd, &digits) };
+        }
+
+        pub(super) unsafe fn write(path: &std::ffi::CStr, context: *mut libc::c_void) {
+            // SAFETY: only open/write/read/close over a path made at startup, the kernel's
+            // ucontext for this signal, and memory at the faulting stack pointer, which is the
+            // thread's live stack (read at most 4 KiB up, never past what was mapped as stack:
+            // a stack's top is far above its pointer in a running thread).
+            unsafe {
+                let fd = libc::open(
+                    path.as_ptr(),
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
+                    0o600 as libc::c_uint,
+                );
+                if fd < 0 {
+                    return;
+                }
+                let mut stack_pointer = 0u64;
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                if !context.is_null() {
+                    let gregs = &(*(context as *const libc::ucontext_t)).uc_mcontext.gregs;
+                    for (name, register) in [
+                        (&b"rip "[..], libc::REG_RIP),
+                        (b"rsp ", libc::REG_RSP),
+                        (b"rbp ", libc::REG_RBP),
+                        (b"rax ", libc::REG_RAX),
+                        (b"rbx ", libc::REG_RBX),
+                        (b"rcx ", libc::REG_RCX),
+                        (b"rdx ", libc::REG_RDX),
+                        (b"rsi ", libc::REG_RSI),
+                        (b"rdi ", libc::REG_RDI),
+                    ] {
+                        super::write_all(fd, name);
+                        put_hex(fd, gregs[register as usize] as u64);
+                        super::write_all(fd, b"\n");
+                    }
+                    stack_pointer = gregs[libc::REG_RSP as usize] as u64;
+                }
+                super::write_all(fd, b"--- backtrace\n");
+                let mut frames = [std::ptr::null_mut::<libc::c_void>(); 64];
+                let count = backtrace(frames.as_mut_ptr(), 64);
+                backtrace_symbols_fd(frames.as_ptr(), count, fd);
+                super::write_all(fd, b"--- maps\n");
+                let maps = libc::open(
+                    c"/proc/self/maps".as_ptr(),
+                    libc::O_RDONLY | libc::O_CLOEXEC,
+                );
+                if maps >= 0 {
+                    let mut chunk = [0u8; 512];
+                    loop {
+                        let read = libc::read(maps, chunk.as_mut_ptr().cast(), chunk.len());
+                        if read <= 0 {
+                            break;
+                        }
+                        super::write_all(fd, &chunk[..read as usize]);
+                    }
+                    libc::close(maps);
+                }
+                // last: a bad stack pointer faults here, after everything else is written
+                super::write_all(fd, b"--- stack words from rsp\n");
+                if stack_pointer != 0 {
+                    let words = stack_pointer as *const u64;
+                    for index in 0..512 {
+                        put_hex(fd, std::ptr::read_volatile(words.add(index)));
+                        super::write_all(fd, if index % 4 == 3 { b"\n" } else { b" " });
+                    }
+                }
+                libc::close(fd);
+            }
+        }
+    }
+
     extern "C" fn handler(
         signal: libc::c_int,
         info: *mut libc::siginfo_t,
-        _context: *mut libc::c_void,
+        context: *mut libc::c_void,
     ) {
         let Some(prepared) = prepared() else {
             return;
@@ -720,29 +831,8 @@ mod unix {
         // was written before the handler was installed.
         unsafe {
             if !WRITTEN.swap(true, Ordering::SeqCst) {
-                let record = compose(prepared, signal, info);
-                for dir in &prepared.mkdirs {
-                    libc::mkdir(dir.as_ptr(), 0o700);
-                }
-                let fd = libc::open(
-                    prepared.file.as_ptr(),
-                    libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
-                    0o600 as libc::c_uint,
-                );
-                if fd >= 0 {
-                    write_all(fd, &record.bytes[..record.len]);
-                    libc::close(fd);
-                    write_all(2, b"brood: fatal ");
-                    write_all(2, signal_name(signal));
-                    write_all(2, b"; crash record written to ");
-                    write_all(2, prepared.file.as_bytes());
-                    write_all(2, b"\n");
-                }
-                if let Some(code) = super::current_foreign_code()
-                    && let Some(crash_file) = &code.crash_file
-                {
-                    write_crash_file(crash_file, signal);
-                }
+                write_record(prepared, signal, info);
+                stack_dump::write(&prepared.stack_file, context);
             }
             // Give the signal back. A fault (si_code > 0) re-raises itself when the handler
             // returns, so the prior handler (Rust's stack-overflow check) sees it as it would
@@ -757,6 +847,38 @@ mod unix {
                 libc::raise(signal);
             } else {
                 libc::sigaction(signal, &prepared.prior[index], std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// The record and the foreign code's crash file, in a frame of their own: the record's
+    /// buffer is off the small signal stack again before the unwinder runs.
+    #[inline(never)]
+    unsafe fn write_record(prepared: &Prepared, signal: libc::c_int, info: *mut libc::siginfo_t) {
+        // SAFETY: the async-signal-safe calls the record has always made.
+        unsafe {
+            let record = compose(prepared, signal, info);
+            for dir in &prepared.mkdirs {
+                libc::mkdir(dir.as_ptr(), 0o700);
+            }
+            let fd = libc::open(
+                prepared.file.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            );
+            if fd >= 0 {
+                write_all(fd, &record.bytes[..record.len]);
+                libc::close(fd);
+                write_all(2, b"brood: fatal ");
+                write_all(2, signal_name(signal));
+                write_all(2, b"; crash record written to ");
+                write_all(2, prepared.file.as_bytes());
+                write_all(2, b"\n");
+            }
+            if let Some(code) = super::current_foreign_code()
+                && let Some(crash_file) = &code.crash_file
+            {
+                write_crash_file(crash_file, signal);
             }
         }
     }
