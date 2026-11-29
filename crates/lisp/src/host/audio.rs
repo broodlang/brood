@@ -407,26 +407,60 @@ mod backend {
     /// late; 20 ms is still far from an underrun on a desktop's mixer thread.
     const BUFFER_MS: u32 = 20;
 
+    /// What the output stream reports while it plays. An underrun or overrun (cpal's `Xrun`)
+    /// is not said: at a program's start, while the first frames load, the mixer can run dry
+    /// once or twice, and the line it printed (rodio's default callback) told the user of a
+    /// glitch nobody heard (womanblend, 2026-11-29). Any other stream error is still said.
+    fn stream_error(error: rodio::cpal::Error) {
+        if error.kind() == rodio::cpal::ErrorKind::Xrun {
+            return;
+        }
+        eprintln!("audio stream error: {error}");
+    }
+
     /// The default output device, opened with a `BUFFER_MS` buffer — or, should the
-    /// device refuse that, however rodio opens it by default (its own buffer, another
-    /// configuration, another device).
+    /// device refuse that, as rodio's `open_default_sink` opens one (its own buffer, another
+    /// configuration, another device), every way with `stream_error` for the stream's errors.
     fn open_sink() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
         use rodio::cpal::traits::{DeviceTrait, HostTrait};
-        let low_latency = rodio::cpal::default_host()
-            .default_output_device()
-            .and_then(|device| {
-                let rate = device.default_output_config().ok()?.sample_rate();
-                let frames = (rate * BUFFER_MS / 1000).next_power_of_two();
-                DeviceSinkBuilder::from_device(device)
-                    .ok()?
-                    .with_buffer_size(rodio::cpal::BufferSize::Fixed(frames))
-                    .open_stream()
-                    .ok()
-            });
-        match low_latency {
-            Some(sink) => Ok(sink),
-            None => DeviceSinkBuilder::open_default_sink(),
+        let host = rodio::cpal::default_host();
+        let low_latency = host.default_output_device().and_then(|device| {
+            let rate = device.default_output_config().ok()?.sample_rate();
+            let frames = (rate * BUFFER_MS / 1000).next_power_of_two();
+            DeviceSinkBuilder::from_device(device)
+                .ok()?
+                .with_buffer_size(rodio::cpal::BufferSize::Fixed(frames))
+                .with_error_callback(stream_error)
+                .open_stream()
+                .ok()
+        });
+        if let Some(sink) = low_latency {
+            return Ok(sink);
         }
+        DeviceSinkBuilder::from_default_device()
+            .and_then(|builder| builder.with_error_callback(stream_error).open_stream())
+            .or_else(|original| {
+                // another device, as rodio's own fallback picks one: any but a null sink
+                let Ok(devices) = host.output_devices() else {
+                    return Err(original);
+                };
+                devices
+                    .filter(|device| {
+                        device.description().is_ok_and(|description| {
+                            description.driver().is_some_and(|driver| driver != "null")
+                        })
+                    })
+                    .find_map(|device| {
+                        DeviceSinkBuilder::from_device(device)
+                            .and_then(|builder| {
+                                builder
+                                    .with_error_callback(stream_error)
+                                    .open_sink_or_fallback()
+                            })
+                            .ok()
+                    })
+                    .ok_or(original)
+            })
     }
 
     fn sender() -> Option<&'static Sender<Cmd>> {
