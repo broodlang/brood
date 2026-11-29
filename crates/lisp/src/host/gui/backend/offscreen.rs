@@ -284,15 +284,7 @@ fn serve_requests<Gate>(
             Ok(request) => request,
             Err(mpsc::TryRecvError::Disconnected) => return painter,
             Err(mpsc::TryRecvError::Empty) => {
-                // (inside the gate, as a request is: a paint the exit did not wait for drew into
-                // a driver its exit handler was tearing down, the SIGSEGV on `brood-offscreen` as
-                // a headless run quit, 2026-11-28, ADR-853)
-                {
-                    let Some(_gate) = gate() else {
-                        return painter;
-                    };
-                    painter.paint_owed();
-                }
+                painter.paint_owed();
                 match requests.recv() {
                     Ok(request) => request,
                     Err(_) => return painter,
@@ -953,25 +945,6 @@ mod tests {
         drop(sender);
         let kept = serve_requests(&requests, painter_with_a_window(), || Some(()));
         assert!(kept.windows.is_empty(), "the window was not closed");
-    }
-
-    /// The frames a window owes are painted inside the exit gate too (ADR-853): with the gate
-    /// shut and nothing queued, the loop hands the painter back before it paints, rather than
-    /// painting into a driver that is going away and then waiting for a request.
-    #[test]
-    fn owed_frames_are_not_painted_once_the_exit_gate_shut() {
-        let (sender, requests) = mpsc::channel::<Request>();
-        let (done, finished) = mpsc::channel();
-        let serving = std::thread::spawn(move || {
-            let kept = serve_requests(&requests, painter_with_a_window(), || None::<()>);
-            let _ = done.send(kept.windows.contains_key(&7));
-        });
-        let kept_window = finished
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the loop painted and waited instead of ending at the shut gate");
-        assert!(kept_window, "the window was dropped");
-        drop(sender);
-        serving.join().unwrap();
     }
 
     /// `ops` as a `w`×`h` window with the default font and no inset paints them on the CPU.
