@@ -144,6 +144,11 @@ fn the_mesh_shader_validates() {
     // vec4 a contact), and both loops bounded by it — the WGSL spells them as literals
     use crate::host::gui::mesh::MAX_CONTACTS;
     assert!(MESH_SRC.contains(&format!("shapes: array<vec4<f32>, {}>", MAX_CONTACTS * 6)));
+    // ADR-846: the garment carry's reach is the CPU's, so a game modelling the carry
+    // (`gui/garment-carry`) reads the shader's own numbers
+    use crate::host::gui::mesh::{GARMENT_CARRY_FAR, GARMENT_CARRY_NEAR};
+    assert!(MESH_SRC.contains(&format!("const CARRY_NEAR: f32 = {GARMENT_CARRY_NEAR:?};")));
+    assert!(MESH_SRC.contains(&format!("const CARRY_FAR: f32 = {GARMENT_CARRY_FAR:?};")));
     // (and one word more: the push-out net's count after the depths, ADR-839)
     assert!(MESH_SRC.contains(&format!(
         "contact_depths: array<atomic<u32>, {}>",

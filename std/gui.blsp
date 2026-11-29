@@ -140,6 +140,12 @@
     (vector? (gui/scene-gpu-times))   ;=> true"
   (%gui-scene-gpu-times))
 
+(defn garment-carry ()
+  "The garment carry's reach (ADR-846) as the GPU uses it: `{:near m :far m}`. A `:garment` draw's vertex is carried wholly by the pressed skin it lies on within `:near` metres of that skin as skinned, not at all past `:far`, smoothly between. The mesh shader's own numbers, for a game that models the carry on the CPU (a clip probe), so the two never part.
+
+    (get (gui/garment-carry) :near)   ;=> 0.008"
+  (%gui-garment-carry))
+
 (defn scene-push-outs ()
   "How many garment vertices the push-out net moved out of her skin on recent frames, oldest first (at most 256): a `:garment` draw's vertices found inside a `:garment` contact (her skin's spheres and capsules), counted on the GPU and read back a frame or two later. A safety net, never the fit: every count above 0 is a fault in the garment's build, for the clip probe and the gate. Empty where nothing counts: the CPU painter, a scene with no garment (ADR-839).
 

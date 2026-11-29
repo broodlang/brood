@@ -3768,6 +3768,16 @@ pub(in crate::builtins) fn gui_scene_positions(
     ]))
 }
 
+/// `(%gui-garment-carry)` — the garment carry's reach (ADR-846): `{:near m :far m}`, the mesh
+/// shader's own `CARRY_NEAR` / `CARRY_FAR`.
+pub(in crate::builtins) fn gui_garment_carry(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    use crate::host::gui::mesh::{GARMENT_CARRY_FAR, GARMENT_CARRY_NEAR};
+    Ok(heap.map_from_pairs(vec![
+        (value::kw("near"), Value::float(GARMENT_CARRY_NEAR)),
+        (value::kw("far"), Value::float(GARMENT_CARRY_FAR)),
+    ]))
+}
+
 /// `(%gui-scene-push-outs)` — how many garment vertices the push-out net moved on recent frames
 /// (ADR-839), oldest first.
 pub(in crate::builtins) fn gui_scene_push_outs(
