@@ -930,6 +930,21 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; diffuse ambient is the albedo times Ramamoorthi and Hanrahan's cosine-convolved irradiance
 ;; over π, in place of :sky/:ground (and what glossy surfaces reflect, below). A uniform radiance L is
 ;; L00 = 3.5449·L (2√π·L), the rest 0 — the same as `:sky L :ground L`.
+;; BOUNCED LIGHT (ADR-861): `:probes {:origin [x y z] :spacing [sx sy sz] :counts [nx ny nz]
+;; :sh numbers :bias m :reach [x0 y0 z0 x1 y1 z1]}` lights a room by where a surface stands, not
+;; only which way it faces: a grid of nx·ny·nz probes (at most 8192), probe `x + nx (y + ny z)`
+;; at origin + (x y z) × spacing, each nine coefficients in `:ambient-sh`'s order and basis,
+;; r g b each (`:sh`: nx·ny·nz × 27 numbers, a vector or little-endian f32 bytes). A surface
+;; inside `:reach` (default: the probes' box grown by half a spacing) takes, in place of the
+;; scene's ambient, the eight probes round it moved `:bias` metres (0.1) along its normal, each
+;; by its trilinear share times DDGI's back-face weight ((n · toward it + 1) / 2)² + 0.2, so a
+;; probe behind a wall counts a fifth of one in front; its diffuse ambient, its sheen's and its
+;; reflections of the surroundings read them. Outside the reach the scene's `:ambient-sh` (or
+;; :sky/:ground) lights as before. A game bakes the probes itself (rays against its room, the
+;; sun and sky through its openings, a bounce or two off its surfaces) and hands the same value
+;; frame after frame between bakes: the card is written only when the numbers change. Refused
+;; when malformed (the key and the count it wanted named). The GPU painter's alone: the CPU
+;; painter draws `:ambient-sh`, so give it a fair one beside the probes (their mean).
 ;;
 ;; REFLECTIONS (ADR-795). Every surface but :hair and :strands reflects its surroundings, a
 ;; specular lobe at a time: the ambient light's radiance along the reflection of the view (the
@@ -1020,7 +1035,7 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; an object touches, wide far from it, up to `:softness` (32 texels by default with a size). A
 ;; 0.4 m lamp 1.5 m away gives about half a centimetre of penumbra under a nose and 25 cm on
 ;; a wall a metre behind the figure. With neither, the 3×3 filter as before.
-;; A malformed light, an unknown key, a malformed `:ambient-sh` or `:lobes`, or too many
+;; A malformed light, an unknown key, a malformed `:ambient-sh`, `:probes` or `:lobes`, or too many
 ;; lights or shadows is an error, raised by the gui/draw (or gui/render-frame) that carries it.
 ;; A light's `:shape`, a scene's `:emitters` and a material's `:coat` are refused when
 ;; malformed (a shape without its `:size`, `:angle` or `:extent`, a `:rect` on a point or
