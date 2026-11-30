@@ -1207,17 +1207,24 @@ fn hair_covers_and_shines_on_the_gpu_as_on_the_cpu() {
     };
     let meshes = |handle: u32| (handle == 1).then(|| card.clone());
     let centre = ((64 * side + 64) * 4) as usize;
+    // a byte as light, and whether `half` is half the light of `whole` (within 4 %): coverage
+    // mixes light since ADR-859, so half covered over black is half the light, not half the byte
+    let light = |byte: i32| crate::host::gui::mesh::srgb_to_linear(byte as f32 / 255.0);
+    let halved = |half: i32, whole: i32| (light(half) * 2.0 / light(whole) - 1.0).abs() < 0.04;
     let mut cases = Vec::new();
     for opacity in [0.5f32, 1.0] {
         scene.draws = vec![hair(opacity)];
         let (_, _, cpu) = rasterize(&scene, &meshes, &|_| None);
-        // straight alpha over black, as the GPU frame shows it
-        let red = i32::from(cpu[centre]) * i32::from(cpu[centre + 3]) / 255;
+        // straight alpha over black, laid as the GPU frame lays a scene, in linear light
+        let red = (crate::host::gui::mesh::linear_to_srgb(
+            light(i32::from(cpu[centre])) * f32::from(cpu[centre + 3]) / 255.0,
+        ) * 255.0)
+            .round() as i32;
         cases.push((opacity, scene.clone(), red));
     }
     assert!(
-        cases[0].2 * 2 < cases[1].2 + 8 && cases[0].2 * 2 > cases[1].2 - 8,
-        "half covered is half as bright over black: {} against {}",
+        halved(cases[0].2, cases[1].2),
+        "half covered is half the light over black: {} against {}",
         cases[0].2,
         cases[1].2
     );
@@ -1245,15 +1252,15 @@ fn hair_covers_and_shines_on_the_gpu_as_on_the_cpu() {
             eprintln!("{name}: hair at opacity {opacity}: cpu {cpu_red} gpu {gpu_red}");
             gpu_reds.push(gpu_red);
         }
-        // the GPU covers as the CPU does: half covered is half as bright over black, and fully
+        // the GPU covers as the CPU does: half covered is half the light over black, and fully
         // covered it is lit. (Not the CPU's value itself: the GPU's tone curve is on luminance
         // since ADR-830, the frozen CPU painter's on each channel, so a bright saturated colour
         // differs by design: 255 against 242 here)
         if let [half, whole] = gpu_reds[..]
-            && (half * 2 >= whole + 8 || half * 2 <= whole - 8 || whole < 128)
+            && (!halved(half, whole) || whole < 128)
         {
             failures.push(format!(
-                "{name}: half covered {half} against whole {whole} (half as bright, lit)"
+                "{name}: half covered {half} against whole {whole} (half the light, lit)"
             ));
         }
     }
