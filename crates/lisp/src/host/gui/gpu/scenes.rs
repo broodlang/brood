@@ -78,26 +78,172 @@ pub(super) struct GpuMesh {
     /// Whether it has a softness of its own (the ring and the press read it), and a garment cover.
     has_softness: bool,
     has_cover: bool,
-    /// For a mesh that can be pressed: what its squeezed skin is relaxed by (ADR-822).
+    /// For a mesh that can be pressed: its part of its scene's ring (ADR-822, ADR-852).
     ring: Option<MeshRing>,
+    /// Which upload of its handle this is: a scene ring composed from an earlier one is stale.
+    serial: u64,
     /// For a garment's mesh: the vertex count of the skin its vertices pair with, when they do
     /// (ADR-846; the pairs ride in its vertex buffer).
     skin_vertex_count: Option<u32>,
 }
 
-/// How a pressed mesh's skin is relaxed where skinning squeezes it (ADR-822): its vertices
-/// welded into points, each point's ring of neighbours, and where it sits against them at rest.
+/// What a pressed mesh brings to its scene's ring (ADR-822, ADR-852), built once at upload: its
+/// vertices welded into points by rest position, each point's ring of neighbours, and each
+/// point's rest place and normal. The scene composes every pressed draw's parts into one ring.
 pub(super) struct MeshRing {
-    /// Its indices, u32: the point and vertex counts, then each vertex's point (its weld), each
-    /// point's first vertex (where its posed place is read), each point's ring as a span (`points
-    /// + 1` offsets) and the rings themselves (point indices). One buffer, as the contact group
-    /// may hold only eight storage buffers.
+    /// Each vertex's point.
+    welds: Vec<u32>,
+    /// Each point's first vertex (where its posed place is read).
+    reps: Vec<u32>,
+    /// Each point's ring as a span of `ring` (`points + 1` offsets), and the rings (points).
+    offsets: Vec<u32>,
+    ring: Vec<u32>,
+    /// Each point's rest place and its first vertex's normal.
+    places: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+}
+
+/// A scene's ring on the device (ADR-852), composed from its pressed draws' mesh rings: one
+/// index buffer (the point count and the scene's pressed vertex count, then each pressed vertex's
+/// point by its place in the scene's posed buffer, `RING_NONE` for a draw without rings, each
+/// point's first vertex as a posed index, each point's ring as `points + 1` offsets, the rings) and
+/// one data buffer (each point at rest: its offset from its ring's centroid along its normal and
+/// across its frame's two tangents, and its ring's mean edge length; each point's rest place; then
+/// the frame's work). One of each, as the contact group may hold only eight storage buffers.
+struct SceneRing {
+    /// What it was composed from: each ringed pressed draw's mesh (handle and upload), first
+    /// posed vertex and weld group; a frame whose pressed draws differ composes it again.
+    key: Vec<(u32, u64, u32, (u32, bool))>,
     index: wgpu::Buffer,
-    /// Its vec4s: each point at rest (its offset from its ring's centroid along its normal and
-    /// across its frame's two tangents, and its ring's mean edge length), each point's rest place,
-    /// then the frame's work, three a point (as posed, w its squeeze mask; then two halves to relax between).
     data: wgpu::Buffer,
     points: u32,
+}
+
+/// A vertex of a draw with no rings, in the scene ring's weld table (the shader's `RING_NONE`).
+const RING_NONE: u32 = u32::MAX;
+
+/// One pressed draw's part in its scene's ring: its mesh's ring, where its vertices start in the
+/// scene's posed buffer, and its weld group (its palette, and whether it is a garment): only
+/// draws of one group weld, so a garment lying on the skin at rest never welds to it.
+struct RingMember<'a> {
+    ring: &'a MeshRing,
+    posed_start: u32,
+    group: (u32, bool),
+}
+
+/// A scene's ring composed from its pressed draws' (ADR-852): the index words and data floats of
+/// [`SceneRing`], and its point count. `vertices` is the scene's pressed vertex count. Points of
+/// one weld group at one rest place (to a micrometre) are one point, its ring the union of its
+/// copies' rings, its rest offsets measured over that union.
+fn compose_ring(members: &[RingMember], vertices: u32) -> (Vec<u32>, Vec<f32>, u32) {
+    let mut points: std::collections::HashMap<((u32, bool), [i64; 3]), u32> =
+        std::collections::HashMap::new();
+    let mut reps: Vec<u32> = Vec::new();
+    let mut places: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut neighbours: Vec<Vec<u32>> = Vec::new();
+    let mut welds = vec![RING_NONE; vertices as usize];
+    for member in members {
+        let ring = member.ring;
+        let global: Vec<u32> = ring
+            .places
+            .iter()
+            .enumerate()
+            .map(|(point, place)| {
+                let key = (
+                    member.group,
+                    place.map(|axis| (f64::from(axis) * 1.0e6).round() as i64),
+                );
+                *points.entry(key).or_insert_with(|| {
+                    reps.push(member.posed_start + ring.reps[point]);
+                    places.push(*place);
+                    normals.push(ring.normals[point]);
+                    neighbours.push(Vec::new());
+                    reps.len() as u32 - 1
+                })
+            })
+            .collect();
+        for (point, &here) in global.iter().enumerate() {
+            let span = ring.offsets[point] as usize..ring.offsets[point + 1] as usize;
+            for &other in &ring.ring[span] {
+                let there = global[other as usize];
+                if there != here && !neighbours[here as usize].contains(&there) {
+                    neighbours[here as usize].push(there);
+                }
+            }
+        }
+        for (vertex, &point) in ring.welds.iter().enumerate() {
+            if let Some(slot) = welds.get_mut(member.posed_start as usize + vertex) {
+                *slot = global[point as usize];
+            }
+        }
+    }
+    let count = reps.len();
+    let unit = |v: [f32; 3]| {
+        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if length < 1.0e-20 {
+            [0.0, 0.0, 0.0]
+        } else {
+            v.map(|axis| axis / length)
+        }
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut offsets = Vec::with_capacity(count + 1);
+    let mut rings = Vec::new();
+    let mut data = Vec::with_capacity(count * 7 * 4);
+    for point in 0..count {
+        offsets.push(rings.len() as u32);
+        rings.extend_from_slice(&neighbours[point]);
+        let here = places[point];
+        // (the vertex's own normal, as the posed frame takes the normal its bones carry)
+        let normal = unit(normals[point]);
+        let near = &neighbours[point];
+        if near.is_empty() {
+            data.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+            continue;
+        }
+        let mut centroid = [0.0f32; 3];
+        let mut edges = 0.0f32;
+        for &other in near {
+            let there = places[other as usize];
+            for axis in 0..3 {
+                centroid[axis] += there[axis] / near.len() as f32;
+            }
+            let apart = [0, 1, 2].map(|axis| there[axis] - here[axis]);
+            edges += dot(apart, apart).sqrt();
+        }
+        // (its frame: the normal, the first neighbour's direction laid in the tangent plane, and
+        // their cross; the shader builds the same frame from the posed surface)
+        let first = places[near[0] as usize];
+        let toward = [0, 1, 2].map(|axis| first[axis] - here[axis]);
+        let lift = dot(toward, normal);
+        let tangent = unit([0, 1, 2].map(|axis| toward[axis] - normal[axis] * lift));
+        let other_tangent = [
+            normal[1] * tangent[2] - normal[2] * tangent[1],
+            normal[2] * tangent[0] - normal[0] * tangent[2],
+            normal[0] * tangent[1] - normal[1] * tangent[0],
+        ];
+        let offset = [0, 1, 2].map(|axis| here[axis] - centroid[axis]);
+        data.extend_from_slice(&[
+            dot(offset, normal),
+            dot(offset, tangent),
+            dot(offset, other_tangent),
+            edges / near.len() as f32,
+        ]);
+    }
+    offsets.push(rings.len() as u32);
+    // (each point's rest place, for each ring edge's own rest length; then room for the frame's
+    // work: three vec4 a point for the relax, two for the press ring along the skin, ADR-849)
+    for place in &places {
+        data.extend_from_slice(&[place[0], place[1], place[2], 0.0]);
+    }
+    data.resize(count * 7 * 4, 0.0);
+    let mut index = vec![count as u32, vertices];
+    index.extend_from_slice(&welds);
+    index.extend_from_slice(&reps);
+    index.extend_from_slice(&offsets);
+    index.extend_from_slice(&rings);
+    (index, data, count as u32)
 }
 
 /// How many relax passes a frame (ADR-822), each moving a squeezed point `RELAX_STEP` of the way: each
@@ -115,8 +261,63 @@ pub(super) const PRESS_SMOOTH_ITERATIONS: u32 = 4;
 /// ends where it began.
 pub(super) const SKIN_RING_PASSES: u32 = 24;
 
-/// A pressed mesh's relax data (ADR-822), built once from its rest shape.
-fn mesh_ring(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh) -> Option<MeshRing> {
+/// Make `slot` the ring of the scene whose draws `plan` holds (ADR-852): composed again from its
+/// pressed draws' mesh rings when they differ from what it was composed from (a mesh, its upload,
+/// its place in the posed buffer or its weld group), dropped when none has rings, else kept.
+fn refresh_scene_ring(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    meshes: &std::collections::HashMap<u32, GpuMesh>,
+    plan: &[DrawPlan],
+    slot: &mut Option<SceneRing>,
+) {
+    let mut members = Vec::new();
+    let mut key = Vec::new();
+    let mut vertices = 0u32;
+    for draw in plan.iter().filter(|draw| draw.pressed) {
+        let Some(mesh) = meshes.get(&draw.mesh) else {
+            continue;
+        };
+        vertices = vertices.max(draw.posed_start + mesh.vertex_count);
+        if let Some(ring) = &mesh.ring {
+            let group = (draw.palette, draw.garment);
+            key.push((draw.mesh, mesh.serial, draw.posed_start, group));
+            members.push(RingMember {
+                ring,
+                posed_start: draw.posed_start,
+                group,
+            });
+        }
+    }
+    if members.is_empty() {
+        *slot = None;
+        return;
+    }
+    if slot.as_ref().is_some_and(|ring| ring.key == key) {
+        return;
+    }
+    let (index, data, points) = compose_ring(&members, vertices);
+    let store = |label: &str, bytes: &[u8]| {
+        let made = buffer(
+            device,
+            label,
+            bytes.len().max(16) as u64,
+            wgpu::BufferUsages::STORAGE,
+        );
+        queue.write_buffer(&made, 0, bytes);
+        made
+    };
+    let words: Vec<u8> = index.iter().flat_map(|value| value.to_le_bytes()).collect();
+    *slot = Some(SceneRing {
+        key,
+        index: store("scene ring index", &words),
+        data: store("scene ring data", &floats_bytes(&data)),
+        points,
+    });
+}
+
+/// A pressed mesh's part of its scene's ring (ADR-822, ADR-852), built once from its rest shape.
+fn mesh_ring(mesh: &Mesh) -> Option<MeshRing> {
     let mut points: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::new();
     let mut reps: Vec<u32> = Vec::new();
     let welds: Vec<u32> = mesh
@@ -147,95 +348,26 @@ fn mesh_ring(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &Mesh) -> Option<
             }
         }
     }
-    let unit = |v: [f32; 3]| {
-        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-        if length < 1.0e-20 {
-            [0.0, 0.0, 0.0]
-        } else {
-            v.map(|axis| axis / length)
-        }
-    };
-    let at = |point: usize| mesh.positions[reps[point] as usize];
     let mut offsets = Vec::with_capacity(count + 1);
     let mut ring = Vec::new();
-    let mut rest = Vec::with_capacity(count * 4);
-    for point in 0..count {
+    for near in &neighbours {
         offsets.push(ring.len() as u32);
-        ring.extend_from_slice(&neighbours[point]);
-        let here = at(point);
-        // (the vertex's own normal, as the posed frame takes the normal its bones carry)
-        let normal = unit(mesh.normals[reps[point] as usize]);
-        let near = &neighbours[point];
-        if near.is_empty() {
-            rest.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
-            continue;
-        }
-        let mut centroid = [0.0f32; 3];
-        let mut edges = 0.0f32;
-        for &other in near {
-            let there = at(other as usize);
-            for axis in 0..3 {
-                centroid[axis] += there[axis] / near.len() as f32;
-            }
-            let apart = [0, 1, 2].map(|axis| there[axis] - here[axis]);
-            edges += (apart[0] * apart[0] + apart[1] * apart[1] + apart[2] * apart[2]).sqrt();
-        }
-        // (its frame: the normal, the first neighbour's direction laid in the tangent plane, and
-        // their cross; the shader builds the same frame from the posed surface)
-        let first = at(near[0] as usize);
-        let toward = [0, 1, 2].map(|axis| first[axis] - here[axis]);
-        let lift = toward[0] * normal[0] + toward[1] * normal[1] + toward[2] * normal[2];
-        let tangent = unit([0, 1, 2].map(|axis| toward[axis] - normal[axis] * lift));
-        let other_tangent = [
-            normal[1] * tangent[2] - normal[2] * tangent[1],
-            normal[2] * tangent[0] - normal[0] * tangent[2],
-            normal[0] * tangent[1] - normal[1] * tangent[0],
-        ];
-        let offset = [0, 1, 2].map(|axis| here[axis] - centroid[axis]);
-        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        rest.extend_from_slice(&[
-            dot(offset, normal),
-            dot(offset, tangent),
-            dot(offset, other_tangent),
-            edges / near.len() as f32,
-        ]);
+        ring.extend_from_slice(near);
     }
     offsets.push(ring.len() as u32);
-    let store = |label: &str, bytes: &[u8]| {
-        let made = buffer(
-            device,
-            label,
-            bytes.len().max(16) as u64,
-            wgpu::BufferUsages::STORAGE,
-        );
-        queue.write_buffer(&made, 0, bytes);
-        made
-    };
-    let words = |values: &[u32]| {
-        values
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect::<Vec<u8>>()
-    };
-    let mut index = vec![count as u32, welds.len() as u32];
-    index.extend_from_slice(&welds);
-    index.extend_from_slice(&reps);
-    index.extend_from_slice(&offsets);
-    index.extend_from_slice(&ring);
-    // (the rest, then room for the frame's work: three vec4 a point, written each frame)
-    // (the rest offsets, then each point's rest place (for each ring edge's own rest length), then
-    // room for the frame's work: three vec4 a point, written each frame)
-    let mut data = rest;
-    for point in 0..count {
-        let here = at(point);
-        data.extend_from_slice(&[here[0], here[1], here[2], 0.0]);
-    }
-    // (and two more vec4 a point for the press ring along the skin, ADR-849: its seed and spread)
-    data.resize(count * 7 * 4, 0.0);
     Some(MeshRing {
-        index: store("mesh ring index", &words(&index)),
-        data: store("mesh ring data", &floats_bytes(&data)),
-        points: count as u32,
+        places: reps
+            .iter()
+            .map(|&vertex| mesh.positions[vertex as usize])
+            .collect(),
+        normals: reps
+            .iter()
+            .map(|&vertex| mesh.normals[vertex as usize])
+            .collect(),
+        welds,
+        reps,
+        offsets,
+        ring,
     })
 }
 
@@ -257,6 +389,8 @@ pub(super) struct SceneTarget {
     shadow: Option<ShadowTarget>,
     /// Its contact buffers (ADR-805), while it presses any skin.
     contacts: Option<ContactTarget>,
+    /// Its pressed draws' one ring (ADR-852), while any of them has rings.
+    ring: Option<SceneRing>,
     /// Its fibre buffers (ADR-813), made the first frame it has `:fibres` and kept at its size.
     fibres: Option<super::fibres::FibreTarget>,
     /// Its light as the finish pass sees it, a pixel's samples averaged (ADR-860), while it has
@@ -1704,11 +1838,7 @@ impl MeshGpu {
             softness
         });
         // (and, for a mesh that can be pressed, what its squeezed skin is relaxed by, ADR-822)
-        let ring = if has_softness {
-            mesh_ring(device, queue, mesh)
-        } else {
-            None
-        };
+        let ring = if has_softness { mesh_ring(mesh) } else { None };
         self.meshes.insert(
             handle,
             GpuMesh {
@@ -1725,6 +1855,11 @@ impl MeshGpu {
                 has_softness,
                 has_cover,
                 ring,
+                serial: {
+                    static UPLOADS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                },
                 skin_vertex_count: (!mesh.skin_pairs.is_empty())
                     .then_some(mesh.skin_vertex_count)
                     .flatten(),
@@ -1809,6 +1944,7 @@ impl MeshGpu {
             composite,
             shadow: None,
             contacts: None,
+            ring: None,
             fibres: None,
             seen: None,
             local: None,
@@ -2246,6 +2382,8 @@ impl MeshGpu {
                     fibres: material.fibres,
                     see_through: see_through_share(material) > 0.0 || material.knit_through(),
                     garment: material.garment,
+                    posed_start: deform[1],
+                    palette: palette_start,
                     hair_bounds: if material.fibres && material.cast_shadow {
                         draw_bounds(scene, draw, &mesh.bounds)
                     } else {
@@ -2675,6 +2813,14 @@ impl MeshGpu {
                     })
                 })
                 .collect();
+            // (its pressed draws' one ring, composed again when they change, ADR-852)
+            refresh_scene_ring(
+                device,
+                queue,
+                &self.meshes,
+                &plans[index],
+                &mut self.targets[index].ring,
+            );
             let target = &self.targets[index];
             let scene_offset = (index as u64 * SCENE_BYTES) as u32;
             let morph_group = morph_group_for(
@@ -2730,15 +2876,15 @@ impl MeshGpu {
                                         .unwrap_or(&self.no_posed)
                                         .as_entire_binding(),
                                 },
-                                // (its squeezed skin relaxed, ADR-822; stand-ins without it)
+                                // (the scene's one ring, ADR-822, ADR-852; stand-ins without it)
                                 ring_entry(
                                     17,
-                                    mesh.ring.as_ref().map(|ring| &ring.index),
+                                    target.ring.as_ref().map(|ring| &ring.index),
                                     &self.no_ring,
                                 ),
                                 wgpu::BindGroupEntry {
                                     binding: 18,
-                                    resource: mesh
+                                    resource: target
                                         .ring
                                         .as_ref()
                                         .map_or(&self.no_ring_work, |ring| &ring.data)
@@ -2746,8 +2892,7 @@ impl MeshGpu {
                                 },
                             ],
                         });
-                        let points = mesh.ring.as_ref().map_or(0, |ring| ring.points);
-                        Some((draw.at, mesh.vertex_count, points, group))
+                        Some((draw.at, mesh.vertex_count, mesh.ring.is_some(), group))
                     })
                     .collect();
                 // (timed: `:contacts` in `gui/scene-gpu-times`, ADR-844)
@@ -2832,14 +2977,31 @@ impl MeshGpu {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
                     pass.set_bind_group(2, &contact_morph_group, &[]);
-                    for (at, vertex_count, points, group) in &pressed {
-                        if *needs_ring && *points == 0 {
+                    // (a by-point step runs once over the scene's ring, bound through its first
+                    // ringed draw: its points span the draws, ADR-852; a vertex step runs a draw)
+                    if *by_point {
+                        let points = target.ring.as_ref().map_or(0, |ring| ring.points);
+                        if let Some((at, _, _, group)) =
+                            pressed.iter().find(|(_, _, ringed, _)| *ringed)
+                            && points > 0
+                        {
+                            pass.set_bind_group(
+                                1,
+                                &draw_group,
+                                &[(*at as u64 * DRAW_BYTES) as u32],
+                            );
+                            pass.set_bind_group(3, group, &[]);
+                            pass.dispatch_workgroups(points.div_ceil(64), 1, 1);
+                        }
+                        continue;
+                    }
+                    for (at, vertex_count, ringed, group) in &pressed {
+                        if *needs_ring && !*ringed {
                             continue;
                         }
                         pass.set_bind_group(1, &draw_group, &[(*at as u64 * DRAW_BYTES) as u32]);
                         pass.set_bind_group(3, group, &[]);
-                        let count = if *by_point { *points } else { *vertex_count };
-                        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+                        pass.dispatch_workgroups(vertex_count.div_ceil(64), 1, 1);
                     }
                 }
                 drop(pass);
@@ -3807,6 +3969,10 @@ struct DrawPlan {
     see_through: bool,
     /// A garment (ADR-839): never in what shows through a see-through draw (ADR-842).
     garment: bool,
+    /// Where a pressed draw's vertices start in the scene's posed buffer and its palette's start:
+    /// its place in the scene's ring and its weld group (ADR-852).
+    posed_start: u32,
+    palette: u32,
     /// A casting `:fibres` draw's world bounds this frame (ADR-827): the shadow views it is in
     /// (`seen_by`) are the only ones it is drawn into for its opacity maps.
     hair_bounds: Option<Bounds>,
@@ -4167,4 +4333,113 @@ pub(super) fn joint_rotation_floats(palette: &[f32]) -> Vec<f32> {
         }
     }
     floats
+}
+
+#[cfg(test)]
+mod scene_ring_tests {
+    use super::*;
+
+    /// A strip of two triangles: points 0-1 on its left edge (x = `left`), 2-3 on its right.
+    fn strip(left: f32) -> MeshRing {
+        let places = vec![
+            [left, 0.0, 0.0],
+            [left, 1.0, 0.0],
+            [left + 1.0, 0.0, 0.0],
+            [left + 1.0, 1.0, 0.0],
+        ];
+        // (triangles 0 1 2 and 1 3 2: each point's ring)
+        let rings: [&[u32]; 4] = [&[1, 2], &[0, 2, 3], &[0, 1, 3], &[1, 2]];
+        let mut offsets = Vec::new();
+        let mut ring = Vec::new();
+        for near in rings {
+            offsets.push(ring.len() as u32);
+            ring.extend_from_slice(near);
+        }
+        offsets.push(ring.len() as u32);
+        MeshRing {
+            welds: vec![0, 1, 2, 3],
+            reps: vec![0, 1, 2, 3],
+            offsets,
+            ring,
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            places,
+        }
+    }
+
+    // ADR-852: two meshes of one skin meeting at a seam (the second's left edge on the first's
+    // right) are one sheet: the seam's copies are one point, reached from both sides
+    #[test]
+    fn a_seam_between_two_meshes_of_one_skin_is_one_point() {
+        let (body, lips) = (strip(0.0), strip(1.0));
+        let members = [
+            RingMember {
+                ring: &body,
+                posed_start: 0,
+                group: (0, false),
+            },
+            RingMember {
+                ring: &lips,
+                posed_start: 4,
+                group: (0, false),
+            },
+        ];
+        let (index, _, points) = compose_ring(&members, 8);
+        assert_eq!(points, 6, "4 + 4 points less the seam's 2");
+        let weld = |vertex: usize| index[2 + vertex];
+        assert_eq!(weld(2), weld(4), "the seam's lower copies are one point");
+        assert_eq!(weld(3), weld(5), "and its upper copies");
+        // (the seam's lower point reaches both sides: the body's points 0 1 and the lips' lower right, its vertex 6)
+        let point = weld(2) as usize;
+        let at = 2 + 8 + points as usize;
+        let span = index[at + point] as usize..index[at + point + 1] as usize;
+        let ring_at = at + points as usize + 1;
+        let near: Vec<u32> = index[ring_at + span.start..ring_at + span.end].to_vec();
+        assert!(
+            near.contains(&weld(0)) && near.contains(&weld(6)),
+            "{near:?}"
+        );
+        // (each point's first vertex is a place in the scene's posed buffer)
+        assert_eq!(index[2 + 8 + weld(6) as usize], 6);
+    }
+
+    // a garment lying on the skin at rest, or a mesh under another palette, never welds to it
+    #[test]
+    fn a_garment_or_another_palette_never_welds() {
+        let (body, cloth) = (strip(0.0), strip(1.0));
+        for group in [(0, true), (16, false)] {
+            let members = [
+                RingMember {
+                    ring: &body,
+                    posed_start: 0,
+                    group: (0, false),
+                },
+                RingMember {
+                    ring: &cloth,
+                    posed_start: 4,
+                    group,
+                },
+            ];
+            let (index, _, points) = compose_ring(&members, 8);
+            assert_eq!(points, 8, "{group:?}");
+            assert_ne!(index[2 + 2], index[2 + 4], "{group:?}");
+        }
+    }
+
+    // a draw without rings keeps its vertices out of the ring, and one mesh alone is its own ring
+    #[test]
+    fn a_draw_without_rings_has_no_points_and_one_mesh_is_its_own_ring() {
+        let body = strip(0.0);
+        let members = [RingMember {
+            ring: &body,
+            posed_start: 3,
+            group: (0, false),
+        }];
+        let (index, data, points) = compose_ring(&members, 7);
+        assert_eq!(points, 4);
+        assert!(index[2..5].iter().all(|&weld| weld == RING_NONE));
+        assert_eq!(index[2 + 3..2 + 7], [0, 1, 2, 3]);
+        assert_eq!(data.len(), 4 * 7 * 4);
+        // (point 0's ring is 1 and 2, its rest centroid (0.5, 0.5): the offset across the strip)
+        assert!((data[3] - 1.0).abs() < 1e-6, "mean edge length {}", data[3]);
+    }
 }
