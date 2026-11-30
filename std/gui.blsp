@@ -849,10 +849,16 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
 ;; grey, shown at c times them, `:highlights` above and `:shadows` below (0 … 1; 1 as it is),
 ;; the pixel's own detail against it kept by d (0 … 2), b (0 … 1) the wide Gaussian's share of
-;; that light against the edge-aware grid's ringing; measured from the frame before, so a
-;; scene's first frame, or its first
-;; at a new size, is drawn without it; off by default, refused when malformed; the GPU painter's
-;; alone, the CPU painter tones every pixel at `:exposure`, ADR-857), a `:background`
+;; that light against the edge-aware grid's ringing; measured from the light the frame itself
+;; shows, glass and hair as seen through and over; off by default, refused when malformed; the
+;; GPU painter's alone, the CPU painter tones every pixel at `:exposure`, ADR-857, ADR-860), a
+;; `:bloom {:threshold s :knee k :intensity i :radius r}`, or `true` for `{:threshold 3 :knee 0.5
+;; :intensity 0.1 :radius 0.7}`: the light more than s stops over middle grey (0 … 16, after
+;; `:exposure`; a soft knee k of it either side, 0 … 1) spread round it by ever wider blurs, r
+;; (0 … 1) the wider ones' share, and added to the light by i (0 … 4) before it is toned, as a
+;; lens and an eye scatter it — the 3D scene's own bloom, on its light, where the frame's
+;; `[:bloom …]` thresholds the finished picture's bytes (off by default, refused when malformed;
+;; the GPU painter's alone, ADR-860), a `:background`
 ;; ([r g b a], transparent by default), the skeletons' joint
 ;; `:palettes` (16 numbers a joint, or f32 bytes), and the `:draws` — each `{:mesh handle
 ;; :model [16] :palette i :morphs [[target weight] …] :material {…}}`, and on a `:deform` draw
