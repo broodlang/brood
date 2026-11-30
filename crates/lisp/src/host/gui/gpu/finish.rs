@@ -1,5 +1,5 @@
 //! ADR-859: a scene's picture finished from its light. The colour pass draws linear light,
-//! after `:exposure` and the local gain (ADR-857: pre-exposed), into a multisampled
+//! after `:exposure` (pre-exposed), into a multisampled
 //! `scenes::LIGHT_FORMAT` target, so every blend (glass, steam, hair, a cutout's edge) and the
 //! see-through mix (ADR-842) add light; this pass is the one place it becomes a displayed
 //! colour. Each sample's light, with the `:fibres` composited over it (ADR-813), is toned on
@@ -13,8 +13,18 @@
 //! hair trial's flat colour), enters the light as the light the curve shows at it (`untone`),
 //! so it comes out of this pass as it was given.
 //!
-//! The CPU painter keeps its canvas in displayed linear light (frozen, ADR-818: it tones every
-//! fragment before it lays it), mixes there and encodes once at the end.
+//! With `:local-exposure` or `:bloom` (ADR-860), each pixel's samples are first averaged into the
+//! scene's seen light (`fs_seen`), from which the local exposure's grid is measured
+//! (`local_exposure.rs`) and the bloom made (`bloom.rs`), this frame; then each sample here has
+//! the glow added and is moved by the grid's gain before it is toned.
+//!
+//! The CPU painter keeps its canvas in light as well (frozen, ADR-818: no local exposure, no
+//! bloom), tones each sub-sample and encodes once at the end.
+
+use super::bloom::BloomTarget;
+use super::local_exposure::LocalExposureTarget;
+use super::scenes::LIGHT_FORMAT;
+use crate::host::gui::mesh::{Bloom, LocalExposure};
 
 /// The scene picture the textured pipeline draws: premultiplied, sRGB-encoded, 8 bits.
 pub(super) const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -22,13 +32,28 @@ pub(super) const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba
 /// The Rec. 709 luminance weights ADR-830's curve maps.
 const LUMINANCE_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
-/// The finish pass's shader: a full-screen triangle, the scene's light read sample by sample.
-pub(super) const FINISH_SRC: &str = r#"
+/// The finish pass's shader (with the local exposure's grid numbers before it,
+/// `finish_source`): a full-screen triangle, the scene's light read sample by sample.
+const FINISH_BODY: &str = r#"
 @group(0) @binding(0) var light: texture_multisampled_2d<f32>;
 // the fibres' Π(1 − coverage) and Σ colour × coverage, Σ coverage (ADR-813), or 1×1 stand-ins
 // (transmittance 1, nothing summed) for a scene without `:fibres`
 @group(0) @binding(1) var fibre_transmit: texture_2d<f32>;
 @group(0) @binding(2) var fibre_sum: texture_2d<f32>;
+struct Finish {
+    // `:local-exposure`'s `:highlights` `:shadows` `:detail` `:blur` (ADR-857)
+    local_exposure: vec4<f32>,
+    // whether it has `:local-exposure` (1 or 0), `:bloom`'s `:intensity` (0: none), spare
+    flags: vec4<f32>,
+};
+@group(0) @binding(3) var<uniform> finish: Finish;
+// the local exposure's grid (ADR-857, ADR-860, `local_exposure.rs`), measured from this frame's
+// seen light: two floats a cell (its levels' sum, its weight), the grid then the wide Gaussian;
+// a stand-in without `:local-exposure`
+@group(0) @binding(4) var<storage, read> local_grid: array<vec2<f32>>;
+// the bloom's glow (ADR-860, `bloom.rs`) at half the picture's size, or a 1×1 stand-in
+@group(0) @binding(5) var glow: texture_2d<f32>;
+@group(0) @binding(6) var smooth_sampler: sampler;
 
 override SAMPLES: u32 = 4u;
 const LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -62,28 +87,116 @@ fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(color, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), color * 12.92, color <= vec3<f32>(0.0031308));
 }
 
-@fragment
-fn fs_finish(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(floor(at.xy));
+fn local_cell(x: i32, y: i32, z: i32) -> vec2<f32> {
+    let grid = vec3<i32>(GRID);
+    let at = clamp(vec3<i32>(x, y, z), vec3<i32>(0), grid - vec3<i32>(1));
+    return local_grid[(at.z * grid.y + at.y) * grid.x + at.x];
+}
+
+fn local_wide(x: i32, y: i32) -> vec2<f32> {
+    let grid = vec3<i32>(GRID);
+    let at = clamp(vec2<i32>(x, y), vec2<i32>(0), grid.xy - vec2<i32>(1));
+    return local_grid[grid.x * grid.y * grid.z + at.y * grid.x + at.x];
+}
+
+// ADR-857, ADR-860: how much the light round a sample moves its exposure (1: not at all), the
+// eye's local adaptation in *Ghost of Tsushima*'s form. `exposed` is its light after the scene's
+// exposure, `uv` its pixel's place in the picture. The grid sliced there at its own level (the
+// levels like its own round it) and blended with the wide Gaussian by `:blur`: the base B. With
+// c `:highlights` above middle grey M and `:shadows` below, d `:detail` and L its level, it is
+// shown at c (B − M) + d (L − B) + M: the gain 2^((c − 1)(B − M) + (d − 1)(L − B)), exactly 1
+// at c = d = 1
+fn local_gain(uv: vec2<f32>, exposed: vec3<f32>) -> f32 {
+    let level = log2(max(dot(max(exposed, vec3<f32>(0.0)), LUMINANCE_WEIGHTS), 1e-12));
+    let measured = clamp(level, LEVEL_LOW, LEVEL_HIGH);
+    let at = vec3<f32>(uv * vec2<f32>(GRID.xy), (measured - LEVEL_LOW) / (LEVEL_HIGH - LEVEL_LOW) * f32(GRID.z)) - vec3<f32>(0.5);
+    let corner = vec3<i32>(floor(at));
+    let part = at - floor(at);
+    // trilinear in the grid, bilinear in the wide Gaussian, as sums and weights
+    var sliced = vec2<f32>(0.0);
+    for (var corner_index = 0; corner_index < 8; corner_index = corner_index + 1) {
+        let offset = vec3<i32>(corner_index & 1, (corner_index >> 1u) & 1, (corner_index >> 2u) & 1);
+        let share = mix(vec3<f32>(1.0) - part, part, vec3<f32>(offset));
+        sliced = sliced + local_cell(corner.x + offset.x, corner.y + offset.y, corner.z + offset.z) * (share.x * share.y * share.z);
+    }
+    let wide = mix(
+        mix(local_wide(corner.x, corner.y), local_wide(corner.x + 1, corner.y), part.x),
+        mix(local_wide(corner.x, corner.y + 1), local_wide(corner.x + 1, corner.y + 1), part.x),
+        part.y,
+    );
+    // (nothing measured round it: no move; no level like its own round it: the wide alone)
+    if (wide.y <= 1e-4) {
+        return 1.0;
+    }
+    let wide_base = wide.x / wide.y;
+    var base = wide_base;
+    if (sliced.y > 1e-4) {
+        base = mix(sliced.x / sliced.y, wide_base, finish.local_exposure.w);
+    }
+    let contrast = select(finish.local_exposure.y, finish.local_exposure.x, base > MIDDLE_LEVEL);
+    let shift = (contrast - 1.0) * (base - MIDDLE_LEVEL) + (finish.local_exposure.z - 1.0) * (level - base);
+    return exp2(clamp(shift, -16.0, 16.0));
+}
+
+// the fibres over a pixel (ADR-813): their mean colour by how much of it they cover together,
+// premultiplied, and what they let through (nothing laid where no fibre was shaded)
+struct Fibres {
+    over: vec4<f32>,
+    through: f32,
+};
+
+fn fibres_at(pixel: vec2<i32>) -> Fibres {
     // (a stand-in is one texel: read at its own corner)
     let fibre_at = vec2<i32>(min(vec2<u32>(pixel), textureDimensions(fibre_sum) - vec2<u32>(1u)));
     let sum = textureLoad(fibre_sum, fibre_at, 0);
-    // the fibres' mean colour over the pixel by how much of it they cover together, laid over each
-    // sample (nothing where no fibre was shaded)
-    var fibres = vec4<f32>(0.0);
-    var through = 1.0;
+    var fibres = Fibres(vec4<f32>(0.0), 1.0);
     if (sum.a > 1e-5) {
-        through = textureLoad(fibre_transmit, fibre_at, 0).r;
-        fibres = vec4<f32>(sum.rgb / sum.a * (1.0 - through), 1.0 - through);
+        fibres.through = textureLoad(fibre_transmit, fibre_at, 0).r;
+        fibres.over = vec4<f32>(sum.rgb / sum.a * (1.0 - fibres.through), 1.0 - fibres.through);
     }
-    // each sample toned as the surface it shows (its light over its coverage), then the samples
-    // averaged as displayed light, weighted by their coverage
+    return fibres;
+}
+
+// ADR-860: the light the eye sees at a pixel, its samples (the fibres over each) averaged,
+// premultiplied: what the local exposure is measured from and the bloom made from
+@fragment
+fn fs_seen(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(floor(at.xy));
+    let fibres = fibres_at(pixel);
+    var sum = vec4<f32>(0.0);
+    for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
+        sum = sum + fibres.over + textureLoad(light, pixel, i32(sample)) * fibres.through;
+    }
+    return sum / f32(SAMPLES);
+}
+
+@fragment
+fn fs_finish(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(floor(at.xy));
+    let fibres = fibres_at(pixel);
+    let uv = at.xy / vec2<f32>(textureDimensions(light));
+    // the bloom's glow at this pixel, times `:intensity` (ADR-860)
+    let intensity = finish.flags.y;
+    var glowing = vec3<f32>(0.0);
+    if (intensity > 0.0) {
+        glowing = textureSampleLevel(glow, smooth_sampler, uv, 0.0).rgb * intensity;
+    }
+    // each sample's light, the glow added over its coverage and moved by the light round it (the
+    // local exposure), toned as the surface it shows (its light over its coverage); then the
+    // samples averaged as displayed light, weighted by their coverage
     var shown = vec3<f32>(0.0);
     var covered = 0.0;
     for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
-        let here = fibres + textureLoad(light, pixel, i32(sample)) * through;
+        var here = fibres.over + textureLoad(light, pixel, i32(sample)) * fibres.through;
         if (here.a > 1e-6) {
-            shown = shown + tone(here.rgb / here.a) * here.a;
+            var surface = here.rgb / here.a;
+            if (intensity > 0.0) {
+                surface = surface + glowing;
+            }
+            if (finish.flags.x > 0.5) {
+                surface = surface * local_gain(uv, surface);
+            }
+            shown = shown + tone(surface) * here.a;
             covered = covered + here.a;
         }
     }
@@ -96,7 +209,17 @@ fn fs_finish(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// ADR-830's curve, as `FINISH_SRC`'s `tone`: light already exposed to linear display light.
+/// The finish pass's WGSL: the local exposure's grid numbers (`local_exposure::grid_constants`)
+/// and middle grey's level, then `FINISH_BODY`.
+pub(super) fn finish_source() -> String {
+    format!(
+        "{}const MIDDLE_LEVEL: f32 = {:?};\n{FINISH_BODY}",
+        super::local_exposure::grid_constants(),
+        0.18f32.log2()
+    )
+}
+
+/// ADR-830's curve, as `FINISH_BODY`'s `tone`: light already exposed to linear display light.
 #[cfg(test)]
 pub(super) fn tone(exposed: [f32; 3]) -> [f32; 3] {
     let exposed = exposed.map(|channel| channel.max(0.0));
@@ -162,68 +285,137 @@ pub(super) fn background_light(background: [f32; 4]) -> wgpu::Color {
     }
 }
 
-/// The finish pass: its pipeline, its bind group layout, and the fibre stand-ins.
+/// The finish pass's uniform (`Finish` in the shader): `:local-exposure`'s settings, whether it
+/// has the key, `:bloom`'s intensity.
+pub(super) const FINISH_UNIFORM_BYTES: u64 = 32;
+
+/// A scene's seen light (ADR-860): a pixel's samples averaged, the fibres over them, at `size`.
+pub(super) fn seen_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene seen light"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: LIGHT_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// What one scene's finish pass reads.
+pub(super) struct Finishing<'a> {
+    /// Its multisampled light.
+    pub(super) light: &'a wgpu::TextureView,
+    /// Its fibres' transmittance and colour sum, when it has `:fibres`.
+    pub(super) fibres: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
+    /// Its local exposure's grid and settings, when it has `:local-exposure`.
+    pub(super) local: Option<(&'a LocalExposureTarget, LocalExposure)>,
+    /// Its bloom chain and settings, when it has `:bloom`.
+    pub(super) bloom: Option<(&'a BloomTarget, Bloom)>,
+    /// Its finish uniform (`FINISH_UNIFORM_BYTES`).
+    pub(super) uniform: &'a wgpu::Buffer,
+}
+
+/// The finish pass and the seen-light pass before it: their pipelines, their bind group layout,
+/// and the stand-ins for what a scene does not have.
 pub(super) struct FinishPass {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    seen_pipeline: wgpu::RenderPipeline,
     no_transmit: wgpu::TextureView,
     no_sum: wgpu::TextureView,
+    no_grid: wgpu::Buffer,
+    no_glow: wgpu::TextureView,
+    sampler: wgpu::Sampler,
 }
 
 impl FinishPass {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, samples: u32) -> FinishPass {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene finish"),
-            source: wgpu::ShaderSource::Wgsl(FINISH_SRC.into()),
+            source: wgpu::ShaderSource::Wgsl(finish_source().into()),
         });
-        let texture = |binding, multisampled| wgpu::BindGroupLayoutEntry {
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let texture = |binding, multisampled, filterable| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: fragment,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                sample_type: wgpu::TextureSampleType::Float { filterable },
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled,
             },
             count: None,
         };
+        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene finish"),
-            entries: &[texture(0, true), texture(1, false), texture(2, false)],
+            entries: &[
+                texture(0, true, false),
+                texture(1, false, false),
+                texture(2, false, false),
+                buffer(3, wgpu::BufferBindingType::Uniform),
+                buffer(4, wgpu::BufferBindingType::Storage { read_only: true }),
+                texture(5, false, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: fragment,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene finish"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("scene finish"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_full"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_finish"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("SAMPLES", f64::from(samples))],
-                    ..Default::default()
+        let pipeline = |entry: &str, format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_full"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
                 },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: PICTURE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        // one texel each: transmittance 1 (f16 1.0), nothing summed
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[("SAMPLES", f64::from(samples))],
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // one texel each: transmittance 1 (f16 1.0), nothing summed, no glow
         let one_texel = |label: &str, format: wgpu::TextureFormat, bytes: &[u8]| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -261,37 +453,127 @@ impl FinishPass {
             texture.create_view(&wgpu::TextureViewDescriptor::default())
         };
         FinishPass {
+            pipeline: pipeline("fs_finish", PICTURE_FORMAT),
+            seen_pipeline: pipeline("fs_seen", LIGHT_FORMAT),
             no_transmit: one_texel(
                 "no fibre transmittance",
                 super::fibres::TRANSMIT_FORMAT,
                 &0x3C00u16.to_le_bytes(),
             ),
             no_sum: one_texel("no fibre colour sum", super::fibres::ACCUM_FORMAT, &[0; 8]),
+            no_glow: one_texel("no glow", LIGHT_FORMAT, &[0; 8]),
+            no_grid: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("no local exposure grid"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("scene finish"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
             layout,
-            pipeline,
         }
     }
 
-    /// Finish `light` (the scene's multisampled light) into `picture`, with `fibres` (their
-    /// transmittance and colour sum) over it when the scene has them.
-    pub(super) fn encode(
+    /// The bind group over `light`, `fibres`, `uniform`, `grid` and `glow` (stand-ins for what
+    /// is none).
+    fn group(
         &self,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
         light: &wgpu::TextureView,
         fibres: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-        picture: &wgpu::TextureView,
-    ) {
+        uniform: &wgpu::Buffer,
+        grid: Option<&wgpu::Buffer>,
+        glow: Option<&wgpu::TextureView>,
+    ) -> wgpu::BindGroup {
         let (transmit, sum) = fibres.unwrap_or((&self.no_transmit, &self.no_sum));
         let view = |binding, view| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene finish"),
             layout: &self.layout,
-            entries: &[view(0, light), view(1, transmit), view(2, sum)],
+            entries: &[
+                view(0, light),
+                view(1, transmit),
+                view(2, sum),
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: grid.unwrap_or(&self.no_grid).as_entire_binding(),
+                },
+                view(5, glow.unwrap_or(&self.no_glow)),
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    /// The seen light (ADR-860): `light`'s samples a pixel averaged, `fibres` over them, into
+    /// `seen`, for the local exposure to measure and the bloom to be made from.
+    pub(super) fn encode_seen(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        light: &wgpu::TextureView,
+        fibres: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        uniform: &wgpu::Buffer,
+        seen: &wgpu::TextureView,
+    ) {
+        let group = self.group(device, light, fibres, uniform, None, None);
+        let mut pass = super::passes::render_pass(encoder, "scene seen light", seen, None);
+        pass.set_pipeline(&self.seen_pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Finish a scene's light into `picture`: its fibres over it, its bloom added, its local
+    /// exposure's gain, toned, averaged and encoded.
+    pub(super) fn encode(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        finishing: Finishing,
+        picture: &wgpu::TextureView,
+    ) {
+        let local = finishing.local.map_or([0.0; 4], |(_, settings)| {
+            [
+                settings.highlights,
+                settings.shadows,
+                settings.detail,
+                settings.blur,
+            ]
         });
+        let flags = [
+            if finishing.local.is_some() { 1.0 } else { 0.0 },
+            finishing.bloom.map_or(0.0, |(_, bloom)| bloom.intensity),
+            0.0,
+            0.0,
+        ];
+        let words: Vec<u8> = local
+            .iter()
+            .chain(&flags)
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        queue.write_buffer(finishing.uniform, 0, &words);
+        let group = self.group(
+            device,
+            finishing.light,
+            finishing.fibres,
+            finishing.uniform,
+            finishing.local.map(|(local, _)| &local.grid),
+            finishing.bloom.map(|(bloom, _)| bloom.glow()),
+        );
         let mut pass = super::passes::render_pass(
             encoder,
             "scene finish",

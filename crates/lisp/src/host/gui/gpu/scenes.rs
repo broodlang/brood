@@ -29,8 +29,8 @@ pub(super) const FIBRE_SHADOW_SHARE: u32 = 8;
 /// depth does. Its four slices behind the nearest hair are `HAIR_SLICES` in the shader.
 pub(super) const HAIR_OPACITY_SIDE: u32 = 1024;
 const HAIR_OPACITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// The `SceneU` uniform (4224 bytes: each shadow view says where its map is kept, ADR-800, and
-/// where its hair can be, ADR-827; the local exposure's camera and settings, ADR-857), padded to
+/// The `SceneU` uniform (4128 bytes: each shadow view says where its map is kept, ADR-800, and
+/// where its hair can be, ADR-827), padded to
 /// the dynamic-offset alignment.
 pub(super) const SCENE_BYTES: u64 = 4352;
 /// The `DrawU` uniform (336 bytes with an `:eye` surface's optics, ADR-796, and a hair's `:sheen`, ADR-799), padded to the
@@ -38,11 +38,11 @@ pub(super) const SCENE_BYTES: u64 = 4352;
 pub(super) const DRAW_BYTES: u64 = 512;
 /// The samples a pixel the scene is drawn with where the adapter cannot do eight (ADR-799).
 const FALLBACK_SAMPLES: u32 = 4;
-/// The scene's light (ADR-859): linear, after `:exposure` and the local gain, premultiplied by
+/// The scene's light (ADR-859): linear, after `:exposure`, premultiplied by
 /// coverage, so every blend and the resolve add light; half floats hold it past the display's
 /// top. `finish.rs` tones it into the picture.
 pub(super) const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-use super::local_exposure::{LUMINANCE_FORMAT, LocalExposurePasses, LocalExposureTarget};
+use super::local_exposure::{LocalExposurePasses, LocalExposureTarget};
 pub(super) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Premultiplied alpha over what is there: a blended surface (hair) onto the scene.
@@ -393,8 +393,15 @@ pub(super) struct SceneTarget {
     ring: Option<SceneRing>,
     /// Its fibre buffers (ADR-813), made the first frame it has `:fibres` and kept at its size.
     fibres: Option<super::fibres::FibreTarget>,
-    /// Its local exposure's luminance and grid (ADR-857), while it has `:local-exposure`.
+    /// Its light as the finish pass sees it, a pixel's samples averaged (ADR-860), while it has
+    /// `:local-exposure` or `:bloom`: what they are measured and made from.
+    seen: Option<wgpu::TextureView>,
+    /// Its local exposure's grid (ADR-857, ADR-860), while it has `:local-exposure`.
     local: Option<LocalExposureTarget>,
+    /// Its bloom chain (ADR-860), while it has `:bloom`.
+    bloom: Option<super::bloom::BloomTarget>,
+    /// Its finish pass's settings (`finish::FINISH_UNIFORM_BYTES`), written each frame.
+    finish_uniform: wgpu::Buffer,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -555,16 +562,10 @@ pub(super) struct MeshGpu {
     samples: u32,
     /// The colour pass's pipelines.
     colour: ColourPipelines,
-    /// The same, writing each fragment's log luminance as well (ADR-857): made the first frame a
-    /// scene has `:local-exposure`, so a game without it never compiles them.
-    local_colour: Option<ColourPipelines>,
-    /// The mesh shader and its pipeline layout, kept for `local_colour`.
-    mesh_module: wgpu::ShaderModule,
-    mesh_layout: wgpu::PipelineLayout,
-    /// The local exposure's grid passes (ADR-857), made with `local_colour`; and the grid bound
-    /// where a scene has none (never read there).
+    /// The local exposure's grid passes (ADR-857, ADR-860) and the bloom's (ADR-860), made the
+    /// first frame a scene has the key, so a game without it never compiles them.
     local_passes: Option<LocalExposurePasses>,
-    no_local_grid: wgpu::Buffer,
+    bloom_passes: Option<super::bloom::BloomPasses>,
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
@@ -800,8 +801,7 @@ pub(super) fn scene_samples(adapter: &wgpu::Adapter, device: &wgpu::Device) -> u
             .flags
             .sample_count_supported(8)
     };
-    // (and the local exposure's luminance, drawn beside the colour, ADR-857)
-    if eight(LIGHT_FORMAT) && eight(DEPTH_FORMAT) && eight(LUMINANCE_FORMAT) {
+    if eight(LIGHT_FORMAT) && eight(DEPTH_FORMAT) {
         8
     } else {
         FALLBACK_SAMPLES
@@ -834,9 +834,7 @@ fn mesh_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 /// The colour pass's pipelines: a mesh's four (its faces, whether it blends) and the hair's depth
-/// and front passes (ADR-802). With `luminance` (ADR-857) each has a second target, the scene's
-/// log luminance (`local_exposure::LUMINANCE_FORMAT`), written by what is opaque: a blended
-/// surface lets the luminance behind it be what is measured (glass in front of a bright sky).
+/// and front passes (ADR-802).
 pub(super) struct ColourPipelines {
     /// Indexed by `double_sided as usize * 2 + blended as usize`.
     pub(super) meshes: [wgpu::RenderPipeline; 4],
@@ -850,7 +848,6 @@ impl ColourPipelines {
         module: &wgpu::ShaderModule,
         layout: &wgpu::PipelineLayout,
         samples: u32,
-        luminance: bool,
     ) -> ColourPipelines {
         let vertex_layout = Some(mesh_vertex_layout());
         // a colour pipeline: its faces, whether it blends, and its fragment entry, depth state and
@@ -861,22 +858,11 @@ impl ColourPipelines {
                          depth_write: bool,
                          depth_compare: wgpu::CompareFunction,
                          write_mask: wgpu::ColorWrites| {
-            let colour_target = Some(wgpu::ColorTargetState {
+            let colour_target = [Some(wgpu::ColorTargetState {
                 format: LIGHT_FORMAT,
                 blend: blended.then_some(PREMULTIPLIED_OVER),
                 write_mask,
-            });
-            // (the log luminance and its weight, written where the colour is and it is opaque)
-            let luminance_target = Some(wgpu::ColorTargetState {
-                format: super::local_exposure::LUMINANCE_FORMAT,
-                blend: None,
-                write_mask: if blended || write_mask.is_empty() {
-                    wgpu::ColorWrites::empty()
-                } else {
-                    wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN
-                },
-            });
-            let both = [colour_target.clone(), luminance_target];
+            })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("mesh"),
                 layout: Some(layout),
@@ -918,7 +904,7 @@ impl ColourPipelines {
                         ],
                         ..Default::default()
                     },
-                    targets: if luminance { &both } else { &both[..1] },
+                    targets: &colour_target,
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -1075,18 +1061,6 @@ impl MeshGpu {
                 },
                 count: None,
             },
-            // the local exposure's grid (ADR-857): a storage buffer read by hand, since the
-            // fragment stage's sixteen sampled textures are all taken (ADR-842)
-            wgpu::BindGroupLayoutEntry {
-                binding: 11,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
         ];
         // the hair opacity pass's (ADR-827): the shadow passes' scene group, and the hair's
         // nearest depth it measures each fragment from
@@ -1205,10 +1179,8 @@ impl MeshGpu {
             immediate_size: 0,
         });
         let vertex_layout = Some(mesh_vertex_layout());
-        // the colour pipelines (ADR-802's hair passes among them), and the same writing the
-        // log luminance too for a scene with `:local-exposure` (ADR-857), made the first time
-        // one is drawn
-        let colour = ColourPipelines::new(device, &module, &layout, samples, false);
+        // the colour pipelines (ADR-802's hair passes among them)
+        let colour = ColourPipelines::new(device, &module, &layout, samples);
         // the fibres' two passes (ADR-813, `fibres.rs`), one-sided and double-sided: single-sample,
         // against the fibres' own depth, never writing it
         let fibre_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1625,11 +1597,8 @@ impl MeshGpu {
             no_ring,
             no_ring_work,
             colour,
-            local_colour: None,
-            mesh_module: module.clone(),
-            mesh_layout: layout.clone(),
             local_passes: None,
-            no_local_grid: buffer(device, "no local exposure grid", 16, storage_usage),
+            bloom_passes: None,
             fibre_scene_layout,
             fibre_layers_pipelines,
             fibre_front_pipelines,
@@ -1939,7 +1908,15 @@ impl MeshGpu {
             contacts: None,
             ring: None,
             fibres: None,
+            seen: None,
             local: None,
+            bloom: None,
+            finish_uniform: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("scene finish"),
+                size: super::finish::FINISH_UNIFORM_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
         };
         if index < self.targets.len() {
             self.targets[index] = target;
@@ -2120,20 +2097,11 @@ impl MeshGpu {
                         .and_then(|mesh| draw_bounds(scene, draw, &mesh.bounds));
                     union(bounds, more)
                 });
-            // the camera its local exposure's grid was measured from (ADR-857): none the first
-            // frame it has one at its size, which draws at gain 1
-            let measured_from = self
-                .targets
-                .get(scene_index)
-                .filter(|target| target.size == scene.pixel_size())
-                .and_then(|target| target.local.as_ref())
-                .and_then(|local| local.measured_from);
             scene_bytes.extend(scene_uniform(
                 scene,
                 &shadows,
                 &emitter_plan(scene),
                 hair,
-                measured_from,
             ));
             shadow_plans.push(shadows);
             let mut pressed_vertices = 0u32;
@@ -2583,27 +2551,38 @@ impl MeshGpu {
                         .create_view(&wgpu::TextureViewDescriptor::default()),
                 );
             }
-            // its local exposure (ADR-857): only while it has the key, so a scene without it costs
-            // nothing for it (and the pipelines and passes are made the first time any scene has it)
-            if scene.local_exposure.is_some() {
-                if target.local.as_ref().is_none_or(|local| local.size != size) {
-                    let passes = self
-                        .local_passes
-                        .get_or_insert_with(|| LocalExposurePasses::new(device));
-                    target.local =
-                        Some(LocalExposureTarget::new(device, passes, size, self.samples));
-                }
-                if self.local_colour.is_none() {
-                    self.local_colour = Some(ColourPipelines::new(
-                        device,
-                        &self.mesh_module,
-                        &self.mesh_layout,
-                        self.samples,
-                        true,
-                    ));
+            // its seen light, local exposure and bloom (ADR-860): only while it has a key that
+            // reads them, so a scene without costs nothing for them (and their passes are made the
+            // first time any scene has one)
+            if scene.local_exposure.is_some() || scene.bloom.is_some() {
+                if target.seen.is_none() {
+                    target.seen = Some(super::finish::seen_texture(device, size));
                 }
             } else {
-                target.local = None;
+                target.seen = None;
+            }
+            match (&target.seen, scene.local_exposure) {
+                (Some(seen), Some(_)) => {
+                    if target.local.as_ref().is_none_or(|local| local.size != size) {
+                        let passes = self
+                            .local_passes
+                            .get_or_insert_with(|| LocalExposurePasses::new(device));
+                        target.local = Some(LocalExposureTarget::new(device, passes, size, seen));
+                    }
+                }
+                _ => target.local = None,
+            }
+            match (&target.seen, scene.bloom) {
+                (Some(seen), Some(_)) => {
+                    if target.bloom.as_ref().is_none_or(|bloom| bloom.size != size) {
+                        let passes = self
+                            .bloom_passes
+                            .get_or_insert_with(|| super::bloom::BloomPasses::new(device));
+                        target.bloom =
+                            Some(super::bloom::BloomTarget::new(device, passes, size, seen));
+                    }
+                }
+                _ => target.bloom = None,
             }
         }
         // a scene the frame no longer draws gives its target back
@@ -3242,13 +3221,7 @@ impl MeshGpu {
                 .as_ref()
                 .and_then(|shadow| shadow.caster_pyramid.as_ref())
                 .map_or(&self.no_pyramid, |pyramid| &pyramid.whole);
-            // the local exposure's grid (ADR-857), measured from the last frame, or the stand-in; and
-            // the colour pass's pipelines that write the luminance it is measured from
-            let (local, colour) = match (&target.local, &self.local_colour) {
-                (Some(local), Some(pipelines)) => (Some(local), pipelines),
-                _ => (None, &self.colour),
-            };
-            let local_grid = local.map_or(&self.no_local_grid, |local| &local.grid);
+            let colour = &self.colour;
             // (built for each part of the colour pass: the part before a split reads the stand-in at
             // binding 10, since it writes the texture the part after reads, ADR-842)
             let scene_group_over = |behind: &wgpu::TextureView| {
@@ -3290,10 +3263,6 @@ impl MeshGpu {
                             binding: 10,
                             resource: wgpu::BindingResource::TextureView(behind),
                         },
-                        wgpu::BindGroupEntry {
-                            binding: 11,
-                            resource: local_grid.as_entire_binding(),
-                        },
                     ],
                 })
             };
@@ -3332,37 +3301,21 @@ impl MeshGpu {
                         .writes(first.then_some(start), last.then_some(end))
                 });
                 let part_group;
-                // (the light is kept to the end, for the finish pass; the luminance only between
-                // the parts of a split, being resolved at the end)
-                let ops = |clear, kept: bool| wgpu::Operations {
-                    load: if first {
-                        wgpu::LoadOp::Clear(clear)
-                    } else {
-                        wgpu::LoadOp::Load
+                let colour_attachments = [Some(wgpu::RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    // (the first part of a split resolves into what the second reads; the whole
+                    // is kept multisampled, for the finish pass, ADR-859)
+                    resolve_target: (!last).then_some(behind),
+                    ops: wgpu::Operations {
+                        load: if first {
+                            wgpu::LoadOp::Clear(clear)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
                     },
-                    store: if kept {
-                        wgpu::StoreOp::Store
-                    } else {
-                        wgpu::StoreOp::Discard
-                    },
-                };
-                let colour_attachments = [
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &target.color,
-                        depth_slice: None,
-                        // (the first part of a split resolves into what the second reads; the
-                        // whole is kept multisampled, for the finish pass, ADR-859)
-                        resolve_target: (!last).then_some(behind),
-                        ops: ops(clear, true),
-                    }),
-                    // the log luminance (ADR-857), cleared to weight 0, resolved at the end
-                    local.map(|local| wgpu::RenderPassColorAttachment {
-                        view: &local.luminance,
-                        depth_slice: None,
-                        resolve_target: last.then_some(&local.resolved),
-                        ops: ops(wgpu::Color::TRANSPARENT, !last),
-                    }),
-                ];
+                })];
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(if !split {
                         "scene"
@@ -3371,11 +3324,7 @@ impl MeshGpu {
                     } else {
                         "scene see-through"
                     }),
-                    color_attachments: if local.is_some() {
-                        &colour_attachments
-                    } else {
-                        &colour_attachments[..1]
-                    },
+                    color_attachments: &colour_attachments,
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &target.depth,
                         depth_ops: Some(wgpu::Operations {
@@ -3464,10 +3413,6 @@ impl MeshGpu {
                 }
                 drop(pass);
             }
-            // the local exposure's grid from what this frame measured, for the next (ADR-857)
-            if let (Some(local), Some(passes)) = (local, &self.local_passes) {
-                passes.encode(encoder, local);
-            }
             // the scene's `:fibres` (ADR-813: `fibres.rs`): after its colour pass, over it
             let Some(fibre_target) = &target.fibres else {
                 continue;
@@ -3511,10 +3456,6 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 10,
                         resource: wgpu::BindingResource::TextureView(&self.no_behind),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 11,
-                        resource: local_grid.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -3624,24 +3565,50 @@ impl MeshGpu {
                 &self.fibre_front_pipelines,
             );
         }
-        // each scene's picture finished from its light, its fibres over it (ADR-859)
-        for target in &self.targets {
+        // each scene's picture finished from its light (ADR-859), its fibres over it; and, with
+        // the keys, first what it sees measured into its local exposure's grid and its bloom made
+        // from it (ADR-860)
+        for (target, scene) in self.targets.iter().zip(scenes) {
+            let fibres = target
+                .fibres
+                .as_ref()
+                .map(|fibres| (&fibres.transmit, &fibres.accum));
+            if let Some(seen) = &target.seen {
+                self.finish.encode_seen(
+                    device,
+                    encoder,
+                    &target.color,
+                    fibres,
+                    &target.finish_uniform,
+                    seen,
+                );
+            }
+            if let (Some(local), Some(passes)) = (&target.local, &self.local_passes) {
+                passes.encode(encoder, local);
+            }
+            if let (Some(bloom), Some(passes), Some(settings)) =
+                (&target.bloom, &self.bloom_passes, &scene.bloom)
+            {
+                queue.write_buffer(
+                    &bloom.settings,
+                    0,
+                    &floats_bytes(&super::bloom::bloom_words(settings)),
+                );
+                passes.encode(encoder, bloom);
+            }
             self.finish.encode(
                 device,
+                queue,
                 encoder,
-                &target.color,
-                target
-                    .fibres
-                    .as_ref()
-                    .map(|fibres| (&fibres.transmit, &fibres.accum)),
+                super::finish::Finishing {
+                    light: &target.color,
+                    fibres,
+                    local: target.local.as_ref().zip(scene.local_exposure),
+                    bloom: target.bloom.as_ref().zip(scene.bloom),
+                    uniform: &target.finish_uniform,
+                },
                 &target.picture,
             );
-        }
-        // each local exposure's grid now measured from this frame's camera (ADR-857)
-        for (target, scene) in self.targets.iter_mut().zip(scenes) {
-            if let Some(local) = target.local.as_mut() {
-                local.measured_from = Some((scene.view_proj, scene.eye));
-            }
         }
         if let Some(timer) = &mut self.timer {
             timer.end_frame(encoder);
@@ -3986,9 +3953,8 @@ fn scene_uniform(
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
-    measured_from: Option<([f32; 16], [f32; 3])>,
 ) -> Vec<u8> {
-    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair, measured_from));
+    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair));
     bytes.resize(SCENE_BYTES as usize, 0);
     bytes
 }
@@ -4009,6 +3975,7 @@ pub(super) fn bare_scene() -> Scene {
         ambient_sh: None,
         exposure: 1.0,
         local_exposure: None,
+        bloom: None,
         show: 0,
         ambient_occlusion: None,
         emitters: Vec::new(),
@@ -4068,7 +4035,6 @@ fn scene_words(
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
-    measured_from: Option<([f32; 16], [f32; 3])>,
 ) -> Vec<u32> {
     let mut words: Vec<u32> = Vec::with_capacity(SCENE_BYTES as usize / 4);
     let floats = |words: &mut Vec<u32>, values: &[f32]| {
@@ -4230,23 +4196,6 @@ fn scene_words(
             }
             None => words.extend_from_slice(&[0; 16]),
         }
-    }
-    // the local exposure (ADR-857): the camera its grid was measured from, with w 1 when the
-    // grid may be read (the scene has the key and a grid from the last frame at its size), and
-    // its settings
-    match (scene.local_exposure, measured_from) {
-        (Some(_), Some((view_proj, eye))) => {
-            floats(&mut words, &view_proj);
-            floats(&mut words, &[eye[0], eye[1], eye[2], 1.0]);
-        }
-        _ => words.extend_from_slice(&[0; 20]),
-    }
-    match scene.local_exposure {
-        Some(local) => floats(
-            &mut words,
-            &[local.highlights, local.shadows, local.detail, local.blur],
-        ),
-        None => words.extend_from_slice(&[0; 4]),
     }
     words
 }
