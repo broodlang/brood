@@ -16,7 +16,7 @@ use super::render::Renderer;
 use crate::host::gui::Op;
 use crate::host::gui::gpu::{GpuWindow, hardware_adapters};
 use crate::host::gui::mesh::{
-    AmbientOcclusion, Draw, Light, LocalExposure, Material, Mesh, MeshParts, Scene, Shadow,
+    AmbientOcclusion, Bloom, Draw, Light, LocalExposure, Material, Mesh, MeshParts, Scene, Shadow,
     Surface, rasterize,
 };
 
@@ -594,15 +594,15 @@ fn grey_level(value: i32) -> f32 {
 fn local_exposure_keeps_a_bright_window_blue_and_the_room_as_metered_on_the_gpu() {
     // ADR-857: the window room exposed for its wall (the wall at middle grey, 0.18), the sky
     // through the opening five stops brighter. Toned globally the sky is nearly white. With
-    // `:local-exposure`, the first frame (no grid yet) draws as without it; from the second the
-    // wall far from the opening stays within 0.1 stop of its global value, the wall just beside it
-    // darkens by no more than `HALO_STOPS`, and the picture holds still frame to frame. At
+    // `:local-exposure`, from the first frame (its grid measured in the frame it moves, ADR-860)
+    // the wall far from the opening stays within 0.1 stop of its global value, the wall just
+    // beside it darkens by no more than `HALO_STOPS`, and the picture holds still frame to frame. At
     // `:highlights 0.25` the sky keeps its blue. (At the proposal's defaults, `:highlights 0.5`,
     // the wide Gaussian's share pulls the opening's base to about +3.8 stops and its detail keeps
     // the rest: the sky is shown at about +3.1 stops, past ADR-830's crossover to white for sky
     // blue, a pale blue; printed, not held.) Then, the sky lying on the ground, the camera moved
-    // 2 m (32 px, the opening's width) for one frame: the grid is read where each surface was
-    // last frame, so the sky and the wall show as before at their new places.
+    // 2 m (32 px, the opening's width) for one frame: the grid is the frame's own, so the sky and
+    // the wall show as before at their new places at once.
     const HALO_STOPS: f32 = 0.75;
     let side = 128u32;
     let unit = Arc::new(square(0.0, 0.5));
@@ -700,9 +700,9 @@ fn local_exposure_keeps_a_bright_window_blue_and_the_room_as_metered_on_the_gpu(
                     "{name}: the room was meant to whiten the sky globally, not {global_sky:?}"
                 ));
             }
-            if frames[0] != global {
+            if frames[0] != frames[3] {
                 failures.push(format!(
-                    "{name}: the first frame has no grid yet and must draw as without the key"
+                    "{name}: the first frame measures its own grid and must draw as every frame after it"
                 ));
             }
             let [red, green, blue] = local_sky;
@@ -727,8 +727,8 @@ fn local_exposure_keeps_a_bright_window_blue_and_the_room_as_metered_on_the_gpu(
                 ));
             }
             // the camera 2 m to the right for one frame: everything 32 px to the left of where it
-            // was (a distant sky stays where it is in the picture, so through the moved opening it
-            // is sky the wall hid last frame: nothing was measured of it, as at any disocclusion)
+            // was (the distant sky stays where it is in the picture, so through the moved opening
+            // it is other sky: the case is the ground's)
             if distant {
                 continue;
             }
@@ -759,12 +759,12 @@ fn local_exposure_keeps_a_bright_window_blue_and_the_room_as_metered_on_the_gpu(
 
 #[test]
 fn local_exposure_draws_with_every_kind_of_pass_on_the_gpu() {
-    // ADR-857: with `:local-exposure` on, the colour pass split by a see-through draw (its
-    // luminance kept across the split and resolved at its end), hair through its depth and front
-    // passes, a `:fibres` strand through its own passes, and a blended pane of glass over the
+    // ADR-857, ADR-860: with `:local-exposure` on, the colour pass split by a see-through draw,
+    // hair through its depth and front passes, a `:fibres` strand through its own passes (laid
+    // over the seen light the grid is measured from), and a blended pane of glass over the
     // opening all draw (a pipeline or attachment that did not match would be wgpu's validation
-    // error here), the picture holds still, and the glass, which writes no luminance, leaves the
-    // sky behind it measured: still blue through the pane
+    // error here), the picture holds still, and the glass, measured as the light through it and
+    // off it, keeps the sky behind it blue
     let side = 128u32;
     let unit = Arc::new(square(0.0, 0.5));
     let dome = Arc::new(square(-5.0, 30.0));
@@ -3809,6 +3809,134 @@ fn a_faint_reflection_over_a_bright_view_adds_its_light_on_the_gpu() {
                 middle(&pictures[2], 3),
             ],
         );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_bright_small_source_glows_into_its_neighbours_falling_off_with_distance_on_the_gpu() {
+    // ADR-860: a small unlit card (2 px square) 10 stops over middle grey on black. Without
+    // `:bloom` its neighbours stay black; with it the light above the threshold spreads round it,
+    // less the farther from it, on both sides alike, and the card itself still shows white; a
+    // wider `:radius` reaches farther (its light 24 px out against 3 px out more than twice the
+    // tighter glow's)
+    let side = 128u32;
+    let card = Arc::new(square(1.0, 0.0625));
+    let mut plain = from_above(side);
+    plain.background = [0.0, 0.0, 0.0, 1.0];
+    plain.draws = vec![flat_draw(
+        1,
+        unlit_material([184.0, 184.0, 184.0, 1.0], false),
+        0.0,
+    )];
+    let glowing = |radius: f32| {
+        let mut scene = plain.clone();
+        scene.bloom = Some(Bloom {
+            radius,
+            ..Bloom::default()
+        });
+        scene
+    };
+    // (the card covers columns 63 and 64: a distance is counted from its edge on either side)
+    let distances = [3u32, 6, 12, 24, 40];
+    let row = |pixels: &[u8], column: i64| -> i32 {
+        i32::from(pixels[(64 * side + column as u32) as usize * 3])
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(
+        side,
+        &[(1, &card)],
+        &[plain.clone(), glowing(0.7), glowing(0.95)],
+    ) {
+        let profile = |pixels: &[u8], sign: i64| -> Vec<i32> {
+            distances
+                .iter()
+                .map(|distance| {
+                    let edge = if sign > 0 { 64 } else { 63 };
+                    row(pixels, edge + sign * i64::from(*distance))
+                })
+                .collect()
+        };
+        let (bare, right, left, wide) = (
+            profile(&pictures[0], 1),
+            profile(&pictures[1], 1),
+            profile(&pictures[1], -1),
+            profile(&pictures[2], 1),
+        );
+        let (centre_bare, centre) = (row(&pictures[0], 64), row(&pictures[1], 64));
+        // how far a glow reaches: its light 24 px out against 3 px out
+        let light = |byte: i32| crate::host::gui::mesh::srgb_to_linear(byte as f32 / 255.0);
+        let reach = |profile: &[i32]| light(profile[3]) / light(profile[0]).max(1e-6);
+        eprintln!(
+            "{name}: the card {centre_bare} bare, {centre} glowing; at {distances:?} px: bare {bare:?}, glowing right {right:?} left {left:?}, wider radius {wide:?}"
+        );
+        // (falling all the way, strictly while it is more than a byte or two: its tail is
+        // quantized to the bytes 2 and 1, and still lit at 24 px)
+        let falling = right.windows(2).all(|pair| pair[0] >= pair[1])
+            && right[..3].windows(2).all(|pair| pair[0] > pair[1])
+            && right[3] > 0;
+        if bare.iter().any(|value| *value != 0)
+            || right[0] < 40
+            || !falling
+            || right
+                .iter()
+                .zip(&left)
+                .any(|(one, other)| (one - other).abs() > 3)
+            || reach(&wide) <= reach(&right) * 2.0
+            || centre < 250
+        {
+            failures.push(format!(
+                "{name}: bare {bare:?}, glowing right {right:?} left {left:?}, wide {wide:?}, card {centre}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn without_bloom_or_below_its_threshold_a_scene_draws_as_before_on_the_gpu() {
+    // ADR-860: no `:bloom` is the finish pass as before; a scene whose light lies wholly below the
+    // threshold's knee (here at most a stop over middle grey, against the default threshold of 3
+    // stops and its knee of half of it) gives the bloom nothing, the same picture to the byte
+    let side = 64u32;
+    let plane = Arc::new(square(0.0, 4.0));
+    let card = Arc::new(square(1.0, 0.5));
+    let mut dim = from_above(side);
+    dim.lights = vec![Light::directional([0.0, -1.0, 0.0], [0.5, 0.5, 0.5])];
+    dim.draws = vec![
+        flat_draw(1, unlit_material([0.36, 0.2, 0.1, 1.0], false), 0.0),
+        flat_draw(
+            2,
+            Material {
+                double_sided: true,
+                color: [0.4, 0.5, 0.6, 1.0],
+                ..Material::default()
+            },
+            0.0,
+        ),
+    ];
+    let mut bloomed = dim.clone();
+    bloomed.bloom = Some(Bloom::default());
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(
+        side,
+        &[(1, &plane), (2, &card)],
+        &[dim.clone(), bloomed.clone(), dim.clone()],
+    ) {
+        let differing = |one: &[u8], other: &[u8]| {
+            one.iter()
+                .zip(other)
+                .filter(|(left, right)| left != right)
+                .count()
+        };
+        let (with, again) = (
+            differing(&pictures[0], &pictures[1]),
+            differing(&pictures[0], &pictures[2]),
+        );
+        eprintln!("{name}: bytes differing with :bloom {with}, without it again {again}");
+        if with > 0 || again > 0 {
+            failures.push(format!("{name}: {with} and {again} bytes differ"));
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

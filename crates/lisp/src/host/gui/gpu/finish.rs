@@ -88,15 +88,13 @@ fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
 }
 
 fn local_cell(x: i32, y: i32, z: i32) -> vec2<f32> {
-    let grid = vec3<i32>(GRID);
-    let at = clamp(vec3<i32>(x, y, z), vec3<i32>(0), grid - vec3<i32>(1));
-    return local_grid[(at.z * grid.y + at.y) * grid.x + at.x];
+    let at = clamp(vec3<i32>(x, y, z), vec3<i32>(0), LOCAL_GRID - vec3<i32>(1));
+    return local_grid[(at.z * LOCAL_GRID.y + at.y) * LOCAL_GRID.x + at.x];
 }
 
 fn local_wide(x: i32, y: i32) -> vec2<f32> {
-    let grid = vec3<i32>(GRID);
-    let at = clamp(vec2<i32>(x, y), vec2<i32>(0), grid.xy - vec2<i32>(1));
-    return local_grid[grid.x * grid.y * grid.z + at.y * grid.x + at.x];
+    let at = clamp(vec2<i32>(x, y), vec2<i32>(0), LOCAL_GRID.xy - vec2<i32>(1));
+    return local_grid[LOCAL_GRID.x * LOCAL_GRID.y * LOCAL_GRID.z + at.y * LOCAL_GRID.x + at.x];
 }
 
 // ADR-857, ADR-860: how much the light round a sample moves its exposure (1: not at all), the
@@ -212,8 +210,10 @@ fn fs_finish(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 /// The finish pass's WGSL: the local exposure's grid numbers (`local_exposure::grid_constants`)
 /// and middle grey's level, then `FINISH_BODY`.
 pub(super) fn finish_source() -> String {
+    use super::local_exposure::{GRID_DEPTH, GRID_HEIGHT, GRID_WIDTH};
     format!(
-        "{}const MIDDLE_LEVEL: f32 = {:?};\n{FINISH_BODY}",
+        "{}const LOCAL_GRID: vec3<i32> = vec3<i32>({GRID_WIDTH}, {GRID_HEIGHT}, {GRID_DEPTH});\n\
+         const MIDDLE_LEVEL: f32 = {:?};\n{FINISH_BODY}",
         super::local_exposure::grid_constants(),
         0.18f32.log2()
     )

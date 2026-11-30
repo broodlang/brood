@@ -276,9 +276,7 @@ impl BloomTarget {
         loop {
             sides.push(side);
             let next = (side.0 / 2, side.1 / 2);
-            if sides.len() as u32 >= MOST_LEVELS
-                || next.0 < SMALLEST_SIDE
-                || next.1 < SMALLEST_SIDE
+            if sides.len() as u32 >= MOST_LEVELS || next.0 < SMALLEST_SIDE || next.1 < SMALLEST_SIDE
             {
                 break;
             }
@@ -303,7 +301,10 @@ impl BloomTarget {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let down: Vec<_> = sides.iter().map(|side| level("bloom down", *side)).collect();
+        let down: Vec<_> = sides
+            .iter()
+            .map(|side| level("bloom down", *side))
+            .collect();
         let up: Vec<_> = sides[..sides.len() - 1]
             .iter()
             .map(|side| level("bloom up", *side))
