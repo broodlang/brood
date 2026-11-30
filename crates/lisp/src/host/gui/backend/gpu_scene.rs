@@ -61,6 +61,7 @@ fn scene() -> Scene {
         sky: [0.1, 0.1, 0.1],
         ground: [0.1, 0.1, 0.1],
         ambient_sh: None,
+        probes: None,
         exposure: 1.0,
         local_exposure: None,
         bloom: None,

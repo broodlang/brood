@@ -400,6 +400,8 @@ pub(super) struct SceneTarget {
     local: Option<LocalExposureTarget>,
     /// Its bloom chain (ADR-860), while it has `:bloom`.
     bloom: Option<super::bloom::BloomTarget>,
+    /// Its bounced light's probes on the card (ADR-861), while it has `:probes`.
+    probes: Option<ProbeBuffer>,
     /// Its finish pass's settings (`finish::FINISH_UNIFORM_BYTES`), written each frame.
     finish_uniform: wgpu::Buffer,
 }
@@ -623,6 +625,8 @@ pub(super) struct MeshGpu {
     no_pyramid: wgpu::TextureView,
     /// What a see-through draw reads when nothing was split off behind it (ADR-842): one texel.
     no_behind: wgpu::TextureView,
+    /// What `probe_sh` reads in a scene without probes (ADR-861): one probe of zeros.
+    no_probes: wgpu::Buffer,
     /// `mesh::skin_table` as the colour passes read it (ADR-794): `Rgba32Float`, the CPU
     /// painter's own numbers.
     skin_table: wgpu::TextureView,
@@ -662,6 +666,23 @@ fn floats_bytes(values: &[f32]) -> Vec<u8> {
 
 fn words_bytes(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// A scene's bounced light's probes on the card (ADR-861): the coefficients they were written
+/// from, so they are written again only when those change (a game hands the same grid frame after
+/// frame between its updates), and the buffer `probe_sh` reads.
+struct ProbeBuffer {
+    values: std::sync::Arc<[f32]>,
+    buffer: wgpu::Buffer,
+}
+
+/// `mesh::Probes::sh` as the shader's `probe_sh` reads it: each probe's 27 numbers as nine
+/// vec4s, rgb and a spare 0.
+pub(super) fn probe_bytes(sh: &[f32]) -> Vec<u8> {
+    sh.chunks_exact(3)
+        .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 0.0])
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
 }
 
 /// A buffer of at least `size` bytes (and never empty: a binding needs something).
@@ -1058,6 +1079,18 @@ impl MeshGpu {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
+                },
+                count: None,
+            },
+            // the bounced light's probes (ADR-861), read by index: a storage buffer, since the
+            // fragment stage's sixteen sampled textures are all taken
+            wgpu::BindGroupLayoutEntry {
+                binding: 11,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
                 count: None,
             },
@@ -1627,6 +1660,7 @@ impl MeshGpu {
             pyramid_next_layout,
             no_pyramid,
             no_behind,
+            no_probes: buffer(device, "no probes", 9 * 16, wgpu::BufferUsages::STORAGE),
             skin_table: skin_table_texture(device, queue),
             scene_buffer: buffer(device, "mesh scenes", SCENE_BYTES, uniforms),
             scene_capacity: SCENE_BYTES,
@@ -1911,6 +1945,7 @@ impl MeshGpu {
             seen: None,
             local: None,
             bloom: None,
+            probes: None,
             finish_uniform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("scene finish"),
                 size: super::finish::FINISH_UNIFORM_BYTES,
@@ -2579,6 +2614,38 @@ impl MeshGpu {
                 }
                 _ => target.bloom = None,
             }
+            // its bounced light's probes (ADR-861): written when they change, kept while they do not
+            match &scene.probes {
+                Some(probes) => {
+                    let kept = target.probes.as_ref().is_some_and(|written| {
+                        std::sync::Arc::ptr_eq(&written.values, &probes.sh)
+                            || *written.values == *probes.sh
+                    });
+                    if !kept {
+                        let bytes = probe_bytes(&probes.sh);
+                        let fits = target
+                            .probes
+                            .as_ref()
+                            .is_some_and(|written| written.buffer.size() == bytes.len() as u64);
+                        if !fits {
+                            target.probes = Some(ProbeBuffer {
+                                values: probes.sh.clone(),
+                                buffer: buffer(
+                                    device,
+                                    "scene probes",
+                                    bytes.len() as u64,
+                                    wgpu::BufferUsages::STORAGE,
+                                ),
+                            });
+                        }
+                        if let Some(written) = target.probes.as_mut() {
+                            queue.write_buffer(&written.buffer, 0, &bytes);
+                            written.values = probes.sh.clone();
+                        }
+                    }
+                }
+                None => target.probes = None,
+            }
         }
         // a scene the frame no longer draws gives its target back
         self.targets.truncate(scenes.len());
@@ -3216,6 +3283,11 @@ impl MeshGpu {
                 .as_ref()
                 .and_then(|shadow| shadow.caster_pyramid.as_ref())
                 .map_or(&self.no_pyramid, |pyramid| &pyramid.whole);
+            // the bounced light's probes (ADR-861), or the one zero probe
+            let probe_buffer = target
+                .probes
+                .as_ref()
+                .map_or(&self.no_probes, |probes| &probes.buffer);
             let colour = &self.colour;
             // (built for each part of the colour pass: the part before a split reads the stand-in at
             // binding 10, since it writes the texture the part after reads, ADR-842)
@@ -3257,6 +3329,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 10,
                             resource: wgpu::BindingResource::TextureView(behind),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: probe_buffer.as_entire_binding(),
                         },
                     ],
                 })
@@ -3451,6 +3527,10 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 10,
                         resource: wgpu::BindingResource::TextureView(&self.no_behind),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: probe_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -3968,6 +4048,7 @@ pub(super) fn bare_scene() -> Scene {
         sky: [0.0; 3],
         ground: [0.0; 3],
         ambient_sh: None,
+        probes: None,
         exposure: 1.0,
         local_exposure: None,
         bloom: None,
@@ -4190,6 +4271,19 @@ fn scene_words(
             }
             None => words.extend_from_slice(&[0; 16]),
         }
+    }
+    // the bounced light's probe grid (ADR-861): probe (0 0 0)'s place and the normal bias, the
+    // spacing and 1 (there are probes), the counts, the reach's two corners; all 0 without
+    match &scene.probes {
+        Some(probes) => {
+            let (origin, spacing, reach) = (probes.origin, probes.spacing, probes.reach);
+            floats(&mut words, &[origin[0], origin[1], origin[2], probes.bias]);
+            floats(&mut words, &[spacing[0], spacing[1], spacing[2], 1.0]);
+            words.extend_from_slice(&[probes.counts[0], probes.counts[1], probes.counts[2], 0]);
+            floats(&mut words, &[reach[0], reach[1], reach[2], 0.0]);
+            floats(&mut words, &[reach[3], reach[4], reach[5], 0.0]);
+        }
+        None => words.extend_from_slice(&[0; 20]),
     }
     words
 }

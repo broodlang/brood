@@ -732,6 +732,12 @@ struct SceneU {
     occlusion: vec4<f32>,       // ambient occlusion radius (metres; 0: none), strength, view + 1 (0: none), the `:contact-caster` view + 1 (ADR-837; 0: none)
     picture: vec4<f32>,         // the picture's width and height in pixels, how many emitters, the term shown alone (`:show`, 0: the picture)
     emitters: array<Emitter, 8>,
+    // the bounced light's probe grid (ADR-861, `mesh::Probes`; `probe_light`)
+    probe_origin: vec4<f32>,    // xyz: probe (0 0 0)'s place; w: the normal bias (metres)
+    probe_spacing: vec4<f32>,   // xyz: metres between probes; w: 1 when the scene has probes, 0 none
+    probe_counts: vec4<u32>,    // xyz: probes along x, y, z
+    probe_reach_low: vec4<f32>, // xyz: the box they light, its low corner …
+    probe_reach_high: vec4<f32>, // … and its high one
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -781,6 +787,10 @@ struct DrawU {
 // what the colour pass drew before its see-through draws (ADR-842: the first part of the split,
 // resolved; display-encoded as the picture is), a 1×1 stand-in when it is not split
 @group(0) @binding(10) var behind_picture: texture_2d<f32>;
+// the bounced light's probes (ADR-861): each probe's nine SH coefficients (`:ambient-sh`'s order),
+// a vec4 each (rgb, w spare), probe `x + nx (y + ny z)` from `9 i`; one zero probe without a grid.
+// A storage buffer, read by index: the stage's sixteen sampled textures are all taken
+@group(0) @binding(11) var<storage, read> probe_sh: array<vec4<f32>>;
 const HAIR_OPACITY_SIDE: f32 = 1024.0;
 const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);
 @group(1) @binding(0) var<uniform> draw: DrawU;
@@ -2494,9 +2504,66 @@ fn hair_light(seen: f32, base: vec3<f32>) -> vec3<f32> {
     return pow(vec3<f32>(max(seen, 0.0)), vec3<f32>(1.0) - 0.45 * base / most);
 }
 
-// the CPU's `sh_irradiance`: Ramamoorthi and Hanrahan's irradiance from the scene's nine
-// coefficients, held at 0, over π
-fn sh_irradiance(normal: vec3<f32>) -> vec3<f32> {
+// the ambient light a fragment stands in: nine SH coefficients and whether it is SH at all (else
+// the scene's sky and ground), found once a fragment by `ambient_here` (ADR-861)
+struct AmbientLight {
+    sh: array<vec4<f32>, 9>,
+    harmonic: bool,
+};
+
+// `mesh::probe_coefficients`: inside the reach of the scene's probes, the eight round the point
+// moved `bias` along the surface's normal, each by its trilinear share times DDGI's back-face
+// weight ((n · toward it + 1) / 2)² + 0.2, renormalised; elsewhere the scene's own ambient
+fn ambient_here(world: vec3<f32>, normal: vec3<f32>) -> AmbientLight {
+    var out: AmbientLight;
+    out.sh = scene.ambient_sh;
+    out.harmonic = scene.params.w > 0.5;
+    if (scene.probe_spacing.w < 0.5) {
+        return out;
+    }
+    let point = world + normal * scene.probe_origin.w;
+    if (any(point < scene.probe_reach_low.xyz) || any(point > scene.probe_reach_high.xyz)) {
+        return out;
+    }
+    let counts = max(scene.probe_counts.xyz, vec3<u32>(1u));
+    let last = counts - vec3<u32>(1u);
+    let along = (point - scene.probe_origin.xyz) / scene.probe_spacing.xyz;
+    let base = min(vec3<u32>(max(floor(along), vec3<f32>(0.0))), last);
+    let fraction = clamp(along - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
+    var sum: array<vec4<f32>, 9>;
+    var total = 0.0;
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let offset = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
+        let node = min(base + offset, last);
+        let shares = select(vec3<f32>(1.0) - fraction, fraction, offset == vec3<u32>(1u));
+        let trilinear = shares.x * shares.y * shares.z;
+        let toward = scene.probe_origin.xyz + vec3<f32>(node) * scene.probe_spacing.xyz - point;
+        let distance = length(toward);
+        var facing = 1.0;
+        if (distance > 1e-4) {
+            facing = dot(toward, normal) / distance;
+        }
+        let half_facing = (facing + 1.0) * 0.5;
+        let weight = trilinear * (half_facing * half_facing + 0.2);
+        if (weight <= 0.0) {
+            continue;
+        }
+        let start = (node.x + counts.x * (node.y + counts.y * node.z)) * 9u;
+        for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
+            sum[coefficient] = sum[coefficient] + weight * probe_sh[start + coefficient];
+        }
+        total = total + weight;
+    }
+    for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
+        out.sh[coefficient] = sum[coefficient] / max(total, 1e-6);
+    }
+    out.harmonic = true;
+    return out;
+}
+
+// the CPU's `sh_irradiance`: Ramamoorthi and Hanrahan's irradiance from nine coefficients, held
+// at 0, over π
+fn sh_irradiance(sh: array<vec4<f32>, 9>, normal: vec3<f32>) -> vec3<f32> {
     let c1 = 0.429043;
     let c2 = 0.511664;
     let c3 = 0.743125;
@@ -2505,7 +2572,6 @@ fn sh_irradiance(normal: vec3<f32>) -> vec3<f32> {
     let x = normal.x;
     let y = normal.y;
     let z = normal.z;
-    let sh = scene.ambient_sh;
     let irradiance = c4 * sh[0].rgb
         + 2.0 * c2 * (y * sh[1].rgb + z * sh[2].rgb + x * sh[3].rgb)
         + 2.0 * c1 * (x * y * sh[4].rgb + y * z * sh[5].rgb + x * z * sh[7].rgb)
@@ -2514,10 +2580,10 @@ fn sh_irradiance(normal: vec3<f32>) -> vec3<f32> {
     return max(irradiance, vec3<f32>(0.0)) / 3.14159265;
 }
 
-// the CPU's `ambient`
-fn ambient(normal: vec3<f32>) -> vec3<f32> {
-    if (scene.params.w > 0.5) {
-        return sh_irradiance(normal);
+// the CPU's `ambient`, from the light the fragment stands in (`ambient_here`)
+fn ambient(here: AmbientLight, normal: vec3<f32>) -> vec3<f32> {
+    if (here.harmonic) {
+        return sh_irradiance(here.sh, normal);
     }
     return mix(scene.ground.rgb, scene.sky.rgb, normal.y * 0.5 + 0.5);
 }
@@ -2580,15 +2646,14 @@ fn specular_lobes(normal_dot_half: f32, turn: f32) -> f32 {
     return draw.lobes.z * first + (1.0 - draw.lobes.z) * specular_lobe(surface_roughness() * draw.lobes.y, normal_dot_half, turn);
 }
 
-// `mesh::sh_radiance`: the scene's nine coefficients along `direction`, band l scaled by
-// exp(−2 l² / n), held at 0
-fn sh_radiance(direction: vec3<f32>, exponent: f32) -> vec3<f32> {
+// `mesh::sh_radiance`: nine coefficients along `direction`, band l scaled by exp(−2 l² / n),
+// held at 0
+fn sh_radiance(sh: array<vec4<f32>, 9>, direction: vec3<f32>, exponent: f32) -> vec3<f32> {
     let x = direction.x;
     let y = direction.y;
     let z = direction.z;
     let first = exp(-2.0 / exponent);
     let second = exp(-8.0 / exponent);
-    let sh = scene.ambient_sh;
     let radiance = 0.282095 * sh[0].rgb
         + 0.488603 * first * (y * sh[1].rgb + z * sh[2].rgb + x * sh[3].rgb)
         + 1.092548 * second * (x * y * sh[4].rgb + y * z * sh[5].rgb + x * z * sh[7].rgb)
@@ -2597,10 +2662,11 @@ fn sh_radiance(direction: vec3<f32>, exponent: f32) -> vec3<f32> {
     return max(radiance, vec3<f32>(0.0));
 }
 
-// `mesh::ambient_radiance`
-fn ambient_radiance(direction: vec3<f32>, exponent: f32) -> vec3<f32> {
-    if (scene.params.w > 0.5) {
-        return sh_radiance(direction, exponent);
+// `mesh::ambient_radiance`, from the light the fragment stands in (`ambient_here`): where its
+// probes light it, the rough reflections show the room round it too
+fn ambient_radiance(here: AmbientLight, direction: vec3<f32>, exponent: f32) -> vec3<f32> {
+    if (here.harmonic) {
+        return sh_radiance(here.sh, direction, exponent);
     }
     return mix(scene.ground.rgb, scene.sky.rgb, direction.y * exp(-2.0 / exponent) * 0.5 + 0.5);
 }
@@ -3252,7 +3318,9 @@ fn has_sheen() -> bool {
 // (`diffuse_normal` is what the light falls on and `mirror_surface` the surface a reflection must
 // not go under: `normal` and `surface_normal` but for an `:eye` under its cornea, ADR-796)
 fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>) -> vec3<f32> {
-    var out = base * ambient(diffuse_normal) * occlusion;
+    // the ambient light where it stands: the scene's, or its probes' (ADR-861)
+    let here = ambient_here(world, surface_normal);
+    var out = base * ambient(here, diffuse_normal) * occlusion;
     if (shown >= 5u) {
         // (a specular term alone: no ambient diffuse under it)
         out = vec3<f32>(0.0);
@@ -3260,7 +3328,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // what the occlusion took away given back in part by the surroundings' colour (ADR-831):
     // inside her mouth the gums' red, so a shadowed tooth goes dim and warm, not grey
     if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 0.5) {
-        out = base * ambient(diffuse_normal) * bounced_occlusion(occlusion, draw.sheen.rgb);
+        out = base * ambient(here, diffuse_normal) * bounced_occlusion(occlusion, draw.sheen.rgb);
     }
     // a cloth's sheen (ADR-836): the base layer under it scaled down by what the sheen takes, and
     // the ambient's share of the sheen itself
@@ -3269,7 +3337,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let looking = clamp(dot(normal, view), 0.0, 1.0);
         let taken = sheen_albedo(draw.strand.w, looking);
         sheen_kept = 1.0 - max(draw.strand.x, max(draw.strand.y, draw.strand.z)) * taken;
-        out = out * sheen_kept + draw.strand.rgb * taken * ambient(normal) * occlusion;
+        out = out * sheen_kept + draw.strand.rgb * taken * ambient(here, normal) * occlusion;
     }
     // a `:fibres` strand's ambient through the hair round it, as a light's comes (ADR-828): the
     // bake's mean crossings over every direction (its constant term), each fibre passing its own
@@ -3502,7 +3570,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let open = weight * kept * reflection_open * specular_occlusion(normal_dot_view, occlusion, roughness);
         let fit = environment_brdf(roughness, normal_dot_view);
         let surrounding = open * (reflectance * fit.x + min(50.0 * reflectance, 1.0) * fit.y);
-        out = out + ambient_radiance(reflected, lobe) * surrounding;
+        out = out + ambient_radiance(here, reflected, lobe) * surrounding;
         let mirrored = open * fresnel(reflectance, normal_dot_view);
         let spread = lobe_spread(lobe, reflection_turn);
         for (var index = 0u; index < emitter_count; index = index + 1u) {
