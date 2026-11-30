@@ -52,9 +52,10 @@ fn fixture(dir: &Path) {
 /// Run `nest` as build `stamp` (the copy's mtime, in seconds) in `project`.
 fn run_as(binary: &Path, stamp: u64, project: &Path, cache: &Path) {
     let when = SystemTime::UNIX_EPOCH + Duration::from_secs(stamp);
-    std::fs::File::options()
-        .write(true)
-        .open(binary)
+    // (opened to READ: setting a file's times needs its owner, not write access, and opening a
+    // binary for writing while a process the last run left behind still executes it fails with
+    // "Text file busy", ETXTBSY: CI, 2026-11-30)
+    std::fs::File::open(binary)
         .and_then(|file| file.set_modified(when))
         .expect("stamp the build");
     let out = Command::new(binary)
