@@ -861,7 +861,7 @@ pub(super) fn halt_builtin(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
                 .with_hint("a POSIX exit status is a single byte; pick a code in 0-255"),
         );
     }
-    std::process::exit(code as i32);
+    crate::cli_support::exit(code as i32);
 }
 
 // ---- interrupt (SIGINT) -----------------------------------------------------

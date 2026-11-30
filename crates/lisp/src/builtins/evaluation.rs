@@ -512,7 +512,7 @@ pub(super) fn run_program_file(args: &[Value], _: EnvId, heap: &mut Heap) -> Lis
         Err(e) => {
             crate::builtins::restore_terminal_on_exit();
             crate::cli_support::report_error(&e);
-            std::process::exit(1);
+            crate::cli_support::exit(1);
         }
     }
 }

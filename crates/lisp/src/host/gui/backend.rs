@@ -68,7 +68,7 @@ pub(crate) use {
 pub(super) use degradation::report_degraded;
 pub use display_loss::lose_display;
 #[cfg(feature = "gui-gpu")]
-pub(crate) use exit_gate::close_at_exit;
+pub(crate) use exit_gate::{close_at_exit, shut_for_exit};
 pub use headless::headless;
 pub use main_thread::host_main_thread;
 pub use primitives::{
