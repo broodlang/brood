@@ -1993,7 +1993,11 @@ impl MeshGpu {
                     // (and 16384 for a garment's stretch read from its second UV set, ADR-840)
                     | if material.stretch_from_uv2 { 16384 } else { 0 }
                     // (and 32768 for its stretch shown as a diagnostic, ADR-842)
-                    | if material.show_stretch { 32768 } else { 0 };
+                    | if material.show_stretch { 32768 } else { 0 }
+                    // (and 65536 for a surface lit by nothing, 131072 for one drawn round the eye
+                    // at the far plane, ADR-856)
+                    | if material.unlit { 65536 } else { 0 }
+                    | if material.distant { 131072 } else { 0 };
                 // its morphs blended here, sparse, into one offset a vertex (none when no target
                 // it names moves anything, or the frame's offsets would pass the binding limit)
                 let vertex_count = mesh.vertex_count as usize;

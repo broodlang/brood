@@ -2019,8 +2019,26 @@ fn scene_spec(
                 ));
             }
         };
+        // lit by nothing, and drawn round the eye at the far plane (ADR-856): each true or false
+        let flag = |key: &str| match get(material_map, key) {
+            None | Some(Value::Nil) | Some(Value::Bool(false)) => Ok(false),
+            Some(Value::Bool(true)) => Ok(true),
+            Some(other) => Err(format!(
+                "a material's :{key} is true or false, not {}",
+                crate::syntax::printer::print(heap, other)
+            )),
+        };
+        material.unlit = flag("unlit")?;
+        material.distant = flag("distant")?;
+        if material.distant && !material.unlit {
+            return Err(
+                "a material's :distant is for an :unlit one (a sky), drawn round the eye".into(),
+            );
+        }
+        // (an unlit surface casts no shadow unless it says so: a sky's dome would shadow the world)
         material.cast_shadow = match get(material_map, "cast-shadow") {
-            None | Some(Value::Bool(true)) => true,
+            None => !material.unlit,
+            Some(Value::Bool(true)) => true,
             Some(Value::Bool(false)) => false,
             Some(other) => {
                 return Err(format!(
@@ -4812,6 +4830,26 @@ mod gui_scene_light_tests {
         assert_eq!(within.lights.len(), 2);
         let error = scene_with("[]", "{:cast-shadow :no}").expect_err("cast-shadow");
         assert!(error.contains(":cast-shadow is true or false"), "{error}");
+    }
+
+    /// ADR-856: `:unlit` and `:distant` are read, an unlit one casts no shadow unless it says so,
+    /// and `:distant` on a lit surface or a flag that is not true or false is refused.
+    #[test]
+    fn an_unlit_and_distant_material_is_read_and_a_wrong_one_refused() {
+        let sky = scene_with("[]", "{:unlit true :distant true}").expect("a scene");
+        let material = &sky.draws[0].material;
+        assert!(material.unlit && material.distant && !material.cast_shadow);
+        let sign = scene_with("[]", "{:unlit true :cast-shadow true}").expect("a scene");
+        assert!(sign.draws[0].material.cast_shadow);
+        assert!(
+            !scene_with("[]", "{}").expect("a scene").draws[0]
+                .material
+                .unlit
+        );
+        let lit = scene_with("[]", "{:distant true}").expect_err("distant without unlit");
+        assert!(lit.contains(":distant is for an :unlit one"), "{lit}");
+        let wrong = scene_with("[]", "{:unlit :yes}").expect_err("unlit :yes");
+        assert!(wrong.contains(":unlit is true or false"), "{wrong}");
     }
 
     /// ADR-813: a hair material's `:density` and `:clamp-planes` are read (each plane as its unit

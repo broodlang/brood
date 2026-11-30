@@ -1870,6 +1870,14 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.clip = scene.view_proj * world;
     out.world = world.xyz;
+    // drawn round the eye at the far plane (ADR-856, bit 131072): its model's turn and scale about
+    // the eye, its translation unused, its depth the far plane's, behind everything, never clipped
+    if ((draw.flags.y & 131072u) != 0u) {
+        let around = scene.eye.xyz + (posed.matrix * vec4<f32>(posed.position, 0.0)).xyz;
+        out.world = around;
+        out.clip = scene.view_proj * vec4<f32>(around, 1.0);
+        out.clip.z = out.clip.w * 0.99999;
+    }
     out.normal = (posed.matrix * vec4<f32>(posed.normal, 0.0)).xyz;
     out.uv = input.uv;
     out.uv2 = input.uv2;
@@ -3615,6 +3623,14 @@ fn fs_mesh(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragm
             flat.mask = mask;
             return flat;
         }
+    }
+    // lit by nothing (ADR-856, bit 65536): its colour times its texture is its light, toned as
+    // everything is; no light, shadow, occlusion or reflection
+    if ((draw.flags.y & 65536u) != 0u) {
+        var unlit: MeshFragment;
+        unlit.color = vec4<f32>(tone(srgb_to_linear(texel.rgb) * draw.color.rgb, scene.params.x) * alpha, alpha);
+        unlit.mask = mask;
+        return unlit;
     }
     return MeshFragment(mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, alpha), mask);
 }
