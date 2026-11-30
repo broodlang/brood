@@ -3941,3 +3941,275 @@ fn without_bloom_or_below_its_threshold_a_scene_draws_as_before_on_the_gpu() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// ADR-861: a grey floor seen from above (`from_above`), lit by nothing but its ambient: the
+/// scene's own nine coefficients, a uniform `scene_light`, unless its probes light it. Its
+/// surface reflects nothing (`:specular 0`), so a pixel is the albedo times the irradiance.
+fn ambient_floor(side: u32, scene_light: f32) -> Scene {
+    let mut scene = from_above(side);
+    let mut uniform = [[0.0f32; 3]; 9];
+    uniform[0] = [scene_light; 3];
+    scene.ambient_sh = Some(uniform);
+    scene.draws = vec![flat_draw(
+        1,
+        Material {
+            color: [FLOOR_ALBEDO, FLOOR_ALBEDO, FLOOR_ALBEDO, 1.0],
+            specular: 0.0,
+            double_sided: true,
+            ..Material::default()
+        },
+        0.0,
+    )];
+    scene
+}
+
+const FLOOR_ALBEDO: f32 = 0.5;
+
+/// A probe grid of `counts` from `origin`, `spacing` apart, probe `i` a uniform grey `light(i)`
+/// (its L00 alone), at the default bias and reach.
+fn grey_probes(
+    origin: [f32; 3],
+    spacing: [f32; 3],
+    counts: [u32; 3],
+    light: impl Fn(usize) -> f32,
+) -> crate::host::gui::mesh::Probes {
+    let total = counts.iter().product::<u32>() as usize;
+    let sh: Vec<f32> = (0..total)
+        .flat_map(|index| {
+            let value = light(index);
+            (0..9).flat_map(move |coefficient| [if coefficient == 0 { value } else { 0.0 }; 3])
+        })
+        .collect();
+    crate::host::gui::mesh::Probes {
+        origin,
+        spacing,
+        counts,
+        sh: Arc::from(sh),
+        bias: 0.1,
+        reach: crate::host::gui::mesh::Probes::default_reach(origin, spacing, counts),
+    }
+}
+
+/// The world x a column of `from_above`'s picture `side` wide shows at its middle.
+fn column_x(side: u32, column: u32) -> f32 {
+    4.0 * ((column as f32 + 0.5) / (side as f32 * 0.5) - 1.0)
+}
+
+/// What the floor shows at world `x` (z 0, facing up) by its probes, as the finish pass tones it:
+/// `mesh::probe_coefficients` → `sh_irradiance` × the albedo, at exposure 1.
+fn probed_floor(probes: &crate::host::gui::mesh::Probes, x: f32) -> i32 {
+    let up = [0.0, 1.0, 0.0];
+    let coefficients =
+        crate::host::gui::mesh::probe_coefficients(probes, [x, 0.0, 0.0], up).expect("inside");
+    shown_grey(FLOOR_ALBEDO * crate::host::gui::mesh::sh_irradiance(&coefficients, up)[0])
+}
+
+/// The red byte of row `row`, column `column` of an RGB picture `side` wide.
+fn grey_at(pixels: &[u8], side: u32, column: u32, row: u32) -> i32 {
+    i32::from(pixels[(row * side + column) as usize * 3])
+}
+
+#[test]
+fn without_probes_or_with_a_grid_of_the_scenes_own_ambient_a_scene_draws_as_before_on_the_gpu() {
+    // ADR-861: a scene without `:probes` draws as it did; one whose probes lie wholly out of
+    // sight (their reach nowhere near the floor) is the same picture to the byte; and a grid
+    // whose every probe holds the scene's own nine coefficients draws within a level of it (the
+    // weights renormalised in floats), which pins the probes' convention to `:ambient-sh`'s
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let plain = ambient_floor(side, 1.2);
+    let mut away = plain.clone();
+    away.probes = Some(grey_probes([50.0, 50.0, 50.0], [1.0; 3], [2, 2, 2], |_| {
+        9.0
+    }));
+    let mut own = plain.clone();
+    let mut lumpy = [[0.0f32; 3]; 9];
+    lumpy[0] = [1.2; 3];
+    lumpy[2] = [0.1, 0.2, 0.3];
+    lumpy[6] = [0.05; 3];
+    own.ambient_sh = Some(lumpy);
+    let mut own_probed = own.clone();
+    let sh: Vec<f32> = (0..8).flat_map(|_| lumpy.concat()).collect();
+    own_probed.probes = Some(crate::host::gui::mesh::Probes {
+        sh: Arc::from(sh),
+        ..grey_probes([-4.0, 0.0, -4.0], [8.0, 1.0, 8.0], [2, 2, 2], |_| 0.0)
+    });
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[plain.clone(), away, own, own_probed],
+    ) {
+        let differing = |one: &[u8], other: &[u8]| {
+            one.iter()
+                .zip(other)
+                .filter(|(left, right)| left != right)
+                .count()
+        };
+        let most_apart = |one: &[u8], other: &[u8]| {
+            one.iter()
+                .zip(other)
+                .map(|(left, right)| (i32::from(*left) - i32::from(*right)).abs())
+                .max()
+                .unwrap_or(0)
+        };
+        let away_differs = differing(&pictures[0], &pictures[1]);
+        let own_apart = most_apart(&pictures[2], &pictures[3]);
+        eprintln!(
+            "{name}: the floor {} ; bytes differing with probes out of reach {away_differs}; with probes of its own ambient at most {own_apart} apart (the floor {} / {})",
+            grey_at(&pictures[0], side, 32, 32),
+            grey_at(&pictures[2], side, 32, 32),
+            grey_at(&pictures[3], side, 32, 32),
+        );
+        if away_differs > 0 || own_apart > 1 {
+            failures.push(format!(
+                "{name}: {away_differs} bytes differ, {own_apart} apart"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_floor_between_a_bright_and_a_dim_probe_is_lit_by_where_it_lies_smoothly_on_the_gpu() {
+    // ADR-861: two probes half a metre over a grey floor, 6 m apart along x, the left bright
+    // (L00 4), the right dim (0.4), the scene's own ambient a middling 1.2. The floor is
+    // brighter toward the bright probe, falling smoothly across (no step between neighbouring
+    // pixels), as `mesh::probe_coefficients` says to within two levels wherever it reaches
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let probes = grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |index| {
+        [4.0, 0.4][index]
+    });
+    let mut lit = ambient_floor(side, 1.2);
+    lit.probes = Some(probes.clone());
+    let row = 32u32;
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor)], &[lit.clone()]) {
+        let seen: Vec<i32> = (0..side)
+            .map(|column| grey_at(&pictures[0], side, column, row))
+            .collect();
+        let wanted: Vec<i32> = (0..side)
+            .map(|column| probed_floor(&probes, column_x(side, column)))
+            .collect();
+        eprintln!("{name}: across the floor {seen:?}\n  wanted {wanted:?}");
+        let off = seen
+            .iter()
+            .zip(&wanted)
+            .map(|(seen, wanted)| (seen - wanted).abs())
+            .max()
+            .unwrap_or(0);
+        let falling = seen.windows(2).all(|pair| pair[0] >= pair[1]);
+        // (smooth: each pixel's step from the last within 3 levels of the step before it, no
+        // jump anywhere, the trilinear ramp's ends included)
+        let steps: Vec<i32> = seen.windows(2).map(|pair| pair[0] - pair[1]).collect();
+        let jump = steps
+            .windows(2)
+            .map(|pair| (pair[0] - pair[1]).abs())
+            .max()
+            .unwrap_or(0);
+        // (the left end lies under the bright probe, the right under the dim one)
+        if off > 2 || !falling || jump > 3 || seen[2] - seen[61] < 80 {
+            failures.push(format!(
+                "{name}: off by {off}, falling {falling}, the largest change of step {jump}, ends {} {}",
+                seen[2], seen[61]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_thin_wall_between_a_bright_and_a_dark_probe_barely_lights_its_dark_side_on_the_gpu() {
+    // ADR-861: a wall laid flat (the floor, seen from above) with a bright probe (L00 8) half a
+    // metre on one side of it and a dark one (0) half a metre on the other. Mixed by distance
+    // alone the wall's face would take half the bright probe's light whichever side it faces.
+    // The normal bias and DDGI's back-face weight give the dark side 0.4 × 0.2 against 0.6 × 1.2:
+    // a tenth of it, and the bright side nine tenths; each as `mesh::probe_coefficients` says,
+    // within two levels
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    // (one probe under the wall's middle, one over it; their reach the whole wall)
+    let pair = |below: f32, above: f32| crate::host::gui::mesh::Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
+        ..grey_probes([0.0, -0.5, 0.0], [1.0; 3], [1, 2, 1], |index| {
+            [below, above][index]
+        })
+    };
+    let (bright_below, bright_above) = (pair(8.0, 0.0), pair(0.0, 8.0));
+    let mut dark_side = ambient_floor(side, 1.0);
+    dark_side.probes = Some(bright_below.clone());
+    let mut bright_side = ambient_floor(side, 1.0);
+    bright_side.probes = Some(bright_above.clone());
+    let leaked = |probes: &crate::host::gui::mesh::Probes| {
+        let up = [0.0, 1.0, 0.0];
+        crate::host::gui::mesh::probe_coefficients(probes, [0.0; 3], up).expect("inside")[0][0]
+    };
+    // (the share each side takes, from the CPU's lookup: the bound the GPU is held to)
+    assert!((leaked(&bright_below) - 0.8).abs() < 1e-4);
+    assert!((leaked(&bright_above) - 7.2).abs() < 1e-4);
+    let (dark_wanted, bright_wanted, half_wanted) = (
+        probed_floor(&bright_below, 0.0),
+        probed_floor(&bright_above, 0.0),
+        shown_grey(FLOOR_ALBEDO * 4.0 * 0.886_227 / std::f32::consts::PI),
+    );
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[dark_side.clone(), bright_side.clone()],
+    ) {
+        let (dark, bright) = (
+            grey_at(&pictures[0], side, 32, 32),
+            grey_at(&pictures[1], side, 32, 32),
+        );
+        eprintln!(
+            "{name}: the dark side {dark} (wanted {dark_wanted}), the bright side {bright} (wanted {bright_wanted}); mixed by distance alone either would be {half_wanted}"
+        );
+        if (dark - dark_wanted).abs() > 2 || (bright - bright_wanted).abs() > 2 {
+            failures.push(format!("{name}: dark {dark}, bright {bright}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn outside_the_probes_reach_the_scene_ambient_lights_on_the_gpu() {
+    // ADR-861: probes reaching only x −2 … 2 of a floor 8 m wide. Inside the reach the floor takes
+    // their light; outside it each pixel is the scene's own ambient to the byte
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let plain = ambient_floor(side, 1.2);
+    let mut probed = plain.clone();
+    let mut probes = grey_probes([-1.5, 0.5, -1.5], [3.0, 1.0, 3.0], [2, 1, 2], |_| 4.0);
+    probes.reach = [-2.0, -1.0, -4.0, 2.0, 1.0, 4.0];
+    probed.probes = Some(probes);
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor)], &[plain, probed]) {
+        let (mut outside_differing, mut inside_same) = (0, 0);
+        for row in 4..60u32 {
+            for column in 0..side {
+                let x = column_x(side, column);
+                let same = grey_at(&pictures[0], side, column, row)
+                    == grey_at(&pictures[1], side, column, row);
+                if x.abs() > 2.1 && !same {
+                    outside_differing += 1;
+                } else if x.abs() < 1.9 && same {
+                    inside_same += 1;
+                }
+            }
+        }
+        eprintln!(
+            "{name}: the floor {} without probes, {} inside their reach, {} outside; pixels outside differing {outside_differing}, inside unchanged {inside_same}",
+            grey_at(&pictures[0], side, 32, 32),
+            grey_at(&pictures[1], side, 32, 32),
+            grey_at(&pictures[1], side, 2, 32),
+        );
+        if outside_differing > 0 || inside_same > 0 {
+            failures.push(format!(
+                "{name}: {outside_differing} outside differ, {inside_same} inside the same"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
