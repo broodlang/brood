@@ -989,7 +989,8 @@ code paints to a terminal or a GUI window unchanged.
   `{:resolution :bias :normal-bias :softness …}`, `:softness` a soft edge's radius in metres)
   on up to 4 of them for PCF shadow maps (ADR-788) — soft, contact-hardening ones for a light
   with a `:size` (`:angle` when directional) (ADR-793) — a `:sky`/`:ground` or
-  nine-coefficient `:ambient-sh` ambient (darkened in folds with `:ambient-occlusion`), the
+  nine-coefficient `:ambient-sh` ambient (lit by where a surface stands with a `:probes` grid,
+  ADR-861; darkened in folds with `:ambient-occlusion`), the
   skeletons' joint palettes and a fixed material model (`:skin`, `:standard`, `:cutout`,
   `:blend`, `:hair`; Fresnel specular with F0 = `:specular` × 0.08, `:lobes`, `:occlusion`,
   `:cast-shadow`; a `:skin` surface scatters light under it by the mesh's curvature, `:scatter`
