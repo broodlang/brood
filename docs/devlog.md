@@ -3486,3 +3486,14 @@ waits. The start check's viewer run: 3 s and clean, where it took 5 s and printe
 every time. Guards: `exit_gate::tests::an_exit_waits_out_an_event_longer_than_its_note`, clippy.
 The never-idle painter's test now shuts once the painter has painted a frame, not after a 20 ms
 sleep (on a loaded machine the exit came first and the painter had painted none).
+
+2026-11-30. **Bounced light that varies over a room: a scene's `:probes` (ADR-861).** A grid of
+SH irradiance probes, each nine coefficients in `:ambient-sh`'s order, looked up per fragment over
+the eight probes round it (trilinear, DDGI's normal bias and back-face weight against leaks), in
+place of the scene's ambient inside its reach. It feeds the diffuse ambient, the sheen's and the
+rough reflections; the grid is a storage buffer at group 0 binding 11 (no sampled texture slot
+was left), written only when its numbers change. Made by the game (womanblend's café bakes its
+own from its boxes, sun and sky). Refused when malformed. Guards: the parse, the lookup's unit
+tests, and four GPU tests on every hardware adapter (absent ⇒ the same bytes; a floor graded
+smoothly between two probes as the CPU lookup says; a thin wall's dark side lit a tenth of the
+bright probe, not half; outside the reach the scene's ambient), each sabotaged red.
