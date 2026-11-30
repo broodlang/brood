@@ -679,7 +679,9 @@ struct ProbeBuffer {
 /// `mesh::Probes::sh` as the shader's `probe_sh` reads it: each probe's 27 numbers as nine
 /// vec4s, rgb and a spare 0.
 pub(super) fn probe_bytes(sh: &[f32]) -> Vec<u8> {
-    sh.chunks_exact(3)
+    sh.as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 0.0])
         .flat_map(|value| value.to_le_bytes())
         .collect()
