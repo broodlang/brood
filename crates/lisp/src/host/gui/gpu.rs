@@ -54,6 +54,7 @@ mod atlas;
 mod effects;
 mod expand;
 mod fibres;
+mod finish;
 mod fragment_cache;
 mod frame_builder;
 mod frame_dump;

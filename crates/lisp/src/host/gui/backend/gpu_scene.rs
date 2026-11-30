@@ -3564,3 +3564,239 @@ fn eight_influences_skin_on_the_gpu_as_on_the_cpu() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// ADR-859: a top-down scene, `side` pixels square, seen as `a_blended_pane_reflects_whole_…`
+/// sees it (x → clip x / 4, z → clip −y / 4), lit by nothing but its sky.
+fn from_above(side: u32) -> Scene {
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.view_proj = [
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    scene.lights = vec![];
+    scene
+}
+
+/// A flat draw of `mesh`, moved `shift` along x.
+fn flat_draw(mesh: u32, material: Material, shift: f32) -> Draw {
+    Draw {
+        loose: None,
+        mesh,
+        model: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, shift, 0.0, 0.0, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material,
+    }
+}
+
+/// An `:unlit` material of `color`, `:blend` when `blended`.
+fn unlit_material(color: [f32; 4], blended: bool) -> Material {
+    Material {
+        surface: if blended {
+            Surface::Blend
+        } else {
+            Surface::Standard
+        },
+        unlit: true,
+        cast_shadow: false,
+        double_sided: true,
+        color,
+        ..Material::default()
+    }
+}
+
+/// A grey of exposed light `light` as the finish pass shows it (ADR-830's curve; on a grey the
+/// luminance's curve is each channel's): its byte.
+fn shown_grey(light: f32) -> i32 {
+    let mapped = (light * (2.51 * light + 0.03)) / (light * (2.43 * light + 0.59) + 0.14);
+    (crate::host::gui::mesh::linear_to_srgb(mapped) * 255.0).round() as i32
+}
+
+/// Each scene of `scenes` drawn on every hardware GPU, the meshes `meshes` uploaded: per GPU its
+/// name and each scene's RGB pixels (`side` square). Empty where there is no hardware GPU.
+fn drawn_on_every_gpu(
+    side: u32,
+    meshes: &[(u32, &Arc<Mesh>)],
+    scenes: &[Scene],
+) -> Vec<(String, Vec<Vec<u8>>)> {
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+    }
+    let mut out = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        for (handle, mesh) in meshes {
+            gpu.upload_mesh(*handle, mesh);
+        }
+        let pictures = scenes
+            .iter()
+            .map(|seen| {
+                let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+                renderer.set_bg(Some([0, 0, 0]));
+                gpu.paint(&[Op::Scene(Arc::new(seen.clone()))], &mut renderer)
+                    .expect("an offscreen frame is never skipped");
+                gpu.read_pixels()
+            })
+            .collect();
+        out.push((name, pictures));
+    }
+    out
+}
+
+#[test]
+fn a_blend_and_an_edge_are_mixed_as_light_on_both_painters() {
+    // ADR-859. A half-covering black veil over a white plane lets half its light through: the
+    // finish pass shows that light, not half the plane's displayed bytes (the encoded blend gave
+    // about 116). A white card's edge through the middle of a pixel, over black, averages the
+    // samples as displayed light: the middle grey of light, 188, not the encoded byte's 128.
+    let side = 64u32;
+    let plane = Arc::new(square(0.0, 4.0));
+    let card = Arc::new(square(1.0, 0.5));
+    let mut veiled = from_above(side);
+    veiled.draws = vec![
+        flat_draw(1, unlit_material([1.0, 1.0, 1.0, 1.0], false), 0.0),
+        flat_draw(2, unlit_material([0.0, 0.0, 0.0, 0.5], true), 0.0),
+    ];
+    let mut bare = veiled.clone();
+    bare.draws.truncate(1);
+    // the card over an opaque black background, exposed so its white shows white; moved half a
+    // pixel (1/16 m) right, so its right edge halves pixel 36 and its left edge pixel 28
+    let mut edged = from_above(side);
+    edged.background = [0.0, 0.0, 0.0, 1.0];
+    edged.exposure = 8.0;
+    edged.draws = vec![flat_draw(
+        2,
+        unlit_material([1.0, 1.0, 1.0, 1.0], false),
+        1.0 / 16.0,
+    )];
+    let meshes = |handle: u32| match handle {
+        1 => Some(plane.clone()),
+        2 => Some(card.clone()),
+        _ => None,
+    };
+    let at = |pixels: &[u8], stride: usize, column: u32| {
+        i32::from(pixels[(32 * side + column) as usize * stride])
+    };
+    let (white, half) = (shown_grey(1.0), shown_grey(0.5));
+    assert!(white > 225 && half > 200, "{white} {half}");
+    // the CPU painter (its curve by channel: the same on a grey)
+    let cpu = [&bare, &veiled, &edged].map(|seen| rasterize(seen, &meshes, &|_| None).2);
+    let cpu_seen = [
+        at(&cpu[0], 4, 32),
+        at(&cpu[1], 4, 32),
+        at(&cpu[2], 4, 32),
+        at(&cpu[2], 4, 36),
+        at(&cpu[2], 4, 28),
+    ];
+    eprintln!("cpu: plane, veiled, card, its two halved edges {cpu_seen:?}");
+    let mut failures = Vec::new();
+    let mut judge = |name: &str, seen: [i32; 5]| {
+        let wanted = [white, half, 255, 188, 188];
+        if seen.iter().zip(wanted).any(|(seen, wanted)| (seen - wanted).abs() > 2) {
+            failures.push(format!("{name}: {seen:?}, wanted {wanted:?}"));
+        }
+    };
+    judge("cpu", cpu_seen);
+    for (name, pictures) in drawn_on_every_gpu(
+        side,
+        &[(1, &plane), (2, &card)],
+        &[bare.clone(), veiled.clone(), edged.clone()],
+    ) {
+        let seen = [
+            at(&pictures[0], 3, 32),
+            at(&pictures[1], 3, 32),
+            at(&pictures[2], 3, 32),
+            at(&pictures[2], 3, 36),
+            at(&pictures[2], 3, 28),
+        ];
+        eprintln!("{name}: plane, veiled, card, its two halved edges {seen:?}");
+        judge(&name, seen);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_faint_reflection_over_a_bright_view_adds_its_light_on_the_gpu() {
+    // ADR-859, womanblend's café: a dark pane (black, coverage 0.06, a 4 % Fresnel) between the
+    // eye and a bright sky-blue plane. Over black its reflection of the sky shows plainly; over
+    // the bright plane it adds its light to the plane's, and the plane, dimmed 6 % by the pane,
+    // changes by a level or two, as light does, not by the 15 to 20 levels the reflection's
+    // encoded bytes added when blending was done on displayed values
+    let side = 64u32;
+    let plane = Arc::new(square(0.0, 4.0));
+    let pane = Arc::new(square(1.0, 0.5));
+    let mut base = from_above(side);
+    base.sky = [1.0, 1.0, 1.0];
+    base.ground = [0.0, 0.0, 0.0];
+    base.exposure = 2.5;
+    let glass = Material {
+        surface: Surface::Blend,
+        color: [0.0, 0.0, 0.0, 0.06],
+        roughness: 0.05,
+        specular: 1.0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let with = |under: [f32; 4], pane: bool| {
+        let mut seen = base.clone();
+        seen.draws = vec![flat_draw(1, unlit_material(under, false), 0.0)];
+        if pane {
+            seen.draws.push(flat_draw(2, glass.clone(), 0.0));
+        }
+        seen
+    };
+    let sky_blue = [0.6, 0.8, 0.95, 1.0];
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let scenes = [
+        with(black, true),
+        with(sky_blue, false),
+        with(sky_blue, true),
+    ];
+    let middle = |pixels: &[u8], stride: usize| {
+        let at = (32 * side + 32) as usize * stride;
+        [0, 1, 2].map(|channel| i32::from(pixels[at + channel]))
+    };
+    let meshes = |handle: u32| match handle {
+        1 => Some(plane.clone()),
+        2 => Some(pane.clone()),
+        _ => None,
+    };
+    let mut failures = Vec::new();
+    let mut judge = |name: &str, seen: [[i32; 3]; 3]| {
+        let [reflected, bare, through] = seen;
+        let moved = (0..3)
+            .map(|channel| (through[channel] - bare[channel]).abs())
+            .max()
+            .unwrap_or(0);
+        eprintln!(
+            "{name}: the pane over black {reflected:?}; the plane {bare:?}, through the pane {through:?} (moved {moved})"
+        );
+        if reflected[0] < 60 || moved > 3 || bare[2] < 230 {
+            failures.push(format!("{name}: {seen:?}"));
+        }
+    };
+    let cpu = scenes
+        .clone()
+        .map(|seen| middle(&rasterize(&seen, &meshes, &|_| None).2, 4));
+    judge("cpu", cpu);
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &plane), (2, &pane)], &scenes) {
+        judge(
+            &name,
+            [
+                middle(&pictures[0], 3),
+                middle(&pictures[1], 3),
+                middle(&pictures[2], 3),
+            ],
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -1,8 +1,9 @@
 //! 3D scenes on the device (ADR-786): the meshes `gui-mesh` uploaded, as vertex, index and
 //! morph buffers; the pipelines that skin, morph and shade them (`MESH_SRC`, the WGSL twin of
 //! `host::gui::mesh`'s shading model); and the targets each `[:scene …]` op of a frame renders
-//! into — 4× multisampled colour with a depth buffer, resolved into a texture the textured
-//! pipeline then draws where the op stands, premultiplied, like a smooth sprite.
+//! into — 4× multisampled linear light with a depth buffer, finished (toned sample by sample,
+//! averaged, encoded: `finish.rs`, ADR-859) into a picture the textured pipeline then draws where
+//! the op stands, premultiplied, like a smooth sprite.
 
 use super::*;
 use crate::host::gui::mesh::{
@@ -37,7 +38,10 @@ pub(super) const SCENE_BYTES: u64 = 4352;
 pub(super) const DRAW_BYTES: u64 = 512;
 /// The samples a pixel the scene is drawn with where the adapter cannot do eight (ADR-799).
 const FALLBACK_SAMPLES: u32 = 4;
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The scene's light (ADR-859): linear, after `:exposure` and the local gain, premultiplied by
+/// coverage, so every blend and the resolve add light; half floats hold it past the display's
+/// top. `finish.rs` tones it into the picture.
+pub(super) const LIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 use super::local_exposure::{LUMINANCE_FORMAT, LocalExposurePasses, LocalExposureTarget};
 pub(super) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -370,14 +374,16 @@ fn mesh_ring(mesh: &Mesh) -> Option<MeshRing> {
 /// What one scene renders into, at one size.
 pub(super) struct SceneTarget {
     size: (u32, u32),
+    /// Its light, multisampled (ADR-859), kept for the finish pass to read sample by sample.
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
-    resolve: wgpu::TextureView,
-    /// What the colour pass drew before its see-through draws (ADR-842), resolved: the colour
+    /// Its picture: the light toned and encoded by the finish pass (`finish.rs`).
+    picture: wgpu::TextureView,
+    /// What the colour pass drew before its see-through draws (ADR-842), resolved: the light
     /// they are mixed toward. Made the first frame the scene has one and kept at its size, so a
     /// scene that never has one costs nothing for it.
     behind: Option<wgpu::TextureView>,
-    /// The resolved picture bound for the textured pipeline.
+    /// The picture bound for the textured pipeline.
     pub(super) composite: wgpu::BindGroup,
     /// Its shadow maps, kept while their number and size stay (ADR-788).
     shadow: Option<ShadowTarget>,
@@ -565,6 +571,8 @@ pub(super) struct MeshGpu {
     fibre_layers_pipelines: [wgpu::RenderPipeline; 2],
     fibre_front_pipelines: [wgpu::RenderPipeline; 2],
     fibre_full: super::fibres::FibreFullScreen,
+    /// The finish pass (ADR-859): each scene's light toned into its picture.
+    finish: super::finish::FinishPass,
     scene_layout: wgpu::BindGroupLayout,
     /// Depth only, both faces, alpha-tested: what renders a shadow map (ADR-788), of what is
     /// opaque (hair has its own maps).
@@ -793,7 +801,7 @@ pub(super) fn scene_samples(adapter: &wgpu::Adapter, device: &wgpu::Device) -> u
             .sample_count_supported(8)
     };
     // (and the local exposure's luminance, drawn beside the colour, ADR-857)
-    if eight(COLOR_FORMAT) && eight(DEPTH_FORMAT) && eight(LUMINANCE_FORMAT) {
+    if eight(LIGHT_FORMAT) && eight(DEPTH_FORMAT) && eight(LUMINANCE_FORMAT) {
         8
     } else {
         FALLBACK_SAMPLES
@@ -854,7 +862,7 @@ impl ColourPipelines {
                          depth_compare: wgpu::CompareFunction,
                          write_mask: wgpu::ColorWrites| {
             let colour_target = Some(wgpu::ColorTargetState {
-                format: COLOR_FORMAT,
+                format: LIGHT_FORMAT,
                 blend: blended.then_some(PREMULTIPLIED_OVER),
                 write_mask,
             });
@@ -1276,7 +1284,7 @@ impl MeshGpu {
                 super::fibres::accum_target(),
             )
         });
-        let fibre_full = super::fibres::FibreFullScreen::new(device, COLOR_FORMAT);
+        let fibre_full = super::fibres::FibreFullScreen::new(device);
         let shadow_layouts = [
             Some(&shadow_scene_layout),
             Some(&draw_layout),
@@ -1541,7 +1549,7 @@ impl MeshGpu {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: COLOR_FORMAT,
+                format: LIGHT_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
@@ -1626,6 +1634,7 @@ impl MeshGpu {
             fibre_layers_pipelines,
             fibre_front_pipelines,
             fibre_full,
+            finish: super::finish::FinishPass::new(device, queue, samples),
             shadow_pipeline,
             shadow_scene_layout,
             opacity_front_pipeline,
@@ -1885,7 +1894,13 @@ impl MeshGpu {
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let color = texture("scene colour", COLOR_FORMAT, self.samples, attachment);
+        // (read sample by sample by the finish pass, ADR-859)
+        let color = texture(
+            "scene light",
+            LIGHT_FORMAT,
+            self.samples,
+            attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         // (readable: the fibres' passes take its nearest sample, ADR-813)
         let depth = texture(
             "scene depth",
@@ -1893,9 +1908,9 @@ impl MeshGpu {
             self.samples,
             attachment | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let resolve = texture(
+        let picture = texture(
             "scene picture",
-            COLOR_FORMAT,
+            super::finish::PICTURE_FORMAT,
             1,
             attachment | wgpu::TextureUsages::TEXTURE_BINDING,
         );
@@ -1905,7 +1920,7 @@ impl MeshGpu {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&resolve),
+                    resource: wgpu::BindingResource::TextureView(&picture),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1917,7 +1932,7 @@ impl MeshGpu {
             size,
             color,
             depth,
-            resolve,
+            picture,
             behind: None,
             composite,
             shadow: None,
@@ -2560,7 +2575,7 @@ impl MeshGpu {
                             mip_level_count: 1,
                             sample_count: 1,
                             dimension: wgpu::TextureDimension::D2,
-                            format: COLOR_FORMAT,
+                            format: LIGHT_FORMAT,
                             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                                 | wgpu::TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
@@ -3291,14 +3306,8 @@ impl MeshGpu {
                     .iter()
                     .any(|draw| draw.see_through && !draw.fibres);
             let scene_group = scene_group_over(&self.no_behind);
-            let background = scene.background;
-            let opacity = background[3].clamp(0.0, 1.0);
-            let clear = wgpu::Color {
-                r: (background[0].clamp(0.0, 1.0) * opacity) as f64,
-                g: (background[1].clamp(0.0, 1.0) * opacity) as f64,
-                b: (background[2].clamp(0.0, 1.0) * opacity) as f64,
-                a: opacity as f64,
-            };
+            // (the background is a displayed colour: the light the finish pass shows as it)
+            let clear = super::finish::background_light(scene.background);
             let colour_stamps = self
                 .timer
                 .as_mut()
@@ -3323,32 +3332,35 @@ impl MeshGpu {
                         .writes(first.then_some(start), last.then_some(end))
                 });
                 let part_group;
-                let ops = |clear| wgpu::Operations {
+                // (the light is kept to the end, for the finish pass; the luminance only between
+                // the parts of a split, being resolved at the end)
+                let ops = |clear, kept: bool| wgpu::Operations {
                     load: if first {
                         wgpu::LoadOp::Clear(clear)
                     } else {
                         wgpu::LoadOp::Load
                     },
-                    store: if last {
-                        wgpu::StoreOp::Discard
-                    } else {
+                    store: if kept {
                         wgpu::StoreOp::Store
+                    } else {
+                        wgpu::StoreOp::Discard
                     },
                 };
                 let colour_attachments = [
                     Some(wgpu::RenderPassColorAttachment {
                         view: &target.color,
                         depth_slice: None,
-                        // (the first part of a split resolves into what the second reads)
-                        resolve_target: Some(if last { &target.resolve } else { behind }),
-                        ops: ops(clear),
+                        // (the first part of a split resolves into what the second reads; the
+                        // whole is kept multisampled, for the finish pass, ADR-859)
+                        resolve_target: (!last).then_some(behind),
+                        ops: ops(clear, true),
                     }),
                     // the log luminance (ADR-857), cleared to weight 0, resolved at the end
                     local.map(|local| wgpu::RenderPassColorAttachment {
                         view: &local.luminance,
                         depth_slice: None,
                         resolve_target: last.then_some(&local.resolved),
-                        ops: ops(wgpu::Color::TRANSPARENT),
+                        ops: ops(wgpu::Color::TRANSPARENT, !last),
                     }),
                 ];
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3603,6 +3615,7 @@ impl MeshGpu {
                 pass.set_bind_group(0, &full_group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            // (5., the fibres laid over the scene's light, is its finish pass's, below)
             geometry(
                 encoder,
                 "fibre front",
@@ -3610,20 +3623,19 @@ impl MeshGpu {
                 wgpu::Color::TRANSPARENT,
                 &self.fibre_front_pipelines,
             );
-            // 5. the fibres over the scene's picture
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("fibre resolve"),
-                    color_attachments: &[colour_attachment(&target.resolve, wgpu::LoadOp::Load)],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&full.resolve);
-                pass.set_bind_group(0, &full_group, &[]);
-                pass.draw(0..3, 0..1);
-            }
+        }
+        // each scene's picture finished from its light, its fibres over it (ADR-859)
+        for target in &self.targets {
+            self.finish.encode(
+                device,
+                encoder,
+                &target.color,
+                target
+                    .fibres
+                    .as_ref()
+                    .map(|fibres| (&fibres.transmit, &fibres.accum)),
+                &target.picture,
+            );
         }
         // each local exposure's grid now measured from this frame's camera (ADR-857)
         for (target, scene) in self.targets.iter_mut().zip(scenes) {

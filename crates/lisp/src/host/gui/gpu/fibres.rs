@@ -9,7 +9,8 @@
 //! 3. `kth`: the third nearest depth written as depth, where there are three.
 //! 4. the fibres' front pass (`fs_fibre_front`): only fragments at or before that depth are
 //!    shaded (early depth test), adding colour × coverage and coverage into `accum`.
-//! 5. `resolve`: the fibres' mean colour laid over the scene by (1 − `transmit`).
+//! 5. the scene's finish pass (`finish.rs`, ADR-859): the fibres' mean colour laid over each
+//!    sample of the scene's light by (1 − `transmit`), before the sample is toned.
 //!
 //! The CPU painter draws `:fibres` as `:strands`; this module is the GPU painter's alone.
 
@@ -25,8 +26,6 @@ struct Size {
 
 @group(0) @binding(0) var scene_depth: texture_depth_multisampled_2d;
 @group(0) @binding(1) var<storage, read> layers: array<u32>;
-@group(0) @binding(2) var transmit: texture_2d<f32>;
-@group(0) @binding(3) var accum: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> size: Size;
 
 @vertex
@@ -58,23 +57,11 @@ fn fs_kth(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
     return bitcast<f32>(0xFFFFFFFFu - (stored & 0xFFFFFF00u));
 }
 
-// the fibres' mean colour over the scene, by how much of the pixel they cover together
-@fragment
-fn fs_resolve(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(floor(at.xy));
-    let kept = textureLoad(transmit, pixel, 0).r;
-    let sum = textureLoad(accum, pixel, 0);
-    if (sum.a <= 1e-5) {
-        return vec4<f32>(0.0);
-    }
-    // premultiplied, laid over the picture: its colour and its alpha both
-    return vec4<f32>(sum.rgb / sum.a * (1.0 - kept), 1.0 - kept);
-}
 "#;
 
 /// The transmittance target's and the colour sum's formats.
-const TRANSMIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
-const ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(super) const TRANSMIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+pub(super) const ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// A scene target's fibre buffers, at its size.
 pub(super) struct FibreTarget {
@@ -161,14 +148,6 @@ impl FibreTarget {
                     resource: self.layers.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.transmit),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.accum),
-                },
-                wgpu::BindGroupEntry {
                     binding: 4,
                     resource: self.size_buffer.as_entire_binding(),
                 },
@@ -177,36 +156,34 @@ impl FibreTarget {
     }
 }
 
-/// The full-screen pipelines: the depth copy, the third depth, the resolve.
+/// The full-screen pipelines: the depth copy, the third depth (the fibres are laid over the
+/// scene by its finish pass, ADR-859).
 pub(super) struct FibreFullScreen {
     layout: wgpu::BindGroupLayout,
     pub(super) depth_copy: wgpu::RenderPipeline,
     pub(super) kth: wgpu::RenderPipeline,
-    pub(super) resolve: wgpu::RenderPipeline,
 }
 
 impl FibreFullScreen {
-    pub(super) fn new(device: &wgpu::Device, picture_format: wgpu::TextureFormat) -> Self {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fibre full-screen"),
             source: wgpu::ShaderSource::Wgsl(FIBRE_SRC.into()),
         });
         let fragment = wgpu::ShaderStages::FRAGMENT;
-        let texture = |binding, sample_type, multisampled| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: fragment,
-            ty: wgpu::BindingType::Texture {
-                sample_type,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled,
-            },
-            count: None,
-        };
-        let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fibre full-screen"),
             entries: &[
-                texture(0, wgpu::TextureSampleType::Depth, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: fragment,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: true,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: fragment,
@@ -217,8 +194,6 @@ impl FibreFullScreen {
                     },
                     count: None,
                 },
-                texture(2, unfiltered, false),
-                texture(3, unfiltered, false),
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: fragment,
@@ -236,10 +211,8 @@ impl FibreFullScreen {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make = |entry: &str,
-                    depth: Option<wgpu::DepthStencilState>,
-                    target: Option<wgpu::ColorTargetState>| {
-            let targets = [target];
+        // (each writes depth alone)
+        let make = |entry: &str, depth: Option<wgpu::DepthStencilState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -256,7 +229,7 @@ impl FibreFullScreen {
                     module: &module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    targets: if targets[0].is_some() { &targets } else { &[] },
+                    targets: &[],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -269,20 +242,9 @@ impl FibreFullScreen {
             stencil: Default::default(),
             bias: Default::default(),
         });
-        // the fibres' colour × (1 − transmittance), premultiplied, over the picture
-        let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
         FibreFullScreen {
-            depth_copy: make("fs_depth_copy", write_depth.clone(), None),
-            kth: make("fs_kth", write_depth, None),
-            resolve: make(
-                "fs_resolve",
-                None,
-                Some(wgpu::ColorTargetState {
-                    format: picture_format,
-                    blend: Some(over),
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-            ),
+            depth_copy: make("fs_depth_copy", write_depth.clone()),
+            kth: make("fs_kth", write_depth),
             layout,
         }
     }
