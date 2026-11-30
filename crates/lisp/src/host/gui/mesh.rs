@@ -1345,6 +1345,17 @@ pub struct Material {
     /// colour from slack (blue) through rest (white) to stretched (yellow, red), with fine strokes
     /// along the stronger stretch. The GPU painter only.
     pub show_stretch: bool,
+    /// Lit by nothing (ADR-856, glTF's `KHR_materials_unlit`): its light is its `color` times its
+    /// base texture, as radiance on the scale of `shade`'s (so a colour over 1 is brighter than a
+    /// white card in a light of 1), through the exposure and the tone curve as everything is; no
+    /// light, shadow, occlusion or reflection reaches it. A sky, a lit sign's face. With `:blend`
+    /// it lays its light over what is behind it by its alpha (painted clouds over a sky).
+    pub unlit: bool,
+    /// Drawn round the eye at the far plane (ADR-856, `:unlit` only): its model's turn and scale
+    /// place it about the eye wherever the eye is, its translation is not used, and it is written
+    /// at the far plane's depth, behind everything and never clipped: a sky's dome. The CPU
+    /// painter, frozen (ADR-818), draws it where its model puts it.
+    pub distant: bool,
     /// A `:fibres` surface (ADR-813): a `:strands` mesh at its real width, its coverage of a
     /// pixel worked out exactly and blended, the three nearest layers a pixel lit (TressFX
     /// ShortCut). The GPU painter alone draws it so; the CPU painter draws it as `:strands`.
@@ -1431,6 +1442,8 @@ impl Default for Material {
             knit_contact: DEFAULT_KNIT_CONTACT,
             see_through: 0.0,
             show_stretch: false,
+            unlit: false,
+            distant: false,
             fibres: false,
             clamp_planes: Vec::new(),
             fibre_density: 0.4,
@@ -5368,6 +5381,21 @@ fn fill_triangle(canvas: &mut Canvas, context: &DrawContext, corners: [&ClipVert
                     world,
                     surface_normal,
                 );
+            // lit by nothing (ADR-856): its colour times its texture, toned; nothing shades it
+            if material.unlit {
+                let lit = tone(base, scene.exposure);
+                let under = canvas.color[slot];
+                canvas.color[slot] = [
+                    lit[0] * alpha + under[0] * (1.0 - alpha),
+                    lit[1] * alpha + under[1] * (1.0 - alpha),
+                    lit[2] * alpha + under[2] * (1.0 - alpha),
+                    alpha + under[3] * (1.0 - alpha),
+                ];
+                if !blend {
+                    canvas.depth[slot] = depth;
+                }
+                return;
+            }
             let shaded_with = |kept: f32| {
                 shade_scattered(
                     scene,
@@ -7534,6 +7562,31 @@ mod tests {
             red_at(&with_shadow, -1.0, 0.0),
             red_at(&without, -1.0, 0.0),
             "nothing where the card's bind pose would have cast"
+        );
+    }
+
+    #[test]
+    fn an_unlit_card_shows_its_own_light_whatever_lights_it_and_casts_nothing() {
+        // a card lit by nothing (ADR-856): its colour, toned, with the light on it or not, and the
+        // floor under it as lit as with no card at all (it casts no shadow unless it says so)
+        let (mut lit, meshes) = floor_and_card(shadowed(slanted()));
+        lit.draws[1].material.unlit = true;
+        lit.draws[1].material.cast_shadow = false;
+        lit.draws[1].material.color = [0.6, 0.3, 0.15, 1.0];
+        let expected = (255.0 * tone([0.6, 0.3, 0.15], lit.exposure)[0]).round() as i32;
+        let with_light = paint(&lit, &meshes);
+        let mut dark = lit.clone();
+        dark.lights.clear();
+        assert!((i32::from(red_at(&with_light, 0.0, 0.0)) - expected).abs() <= 1);
+        assert_eq!(
+            red_at(&with_light, 0.0, 0.0),
+            red_at(&paint(&dark, &meshes), 0.0, 0.0)
+        );
+        let mut bare = lit.clone();
+        bare.draws.truncate(1);
+        assert_eq!(
+            red_at(&with_light, 1.0, 1.0),
+            red_at(&paint(&bare, &meshes), 1.0, 1.0)
         );
     }
 
