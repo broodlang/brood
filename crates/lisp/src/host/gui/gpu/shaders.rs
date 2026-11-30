@@ -735,8 +735,8 @@ struct SceneU {
     // the bounced light's probe grid (ADR-861, `mesh::Probes`; `probe_light`)
     probe_origin: vec4<f32>,    // xyz: probe (0 0 0)'s place; w: the normal bias (metres)
     probe_spacing: vec4<f32>,   // xyz: metres between probes; w: 1 when the scene has probes, 0 none
-    probe_counts: vec4<u32>,    // xyz: probes along x, y, z
-    probe_reach_low: vec4<f32>, // xyz: the box they light, its low corner …
+    probe_counts: vec4<u32>,    // xyz: probes along x, y, z; w: 1 when a next grid follows the first (ADR-862)
+    probe_reach_low: vec4<f32>, // xyz: the box they light, its low corner …; w: how far toward the next grid (`:mix`)
     probe_reach_high: vec4<f32>, // … and its high one
 };
 struct DrawU {
@@ -788,7 +788,8 @@ struct DrawU {
 // resolved; display-encoded as the picture is), a 1×1 stand-in when it is not split
 @group(0) @binding(10) var behind_picture: texture_2d<f32>;
 // the bounced light's probes (ADR-861): each probe's nine SH coefficients (`:ambient-sh`'s order),
-// a vec4 each (rgb, w spare), probe `x + nx (y + ny z)` from `9 i`; one zero probe without a grid.
+// a vec4 each (rgb, w spare), probe `x + nx (y + ny z)` from `9 i`, and after them the next grid's
+// when it has one (ADR-862); one zero probe without a grid.
 // A storage buffer, read by index: the stage's sixteen sampled textures are all taken
 @group(0) @binding(11) var<storage, read> probe_sh: array<vec4<f32>>;
 const HAIR_OPACITY_SIDE: f32 = 1024.0;
@@ -2550,7 +2551,14 @@ fn ambient_here(world: vec3<f32>, normal: vec3<f32>) -> AmbientLight {
         }
         let start = (node.x + counts.x * (node.y + counts.y * node.z)) * 9u;
         for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
-            sum[coefficient] = sum[coefficient] + weight * probe_sh[start + coefficient];
+            // (between two bakes, ADR-862: the next grid's after the first's, each coefficient
+            // `a (1 − t) + b t`, so a mix of 0 is the first to the bit and 1 the next)
+            var here = probe_sh[start + coefficient];
+            if (scene.probe_counts.w == 1u) {
+                let blend = scene.probe_reach_low.w;
+                here = here * (1.0 - blend) + probe_sh[counts.x * counts.y * counts.z * 9u + start + coefficient] * blend;
+            }
+            sum[coefficient] = sum[coefficient] + weight * here;
         }
         total = total + weight;
     }

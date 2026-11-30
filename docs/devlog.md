@@ -3497,3 +3497,9 @@ own from its boxes, sun and sky). Refused when malformed. Guards: the parse, the
 tests, and four GPU tests on every hardware adapter (absent ⇒ the same bytes; a floor graded
 smoothly between two probes as the CPU lookup says; a thin wall's dark side lit a tenth of the
 bright probe, not half; outside the reach the scene's ambient), each sabotaged red.
+
+2026-11-30. **Probes blended between two bakes (ADR-862).** `:probes` takes `:next {:sh …}` and
+`:mix` 0 … 1: the shader draws each coefficient `a (1 − mix) + b mix` between the two grids, held
+in one buffer, each half uploaded only when it changes, the mix a spare uniform lane. A game bakes
+the next minute ahead and moves the mix every frame, so its bounced light no longer steps. Mix 0
+and 1 are each grid alone to the byte on both GPUs; refused when malformed.
