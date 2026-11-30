@@ -1645,6 +1645,10 @@ pub struct Probes {
     pub spacing: [f32; 3],
     pub counts: [u32; 3],
     pub sh: Arc<[f32]>,
+    /// A second grid of the same counts (`:next`, ADR-862), and how far each coefficient is drawn
+    /// from `sh`'s toward it (`mix`, 0 … 1): a game blends between two bakes, frame by frame.
+    pub next: Option<Arc<[f32]>>,
+    pub mix: f32,
     /// Metres a point is moved along its surface's normal before it looks its probes up.
     pub bias: f32,
     pub reach: [f32; 6],
@@ -1718,7 +1722,12 @@ pub fn probe_coefficients(
         let index = (node[0] + probes.counts[0] * (node[1] + probes.counts[1] * node[2])) as usize;
         for (coefficient, sums) in sum.iter_mut().enumerate() {
             for (channel, value) in sums.iter_mut().enumerate() {
-                *value += weight * probes.sh[index * 27 + coefficient * 3 + channel];
+                let at = index * 27 + coefficient * 3 + channel;
+                let here = match &probes.next {
+                    Some(next) => probes.sh[at] * (1.0 - probes.mix) + next[at] * probes.mix,
+                    None => probes.sh[at],
+                };
+                *value += weight * here;
             }
         }
         total += weight;
@@ -10868,6 +10877,8 @@ mod tests {
             spacing: [1.0; 3],
             counts,
             sh: Arc::from(sh),
+            next: None,
+            mix: 0.0,
             bias: 0.1,
             reach: Probes::default_reach([0.0; 3], [1.0; 3], counts),
         }

@@ -951,6 +951,12 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; frame after frame between bakes: the card is written only when the numbers change. Refused
 ;; when malformed (the key and the count it wanted named). The GPU painter's alone: the CPU
 ;; painter draws `:ambient-sh`, so give it a fair one beside the probes (their mean).
+;; BETWEEN TWO BAKES (ADR-862): `:next {:sh numbers}` is a second grid of the same counts and
+;; `:mix` (0 … 1, 0 without it; refused without `:next`) how far each coefficient is drawn from
+;; `:sh`'s toward it, `a (1 − mix) + b mix`: 0 is `:sh` alone and 1 `:next` alone, to the bit. A
+;; game bakes the light ahead (this minute's and the next's) and moves `:mix` every frame, so its
+;; bounced light changes continuously; the mix is a uniform, and each grid goes to the card only
+;; when its numbers change.
 ;;
 ;; REFLECTIONS (ADR-795). Every surface but :hair and :strands reflects its surroundings, a
 ;; specular lobe at a time: the ambient light's radiance along the reflection of the view (the

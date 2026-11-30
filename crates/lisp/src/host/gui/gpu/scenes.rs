@@ -534,11 +534,13 @@ fn words_bytes(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-/// A scene's bounced light's probes on the card (ADR-861): the coefficients they were written
-/// from, so they are written again only when those change (a game hands the same grid frame after
+/// A scene's bounced light's probes on the card (ADR-861, ADR-862): the coefficients each grid was
+/// written from, so each is written again only when they change (a game hands the same grid frame after
 /// frame between its updates), and the buffer `probe_sh` reads.
 struct ProbeBuffer {
-    values: std::sync::Arc<[f32]>,
+    values: Option<std::sync::Arc<[f32]>>,
+    /// The next grid's (ADR-862), written after this one's, while the scene has one.
+    next_values: Option<std::sync::Arc<[f32]>>,
     buffer: wgpu::Buffer,
 }
 
@@ -2481,30 +2483,50 @@ impl MeshGpu {
             // its bounced light's probes (ADR-861): written when they change, kept while they do not
             match &scene.probes {
                 Some(probes) => {
-                    let kept = target.probes.as_ref().is_some_and(|written| {
-                        std::sync::Arc::ptr_eq(&written.values, &probes.sh)
-                            || *written.values == *probes.sh
+                    // (this bake's grid, then the next's when it has one, ADR-862: each half
+                    // written only when its numbers change, the buffer made again only when its
+                    // size does)
+                    let same = |written: &std::sync::Arc<[f32]>, given: &std::sync::Arc<[f32]>| {
+                        std::sync::Arc::ptr_eq(written, given) || **written == **given
+                    };
+                    let half = probes.sh.len() as u64 / 3 * 16;
+                    let size = half * if probes.next.is_some() { 2 } else { 1 };
+                    let fits = target.probes.as_ref().is_some_and(|written| {
+                        written.buffer.size() == size.max(16).next_multiple_of(16)
                     });
-                    if !kept {
-                        let bytes = probe_bytes(&probes.sh);
-                        let fits = target
-                            .probes
+                    if !fits {
+                        target.probes = Some(ProbeBuffer {
+                            values: None,
+                            next_values: None,
+                            buffer: buffer(
+                                device,
+                                "scene probes",
+                                size,
+                                wgpu::BufferUsages::STORAGE,
+                            ),
+                        });
+                    }
+                    if let Some(written) = target.probes.as_mut() {
+                        if !written
+                            .values
                             .as_ref()
-                            .is_some_and(|written| written.buffer.size() == bytes.len() as u64);
-                        if !fits {
-                            target.probes = Some(ProbeBuffer {
-                                values: probes.sh.clone(),
-                                buffer: buffer(
-                                    device,
-                                    "scene probes",
-                                    bytes.len() as u64,
-                                    wgpu::BufferUsages::STORAGE,
-                                ),
-                            });
+                            .is_some_and(|kept| same(kept, &probes.sh))
+                        {
+                            queue.write_buffer(&written.buffer, 0, &probe_bytes(&probes.sh));
+                            written.values = Some(probes.sh.clone());
                         }
-                        if let Some(written) = target.probes.as_mut() {
-                            queue.write_buffer(&written.buffer, 0, &bytes);
-                            written.values = probes.sh.clone();
+                        match &probes.next {
+                            Some(next)
+                                if !written
+                                    .next_values
+                                    .as_ref()
+                                    .is_some_and(|kept| same(kept, next)) =>
+                            {
+                                queue.write_buffer(&written.buffer, half, &probe_bytes(next));
+                                written.next_values = Some(next.clone());
+                            }
+                            Some(_) => {}
+                            None => written.next_values = None,
                         }
                     }
                 }
@@ -4115,8 +4137,14 @@ fn scene_words(
             let (origin, spacing, reach) = (probes.origin, probes.spacing, probes.reach);
             floats(&mut words, &[origin[0], origin[1], origin[2], probes.bias]);
             floats(&mut words, &[spacing[0], spacing[1], spacing[2], 1.0]);
-            words.extend_from_slice(&[probes.counts[0], probes.counts[1], probes.counts[2], 0]);
-            floats(&mut words, &[reach[0], reach[1], reach[2], 0.0]);
+            // (and whether a next grid follows, and how far toward it: ADR-862)
+            words.extend_from_slice(&[
+                probes.counts[0],
+                probes.counts[1],
+                probes.counts[2],
+                u32::from(probes.next.is_some()),
+            ]);
+            floats(&mut words, &[reach[0], reach[1], reach[2], probes.mix]);
             floats(&mut words, &[reach[3], reach[4], reach[5], 0.0]);
         }
         None => words.extend_from_slice(&[0; 20]),

@@ -3985,6 +3985,8 @@ fn grey_probes(
         spacing,
         counts,
         sh: Arc::from(sh),
+        next: None,
+        mix: 0.0,
         bias: 0.1,
         reach: crate::host::gui::mesh::Probes::default_reach(origin, spacing, counts),
     }
@@ -4208,6 +4210,89 @@ fn outside_the_probes_reach_the_scene_ambient_lights_on_the_gpu() {
         if outside_differing > 0 || inside_same > 0 {
             failures.push(format!(
                 "{name}: {outside_differing} outside differ, {inside_same} inside the same"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn probes_blend_between_two_bakes_by_their_mix_on_the_gpu() {
+    // ADR-862: a floor lit by a grid (`:sh`) and a next one (`:next`) of the same counts. At
+    // `:mix` 0 the picture is the first grid's alone to the byte, at 1 the next's alone, at 0.5
+    // every pixel lies between the two (within a level), and the floor shows as the CPU's
+    // lookup says, mixed
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let first = grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |index| {
+        [4.0, 0.4][index]
+    });
+    let next = grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |index| {
+        [0.6, 2.5][index]
+    });
+    let lit = |probes: &crate::host::gui::mesh::Probes| {
+        let mut scene = ambient_floor(side, 1.2);
+        scene.probes = Some(probes.clone());
+        scene
+    };
+    let blended = |mix: f32| crate::host::gui::mesh::Probes {
+        next: Some(next.sh.clone()),
+        mix,
+        ..first.clone()
+    };
+    let halfway = blended(0.5);
+    let scenes = [
+        lit(&first),
+        lit(&next),
+        lit(&blended(0.0)),
+        lit(&blended(1.0)),
+        lit(&halfway),
+    ];
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor)], &scenes) {
+        let differing = |one: &[u8], other: &[u8]| {
+            one.iter()
+                .zip(other)
+                .filter(|(left, right)| left != right)
+                .count()
+        };
+        let (at_zero, at_one) = (
+            differing(&pictures[0], &pictures[2]),
+            differing(&pictures[1], &pictures[3]),
+        );
+        let outside = pictures[4]
+            .iter()
+            .zip(pictures[0].iter().zip(&pictures[1]))
+            .filter(|(half, (one, other))| {
+                let (low, high) = ((**one).min(**other), (**one).max(**other));
+                **half + 1 < low || **half > high.saturating_add(1)
+            })
+            .count();
+        let row = |pixels: &[u8]| -> Vec<i32> {
+            [2u32, 20, 32, 44, 61]
+                .iter()
+                .map(|column| grey_at(pixels, side, *column, 32))
+                .collect()
+        };
+        let wanted: Vec<i32> = [2u32, 20, 32, 44, 61]
+            .iter()
+            .map(|column| probed_floor(&halfway, column_x(side, *column)))
+            .collect();
+        let half_row = row(&pictures[4]);
+        let off = half_row
+            .iter()
+            .zip(&wanted)
+            .map(|(seen, wanted)| (seen - wanted).abs())
+            .max()
+            .unwrap_or(0);
+        eprintln!(
+            "{name}: bytes differing at mix 0 from :sh alone {at_zero}, at mix 1 from :next alone {at_one}; across the floor :sh {:?}, :next {:?}, mix 0.5 {half_row:?} (wanted {wanted:?}); pixels outside the two {outside}",
+            row(&pictures[0]),
+            row(&pictures[1]),
+        );
+        if at_zero > 0 || at_one > 0 || outside > 0 || off > 2 || pictures[4] == pictures[0] {
+            failures.push(format!(
+                "{name}: {at_zero} / {at_one} bytes differ, {outside} outside, off by {off}"
             ));
         }
     }
