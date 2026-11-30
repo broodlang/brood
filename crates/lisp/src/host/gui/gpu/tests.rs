@@ -107,6 +107,30 @@ fn the_casters_pyramid_shader_validates() {
 }
 
 #[test]
+fn the_local_exposure_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built() {
+    // ADR-857: the grid's passes validate; the mesh shader slices the grid with the same numbers
+    // the passes build it with (its size, its levels), and holds still at middle grey
+    use super::local_exposure::{
+        GRID_DEPTH, GRID_HEIGHT, GRID_WIDTH, LEVEL_HIGH, LEVEL_LOW, local_exposure_source,
+    };
+    validate_wgsl(
+        &local_exposure_source(),
+        wgpu::naga::valid::Capabilities::default(),
+    );
+    for wanted in [
+        format!(
+            "const LOCAL_GRID: vec3<i32> = vec3<i32>({GRID_WIDTH}, {GRID_HEIGHT}, {GRID_DEPTH});"
+        ),
+        format!("const LEVEL_LOW: f32 = {LEVEL_LOW:?};"),
+        format!("const LEVEL_HIGH: f32 = {LEVEL_HIGH:?};"),
+        format!("const MIDDLE_LEVEL: f32 = {:?};", 0.18f32.log2()),
+    ] {
+        assert!(MESH_SRC.contains(&wanted), "MESH_SRC lacks `{wanted}`");
+    }
+    assert!(local_exposure_source().contains(&format!("const LEVEL_LOW: f32 = {LEVEL_LOW:?};")));
+}
+
+#[test]
 fn the_casters_pyramid_texels_read_cover_the_whole_reach() {
     // ADR-837's early exit cannot miss a caster: for a point at `at` (level 0 texels) and a reach
     // `reach` texels, the 3×3 texels the shader reads, at the level it picks, hold the whole disc

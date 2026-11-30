@@ -1570,6 +1570,34 @@ pub struct AmbientOcclusion {
     pub strength: f32,
 }
 
+/// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
+/// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
+/// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
+/// in *Ghost of Tsushima*'s form), so a window bright by five stops keeps its colour while the
+/// room stays as metered. In stops about middle grey (log₂ 0.18 after `exposure`), with `base`
+/// that local average: the picture's `base` is moved toward middle grey by `highlights` above it
+/// and `shadows` below it (1: global toning), its detail about `base` kept by `detail`; `blur` is
+/// the wide Gaussian's share of `base` (against the grid's ringing on soft gradients). The GPU
+/// painter's alone: the CPU painter (frozen, ADR-818) tones every pixel at `exposure`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalExposure {
+    pub highlights: f32,
+    pub shadows: f32,
+    pub detail: f32,
+    pub blur: f32,
+}
+
+impl Default for LocalExposure {
+    fn default() -> LocalExposure {
+        LocalExposure {
+            highlights: 0.5,
+            shadows: 0.85,
+            detail: 1.0,
+            blur: 0.6,
+        }
+    }
+}
+
 /// A light (ADR-786, ADR-788). `direction` is the way its light TRAVELS (from the light into
 /// the scene) for a directional or spot light; `position` is where a point or spot light is;
 /// `color` is linear, intensity included — for a point or spot light the light arriving 1 m
@@ -1732,6 +1760,9 @@ pub struct Scene {
     pub emitters: Vec<Emitter>,
     /// Scales the light before tone mapping.
     pub exposure: f32,
+    /// Each pixel's exposure moved by the light round it (`:local-exposure`, ADR-857), or none:
+    /// every pixel at `exposure`. The GPU painter's alone.
+    pub local_exposure: Option<LocalExposure>,
     /// A diagnostic (`:show`): one term of the shading drawn alone in place of the picture, by
     /// its number ([`shown_term`]); 0 the picture itself. The GPU painter's alone.
     pub show: u32,
@@ -6032,6 +6063,7 @@ mod tests {
             ground: [0.1, 0.1, 0.1],
             ambient_sh: None,
             exposure: 1.0,
+            local_exposure: None,
             show: 0,
             ambient_occlusion: None,
             emitters: Vec::new(),

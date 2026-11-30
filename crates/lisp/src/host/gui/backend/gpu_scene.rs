@@ -16,7 +16,8 @@ use super::render::Renderer;
 use crate::host::gui::Op;
 use crate::host::gui::gpu::{GpuWindow, hardware_adapters};
 use crate::host::gui::mesh::{
-    AmbientOcclusion, Draw, Light, Material, Mesh, MeshParts, Scene, Shadow, Surface, rasterize,
+    AmbientOcclusion, Draw, Light, LocalExposure, Material, Mesh, MeshParts, Scene, Shadow,
+    Surface, rasterize,
 };
 
 const SIDE: u32 = 64;
@@ -61,6 +62,7 @@ fn scene() -> Scene {
         ground: [0.1, 0.1, 0.1],
         ambient_sh: None,
         exposure: 1.0,
+        local_exposure: None,
         show: 0,
         ambient_occlusion: None,
         emitters: Vec::new(),
@@ -492,6 +494,501 @@ fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
         if floored[2] > floored[0] + 10 {
             failures.push(format!(
                 "{name}: the distant plane showed over the floor: {floored:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-857's room: seen from above, a grey wall 1 m up lit dimly from above, with a 2 m square
+/// opening in its middle (32 px on a 128 px picture), and through it an unlit plane of sky blue
+/// (`SKY`) whose luminance is `brightness` — `:distant` (drawn round the eye as the café's sky
+/// is) or lying still on the ground; the scene at `exposure`, its local exposure `local`.
+fn window_room(
+    exposure: f32,
+    brightness: f32,
+    distant: bool,
+    local: Option<LocalExposure>,
+) -> Scene {
+    let mut scene = self::scene();
+    scene.w = 128.0;
+    scene.h = 128.0;
+    // x → clip x / 4, z → clip −y / 4, height → depth
+    scene.view_proj = [
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [0.3, 0.3, 0.3])];
+    scene.exposure = exposure;
+    scene.local_exposure = local;
+    let grey = Material {
+        double_sided: true,
+        specular: 0.0,
+        ..Material::default()
+    };
+    // a piece of the wall: the unit square scaled to `width` × `depth` about (`x`, 1, `z`)
+    let piece = |x: f32, z: f32, width: f32, depth: f32| Draw {
+        loose: None,
+        mesh: 1,
+        model: [
+            width, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, depth, 0.0, x, 1.0, z, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material: grey.clone(),
+    };
+    let sky_luminance = 0.2126 * SKY[0] + 0.7152 * SKY[1] + 0.0722 * SKY[2];
+    let sky = Material {
+        unlit: true,
+        distant,
+        cast_shadow: false,
+        double_sided: true,
+        color: [
+            SKY[0] * brightness / sky_luminance,
+            SKY[1] * brightness / sky_luminance,
+            SKY[2] * brightness / sky_luminance,
+            1.0,
+        ],
+        ..Material::default()
+    };
+    scene.draws = vec![
+        piece(-2.5, 0.0, 3.0, 8.0),
+        piece(2.5, 0.0, 3.0, 8.0),
+        piece(0.0, 2.5, 2.0, 3.0),
+        piece(0.0, -2.5, 2.0, 3.0),
+        Draw {
+            loose: None,
+            // (the dome, mesh 2, below the far plane; the ground, mesh 3, under the wall)
+            mesh: if distant { 2 } else { 3 },
+            model: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: None,
+            morphs: vec![],
+            material: sky,
+        },
+    ];
+    scene
+}
+
+/// The window room's sky: sky blue (sRGB 135 206 235) in linear light.
+const SKY: [f32; 3] = [0.2423, 0.6172, 0.8308];
+
+/// The exposed luminance a grey shown as sRGB `value` was toned from (`tone`'s ACES fit on the
+/// luminance, ADR-830, undone), as stops: log₂ of it.
+fn grey_level(value: i32) -> f32 {
+    let shown = value as f32 / 255.0;
+    let linear = if shown <= 0.04045 {
+        shown / 12.92
+    } else {
+        ((shown + 0.055) / 1.055).powf(2.4)
+    };
+    // y (2.43 x² + 0.59 x + 0.14) = 2.51 x² + 0.03 x, for x
+    let (a, b, c) = (2.43 * linear - 2.51, 0.59 * linear - 0.03, 0.14 * linear);
+    let exposed = (-b - (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
+    exposed.max(1e-6).log2()
+}
+
+#[test]
+fn local_exposure_keeps_a_bright_window_blue_and_the_room_as_metered_on_the_gpu() {
+    // ADR-857: the window room exposed for its wall (the wall at middle grey, 0.18), the sky
+    // through the opening five stops brighter. Toned globally the sky is nearly white. With
+    // `:local-exposure`, the first frame (no grid yet) draws as without it; from the second the
+    // wall far from the opening stays within 0.1 stop of its global value, the wall just beside it
+    // darkens by no more than `HALO_STOPS`, and the picture holds still frame to frame. At
+    // `:highlights 0.25` the sky keeps its blue. (At the proposal's defaults, `:highlights 0.5`,
+    // the wide Gaussian's share pulls the opening's base to about +3.8 stops and its detail keeps
+    // the rest: the sky is shown at about +3.1 stops, past ADR-830's crossover to white for sky
+    // blue, a pale blue; printed, not held.) Then, the sky lying on the ground, the camera moved
+    // 2 m (32 px, the opening's width) for one frame: the grid is read where each surface was
+    // last frame, so the sky and the wall show as before at their new places.
+    const HALO_STOPS: f32 = 0.75;
+    let side = 128u32;
+    let unit = Arc::new(square(0.0, 0.5));
+    let dome = Arc::new(square(-5.0, 30.0));
+    let ground = Arc::new(square(0.0, 30.0));
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let at = |pixels: &[u8], (column, row): (u32, u32)| {
+        let index = (row * side + column) as usize * 3;
+        [
+            i32::from(pixels[index]),
+            i32::from(pixels[index + 1]),
+            i32::from(pixels[index + 2]),
+        ]
+    };
+    // the opening's middle, the wall 4 px beside it, the wall 40 px from it
+    let (sky_at, beside_at, far_at) = ((64, 64), (44, 64), (8, 64));
+    let defaults = LocalExposure::default();
+    let compressed = LocalExposure {
+        highlights: 0.25,
+        ..defaults
+    };
+    // (whether the sky is distant, the settings, whether its blue is held)
+    let cases = [
+        (true, defaults, false),
+        (true, compressed, true),
+        (false, compressed, true),
+    ];
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let adapter_name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &unit);
+        gpu.upload_mesh(2, &dome);
+        gpu.upload_mesh(3, &ground);
+        let mut drawn = |seen: &Scene| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(seen.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            gpu.read_pixels()
+        };
+        // the wall's light measured at exposure 1, the exposure that puts it at middle grey
+        let metered = drawn(&window_room(1.0, 1.0, true, None));
+        let wall_light = grey_level(at(&metered, far_at)[0]).exp2();
+        let exposure = 0.18 / wall_light;
+        let brightness = 0.18 * 32.0 / exposure;
+        eprintln!(
+            "{adapter_name}: the wall's light {wall_light:.4}, exposure {exposure:.3}, the sky's luminance {brightness:.3} (+5 stops exposed)"
+        );
+        for (distant, settings, blue_held) in cases {
+            let name = format!(
+                "{adapter_name}, the sky {}, :highlights {}",
+                if distant { "distant" } else { "on the ground" },
+                settings.highlights
+            );
+            let global = drawn(&window_room(exposure, brightness, distant, None));
+            let frames: Vec<Vec<u8>> = (0..4)
+                .map(|_| drawn(&window_room(exposure, brightness, distant, Some(settings))))
+                .collect();
+            let settled = &frames[3];
+            let (global_sky, local_sky) = (at(&global, sky_at), at(settled, sky_at));
+            let (global_far, local_far) = (at(&global, far_at), at(settled, far_at));
+            let (global_beside, local_beside) = (at(&global, beside_at), at(settled, beside_at));
+            let far_stops = grey_level(local_far[0]) - grey_level(global_far[0]);
+            let beside_stops = grey_level(local_beside[0]) - grey_level(global_beside[0]);
+            let profile = |pixels: &[u8]| -> Vec<i32> {
+                (0..48)
+                    .step_by(4)
+                    .map(|column| at(pixels, (column, 64))[0])
+                    .collect()
+            };
+            eprintln!(
+                "{name}:\n  sky global {global_sky:?}, frames 1-4 {:?}\n  \
+                 wall far global {global_far:?} local {local_far:?} ({far_stops:+.3} stops); \
+                 beside global {global_beside:?} local {local_beside:?} ({beside_stops:+.3} stops)\n  \
+                 the wall's row toward the opening, every 4 px: global {:?}\n  \
+                 {:>47}local {:?}",
+                frames
+                    .iter()
+                    .map(|frame| at(frame, sky_at))
+                    .collect::<Vec<_>>(),
+                profile(&global),
+                "",
+                profile(settled)
+            );
+            if !(global_sky[0] > 200 && global_sky[1] > 200) {
+                failures.push(format!(
+                    "{name}: the room was meant to whiten the sky globally, not {global_sky:?}"
+                ));
+            }
+            if frames[0] != global {
+                failures.push(format!(
+                    "{name}: the first frame has no grid yet and must draw as without the key"
+                ));
+            }
+            let [red, green, blue] = local_sky;
+            if blue_held && !(blue > red + 60 && blue > green + 15 && red < 200) {
+                failures.push(format!(
+                    "{name}: the sky through the opening lost its blue: {local_sky:?} (global {global_sky:?})"
+                ));
+            }
+            if far_stops.abs() > 0.1 {
+                failures.push(format!(
+                    "{name}: the wall far from the opening moved {far_stops:+.3} stops ({global_far:?} → {local_far:?})"
+                ));
+            }
+            if beside_stops < -HALO_STOPS {
+                failures.push(format!(
+                    "{name}: the wall beside the opening darkened {beside_stops:+.3} stops, past {HALO_STOPS}"
+                ));
+            }
+            if frames[2] != frames[3] {
+                failures.push(format!(
+                    "{name}: a still picture changed between frames 3 and 4"
+                ));
+            }
+            // the camera 2 m to the right for one frame: everything 32 px to the left of where it
+            // was (a distant sky stays where it is in the picture, so through the moved opening it
+            // is sky the wall hid last frame: nothing was measured of it, as at any disocclusion)
+            if distant {
+                continue;
+            }
+            let mut moved = window_room(exposure, brightness, distant, Some(settings));
+            moved.view_proj[12] = -0.5;
+            moved.eye[0] = 2.0;
+            let after = drawn(&moved);
+            let (moved_sky, moved_wall) = (at(&after, (32, 64)), at(&after, (52, 64)));
+            // (the wall 4 px right of the opening, darkened by the halo)
+            let settled_wall = at(settled, (84, 64));
+            eprintln!(
+                "{name}: moved 32 px for one frame: sky {moved_sky:?} (settled {local_sky:?}), the wall beside the opening's right {moved_wall:?} (settled {settled_wall:?})"
+            );
+            let near = |left: [i32; 3], right: [i32; 3]| {
+                left.iter()
+                    .zip(&right)
+                    .all(|(one, other)| (one - other).abs() <= 4)
+            };
+            if !near(moved_sky, local_sky) || !near(moved_wall, settled_wall) {
+                failures.push(format!(
+                    "{name}: one frame after the camera moved the picture is not as it was at its new place: sky {moved_sky:?} against {local_sky:?}, wall {moved_wall:?} against {settled_wall:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn local_exposure_draws_with_every_kind_of_pass_on_the_gpu() {
+    // ADR-857: with `:local-exposure` on, the colour pass split by a see-through draw (its
+    // luminance kept across the split and resolved at its end), hair through its depth and front
+    // passes, a `:fibres` strand through its own passes, and a blended pane of glass over the
+    // opening all draw (a pipeline or attachment that did not match would be wgpu's validation
+    // error here), the picture holds still, and the glass, which writes no luminance, leaves the
+    // sky behind it measured: still blue through the pane
+    let side = 128u32;
+    let unit = Arc::new(square(0.0, 0.5));
+    let dome = Arc::new(square(-5.0, 30.0));
+    let strand = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&[2.0, 1.6, -2.0, 2.0, 1.6, -2.0, 2.0, 1.6, 2.0, 2.0, 1.6, 2.0]),
+            normals: bytes_of(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
+            uvs: bytes_of(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]),
+            indices: [0u16, 1, 2, 1, 3, 2]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a strand"),
+    );
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let placed = |mesh: u32, x: f32, height: f32, z: f32, scale: f32, material: Material| Draw {
+        loose: None,
+        mesh,
+        model: [
+            scale, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, scale, 0.0, x, height, z, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material,
+    };
+    let local = Some(LocalExposure {
+        highlights: 0.25,
+        ..LocalExposure::default()
+    });
+    let room = |local: Option<LocalExposure>| {
+        let mut scene = window_room(0.452, 12.75, true, local);
+        scene.draws.extend([
+            // a see-through card over the left wall
+            placed(
+                1,
+                -2.5,
+                1.5,
+                -2.5,
+                1.0,
+                Material {
+                    double_sided: true,
+                    specular: 0.0,
+                    see_through: 0.5,
+                    color: [0.8, 0.2, 0.2, 1.0],
+                    ..Material::default()
+                },
+            ),
+            // a hair card over the right wall
+            placed(
+                1,
+                2.5,
+                1.5,
+                2.5,
+                1.0,
+                Material {
+                    surface: Surface::Hair,
+                    double_sided: true,
+                    cutoff: 0.5,
+                    color: [0.8, 0.6, 0.3, 0.8],
+                    ..Material::default()
+                },
+            ),
+            // a pane of glass over the opening
+            placed(
+                1,
+                0.0,
+                1.2,
+                0.0,
+                2.5,
+                Material {
+                    surface: Surface::Blend,
+                    double_sided: true,
+                    color: [0.9, 0.95, 1.0, 0.1],
+                    ..Material::default()
+                },
+            ),
+            // a fibre strand down the right wall
+            placed(
+                3,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                Material {
+                    surface: Surface::Strands,
+                    fibres: true,
+                    double_sided: true,
+                    strand_width: [0.05, 0.05],
+                    color: [0.3, 0.2, 0.1, 1.0],
+                    ..Material::default()
+                },
+            ),
+        ]);
+        scene
+    };
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &unit);
+        gpu.upload_mesh(2, &dome);
+        gpu.upload_mesh(3, &strand);
+        let mut drawn = |seen: &Scene| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(seen.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            gpu.read_pixels()
+        };
+        let global = drawn(&room(None));
+        let frames: Vec<Vec<u8>> = (0..3).map(|_| drawn(&room(local))).collect();
+        let middle = |pixels: &[u8]| {
+            let index = (64 * side + 64) as usize * 3;
+            [
+                i32::from(pixels[index]),
+                i32::from(pixels[index + 1]),
+                i32::from(pixels[index + 2]),
+            ]
+        };
+        let (global_sky, local_sky) = (middle(&global), middle(&frames[2]));
+        // the see-through card's middle and the hair card's, drawn over the wall
+        let card = |pixels: &[u8], (column, row): (u32, u32)| {
+            let index = (row * side + column) as usize * 3;
+            [
+                i32::from(pixels[index]),
+                i32::from(pixels[index + 1]),
+                i32::from(pixels[index + 2]),
+            ]
+        };
+        eprintln!(
+            "{name}: the see-through card global {:?} local {:?}; the hair card global {:?} local {:?}",
+            card(&global, (24, 24)),
+            card(&frames[2], (24, 24)),
+            card(&global, (104, 104)),
+            card(&frames[2], (104, 104))
+        );
+        eprintln!(
+            "{name}: the sky through the glass, global {global_sky:?}, local frames {:?}",
+            frames.iter().map(|frame| middle(frame)).collect::<Vec<_>>()
+        );
+        let [red, _, blue] = local_sky;
+        if blue < red + 40 {
+            failures.push(format!(
+                "{name}: the sky through the glass lost its blue: {local_sky:?} (global {global_sky:?})"
+            ));
+        }
+        if frames[1] != frames[2] {
+            failures.push(format!(
+                "{name}: a still picture changed between frames 2 and 3"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn without_local_exposure_or_at_its_neutral_setting_a_scene_draws_as_before_on_the_gpu() {
+    // ADR-857: no `:local-exposure` draws every pixel at the scene's exposure, by the same code
+    // as before it (its gain exactly 1); at contrasts and detail 1 its gain is 2⁰, exactly 1, so
+    // the same picture to the byte, frame after frame, and again once the key is gone (the room
+    // in mid-tones, its wall 1.6 stops under middle grey and its sky 1.3 over, where a gain off
+    // by a tenth of a stop's share shows)
+    let side = 128u32;
+    let unit = Arc::new(square(0.0, 0.5));
+    let plane = Arc::new(square(-5.0, 30.0));
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let neutral = Some(LocalExposure {
+        highlights: 1.0,
+        shadows: 1.0,
+        detail: 1.0,
+        blur: 0.6,
+    });
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &unit);
+        gpu.upload_mesh(2, &plane);
+        let mut drawn = |seen: &Scene| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(seen.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            gpu.read_pixels()
+        };
+        let absent = drawn(&window_room(0.15, 3.0, true, None));
+        let neutral_frames: Vec<Vec<u8>> = (0..3)
+            .map(|_| drawn(&window_room(0.15, 3.0, true, neutral)))
+            .collect();
+        let again = drawn(&window_room(0.15, 3.0, true, None));
+        let differing = |frame: &[u8]| {
+            frame
+                .iter()
+                .zip(&absent)
+                .filter(|(one, other)| one != other)
+                .count()
+        };
+        let counts: Vec<usize> = neutral_frames
+            .iter()
+            .map(|frame| differing(frame))
+            .collect();
+        eprintln!(
+            "{name}: bytes differing from the picture without the key: neutral frames {counts:?}, without it again {}",
+            differing(&again)
+        );
+        if counts.iter().any(|count| *count > 0) || differing(&again) > 0 {
+            failures.push(format!(
+                "{name}: the neutral setting or the key's absence changed the picture: {counts:?}, {}",
+                differing(&again)
             ));
         }
     }
