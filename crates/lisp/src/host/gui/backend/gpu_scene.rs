@@ -3708,7 +3708,11 @@ fn a_blend_and_an_edge_are_mixed_as_light_on_both_painters() {
     let mut failures = Vec::new();
     let mut judge = |name: &str, seen: [i32; 5]| {
         let wanted = [white, half, 255, 188, 188];
-        if seen.iter().zip(wanted).any(|(seen, wanted)| (seen - wanted).abs() > 2) {
+        if seen
+            .iter()
+            .zip(wanted)
+            .any(|(seen, wanted)| (seen - wanted).abs() > 2)
+        {
             failures.push(format!("{name}: {seen:?}, wanted {wanted:?}"));
         }
     };
