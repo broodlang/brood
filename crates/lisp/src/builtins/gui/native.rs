@@ -1583,11 +1583,203 @@ fn settings_map<const COUNT: usize>(
     Ok(Some(read))
 }
 
+/// A scene's `:probes {:origin [x y z] :spacing [sx sy sz] :counts [nx ny nz] :sh numbers :bias m
+/// :reach [x0 y0 z0 x1 y1 z1]}` read (ADR-861): `:sh` is nx·ny·nz × 27 numbers (each probe's
+/// nine coefficients in `:ambient-sh`'s order, `r g b` each), a vector or little-endian f32
+/// bytes; `:bias` 0.1 m and `:reach` the nodes' box grown by half a spacing by default. Absent
+/// or nil: none. Anything malformed is refused (`Err` naming the key and what it takes), never
+/// dropped: a grid read wrongly would light a room wrongly without a word.
+fn probes_spec(
+    heap: &Heap,
+    given: Option<Value>,
+    num: &dyn Fn(Value) -> f32,
+) -> Result<Option<crate::host::gui::mesh::Probes>, String> {
+    use crate::host::gui::mesh::{MAX_PROBES, Probes};
+    const SHAPE: &str = "{:origin [x y z] :spacing [sx sy sz] :counts [nx ny nz] :sh numbers \
+                         :bias metres :reach [x0 y0 z0 x1 y1 z1]}";
+    let settings = match given {
+        None | Some(Value::Nil) => return Ok(None),
+        Some(Value::Map(settings)) => settings,
+        Some(other) => {
+            return Err(format!(
+                ":probes is {SHAPE}, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
+    const KEYS: [&str; 6] = ["origin", "spacing", "counts", "sh", "bias", "reach"];
+    for (item_key, _) in heap.map_entries(settings) {
+        let name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        if !KEYS.contains(&name) {
+            return Err(format!(
+                ":probes has no {}; it takes :origin :spacing :counts :sh :bias :reach",
+                crate::syntax::printer::print(heap, item_key)
+            ));
+        }
+    }
+    let get = |key: &str| heap.map_get(settings, value::kw(key));
+    let is_number = |candidate: &Value| {
+        matches!(
+            candidate,
+            Value::Int(_) | Value::Float(_) | Value::Ratio(_) | Value::Decimal(_)
+        )
+    };
+    // `count` finite numbers under `key`, or why not
+    let numbers = |key: &str, count: usize, what: &str| -> Result<Vec<f32>, String> {
+        let wrong = |given: &str| format!(":probes :{key} is {what}, not {given}");
+        let Some(given) = get(key) else {
+            return Err(wrong("absent"));
+        };
+        let Value::Vector(id) = given else {
+            return Err(wrong(&crate::syntax::printer::print(heap, given)));
+        };
+        let items = heap.vector(id);
+        if items.len() != count || !items.iter().all(is_number) {
+            return Err(wrong(&crate::syntax::printer::print(heap, given)));
+        }
+        let values: Vec<f32> = items.iter().map(|item| num(*item)).collect();
+        if !values.iter().all(|number| number.is_finite()) {
+            return Err(wrong(&crate::syntax::printer::print(heap, given)));
+        }
+        Ok(values)
+    };
+    let origin = numbers("origin", 3, "[x y z], metres")?;
+    let spacing = numbers(
+        "spacing",
+        3,
+        "[sx sy sz], metres between probes, each above 0",
+    )?;
+    if spacing.iter().any(|metres| *metres <= 0.0) {
+        return Err(format!(
+            ":probes :spacing is [sx sy sz], metres between probes, each above 0, not {spacing:?}"
+        ));
+    }
+    let counts_what =
+        format!("[nx ny nz], whole numbers of probes, each 1 or more, at most {MAX_PROBES} in all");
+    let counts: Vec<u32> = match get("counts") {
+        Some(Value::Vector(id))
+            if heap.vector(id).len() == 3
+                && heap
+                    .vector(id)
+                    .iter()
+                    .all(|item| matches!(item, Value::Int(count) if *count >= 1 && *count <= MAX_PROBES as i64)) =>
+        {
+            heap.vector(id)
+                .iter()
+                .map(|item| match item {
+                    Value::Int(count) => *count as u32,
+                    _ => 0,
+                })
+                .collect()
+        }
+        Some(other) => {
+            return Err(format!(
+                ":probes :counts is {counts_what}, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+        None => return Err(format!(":probes :counts is {counts_what}, not absent")),
+    };
+    let total: usize = counts.iter().map(|count| *count as usize).product();
+    if total > MAX_PROBES {
+        return Err(format!(
+            ":probes :counts is {counts_what}, not {counts:?} ({total} probes)"
+        ));
+    }
+    let wanted = total * 27;
+    let sh: Vec<f32> = match get("sh") {
+        Some(Value::Bytes(id)) => {
+            let bytes = heap.bytes(id).as_bytes();
+            if bytes.len() != wanted * 4 {
+                return Err(format!(
+                    ":probes :sh is {total} probes × 27 = {wanted} numbers ({} f32 bytes), not {} bytes",
+                    wanted * 4,
+                    bytes.len()
+                ));
+            }
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| f32::from_le_bytes(*word))
+                .collect()
+        }
+        Some(Value::Vector(id)) => {
+            let items = heap.vector(id);
+            if items.len() != wanted || !items.iter().all(is_number) {
+                return Err(format!(
+                    ":probes :sh is {total} probes × 27 = {wanted} numbers, not a vector of {} items{}",
+                    items.len(),
+                    if items.iter().all(is_number) {
+                        ""
+                    } else {
+                        " not all numbers"
+                    }
+                ));
+            }
+            items.iter().map(|item| num(*item)).collect()
+        }
+        Some(other) => {
+            return Err(format!(
+                ":probes :sh is {total} probes × 27 = {wanted} numbers (a vector or f32 bytes), not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+        None => {
+            return Err(format!(
+                ":probes :sh is {total} probes × 27 = {wanted} numbers (a vector or f32 bytes), not absent"
+            ));
+        }
+    };
+    if let Some(at) = sh.iter().position(|number| !number.is_finite()) {
+        return Err(format!(
+            ":probes :sh's number {at} is not finite ({})",
+            sh[at]
+        ));
+    }
+    let bias = match get("bias") {
+        None => 0.1,
+        Some(item) if is_number(&item) && num(item).is_finite() && num(item) >= 0.0 => num(item),
+        Some(other) => {
+            return Err(format!(
+                ":probes :bias is 0 or more metres, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
+    let origin = [origin[0], origin[1], origin[2]];
+    let spacing = [spacing[0], spacing[1], spacing[2]];
+    let counts = [counts[0], counts[1], counts[2]];
+    let reach = match get("reach") {
+        None => Probes::default_reach(origin, spacing, counts),
+        Some(_) => {
+            let what = "[x0 y0 z0 x1 y1 z1], its low corner then its high one";
+            let box_numbers = numbers("reach", 6, what)?;
+            if (0..3).any(|axis| box_numbers[axis] > box_numbers[axis + 3]) {
+                return Err(format!(":probes :reach is {what}, not {box_numbers:?}"));
+            }
+            std::array::from_fn(|index| box_numbers[index])
+        }
+    };
+    Ok(Some(Probes {
+        origin,
+        spacing,
+        counts,
+        sh: std::sync::Arc::from(sh),
+        bias,
+        reach,
+    }))
+}
+
 /// A `[:scene x y w h spec]` op's spec read into a `mesh::Scene` (ADR-786): `:camera` (16
 /// numbers, a column-major view-projection with clip depth 0 … 1 — required), `:eye [x y z]`,
 /// `:lights` (up to `MAX_LIGHTS`, each directional, point or spot — [`light_spec`], ADR-788),
 /// `:sky` / `:ground [r g b]` (the ambient from above and below) or `:ambient-sh` (nine
-/// `[r g b]` spherical-harmonic coefficients, ADR-793), `:exposure`, `:background
+/// `[r g b]` spherical-harmonic coefficients, ADR-793), `:probes` (a grid of such coefficients
+/// that lights a room by where a surface stands, ADR-861 — [`probes_spec`]), `:exposure`, `:background
 /// [r g b a]` (0 … 1, transparent by default), `:ambient-occlusion {:radius m :strength s}`
 /// (or `true`: folds and corners darken the ambient light — off by default), `:local-exposure
 /// {:highlights c :shadows c :detail d :blur b}` (or `true`: each pixel's exposure moved by the
@@ -1598,7 +1790,7 @@ fn settings_map<const COUNT: usize>(
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
 /// wrong shape keeps its default and a draw without a mesh handle is dropped — except the
-/// lights, `:ambient-sh`, and a material's `:cast-shadow`, `:lobes`, `:scatter` and `:detail`
+/// lights, `:ambient-sh`, `:probes`, and a material's `:cast-shadow`, `:lobes`, `:scatter` and `:detail`
 /// keys (ADR-797) and its `:eye` (ADR-796), where a mistake would light the scene wrongly
 /// without a word: those are
 /// refused (`Err`, which `%gui-draw` raises).
@@ -2245,6 +2437,10 @@ fn scene_spec(
             Some(std::array::from_fn(|index| triples[index]))
         }
     };
+    // `:probes {:origin :spacing :counts :sh :bias :reach}`: the bounced light that varies over a
+    // room (ADR-861). Refused when malformed, as `:ambient-sh` is: a mistake would light the room
+    // wrongly without a word
+    let probes = probes_spec(heap, get(map, "probes"), num)?;
     // `:ambient-occlusion {:radius metres :strength 0 … 1}` (or `true` for the defaults): the
     // ambient light darkened in folds and corners (`mesh::ambient_occlusion`); off without it
     let ambient_occlusion = match get(map, "ambient-occlusion") {
@@ -2447,6 +2643,7 @@ fn scene_spec(
         sky: three(get(map, "sky"), [0.3, 0.32, 0.36]),
         ground: three(get(map, "ground"), [0.1, 0.08, 0.06]),
         ambient_sh,
+        probes,
         exposure,
         local_exposure,
         bloom,
@@ -6081,6 +6278,132 @@ mod gui_scene_light_tests {
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    /// `numbers` as the f32 bytes literal `#b"…"` a game hands `:probes :sh`.
+    fn f32_bytes_literal(numbers: &[f32]) -> String {
+        let escaped: String = numbers
+            .iter()
+            .flat_map(|number| number.to_le_bytes())
+            .map(|byte| format!("\\x{byte:02x}"))
+            .collect();
+        format!("#b\"{escaped}\"")
+    }
+
+    #[test]
+    fn probes_read_their_grid() {
+        // ADR-861: the grid read as given, `:sh` as a vector or as f32 bytes alike; `:bias` 0.1 m
+        // and `:reach` the nodes' box grown by half a spacing when not given; none without the key
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let sh: Vec<f32> = (0..54).map(|index| index as f32 * 0.5 - 3.0).collect();
+        let as_vector = sh
+            .iter()
+            .map(|number| number.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let read = keyed(&format!(
+            ":probes {{:origin [0.5 0.25 1] :spacing [1 0.5 2] :counts [2 1 1] :sh [{as_vector}]}}"
+        ))
+        .expect("a scene")
+        .probes
+        .expect("its probes");
+        assert_eq!(read.origin, [0.5, 0.25, 1.0]);
+        assert_eq!(read.spacing, [1.0, 0.5, 2.0]);
+        assert_eq!(read.counts, [2, 1, 1]);
+        assert_eq!(read.count(), 2);
+        assert_eq!(&*read.sh, sh.as_slice());
+        assert_eq!(read.bias, 0.1);
+        assert_eq!(read.reach, [0.0, 0.0, 0.0, 2.0, 0.5, 2.0]);
+        let from_bytes = keyed(&format!(
+            ":probes {{:origin [0.5 0.25 1] :spacing [1 0.5 2] :counts [2 1 1] :sh {} :bias 0.05 :reach [-1 -1 -1 4 4 4]}}",
+            f32_bytes_literal(&sh)
+        ))
+        .expect("a scene")
+        .probes
+        .expect("its probes");
+        assert_eq!(&*from_bytes.sh, sh.as_slice());
+        assert_eq!(from_bytes.bias, 0.05);
+        assert_eq!(from_bytes.reach, [-1.0, -1.0, -1.0, 4.0, 4.0, 4.0]);
+        assert_eq!(keyed("").expect("a scene").probes, None);
+        assert_eq!(keyed(":probes nil").expect("a scene").probes, None);
+    }
+
+    #[test]
+    fn probes_refuse_a_malformed_grid_naming_the_key_and_the_count() {
+        // ADR-861: nothing malformed is dropped; the refusal names the key, and for `:sh` the
+        // count it wanted
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let zeros = |count: usize| vec!["0"; count].join(" ");
+        let grid = |more: &str| {
+            format!(":probes {{:origin [0 0 0] :spacing [1 1 1] :counts [2 1 1] {more}}}")
+        };
+        for (malformed, says) in [
+            (":probes [1 2 3]".to_string(), ":probes is {:origin"),
+            (
+                grid(&format!(":sh [{}]", zeros(53))),
+                ":probes :sh is 2 probes × 27 = 54 numbers",
+            ),
+            (
+                grid(&format!(":sh {}", f32_bytes_literal(&[0.0; 27]))),
+                ":probes :sh is 2 probes × 27 = 54 numbers (216 f32 bytes), not 108 bytes",
+            ),
+            (grid(""), ":probes :sh is 2 probes × 27 = 54 numbers"),
+            (grid(&format!(":sh [{} :x]", zeros(53))), "not all numbers"),
+            (
+                format!(
+                    ":probes {{:origin [0 0] :spacing [1 1 1] :counts [1 1 1] :sh [{}]}}",
+                    zeros(27)
+                ),
+                ":probes :origin is [x y z]",
+            ),
+            (
+                format!(
+                    ":probes {{:origin [0 0 0] :spacing [1 0 1] :counts [1 1 1] :sh [{}]}}",
+                    zeros(27)
+                ),
+                ":probes :spacing is [sx sy sz], metres between probes, each above 0",
+            ),
+            (
+                format!(
+                    ":probes {{:origin [0 0 0] :spacing [1 1 1] :counts [1 0 1] :sh [{}]}}",
+                    zeros(27)
+                ),
+                ":probes :counts is [nx ny nz]",
+            ),
+            (
+                format!(
+                    ":probes {{:origin [0 0 0] :spacing [1 1 1] :counts [1.5 1 1] :sh [{}]}}",
+                    zeros(27)
+                ),
+                ":probes :counts is [nx ny nz]",
+            ),
+            (
+                ":probes {:origin [0 0 0] :spacing [1 1 1] :counts [100 100 1] :sh []}".to_string(),
+                "(10000 probes)",
+            ),
+            (
+                grid(&format!(":sh [{}] :bias -0.1", zeros(54))),
+                ":probes :bias is 0 or more metres",
+            ),
+            (
+                grid(&format!(":sh [{}] :reach [0 0 0 1 1]", zeros(54))),
+                ":probes :reach is [x0 y0 z0 x1 y1 z1]",
+            ),
+            (
+                grid(&format!(":sh [{}] :reach [2 0 0 1 1 1]", zeros(54))),
+                ":probes :reach is [x0 y0 z0 x1 y1 z1], its low corner then its high one, not",
+            ),
+            (
+                grid(&format!(":sh [{}] :spread 2", zeros(54))),
+                ":probes has no :spread",
+            ),
+        ] {
+            let error = keyed(&malformed).expect_err(&malformed);
+            assert!(
+                error.contains("%gui-draw") && error.contains(says),
+                "{malformed}: {error}"
+            );
         }
     }
 }
