@@ -149,8 +149,6 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
     // what degraded before any window was open (ADR-636): the one GUI's, handed to the next
     // window opened
     ("host/gui/backend/degradation.rs", "D", OneMachine),
-    // The GUI thread's exit gate: one GUI thread per OS process, shut once at its exit.
-    ("host/gui/backend/exit_gate.rs", "EXIT_GATE", OneMachine),
     // the GPU's time on recent frames' scenes (ADR-801): a log a person reads, one GPU per process
     ("host/gui/scene_gpu_times.rs", "LOG", Diagnostic),
     ("host/gui/scene_push_outs.rs", "LOG", Diagnostic),

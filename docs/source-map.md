@@ -113,6 +113,7 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
 - `host.rs` — The **host** layer: the optional, feature-gated mechanisms that bind the runtime to the machine it runs on — a window, a sound device, a socket, a child OS process, a WASM guest, a tree-sitter parser.
   - `host/audio.rs` — Audio output backend — the `audio-beep` builtin's engine (feature `audio`, pulled in by `gui`).
   - `host/clipboard.rs` — OS clipboard access (the `clipboard` feature, via `arboard`).
+  - `host/cords.rs` — A garment's cords drawn taut over her skin, natively (ADR-843): womanblend's `womanblend-outfit-ties/cords-solved` step for every cord in one call.
   - `host/dial.rs` — Dialling a TCP peer by name with every wait bounded — the one policy both the node links (`dist`) and the socket primitives (`host::net`) dial through.
   - `host/file_watch.rs` — File change notification (ADR-782): a process watches a file or a directory and gets a `[:file-watch handle path kind]` message when it changes, instead of polling `file/size`.
   - `host/gui.rs` — The windowed (GUI) frontend for the M3 display/input seam — ADR-046's second frontend, alongside the terminal (crossterm) one in `builtins.rs`.
