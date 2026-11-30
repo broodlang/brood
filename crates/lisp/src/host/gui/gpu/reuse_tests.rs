@@ -383,6 +383,21 @@ fn text_and_translucent_geometry_share_a_linear_pass_and_opaque_fills_ride_along
         vec![(true, 0..4), (false, 4..5)]
     );
     fb.batches.pop();
+    // a 3D scene's picture is laid over the frame in linear light (ADR-859): it joins the pass
+    fb.textured(
+        TexKey::Scene(0),
+        0.0,
+        20.0,
+        8.0,
+        8.0,
+        [0.0, 0.0, 1.0, 1.0],
+        [255; 4],
+        5,
+        0.0,
+        0.0,
+    );
+    assert_eq!(segments(&fb.batches, true), vec![(true, 0..5)]);
+    fb.batches.pop();
     // without an sRGB view it is one pass, as before
     assert_eq!(segments(&fb.batches, false), vec![(false, 0..4)]);
     // a frame of opaque fills only: one pass, whatever is available

@@ -3345,13 +3345,21 @@ pub fn shown_term(name: &str) -> Option<u32> {
 
 /// Linear light after `exposure`, tone mapped (ACES, Narkowicz's fit) and sRGB-encoded.
 pub fn tone(color: [f32; 3], exposure: f32) -> [f32; 3] {
-    let map = |channel: f32| {
-        let exposed = (channel * exposure).max(0.0);
-        let mapped =
-            (exposed * (2.51 * exposed + 0.03)) / (exposed * (2.43 * exposed + 0.59) + 0.14);
-        linear_to_srgb(mapped)
-    };
-    [map(color[0]), map(color[1]), map(color[2])]
+    color.map(|channel| linear_to_srgb(displayed(channel * exposure)))
+}
+
+/// One channel of exposed light as displayed light (linear, 0 … 1): the curve of [`tone`].
+fn displayed(exposed: f32) -> f32 {
+    let exposed = exposed.max(0.0);
+    ((exposed * (2.51 * exposed + 0.03)) / (exposed * (2.43 * exposed + 0.59) + 0.14)).min(1.0)
+}
+
+/// The exposed light [`displayed`] shows as `shown` (linear, 0 … 1): the fit's quadratic solved
+/// (ADR-859: a colour given as displayed, the background, enters the canvas's light so).
+fn undisplayed(shown: f32) -> f32 {
+    let shown = shown.clamp(0.0, 1.0);
+    let (a, b, c) = (2.51 - 2.43 * shown, 0.03 - 0.59 * shown, -0.14 * shown);
+    (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a)
 }
 
 // --- shadow maps (ADR-788): planned here for both painters --------------------------------------
@@ -4927,7 +4935,9 @@ fn clip_near(triangle: [ClipVertex; 3]) -> Vec<ClipVertex> {
 struct Canvas {
     width: usize,
     height: usize,
-    /// Premultiplied, sRGB-encoded — the space the GPU target blends in.
+    /// Premultiplied light after `:exposure`, so what is laid over what adds light as on the GPU
+    /// (ADR-859); each sample toned, the samples averaged as displayed light and encoded once,
+    /// at the end.
     color: Vec<[f32; 4]>,
     depth: Vec<f32>,
 }
@@ -5418,9 +5428,9 @@ fn fill_triangle(canvas: &mut Canvas, context: &DrawContext, corners: [&ClipVert
                     world,
                     surface_normal,
                 );
-            // lit by nothing (ADR-856): its colour times its texture, toned; nothing shades it
+            // lit by nothing (ADR-856): its colour times its texture, exposed; nothing shades it
             if material.unlit {
-                let lit = tone(base, scene.exposure);
+                let lit = base.map(|channel| (channel * scene.exposure).max(0.0));
                 let under = canvas.color[slot];
                 canvas.color[slot] = [
                     lit[0] * alpha + under[0] * (1.0 - alpha),
@@ -5454,23 +5464,21 @@ fn fill_triangle(canvas: &mut Canvas, context: &DrawContext, corners: [&ClipVert
                 )
             };
             let shaded = shaded_with(specular_kept);
-            // what this fragment lays over what is under it, premultiplied by its coverage: a
-            // `:blend` surface its diffuse light over its coverage and what it reflects whole (its
-            // reflections: shaded again with them held back, the difference; ADR-853), anything
-            // else its light at its coverage
+            // what this fragment lays over what is under it, premultiplied by its coverage, as
+            // light after `:exposure` (ADR-859): a `:blend` surface its diffuse light over its
+            // coverage and what it reflects whole (its reflections: shaded again with them held
+            // back, the difference; ADR-853), anything else its light at its coverage
+            let exposed = |channel: f32| (channel * scene.exposure).max(0.0);
             let laid = if blend {
                 let diffuse_alone = shaded_with(0.0);
-                tone(
-                    [
-                        diffuse_alone[0] * alpha + (shaded[0] - diffuse_alone[0]).max(0.0),
-                        diffuse_alone[1] * alpha + (shaded[1] - diffuse_alone[1]).max(0.0),
-                        diffuse_alone[2] * alpha + (shaded[2] - diffuse_alone[2]).max(0.0),
-                    ],
-                    scene.exposure,
-                )
+                [0, 1, 2].map(|channel| {
+                    exposed(
+                        diffuse_alone[channel] * alpha
+                            + (shaded[channel] - diffuse_alone[channel]).max(0.0),
+                    )
+                })
             } else {
-                let lit = tone(shaded, scene.exposure);
-                [lit[0] * alpha, lit[1] * alpha, lit[2] * alpha]
+                shaded.map(|channel| exposed(channel) * alpha)
             };
             let under = canvas.color[slot];
             canvas.color[slot] = [
@@ -5896,12 +5904,16 @@ pub fn rasterize<'t>(
         out_width as usize * supersample,
         out_height as usize * supersample,
     );
+    // (the canvas holds light, ADR-859: the background, a displayed colour, as the light the
+    // curve shows as it)
     let background = scene.background;
+    let opacity = background[3].clamp(0.0, 1.0);
+    let light = |channel: usize| undisplayed(srgb_to_linear(background[channel].clamp(0.0, 1.0)));
     let clear = [
-        background[0].clamp(0.0, 1.0) * background[3],
-        background[1].clamp(0.0, 1.0) * background[3],
-        background[2].clamp(0.0, 1.0) * background[3],
-        background[3].clamp(0.0, 1.0),
+        light(0) * opacity,
+        light(1) * opacity,
+        light(2) * opacity,
+        opacity,
     ];
     let mut canvas = Canvas {
         width,
@@ -5976,28 +5988,34 @@ pub fn rasterize<'t>(
             fill_triangle(&mut canvas, &context, corners)
         });
     }
-    // averaged down to the picture's pixels, premultiplied, then straight alpha
+    // each sample toned as the surface it shows (its light over its coverage), averaged down to
+    // the picture's pixels as displayed light weighted by coverage, then encoded, straight alpha
+    // (ADR-859: as the GPU's finish pass)
     let mut rgba = vec![0u8; out_width as usize * out_height as usize * 4];
     let samples = (supersample * supersample) as f32;
     for out_row in 0..out_height as usize {
         for out_column in 0..out_width as usize {
-            let mut sum = [0.0f32; 4];
+            let mut shown = [0.0f32; 3];
+            let mut covered = 0.0f32;
             for sub_row in 0..supersample {
                 for sub_column in 0..supersample {
                     let pixel = canvas.color[(out_row * supersample + sub_row) * width
                         + out_column * supersample
                         + sub_column];
-                    for channel in 0..4 {
-                        sum[channel] += pixel[channel];
+                    if pixel[3] > 1e-6 {
+                        for channel in 0..3 {
+                            shown[channel] += displayed(pixel[channel] / pixel[3]) * pixel[3];
+                        }
+                        covered += pixel[3];
                     }
                 }
             }
-            let alpha = sum[3] / samples;
+            let alpha = covered / samples;
             let start = (out_row * out_width as usize + out_column) * 4;
             if alpha > 1e-6 {
                 for channel in 0..3 {
                     rgba[start + channel] =
-                        ((sum[channel] / samples / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        (linear_to_srgb(shown[channel] / covered) * 255.0).round() as u8;
                 }
             }
             rgba[start + 3] = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -9902,11 +9920,13 @@ mod tests {
         assert_eq!(pixel(&eye, 8, 8), [0, 0, 0, 255]);
         assert!(pixel(&cutout, 8, 8)[0] > 100);
         // 0.44 from the middle, inside the cornea: the iris's outer ring, which the square's
-        // own coordinates put elsewhere (0.27 from the texture's middle, red)
+        // own coordinates put elsewhere (0.27 from the texture's middle, red). (The ring's pixel
+        // straddles its edge: its samples averaged as light since ADR-859, a red sample's share
+        // shows at its light, not at its encoded byte's: red 55 by blue 223, red still a quarter)
         for row in [4, 11] {
             let [red, _, blue, alpha] = pixel(&eye, 8, row);
             assert!(
-                blue > 100 && red < 40 && alpha == 255,
+                blue > 100 && red < 64 && alpha == 255,
                 "row {row}: {red} {blue}"
             );
             assert!(pixel(&cutout, 8, row)[0] > 100 && pixel(&cutout, 8, row)[2] < 40);

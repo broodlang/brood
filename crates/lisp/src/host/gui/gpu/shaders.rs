@@ -648,7 +648,8 @@ fn fs_particle(in: ParticleOut) -> @location(0) vec4<f32> {
 /// `pixel_span`, `sh_radiance`, `ambient_radiance`, `environment_brdf`, `specular_occlusion`,
 /// `horizon`, `overlap`, `emitter_coverage`, and ADR-796's `eye_frame` (in `vs_mesh`) and
 /// `eye_seen`) — keep the two in step. Writes
-/// premultiplied, sRGB-encoded colour, the space the scene's picture is composited in.
+/// premultiplied linear light after `:exposure` and the local gain (ADR-859), which the scene's
+/// finish pass (`finish.rs`) tones and encodes.
 /// `vs_shadow` / `fs_shadow` render a shadow map: the same posing, seen through the shadow
 /// view the instance index names, alpha-tested for a `:cutout`, `:blend` or `:eye` surface.
 /// The casters' pyramid (ADR-837): the `:contact-caster` view's depth halved level by level,
@@ -2047,11 +2048,6 @@ fn safe_normalize(vector: vec3<f32>) -> vec3<f32> {
 
 fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
     return select(pow((color + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), color / 12.92, color <= vec3<f32>(0.04045));
-}
-
-fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
-    return select(1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), clamped * 12.92, clamped <= vec3<f32>(0.0031308));
 }
 
 fn straight(texel: vec4<f32>, premultiplied: bool) -> vec4<f32> {
@@ -3605,31 +3601,29 @@ fn local_gain(world: vec3<f32>, exposed: vec3<f32>) -> f32 {
     return exp2(clamp(shift, -16.0, 16.0));
 }
 
-// `tone` at the scene's exposure moved by the light round the fragment at `world` (ADR-857;
-// exactly the scene's exposure without `:local-exposure`)
-fn tone_here(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+// light at the scene's exposure moved by the light round the fragment at `world` (ADR-857;
+// exactly the scene's exposure without `:local-exposure`): what the colour pass writes, pre-exposed,
+// for the finish pass to tone (ADR-859)
+fn exposed_here(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let exposure = scene.params.x;
-    return tone(color, exposure * local_gain(world, color * exposure));
+    return max(color * exposure, vec3<f32>(0.0)) * local_gain(world, color * exposure);
 }
 
-fn aces_fit(x: vec3<f32>) -> vec3<f32> {
-    return (x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14));
-}
-
-// ADR-830: Narkowicz's ACES fit on the luminance alone, the colour scaled with it so its hue and
-// its chroma are the scene's, and moved toward white only past the display's top. On each
-// channel apart the curve's slope raised every mid-tone's saturation by about a third and turned
-// lit skin yellow while skin in shade stayed red (the hue moved with brightness)
-fn tone(color: vec3<f32>, exposure: f32) -> vec3<f32> {
-    let exposed = max(color * exposure, vec3<f32>(0.0));
-    let luminance = dot(exposed, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let mapped_luminance = aces_fit(vec3<f32>(luminance)).x;
-    var mapped = exposed * (mapped_luminance / max(luminance, 1e-6));
-    let peak = max(mapped.r, max(mapped.g, mapped.b));
-    if (peak > 1.0) {
-        mapped = mix(mapped, vec3<f32>(mapped_luminance), clamp((peak - 1.0) / max(peak - mapped_luminance, 1e-6), 0.0, 1.0));
+// ADR-859: the light the finish pass's curve (ADR-830, `finish.rs`) shows as `displayed` (linear
+// display light, each channel 0 … 1): what a colour given as displayed (a `:show` picture, the
+// hair trial's flat colour) is drawn into the light as. The fit's quadratic solved for the
+// luminance, the colour scaled with it; exact, as a displayed colour's peak is at most 1, where
+// the curve never moves it toward white (`finish::untone` is the same)
+fn untone(displayed: vec3<f32>) -> vec3<f32> {
+    let shown = clamp(displayed, vec3<f32>(0.0), vec3<f32>(1.0));
+    let wanted = dot(shown, LUMINANCE_WEIGHTS);
+    if (wanted <= 1e-6) {
+        return shown * (0.14 / 0.03);
     }
-    return linear_to_srgb(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)));
+    let a = 2.51 - 2.43 * wanted;
+    let b = 0.03 - 0.59 * wanted;
+    let c = -0.14 * wanted;
+    return shown * ((-b + sqrt(b * b - 4.0 * a * c)) / (2.0 * a) / wanted);
 }
 
 // the samples a `:hair` or `:strands` fragment covers (each a step of
@@ -3713,17 +3707,17 @@ fn fs_mesh(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragm
         }
         if (HAIR_TRIAL == 1u) {
             var flat: MeshFragment;
-            flat.color = vec4<f32>(linear_to_srgb(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0);
+            flat.color = vec4<f32>(untone(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0);
             flat.luminance = vec2<f32>(measured_level, 1.0);
             flat.mask = mask;
             return flat;
         }
     }
-    // lit by nothing (ADR-856, bit 65536): its colour times its texture is its light, toned as
+    // lit by nothing (ADR-856, bit 65536): its colour times its texture is its light, exposed as
     // everything is; no light, shadow, occlusion or reflection
     if ((draw.flags.y & 65536u) != 0u) {
         var unlit: MeshFragment;
-        unlit.color = vec4<f32>(tone_here(srgb_to_linear(texel.rgb) * draw.color.rgb, fragment.world) * alpha, alpha);
+        unlit.color = vec4<f32>(exposed_here(srgb_to_linear(texel.rgb) * draw.color.rgb, fragment.world) * alpha, alpha);
         unlit.luminance = vec2<f32>(measured_level, 1.0);
         unlit.mask = mask;
         return unlit;
@@ -3859,22 +3853,24 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     shown = u32(scene.picture.w);
     let shaded_base = select(base, vec3<f32>(1.0), shown == 4u);
     let shaded = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea);
-    var lit = tone_here(shaded, fragment.world);
+    var lit = exposed_here(shaded, fragment.world);
+    // (a term drawn alone is a displayed picture: the albedo as displayed, the rest as values;
+    // drawn into the light as the light the finish pass shows as it, ADR-859)
     if (shown == 1u) {
-        lit = linear_to_srgb(base);
+        lit = untone(base);
     } else if (shown == 2u) {
-        lit = normal * 0.5 + vec3<f32>(0.5);
+        lit = untone(srgb_to_linear(normal * 0.5 + vec3<f32>(0.5)));
     } else if (shown == 3u) {
-        lit = surface_normal * 0.5 + vec3<f32>(0.5);
+        lit = untone(srgb_to_linear(surface_normal * 0.5 + vec3<f32>(0.5)));
     } else if (shown == 9u) {
-        lit = vec3<f32>(occlusion);
+        lit = untone(srgb_to_linear(vec3<f32>(occlusion)));
     } else if (shown >= 10u && shown <= 13u) {
-        lit = vec3<f32>(shown_shadow);
+        lit = untone(srgb_to_linear(vec3<f32>(shown_shadow)));
     }
     // a see-through draw (ADR-842: `:see-through`, `DrawU::material.z` on any surface but
     // `:fibres`): opaque, its colour mixed by the share toward what was drawn behind it at this
     // pixel before the see-through draws (never another of them: the colour pass is split), both
-    // as displayed, decoded to light to be mixed; none while its stretch is shown
+    // light (ADR-859); none while its stretch is shown
     var see_through = select(draw.material.z, 0.0, (draw.flags.y & 512u) != 0u || stretch_view);
     // (and a knit's own: its opened loops over the skin it lies on, ADR-842)
     if (!stretch_view) {
@@ -3882,7 +3878,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     }
     if (see_through > 0.0) {
         let behind = textureLoad(behind_picture, vec2<i32>(fragment.clip.xy), 0).rgb;
-        lit = linear_to_srgb(mix(srgb_to_linear(lit), srgb_to_linear(behind), see_through));
+        lit = mix(lit, behind, see_through);
     }
     // a `:blend` surface (glass, a film of steam) lets through what is behind it by its coverage,
     // but what it reflects it reflects whole: its diffuse light over its coverage, its reflections
@@ -3892,7 +3888,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     if (draw.flags.x == 3u && shown == 0u && see_through <= 0.0) {
         let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea);
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
-        return vec4<f32>(tone_here(diffuse_alone * alpha + reflected, fragment.world), alpha);
+        return vec4<f32>(exposed_here(diffuse_alone * alpha + reflected, fragment.world), alpha);
     }
     return vec4<f32>(lit * alpha, alpha);
 }
@@ -3932,7 +3928,7 @@ fn fs_hair_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> Lit
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);
     if (HAIR_TRIAL == 1u) {
-        return LitFragment(vec4<f32>(linear_to_srgb(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0), vec2<f32>(measured_level, 1.0));
+        return LitFragment(vec4<f32>(untone(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0), vec2<f32>(measured_level, 1.0));
     }
     let lit = mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, 1.0);
     return LitFragment(lit, vec2<f32>(measured_level, 1.0));
