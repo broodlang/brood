@@ -1607,7 +1607,9 @@ fn probes_spec(
             ));
         }
     };
-    const KEYS: [&str; 6] = ["origin", "spacing", "counts", "sh", "bias", "reach"];
+    const KEYS: [&str; 8] = [
+        "origin", "spacing", "counts", "sh", "bias", "reach", "next", "mix",
+    ];
     for (item_key, _) in heap.map_entries(settings) {
         let name = match item_key {
             Value::Keyword(symbol) => value::symbol_name_ref(symbol),
@@ -1615,7 +1617,7 @@ fn probes_spec(
         };
         if !KEYS.contains(&name) {
             return Err(format!(
-                ":probes has no {}; it takes :origin :spacing :counts :sh :bias :reach",
+                ":probes has no {}; it takes :origin :spacing :counts :sh :bias :reach :next :mix",
                 crate::syntax::printer::print(heap, item_key)
             ));
         }
@@ -1690,56 +1692,101 @@ fn probes_spec(
         ));
     }
     let wanted = total * 27;
-    let sh: Vec<f32> = match get("sh") {
-        Some(Value::Bytes(id)) => {
-            let bytes = heap.bytes(id).as_bytes();
-            if bytes.len() != wanted * 4 {
+    // `:sh`'s numbers, or `:next`'s (ADR-862): `total` probes × 27, a vector or f32 bytes, finite
+    let read_coefficients = |given: Option<Value>, label: &str| -> Result<Vec<f32>, String> {
+        let sh: Vec<f32> = match given {
+            Some(Value::Bytes(id)) => {
+                let bytes = heap.bytes(id).as_bytes();
+                if bytes.len() != wanted * 4 {
+                    return Err(format!(
+                        "{label} is {total} probes × 27 = {wanted} numbers ({} f32 bytes), not {} bytes",
+                        wanted * 4,
+                        bytes.len()
+                    ));
+                }
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|word| f32::from_le_bytes(*word))
+                    .collect()
+            }
+            Some(Value::Vector(id)) => {
+                let items = heap.vector(id);
+                if items.len() != wanted || !items.iter().all(is_number) {
+                    return Err(format!(
+                        "{label} is {total} probes × 27 = {wanted} numbers, not a vector of {} items{}",
+                        items.len(),
+                        if items.iter().all(is_number) {
+                            ""
+                        } else {
+                            " not all numbers"
+                        }
+                    ));
+                }
+                items.iter().map(|item| num(*item)).collect()
+            }
+            Some(other) => {
                 return Err(format!(
-                    ":probes :sh is {total} probes × 27 = {wanted} numbers ({} f32 bytes), not {} bytes",
-                    wanted * 4,
-                    bytes.len()
+                    "{label} is {total} probes × 27 = {wanted} numbers (a vector or f32 bytes), not {}",
+                    crate::syntax::printer::print(heap, other)
                 ));
             }
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|word| f32::from_le_bytes(*word))
-                .collect()
+            None => {
+                return Err(format!(
+                    "{label} is {total} probes × 27 = {wanted} numbers (a vector or f32 bytes), not absent"
+                ));
+            }
+        };
+        if let Some(at) = sh.iter().position(|number| !number.is_finite()) {
+            return Err(format!("{label}'s number {at} is not finite ({})", sh[at]));
         }
-        Some(Value::Vector(id)) => {
-            let items = heap.vector(id);
-            if items.len() != wanted || !items.iter().all(is_number) {
-                return Err(format!(
-                    ":probes :sh is {total} probes × 27 = {wanted} numbers, not a vector of {} items{}",
-                    items.len(),
-                    if items.iter().all(is_number) {
-                        ""
-                    } else {
-                        " not all numbers"
-                    }
-                ));
+        Ok(sh)
+    };
+    let sh = read_coefficients(get("sh"), ":probes :sh")?;
+    // `:next {:sh numbers}` and `:mix` 0 … 1 (ADR-862): a second grid of the same counts, each
+    // coefficient drawn `mix` of the way from `:sh`'s to it, so a game blends between two bakes
+    // every frame by a uniform alone
+    let next = match get("next") {
+        None | Some(Value::Nil) => None,
+        Some(Value::Map(next_map)) => {
+            for (item_key, _) in heap.map_entries(next_map) {
+                if !matches!(item_key, Value::Keyword(symbol) if value::symbol_name_ref(symbol) == "sh")
+                {
+                    return Err(format!(
+                        ":probes :next has no {}; it takes :sh",
+                        crate::syntax::printer::print(heap, item_key)
+                    ));
+                }
             }
-            items.iter().map(|item| num(*item)).collect()
+            Some(read_coefficients(
+                heap.map_get(next_map, value::kw("sh")),
+                ":probes :next :sh",
+            )?)
         }
         Some(other) => {
             return Err(format!(
-                ":probes :sh is {total} probes × 27 = {wanted} numbers (a vector or f32 bytes), not {}",
+                ":probes :next is {{:sh numbers}}, the next grid of the same counts, not {}",
                 crate::syntax::printer::print(heap, other)
             ));
         }
-        None => {
+    };
+    let mix = match get("mix") {
+        None => 0.0,
+        Some(item) if next.is_none() => {
             return Err(format!(
-                ":probes :sh is {total} probes × 27 = {wanted} numbers (a vector or f32 bytes), not absent"
+                ":probes :mix draws toward :next, which it has not (:mix {})",
+                crate::syntax::printer::print(heap, item)
+            ));
+        }
+        Some(item) if is_number(&item) && (0.0..=1.0).contains(&num(item)) => num(item),
+        Some(other) => {
+            return Err(format!(
+                ":probes :mix is a number 0 … 1, not {}",
+                crate::syntax::printer::print(heap, other)
             ));
         }
     };
-    if let Some(at) = sh.iter().position(|number| !number.is_finite()) {
-        return Err(format!(
-            ":probes :sh's number {at} is not finite ({})",
-            sh[at]
-        ));
-    }
     let bias = match get("bias") {
         None => 0.1,
         Some(item) if is_number(&item) && num(item).is_finite() && num(item) >= 0.0 => num(item),
@@ -1769,6 +1816,8 @@ fn probes_spec(
         spacing,
         counts,
         sh: std::sync::Arc::from(sh),
+        next: next.map(std::sync::Arc::from),
+        mix,
         bias,
         reach,
     }))
@@ -6317,6 +6366,62 @@ mod gui_scene_light_tests {
         assert_eq!(from_bytes.reach, [-1.0, -1.0, -1.0, 4.0, 4.0, 4.0]);
         assert_eq!(keyed("").expect("a scene").probes, None);
         assert_eq!(keyed(":probes nil").expect("a scene").probes, None);
+    }
+
+    #[test]
+    fn probes_read_a_next_grid_and_a_mix_and_refuse_them_malformed() {
+        // ADR-862: `:next {:sh …}` of the same counts and `:mix` 0 … 1; without them, none and 0
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let numbers = |value: &str, count: usize| vec![value; count].join(" ");
+        let grid = |more: &str| {
+            format!(
+                ":probes {{:origin [0 0 0] :spacing [1 1 1] :counts [2 1 1] :sh [{}] {more}}}",
+                numbers("1", 54)
+            )
+        };
+        let read = keyed(&grid(&format!(
+            ":next {{:sh [{}]}} :mix 0.25",
+            numbers("3", 54)
+        )))
+        .expect("a scene")
+        .probes
+        .expect("its probes");
+        assert_eq!(read.next.as_deref(), Some(&[3.0f32; 54][..]));
+        assert_eq!(read.mix, 0.25);
+        let plain = keyed(&grid(""))
+            .expect("a scene")
+            .probes
+            .expect("its probes");
+        assert_eq!((plain.next, plain.mix), (None, 0.0));
+        for (malformed, says) in [
+            (
+                grid(&format!(":next {{:sh [{}]}}", numbers("3", 27))),
+                ":probes :next :sh is 2 probes × 27 = 54 numbers",
+            ),
+            (grid(":next [1 2]"), ":probes :next is {:sh numbers}"),
+            (
+                grid(&format!(":next {{:sh [{}] :mix 1}}", numbers("3", 54))),
+                ":probes :next has no :mix",
+            ),
+            (
+                grid(&format!(":next {{:sh [{}]}} :mix 1.5", numbers("3", 54))),
+                ":probes :mix is a number 0 … 1",
+            ),
+            (
+                grid(&format!(":next {{:sh [{}]}} :mix -0.1", numbers("3", 54))),
+                ":probes :mix is a number 0 … 1",
+            ),
+            (
+                grid(":mix 0.5"),
+                ":probes :mix draws toward :next, which it has not",
+            ),
+        ] {
+            let error = keyed(&malformed).expect_err(&malformed);
+            assert!(
+                error.contains("%gui-draw") && error.contains(says),
+                "{malformed}: {error}"
+            );
+        }
     }
 
     #[test]
