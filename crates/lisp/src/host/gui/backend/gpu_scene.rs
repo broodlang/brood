@@ -368,6 +368,96 @@ fn soft_shadow_on_both_painters(more: Vec<Light>) {
 }
 
 #[test]
+fn a_blended_pane_reflects_whole_on_the_gpu_as_on_the_cpu() {
+    // seen from above, no light but the sky: a black pane 1 m over a black floor, all it shows the
+    // sky reflected, the same at coverage 0.06 as at 1 (ADR-853), on the GPU as on the CPU
+    let side = 128u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let pane = Arc::new(square(1.0, 0.5));
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    // x → clip x / 4, z → clip −y / 4, height → depth
+    scene.view_proj = [
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    scene.lights = vec![];
+    scene.sky = [2.0, 2.0, 2.0];
+    scene.ground = [0.0, 0.0, 0.0];
+    let draw = |mesh: u32, material: Material| Draw {
+        loose: None,
+        mesh,
+        model: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material,
+    };
+    let black = Material {
+        double_sided: true,
+        specular: 0.0,
+        color: [0.0, 0.0, 0.0, 1.0],
+        ..Material::default()
+    };
+    let glass = |alpha: f32| Material {
+        surface: Surface::Blend,
+        color: [0.0, 0.0, 0.0, alpha],
+        roughness: 0.05,
+        specular: 1.0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let with = |alpha: f32| {
+        let mut seen = scene.clone();
+        seen.draws = vec![draw(1, black.clone()), draw(2, glass(alpha))];
+        seen
+    };
+    let meshes = |handle: u32| match handle {
+        1 => Some(floor.clone()),
+        2 => Some(pane.clone()),
+        _ => None,
+    };
+    let middle =
+        |pixels: &[u8], stride: usize| i32::from(pixels[(64 * side + 64) as usize * stride]);
+    let cpu = [0.06f32, 1.0].map(|alpha| middle(&rasterize(&with(alpha), &meshes, &|_| None).2, 4));
+    assert!(
+        cpu[1] > 20 && (cpu[0] - cpu[1]).abs() <= 2,
+        "the CPU painter: {cpu:?}"
+    );
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &pane);
+        let gpu_reds = [0.06f32, 1.0].map(|alpha| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(with(alpha)))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            middle(&gpu.read_pixels(), 3)
+        });
+        eprintln!(
+            "{name}: a blended pane's reflection, coverage 0.06 and 1: cpu {cpu:?} gpu {gpu_reds:?}"
+        );
+        if (gpu_reds[0] - gpu_reds[1]).abs() > 2 || (gpu_reds[1] - cpu[1]).abs() > 12 {
+            failures.push(format!("{name}: cpu {cpu:?} gpu {gpu_reds:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn ambient_occlusion_draws_on_the_gpu_as_on_the_cpu() {
     // seen from above, lit by its ambient alone: a 1 m card lying 10 cm over an 8 m floor, the
     // floor beside its edges darkened over 0.3 m, open floor untouched

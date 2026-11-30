@@ -3769,7 +3769,8 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // (`:show`: one term alone. The light alone is every diffuse term on a white surface)
     shown = u32(scene.picture.w);
     let shaded_base = select(base, vec3<f32>(1.0), shown == 4u);
-    var lit = tone(shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea), scene.params.x);
+    let shaded = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea);
+    var lit = tone(shaded, scene.params.x);
     if (shown == 1u) {
         lit = linear_to_srgb(base);
     } else if (shown == 2u) {
@@ -3793,6 +3794,16 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     if (see_through > 0.0) {
         let behind = textureLoad(behind_picture, vec2<i32>(fragment.clip.xy), 0).rgb;
         lit = linear_to_srgb(mix(srgb_to_linear(lit), srgb_to_linear(behind), see_through));
+    }
+    // a `:blend` surface (glass, a film of steam) lets through what is behind it by its coverage,
+    // but what it reflects it reflects whole: its diffuse light over its coverage, its reflections
+    // added over that (ADR-853). Shaded again with its reflections held back (`specular_kept` 0:
+    // the lobes' surroundings, emitters and highlights), the difference is what it reflects; a
+    // pane at coverage 0.06 shows the room at its Fresnel, not at 6 % of it
+    if (draw.flags.x == 3u && shown == 0u && see_through <= 0.0) {
+        let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea);
+        let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
+        return vec4<f32>(tone(diffuse_alone * alpha + reflected, scene.params.x), alpha);
     }
     return vec4<f32>(lit * alpha, alpha);
 }

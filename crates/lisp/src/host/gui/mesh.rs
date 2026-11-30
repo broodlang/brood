@@ -5368,7 +5368,7 @@ fn fill_triangle(canvas: &mut Canvas, context: &DrawContext, corners: [&ClipVert
                     world,
                     surface_normal,
                 );
-            let lit = tone(
+            let shaded_with = |kept: f32| {
                 shade_scattered(
                     scene,
                     material,
@@ -5381,19 +5381,37 @@ fn fill_triangle(canvas: &mut Canvas, context: &DrawContext, corners: [&ClipVert
                     &scattered_visibility,
                     strand,
                     curvature,
-                    specular_kept,
+                    kept,
                     mirror_surface,
                     context.emitters,
                     diffuse_normal,
                     under_cornea.as_ref(),
-                ),
-                scene.exposure,
-            );
+                )
+            };
+            let shaded = shaded_with(specular_kept);
+            // what this fragment lays over what is under it, premultiplied by its coverage: a
+            // `:blend` surface its diffuse light over its coverage and what it reflects whole (its
+            // reflections: shaded again with them held back, the difference; ADR-853), anything
+            // else its light at its coverage
+            let laid = if blend {
+                let diffuse_alone = shaded_with(0.0);
+                tone(
+                    [
+                        diffuse_alone[0] * alpha + (shaded[0] - diffuse_alone[0]).max(0.0),
+                        diffuse_alone[1] * alpha + (shaded[1] - diffuse_alone[1]).max(0.0),
+                        diffuse_alone[2] * alpha + (shaded[2] - diffuse_alone[2]).max(0.0),
+                    ],
+                    scene.exposure,
+                )
+            } else {
+                let lit = tone(shaded, scene.exposure);
+                [lit[0] * alpha, lit[1] * alpha, lit[2] * alpha]
+            };
             let under = canvas.color[slot];
             canvas.color[slot] = [
-                lit[0] * alpha + under[0] * (1.0 - alpha),
-                lit[1] * alpha + under[1] * (1.0 - alpha),
-                lit[2] * alpha + under[2] * (1.0 - alpha),
+                laid[0] + under[0] * (1.0 - alpha),
+                laid[1] + under[1] * (1.0 - alpha),
+                laid[2] + under[2] * (1.0 - alpha),
                 alpha + under[3] * (1.0 - alpha),
             ];
             if !blend {
@@ -7516,6 +7534,35 @@ mod tests {
             red_at(&with_shadow, -1.0, 0.0),
             red_at(&without, -1.0, 0.0),
             "nothing where the card's bind pose would have cast"
+        );
+    }
+
+    #[test]
+    fn a_blended_pane_reflects_whole_whatever_its_coverage() {
+        // a black pane over a black floor, no light but the sky: all the pane shows is the sky
+        // reflected, and glass at coverage 0.06 reflects as glass does at 1, not at 6 % (ADR-853)
+        let (mut lit, meshes) = floor_and_card(slanted());
+        lit.lights.clear();
+        lit.sky = [2.0; 3];
+        lit.ground = [0.0; 3];
+        lit.draws[0].material.color = [0.0, 0.0, 0.0, 1.0];
+        let pane = |alpha: f32| {
+            let mut scene = lit.clone();
+            scene.draws[1].material = Material {
+                surface: Surface::Blend,
+                color: [0.0, 0.0, 0.0, alpha],
+                roughness: 0.05,
+                specular: 1.0,
+                double_sided: true,
+                ..Material::default()
+            };
+            red_at(&paint(&scene, &meshes), 0.0, 0.0)
+        };
+        let (thin, whole) = (pane(0.06), pane(1.0));
+        assert!(whole > 20, "the sky is seen in the pane: {whole}");
+        assert!(
+            thin.abs_diff(whole) <= 2,
+            "the pane at coverage 0.06 reflects as at 1: {thin} against {whole}"
         );
     }
 
