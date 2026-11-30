@@ -368,6 +368,137 @@ fn soft_shadow_on_both_painters(more: Vec<Light>) {
 }
 
 #[test]
+fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
+    // seen from above under a light: an unlit card 1 m over a grey floor shows its own colour
+    // toned, as the CPU painter draws it (a grey: the CPU's curve by channel and the GPU's by
+    // luminance agree on a grey, ADR-830), and the same with the light off; a distant plane (drawn round the eye at the far plane,
+    // ADR-856) shows its colour where nothing stands, and the floor wins over it though the plane
+    // is nearer the eye
+    let side = 128u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let card = Arc::new(square(1.0, 0.5));
+    let plane = Arc::new(square(-5.0, 30.0));
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.view_proj = [
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    let draw = |mesh: u32, material: Material| Draw {
+        loose: None,
+        mesh,
+        model: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material,
+    };
+    let grey = Material {
+        double_sided: true,
+        specular: 0.0,
+        ..Material::default()
+    };
+    let unlit = |color: [f32; 4], distant: bool| Material {
+        unlit: true,
+        distant,
+        cast_shadow: false,
+        double_sided: true,
+        color,
+        ..Material::default()
+    };
+    let with = |draws: Vec<Draw>| {
+        let mut seen = scene.clone();
+        seen.draws = draws;
+        seen
+    };
+    let card_scene = with(vec![
+        draw(1, grey.clone()),
+        draw(2, unlit([0.3, 0.3, 0.3, 1.0], false)),
+    ]);
+    let mut card_dark = card_scene.clone();
+    card_dark.lights.clear();
+    let sky_alone = with(vec![draw(3, unlit([0.0, 0.0, 0.9, 1.0], true))]);
+    let sky_and_floor = with(vec![
+        draw(1, grey.clone()),
+        draw(3, unlit([0.0, 0.0, 0.9, 1.0], true)),
+    ]);
+    let meshes = |handle: u32| match handle {
+        1 => Some(floor.clone()),
+        2 => Some(card.clone()),
+        3 => Some(plane.clone()),
+        _ => None,
+    };
+    let middle = |pixels: &[u8], stride: usize| {
+        let at = (64 * side + 64) as usize * stride;
+        [
+            i32::from(pixels[at]),
+            i32::from(pixels[at + 1]),
+            i32::from(pixels[at + 2]),
+        ]
+    };
+    let cpu_card = middle(&rasterize(&card_scene, &meshes, &|_| None).2, 4);
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &card);
+        gpu.upload_mesh(3, &plane);
+        let mut drawn = |seen: &Scene| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(seen.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            middle(&gpu.read_pixels(), 3)
+        };
+        let (card, dark, sky, floored) = (
+            drawn(&card_scene),
+            drawn(&card_dark),
+            drawn(&sky_alone),
+            drawn(&sky_and_floor),
+        );
+        if card != dark {
+            failures.push(format!(
+                "{name}: the unlit card under the light {card:?}, without {dark:?}"
+            ));
+        }
+        eprintln!(
+            "{name}: unlit card cpu {cpu_card:?} gpu {card:?}; distant sky {sky:?}, with the floor {floored:?}"
+        );
+        if card
+            .iter()
+            .zip(&cpu_card)
+            .any(|(gpu, cpu)| (gpu - cpu).abs() > 3)
+        {
+            failures.push(format!(
+                "{name}: the unlit card {card:?} against the CPU's {cpu_card:?}"
+            ));
+        }
+        if !(sky[2] > 150 && sky[0] < 10) {
+            failures.push(format!(
+                "{name}: the distant plane alone is not its blue: {sky:?}"
+            ));
+        }
+        if floored[2] > floored[0] + 10 {
+            failures.push(format!(
+                "{name}: the distant plane showed over the floor: {floored:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn a_blended_pane_reflects_whole_on_the_gpu_as_on_the_cpu() {
     // seen from above, no light but the sky: a black pane 1 m over a black floor, all it shows the
     // sky reflected, the same at coverage 0.06 as at 1 (ADR-853), on the GPU as on the CPU

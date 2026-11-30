@@ -943,6 +943,13 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `:coat [strength roughness]` (each 0 … 1) is a clear layer over a material, of water's
 ;; reflectance (F0 2 %): it reflects the lights, the shapes and the surroundings again at its
 ;; own roughness — saliva on lips and teeth, the film over an eye. None by default.
+;; `:unlit true` lights a material by nothing (ADR-856, glTF's KHR_materials_unlit): its `:color`
+;; times its `:base` is its light, on `shade`'s scale (over 1 is brighter than a white card in a
+;; light of 1), toned by the scene's exposure as everything is, no light, shadow, occlusion or
+;; reflection reaching it, casting no shadow unless `:cast-shadow true`; with `:blend` it lays its
+;; light over what is behind by its alpha. `:distant true` (an unlit one only) draws it round the
+;; eye at the far plane, its model's turn and scale about the eye, its translation unused: a sky's
+;; dome, behind everything, never clipped.
 ;; `:roughness` runs down to 0.04 (a mirror). Under about 0.149 the highlight of a light
 ;; WITHOUT a shape keeps sharpening on a flat surface, and on a curved one only as far as a
 ;; pixel can show (by the mesh's own curvature), so it never sparkles: give a light a shape
