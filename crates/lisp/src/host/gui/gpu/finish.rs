@@ -151,7 +151,8 @@ fn decode(channel: f64) -> f64 {
 /// premultiplied, the light the finish pass shows as that colour.
 pub(super) fn background_light(background: [f32; 4]) -> wgpu::Color {
     let opacity = background[3].clamp(0.0, 1.0);
-    let displayed = [0, 1, 2].map(|channel| decode(f64::from(background[channel].clamp(0.0, 1.0))) as f32);
+    let displayed =
+        [0, 1, 2].map(|channel| decode(f64::from(background[channel].clamp(0.0, 1.0))) as f32);
     let light = untone(displayed);
     wgpu::Color {
         r: f64::from(light[0] * opacity),

@@ -1209,9 +1209,7 @@ fn a_see_through_share_rides_in_the_materials_third_float_and_its_stretch_in_bit
         0.4
     );
     assert!(MESH_SRC.contains("@group(0) @binding(10) var behind_picture: texture_2d<f32>;"));
-    assert!(MESH_SRC.contains(
-        "lit = mix(lit, behind, see_through);"
-    ));
+    assert!(MESH_SRC.contains("lit = mix(lit, behind, see_through);"));
     assert!(MESH_SRC.contains("let stretch_view = (draw.flags.y & 32768u) != 0u;"));
     // the stretch's warp read back from glTF's flipped v (ADR-842)
     assert!(MESH_SRC.contains(
@@ -1224,13 +1222,19 @@ fn the_finish_shader_validates_and_its_curve_shows_an_untoned_colour_as_given() 
     // ADR-859: the finish pass tones the scene's light on ADR-830's curve; a colour given as
     // displayed (the background, a `:show` picture) enters the light as `untone` of it, and must
     // come out of the curve as it went in, to the byte, the shader's twin of each the same
-    validate_wgsl(finish::FINISH_SRC, wgpu::naga::valid::Capabilities::default());
+    validate_wgsl(
+        finish::FINISH_SRC,
+        wgpu::naga::valid::Capabilities::default(),
+    );
     for wanted in [
         "fn tone(exposed_given: vec3<f32>) -> vec3<f32> {",
         "return (x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14));",
         "shown = shown + tone(here.rgb / here.a) * here.a;",
     ] {
-        assert!(finish::FINISH_SRC.contains(wanted), "FINISH_SRC lacks `{wanted}`");
+        assert!(
+            finish::FINISH_SRC.contains(wanted),
+            "FINISH_SRC lacks `{wanted}`"
+        );
     }
     for wanted in [
         "let a = 2.51 - 2.43 * wanted;",
@@ -1241,7 +1245,12 @@ fn the_finish_shader_validates_and_its_curve_shows_an_untoned_colour_as_given() 
     ] {
         assert!(MESH_SRC.contains(wanted), "MESH_SRC lacks `{wanted}`");
     }
-    let mut colours = vec![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut colours = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
     for red in 0..=8 {
         for green in 0..=8 {
             for blue in 0..=8 {
