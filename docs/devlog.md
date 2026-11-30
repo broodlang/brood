@@ -3473,3 +3473,16 @@ and the exit waits only for the one in hand (5 s at most, said on stderr when it
 exit called from inside an event waits for nothing. Guard: `exit_gate::tests`, the
 never-idle painter failing with the old shutting (the painter kept the gate for its full
 second).
+
+2026-11-30. **The GPU painters stop before any exit handler runs (ADR-858).** The SIGSEGVs on
+`brood-offscreen` left after the exit gate (womanblend's start check, address 53) caught under
+gdb: the game quit while the headless painter was compiling the scene's pipelines for its first
+mesh, and NVIDIA's shader compiler had registered exit handlers of its own during that compile,
+after the gate's `atexit` handler, so they ran first and tore its state down under the painter;
+the gate then gave up after 5 s on a compile that could not end. Now `cli_support::exit` shuts the
+gate before `std::process::exit` (which clippy refuses elsewhere), `run_on_main_stack` shuts it as
+the runtime returns, and the shut waits out the event in hand, saying once after 5 s that it
+waits. The start check's viewer run: 3 s and clean, where it took 5 s and printed the give-up
+every time. Guards: `exit_gate::tests::an_exit_waits_out_an_event_longer_than_its_note`, clippy.
+The never-idle painter's test now shuts once the painter has painted a frame, not after a 20 ms
+sleep (on a loaded machine the exit came first and the painter had painted none).

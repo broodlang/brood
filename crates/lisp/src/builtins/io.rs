@@ -150,7 +150,7 @@ pub(super) fn write_stdout(s: &str) -> Result<(), LispError> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
             restore_terminal_on_exit();
-            std::process::exit(0);
+            crate::cli_support::exit(0);
         }
         Err(e) => Err(LispError::runtime(format!("cannot write to stdout: {e}"))),
     }
@@ -171,7 +171,7 @@ pub(super) fn write_stderr(s: &str) {
         && e.kind() == std::io::ErrorKind::BrokenPipe
     {
         restore_terminal_on_exit();
-        std::process::exit(0);
+        crate::cli_support::exit(0);
     }
     // Other errors: nothing useful to do from a print primitive; drop it.
 }

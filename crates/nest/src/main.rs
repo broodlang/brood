@@ -149,7 +149,7 @@ fn stdimage_from_source() {
         .args(std::env::args_os().skip(1))
         .env("BROOD_NO_STDIMAGE", "1")
         .status();
-    std::process::exit(status.ok().and_then(|st| st.code()).unwrap_or(1));
+    brood::cli_support::exit(status.ok().and_then(|st| st.code()).unwrap_or(1));
 }
 
 fn ensure_stdimage(interp: &mut Interp) {
@@ -455,7 +455,7 @@ fn run_blsp(max_parallel: Option<usize>, argv: Vec<String>) {
     // A test run's scratch home goes with it (a no-op for every other command).
     brood::cli_support::remove_test_scratch_home();
     if let brood::core::value::Value::Int(code) = result {
-        std::process::exit(code as i32);
+        brood::cli_support::exit(code as i32);
     }
 }
 
@@ -531,7 +531,7 @@ fn string_list(interp: &mut Interp, what: &str, list: brood::core::value::Value)
         Ok(v) => v,
         Err(e) => {
             report_error(&e);
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
     };
     items
@@ -543,7 +543,7 @@ fn string_list(interp: &mut Interp, what: &str, list: brood::core::value::Value)
         .collect::<Result<Vec<_>, _>>()
         .unwrap_or_else(|bad| {
             eprintln!("nest release: {what} returned a non-string ({bad})");
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         })
 }
 
@@ -585,7 +585,7 @@ fn cmd_release(
         Some(pair) => pair,
         None => {
             eprintln!("nest release: nothing to bundle");
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
     };
     // `bundle-collect` returns the modules as a flat `stem0 src0 stem1 src1 …`
@@ -598,7 +598,7 @@ fn cmd_release(
              expected stem/source pairs",
             rest.len()
         );
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
     let modules: Vec<(String, String)> = rest
         .chunks(2)
@@ -645,11 +645,11 @@ fn cmd_release(
             .collect(),
         Some((tag, rest)) if tag == "error" && rest.len() == 2 => {
             eprintln!("nest release: {}", rest[0]);
-            std::process::exit(rest[1].parse().unwrap_or(2));
+            brood::cli_support::exit(rest[1].parse().unwrap_or(2));
         }
         _ => {
             eprintln!("nest release: release-plan returned an unrecognised answer");
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
     };
     for (triple, out) in plans {
@@ -675,7 +675,7 @@ fn cmd_release(
         let base = release::resolve_runtime(runtime, triple);
         if let Err(e) = brood::bundle::write_release(&base, &archive, &out) {
             eprintln!("nest release: cannot write {}: {e}", out.display());
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
         let image_note = embed_startup_image(&out, triple, &base, manifest, &modules);
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
@@ -762,7 +762,7 @@ fn embed_startup_image(
     let archive = brood::bundle::serialize(manifest, modules, Some(&image));
     if let Err(e) = brood::bundle::write_release(base, &archive, out) {
         eprintln!("nest release: cannot write {}: {e}", out.display());
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
     format!("{} KB, written by the bundled runtime", image.len() / 1024)
 }
@@ -810,7 +810,7 @@ fn smoke_test(out: &std::path::Path, triple: Option<&str>) {
                     .unwrap_or_else(|| "signal".to_string())
             );
             discard_unbootable(&path, out);
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
         Err(e) => {
             eprintln!(
@@ -818,7 +818,7 @@ fn smoke_test(out: &std::path::Path, triple: Option<&str>) {
                 out.display()
             );
             eprintln!("  Pass --no-smoke to write the binary without proving it boots.");
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
     }
 }
@@ -854,7 +854,7 @@ fn run_for_value(interp: &mut Interp, code: &str) -> brood::core::value::Value {
         Ok(v) => v,
         Err(e) => {
             report_error(&e);
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
     }
 }

@@ -110,7 +110,7 @@ pub fn host_main_thread<T: Send + 'static>(handle: JoinHandle<T>, name: &str) ->
                 // end the process itself. Exit 0 is what a `main` that returned would
                 // have produced; every non-zero path already went through
                 // `std::process::exit` before reaching here.
-                std::process::exit(0);
+                crate::cli_support::exit(0);
             }
             let _ = tx.send(MainMsg::RuntimeDone);
         });

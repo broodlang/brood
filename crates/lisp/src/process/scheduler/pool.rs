@@ -731,7 +731,7 @@ pub(crate) fn ensure_workers() {
                 refusal.map_or_else(|| "refused".to_string(), |error| error.to_string()),
                 crate::process::THREAD_LIMIT_HINT
             );
-            std::process::exit(1);
+            crate::cli_support::exit(1);
         }
         fault_stranded_work();
         if live != n {

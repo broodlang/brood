@@ -192,7 +192,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
     // from one it had to force — reporting 0 for both makes a forced kill look
     // like a clean handshake.
     if !clean {
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
     Ok(())
 }

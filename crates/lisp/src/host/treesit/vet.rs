@@ -60,7 +60,7 @@ static VET_COMMAND: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// a child.
 pub fn vetting_entry() {
     if std::env::var_os(CHILD_ENV).is_some() {
-        std::process::exit(child::run());
+        crate::cli_support::exit(child::run());
     }
     // `/proc/self/exe` is this binary even after an upgrade unlinked its path
     let command = if cfg!(target_os = "linux") {
