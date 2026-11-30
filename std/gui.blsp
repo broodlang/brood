@@ -844,7 +844,16 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `:ambient-occlusion {:radius m :strength s}`, or `true` for 3 cm at full strength, which also
 ;; gives each shadowed light contact shadows 3 cm deep and hides reflections behind what stands
 ;; within 4 cm, on the GPU painter, ADR-818), an
-;; `:exposure`, a `:background` ([r g b a], transparent by default), the skeletons' joint
+;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
+;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
+;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
+;; grey, shown at c times them, `:highlights` above and `:shadows` below (0 … 1; 1 as it is),
+;; the pixel's own detail against it kept by d (0 … 2), b (0 … 1) the wide Gaussian's share of
+;; that light against the edge-aware grid's ringing; measured from the frame before, so a
+;; scene's first frame, or its first
+;; at a new size, is drawn without it; off by default, refused when malformed; the GPU painter's
+;; alone, the CPU painter tones every pixel at `:exposure`, ADR-857), a `:background`
+;; ([r g b a], transparent by default), the skeletons' joint
 ;; `:palettes` (16 numbers a joint, or f32 bytes), and the `:draws` — each `{:mesh handle
 ;; :model [16] :palette i :morphs [[target weight] …] :material {…}}`, and on a `:deform` draw
 ;; `:loose {:palette j :amount a}`: its soft skin drawn toward palette j (the same skeleton, each

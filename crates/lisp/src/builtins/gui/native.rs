@@ -1531,7 +1531,9 @@ fn emitter_spec(
 /// `:sky` / `:ground [r g b]` (the ambient from above and below) or `:ambient-sh` (nine
 /// `[r g b]` spherical-harmonic coefficients, ADR-793), `:exposure`, `:background
 /// [r g b a]` (0 … 1, transparent by default), `:ambient-occlusion {:radius m :strength s}`
-/// (or `true`: folds and corners darken the ambient light — off by default), `:palettes`
+/// (or `true`: folds and corners darken the ambient light — off by default), `:local-exposure
+/// {:highlights c :shadows c :detail d :blur b}` (or `true`: each pixel's exposure moved by the
+/// light round it, ADR-857 — off by default; refused when malformed), `:palettes`
 /// (joint matrices, 16 numbers each: a vector of numbers or f32 bytes per skeleton) and `:draws [{:mesh h :model [16] :palette i
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
@@ -1548,7 +1550,7 @@ fn scene_spec(
     num: &dyn Fn(Value) -> f32,
 ) -> Result<Option<crate::host::gui::mesh::Scene>, String> {
     use crate::host::gui::mesh::{
-        AmbientOcclusion, DEFAULT_OCCLUSION_RADIUS, Draw, Loose, MAX_DETAIL_SCALE,
+        AmbientOcclusion, DEFAULT_OCCLUSION_RADIUS, Draw, LocalExposure, Loose, MAX_DETAIL_SCALE,
         MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER, Material, SPECULAR_TO_F0, Scene, Surface,
     };
     let Value::Map(map) = spec else {
@@ -2201,6 +2203,62 @@ fn scene_spec(
         }
         _ => None,
     };
+    // `:local-exposure {:highlights c :shadows c :detail d :blur b}` (or `true` for the defaults):
+    // each pixel's exposure moved by the light round it (ADR-857, `mesh::LocalExposure`); off
+    // without it. Refused when malformed: a mistake would tone the whole picture wrongly unseen
+    let local_exposure = match get(map, "local-exposure") {
+        None | Some(Value::Nil) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(LocalExposure::default()),
+        Some(Value::Map(settings)) => {
+            // each key's range: the contrasts 0 (flat) … 1 (global toning), the detail 0 … 2,
+            // the Gaussian's share 0 … 1
+            let ranges: [(&str, f32); 4] = [
+                ("highlights", 1.0),
+                ("shadows", 1.0),
+                ("detail", 2.0),
+                ("blur", 1.0),
+            ];
+            let defaults = LocalExposure::default();
+            let mut read = [
+                defaults.highlights,
+                defaults.shadows,
+                defaults.detail,
+                defaults.blur,
+            ];
+            for (key, item) in heap.map_entries(settings) {
+                let key_name = match key {
+                    Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+                    _ => "",
+                };
+                let Some(slot) = ranges.iter().position(|(name, _)| *name == key_name) else {
+                    return Err(format!(
+                        ":local-exposure has no {}; it takes :highlights :shadows :detail :blur",
+                        crate::syntax::printer::print(heap, key)
+                    ));
+                };
+                let top = ranges[slot].1;
+                if !is_number(item) || !num(item).is_finite() || !(0.0..=top).contains(&num(item)) {
+                    return Err(format!(
+                        ":local-exposure's :{key_name} is a number 0 … {top}, not {}",
+                        crate::syntax::printer::print(heap, item)
+                    ));
+                }
+                read[slot] = num(item);
+            }
+            Some(LocalExposure {
+                highlights: read[0],
+                shadows: read[1],
+                detail: read[2],
+                blur: read[3],
+            })
+        }
+        Some(given) => {
+            return Err(format!(
+                ":local-exposure is {{:highlights c :shadows c :detail d :blur b}} or true, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
     // the shapes seen only in reflections (ADR-795); with the shaped lights, at most
     // `MAX_EMITTERS`
     let emitters = reflected_emitters_spec(heap, get(map, "emitters"), num)?;
@@ -2320,6 +2378,7 @@ fn scene_spec(
         ground: three(get(map, "ground"), [0.1, 0.08, 0.06]),
         ambient_sh,
         exposure,
+        local_exposure,
         show,
         ambient_occlusion,
         emitters,
@@ -5827,6 +5886,88 @@ mod gui_scene_light_tests {
                 eye(&format!(":pupil {given}")),
                 ":pupil is the pupil's radius",
             );
+        }
+    }
+
+    #[test]
+    fn local_exposure_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-857: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range; a key it does not take, a number out of range or not a number, or another shape,
+        // refused (it would tone the whole picture wrongly without a word)
+        use crate::host::gui::mesh::LocalExposure;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").local_exposure, None);
+        assert_eq!(
+            keyed(":local-exposure nil")
+                .expect("a scene")
+                .local_exposure,
+            None
+        );
+        assert_eq!(
+            keyed(":local-exposure false")
+                .expect("a scene")
+                .local_exposure,
+            None
+        );
+        let defaults = Some(LocalExposure {
+            highlights: 0.5,
+            shadows: 0.85,
+            detail: 1.0,
+            blur: 0.6,
+        });
+        assert_eq!(
+            keyed(":local-exposure true")
+                .expect("a scene")
+                .local_exposure,
+            defaults
+        );
+        assert_eq!(
+            keyed(":local-exposure {}").expect("a scene").local_exposure,
+            defaults
+        );
+        assert_eq!(
+            keyed(":local-exposure {:highlights 0.25 :shadows 1 :detail 1.5 :blur 0}")
+                .expect("a scene")
+                .local_exposure,
+            Some(LocalExposure {
+                highlights: 0.25,
+                shadows: 1.0,
+                detail: 1.5,
+                blur: 0.0,
+            })
+        );
+        assert_eq!(
+            keyed(":local-exposure {:highlights 0.4}")
+                .expect("a scene")
+                .local_exposure,
+            Some(LocalExposure {
+                highlights: 0.4,
+                ..LocalExposure::default()
+            })
+        );
+        for (malformed, says) in [
+            (":local-exposure {:highlight 0.5}", "has no :highlight"),
+            (
+                ":local-exposure {:highlights 1.5}",
+                ":highlights is a number 0 … 1",
+            ),
+            (
+                ":local-exposure {:shadows -0.1}",
+                ":shadows is a number 0 … 1",
+            ),
+            (":local-exposure {:detail 3}", ":detail is a number 0 … 2"),
+            (
+                ":local-exposure {:blur \"a lot\"}",
+                ":blur is a number 0 … 1",
+            ),
+            (":local-exposure 0.5", ":local-exposure is {:highlights"),
+            (
+                ":local-exposure [0.5 0.85 1 0.6]",
+                ":local-exposure is {:highlights",
+            ),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
         }
     }
 }

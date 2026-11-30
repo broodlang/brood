@@ -28,8 +28,9 @@ pub(super) const FIBRE_SHADOW_SHARE: u32 = 8;
 /// depth does. Its four slices behind the nearest hair are `HAIR_SLICES` in the shader.
 pub(super) const HAIR_OPACITY_SIDE: u32 = 1024;
 const HAIR_OPACITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// The `SceneU` uniform (4128 bytes: each shadow view says where its map is kept, ADR-800, and
-/// where its hair can be, ADR-827), padded to the dynamic-offset alignment.
+/// The `SceneU` uniform (4224 bytes: each shadow view says where its map is kept, ADR-800, and
+/// where its hair can be, ADR-827; the local exposure's camera and settings, ADR-857), padded to
+/// the dynamic-offset alignment.
 pub(super) const SCENE_BYTES: u64 = 4352;
 /// The `DrawU` uniform (336 bytes with an `:eye` surface's optics, ADR-796, and a hair's `:sheen`, ADR-799), padded to the
 /// dynamic-offset alignment.
@@ -37,6 +38,7 @@ pub(super) const DRAW_BYTES: u64 = 512;
 /// The samples a pixel the scene is drawn with where the adapter cannot do eight (ADR-799).
 const FALLBACK_SAMPLES: u32 = 4;
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+use super::local_exposure::{LUMINANCE_FORMAT, LocalExposurePasses, LocalExposureTarget};
 pub(super) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Premultiplied alpha over what is there: a blended surface (hair) onto the scene.
@@ -251,6 +253,8 @@ pub(super) struct SceneTarget {
     contacts: Option<ContactTarget>,
     /// Its fibre buffers (ADR-813), made the first frame it has `:fibres` and kept at its size.
     fibres: Option<super::fibres::FibreTarget>,
+    /// Its local exposure's luminance and grid (ADR-857), while it has `:local-exposure`.
+    local: Option<LocalExposureTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -409,11 +413,18 @@ impl CasterPyramid {
 pub(super) struct MeshGpu {
     /// The samples a pixel its scenes are drawn with (`scene_samples`, ADR-799).
     samples: u32,
-    /// Indexed by `double_sided as usize * 2 + blended as usize`.
-    pipelines: [wgpu::RenderPipeline; 4],
-    /// The hair's depth pass and its front pass, one-sided and double-sided (ADR-802).
-    hair_depth_pipelines: [wgpu::RenderPipeline; 2],
-    hair_front_pipelines: [wgpu::RenderPipeline; 2],
+    /// The colour pass's pipelines.
+    colour: ColourPipelines,
+    /// The same, writing each fragment's log luminance as well (ADR-857): made the first frame a
+    /// scene has `:local-exposure`, so a game without it never compiles them.
+    local_colour: Option<ColourPipelines>,
+    /// The mesh shader and its pipeline layout, kept for `local_colour`.
+    mesh_module: wgpu::ShaderModule,
+    mesh_layout: wgpu::PipelineLayout,
+    /// The local exposure's grid passes (ADR-857), made with `local_colour`; and the grid bound
+    /// where a scene has none (never read there).
+    local_passes: Option<LocalExposurePasses>,
+    no_local_grid: wgpu::Buffer,
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
@@ -647,10 +658,172 @@ pub(super) fn scene_samples(adapter: &wgpu::Adapter, device: &wgpu::Device) -> u
             .flags
             .sample_count_supported(8)
     };
-    if eight(COLOR_FORMAT) && eight(DEPTH_FORMAT) {
+    // (and the local exposure's luminance, drawn beside the colour, ADR-857)
+    if eight(COLOR_FORMAT) && eight(DEPTH_FORMAT) && eight(LUMINANCE_FORMAT) {
         8
     } else {
         FALLBACK_SAMPLES
+    }
+}
+
+/// A mesh vertex as the shader's `VertexIn` reads it.
+const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 13] = wgpu::vertex_attr_array![
+    0 => Float32x3,
+    1 => Float32x3,
+    2 => Float32x2,
+    3 => Float32x4,
+    4 => Uint32x4,
+    5 => Float32x4,
+    6 => Float32,
+    7 => Float32x3,
+    8 => Float32x2,
+    9 => Float32,
+    10 => Float32,
+    11 => Uint32x4,
+    12 => Float32x4
+];
+
+fn mesh_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: (VERTEX_FLOATS * 4) as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &MESH_ATTRIBUTES,
+    }
+}
+
+/// The colour pass's pipelines: a mesh's four (its faces, whether it blends) and the hair's depth
+/// and front passes (ADR-802). With `luminance` (ADR-857) each has a second target, the scene's
+/// log luminance (`local_exposure::LUMINANCE_FORMAT`), written by what is opaque: a blended
+/// surface lets the luminance behind it be what is measured (glass in front of a bright sky).
+pub(super) struct ColourPipelines {
+    /// Indexed by `double_sided as usize * 2 + blended as usize`.
+    pub(super) meshes: [wgpu::RenderPipeline; 4],
+    pub(super) hair_depth: [wgpu::RenderPipeline; 2],
+    pub(super) hair_front: [wgpu::RenderPipeline; 2],
+}
+
+impl ColourPipelines {
+    fn new(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        samples: u32,
+        luminance: bool,
+    ) -> ColourPipelines {
+        let vertex_layout = Some(mesh_vertex_layout());
+        // a colour pipeline: its faces, whether it blends, and its fragment entry, depth state and
+        // colour writes (the hair's depth and front passes differ there, ADR-802)
+        let make_with = |double_sided: bool,
+                         blended: bool,
+                         entry: &str,
+                         depth_write: bool,
+                         depth_compare: wgpu::CompareFunction,
+                         write_mask: wgpu::ColorWrites| {
+            let colour_target = Some(wgpu::ColorTargetState {
+                format: COLOR_FORMAT,
+                blend: blended.then_some(PREMULTIPLIED_OVER),
+                write_mask,
+            });
+            // (the log luminance and its weight, written where the colour is and it is opaque)
+            let luminance_target = Some(wgpu::ColorTargetState {
+                format: super::local_exposure::LUMINANCE_FORMAT,
+                blend: None,
+                write_mask: if blended || write_mask.is_empty() {
+                    wgpu::ColorWrites::empty()
+                } else {
+                    wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN
+                },
+            });
+            let both = [colour_target.clone(), luminance_target];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mesh"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_mesh"),
+                    compilation_options: Default::default(),
+                    buffers: std::slice::from_ref(&vertex_layout),
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: if double_sided {
+                        None
+                    } else {
+                        Some(wgpu::Face::Back)
+                    },
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(depth_compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    // the shader's `SAMPLES`: how many bits of a hair's coverage mask it fills
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[
+                            ("SAMPLES", f64::from(samples)),
+                            ("HAIR_TRIAL", f64::from(hair_trial())),
+                        ],
+                        ..Default::default()
+                    },
+                    targets: if luminance { &both } else { &both[..1] },
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let make = |double_sided: bool, blended: bool| {
+            make_with(
+                double_sided,
+                blended,
+                "fs_mesh",
+                !blended,
+                wgpu::CompareFunction::Less,
+                wgpu::ColorWrites::ALL,
+            )
+        };
+        // the hair's two passes, one-sided and double-sided (ADR-802): its coverage to depth alone,
+        // then its colour where that depth is its own
+        let hair_depth = [false, true].map(|double_sided| {
+            make_with(
+                double_sided,
+                false,
+                "fs_hair_depth",
+                true,
+                wgpu::CompareFunction::Less,
+                wgpu::ColorWrites::empty(),
+            )
+        });
+        let hair_front = [false, true].map(|double_sided| {
+            make_with(
+                double_sided,
+                false,
+                "fs_hair_front",
+                false,
+                wgpu::CompareFunction::Equal,
+                wgpu::ColorWrites::ALL,
+            )
+        });
+        ColourPipelines {
+            meshes: [
+                make(false, false),
+                make(false, true),
+                make(true, false),
+                make(true, true),
+            ],
+            hair_depth,
+            hair_front,
+        }
     }
 }
 
@@ -757,6 +930,18 @@ impl MeshGpu {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
+                },
+                count: None,
+            },
+            // the local exposure's grid (ADR-857): a storage buffer read by hand, since the
+            // fragment stage's sixteen sampled textures are all taken (ADR-842)
+            wgpu::BindGroupLayoutEntry {
+                binding: 11,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
                 count: None,
             },
@@ -877,116 +1062,11 @@ impl MeshGpu {
             bind_group_layouts: &layouts,
             immediate_size: 0,
         });
-        let vertex_layout = Some(wgpu::VertexBufferLayout {
-            array_stride: (VERTEX_FLOATS * 4) as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![
-                0 => Float32x3,
-                1 => Float32x3,
-                2 => Float32x2,
-                3 => Float32x4,
-                4 => Uint32x4,
-                5 => Float32x4,
-                6 => Float32,
-                7 => Float32x3,
-                8 => Float32x2,
-                9 => Float32,
-                10 => Float32,
-                11 => Uint32x4,
-                12 => Float32x4
-            ],
-        });
-        // a colour pipeline: its faces, whether it blends, and its fragment entry, depth state and
-        // colour writes (the hair's depth and front passes differ there, ADR-802)
-        let make_with = |double_sided: bool,
-                         blended: bool,
-                         entry: &str,
-                         depth_write: bool,
-                         depth_compare: wgpu::CompareFunction,
-                         write_mask: wgpu::ColorWrites| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("mesh"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_mesh"),
-                    compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertex_layout),
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: if double_sided {
-                        None
-                    } else {
-                        Some(wgpu::Face::Back)
-                    },
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(depth_compare),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    // the shader's `SAMPLES`: how many bits of a hair's coverage mask it fills
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[
-                            ("SAMPLES", f64::from(samples)),
-                            ("HAIR_TRIAL", f64::from(hair_trial())),
-                        ],
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: COLOR_FORMAT,
-                        blend: blended.then_some(PREMULTIPLIED_OVER),
-                        write_mask,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let make = |double_sided: bool, blended: bool| {
-            make_with(
-                double_sided,
-                blended,
-                "fs_mesh",
-                !blended,
-                wgpu::CompareFunction::Less,
-                wgpu::ColorWrites::ALL,
-            )
-        };
-        // the hair's two passes, one-sided and double-sided (ADR-802): its coverage to depth alone,
-        // then its colour where that depth is its own
-        let hair_depth_pipelines = [false, true].map(|double_sided| {
-            make_with(
-                double_sided,
-                false,
-                "fs_hair_depth",
-                true,
-                wgpu::CompareFunction::Less,
-                wgpu::ColorWrites::empty(),
-            )
-        });
-        let hair_front_pipelines = [false, true].map(|double_sided| {
-            make_with(
-                double_sided,
-                false,
-                "fs_hair_front",
-                false,
-                wgpu::CompareFunction::Equal,
-                wgpu::ColorWrites::ALL,
-            )
-        });
+        let vertex_layout = Some(mesh_vertex_layout());
+        // the colour pipelines (ADR-802's hair passes among them), and the same writing the
+        // log luminance too for a scene with `:local-exposure` (ADR-857), made the first time
+        // one is drawn
+        let colour = ColourPipelines::new(device, &module, &layout, samples, false);
         // the fibres' two passes (ADR-813, `fibres.rs`), one-sided and double-sided: single-sample,
         // against the fibres' own depth, never writing it
         let fibre_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1063,12 +1143,6 @@ impl MeshGpu {
             )
         });
         let fibre_full = super::fibres::FibreFullScreen::new(device, COLOR_FORMAT);
-        let pipelines = [
-            make(false, false),
-            make(false, true),
-            make(true, false),
-            make(true, true),
-        ];
         let shadow_layouts = [
             Some(&shadow_scene_layout),
             Some(&draw_layout),
@@ -1408,9 +1482,12 @@ impl MeshGpu {
             no_posed,
             no_ring,
             no_ring_work,
-            pipelines,
-            hair_depth_pipelines,
-            hair_front_pipelines,
+            colour,
+            local_colour: None,
+            mesh_module: module.clone(),
+            mesh_layout: layout.clone(),
+            local_passes: None,
+            no_local_grid: buffer(device, "no local exposure grid", 16, storage_usage),
             fibre_scene_layout,
             fibre_layers_pipelines,
             fibre_front_pipelines,
@@ -1711,6 +1788,7 @@ impl MeshGpu {
             shadow: None,
             contacts: None,
             fibres: None,
+            local: None,
         };
         if index < self.targets.len() {
             self.targets[index] = target;
@@ -1870,7 +1948,7 @@ impl MeshGpu {
             crate::host::gui::scene_positions::watched().filter(|_| self.position_reader.free());
         let mut place_ranges: Vec<Option<(u32, u32)>> =
             vec![None; watched_places.as_ref().map_or(0, Vec::len)];
-        for scene in scenes {
+        for (scene_index, scene) in scenes.iter().enumerate() {
             let world = scene.draws.iter().fold(None, |bounds, draw| {
                 let more = self
                     .meshes
@@ -1891,7 +1969,21 @@ impl MeshGpu {
                         .and_then(|mesh| draw_bounds(scene, draw, &mesh.bounds));
                     union(bounds, more)
                 });
-            scene_bytes.extend(scene_uniform(scene, &shadows, &emitter_plan(scene), hair));
+            // the camera its local exposure's grid was measured from (ADR-857): none the first
+            // frame it has one at its size, which draws at gain 1
+            let measured_from = self
+                .targets
+                .get(scene_index)
+                .filter(|target| target.size == scene.pixel_size())
+                .and_then(|target| target.local.as_ref())
+                .and_then(|local| local.measured_from);
+            scene_bytes.extend(scene_uniform(
+                scene,
+                &shadows,
+                &emitter_plan(scene),
+                hair,
+                measured_from,
+            ));
             shadow_plans.push(shadows);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
@@ -2337,6 +2429,28 @@ impl MeshGpu {
                         })
                         .create_view(&wgpu::TextureViewDescriptor::default()),
                 );
+            }
+            // its local exposure (ADR-857): only while it has the key, so a scene without it costs
+            // nothing for it (and the pipelines and passes are made the first time any scene has it)
+            if scene.local_exposure.is_some() {
+                if target.local.as_ref().is_none_or(|local| local.size != size) {
+                    let passes = self
+                        .local_passes
+                        .get_or_insert_with(|| LocalExposurePasses::new(device));
+                    target.local =
+                        Some(LocalExposureTarget::new(device, passes, size, self.samples));
+                }
+                if self.local_colour.is_none() {
+                    self.local_colour = Some(ColourPipelines::new(
+                        device,
+                        &self.mesh_module,
+                        &self.mesh_layout,
+                        self.samples,
+                        true,
+                    ));
+                }
+            } else {
+                target.local = None;
             }
         }
         // a scene the frame no longer draws gives its target back
@@ -2951,6 +3065,13 @@ impl MeshGpu {
                 .as_ref()
                 .and_then(|shadow| shadow.caster_pyramid.as_ref())
                 .map_or(&self.no_pyramid, |pyramid| &pyramid.whole);
+            // the local exposure's grid (ADR-857), measured from the last frame, or the stand-in; and
+            // the colour pass's pipelines that write the luminance it is measured from
+            let (local, colour) = match (&target.local, &self.local_colour) {
+                (Some(local), Some(pipelines)) => (Some(local), pipelines),
+                _ => (None, &self.colour),
+            };
+            let local_grid = local.map_or(&self.no_local_grid, |local| &local.grid);
             // (built for each part of the colour pass: the part before a split reads the stand-in at
             // binding 10, since it writes the texture the part after reads, ADR-842)
             let scene_group_over = |behind: &wgpu::TextureView| {
@@ -2991,6 +3112,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 10,
                             resource: wgpu::BindingResource::TextureView(behind),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: local_grid.as_entire_binding(),
                         },
                     ],
                 })
@@ -3036,6 +3161,34 @@ impl MeshGpu {
                         .writes(first.then_some(start), last.then_some(end))
                 });
                 let part_group;
+                let ops = |clear| wgpu::Operations {
+                    load: if first {
+                        wgpu::LoadOp::Clear(clear)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: if last {
+                        wgpu::StoreOp::Discard
+                    } else {
+                        wgpu::StoreOp::Store
+                    },
+                };
+                let colour_attachments = [
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &target.color,
+                        depth_slice: None,
+                        // (the first part of a split resolves into what the second reads)
+                        resolve_target: Some(if last { &target.resolve } else { behind }),
+                        ops: ops(clear),
+                    }),
+                    // the log luminance (ADR-857), cleared to weight 0, resolved at the end
+                    local.map(|local| wgpu::RenderPassColorAttachment {
+                        view: &local.luminance,
+                        depth_slice: None,
+                        resolve_target: last.then_some(&local.resolved),
+                        ops: ops(wgpu::Color::TRANSPARENT),
+                    }),
+                ];
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(if !split {
                         "scene"
@@ -3044,24 +3197,11 @@ impl MeshGpu {
                     } else {
                         "scene see-through"
                     }),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target.color,
-                        depth_slice: None,
-                        // (the first part of a split resolves into what the second reads)
-                        resolve_target: Some(if last { &target.resolve } else { behind }),
-                        ops: wgpu::Operations {
-                            load: if first {
-                                wgpu::LoadOp::Clear(clear)
-                            } else {
-                                wgpu::LoadOp::Load
-                            },
-                            store: if last {
-                                wgpu::StoreOp::Discard
-                            } else {
-                                wgpu::StoreOp::Store
-                            },
-                        },
-                    })],
+                    color_attachments: if local.is_some() {
+                        &colour_attachments
+                    } else {
+                        &colour_attachments[..1]
+                    },
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &target.depth,
                         depth_ops: Some(wgpu::Operations {
@@ -3099,7 +3239,7 @@ impl MeshGpu {
                             continue;
                         }
                         let mesh = &self.meshes[&draw.mesh];
-                        pass.set_pipeline(&self.hair_depth_pipelines[draw.double_sided as usize]);
+                        pass.set_pipeline(&colour.hair_depth[draw.double_sided as usize]);
                         pass.set_bind_group(
                             1,
                             &draw_group,
@@ -3126,10 +3266,10 @@ impl MeshGpu {
                         pass.write_timestamp(timer.query_set(), query);
                     }
                     if prepass && is_hair(draw) {
-                        pass.set_pipeline(&self.hair_front_pipelines[draw.double_sided as usize]);
+                        pass.set_pipeline(&colour.hair_front[draw.double_sided as usize]);
                     } else {
                         pass.set_pipeline(
-                            &self.pipelines[draw.double_sided as usize * 2 + draw.blended as usize],
+                            &colour.meshes[draw.double_sided as usize * 2 + draw.blended as usize],
                         );
                     }
                     pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
@@ -3149,6 +3289,10 @@ impl MeshGpu {
                     }
                 }
                 drop(pass);
+            }
+            // the local exposure's grid from what this frame measured, for the next (ADR-857)
+            if let (Some(local), Some(passes)) = (local, &self.local_passes) {
+                passes.encode(encoder, local);
             }
             // the scene's `:fibres` (ADR-813: `fibres.rs`): after its colour pass, over it
             let Some(fibre_target) = &target.fibres else {
@@ -3193,6 +3337,10 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 10,
                         resource: wgpu::BindingResource::TextureView(&self.no_behind),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: local_grid.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -3313,6 +3461,12 @@ impl MeshGpu {
                 pass.set_pipeline(&full.resolve);
                 pass.set_bind_group(0, &full_group, &[]);
                 pass.draw(0..3, 0..1);
+            }
+        }
+        // each local exposure's grid now measured from this frame's camera (ADR-857)
+        for (target, scene) in self.targets.iter_mut().zip(scenes) {
+            if let Some(local) = target.local.as_mut() {
+                local.measured_from = Some((scene.view_proj, scene.eye));
             }
         }
         if let Some(timer) = &mut self.timer {
@@ -3654,8 +3808,9 @@ fn scene_uniform(
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
+    measured_from: Option<([f32; 16], [f32; 3])>,
 ) -> Vec<u8> {
-    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair));
+    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair, measured_from));
     bytes.resize(SCENE_BYTES as usize, 0);
     bytes
 }
@@ -3675,6 +3830,7 @@ pub(super) fn bare_scene() -> Scene {
         ground: [0.0; 3],
         ambient_sh: None,
         exposure: 1.0,
+        local_exposure: None,
         show: 0,
         ambient_occlusion: None,
         emitters: Vec::new(),
@@ -3698,6 +3854,7 @@ pub(super) fn scene_uniform_len() -> usize {
         &scene,
         &shadow_plan(&scene, None),
         &emitter_plan(&scene),
+        None,
         None,
     )
     .len()
@@ -3733,6 +3890,7 @@ fn scene_words(
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
+    measured_from: Option<([f32; 16], [f32; 3])>,
 ) -> Vec<u32> {
     let mut words: Vec<u32> = Vec::with_capacity(SCENE_BYTES as usize / 4);
     let floats = |words: &mut Vec<u32>, values: &[f32]| {
@@ -3894,6 +4052,23 @@ fn scene_words(
             }
             None => words.extend_from_slice(&[0; 16]),
         }
+    }
+    // the local exposure (ADR-857): the camera its grid was measured from, with w 1 when the
+    // grid may be read (the scene has the key and a grid from the last frame at its size), and
+    // its settings
+    match (scene.local_exposure, measured_from) {
+        (Some(_), Some((view_proj, eye))) => {
+            floats(&mut words, &view_proj);
+            floats(&mut words, &[eye[0], eye[1], eye[2], 1.0]);
+        }
+        _ => words.extend_from_slice(&[0; 20]),
+    }
+    match scene.local_exposure {
+        Some(local) => floats(
+            &mut words,
+            &[local.highlights, local.shadows, local.detail, local.blur],
+        ),
+        None => words.extend_from_slice(&[0; 4]),
     }
     words
 }

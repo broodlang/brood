@@ -731,6 +731,12 @@ struct SceneU {
     occlusion: vec4<f32>,       // ambient occlusion radius (metres; 0: none), strength, view + 1 (0: none), the `:contact-caster` view + 1 (ADR-837; 0: none)
     picture: vec4<f32>,         // the picture's width and height in pixels, how many emitters, the term shown alone (`:show`, 0: the picture)
     emitters: array<Emitter, 8>,
+    // the local exposure (ADR-857, `local_gain`): the camera the grid was measured from (its
+    // view-projection, its eye with w 1 when the grid may be read; 0: every pixel at the
+    // exposure), and `:highlights` `:shadows` `:detail` `:blur`
+    measured_view_proj: mat4x4<f32>,
+    measured_eye: vec4<f32>,
+    local_exposure: vec4<f32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -780,6 +786,10 @@ struct DrawU {
 // what the colour pass drew before its see-through draws (ADR-842: the first part of the split,
 // resolved; display-encoded as the picture is), a 1×1 stand-in when it is not split
 @group(0) @binding(10) var behind_picture: texture_2d<f32>;
+// the local exposure's grid (ADR-857, `local_exposure.rs`), measured from the last frame: two
+// floats a cell (its levels' sum, its weight), the 64 × 32 × 32 grid then the 64 × 32 wide
+// Gaussian; read only while `scene.measured_eye.w` is 1 (a stand-in buffer otherwise)
+@group(0) @binding(11) var<storage, read> local_grid: array<vec2<f32>>;
 const HAIR_OPACITY_SIDE: f32 = 1024.0;
 const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);
 @group(1) @binding(0) var<uniform> draw: DrawU;
@@ -3521,6 +3531,87 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     return out;
 }
 
+// ADR-857: the local exposure's grid (`local_exposure.rs`'s numbers, a test holds them equal)
+const LOCAL_GRID: vec3<i32> = vec3<i32>(64, 32, 32);
+const LEVEL_LOW: f32 = -14.5;
+const LEVEL_HIGH: f32 = 9.5;
+// middle grey's level: log₂ 0.18 after the scene's exposure, what the local exposure holds still
+const MIDDLE_LEVEL: f32 = -2.473931;
+const LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// the last fragment's level toned (log₂ of its exposed luminance before any local gain, held to
+// the grid's levels): what the colour pass writes to the luminance target (`fs_mesh`)
+var<private> measured_level: f32 = MIDDLE_LEVEL;
+
+fn local_cell(x: i32, y: i32, z: i32) -> vec2<f32> {
+    let at = clamp(vec3<i32>(x, y, z), vec3<i32>(0), LOCAL_GRID - vec3<i32>(1));
+    return local_grid[(at.z * LOCAL_GRID.y + at.y) * LOCAL_GRID.x + at.x];
+}
+
+fn local_wide(x: i32, y: i32) -> vec2<f32> {
+    let at = clamp(vec2<i32>(x, y), vec2<i32>(0), LOCAL_GRID.xy - vec2<i32>(1));
+    return local_grid[LOCAL_GRID.x * LOCAL_GRID.y * LOCAL_GRID.z + at.y * LOCAL_GRID.x + at.x];
+}
+
+// ADR-857: how much the light round a fragment moves its exposure (1: not at all), the eye's
+// local adaptation in *Ghost of Tsushima*'s form. `exposed` is its colour after the scene's
+// exposure. Its place in the last frame's picture (through that frame's camera; a `:distant`
+// surface's about that frame's eye), the grid sliced there at its own level (the levels like its
+// own round it) and blended with the wide Gaussian by `:blur`: the base B. With c `:highlights`
+// above middle grey M and `:shadows` below, d `:detail` and L its level, it is shown at
+// c (B − M) + d (L − B) + M: the gain 2^((c − 1)(B − M) + (d − 1)(L − B)), exactly 1 at c = d = 1
+fn local_gain(world: vec3<f32>, exposed: vec3<f32>) -> f32 {
+    let level = log2(max(dot(max(exposed, vec3<f32>(0.0)), LUMINANCE_WEIGHTS), 1e-12));
+    measured_level = clamp(level, LEVEL_LOW, LEVEL_HIGH);
+    if (scene.measured_eye.w == 0.0) {
+        return 1.0;
+    }
+    var place = world;
+    if ((draw.flags.y & 131072u) != 0u) {
+        place = world - scene.eye.xyz + scene.measured_eye.xyz;
+    }
+    let before = scene.measured_view_proj * vec4<f32>(place, 1.0);
+    // (behind that camera: nothing of it was measured)
+    if (before.w <= 1e-6) {
+        return 1.0;
+    }
+    let uv = clamp(vec2<f32>(before.x / before.w * 0.5 + 0.5, 0.5 - before.y / before.w * 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+    let at = vec3<f32>(uv * vec2<f32>(LOCAL_GRID.xy), (measured_level - LEVEL_LOW) / (LEVEL_HIGH - LEVEL_LOW) * f32(LOCAL_GRID.z)) - vec3<f32>(0.5);
+    let corner = vec3<i32>(floor(at));
+    let part = at - floor(at);
+    // trilinear in the grid, bilinear in the wide Gaussian, as sums and weights
+    var sliced = vec2<f32>(0.0);
+    for (var corner_index = 0; corner_index < 8; corner_index = corner_index + 1) {
+        let offset = vec3<i32>(corner_index & 1, (corner_index >> 1u) & 1, (corner_index >> 2u) & 1);
+        let share = mix(vec3<f32>(1.0) - part, part, vec3<f32>(offset));
+        sliced = sliced + local_cell(corner.x + offset.x, corner.y + offset.y, corner.z + offset.z) * (share.x * share.y * share.z);
+    }
+    let wide = mix(
+        mix(local_wide(corner.x, corner.y), local_wide(corner.x + 1, corner.y), part.x),
+        mix(local_wide(corner.x, corner.y + 1), local_wide(corner.x + 1, corner.y + 1), part.x),
+        part.y,
+    );
+    // (nothing measured round it: no move; no level like its own round it: the wide alone)
+    if (wide.y <= 1e-4) {
+        return 1.0;
+    }
+    let wide_base = wide.x / wide.y;
+    var base = wide_base;
+    if (sliced.y > 1e-4) {
+        base = mix(sliced.x / sliced.y, wide_base, scene.local_exposure.w);
+    }
+    let contrast = select(scene.local_exposure.y, scene.local_exposure.x, base > MIDDLE_LEVEL);
+    let shift = (contrast - 1.0) * (base - MIDDLE_LEVEL) + (scene.local_exposure.z - 1.0) * (level - base);
+    return exp2(clamp(shift, -16.0, 16.0));
+}
+
+// `tone` at the scene's exposure moved by the light round the fragment at `world` (ADR-857;
+// exactly the scene's exposure without `:local-exposure`)
+fn tone_here(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let exposure = scene.params.x;
+    return tone(color, exposure * local_gain(world, color * exposure));
+}
+
 fn aces_fit(x: vec3<f32>) -> vec3<f32> {
     return (x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14));
 }
@@ -3569,6 +3660,9 @@ fn hair_mask(texel: vec4<f32>, fragment: VertexOut) -> u32 {
 
 struct MeshFragment {
     @location(0) color: vec4<f32>,
+    // its level and a weight of 1, for the local exposure's grid (ADR-857: `measured_level`;
+    // written only by a scene's pipelines with the luminance target, and not by a blended one)
+    @location(1) luminance: vec2<f32>,
     // the samples it covers: all of them, but a `:hair` surface's coverage of its `SAMPLES`
     // (each a step of `mesh::HAIR_COVERAGE_STEPS`: `hair_step`)
     @builtin(sample_mask) mask: u32,
@@ -3620,6 +3714,7 @@ fn fs_mesh(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragm
         if (HAIR_TRIAL == 1u) {
             var flat: MeshFragment;
             flat.color = vec4<f32>(linear_to_srgb(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0);
+            flat.luminance = vec2<f32>(measured_level, 1.0);
             flat.mask = mask;
             return flat;
         }
@@ -3628,11 +3723,13 @@ fn fs_mesh(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragm
     // everything is; no light, shadow, occlusion or reflection
     if ((draw.flags.y & 65536u) != 0u) {
         var unlit: MeshFragment;
-        unlit.color = vec4<f32>(tone(srgb_to_linear(texel.rgb) * draw.color.rgb, scene.params.x) * alpha, alpha);
+        unlit.color = vec4<f32>(tone_here(srgb_to_linear(texel.rgb) * draw.color.rgb, fragment.world) * alpha, alpha);
+        unlit.luminance = vec2<f32>(measured_level, 1.0);
         unlit.mask = mask;
         return unlit;
     }
-    return MeshFragment(mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, alpha), mask);
+    let lit = mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, alpha);
+    return MeshFragment(lit, vec2<f32>(measured_level, 1.0), mask);
 }
 
 // `fs_mesh`'s colour from its textures, its coverage decided: no `discard` anywhere in it, so
@@ -3762,7 +3859,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     shown = u32(scene.picture.w);
     let shaded_base = select(base, vec3<f32>(1.0), shown == 4u);
     let shaded = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea);
-    var lit = tone(shaded, scene.params.x);
+    var lit = tone_here(shaded, fragment.world);
     if (shown == 1u) {
         lit = linear_to_srgb(base);
     } else if (shown == 2u) {
@@ -3795,7 +3892,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     if (draw.flags.x == 3u && shown == 0u && see_through <= 0.0) {
         let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea);
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
-        return vec4<f32>(tone(diffuse_alone * alpha + reflected, scene.params.x), alpha);
+        return vec4<f32>(tone_here(diffuse_alone * alpha + reflected, fragment.world), alpha);
     }
     return vec4<f32>(lit * alpha, alpha);
 }
@@ -3819,8 +3916,14 @@ fn fs_hair_depth(fragment: VertexOut) -> HairDepth {
 // the hair's colour after its depth pass (ADR-802): the depth test (equal) keeps exactly the
 // samples the depth pass wrote for the hair in front, so no mask and no `discard` here, and
 // the samples behind are never shaded
+// a colour and its level (ADR-857), as `MeshFragment` without the mask
+struct LitFragment {
+    @location(0) color: vec4<f32>,
+    @location(1) luminance: vec2<f32>,
+};
+
 @fragment
-fn fs_hair_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_hair_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> LitFragment {
     let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
     let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
     let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);
@@ -3829,9 +3932,10 @@ fn fs_hair_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @lo
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);
     if (HAIR_TRIAL == 1u) {
-        return vec4<f32>(linear_to_srgb(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0);
+        return LitFragment(vec4<f32>(linear_to_srgb(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0), vec2<f32>(measured_level, 1.0));
     }
-    return mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, 1.0);
+    let lit = mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, 1.0);
+    return LitFragment(lit, vec2<f32>(measured_level, 1.0));
 }
 
 // ADR-813 (`fibres.rs`): a `:fibres` strand's three nearest depths a pixel, each kept as
