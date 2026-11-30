@@ -58,6 +58,7 @@ mod fragment_cache;
 mod frame_builder;
 mod frame_dump;
 mod instances;
+mod local_exposure;
 mod passes;
 mod pipelines;
 mod run_cache;
