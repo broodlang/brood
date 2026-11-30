@@ -1598,6 +1598,30 @@ impl Default for LocalExposure {
     }
 }
 
+/// A scene's bloom (`:bloom`, ADR-860): the light above `threshold` stops over middle grey (after
+/// `exposure`), let in by a soft `knee` (a share of the threshold either side of it), spread by
+/// a chain of ever wider blurs whose coarser levels count by `radius` (0 … 1: a tight glow … a
+/// wide one), and added to the light by `intensity` before it is toned. The GPU painter's alone:
+/// the CPU painter (frozen, ADR-818) draws none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bloom {
+    pub threshold: f32,
+    pub knee: f32,
+    pub intensity: f32,
+    pub radius: f32,
+}
+
+impl Default for Bloom {
+    fn default() -> Bloom {
+        Bloom {
+            threshold: 3.0,
+            knee: 0.5,
+            intensity: 0.1,
+            radius: 0.7,
+        }
+    }
+}
+
 /// A light (ADR-786, ADR-788). `direction` is the way its light TRAVELS (from the light into
 /// the scene) for a directional or spot light; `position` is where a point or spot light is;
 /// `color` is linear, intensity included — for a point or spot light the light arriving 1 m
@@ -1763,6 +1787,9 @@ pub struct Scene {
     /// Each pixel's exposure moved by the light round it (`:local-exposure`, ADR-857), or none:
     /// every pixel at `exposure`. The GPU painter's alone.
     pub local_exposure: Option<LocalExposure>,
+    /// The light scattered round what is bright (`:bloom`, ADR-860), or none. The GPU painter's
+    /// alone.
+    pub bloom: Option<Bloom>,
     /// A diagnostic (`:show`): one term of the shading drawn alone in place of the picture, by
     /// its number ([`shown_term`]); 0 the picture itself. The GPU painter's alone.
     pub show: u32,
@@ -6082,6 +6109,7 @@ mod tests {
             ambient_sh: None,
             exposure: 1.0,
             local_exposure: None,
+            bloom: None,
             show: 0,
             ambient_occlusion: None,
             emitters: Vec::new(),

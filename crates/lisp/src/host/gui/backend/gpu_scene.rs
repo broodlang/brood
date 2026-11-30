@@ -63,6 +63,7 @@ fn scene() -> Scene {
         ambient_sh: None,
         exposure: 1.0,
         local_exposure: None,
+        bloom: None,
         show: 0,
         ambient_occlusion: None,
         emitters: Vec::new(),

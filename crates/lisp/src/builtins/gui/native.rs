@@ -1525,6 +1525,61 @@ fn emitter_spec(
     spec
 }
 
+/// A scene key that is a map of settings, each a number in its range (`:local-exposure`, ADR-857;
+/// `:bloom`, ADR-860): absent, nil or false is none; `true` and `{}` the defaults; each key it
+/// names read over its default. Refused (`Err`) when it names a key it does not take, a number is
+/// out of range or not a number, or it is another shape: a mistake would change the whole
+/// picture without a word. `shape` is its map as the refusal shows it.
+fn settings_map<const COUNT: usize>(
+    heap: &Heap,
+    num: &dyn Fn(Value) -> f32,
+    given: Option<Value>,
+    key: &str,
+    ranges: &[(&str, f32, f32); COUNT],
+    defaults: [f32; COUNT],
+    shape: &str,
+) -> Result<Option<[f32; COUNT]>, String> {
+    let settings = match given {
+        None | Some(Value::Nil) | Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => return Ok(Some(defaults)),
+        Some(Value::Map(settings)) => settings,
+        Some(given) => {
+            return Err(format!(
+                ":{key} is {shape} or true, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
+    let mut read = defaults;
+    for (item_key, item) in heap.map_entries(settings) {
+        let key_name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        let Some(slot) = ranges.iter().position(|(name, _, _)| *name == key_name) else {
+            let names: Vec<String> = ranges.iter().map(|(name, _, _)| format!(":{name}")).collect();
+            return Err(format!(
+                ":{key} has no {}; it takes {}",
+                crate::syntax::printer::print(heap, item_key),
+                names.join(" ")
+            ));
+        };
+        let (_, low, top) = ranges[slot];
+        let is_number = matches!(
+            item,
+            Value::Int(_) | Value::Float(_) | Value::Ratio(_) | Value::Decimal(_)
+        );
+        if !is_number || !num(item).is_finite() || !(low..=top).contains(&num(item)) {
+            return Err(format!(
+                ":{key}'s :{key_name} is a number {low} … {top}, not {}",
+                crate::syntax::printer::print(heap, item)
+            ));
+        }
+        read[slot] = num(item);
+    }
+    Ok(Some(read))
+}
+
 /// A `[:scene x y w h spec]` op's spec read into a `mesh::Scene` (ADR-786): `:camera` (16
 /// numbers, a column-major view-projection with clip depth 0 … 1 — required), `:eye [x y z]`,
 /// `:lights` (up to `MAX_LIGHTS`, each directional, point or spot — [`light_spec`], ADR-788),
@@ -1533,7 +1588,9 @@ fn emitter_spec(
 /// [r g b a]` (0 … 1, transparent by default), `:ambient-occlusion {:radius m :strength s}`
 /// (or `true`: folds and corners darken the ambient light — off by default), `:local-exposure
 /// {:highlights c :shadows c :detail d :blur b}` (or `true`: each pixel's exposure moved by the
-/// light round it, ADR-857 — off by default; refused when malformed), `:palettes`
+/// light round it, ADR-857 — off by default; refused when malformed), `:bloom {:threshold stops
+/// :knee k :intensity i :radius r}` (or `true`: the light above the threshold scattered round it
+/// before it is toned, ADR-860 — off by default; refused when malformed), `:palettes`
 /// (joint matrices, 16 numbers each: a vector of numbers or f32 bytes per skeleton) and `:draws [{:mesh h :model [16] :palette i
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
@@ -1550,7 +1607,7 @@ fn scene_spec(
     num: &dyn Fn(Value) -> f32,
 ) -> Result<Option<crate::host::gui::mesh::Scene>, String> {
     use crate::host::gui::mesh::{
-        AmbientOcclusion, DEFAULT_OCCLUSION_RADIUS, Draw, LocalExposure, Loose, MAX_DETAIL_SCALE,
+        AmbientOcclusion, Bloom, DEFAULT_OCCLUSION_RADIUS, Draw, LocalExposure, Loose, MAX_DETAIL_SCALE,
         MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER, Material, SPECULAR_TO_F0, Scene, Surface,
     };
     let Value::Map(map) = spec else {
@@ -2206,59 +2263,68 @@ fn scene_spec(
     // `:local-exposure {:highlights c :shadows c :detail d :blur b}` (or `true` for the defaults):
     // each pixel's exposure moved by the light round it (ADR-857, `mesh::LocalExposure`); off
     // without it. Refused when malformed: a mistake would tone the whole picture wrongly unseen
-    let local_exposure = match get(map, "local-exposure") {
-        None | Some(Value::Nil) | Some(Value::Bool(false)) => None,
-        Some(Value::Bool(true)) => Some(LocalExposure::default()),
-        Some(Value::Map(settings)) => {
-            // each key's range: the contrasts 0 (flat) … 1 (global toning), the detail 0 … 2,
-            // the Gaussian's share 0 … 1
-            let ranges: [(&str, f32); 4] = [
-                ("highlights", 1.0),
-                ("shadows", 1.0),
-                ("detail", 2.0),
-                ("blur", 1.0),
-            ];
+    let local_exposure = settings_map(
+        heap,
+        num,
+        get(map, "local-exposure"),
+        "local-exposure",
+        // the contrasts 0 (flat) … 1 (global toning), the detail 0 … 2, the Gaussian's share 0 … 1
+        &[
+            ("highlights", 0.0, 1.0),
+            ("shadows", 0.0, 1.0),
+            ("detail", 0.0, 2.0),
+            ("blur", 0.0, 1.0),
+        ],
+        {
             let defaults = LocalExposure::default();
-            let mut read = [
+            [
                 defaults.highlights,
                 defaults.shadows,
                 defaults.detail,
                 defaults.blur,
-            ];
-            for (key, item) in heap.map_entries(settings) {
-                let key_name = match key {
-                    Value::Keyword(symbol) => value::symbol_name_ref(symbol),
-                    _ => "",
-                };
-                let Some(slot) = ranges.iter().position(|(name, _)| *name == key_name) else {
-                    return Err(format!(
-                        ":local-exposure has no {}; it takes :highlights :shadows :detail :blur",
-                        crate::syntax::printer::print(heap, key)
-                    ));
-                };
-                let top = ranges[slot].1;
-                if !is_number(item) || !num(item).is_finite() || !(0.0..=top).contains(&num(item)) {
-                    return Err(format!(
-                        ":local-exposure's :{key_name} is a number 0 … {top}, not {}",
-                        crate::syntax::printer::print(heap, item)
-                    ));
-                }
-                read[slot] = num(item);
-            }
-            Some(LocalExposure {
-                highlights: read[0],
-                shadows: read[1],
-                detail: read[2],
-                blur: read[3],
-            })
-        }
-        Some(given) => {
-            return Err(format!(
-                ":local-exposure is {{:highlights c :shadows c :detail d :blur b}} or true, not {}",
-                crate::syntax::printer::print(heap, given)
-            ));
-        }
-    };
+            ]
+        },
+        "{:highlights c :shadows c :detail d :blur b}",
+    )?
+    .map(|[highlights, shadows, detail, blur]| LocalExposure {
+        highlights,
+        shadows,
+        detail,
+        blur,
+    });
+    // `:bloom {:threshold stops :knee k :intensity i :radius r}` (or `true` for the defaults): the
+    // light above the threshold scattered round it before it is toned (ADR-860, `mesh::Bloom`);
+    // none without it. Refused when malformed, as `:local-exposure` is
+    let bloom = settings_map(
+        heap,
+        num,
+        get(map, "bloom"),
+        "bloom",
+        // the threshold in stops over middle grey, the knee a share of it, the intensity, the
+        // coarser levels' share
+        &[
+            ("threshold", 0.0, 16.0),
+            ("knee", 0.0, 1.0),
+            ("intensity", 0.0, 4.0),
+            ("radius", 0.0, 1.0),
+        ],
+        {
+            let defaults = Bloom::default();
+            [
+                defaults.threshold,
+                defaults.knee,
+                defaults.intensity,
+                defaults.radius,
+            ]
+        },
+        "{:threshold stops :knee k :intensity i :radius r}",
+    )?
+    .map(|[threshold, knee, intensity, radius]| Bloom {
+        threshold,
+        knee,
+        intensity,
+        radius,
+    });
     // the shapes seen only in reflections (ADR-795); with the shaped lights, at most
     // `MAX_EMITTERS`
     let emitters = reflected_emitters_spec(heap, get(map, "emitters"), num)?;
@@ -2379,6 +2445,7 @@ fn scene_spec(
         ambient_sh,
         exposure,
         local_exposure,
+        bloom,
         show,
         ambient_occlusion,
         emitters,
@@ -5876,6 +5943,48 @@ mod gui_scene_light_tests {
                 eye(&format!(":pupil {given}")),
                 ":pupil is the pupil's radius",
             );
+        }
+    }
+
+    #[test]
+    fn bloom_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-860: as `:local-exposure` is read: absent, nil or false none; `true` and `{}` the
+        // defaults; each key in its range; anything else refused
+        use crate::host::gui::mesh::Bloom;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").bloom, None);
+        assert_eq!(keyed(":bloom false").expect("a scene").bloom, None);
+        let defaults = Some(Bloom {
+            threshold: 3.0,
+            knee: 0.5,
+            intensity: 0.1,
+            radius: 0.7,
+        });
+        assert_eq!(keyed(":bloom true").expect("a scene").bloom, defaults);
+        assert_eq!(keyed(":bloom {}").expect("a scene").bloom, defaults);
+        assert_eq!(
+            keyed(":bloom {:threshold 1.5 :knee 0 :intensity 2 :radius 1}")
+                .expect("a scene")
+                .bloom,
+            Some(Bloom {
+                threshold: 1.5,
+                knee: 0.0,
+                intensity: 2.0,
+                radius: 1.0,
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":bloom {:strength 1}",
+                "has no :strength; it takes :threshold :knee :intensity :radius",
+            ),
+            (":bloom {:threshold -1}", ":threshold is a number 0 … 16"),
+            (":bloom {:intensity 5}", ":intensity is a number 0 … 4"),
+            (":bloom {:radius \"wide\"}", ":radius is a number 0 … 1"),
+            (":bloom 0.5", ":bloom is {:threshold stops"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
         }
     }
 

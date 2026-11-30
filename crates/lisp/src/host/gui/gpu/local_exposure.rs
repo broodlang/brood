@@ -1,32 +1,26 @@
 //! ADR-857: a scene's local exposure (`:local-exposure`), the eye's local adaptation, in the
 //! form of *Ghost of Tsushima*'s bilateral grid (Patry 2021; Chen, Paris and Durand 2007).
 //!
-//! 1. The colour pass (`scenes.rs`, `fs_mesh` and `fs_hair_front`) writes each opaque
-//!    fragment's log₂ luminance after `:exposure` and before any local gain, with a weight of 1,
-//!    to a second target (`LUMINANCE_FORMAT`, multisampled as the colour is), resolved to one
-//!    sample. Its clear has weight 0, so a pixel nothing covers does not count; a blended
-//!    surface writes none, so glass leaves the sky behind it measured.
+//! 1. What the eye sees is measured, this frame (ADR-860): the scene's light as its finish pass
+//!    reads it (`finish.rs`'s `fs_seen`: each pixel's samples averaged, the `:fibres` over them,
+//!    after `:exposure` and before any gain), weighted by its coverage, so a pixel nothing covers
+//!    does not count, and glass counts as the light through it and off it.
 //! 2. `cs_local_build`: a workgroup a cell of a `GRID_WIDTH` × `GRID_HEIGHT` grid over the
-//!    picture sums each pixel's level and weight into `GRID_DEPTH` bins of level
+//!    picture sums each pixel's level (log₂ of its luminance) and weight into `GRID_DEPTH` bins of level
 //!    (`LEVEL_LOW` … `LEVEL_HIGH`), in workgroup memory (no global atomics); and the cell's
 //!    whole sum, for the wide Gaussian.
 //! 3. `cs_local_blur_x`, `_y`, `_z`: the grid blurred, as sums and weights (so an empty cell
 //!    takes its neighbours' mean), along x and y by [1 4 6 4 1] / 16 and along the levels by
 //!    [1 2 1] / 4 (short, so a mullion against the sky keeps its own); the cells' sums blurred
 //!    by a wide Gaussian (`WIDE_RADIUS` cells, σ a third of it) along x and y.
-//! 4. The next frame's colour pass reads it (`MESH_SRC`'s `local_gain`): each fragment's place
-//!    in the last frame's picture through last frame's view-projection, the grid sliced there at
-//!    its own level and blended with the wide Gaussian by `:blur`, which is the base its
-//!    exposure is moved by. The first frame a scene has a target (a new scene, a resize) uses
-//!    gain 1.
+//! 4. The finish pass reads it (`finish.rs`'s `local_gain`): each sample of each pixel, the grid
+//!    sliced at the pixel at the sample's own level and blended with the wide Gaussian by
+//!    `:blur`, which is the base its exposure is moved by, before it is toned. No camera is
+//!    reprojected and nothing lags: the grid is this frame's.
 //!
 //! The CPU painter tones every pixel at `:exposure` (frozen, ADR-818); this module is the GPU
 //! painter's alone.
 
-/// The log luminance target: its level (log₂ of the exposed luminance) times its weight, and
-/// the weight (1 where an opaque fragment drew, 0 cleared), so a resolve averages the levels of
-/// the samples that were drawn.
-pub(super) const LUMINANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The grid's cells across and down the picture, and its bins of level: *Tsushima*'s 64 × 32
 /// over the picture whatever its size.
 pub(super) const GRID_WIDTH: u32 = 64;
@@ -42,16 +36,20 @@ pub(super) const WIDE_RADIUS: u32 = 13;
 const CELLS: u64 = (GRID_WIDTH * GRID_HEIGHT * GRID_DEPTH + GRID_WIDTH * GRID_HEIGHT) as u64;
 pub(super) const GRID_BYTES: u64 = CELLS * 8;
 
-/// The grid's passes: `LOCAL_EXPOSURE_BODY` after the constants above in WGSL. (`MESH_SRC`
-/// writes the same numbers out; a test holds them equal.)
+/// The grid's passes: `LOCAL_EXPOSURE_BODY` after the constants above in WGSL (the finish pass's
+/// source is given the same, `grid_constants`).
 pub(super) fn local_exposure_source() -> String {
+    format!("{}{LOCAL_EXPOSURE_BODY}", grid_constants())
+}
+
+/// The grid's numbers in WGSL, for its passes and the finish pass that slices it.
+pub(super) fn grid_constants() -> String {
     format!(
         "const GRID: vec3<u32> = vec3<u32>({GRID_WIDTH}u, {GRID_HEIGHT}u, {GRID_DEPTH}u);\n\
          const GRID_DEPTH: u32 = {GRID_DEPTH}u;\n\
          const LEVEL_LOW: f32 = {LEVEL_LOW:?};\n\
          const LEVEL_HIGH: f32 = {LEVEL_HIGH:?};\n\
-         const WIDE_RADIUS: i32 = {WIDE_RADIUS};\n\
-         {LOCAL_EXPOSURE_BODY}"
+         const WIDE_RADIUS: i32 = {WIDE_RADIUS};\n"
     )
 }
 
@@ -59,7 +57,8 @@ const LOCAL_EXPOSURE_BODY: &str = r#"
 // a level's and a weight's fixed point in workgroup memory: 1/256
 const FIXED: f32 = 256.0;
 
-@group(0) @binding(0) var luminance: texture_2d<f32>;
+// the light as the finish pass sees it, a pixel's samples averaged (premultiplied by coverage)
+@group(0) @binding(0) var seen: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> blur_in: array<vec2<f32>>;
 @group(0) @binding(2) var<storage, read_write> blur_out: array<vec2<f32>>;
 
@@ -83,21 +82,24 @@ fn cs_local_build(@builtin(workgroup_id) cell: vec3<u32>, @builtin(local_invocat
         atomicStore(&bin_weights[lane], 0u);
     }
     workgroupBarrier();
-    let size = textureDimensions(luminance);
+    let size = textureDimensions(seen);
     let start = cell.xy * size / GRID.xy;
     let end = (cell.xy + vec2<u32>(1u)) * size / GRID.xy;
     let extent = end - start;
     let count = extent.x * extent.y;
     for (var index = lane; index < count; index = index + 64u) {
         let pixel = start + vec2<u32>(index % extent.x, index / extent.x);
-        let texel = textureLoad(luminance, pixel, 0).xy;
-        if (texel.y < 1.0 / FIXED) {
+        let light = textureLoad(seen, pixel, 0);
+        // (its coverage is its weight: a pixel nothing covers does not count)
+        let weight = light.a;
+        if (weight < 1.0 / FIXED) {
             continue;
         }
-        let level = clamp(texel.x / texel.y, LEVEL_LOW, LEVEL_HIGH);
+        let luminance = dot(max(light.rgb / weight, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+        let level = clamp(log2(max(luminance, 1e-12)), LEVEL_LOW, LEVEL_HIGH);
         let bin = min(u32((level - LEVEL_LOW) / (LEVEL_HIGH - LEVEL_LOW) * f32(GRID.z)), GRID.z - 1u);
-        atomicAdd(&bin_sums[bin], u32(round((level - LEVEL_LOW) * texel.y * FIXED)));
-        atomicAdd(&bin_weights[bin], u32(round(texel.y * FIXED)));
+        atomicAdd(&bin_sums[bin], u32(round((level - LEVEL_LOW) * weight * FIXED)));
+        atomicAdd(&bin_weights[bin], u32(round(weight * FIXED)));
     }
     workgroupBarrier();
     if (lane < GRID.z) {
@@ -244,8 +246,8 @@ impl LocalExposurePasses {
         }
     }
 
-    /// The grid built from `target`'s resolved luminance and blurred into `target.grid`, which
-    /// the next frame's colour pass reads.
+    /// The grid built from `target`'s seen light and blurred into `target.grid`, which the
+    /// finish pass reads.
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder, target: &LocalExposureTarget) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("local exposure grid"),
@@ -263,54 +265,24 @@ impl LocalExposurePasses {
     }
 }
 
-/// A scene target's local exposure (ADR-857), at its size: made the first frame the scene has
-/// `:local-exposure`, dropped the first frame it has none.
+/// A scene target's local exposure (ADR-857, ADR-860), at its size: made the first frame the
+/// scene has `:local-exposure`, dropped the first frame it has none.
 pub(super) struct LocalExposureTarget {
     pub(super) size: (u32, u32),
-    /// The colour pass's second target, multisampled, and its resolve.
-    pub(super) luminance: wgpu::TextureView,
-    pub(super) resolved: wgpu::TextureView,
-    /// The blurred grid the colour pass reads (the last frame's while it draws).
+    /// The blurred grid the finish pass reads.
     pub(super) grid: wgpu::Buffer,
     /// The passes' bind groups: build, blur x, y, levels.
     groups: [wgpu::BindGroup; 4],
-    /// The camera the grid was measured from (its view-projection and eye), once it has been:
-    /// none on the first frame, which draws at gain 1.
-    pub(super) measured_from: Option<([f32; 16], [f32; 3])>,
 }
 
 impl LocalExposureTarget {
+    /// The grid measured from `seen` (the scene's seen light, `finish.rs`, at `size`).
     pub(super) fn new(
         device: &wgpu::Device,
         passes: &LocalExposurePasses,
         size: (u32, u32),
-        samples: u32,
+        seen: &wgpu::TextureView,
     ) -> LocalExposureTarget {
-        let texture = |label: &str, samples: u32, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size.0,
-                        height: size.1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: LUMINANCE_FORMAT,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
-        };
-        let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let luminance = texture("scene luminance", samples, attachment);
-        let resolved = texture(
-            "scene luminance resolved",
-            1,
-            attachment | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
         let buffer = |label: &str| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -331,7 +303,7 @@ impl LocalExposureTarget {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&resolved),
+                        resource: wgpu::BindingResource::TextureView(seen),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -351,13 +323,6 @@ impl LocalExposureTarget {
             group(&spare, &work),
             group(&work, &grid),
         ];
-        LocalExposureTarget {
-            size,
-            luminance,
-            resolved,
-            grid,
-            groups,
-            measured_from: None,
-        }
+        LocalExposureTarget { size, grid, groups }
     }
 }

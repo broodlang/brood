@@ -51,6 +51,7 @@
 //! op, ADR-786) and `frame_dump` (the readback).
 
 mod atlas;
+mod bloom;
 mod effects;
 mod expand;
 mod fibres;
