@@ -381,10 +381,10 @@ pub fn write_stdout(s: &str) {
     let mut out = std::io::stdout();
     match out.write_all(s.as_bytes()).and_then(|_| out.flush()) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => exit(0),
         Err(e) => {
             write_stderr(&format!("brood: cannot write to stdout: {e}\n"));
-            std::process::exit(1);
+            exit(1);
         }
     }
 }
@@ -393,8 +393,31 @@ fn write_stream(w: &mut impl std::io::Write, s: &str) {
     if let Err(e) = w.write_all(s.as_bytes()).and_then(|_| w.flush())
         && e.kind() == std::io::ErrorKind::BrokenPipe
     {
-        std::process::exit(0);
+        exit(0);
     }
+}
+
+/// End the process with `code`: what every exit of the runtime and its binaries goes through
+/// instead of `std::process::exit` (clippy refuses that one, `clippy.toml`). [`before_exit`]
+/// first, then `std::process::exit`.
+pub fn exit(code: i32) -> ! {
+    before_exit();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one door to it: `before_exit` ran"
+    )]
+    std::process::exit(code)
+}
+
+/// What the process does before any C exit handler runs: the GPU painters are stopped at the
+/// end of the work in hand (ADR-858). A GPU driver registers exit handlers of its own as it
+/// works (NVIDIA's shader compiler, as it compiles), later than any handler of ours, so they
+/// run first: shutting the painters from an `atexit` handler alone came after the compiler's
+/// state was torn down under a painter still compiling. Called by [`exit`], and by
+/// [`run_on_main_stack`] as the runtime returns, for a `main` that then returns.
+pub fn before_exit() {
+    #[cfg(feature = "gui-gpu")]
+    crate::host::gui::backend::shut_for_exit();
 }
 
 /// Run `f` on a freshly-spawned thread sized to `process::WORKER_STACK_BYTES`,
@@ -406,7 +429,7 @@ fn write_stream(w: &mut impl std::io::Write, s: &str) {
 /// the root thread to `WORKER_STACK_BYTES` makes the guard behave identically on
 /// the root thread and inside spawned processes.
 ///
-/// `f` typically calls `std::process::exit` itself (the exit-code path), so
+/// `f` typically calls [`exit`] itself (the exit-code path), so
 /// the return value is usually unused — but it's threaded through for callers
 /// that return normally. `name` is the thread name (shown in panics / dumps).
 /// Each caller keeps its own unique pre-steps (the RUST_BACKTRACE default,
@@ -427,7 +450,7 @@ where
                 "brood: cannot start the {name} thread ({error}); {}",
                 crate::process::THREAD_LIMIT_HINT
             );
-            std::process::exit(1)
+            exit(1)
         });
     // Not a plain `join`, because the thread we are standing on is a resource: macOS will
     // only run an AppKit event loop on the process MAIN thread, and winit has no escape
@@ -436,7 +459,10 @@ where
     // joins on our behalf and, on a platform that needs it, hosts the event loop right here
     // if a window is ever opened. Where a dedicated GUI thread is fine this is exactly the
     // `join` it replaces, and the no-gui build's stub is literally that.
-    crate::host::gui::host_main_thread(handle, name)
+    let result = crate::host::gui::host_main_thread(handle, name);
+    // The runtime has returned and its caller's `main` returns next: the process is ending.
+    before_exit();
+    result
 }
 
 /// Arm runtime contracts for this process when `BROOD_CONTRACTS` is unset — the `nest run` /
@@ -666,7 +692,7 @@ pub fn refuse_if_stdlib_is_stale(command: &str) {
              the binary (or `make doctor`) and run again.",
             root.display()
         );
-        std::process::exit(2);
+        exit(2);
     }
 }
 
@@ -772,7 +798,7 @@ pub fn read_source_or_exit(prog: &str, path: &Path) -> String {
         Ok(src) => src,
         Err(e) => {
             eprintln!("{prog}: cannot read {}: {e}", path.display());
-            std::process::exit(1);
+            exit(1);
         }
     }
 }

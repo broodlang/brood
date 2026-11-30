@@ -38,7 +38,7 @@ pub(crate) fn resolve_runtime(runtime: Option<&str>, target: Option<&str>) -> Ve
     if let Some(r) = runtime {
         return std::fs::read(r).unwrap_or_else(|e| {
             eprintln!("nest release: cannot read runtime binary {r}: {e}");
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         });
     }
     if let Some(t) = target {
@@ -57,7 +57,7 @@ pub(crate) fn resolve_runtime(runtime: Option<&str>, target: Option<&str>) -> Ve
                         "nest release: cannot read cached runtime {}: {e}",
                         path.display()
                     );
-                    std::process::exit(1);
+                    brood::cli_support::exit(1);
                 });
             }
         }
@@ -69,7 +69,7 @@ pub(crate) fn resolve_runtime(runtime: Option<&str>, target: Option<&str>) -> Ve
                 "nest release: no runtime for {t} on this machine, and none was downloaded.\n\
                  Place a lean runtime built for it at {place}, or pass --runtime PATH."
             );
-            std::process::exit(2);
+            brood::cli_support::exit(2);
         }
     }
     if !EMBEDDED_RUNTIME.is_empty() {
@@ -83,7 +83,7 @@ pub(crate) fn resolve_runtime(runtime: Option<&str>, target: Option<&str>) -> Ve
             "nest release: cannot read built runtime {}: {e}",
             path.display()
         );
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     })
 }
 
@@ -153,7 +153,7 @@ fn build_lean_runtime() -> std::path::PathBuf {
              --runtime PATH to a prebuilt one.",
             workspace.display()
         );
-        std::process::exit(2);
+        brood::cli_support::exit(2);
     }
     let lean_bin = workspace.join("target/release-lean/brood");
     // The runtime mirrors the features THIS `nest` was built with (minus the dev
@@ -184,11 +184,11 @@ fn build_lean_runtime() -> std::path::PathBuf {
                 "nest release: runtime build failed (cargo exited {:?})",
                 s.code()
             );
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
         Err(e) => {
             eprintln!("nest release: could not run cargo to build the runtime: {e}");
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
     }
 }
