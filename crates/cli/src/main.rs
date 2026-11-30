@@ -102,7 +102,7 @@ fn main() {
     // outright: falling through would run plain `brood` in place of the app.
     if let Some(error) = brood::bundle::mount_error() {
         eprintln!("error: {error}");
-        std::process::exit(70);
+        brood::cli_support::exit(70);
     }
     if brood::bundle::is_bundled() {
         // Lossy, not `std::env::args()`: this runs *before* clap, and a bundled app must
@@ -136,7 +136,7 @@ fn main() {
                     eprintln!(
                         "error: {BUNDLE_BUILD_IMAGE_ARG} needs the path to write the image to"
                     );
-                    std::process::exit(2);
+                    brood::cli_support::exit(2);
                 };
                 let code = format!(
                     "(project-release/write-bundle-image {})",
@@ -181,7 +181,7 @@ fn run(cli: Cli) {
     // and not a readable file, point the user there instead.
     if let Some(hint) = nest_subcommand_misuse(&cli.files) {
         eprintln!("{hint}");
-        std::process::exit(2);
+        brood::cli_support::exit(2);
     }
 
     let mut interp = Interp::new();
@@ -219,7 +219,7 @@ fn run(cli: Cli) {
     brood::cli_support::remove_test_scratch_home();
     if let Err(e) = result {
         report_error(&e);
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
 }
 
@@ -232,7 +232,7 @@ fn run_bundle_meta(code: &str) {
     let mut interp = Interp::new();
     if let Err(e) = interp.eval_str(code) {
         report_error(&e);
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
 }
 
@@ -260,7 +260,7 @@ fn run_bundle(args: Vec<String>) {
     brood::builtins::restore_terminal_on_exit();
     if let Err(e) = result {
         report_error(&e);
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
 }
 
@@ -272,7 +272,7 @@ fn run_bundle(args: Vec<String>) {
 fn run_test_files(interp: &mut Interp, files: &[String]) {
     if files.is_empty() {
         eprintln!("brood --test: expected a file, e.g. `brood --test foo_test.blsp`");
-        std::process::exit(2);
+        brood::cli_support::exit(2);
     }
     // A test result read from a binary older than the `std/` it is testing is worse than no
     // result: it looks like an answer. This is the entry point where that has actually
@@ -289,7 +289,7 @@ fn run_test_files(interp: &mut Interp, files: &[String]) {
     // Ensure `run-tests` exists even if a file forgot to `(require-one 'test)`.
     if let Err(e) = interp.eval_str("(require-one 'test)") {
         report_error(&e);
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
     for path in files {
         let src = brood::cli_support::read_source_or_exit("brood", Path::new(path));
@@ -303,12 +303,12 @@ fn run_test_files(interp: &mut Interp, files: &[String]) {
             // after an erroring full-screen run.
             brood::builtins::restore_terminal_on_exit();
             report_error(&e.or_file(path.clone()));
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
     }
     if let Err(e) = interp.eval_str("(test/run-tests)") {
         report_error(&e);
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
 }
 
@@ -408,7 +408,7 @@ fn check_one_file(interp: &mut Interp, path: &str, src: &str, for_run: bool) -> 
 fn run_check_files(interp: &mut Interp, files: &[String]) {
     if files.is_empty() {
         eprintln!("brood --check: expected a file, e.g. `brood --check foo.blsp`");
-        std::process::exit(2);
+        brood::cli_support::exit(2);
     }
     // A checker verdict from a binary older than the `std/` it resolves against is wrong in
     // both directions and looks right (B7) — so this entry point declines rather than warns.
@@ -419,7 +419,7 @@ fn run_check_files(interp: &mut Interp, files: &[String]) {
         warned |= check_one_file(interp, path, &src, false);
     }
     if warned {
-        std::process::exit(1);
+        brood::cli_support::exit(1);
     }
 }
 
@@ -454,7 +454,7 @@ fn run_files(interp: &mut Interp, files: &[String]) {
             // after an erroring full-screen run.
             brood::builtins::restore_terminal_on_exit();
             report_error(&e);
-            std::process::exit(1);
+            brood::cli_support::exit(1);
         }
     }
     // Success path too: a program may have entered raw mode and returned
