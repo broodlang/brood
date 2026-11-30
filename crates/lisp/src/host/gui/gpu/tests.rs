@@ -107,27 +107,33 @@ fn the_casters_pyramid_shader_validates() {
 }
 
 #[test]
-fn the_local_exposure_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built() {
-    // ADR-857: the grid's passes validate; the mesh shader slices the grid with the same numbers
-    // the passes build it with (its size, its levels), and holds still at middle grey
+fn the_local_exposure_and_bloom_shaders_validate_and_the_finish_pass_reads_the_grid_as_it_is_built()
+{
+    // ADR-857, ADR-860: the grid's passes, the bloom's and the finish pass validate; the finish
+    // pass slices the grid with the same numbers the passes build it with (its size, its levels),
+    // and holds still at middle grey; the mesh shader no longer reads it
     use super::local_exposure::{
         GRID_DEPTH, GRID_HEIGHT, GRID_WIDTH, LEVEL_HIGH, LEVEL_LOW, local_exposure_source,
     };
-    validate_wgsl(
-        &local_exposure_source(),
-        wgpu::naga::valid::Capabilities::default(),
-    );
+    let capabilities = wgpu::naga::valid::Capabilities::default();
+    validate_wgsl(&local_exposure_source(), capabilities);
+    validate_wgsl(bloom::BLOOM_SRC, capabilities);
+    let finishing = finish::finish_source();
+    validate_wgsl(&finishing, capabilities);
     for wanted in [
-        format!(
-            "const LOCAL_GRID: vec3<i32> = vec3<i32>({GRID_WIDTH}, {GRID_HEIGHT}, {GRID_DEPTH});"
-        ),
+        format!("const GRID: vec3<u32> = vec3<u32>({GRID_WIDTH}u, {GRID_HEIGHT}u, {GRID_DEPTH}u);"),
         format!("const LEVEL_LOW: f32 = {LEVEL_LOW:?};"),
         format!("const LEVEL_HIGH: f32 = {LEVEL_HIGH:?};"),
         format!("const MIDDLE_LEVEL: f32 = {:?};", 0.18f32.log2()),
+        "surface = surface * local_gain(uv, surface);".to_string(),
     ] {
-        assert!(MESH_SRC.contains(&wanted), "MESH_SRC lacks `{wanted}`");
+        assert!(
+            finishing.contains(&wanted),
+            "the finish pass lacks `{wanted}`"
+        );
     }
     assert!(local_exposure_source().contains(&format!("const LEVEL_LOW: f32 = {LEVEL_LOW:?};")));
+    assert!(!MESH_SRC.contains("local_grid"));
 }
 
 #[test]
@@ -1218,17 +1224,17 @@ fn the_finish_shader_validates_and_its_curve_shows_an_untoned_colour_as_given() 
     // displayed (the background, a `:show` picture) enters the light as `untone` of it, and must
     // come out of the curve as it went in, to the byte, the shader's twin of each the same
     validate_wgsl(
-        finish::FINISH_SRC,
+        &finish::finish_source(),
         wgpu::naga::valid::Capabilities::default(),
     );
     for wanted in [
         "fn tone(exposed_given: vec3<f32>) -> vec3<f32> {",
         "return (x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14));",
-        "shown = shown + tone(here.rgb / here.a) * here.a;",
+        "shown = shown + tone(surface) * here.a;",
     ] {
         assert!(
-            finish::FINISH_SRC.contains(wanted),
-            "FINISH_SRC lacks `{wanted}`"
+            finish::finish_source().contains(wanted),
+            "the finish pass lacks `{wanted}`"
         );
     }
     for wanted in [

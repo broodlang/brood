@@ -2076,7 +2076,7 @@ impl MeshGpu {
             crate::host::gui::scene_positions::watched().filter(|_| self.position_reader.free());
         let mut place_ranges: Vec<Option<(u32, u32)>> =
             vec![None; watched_places.as_ref().map_or(0, Vec::len)];
-        for (scene_index, scene) in scenes.iter().enumerate() {
+        for scene in scenes {
             let world = scene.draws.iter().fold(None, |bounds, draw| {
                 let more = self
                     .meshes
@@ -2097,12 +2097,7 @@ impl MeshGpu {
                         .and_then(|mesh| draw_bounds(scene, draw, &mesh.bounds));
                     union(bounds, more)
                 });
-            scene_bytes.extend(scene_uniform(
-                scene,
-                &shadows,
-                &emitter_plan(scene),
-                hair,
-            ));
+            scene_bytes.extend(scene_uniform(scene, &shadows, &emitter_plan(scene), hair));
             shadow_plans.push(shadows);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
@@ -3999,7 +3994,6 @@ pub(super) fn scene_uniform_len() -> usize {
         &scene,
         &shadow_plan(&scene, None),
         &emitter_plan(&scene),
-        None,
         None,
     )
     .len()

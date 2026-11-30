@@ -1557,7 +1557,10 @@ fn settings_map<const COUNT: usize>(
             _ => "",
         };
         let Some(slot) = ranges.iter().position(|(name, _, _)| *name == key_name) else {
-            let names: Vec<String> = ranges.iter().map(|(name, _, _)| format!(":{name}")).collect();
+            let names: Vec<String> = ranges
+                .iter()
+                .map(|(name, _, _)| format!(":{name}"))
+                .collect();
             return Err(format!(
                 ":{key} has no {}; it takes {}",
                 crate::syntax::printer::print(heap, item_key),
@@ -1607,8 +1610,9 @@ fn scene_spec(
     num: &dyn Fn(Value) -> f32,
 ) -> Result<Option<crate::host::gui::mesh::Scene>, String> {
     use crate::host::gui::mesh::{
-        AmbientOcclusion, Bloom, DEFAULT_OCCLUSION_RADIUS, Draw, LocalExposure, Loose, MAX_DETAIL_SCALE,
-        MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER, Material, SPECULAR_TO_F0, Scene, Surface,
+        AmbientOcclusion, Bloom, DEFAULT_OCCLUSION_RADIUS, Draw, LocalExposure, Loose,
+        MAX_DETAIL_SCALE, MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER, Material, SPECULAR_TO_F0,
+        Scene, Surface,
     };
     let Value::Map(map) = spec else {
         return Ok(None);
