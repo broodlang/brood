@@ -1622,6 +1622,104 @@ impl Default for Bloom {
     }
 }
 
+/// The most probes a scene's `:probes` grid holds (ADR-861): 8192 × 9 texels of 16 bytes is
+/// 1.2 MB on the card, a large room at a probe every half metre.
+pub const MAX_PROBES: usize = 8192;
+
+/// A scene's bounced light (`:probes`, ADR-861): a regular grid of irradiance probes, each the
+/// nine L2 SH coefficients of the light arriving at it (`:ambient-sh`'s order and basis,
+/// [`sh_irradiance`]), so the ambient a surface gets depends on where it stands as well as on
+/// which way it faces. Probe `x + nx (y + ny z)` stands at `origin + (x, y, z) × spacing`, its
+/// coefficients at `sh[27 i ..]`, `r g b` each. A point inside `reach` (`[x0 y0 z0 x1 y1 z1]`)
+/// takes its eight probes' light ([`probe_coefficients`]); outside it, the scene's ambient as
+/// before. The GPU painter's alone: the CPU painter (frozen, ADR-818) draws `ambient_sh`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Probes {
+    pub origin: [f32; 3],
+    pub spacing: [f32; 3],
+    pub counts: [u32; 3],
+    pub sh: Arc<[f32]>,
+    /// Metres a point is moved along its surface's normal before it looks its probes up.
+    pub bias: f32,
+    pub reach: [f32; 6],
+}
+
+impl Probes {
+    /// How many probes the grid holds.
+    pub fn count(&self) -> usize {
+        self.counts.iter().map(|count| *count as usize).product()
+    }
+
+    /// The box the nodes span, grown by half a spacing each way: `:reach`'s default.
+    pub fn default_reach(origin: [f32; 3], spacing: [f32; 3], counts: [u32; 3]) -> [f32; 6] {
+        let low = [0, 1, 2].map(|axis| origin[axis] - spacing[axis] * 0.5);
+        let high = [0, 1, 2].map(|axis| {
+            origin[axis] + spacing[axis] * (counts[axis].max(1) - 1) as f32 + spacing[axis] * 0.5
+        });
+        [low[0], low[1], low[2], high[0], high[1], high[2]]
+    }
+}
+
+/// The nine coefficients of the light at `world` on a surface facing the unit `normal`, from a
+/// probe grid (ADR-861), or `None` outside its reach (the scene's ambient lights it). The point
+/// is moved `bias` along the normal; each of the eight probes of the cell round it is weighted
+/// by its trilinear share times DDGI's back-face weight (Majercik et al. 2019),
+/// `((n · toward the probe + 1) / 2)² + 0.2`, so a probe behind the surface counts a fifth of
+/// one in front of it, and the weights are renormalised. The shader's `probe_light` is the same.
+pub fn probe_coefficients(
+    probes: &Probes,
+    world: [f32; 3],
+    normal: [f32; 3],
+) -> Option<[[f32; 3]; 9]> {
+    let point = [0, 1, 2].map(|axis| world[axis] + normal[axis] * probes.bias);
+    let inside = (0..3)
+        .all(|axis| point[axis] >= probes.reach[axis] && point[axis] <= probes.reach[axis + 3]);
+    if !inside {
+        return None;
+    }
+    let along = [0, 1, 2].map(|axis| (point[axis] - probes.origin[axis]) / probes.spacing[axis]);
+    let last = probes.counts.map(|count| count.max(1) - 1);
+    let base = [0, 1, 2].map(|axis| (along[axis].floor().max(0.0) as u32).min(last[axis]));
+    let fraction = [0, 1, 2].map(|axis| (along[axis] - base[axis] as f32).clamp(0.0, 1.0));
+    let mut sum = [[0.0f32; 3]; 9];
+    let mut total = 0.0f32;
+    for corner in 0..8u32 {
+        let offset = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+        let node = [0, 1, 2].map(|axis| (base[axis] + offset[axis]).min(last[axis]));
+        let trilinear: f32 = (0..3)
+            .map(|axis| {
+                if offset[axis] == 1 {
+                    fraction[axis]
+                } else {
+                    1.0 - fraction[axis]
+                }
+            })
+            .product();
+        let position =
+            [0, 1, 2].map(|axis| probes.origin[axis] + node[axis] as f32 * probes.spacing[axis]);
+        let toward = [0, 1, 2].map(|axis| position[axis] - point[axis]);
+        let length = dot(toward, toward).sqrt();
+        let facing = if length > 1e-4 {
+            dot(toward, normal) / length
+        } else {
+            1.0
+        };
+        let backface = ((facing + 1.0) * 0.5).powi(2) + 0.2;
+        let weight = trilinear * backface;
+        if weight <= 0.0 {
+            continue;
+        }
+        let index = (node[0] + probes.counts[0] * (node[1] + probes.counts[1] * node[2])) as usize;
+        for (coefficient, sums) in sum.iter_mut().enumerate() {
+            for (channel, value) in sums.iter_mut().enumerate() {
+                *value += weight * probes.sh[index * 27 + coefficient * 3 + channel];
+            }
+        }
+        total += weight;
+    }
+    Some(sum.map(|rgb| rgb.map(|value| value / total.max(1e-6))))
+}
+
 /// A light (ADR-786, ADR-788). `direction` is the way its light TRAVELS (from the light into
 /// the scene) for a directional or spot light; `position` is where a point or spot light is;
 /// `color` is linear, intensity included — for a point or spot light the light arriving 1 m
@@ -1778,6 +1876,9 @@ pub struct Scene {
     /// every way (linear RGB each), used in place of `sky`/`ground` when given (ADR-793,
     /// [`sh_irradiance`] for the convention).
     pub ambient_sh: Option<[[f32; 3]; 9]>,
+    /// The bounced light that varies over a room (`:probes`, ADR-861): inside its reach the
+    /// ambient comes from it in place of `ambient_sh` (or `sky`/`ground`). The GPU painter's alone.
+    pub probes: Option<Probes>,
     /// The ambient occlusion, if any (`:ambient-occlusion`).
     pub ambient_occlusion: Option<AmbientOcclusion>,
     /// Shapes seen only in reflections (`:emitters`, ADR-795).
@@ -6107,6 +6208,7 @@ mod tests {
             sky: [0.1, 0.1, 0.1],
             ground: [0.1, 0.1, 0.1],
             ambient_sh: None,
+            probes: None,
             exposure: 1.0,
             local_exposure: None,
             bloom: None,
@@ -10736,5 +10838,109 @@ mod tests {
             [0.0, 0.0]
         );
         assert_eq!(wrinkle_tilt(flat, flat, zone_one, &[1.0; 8]), [0.0, 0.0]);
+    }
+
+    /// A grid of `counts` probes a metre apart from the origin, probe `i`'s every coefficient
+    /// `light(i)` grey (L00 only when `l00_only`).
+    fn probe_grid(counts: [u32; 3], light: impl Fn(usize) -> f32, l00_only: bool) -> Probes {
+        let total = counts.iter().product::<u32>() as usize;
+        let sh: Vec<f32> = (0..total)
+            .flat_map(|index| {
+                let value = light(index);
+                (0..9).flat_map(move |coefficient| {
+                    let kept = if coefficient == 0 || !l00_only {
+                        value
+                    } else {
+                        0.0
+                    };
+                    [kept; 3]
+                })
+            })
+            .collect();
+        Probes {
+            origin: [0.0; 3],
+            spacing: [1.0; 3],
+            counts,
+            sh: Arc::from(sh),
+            bias: 0.1,
+            reach: Probes::default_reach([0.0; 3], [1.0; 3], counts),
+        }
+    }
+
+    #[test]
+    fn probe_coefficients_at_a_node_are_that_nodes() {
+        // ADR-861: a point at a probe (after its bias) takes that probe's light alone, whatever
+        // the others hold
+        let probes = probe_grid([2, 2, 2], |index| index as f32 + 1.0, false);
+        for index in 0..8usize {
+            let node = [index & 1, (index >> 1) & 1, (index >> 2) & 1].map(|bit| bit as f32);
+            // (moved back by the bias along +y, so the biased point is the node)
+            let world = [node[0], node[1] - 0.1, node[2]];
+            let got = probe_coefficients(&probes, world, [0.0, 1.0, 0.0]).expect("inside");
+            for coefficient in got {
+                for channel in coefficient {
+                    assert!(
+                        (channel - (index as f32 + 1.0)).abs() < 1e-5,
+                        "{index}: {got:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn between_two_nodes_they_mix_linearly() {
+        // ADR-861: along x between a probe of 1 and one of 3, a surface facing up (square to the
+        // axis, so both probes face it alike) takes 1 + 2t; the back-face weight leaves it so
+        let probes = probe_grid([2, 1, 1], |index| [1.0, 3.0][index], true);
+        for step in 0..=10 {
+            let along = step as f32 / 10.0;
+            let got =
+                probe_coefficients(&probes, [along, -0.1, 0.0], [0.0, 1.0, 0.0]).expect("inside");
+            assert!(
+                (got[0][0] - (1.0 + 2.0 * along)).abs() < 1e-5,
+                "{along}: {got:?}"
+            );
+            assert_eq!(got[1], [0.0; 3]);
+        }
+    }
+
+    #[test]
+    fn a_probe_behind_a_surface_counts_a_fifth_of_one_before_it() {
+        // ADR-861, DDGI's back-face weight: a surface at x 0.5 facing +x between a bright probe
+        // behind it (x 0, light 10) and a dark one before it (x 1, light 0). Trilinear alone
+        // would mix them evenly (5); the biased point (x 0.6) gives the one behind 0.4 × 0.2 and
+        // the one before 0.6 × 1.2, so the light is 10 × 0.08 / 0.8 = 1
+        let probes = probe_grid([2, 1, 1], |index| [10.0, 0.0][index], true);
+        let got = probe_coefficients(&probes, [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]).expect("inside");
+        assert!((got[0][0] - 1.0).abs() < 1e-4, "{got:?}");
+        // facing the bright one, it takes most of it: 10 × 0.6 × 1.2 / (0.6 × 1.2 + 0.4 × 0.2)
+        let toward =
+            probe_coefficients(&probes, [0.5, 0.0, 0.0], [-1.0, 0.0, 0.0]).expect("inside");
+        assert!((toward[0][0] - 9.0).abs() < 1e-4, "{toward:?}");
+    }
+
+    #[test]
+    fn outside_the_probes_reach_the_scenes_ambient_lights() {
+        // ADR-861: past the reach (here the nodes' box grown by half a metre) no probe counts
+        let probes = probe_grid([2, 1, 1], |_| 1.0, true);
+        assert!(probe_coefficients(&probes, [1.45, 0.0, 0.0], [0.0, 1.0, 0.0]).is_some());
+        assert!(probe_coefficients(&probes, [1.55, 0.0, 0.0], [0.0, 1.0, 0.0]).is_none());
+        assert!(probe_coefficients(&probes, [0.5, 0.45, 0.0], [0.0, 1.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn the_cpu_painter_draws_a_probed_scene_by_its_ambient_sh() {
+        // ADR-861: the CPU painter is frozen (ADR-818): a scene's probes change nothing in it
+        let mesh = Arc::new(triangle());
+        let mut plain = scene(draw());
+        plain.ambient_sh = Some([
+            [0.2; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3],
+            [0.0; 3],
+        ]);
+        let mut probed = plain.clone();
+        probed.probes = Some(probe_grid([2, 2, 2], |index| index as f32, false));
+        let drawn = |seen: &Scene| rasterize(seen, &|_| Some(mesh.clone()), &|_| None).2;
+        assert_eq!(drawn(&plain), drawn(&probed));
     }
 }
