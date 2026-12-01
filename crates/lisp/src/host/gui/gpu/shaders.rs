@@ -1921,6 +1921,9 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         pressed.uv = input.uv;
         pressed.uv2 = input.uv2;
         pressed.made = input.position;
+        // (its UV island's span, ADR-865: left out, every pressed skin laid its `:detail-size` tile
+        // at 0 repeats, one texel's tilt over the whole skin, the other way on a mirrored half)
+        pressed.uv_span = input.uv_span;
         pressed.tangent = posed_vertices[at + 2u];
         pressed.curvature = input.curvature;
         pressed.eye_centre = vec4<f32>(0.0);
