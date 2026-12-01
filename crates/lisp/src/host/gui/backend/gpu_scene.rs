@@ -4580,3 +4580,94 @@ fn a_point_under_a_blocker_the_sparse_search_steps_over_is_still_shaded_on_the_g
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn a_pressed_skin_lays_its_detail_tile_at_its_true_size_as_an_unpressed_one_on_the_gpu() {
+    // ADR-865: a quad of a unit of surface a unit of its UVs (its span 1), a detail tile of stripes
+    // laid at `:detail-size` 0.25 (four repeats), lit from the side: drawn pressed (`:deform`, a
+    // contact far off so nothing moves) it must show the same stripes as unpressed. The pressed
+    // path once left the span out: its tile at 0 repeats, one texel's tilt over the whole quad
+    use crate::host::gui::mesh::Contact;
+    let side = 64u32;
+    let quad = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&[
+                -0.5f32, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5,
+            ]),
+            normals: bytes_of(&[0.0f32, 0.0, -1.0].repeat(4)),
+            uvs: bytes_of(&[0.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+            tangents: bytes_of(&[1.0f32, 0.0, 0.0, -1.0].repeat(4)),
+            softness: bytes_of(&[1.0f32; 4]),
+            indices: [0u16, 1, 2, 0, 2, 3]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a quad"),
+    );
+    let stripes: Vec<u8> = (0..8 * 8)
+        .flat_map(|texel| {
+            if texel % 2 == 0 {
+                [176u8, 128, 255, 255]
+            } else {
+                [80u8, 128, 255, 255]
+            }
+        })
+        .collect();
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    scene.lights = vec![Light::directional([0.7, 0.0, 0.7], [1.0, 1.0, 1.0])];
+    scene.contacts = vec![Contact::Sphere {
+        centre: [0.0, 0.0, -10.0],
+        radius: 0.1,
+    }];
+    let with = |deform: bool| {
+        let mut seen = scene.clone();
+        seen.draws = vec![flat_draw(
+            1,
+            Material {
+                deform,
+                double_sided: true,
+                specular: 0.0,
+                color: [0.8, 0.8, 0.8, 1.0],
+                detail: Some(11),
+                detail_size: Some(0.25),
+                ..Material::default()
+            },
+            0.0,
+        )];
+        seen
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_with_textures_on_every_gpu(
+        side,
+        &[(1, &quad)],
+        &[(11, &stripes, 8, crate::host::gui::TextureFilter::Smooth)],
+        &[with(false), with(true)],
+    ) {
+        let row = |pixels: &[u8]| {
+            (20..44u32)
+                .map(|column| grey_at(pixels, side, column, 32))
+                .collect::<Vec<_>>()
+        };
+        let (plain, pressed) = (row(&pictures[0]), row(&pictures[1]));
+        let spread = channel_spread(&pictures[0], side, 32, (20, 44), 0);
+        eprintln!("{name}: unpressed {plain:?}\n{name}: pressed   {pressed:?}");
+        let apart = plain
+            .iter()
+            .zip(&pressed)
+            .map(|(one, other)| (one - other).abs())
+            .max()
+            .unwrap_or(0);
+        if spread < 4.0 || apart > 2 {
+            failures.push(format!(
+                "{name}: the pressed tile differs by {apart} (the stripes' deviation {spread:.1})"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
