@@ -9,8 +9,8 @@ use super::*;
 use crate::host::gui::mesh::{
     Bounds, EmitterPlan, LightKind, MAX_EMITTERS, MAX_EYES, MAX_LIGHTS, MAX_SHADOW_VIEWS, Mesh,
     MeshBounds, Morph, SKIN_TABLE_HEIGHT, SKIN_TABLE_WIDTH, Scene, ShadowArrays, ShadowPlan,
-    Surface, add_morphs_packed, draw_bounds, emitter_plan, shadow_plan, skin_table, transform,
-    union,
+    Surface, add_morphs_packed, draw_bounds, emitter_plan, morphs_move_any, shadow_plan,
+    skin_table, transform, union,
 };
 
 /// Floats a vertex: position 3, normal 3, uv 2, tangent 4, joints 4 (as u32), weights 4,
@@ -2285,9 +2285,8 @@ impl MeshGpu {
                 // its morphs blended here, sparse, into one offset a vertex (none when no target
                 // it names moves anything, or the frame's offsets would pass the binding limit)
                 let vertex_count = mesh.vertex_count as usize;
-                let morphed = draw.morphs.iter().any(|&(target, weight)| {
-                    weight != 0.0 && (target as usize) < mesh.morphs.len()
-                }) && morph_offsets.len() + vertex_count * 32 <= morph_offset_limit;
+                let morphed = morphs_move_any(&mesh.morphs, &draw.morphs)
+                    && morph_offsets.len() + vertex_count * 32 <= morph_offset_limit;
                 let morph_start = (morph_offsets.len() / 32) as u32;
                 if morphed {
                     let span = morph_offsets.len();

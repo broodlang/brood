@@ -266,6 +266,18 @@ pub fn add_morphs(
 /// little-endian bytes a vertex, the position's offset (3 f32 and a pad), then the normal's.
 /// Blended straight into the bytes it uploads, so a frame zeroes the draw's span once and
 /// touches only the vertices its targets move.
+/// Whether `morphs` move any vertex of this mesh: a target in `targets`, of some weight, that
+/// lists a vertex (a face's shape names every part of it, but most move only a few parts; a
+/// part it leaves still needs no offsets set aside).
+pub fn morphs_move_any(targets: &[Morph], morphs: &[(u32, f32)]) -> bool {
+    morphs.iter().any(|&(target, weight)| {
+        weight != 0.0
+            && targets
+                .get(target as usize)
+                .is_some_and(|morph| !morph.vertices.is_empty())
+    })
+}
+
 pub fn add_morphs_packed(targets: &[Morph], morphs: &[(u32, f32)], packed: &mut [u8]) {
     let mut add = |at: usize, amount: f32| {
         let bytes: &mut [u8; 4] = (&mut packed[at..at + 4]).try_into().expect("four bytes");
@@ -8044,6 +8056,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn morphs_that_list_no_vertex_here_move_nothing() {
+        // a face's smile names the ear too, but lists none of its vertices: no offsets for it
+        let moves = |vertices: Vec<u32>| Morph {
+            positions: vec![[0.0, 0.01, 0.0]; vertices.len()],
+            normals: vec![[0.0; 3]; vertices.len()],
+            vertices,
+        };
+        let targets = vec![moves(Vec::new()), moves(vec![2]), moves(Vec::new())];
+        assert!(!morphs_move_any(&targets, &[]));
+        assert!(
+            !morphs_move_any(&targets, &[(0, 1.0), (2, 0.5)]),
+            "empty targets"
+        );
+        assert!(!morphs_move_any(&targets, &[(1, 0.0)]), "no weight");
+        assert!(!morphs_move_any(&targets, &[(7, 1.0)]), "past the targets");
+        assert!(morphs_move_any(&targets, &[(0, 1.0), (1, 0.3)]));
+        // and what it says agrees with what is blended
+        let mut packed = vec![0u8; 3 * 32];
+        add_morphs_packed(&targets, &[(0, 1.0), (2, 0.5)], &mut packed);
+        assert!(packed.iter().all(|&byte| byte == 0));
     }
 
     #[test]
