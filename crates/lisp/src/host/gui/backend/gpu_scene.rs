@@ -4517,3 +4517,66 @@ fn a_thin_skin_lets_red_light_through_from_behind_and_a_thick_one_none_on_the_gp
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn a_point_under_a_blocker_the_sparse_search_steps_over_is_still_shaded_on_the_gpu() {
+    // ADR-867: a soft light at 45° (a size, so its penumbra is searched for), a blocker 4 mm square
+    // a centimetre over a floor whose shadow map has 2 mm texels, its shadow a centimetre aside: the
+    // 32-tap blocker search lies four texels out and more, so it stepped over the blocker, found
+    // none, and the floor in its shadow was drawn fully lit (its shadow gone: 212 against 212). Its
+    // core must be darker than the open floor by its penumbra's share (188 against 212 measured)
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 1.0));
+    let blocker = Arc::new(square(0.01, 0.002));
+    let mut light = Light::directional([0.7, -0.7, 0.0], [1.0, 1.0, 1.0]);
+    light.size = 0.3;
+    light.shadow = Some(Shadow {
+        resolution: 1024,
+        ..Shadow::default()
+    });
+    let mut scene = from_above(side);
+    // (6 cm across the picture, its middle under the blocker)
+    scene.view_proj = [
+        33.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -33.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    scene.lights = vec![light];
+    let matte = Material {
+        double_sided: true,
+        specular: 0.0,
+        color: [0.8, 0.8, 0.8, 1.0],
+        ..Material::default()
+    };
+    scene.draws = vec![
+        flat_draw(1, matte.clone(), 0.0),
+        flat_draw(
+            2,
+            Material {
+                cast_shadow: true,
+                ..matte
+            },
+            0.0,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor), (2, &blocker)], &[scene]) {
+        let pixels = &pictures[0];
+        // (the shadow a centimetre toward +x, its core 7 to 10 pixels right of the middle)
+        let beside = (38..42u32)
+            .map(|column| grey_at(pixels, side, column, 32))
+            .min()
+            .unwrap_or(255);
+        let open = grey_at(pixels, side, 60, 60);
+        eprintln!(
+            "{name}: the floor in the blocker's shadow {beside}, the open floor {open}; row {:?}",
+            (28..50u32)
+                .map(|column| grey_at(pixels, side, column, 32))
+                .collect::<Vec<_>>()
+        );
+        if beside * 100 > open * 93 {
+            failures.push(format!("{name}: the floor in the blocker's shadow is lit as the open floor: {beside} against {open}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
