@@ -121,6 +121,20 @@ pub const SKIN_PROFILE: [[f64; 4]; 6] = [
     [1.99, 0.358, 0.004, 0.0],
     [7.41, 0.078, 0.0, 0.0],
 ];
+/// How far each colour spreads under human skin, one deviation in millimetres (ADR-863): the
+/// square root of [`SKIN_PROFILE`]'s variances weighted by that channel's weights (red about 1.18,
+/// green 0.26, blue 0.16). The GPU blurs a skin's diffuse relief by it, colour by colour; its
+/// shader holds the same numbers as `SKIN_SPREAD_MM`.
+pub fn skin_spread_mm() -> [f32; 3] {
+    [1, 2, 3].map(|channel| {
+        let weight: f64 = SKIN_PROFILE.iter().map(|gaussian| gaussian[channel]).sum();
+        let variance: f64 = SKIN_PROFILE
+            .iter()
+            .map(|gaussian| gaussian[0] * gaussian[channel])
+            .sum();
+        (variance / weight).sqrt() as f32
+    })
+}
 /// The steps each Gaussian of the profile is integrated over when the skin table is built.
 const SKIN_INTEGRATION_STEPS: usize = 128;
 /// The shortest edge a mesh's curvature is read along, in its units: across a shorter one (two
@@ -319,8 +333,99 @@ pub struct Mesh {
     /// The carrying mesh's vertex count its pairs were made against (`:skin-vertex-count`): a draw
     /// carried by a mesh of another count is not carried.
     pub skin_vertex_count: Option<u32>,
+    /// How many of the mesh's units of surface one unit of its UVs spans at each vertex, the same
+    /// over each of its UV islands ([`uv_spans`], ADR-865): what lays a `:detail-size` tile at one
+    /// true size whatever room its layout gives each part.
+    pub uv_span: Vec<f32>,
     /// Where its vertices can be, for fitting a shadow map to a scene without posing them.
     pub bounds: MeshBounds,
+}
+
+/// How much surface one unit of a mesh's UVs spans on each of its UV islands, in the mesh's own
+/// units, at each vertex (ADR-865): the square root of the island's area over its area in the UV
+/// square. An island is what its triangles join: vertices one triangle shares, and vertices at one
+/// position with one UV (a hard edge's two sides lie on one island; a UV seam's do not). Each
+/// island is one number, so a tile laid at `uv × span / size` keeps its phase across the island and
+/// changes only at a UV seam, where the layout already parts. Zero on an island with no UV area.
+pub fn uv_spans(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Vec<f32> {
+    let count = positions.len();
+    let mut parent: Vec<u32> = (0..count as u32).collect();
+    fn root(parent: &mut [u32], vertex: u32) -> u32 {
+        let mut at = vertex;
+        while parent[at as usize] != at {
+            let up = parent[at as usize];
+            parent[at as usize] = parent[up as usize];
+            at = up;
+        }
+        at
+    }
+    fn join(parent: &mut [u32], one: u32, other: u32) {
+        let (one, other) = (root(parent, one), root(parent, other));
+        if one != other {
+            parent[one.max(other) as usize] = one.min(other);
+        }
+    }
+    let mut same_place: HashMap<([u32; 3], [u32; 2]), u32> = HashMap::with_capacity(count);
+    for vertex in 0..count {
+        let key = (
+            positions[vertex].map(f32::to_bits),
+            uvs.get(vertex)
+                .copied()
+                .unwrap_or([0.0; 2])
+                .map(f32::to_bits),
+        );
+        match same_place.get(&key) {
+            Some(&first) => join(&mut parent, first, vertex as u32),
+            None => {
+                same_place.insert(key, vertex as u32);
+            }
+        }
+    }
+    let triangles = indices.as_chunks::<3>().0;
+    for triangle in triangles {
+        if triangle.iter().any(|&vertex| vertex as usize >= count) {
+            continue;
+        }
+        join(&mut parent, triangle[0], triangle[1]);
+        join(&mut parent, triangle[0], triangle[2]);
+    }
+    // each island's area on the surface and in the UV square
+    let mut areas: HashMap<u32, (f64, f64)> = HashMap::new();
+    for triangle in triangles {
+        if triangle.iter().any(|&vertex| vertex as usize >= count) {
+            continue;
+        }
+        let [a, b, c] = triangle.map(|vertex| positions[vertex as usize].map(f64::from));
+        let across = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let along = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let normal = [
+            across[1] * along[2] - across[2] * along[1],
+            across[2] * along[0] - across[0] * along[2],
+            across[0] * along[1] - across[1] * along[0],
+        ];
+        let surface =
+            0.5 * (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        let [p, q, r] = triangle.map(|vertex| {
+            uvs.get(vertex as usize)
+                .copied()
+                .unwrap_or([0.0; 2])
+                .map(f64::from)
+        });
+        let layout = 0.5 * ((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])).abs();
+        let island = root(&mut parent, triangle[0]);
+        let entry = areas.entry(island).or_insert((0.0, 0.0));
+        entry.0 += surface;
+        entry.1 += layout;
+    }
+    (0..count as u32)
+        .map(|vertex| {
+            let island = root(&mut parent, vertex);
+            match areas.get(&island) {
+                Some(&(surface, layout)) if layout > 0.0 => (surface / layout).sqrt() as f32,
+                _ => 0.0,
+            }
+        })
+        .collect()
 }
 
 /// How sharply a mesh curves at each vertex: 1 over the radius of the surface there, in the
@@ -1049,6 +1154,12 @@ impl Mesh {
             triangles.sort_by(|a, b| curvature[a[0] as usize].total_cmp(&curvature[b[0] as usize]));
             triangles.into_iter().flatten().collect()
         };
+        // (each UV island's span, ADR-865: a strand mesh reads none)
+        let uv_span = if parts.strand.is_empty() {
+            uv_spans(&positions, &uvs, &indices)
+        } else {
+            Vec::new()
+        };
         Ok(Mesh {
             positions,
             normals,
@@ -1070,6 +1181,7 @@ impl Mesh {
             centres,
             skin_pairs,
             skin_vertex_count: parts.skin_vertex_count,
+            uv_span,
             bounds,
         })
     }
@@ -1258,6 +1370,11 @@ pub struct Material {
     pub regions: Option<u32>,
     /// How many times the detail tile repeats across the UV square, along u and along v.
     pub detail_scale: [f32; 2],
+    /// How large the detail tile is on the surface, in the mesh's units (`:detail-size`, ADR-865): laid
+    /// at that one size on every UV island by the mesh's [`Mesh::uv_span`] in place of
+    /// `detail_scale`'s repeats, whatever room its layout gives each part. None: `detail_scale`.
+    /// The GPU painter's alone: the CPU painter (frozen, ADR-818) reads `detail_scale`.
+    pub detail_size: Option<f32>,
     /// What the detail normal's slope is multiplied by: 0 none, 1 as baked.
     pub detail_strength: f32,
     /// How much of the cavity's damping the specular takes: 0 none, 1 all of it.
@@ -1414,6 +1531,7 @@ impl Default for Material {
             detail: None,
             regions: None,
             detail_scale: [1.0, 1.0],
+            detail_size: None,
             detail_strength: DEFAULT_DETAIL_STRENGTH,
             detail_cavity: DEFAULT_DETAIL_CAVITY,
             color: [1.0, 1.0, 1.0, 1.0],
@@ -10953,5 +11071,50 @@ mod tests {
         probed.probes = Some(probe_grid([2, 2, 2], |index| index as f32, false));
         let drawn = |seen: &Scene| rasterize(seen, &|_| Some(mesh.clone()), &|_| None).2;
         assert_eq!(drawn(&plain), drawn(&probed));
+    }
+
+    #[test]
+    fn each_uv_island_spans_its_own_surface_a_unit_of_uv() {
+        // ADR-865: two unit squares of surface, one laid on a quarter of the UV square (half a
+        // unit a side: a unit of UV spans two of surface), the other on a sixteenth (a quarter a
+        // side: four); a third square sharing the first's edge, its positions and UVs, joins its
+        // island; a vertex no triangle uses spans nothing
+        let square = |x: f32, uv: [f32; 2], size: f32| {
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+                .map(|[a, b]| ([x + a, 0.0, b], [uv[0] + a * size, uv[1] + b * size]))
+        };
+        let mut positions = Vec::new();
+        let mut uvs = Vec::new();
+        let mut indices = Vec::new();
+        for corners in [
+            square(0.0, [0.0, 0.0], 0.5),
+            square(5.0, [0.6, 0.6], 0.25),
+            square(1.0, [0.5, 0.0], 0.5),
+        ] {
+            let first = positions.len() as u32;
+            for (position, uv) in corners {
+                positions.push(position);
+                uvs.push(uv);
+            }
+            indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+        }
+        positions.push([9.0, 9.0, 9.0]);
+        uvs.push([0.9, 0.9]);
+        let spans = uv_spans(&positions, &uvs, &indices);
+        let near = |value: f32, wanted: f32| (value - wanted).abs() < 1e-4;
+        assert!(spans[0..4].iter().all(|&span| near(span, 2.0)), "{spans:?}");
+        assert!(spans[4..8].iter().all(|&span| near(span, 4.0)), "{spans:?}");
+        assert!(
+            spans[8..12].iter().all(|&span| near(span, 2.0)),
+            "{spans:?}"
+        );
+        assert_eq!(spans[12], 0.0);
+        // the colours' spreads under skin: the profile's, red widest (ADR-863)
+        let [red, green, blue] = skin_spread_mm();
+        assert!(
+            (red - 1.176).abs() < 1e-3
+                && (green - 0.261).abs() < 1e-3
+                && (blue - 0.157).abs() < 1e-3
+        );
     }
 }
