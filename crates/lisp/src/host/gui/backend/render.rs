@@ -352,6 +352,7 @@ impl CpuTexture {
     pub(super) fn new(w: u32, h: u32, rgba: Vec<u8>, filter: TextureFilter) -> CpuTexture {
         let mips = match filter {
             TextureFilter::Smooth => crate::host::gui::mesh::mip_chain(&rgba, w, h, None),
+            TextureFilter::Colour => crate::host::gui::mesh::colour_mip_chain(&rgba, w, h),
             TextureFilter::Coverage => crate::host::gui::mesh::mip_chain(
                 &rgba,
                 w,
