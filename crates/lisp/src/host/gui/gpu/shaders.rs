@@ -742,7 +742,7 @@ struct SceneU {
 struct DrawU {
     model: mat4x4<f32>,
     color: vec4<f32>,
-    skin: vec4<f32>,            // a `:skin` surface: its curvature (1 / mesh units) to 1 / mm, times `:scatter`; the `:coat`'s strength, its roughness
+    skin: vec4<f32>,            // a `:skin` surface: its curvature (1 / mesh units) to 1 / mm, times `:scatter`; the `:coat`'s strength, its roughness; the detail tile's repeats a unit of surface (1 / `:detail-size`, ADR-865; 0: `detail.xy`)
     material: vec4<f32>,        // roughness, specular, z by texture bit 512: a `:fibres` surface's `:density`, any other's `:see-through` (ADR-842); cutoff
     lobes: vec4<f32>,           // roughness times a, times b, mix of a, F0
     flags: vec4<u32>,           // surface, texture bits (`scenes::texture_bits`), palette offset, skinned
@@ -922,9 +922,9 @@ fn contact_within(slot: u32, point: vec3<f32>) -> f32 {
     return smoothstep(0.0, WITHIN_BAND, dot(within.xyz, point) - within.w);
 }
 
-// a mesh's vertex `index` read from its vertex buffer as storage (`VERTEX_FLOATS` 28 a vertex)
+// a mesh's vertex `index` read from its vertex buffer as storage (`VERTEX_FLOATS` 43 a vertex)
 fn vertex_at(index: u32) -> VertexIn {
-    let at = index * 42u;
+    let at = index * 43u;
     var input: VertexIn;
     input.index = index;
     input.position = vec3<f32>(mesh_vertices[at], mesh_vertices[at + 1u], mesh_vertices[at + 2u]);
@@ -940,6 +940,7 @@ fn vertex_at(index: u32) -> VertexIn {
     input.standoff = mesh_vertices[at + 27u];
     input.joints1 = vec4<u32>(bitcast<u32>(mesh_vertices[at + 28u]), bitcast<u32>(mesh_vertices[at + 29u]), bitcast<u32>(mesh_vertices[at + 30u]), bitcast<u32>(mesh_vertices[at + 31u]));
     input.weights1 = vec4<f32>(mesh_vertices[at + 32u], mesh_vertices[at + 33u], mesh_vertices[at + 34u], mesh_vertices[at + 35u]);
+    input.uv_span = mesh_vertices[at + 42u];
     return input;
 }
 
@@ -950,7 +951,7 @@ const POSED_STRIDE: u32 = 5u;
 // the skin vertex `index` of a garment's vertex lies on (ADR-846): its three skin vertices, as
 // indices into the carrying draw's mesh, and their barycentric weights; words 36 … 41 of the vertex
 fn carried_skin(index: u32) -> array<vec4<f32>, 2> {
-    let at = index * 42u + 36u;
+    let at = index * 43u + 36u;
     return array<vec4<f32>, 2>(
         vec4<f32>(mesh_vertices[at], mesh_vertices[at + 1u], mesh_vertices[at + 2u], 0.0),
         vec4<f32>(mesh_vertices[at + 3u], mesh_vertices[at + 4u], mesh_vertices[at + 5u], 0.0));
@@ -1616,6 +1617,17 @@ var<private> region: vec4<f32> = vec4<f32>(-1.0, 1.0, 1.0, 1.0);
 // 10 the first light's shadow), 0 the picture; and the first light's shadow, kept for 10
 var<private> shown: u32 = 0u;
 var<private> shown_shadow: f32 = 1.0;
+// a skin's diffuse normals by colour (ADR-863): red, green and blue each its relief blurred as far
+// as that colour travels under the skin; `split_diffuse` false: every channel the one
+// `diffuse_normal` `shade` is given
+var<private> split_diffuse: bool = false;
+var<private> diffuse_channels: array<vec3<f32>, 3>;
+// `mesh::skin_spread_mm`: how far each colour spreads under human skin, one deviation (mm), the
+// skin profile's six Gaussians' variances weighted by that channel's weights (ADR-863)
+const SKIN_SPREAD_MM: vec3<f32> = vec3<f32>(1.1759542, 0.2610161, 0.1573919);
+// a box filter as wide as this many deviations has a Gaussian's variance (√12): how far a texture's
+// footprint is widened for a spread
+const SPREAD_TO_FOOTPRINT: f32 = 3.4641016;
 
 // the roughness a surface is lit with: a skin region's where its map gives one, else the material's
 fn surface_roughness() -> f32 {
@@ -1661,6 +1673,8 @@ struct VertexIn {
     // for a mesh that gives four)
     @location(11) joints1: vec4<u32>,
     @location(12) weights1: vec4<f32>,
+    // how much surface a unit of its UVs spans on its UV island (ADR-865; 0: none given)
+    @location(13) uv_span: f32,
 };
 
 // influence `slot` (0 … 7) of a vertex: its first four joints, then its second four (ADR-845)
@@ -1701,6 +1715,9 @@ struct VertexOut {
     // its position in the mesh as it was made, before any morph, skinning or press: what a
     // garment's live stretch is measured against (`:show-stretch`, ADR-842)
     @location(11) made: vec3<f32>,
+    // how much surface a unit of its UVs spans on its UV island (ADR-865): what lays a
+    // `:detail-size` tile at one true size
+    @location(12) uv_span: f32,
 };
 
 // the garment's stretch at this fragment (ADR-840, `:stretch-from-uv2`: its second UV set holds
@@ -1733,7 +1750,17 @@ fn knit_alpha(fragment: VertexOut) -> f32 {
 // where the detail tile is read: its repeats over the UVs, and on a stretched garment opened
 // along each axis by the stretch, so the knit's loops grow as the cloth is pulled (ADR-840)
 fn detail_uv(fragment: VertexOut) -> vec2<f32> {
-    return fragment.uv * draw.detail.xy / fabric_stretch(fragment);
+    return fragment.uv * detail_repeats(fragment) / fabric_stretch(fragment);
+}
+
+// how many times the detail tile repeats across the UV square here: a `:detail-size`'s, its UV
+// island's span over that size (ADR-865: `skin.w` is 1 / the size), so the tile is one true size
+// on every island; else the material's `:detail-scale`
+fn detail_repeats(fragment: VertexOut) -> vec2<f32> {
+    if (draw.skin.w > 0.0) {
+        return vec2<f32>(fragment.uv_span * draw.skin.w);
+    }
+    return draw.detail.xy;
 }
 
 // a garment's stretch shown (`:show-stretch`, texture bit 32768, ADR-842): its cloth's principal
@@ -1918,6 +1945,7 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
     out.uv = input.uv;
     out.uv2 = input.uv2;
     out.made = input.position;
+    out.uv_span = input.uv_span;
     out.tangent = vec4<f32>((posed.matrix * vec4<f32>(input.tangent.xyz, 0.0)).xyz, input.tangent.w);
     out.curvature = input.curvature;
     out.eye_centre = vec4<f32>(0.0);
@@ -2909,6 +2937,56 @@ fn caster_within_reach(at: u32, world: vec3<f32>) -> bool {
 // a light's unshadowed share of a skin point's light (ADR-837): what reaches it, by its colour
 // and the skin's own response to it (`skin_diffuse`, which still lights past the terminator, so
 // not a bare cosine: cut at n·l ≤ 0 the shading moved 60 levels). The contact march runs only for
+// `mesh::SKIN_PROFILE` (ADR-794): each Gaussian's variance (mm²) and its red, green and blue weights
+const SKIN_PROFILE_VARIANCES: array<f32, 6> = array<f32, 6>(0.0064, 0.0484, 0.187, 0.567, 1.99, 7.41);
+const SKIN_PROFILE_WEIGHTS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+    vec3<f32>(0.233, 0.455, 0.649), vec3<f32>(0.1, 0.336, 0.344), vec3<f32>(0.118, 0.198, 0.0),
+    vec3<f32>(0.113, 0.007, 0.007), vec3<f32>(0.358, 0.004, 0.0), vec3<f32>(0.078, 0.0, 0.0));
+
+// ADR-864: the light that comes through a skin from behind (Jimenez, Whelan, Sundstedt and
+// Gutierrez 2010, "Real-time realistic skin translucency"): how far it travelled inside is the
+// distance from where the light's shadow map says it entered the body to this point; what is left
+// of each colour after so far is the profile's transmittance, Σ wᵢ e^(−d²/vᵢ) (d in millimetres over
+// `:scatter` and the region's thickness), and it falls on the skin's back as much as the skin faces
+// away from the light. An ear's rim or a nostril's wing, two or three millimetres through, glows red
+// against a light behind it; a hand or a body in the way is centimetres through and passes nothing.
+// The entry is the mean of the four nearest map texels that lie before the point (a texel past it,
+// off a silhouette's edge, is no entry; none: nothing comes through). Lights with a shadow map only
+fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>) -> vec3<f32> {
+    let behind = -dot(surface_normal, to_light);
+    if (behind <= 0.0 || draw.skin.x <= 0.0 || light.shadow.z == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let view_index = light_view(light, world);
+    let view = scene.shadows[view_index];
+    let perspective = view.map.w > 0.5;
+    let projected = project_into(view, world);
+    if (!projected.inside) {
+        return vec3<f32>(0.0);
+    }
+    let here = view_distance(view, perspective, projected.depth);
+    let corner = floor(projected.at - vec2<f32>(0.5));
+    var entered = 0.0;
+    var entries = 0.0;
+    for (var tap = 0u; tap < 4u; tap = tap + 1u) {
+        let at = corner + vec2<f32>(f32(tap & 1u), f32(tap >> 1u));
+        let entry = view_distance(view, perspective, stored_depth(view_index, at));
+        if (entry < here) {
+            entered = entered + entry;
+            entries = entries + 1.0;
+        }
+    }
+    if (entries == 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let travelled = (here - entered / entries) / (draw.skin.x * region.y);
+    var left = vec3<f32>(0.0);
+    for (var gaussian = 0u; gaussian < 6u; gaussian = gaussian + 1u) {
+        left = left + SKIN_PROFILE_WEIGHTS[gaussian] * exp(-travelled * travelled / SKIN_PROFILE_VARIANCES[gaussian]);
+    }
+    return left * behind;
+}
+
 // a light whose share is at least `CONTACT_SHARE` of the brightest light's there: a dimmer light's
 // contact shade changes the pixel by at most that share of it (2 %: within two levels of her skin)
 const CONTACT_SHARE: f32 = 0.02;
@@ -3012,6 +3090,32 @@ fn skin_diffuse(facing: f32, curvature: f32) -> vec3<f32> {
     let upper = upper_left + (upper_right - upper_left) * across_share;
     let lower = lower_left + (lower_right - lower_left) * across_share;
     return upper + (lower - upper) * down_share;
+}
+
+// how far each colour's diffuse normal faces `toward` (ADR-863): its own where a skin's diffuse is
+// split by colour, else `single`'s for all three
+fn channel_facings(single: vec3<f32>, toward: vec3<f32>) -> vec3<f32> {
+    if (split_diffuse) {
+        return vec3<f32>(dot(diffuse_channels[0], toward), dot(diffuse_channels[1], toward), dot(diffuse_channels[2], toward));
+    }
+    return vec3<f32>(dot(single, toward));
+}
+
+// `skin_diffuse` for each colour at its own facing (ADR-863): red read at red's, and so on
+fn skin_diffuse_by_channel(facings: vec3<f32>, curvature: f32) -> vec3<f32> {
+    if (facings.x == facings.y && facings.y == facings.z) {
+        return skin_diffuse(facings.x, curvature);
+    }
+    return vec3<f32>(skin_diffuse(facings.x, curvature).r, skin_diffuse(facings.y, curvature).g, skin_diffuse(facings.z, curvature).b);
+}
+
+// the ambient a diffuse surface takes (ADR-863): each colour by its own normal where a skin's
+// diffuse is split by colour
+fn diffuse_ambient(here: AmbientLight, single: vec3<f32>) -> vec3<f32> {
+    if (split_diffuse) {
+        return vec3<f32>(ambient(here, diffuse_channels[0]).r, ambient(here, diffuse_channels[1]).g, ambient(here, diffuse_channels[2]).b);
+    }
+    return ambient(here, single);
 }
 
 // `mesh::DETAIL_FLAT`: the byte 128, a detail texel that does not tilt
@@ -3328,7 +3432,7 @@ fn has_sheen() -> bool {
 fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>) -> vec3<f32> {
     // the ambient light where it stands: the scene's, or its probes' (ADR-861)
     let here = ambient_here(world, surface_normal);
-    var out = base * ambient(here, diffuse_normal) * occlusion;
+    var out = base * diffuse_ambient(here, diffuse_normal) * occlusion;
     if (shown >= 5u) {
         // (a specular term alone: no ambient diffuse under it)
         out = vec3<f32>(0.0);
@@ -3336,7 +3440,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // what the occlusion took away given back in part by the surroundings' colour (ADR-831):
     // inside her mouth the gums' red, so a shadowed tooth goes dim and warm, not grey
     if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 0.5) {
-        out = base * ambient(here, diffuse_normal) * bounced_occlusion(occlusion, draw.sheen.rgb);
+        out = base * diffuse_ambient(here, diffuse_normal) * bounced_occlusion(occlusion, draw.sheen.rgb);
     }
     // a cloth's sheen (ADR-836): the base layer under it scaled down by what the sheen takes, and
     // the ambient's share of the sheen itself
@@ -3514,14 +3618,22 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // the CPU's: the light under the skin in place of Lambert's; toward the terminator
             // what the scattering moved takes the light's shadow looked up just off the skin
             // (`mesh::SCATTER_LIFT`), clear of the body's own shadow there but not of a hand's or
-            // an arm's (ADR-815: unshadowed, the red wrap shone in a cast shadow)
+            // an arm's (ADR-815: unshadowed, the red wrap shone in a cast shadow). Each colour at
+            // its own normal's facing where a skin's diffuse is split by colour (ADR-863)
+            let facings = channel_facings(diffuse_normal, falling);
+            let lamberts = max(facings, vec3<f32>(0.0));
+            diffuse = lamberts * seen;
             var lifted = seen;
             if (light.shadow.z > 0u && facing < 0.3) {
                 lifted = contact * shadow_visibility(light, world + surface_normal * (SCATTER_LIFT * 1000.0 * draw.skin.x * region.y), surface_normal, arrival.to_light, turn);
             }
             let scattered_seen = mix(lifted, seen, smoothstep(0.0, 0.3, facing));
-            let scattered = skin_diffuse(facing, curvature * draw.skin.x * region.y);
-            diffuse = diffuse + (scattered - vec3<f32>(lambert)) * scattered_seen;
+            let scattered = skin_diffuse_by_channel(facings, curvature * draw.skin.x * region.y);
+            diffuse = diffuse + (scattered - lamberts) * scattered_seen;
+            // (and what comes through it from behind, ADR-864: its own shadow is the light's way in)
+            if (draw.flags.x == 0u) {
+                diffuse = diffuse + skin_through(light, world, surface_normal, to_light);
+            }
         }
         var lit = base * diffuse + vec3<f32>(specular * seen);
         if (slot == 0u) {
@@ -3789,16 +3901,17 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     }
     // her expression's wrinkles (ADR-817, the CPU's `fill_triangle`): the compress and stretch
     // maps' tilts by the zones' masks and weights, laid over the rest
+    var wrinkle = vec2<f32>(0.0);
     if ((draw.flags.y & 1024u) != 0u) {
         // (read at their own size, `:data`, by the UV set they name: `clamp_info.y` 1 the second)
         let at = select(fragment.uv, fragment.uv2, draw.clamp_info.y > 0.5);
-        let tilt = wrinkle_tilt(
+        wrinkle = wrinkle_tilt(
             textureSampleLevel(wrinkle_compress, texture_sampler, at, 0.0),
             textureSampleLevel(wrinkle_stretch, texture_sampler, at, 0.0),
             textureSampleLevel(wrinkle_mask_first, texture_sampler, at, 0.0),
             textureSampleLevel(wrinkle_mask_second, texture_sampler, at, 0.0));
-        if (tilt.x != 0.0 || tilt.y != 0.0) {
-            local = detail_normal(local, tilt, 1.0);
+        if (wrinkle.x != 0.0 || wrinkle.y != 0.0) {
+            local = detail_normal(local, wrinkle, 1.0);
             framed = true;
         }
     }
@@ -3820,6 +3933,38 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
             sign = select(1.0, -1.0, measured < 0.0);
         }
         normal = safe_normalize(tangent * local.x + sign * bitangent * local.y + normal * local.z);
+        // a skin's diffuse light falls on its relief as the light under it has blurred it
+        // (ADR-863): each colour's normal read from the normal map and the detail tile with their
+        // footprint widened to how far that colour spreads under the skin (red about a millimetre
+        // and a fifth, blue a sixth of one: `SKIN_SPREAD_MM`, times `:scatter` and the region's
+        // thickness), so pores and fine relief shade the diffuse as soft as real skin and only the
+        // reflections, which leave from the surface, keep them sharp. A footprint already wider
+        // than the spread (skin far off) reads the same texels as the sharp normal
+        if (draw.flags.x == 0u && draw.skin.x > 0.0) {
+            let footprint = max(max(length(world_dx), length(world_dy)), 1e-12);
+            let detail_dx = uv_dx * detail_repeats(fragment);
+            let detail_dy = uv_dy * detail_repeats(fragment);
+            for (var channel = 0u; channel < 3u; channel = channel + 1u) {
+                let spread = SKIN_SPREAD_MM[channel] * draw.skin.x * region.y;
+                let widen = max(1.0, SPREAD_TO_FOOTPRINT * spread / footprint);
+                var blurred = vec3<f32>(0.0, 0.0, 1.0);
+                if ((draw.flags.y & 4u) != 0u) {
+                    blurred = straight(textureSampleGrad(normal_texture, texture_sampler, fragment.uv, uv_dx * widen, uv_dy * widen), (draw.flags.y & 8u) != 0u).rgb * 2.0 - vec3<f32>(1.0);
+                }
+                if ((draw.flags.y & 256u) != 0u) {
+                    let tilt = detail_tilt(straight(textureSampleGrad(detail_texture, texture_sampler, detail_uv(fragment), detail_dx * widen, detail_dy * widen), (draw.flags.y & 128u) != 0u));
+                    if (tilt.x != 0.0 || tilt.y != 0.0) {
+                        blurred = detail_normal(blurred, tilt, draw.detail.z * region.z);
+                    }
+                }
+                // (an expression's wrinkles are folds wider than any spread: laid on whole)
+                if (wrinkle.x != 0.0 || wrinkle.y != 0.0) {
+                    blurred = detail_normal(blurred, wrinkle, 1.0);
+                }
+                diffuse_channels[channel] = safe_normalize(tangent * blurred.x + sign * bitangent * blurred.y + surface_normal * blurred.z);
+            }
+            split_diffuse = true;
+        }
     }
     let view = safe_normalize(scene.eye.xyz - fragment.world);
     // an eye (ADR-796), as the CPU's `fill_triangle`: under the cornea the texture is read where
@@ -3827,6 +3972,10 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // cornea's; the light still falls on the surface's own normal
     var curvature = fragment.curvature;
     var diffuse_normal = normal;
+    if (split_diffuse) {
+        // (what asks one diffuse normal, the contact march's brightest light, takes green's)
+        diffuse_normal = diffuse_channels[1];
+    }
     var under_cornea = vec4<f32>(0.0);
     var mirror_surface = surface_normal;
     if (draw.flags.x == 6u && draw.eye_centres[0].w > 0.0) {

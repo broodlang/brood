@@ -165,6 +165,14 @@ fn the_casters_pyramid_texels_read_cover_the_whole_reach() {
 fn the_mesh_shader_validates() {
     // ADR-786: the WGSL twin of `host::gui::mesh`'s shading model, checked without a device
     validate_wgsl(MESH_SRC, wgpu::naga::valid::Capabilities::default());
+    // ADR-863: the colours' spreads under the skin are the profile's, as `mesh::skin_spread_mm`
+    let [red, green, blue] = crate::host::gui::mesh::skin_spread_mm();
+    assert!(
+        MESH_SRC.contains(&format!(
+            "const SKIN_SPREAD_MM: vec3<f32> = vec3<f32>({red:.7}, {green:.7}, {blue:.7});"
+        )),
+        "the shader's SKIN_SPREAD_MM is not the profile's ({red:.7}, {green:.7}, {blue:.7})"
+    );
     // ADR-788: the scene uniform holds as many lights and shadow views as the CPU plans, and
     // `scene_uniform` packs exactly the struct the shader declares
     use crate::host::gui::mesh::{MAX_LIGHTS, MAX_SHADOW_VIEWS};
@@ -237,11 +245,11 @@ fn the_mesh_shader_validates() {
     );
     assert_eq!(
         scenes::VERTEX_FLOATS,
-        42,
-        "a vertex carries its curvature, its centre of rotation, its second UV set, its lag weight, its standoff, its second four joints and weights (ADR-845) and the skin it lies on (ADR-846)"
+        43,
+        "a vertex carries its curvature, its centre of rotation, its second UV set, its lag weight, its standoff, its second four joints and weights (ADR-845), the skin it lies on (ADR-846) and its UV island's span (ADR-865)"
     );
     assert!(
-        MESH_SRC.contains("let at = index * 42u;"),
+        MESH_SRC.contains("let at = index * 43u;"),
         "the shader reads a vertex at the stride it is packed"
     );
     assert!(MESH_SRC.contains("@location(6) curvature: f32"));
