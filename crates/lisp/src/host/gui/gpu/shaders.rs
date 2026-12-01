@@ -2337,6 +2337,17 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
     if (size > 0.0) {
         var blockers = 0.0;
         var found = 0u;
+        // the search's own centre first, the four texels round the point (ADR-867): the disc's
+        // nearest tap lies an eighth of its radius out (four texels at 32), and a blocker narrower
+        // than that right over the point was never found
+        let centre = floor(projected.at - vec2<f32>(0.5));
+        for (var corner = 0u; corner < 4u; corner = corner + 1u) {
+            let stored = stored_depth(view_index, centre + vec2<f32>(f32(corner & 1u), f32(corner >> 1u)));
+            if (stored < depth) {
+                blockers = blockers + view_distance(view, perspective, stored);
+                found = found + 1u;
+            }
+        }
         for (var index = 0u; index < 32u; index = index + 1u) {
             let offset = disc_tap(index, turn) * softness;
             let stored = stored_depth(view_index, floor(projected.at + offset));
@@ -2345,8 +2356,12 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
                 found = found + 1u;
             }
         }
+        // none of the 32 found a blocker: the disc is sparse (a tap every few texels at its rim), so
+        // that is no proof of light, and a point in the shade of a thin edge the taps stepped over was
+        // drawn fully lit, a speck at random pixels as the taps turn (ADR-867): the smallest filter,
+        // round the point itself, says how lit it is
         if (found == 0u) {
-            return 1.0;
+            return shadow_sample(view_index, point);
         }
         let blocker = blockers / f32(found);
         let receiver = view_distance(view, perspective, depth);
