@@ -2970,7 +2970,7 @@ const SKIN_PROFILE_WEIGHTS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
 // against a light behind it; a hand or a body in the way is centimetres through and passes nothing.
 // The entry is the mean of the four nearest map texels that lie before the point (a texel past it,
 // off a silhouette's edge, is no entry; none: nothing comes through). Lights with a shadow map only
-fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>) -> vec3<f32> {
+fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> vec3<f32> {
     let behind = -dot(surface_normal, to_light);
     if (behind <= 0.0 || draw.skin.x <= 0.0 || light.shadow.z == 0u) {
         return vec3<f32>(0.0);
@@ -3002,7 +3002,10 @@ fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_li
     for (var gaussian = 0u; gaussian < 6u; gaussian = gaussian + 1u) {
         left = left + SKIN_PROFILE_WEIGHTS[gaussian] * exp(-travelled * travelled / SKIN_PROFILE_VARIANCES[gaussian]);
     }
-    return left * behind;
+    // (and what her `:fibres` hair lets through on the light's way in, as every light on skin takes
+    // it, ADR-827: the depth maps hold what is opaque only, so an ear under her hair, lit from
+    // behind, glowed as though no hair lay over it)
+    return left * behind * hair_transmittance(light, view_index, world, turn);
 }
 
 // a light whose share is at least `CONTACT_SHARE` of the brightest light's there: a dimmer light's
@@ -3650,7 +3653,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             diffuse = diffuse + (scattered - lamberts) * scattered_seen;
             // (and what comes through it from behind, ADR-864: its own shadow is the light's way in)
             if (draw.flags.x == 0u) {
-                diffuse = diffuse + skin_through(light, world, surface_normal, to_light);
+                diffuse = diffuse + skin_through(light, world, surface_normal, to_light, turn);
             }
         }
         var lit = base * diffuse + vec3<f32>(specular * seen);
