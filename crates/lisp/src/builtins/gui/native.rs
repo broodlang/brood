@@ -362,8 +362,9 @@ pub(in crate::builtins) fn gui_texture(args: &[Value], _: EnvId, heap: &mut Heap
     Ok(Value::nil())
 }
 
-/// A texture's sampling filter from its keyword: `:nearest`, `:smooth` (ADR-783) or `:coverage`
-/// (smooth, its mips keeping their coverage). Anything else is a clean error naming them, never
+/// A texture's sampling filter from its keyword: `:nearest`, `:smooth` (ADR-783), `:coverage`
+/// (smooth, its mips keeping their coverage), `:colour` (smooth, its mips averaged in linear
+/// light, ADR-868) or `:data`. Anything else is a clean error naming them, never
 /// a silent nearest.
 fn texture_filter(heap: &Heap, given: Value) -> Result<crate::host::gui::TextureFilter, LispError> {
     use crate::host::gui::TextureFilter;
@@ -377,11 +378,14 @@ fn texture_filter(heap: &Heap, given: Value) -> Result<crate::host::gui::Texture
         Value::Keyword(name) if value::symbol_name_ref(name) == "coverage" => {
             Ok(TextureFilter::Coverage)
         }
+        Value::Keyword(name) if value::symbol_name_ref(name) == "colour" => {
+            Ok(TextureFilter::Colour)
+        }
         Value::Keyword(name) if value::symbol_name_ref(name) == "data" => Ok(TextureFilter::Data),
         other => Err(LispError::wrong_type(
             heap,
             "%gui-texture",
-            "a filter, :nearest, :smooth, :coverage or :data",
+            "a filter, :nearest, :smooth, :coverage, :colour or :data",
             other,
         )),
     }

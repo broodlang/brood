@@ -2262,7 +2262,10 @@ impl MeshGpu {
                             .regions
                             .and_then(|handle| textures.get(&handle))
                             .is_some_and(|texture| {
-                                matches!(texture.filter, TextureFilter::Smooth | TextureFilter::Coverage)
+                                matches!(
+                                    texture.filter,
+                                    TextureFilter::Smooth | TextureFilter::Coverage | TextureFilter::Colour
+                                )
                             })
                     {
                         4096

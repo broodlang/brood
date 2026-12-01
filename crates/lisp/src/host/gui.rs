@@ -1569,6 +1569,11 @@ pub enum TextureFilter {
     Nearest,
     Smooth,
     Coverage,
+    /// `Smooth` for a picture's colour (ADR-868): its mip levels averaged in linear light, each
+    /// texel decoded from sRGB, averaged, encoded again, so dark freckles and fine marks seen small
+    /// keep their share of the light instead of darkening it (an average of encoded values is
+    /// darker than the light it stands for).
+    Colour,
     /// Numbers, not a picture (ADR-817: wrinkle maps and zone masks): sampled bilinear at its own
     /// size, every channel raw, its alpha a fourth number like the others, never premultiplied
     /// (a mask's zone in red must survive an alpha of 0).

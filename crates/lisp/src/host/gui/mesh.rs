@@ -4617,6 +4617,37 @@ pub struct MipLevel {
 /// keep their density with distance instead of averaging into a faint, uniform sheet. Both
 /// painters sample these levels (the GPU target uploads them; ADR-786).
 pub fn mip_chain(rgba: &[u8], w: u32, h: u32, coverage: Option<f32>) -> Vec<MipLevel> {
+    mip_levels(rgba, w, h, coverage, false)
+}
+
+/// The mip chain of a picture's colour (`:colour`, ADR-868): as [`mip_chain`], each level's
+/// colour averaged in linear light (decoded from sRGB, weighted by alpha, encoded again).
+pub fn colour_mip_chain(rgba: &[u8], w: u32, h: u32) -> Vec<MipLevel> {
+    mip_levels(rgba, w, h, None, true)
+}
+
+fn mip_levels(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    coverage: Option<f32>,
+    linear_light: bool,
+) -> Vec<MipLevel> {
+    // (a byte decoded to light, and light encoded to the nearest byte, for a colour's levels)
+    let decode = |byte: u8| -> f32 {
+        if linear_light {
+            srgb_to_linear(f32::from(byte) / 255.0) * 255.0
+        } else {
+            f32::from(byte)
+        }
+    };
+    let encode = |value: f32| -> f32 {
+        if linear_light {
+            linear_to_srgb((value / 255.0).clamp(0.0, 1.0)) * 255.0
+        } else {
+            value
+        }
+    };
     let mut levels: Vec<MipLevel> = Vec::new();
     let (mut width, mut height) = (w as usize, h as usize);
     if rgba.len() < width * height * 4 {
@@ -4649,7 +4680,7 @@ pub fn mip_chain(rgba: &[u8], w: u32, h: u32, coverage: Option<f32>) -> Vec<MipL
                     let start = (source_row * width + source_column) * 4;
                     let alpha = f32::from(above[start + 3]) / 255.0;
                     for channel in 0..3 {
-                        sum[channel] += f32::from(above[start + channel]) * alpha;
+                        sum[channel] += decode(above[start + channel]) * alpha;
                     }
                     sum[3] += alpha;
                 }
@@ -4657,7 +4688,7 @@ pub fn mip_chain(rgba: &[u8], w: u32, h: u32, coverage: Option<f32>) -> Vec<MipL
                 if sum[3] > 1e-6 {
                     for channel in 0..3 {
                         out[start + channel] =
-                            (sum[channel] / sum[3]).round().clamp(0.0, 255.0) as u8;
+                            encode(sum[channel] / sum[3]).round().clamp(0.0, 255.0) as u8;
                     }
                 }
                 out[start + 3] = (sum[3] / 4.0 * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -11115,6 +11146,23 @@ mod tests {
             (red - 1.176).abs() < 1e-3
                 && (green - 0.261).abs() < 1e-3
                 && (blue - 0.157).abs() < 1e-3
+        );
+    }
+
+    #[test]
+    fn a_colour_textures_mips_average_its_light_not_its_bytes() {
+        // ADR-868: black and white texels side by side, seen small, are half the light: sRGB 188,
+        // not the byte average 128 a smooth texture's mips keep (the darker grey a freckled skin
+        // turned at a distance); alpha and a uniform colour come through unchanged
+        let rgba = [0u8, 0, 0, 255, 255, 255, 255, 255].repeat(2);
+        let smooth = mip_chain(&rgba, 2, 2, None);
+        let colour = colour_mip_chain(&rgba, 2, 2);
+        assert_eq!(smooth[0].rgba[0], 128);
+        assert_eq!(colour[0].rgba[0..4], [188, 188, 188, 255]);
+        let flat = [90u8, 140, 200, 255].repeat(4);
+        assert_eq!(
+            colour_mip_chain(&flat, 2, 2)[0].rgba,
+            vec![90, 140, 200, 255]
         );
     }
 }
