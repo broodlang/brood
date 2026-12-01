@@ -2045,6 +2045,18 @@ fn scene_spec(
                 }
             },
         };
+        material.detail_size = match get(material_map, "detail-size") {
+            None | Some(Value::Nil) => None,
+            Some(given) if is_number(given) && num(given) > 0.0 && num(given).is_finite() => {
+                Some(num(given))
+            }
+            Some(given) => {
+                return Err(format!(
+                    "a material's :detail-size is how large its :detail tile is on the surface, in the mesh's units, a number above 0, not {}",
+                    crate::syntax::printer::print(heap, given)
+                ));
+            }
+        };
         let within = |key: &str, most: f32, what: &str| -> Result<Option<f32>, String> {
             match get(material_map, key) {
                 None | Some(Value::Nil) => Ok(None),
@@ -5592,6 +5604,15 @@ mod gui_scene_light_tests {
         refused("{:detail 7 :detail-scale [60 0]}", scale);
         refused("{:detail 7 :detail-scale [60 60 60]}", scale);
         refused("{:detail 7 :detail-scale :fine}", scale);
+        // ADR-865: a tile's true size, in the mesh's units, in place of its repeats
+        let sized =
+            scene_with("[]", "{:surface :skin :detail 7 :detail-size 0.0085}").expect("a scene");
+        assert_eq!(sized.draws[0].material.detail_size, Some(0.0085));
+        assert_eq!(bare.draws[0].material.detail_size, None);
+        let size = ":detail-size is how large its :detail tile is on the surface";
+        refused("{:detail 7 :detail-size 0}", size);
+        refused("{:detail 7 :detail-size -0.01}", size);
+        refused("{:detail 7 :detail-size [0.01 0.01]}", size);
         let strength = ":detail-strength is what its :detail normal's slope is multiplied by";
         refused("{:detail 7 :detail-strength -0.5}", strength);
         refused("{:detail 7 :detail-strength 17}", strength);

@@ -15,7 +15,7 @@ use crate::host::gui::mesh::{
 
 /// Floats a vertex: position 3, normal 3, uv 2, tangent 4, joints 4 (as u32), weights 4,
 /// curvature 1.
-pub(super) const VERTEX_FLOATS: usize = 42;
+pub(super) const VERTEX_FLOATS: usize = 43;
 /// A posed vertex in a scene's posed buffer: five vec4 (place, normal, tangent as the contact
 /// passes leave them; place and normal as skinned, ADR-846), `POSED_STRIDE` in `MESH_SRC`.
 pub(super) const POSED_BYTES: u64 = 80;
@@ -834,21 +834,45 @@ pub(super) fn scene_samples(adapter: &wgpu::Adapter, device: &wgpu::Device) -> u
 }
 
 /// A mesh vertex as the shader's `VertexIn` reads it.
-const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 13] = wgpu::vertex_attr_array![
-    0 => Float32x3,
-    1 => Float32x3,
-    2 => Float32x2,
-    3 => Float32x4,
-    4 => Uint32x4,
-    5 => Float32x4,
-    6 => Float32,
-    7 => Float32x3,
-    8 => Float32x2,
-    9 => Float32,
-    10 => Float32,
-    11 => Uint32x4,
-    12 => Float32x4
-];
+const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 14] = {
+    let packed = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x2,
+        3 => Float32x4,
+        4 => Uint32x4,
+        5 => Float32x4,
+        6 => Float32,
+        7 => Float32x3,
+        8 => Float32x2,
+        9 => Float32,
+        10 => Float32,
+        11 => Uint32x4,
+        12 => Float32x4
+    ];
+    // (after the skin a garment lies on, ADR-846, which the contact passes alone read: six floats
+    // no attribute names) its UV island's span (ADR-865)
+    [
+        packed[0],
+        packed[1],
+        packed[2],
+        packed[3],
+        packed[4],
+        packed[5],
+        packed[6],
+        packed[7],
+        packed[8],
+        packed[9],
+        packed[10],
+        packed[11],
+        packed[12],
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32,
+            offset: 42 * 4,
+            shader_location: 13,
+        },
+    ]
+};
 
 fn mesh_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
@@ -1689,6 +1713,10 @@ impl MeshGpu {
                 // trilinear through a smooth texture's mip chain (`mesh::mip_chain`), as the
                 // CPU painter's `sample_lod`
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                // and up to sixteen taps along a footprint seen at a slant (ADR-866): skin turning
+                // away from the eye (her sides, her limbs' edges) kept its pores and freckles
+                // sharp across and no longer blurred to the slant's long axis
+                anisotropy_clamp: 16,
                 ..Default::default()
             }),
             meshes: HashMap::new(),
@@ -1788,6 +1816,14 @@ impl MeshGpu {
                 .unwrap_or(([0; 3], [0.0; 3]));
             vertices.extend(floats_bytes(&skin.map(|vertex| vertex as f32)));
             vertices.extend(floats_bytes(&bary));
+            // how much surface a unit of its UVs spans on its island (ADR-865; none: 0)
+            vertices.extend(
+                mesh.uv_span
+                    .get(index)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .to_le_bytes(),
+            );
         }
         let vertex_buffer = buffer(
             device,
@@ -3753,7 +3789,14 @@ pub(super) fn draw_uniform(
     // `DrawU::skin`: what turns the mesh's curvature into the skin table's, then the `:coat`'s
     // strength and roughness (ADR-795; 0: none)
     let [coat_strength, coat_roughness] = material.coat.unwrap_or([0.0, 0.0]);
-    floats.extend_from_slice(&[material.scatter_scale(), coat_strength, coat_roughness, 0.0]);
+    // … and the detail tile's repeats a unit of surface (ADR-865: 1 / `:detail-size`; 0: its
+    // repeats across the UV square, `DrawU::detail`)
+    floats.extend_from_slice(&[
+        material.scatter_scale(),
+        coat_strength,
+        coat_roughness,
+        material.detail_size.map_or(0.0, |size| 1.0 / size),
+    ]);
     // (the third: a `:fibres` surface's `:density`, how much of its baked hair count dims its light;
     // any other surface's `:see-through`, ADR-842: no surface has both)
     floats.extend_from_slice(&[

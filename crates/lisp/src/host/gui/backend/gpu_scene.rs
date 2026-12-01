@@ -4298,3 +4298,222 @@ fn probes_blend_between_two_bakes_by_their_mix_on_the_gpu() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Each scene of `scenes` drawn on every hardware GPU with `meshes` and `textures` (handle, RGBA
+/// bytes, side, filter) uploaded: per GPU its name and each scene's RGB pixels.
+fn drawn_with_textures_on_every_gpu(
+    side: u32,
+    meshes: &[(u32, &Arc<Mesh>)],
+    textures: &[(u32, &[u8], u32, crate::host::gui::TextureFilter)],
+    scenes: &[Scene],
+) -> Vec<(String, Vec<Vec<u8>>)> {
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+    }
+    let mut out = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        for (handle, mesh) in meshes {
+            gpu.upload_mesh(*handle, mesh);
+        }
+        for (handle, rgba, texture_side, filter) in textures {
+            gpu.upload_texture(*handle, rgba, *texture_side, *texture_side, *filter);
+        }
+        let pictures = scenes
+            .iter()
+            .map(|seen| {
+                let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+                renderer.set_bg(Some([0, 0, 0]));
+                gpu.paint(&[Op::Scene(Arc::new(seen.clone()))], &mut renderer)
+                    .expect("an offscreen frame is never skipped");
+                gpu.read_pixels()
+            })
+            .collect();
+        out.push((name, pictures));
+    }
+    out
+}
+
+/// The deviation of channel `channel` of an RGB picture `side` wide along row `row`, columns
+/// `from` … `to`: how much its relief changes it.
+fn channel_spread(
+    pixels: &[u8],
+    side: u32,
+    row: u32,
+    (from, to): (u32, u32),
+    channel: usize,
+) -> f32 {
+    let values: Vec<f32> = (from..to)
+        .map(|column| f32::from(pixels[((row * side + column) * 3) as usize + channel]))
+        .collect();
+    let mean = values.iter().sum::<f32>() / values.len() as f32;
+    (values
+        .iter()
+        .map(|value| (value - mean) * (value - mean))
+        .sum::<f32>()
+        / values.len() as f32)
+        .sqrt()
+}
+
+#[test]
+fn a_skins_relief_shades_its_red_softest_and_its_blue_sharpest_on_the_gpu() {
+    // ADR-863: a quad facing the camera with a normal map of stripes tilting left and right a texel
+    // each (16 texels across, two pixels a texel), lit from the side, so its relief shows as
+    // stripes. As skin whose light spreads four texels in red (`:scatter` 61), red's stripes are
+    // gone while blue's, spreading under a texel, stay; as skin with no scatter, both show them.
+    // Each colour alone (a pure red surface, a pure blue one): the finish pass tones by luminance,
+    // so in a white surface one channel's bytes move with the others'. No specular: the diffuse alone
+    let side = 64u32;
+    let quad = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&[
+                -0.5f32, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5,
+            ]),
+            normals: bytes_of(&[0.0f32, 0.0, -1.0].repeat(4)),
+            uvs: bytes_of(&[0.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+            tangents: bytes_of(&[1.0f32, 0.0, 0.0, -1.0].repeat(4)),
+            indices: [0u16, 1, 2, 0, 2, 3]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a quad"),
+    );
+    let stripes: Vec<u8> = (0..16 * 16)
+        .flat_map(|texel| {
+            if texel % 2 == 0 {
+                [188u8, 128, 230, 255]
+            } else {
+                [68u8, 128, 230, 255]
+            }
+        })
+        .collect();
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    scene.lights = vec![Light::directional([0.7, 0.0, 0.7], [1.0, 1.0, 1.0])];
+    let with = |scatter: f32, color: [f32; 4]| {
+        let mut seen = scene.clone();
+        seen.draws = vec![flat_draw(
+            1,
+            Material {
+                surface: Surface::Skin,
+                scatter: Some(scatter),
+                double_sided: true,
+                specular: 0.0,
+                color,
+                normal: Some(11),
+                ..Material::default()
+            },
+            0.0,
+        )];
+        seen
+    };
+    let (red, blue) = ([0.8, 0.0, 0.0, 1.0], [0.0, 0.0, 0.8, 1.0]);
+    let scenes = [
+        with(61.0, red),
+        with(0.0, red),
+        with(61.0, blue),
+        with(0.0, blue),
+    ];
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_with_textures_on_every_gpu(
+        side,
+        &[(1, &quad)],
+        &[(11, &stripes, 16, crate::host::gui::TextureFilter::Smooth)],
+        &scenes,
+    ) {
+        let spread = |index: usize, channel: usize| {
+            channel_spread(&pictures[index], side, 32, (20, 44), channel)
+        };
+        let (red_scattered, red_plain) = (spread(0, 0), spread(1, 0));
+        let (blue_scattered, blue_plain) = (spread(2, 2), spread(3, 2));
+        eprintln!(
+            "{name}: the stripes' deviation: red {red_scattered:.1} scattering, {red_plain:.1} not; blue {blue_scattered:.1} scattering, {blue_plain:.1} not"
+        );
+        if !(red_plain > 8.0 && red_scattered < 0.15 * red_plain) {
+            failures.push(format!(
+                "{name}: red's relief not blurred away: {red_scattered:.1} against {red_plain:.1}"
+            ));
+        }
+        if !(blue_plain > 8.0 && blue_scattered > 0.6 * blue_plain) {
+            failures.push(format!(
+                "{name}: blue's relief blurred: {blue_scattered:.1} against {blue_plain:.1}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_thin_skin_lets_red_light_through_from_behind_and_a_thick_one_none_on_the_gpu() {
+    // ADR-864: seen from above, a skin square over another lit from below by a shadowed light: the
+    // top one's face toward the camera faces away from the light, lit only by what comes through.
+    // Two millimetres apart (an ear's rim) it glows red, little green, no blue; three centimetres
+    // apart, nothing; the same thin pair as a plain surface, nothing
+    let side = 64u32;
+    let mut light = Light::directional([0.0, 1.0, 0.0], [3.0, 3.0, 3.0]);
+    light.shadow = Some(Shadow::default());
+    let mut scene = from_above(side);
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    scene.lights = vec![light];
+    let skin = |surface: Surface| Material {
+        surface,
+        double_sided: true,
+        specular: 0.0,
+        color: [0.8, 0.8, 0.8, 1.0],
+        ..Material::default()
+    };
+    let lower = Arc::new(square(0.0, 2.0));
+    let thin = Arc::new(square(0.002, 2.0));
+    let thick = Arc::new(square(0.03, 2.0));
+    let pair = |top: u32, surface: Surface| {
+        let mut seen = scene.clone();
+        seen.draws = vec![
+            flat_draw(1, skin(surface), 0.0),
+            flat_draw(top, skin(surface), 0.0),
+        ];
+        seen
+    };
+    let scenes = [
+        pair(2, Surface::Skin),
+        pair(3, Surface::Skin),
+        pair(2, Surface::Standard),
+    ];
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_on_every_gpu(side, &[(1, &lower), (2, &thin), (3, &thick)], &scenes)
+    {
+        let at = |pixels: &[u8]| {
+            let start = ((32 * side + 32) * 3) as usize;
+            [pixels[start], pixels[start + 1], pixels[start + 2]].map(i32::from)
+        };
+        let (thin_skin, thick_skin, thin_plain) =
+            (at(&pictures[0]), at(&pictures[1]), at(&pictures[2]));
+        eprintln!(
+            "{name}: the far face, rgb: thin skin {thin_skin:?}, thick skin {thick_skin:?}, thin plain {thin_plain:?}"
+        );
+        if !(thin_skin[0] > 25 && thin_skin[0] > 2 * thin_skin[1] && thin_skin[1] >= thin_skin[2]) {
+            failures.push(format!(
+                "{name}: thin skin does not glow red: {thin_skin:?}"
+            ));
+        }
+        if thick_skin.iter().any(|&channel| channel > 3)
+            || thin_plain.iter().any(|&channel| channel > 3)
+        {
+            failures.push(format!(
+                "{name}: light through thick skin {thick_skin:?} or a plain surface {thin_plain:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
