@@ -906,6 +906,9 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; weighted mix, times rough-b weighted 1 − mix (multipliers above 0, mix 0 … 1); a :skin
 ;; surface has [0.75 1.3 0.85] by default (UE4's dual-lobe skin), any other one lobe. The
 ;; `:occlusion` texture's red channel (linear, glTF's convention) multiplies the ambient only.
+;; `:occlusion-shadows true` (ADR-871) makes that map also the shadow of every light with no shadow
+;; map, on that surface: for one inside a body (teeth, a tongue), which such a light would light
+;; straight through it. False by default.
 ;;
 ;; SKIN (ADR-794). A :skin surface's diffuse light is scattered under it: read from a table of
 ;; Lambert's light blurred round a ring by skin's diffusion profile (Penner's pre-integrated

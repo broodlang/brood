@@ -1480,6 +1480,11 @@ pub struct Material {
     /// light, shadow, occlusion or reflection reaches it. A sky, a lit sign's face. With `:blend`
     /// it lays its light over what is behind it by its alpha (painted clouds over a sky).
     pub unlit: bool,
+    /// Its `:occlusion` map is also the shadow of every light with no shadow map
+    /// (`:occlusion-shadows`, ADR-871): such a light is scaled by the map's red where it falls on
+    /// this surface. For a surface inside a body (teeth, a tongue) that a fill or a rim with no
+    /// map would light straight through the head. The GPU painter only; without a map, nothing.
+    pub occlusion_shadows: bool,
     /// Drawn round the eye at the far plane (ADR-856, `:unlit` only): its model's turn and scale
     /// place it about the eye wherever the eye is, its translation is not used, and it is written
     /// at the far plane's depth, behind everything and never clipped: a sky's dome. The CPU
@@ -1573,6 +1578,7 @@ impl Default for Material {
             see_through: 0.0,
             show_stretch: false,
             unlit: false,
+            occlusion_shadows: false,
             distant: false,
             fibres: false,
             clamp_planes: Vec::new(),

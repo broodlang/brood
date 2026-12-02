@@ -3503,3 +3503,12 @@ bright probe, not half; outside the reach the scene's ambient), each sabotaged r
 in one buffer, each half uploaded only when it changes, the mix a spare uniform lane. A game bakes
 the next minute ahead and moves the mix every frame, so its bounced light no longer steps. Mix 0
 and 1 are each grid alone to the byte on both GPUs; refused when malformed.
+
+2026-12-02. **An occlusion map as the shadow of the lights with no shadow map (ADR-871).** A
+material's `:occlusion-shadows true` scales every light that has no shadow map by the red of its
+`:occlusion` map on that surface (the map alone, not the screen-space occlusion); off by default,
+so nothing drawn before changes. For womanblend's teeth and tongue: her rim from behind and her
+fill from the side, both without a map, lit her lower back teeth through her head. Bit 262144 of
+the draw's flags. Guards: the parse (`occlusion_shadows_is_read_off_by_default_and_a_wrong_one_refused`)
+and the shader's branch (`an_occlusion_map_shadows_the_lights_without_a_shadow_map_only_where_asked`).
+Tests not run on the desktop: CI's.

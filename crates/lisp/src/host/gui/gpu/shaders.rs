@@ -3460,7 +3460,7 @@ fn has_sheen() -> bool {
 }
 // (`diffuse_normal` is what the light falls on and `mirror_surface` the surface a reflection must
 // not go under: `normal` and `surface_normal` but for an `:eye` under its cornea, ADR-796)
-fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>) -> vec3<f32> {
+fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>, unshadowed: f32) -> vec3<f32> {
     // the ambient light where it stands: the scene's, or its probes' (ADR-861)
     let here = ambient_here(world, surface_normal);
     var out = base * diffuse_ambient(here, diffuse_normal) * occlusion;
@@ -3573,6 +3573,10 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // her lips and cheeks with a third of all their light, the most of any source
             contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
             seen = contact;
+            // … and at what its surface's occlusion map says stands round it, where the
+            // material asks (`:occlusion-shadows`, ADR-871; 1 otherwise): a rim from behind and
+            // a fill from the side lit her back teeth straight through her head
+            seen = seen * unshadowed;
         }
         let to_light = arrival.to_light;
         // `mesh::light_under_cornea`: under a cornea the light is bent toward the eye's axis on
@@ -4072,8 +4076,10 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         }
     }
     // the ambient's occlusion: its map's, times the scene's screen-space ambient occlusion
-    let occlusion = select(1.0, occlusion_texel.r, (draw.flags.y & 16u) != 0u)
-        * ambient_occlusion(fragment.world, surface_normal);
+    let occlusion_mapped = select(1.0, occlusion_texel.r, (draw.flags.y & 16u) != 0u);
+    let occlusion = occlusion_mapped * ambient_occlusion(fragment.world, surface_normal);
+    // the map alone, as the shadow of the lights with no shadow map (ADR-871, bit 262144)
+    let unshadowed = select(1.0, occlusion_mapped, (draw.flags.y & 262144u) != 0u);
     // a soft shadow's taps turned by the pixel's noise, the CPU painter's at the same pixel
     let turn = 6.28318531 * pixel_noise(floor(fragment.clip.xy) + bitcast<f32>(scene.still.y));
     // a hair's strand: the bitangent, as its UV v runs
@@ -4085,7 +4091,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // (`:show`: one term alone. The light alone is every diffuse term on a white surface)
     shown = u32(scene.picture.w);
     let shaded_base = select(base, vec3<f32>(1.0), shown == 4u);
-    let shaded = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea);
+    let shaded = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea, unshadowed);
     var lit = exposed(shaded);
     // (a term drawn alone is a displayed picture: the albedo as displayed, the rest as values;
     // drawn into the light as the light the finish pass shows as it, ADR-859)
@@ -4119,7 +4125,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // the lobes' surroundings, emitters and highlights), the difference is what it reflects; a
     // pane at coverage 0.06 shows the room at its Fresnel, not at 6 % of it
     if (draw.flags.x == 3u && shown == 0u && see_through <= 0.0) {
-        let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea);
+        let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea, unshadowed);
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
         return vec4<f32>(exposed(diffuse_alone * alpha + reflected), alpha);
     }
