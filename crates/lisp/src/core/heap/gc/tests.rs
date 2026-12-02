@@ -1209,11 +1209,8 @@ fn a_collection_keeps_every_vector_over_a_shared_buffer() {
     let start = h.alloc_vector((0..10).map(Value::int).collect());
     let first = h.vector_append(vector_id(start), &[Value::int(10)]);
     roots[0] = h.vector_append(vector_id(first), &[Value::int(11)]); // room to spare
-    // Tenure it: enough garbage that the collection moves survivors to the old generation.
-    for filler in 0..min_tenure() {
-        h.alloc_pair(Value::int(filler as i64), Value::nil());
-    }
-    h.collect(&mut roots, &mut []);
+    // Tenure it (a collection under pressure ages it first, ADR-872: tenure it outright).
+    h.minor_collect(true, &mut roots, &mut []);
     assert!(vector_id(roots[0]).is_old(), "the vector was tenured");
     // Young appends into the tenured vector's buffer, and a branch that copies.
     roots[1] = h.vector_append(vector_id(roots[0]), &[Value::int(12)]);
@@ -1294,10 +1291,8 @@ fn a_buffer_the_collector_holds_alone_is_cut_back_to_its_vector() {
     let start = h.alloc_vector((0..10).map(Value::int).collect());
     let first = h.vector_append(vector_id(start), &[Value::int(10)]);
     let mut roots = [h.vector_append(vector_id(first), &[Value::int(11)])];
-    for filler in 0..min_tenure() {
-        h.alloc_pair(Value::int(filler as i64), Value::nil());
-    }
-    h.collect(&mut roots, &mut []);
+    // Tenured outright (a collection under pressure ages it first, ADR-872).
+    h.minor_collect(true, &mut roots, &mut []);
     assert!(vector_id(roots[0]).is_old(), "the vector was tenured");
     // A longer young vector over the tenured one's buffer, which dies in the next minor.
     h.vector_append(vector_id(roots[0]), &[Value::int(12)]);

@@ -590,8 +590,9 @@ impl Heap {
             cold.form_pos.retain(|&key, pos| {
                 if (key >> 32) & 1 == 0 {
                     true // a nursery entry — a major leaves the nursery in place
-                } else if let Some(new_idx) = forward.pairs.lookup(key as u32) {
-                    moved.push(((new_idx as u64) | (1 << 32), pos.clone()));
+                } else if let Some(entry) = forward.pairs.lookup(key as u32) {
+                    // (the entry's own old bit is the forwarding table's, not the key's)
+                    moved.push((u64::from(entry & !FORWARD_OLD) | (1 << 32), pos.clone()));
                     false
                 } else {
                     false // the tenured pair was reclaimed by this major
