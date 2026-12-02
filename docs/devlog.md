@@ -3537,3 +3537,8 @@ fell from 9 to 2 and from 5 to 1. Tests not run on the desktop: CI's.
 it) and `%append-onto` gain: a `mapcat` of 100 three-item vector pieces 75 → 56 µs; list pieces
 unchanged. Found by profiling womanblend's course (`profile/start`, all processes), where
 `%reverse-onto` under `mapcat` was the top self-time function. Tests not run on the desktop: CI's.
+2026-12-02. **Aging: a minor tenures only what survived the one before (ADR-872).** A game's
+per-frame state, alive at every collection, was tenured and died old; now it dies young. On
+womanblend's course (4 alternating pairs): majors 15 → 2, tenured objects ~4.1 M → ~0.63 M,
+minor p99 ~3.5 → ~1.9 ms, worst frame 90–146 → 67–93 ms; minors twice as often, +0.5 s of
+minor time per 90 s over three processes. Tests not run on the desktop: CI's and gcstress's.

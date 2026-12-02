@@ -550,6 +550,11 @@ pub(crate) struct HeapExtras {
 
     pub(crate) major_buffer_budget: usize,
 
+    /// Per slab, how many of the nursery's objects had survived a collection when the last
+    /// minor ended (`gc::AgedMarks`): an aging minor tenures those and keeps the rest
+    /// young. Zero after a tenure-everything minor and at start.
+    pub(crate) aged_marks: gc::AgedMarks,
+
     /// Per-process heap limit (bytes) — set by
     /// this process on itself via `(proc/flag :max-heap n)`, `None` = unlimited
     /// (the default; the ADR-043 global soft/hard cap is separate). Checked

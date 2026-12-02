@@ -196,6 +196,79 @@ fn remembered_set_dedups_repeated_binds() {
     assert_eq!(h.old().envs[frame.index()].vars.len(), 64);
 }
 
+/// An aging minor tenures only what had already survived a collection: a pair that lived
+/// through one minor stays young, and is tenured at the next only if it is still alive.
+#[test]
+fn aging_minor_tenures_only_second_time_survivors() {
+    let mut h = Heap::new();
+    let mut roots = vec![h.alloc_pair(Value::int(1), Value::int(2))];
+    h.minor_collect_as(Minor::Age, &mut roots, &mut []);
+    assert!(
+        matches!(roots[0].unpack(), ValueRef::Pair(id) if !id.is_old()),
+        "a first-time survivor must stay young"
+    );
+    roots.push(h.alloc_pair(Value::int(3), Value::int(4)));
+    h.minor_collect_as(Minor::Age, &mut roots, &mut []);
+    let (old, young) = match (roots[0].unpack(), roots[1].unpack()) {
+        (ValueRef::Pair(a), ValueRef::Pair(b)) => (a, b),
+        _ => unreachable!(),
+    };
+    assert!(old.is_old(), "a second-time survivor must be tenured");
+    assert!(!young.is_old(), "a first-time survivor must stay young");
+    assert!(matches!(h.pair(old).0.unpack(), ValueRef::Int(1)));
+    assert!(matches!(h.pair(young).0.unpack(), ValueRef::Int(3)));
+    // The young one is tenured by the next aging minor, the old one is left where it is.
+    h.minor_collect_as(Minor::Age, &mut roots, &mut []);
+    assert!(matches!(roots[1].unpack(), ValueRef::Pair(id) if id.is_old()));
+    assert!(
+        matches!(roots[1].unpack(), ValueRef::Pair(id) if matches!(h.pair(id).0.unpack(), ValueRef::Int(3)))
+    );
+}
+
+/// The one old->young edge aging makes: a frame that survived a minor gains a binding to a
+/// newer object, and the next aging minor tenures the frame but keeps the binding young. The
+/// frame must be remembered, or a later collection would miss the binding and free it.
+#[test]
+fn aging_remembers_a_tenured_frame_bound_to_a_young_value() {
+    let mut h = Heap::new();
+    let mut envs = vec![h.new_env(None)];
+    h.minor_collect_as(Minor::Age, &mut [], &mut envs);
+    assert!(!envs[0].is_old());
+    let x = crate::core::value::intern("aged-x");
+    let young = h.alloc_pair(Value::int(7), Value::int(8));
+    h.env_define(envs[0], x, young);
+    h.minor_collect_as(Minor::Age, &mut [], &mut envs);
+    let frame = envs[0];
+    assert!(frame.is_old(), "the frame had survived a minor: tenured");
+    assert!(
+        h.remembered.contains(&frame),
+        "a tenured frame bound to a young value must be remembered"
+    );
+    // Garbage, then collections that reach the binding only through the remembered frame.
+    for i in 0..100 {
+        h.alloc_pair(Value::int(i), Value::nil());
+    }
+    h.minor_collect_as(Minor::Flip, &mut [], &mut []);
+    h.minor_collect_as(Minor::Age, &mut [], &mut []);
+    let bound = h.old().envs[frame.index()]
+        .vars
+        .iter()
+        .find(|(s, _)| *s == x)
+        .map(|(_, v)| *v)
+        .expect("the binding is still there");
+    match bound.unpack() {
+        ValueRef::Pair(id) => {
+            assert!(id.is_old(), "a second aging minor tenures the binding too");
+            assert!(matches!(h.pair(id).0.unpack(), ValueRef::Int(7)));
+        }
+        other => panic!("the remembered young binding was lost: {other:?}"),
+    }
+    assert!(
+        h.remembered.is_empty(),
+        "nothing young is bound from old any more"
+    );
+}
+
 // ── flush_nursery_old_refs regression tests ──────────────────────────────
 //
 // Pattern common to every test below:

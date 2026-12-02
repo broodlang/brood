@@ -66,21 +66,99 @@ impl ForwardTable {
     }
 }
 
+/// Where a collection sends each object it copies.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Route {
+    /// Into the young destination: a flip, whose survivors stay young.
+    #[default]
+    Young,
+    /// Into the old destination: a major, and a minor that tenures everything it copies.
+    Old,
+    /// By age: a nursery object that already survived a collection (its index below its
+    /// slab's mark, `AgedMarks`) goes to the old generation, one made since stays young.
+    Aged(AgedMarks),
+}
+
+/// Per slab, how many leading nursery objects were there at the last minor collection: its
+/// survivors, which a flip or an aging minor leaves at the front of the fresh nursery
+/// (everything made since is appended after them).
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct AgedMarks {
+    pub(crate) pairs: usize,
+    pub(crate) vectors: usize,
+    pub(crate) maps: usize,
+    pub(crate) strings: usize,
+    pub(crate) bigints: usize,
+    pub(crate) decimals: usize,
+    pub(crate) ratios: usize,
+    pub(crate) bytes: usize,
+    pub(crate) ropes: usize,
+    pub(crate) closures: usize,
+    pub(crate) envs: usize,
+}
+
+impl AgedMarks {
+    /// Whether any slab has a survivor below its mark.
+    pub(crate) fn any(&self) -> bool {
+        self.pairs
+            + self.vectors
+            + self.maps
+            + self.strings
+            + self.bigints
+            + self.decimals
+            + self.ratios
+            + self.bytes
+            + self.ropes
+            + self.closures
+            + self.envs
+            > 0
+    }
+
+    /// The marks for `s`: every object in it counts as having survived.
+    pub(in crate::core::heap) fn all_of(s: &Slabs) -> Self {
+        Self {
+            pairs: s.pairs.len(),
+            vectors: s.vectors.len(),
+            maps: s.maps.len(),
+            strings: s.strings.len(),
+            bigints: s.bigints.len(),
+            decimals: s.decimals.len(),
+            ratios: s.ratios.len(),
+            bytes: s.bytes.len(),
+            ropes: s.ropes.len(),
+            closures: s.closures.len(),
+            envs: s.envs.len(),
+        }
+    }
+}
+
+/// The two places a collection copies into. A flip and a major use one of them; an aging
+/// minor both (`Route::Aged`).
+pub(super) struct Dests<'a> {
+    pub(super) young: &'a mut Slabs,
+    pub(super) old: &'a mut Slabs,
+}
+
+impl Dests<'_> {
+    #[inline]
+    pub(super) fn pick(&mut self, old: bool) -> &mut Slabs {
+        if old { self.old } else { self.young }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FlushForward {
-    /// The generation epoch to stamp into every survivor handle minted into the
-    /// destination slabs. Carried here rather than threaded through every
-    /// `flush_*` signature.
-    pub(super) epoch: u32,
+    /// The epochs stamped into survivor handles minted into the young and the old
+    /// destination. Carried here rather than threaded through every `flush_*` signature.
+    pub(super) young_epoch: u32,
+    pub(super) old_epoch: u32,
     /// Which generation the *source* objects being copied live in: `false` =
     /// nursery (a minor), `true` = old (a major compaction). A `flush_*` copies a
     /// LOCAL handle only when its age matches; the other generation (and
     /// PRELUDE/RUNTIME) is left untouched.
     pub(super) src_old: bool,
-    /// Whether minted destination handles are tagged **old** (`local_old_gen`):
-    /// `true` for a tenuring minor (nursery→old) and a major (old→old), `false` for
-    /// a flip minor, whose survivors stay young.
-    pub(super) dest_old: bool,
+    /// Where each copied object goes (`Route`).
+    pub(super) route: Route,
     pub(super) pairs: ForwardTable,
     pub(super) vectors: ForwardTable,
     pub(super) maps: ForwardTable,
@@ -94,6 +172,10 @@ pub(super) struct FlushForward {
     pub(super) envs: ForwardTable,
 }
 
+/// A forwarding entry's top bit: the copy went to the old destination. The rest is its index
+/// there; a slab never reaches 2^31 objects.
+pub(super) const FORWARD_OLD: u32 = 1 << 31;
+
 impl FlushForward {
     /// A forwarding set sized for `src` — the generation this collection copies *out of*.
     ///
@@ -102,9 +184,10 @@ impl FlushForward {
     /// one `memset` per non-empty slab and removes hashing from the copy path entirely.
     pub(super) fn for_source(src: &Slabs) -> Self {
         Self {
-            epoch: 0,
+            young_epoch: 0,
+            old_epoch: 0,
             src_old: false,
-            dest_old: false,
+            route: Route::Young,
             pairs: ForwardTable::with_len(src.pairs.len()),
             vectors: ForwardTable::with_len(src.vectors.len()),
             maps: ForwardTable::with_len(src.maps.len()),
@@ -126,20 +209,38 @@ impl FlushForward {
     pub(super) fn copies(&self, region: u8, is_old: bool) -> bool {
         region == LOCAL && is_old == self.src_old
     }
+
+    /// Whether the source object at `index` of the slab whose aged mark `mark` picks goes to
+    /// the old destination.
+    #[inline]
+    pub(super) fn to_old(&self, index: usize, mark: fn(&AgedMarks) -> usize) -> bool {
+        match &self.route {
+            Route::Young => false,
+            Route::Old => true,
+            Route::Aged(marks) => index < mark(marks),
+        }
+    }
+
+    /// The forwarding entry for a copy at `index` of the destination `old` names.
+    #[inline]
+    pub(super) fn entry(index: usize, old: bool) -> u32 {
+        index as u32 | if old { FORWARD_OLD } else { 0 }
+    }
 }
 
-/// Generate a `FlushForward::mint_*` that mints a destination handle of type `$id`,
-/// tagged old or young by `dest_old` and stamped with the dest `epoch`. One per
-/// handle kind — they differ only in the `Id` type.
+/// Generate a `FlushForward::mint_*` that mints the handle of type `$id` a forwarding entry
+/// names: tagged old or young by the entry's top bit and stamped with that destination's
+/// epoch. One per handle kind — they differ only in the `Id` type.
 macro_rules! mint_fn {
     ($name:ident, $id:ty) => {
         impl FlushForward {
             #[inline]
-            pub(super) fn $name(&self, idx: usize) -> $id {
-                if self.dest_old {
-                    <$id>::local_old_gen(idx, self.epoch)
+            pub(super) fn $name(&self, entry: u32) -> $id {
+                let index = (entry & !FORWARD_OLD) as usize;
+                if entry & FORWARD_OLD != 0 {
+                    <$id>::local_old_gen(index, self.old_epoch)
                 } else {
-                    <$id>::local_gen(idx, self.epoch)
+                    <$id>::local_gen(index, self.young_epoch)
                 }
             }
         }
@@ -219,7 +320,7 @@ macro_rules! flush_bound {
 #[inline]
 pub(super) fn flush_value(
     old: &mut Slabs,
-    new: &mut Slabs,
+    new: &mut Dests,
     forward: &mut FlushForward,
     v: Value,
 ) -> Value {
@@ -247,7 +348,7 @@ pub(super) fn flush_value(
 
 pub(super) fn flush_value_grown(
     old: &mut Slabs,
-    new: &mut Slabs,
+    new: &mut Dests,
     forward: &mut FlushForward,
     v: Value,
 ) -> Value {
@@ -311,12 +412,12 @@ pub(super) fn flush_value_grown(
 
 pub(super) fn flush_pair(
     old: &mut Slabs,
-    new: &mut Slabs,
+    new: &mut Dests,
     forward: &mut FlushForward,
     id: PairId,
 ) -> PairId {
     if let Some(new_idx) = forward.pairs.lookup(id.index() as u32) {
-        return forward.mint_pair(new_idx as usize);
+        return forward.mint_pair(new_idx);
     }
     // Walk the cdr spine **iteratively** so a long proper list doesn't recurse its
     // length deep (a `(cons …)` chain of 100k would overflow the native stack —
@@ -327,20 +428,22 @@ pub(super) fn flush_pair(
     // spine (so cycles/shared tails through any car resolve to the placeholder),
     // and flush the spine's terminal (a non-pair tail, or the handle a shared/
     // already-copied cell joins).
-    let mut spine: Vec<(usize, Value)> = Vec::new(); // (new slot, original car)
+    let mut spine: Vec<(usize, bool, Value)> = Vec::new(); // (new slot, to old, original car)
     let mut cur = Value::pair(id);
     let tail = loop {
         match cur.unpack() {
             ValueRef::Pair(p) if forward.copies(p.region(), p.is_old()) => {
                 let key = p.index() as u32;
                 if let Some(n) = forward.pairs.lookup(key) {
-                    break Value::pair(forward.mint_pair(n as usize));
+                    break Value::pair(forward.mint_pair(n));
                 }
                 let (car, cdr) = old.pairs[flush_bound!(old.pairs, p, forward, "pair")];
-                let new_idx = new.pairs.len();
-                new.pairs.push((Value::nil(), Value::nil()));
-                forward.pairs.set(key, new_idx as u32);
-                spine.push((new_idx, car));
+                let to_old = forward.to_old(p.index(), |marks| marks.pairs);
+                let dest = new.pick(to_old);
+                let new_idx = dest.pairs.len();
+                dest.pairs.push((Value::nil(), Value::nil()));
+                forward.pairs.set(key, FlushForward::entry(new_idx, to_old));
+                spine.push((new_idx, to_old, car));
                 cur = cdr;
             }
             // Nil / atom / dotted non-pair tail / PRELUDE/RUNTIME pair: flush it
@@ -352,10 +455,10 @@ pub(super) fn flush_pair(
     // each cell's cdr is the already-built next handle. Car flushes see the full
     // spine in `forward`, so a car cycling back into the list resolves correctly.
     let mut next = tail;
-    for &(new_idx, car) in spine.iter().rev() {
+    for &(new_idx, to_old, car) in spine.iter().rev() {
         let new_car = flush_value(old, new, forward, car);
-        new.pairs[new_idx] = (new_car, next);
-        next = Value::pair(forward.mint_pair(new_idx));
+        new.pick(to_old).pairs[new_idx] = (new_car, next);
+        next = Value::pair(forward.mint_pair(FlushForward::entry(new_idx, to_old)));
     }
     match next.unpack() {
         ValueRef::Pair(pid) => pid,
@@ -365,13 +468,13 @@ pub(super) fn flush_pair(
 
 pub(super) fn flush_vector(
     old: &mut Slabs,
-    new: &mut Slabs,
+    new: &mut Dests,
     forward: &mut FlushForward,
     id: VecId,
 ) -> VecId {
     let key = id.index() as u32;
     if let Some(new_idx) = forward.vectors.lookup(key) {
-        return forward.mint_vector(new_idx as usize);
+        return forward.mint_vector(new_idx);
     }
     // Reserve the destination slot and record the forwarding *before* flushing
     // elements (so shared/repeated references to this vector resolve to the
@@ -387,12 +490,18 @@ pub(super) fn flush_vector(
             items: [Value::nil(); INLINE_VEC_CAP],
         },
     );
-    let new_idx = new.vectors.len();
-    new.vectors.push(VecStore::Inline {
-        len: 0,
-        items: [Value::nil(); INLINE_VEC_CAP],
-    });
-    forward.vectors.set(key, new_idx as u32);
+    let to_old = forward.to_old(src_idx, |marks| marks.vectors);
+    let entry = {
+        let dest = new.pick(to_old);
+        let new_idx = dest.vectors.len();
+        dest.vectors.push(VecStore::Inline {
+            len: 0,
+            items: [Value::nil(); INLINE_VEC_CAP],
+        });
+        FlushForward::entry(new_idx, to_old)
+    };
+    let new_idx = (entry & !FORWARD_OLD) as usize;
+    forward.vectors.set(key, entry);
     let store = match source {
         VecStore::Spill { mut vec, .. } => {
             for i in 0..vec.len() {
@@ -439,7 +548,7 @@ pub(super) fn flush_vector(
         // into it — the flushes may bump more of the arena, whose chunks never move.
         VecStore::Arena { ptr, len } => {
             let len = len as usize;
-            let room = new.vec_arena.alloc(len);
+            let room = new.pick(to_old).vec_arena.alloc(len);
             for i in 0..len {
                 // SAFETY: `ptr` holds `len` written items of the source arena, alive until
                 // the source slabs are dropped after the collection; `room` is `len` items
@@ -459,8 +568,8 @@ pub(super) fn flush_vector(
             VecStore::from_flushed(items.len(), |i| flush_value(old, new, forward, items[i]))
         }
     };
-    new.vectors[new_idx] = store;
-    forward.mint_vector(new_idx)
+    new.pick(to_old).vectors[new_idx] = store;
+    forward.mint_vector(entry)
 }
 
 /// [`flush_leaf!`]'s `take`: move the leaf out, leaving its default in the source slot.
@@ -491,20 +600,23 @@ macro_rules! flush_leaf {
     (@body $name:ident, $slab:ident, $id:ty, $mint:ident, $what:literal, $extract:ident) => {
         pub(super) fn $name(
             old: &mut Slabs,
-            new: &mut Slabs,
+            new: &mut Dests,
             forward: &mut FlushForward,
             id: $id,
         ) -> $id {
             let key = id.index() as u32;
             if let Some(new_idx) = forward.$slab.lookup(key) {
-                return forward.$mint(new_idx as usize);
+                return forward.$mint(new_idx);
             }
             let source_index = flush_bound!(old.$slab, id, forward, $what);
             let leaf = ($extract)(&mut old.$slab[source_index]);
-            let new_idx = new.$slab.len();
-            new.$slab.push(leaf);
-            forward.$slab.set(key, new_idx as u32);
-            forward.$mint(new_idx)
+            let to_old = forward.to_old(source_index, |marks| marks.$slab);
+            let dest = new.pick(to_old);
+            let new_idx = dest.$slab.len();
+            dest.$slab.push(leaf);
+            let entry = FlushForward::entry(new_idx, to_old);
+            forward.$slab.set(key, entry);
+            forward.$mint(entry)
         }
     };
 }
@@ -525,13 +637,13 @@ flush_leaf!(flush_rope, ropes, RopeId, mint_rope, "rope", take);
 
 pub(super) fn flush_map(
     old: &mut Slabs,
-    new: &mut Slabs,
+    new: &mut Dests,
     forward: &mut FlushForward,
     id: MapId,
 ) -> MapId {
     let key = id.index() as u32;
     if let Some(new_idx) = forward.maps.lookup(key) {
-        return forward.mint_map(new_idx as usize);
+        return forward.mint_map(new_idx);
     }
     // Snapshot just the scalar/copy fields + arrays we need to walk.
     let (size, data_map, node_map, is_collision, data_snapshot, children_snapshot): (
@@ -552,9 +664,11 @@ pub(super) fn flush_map(
             node.children.iter().copied().collect(),
         )
     };
-    let new_idx = new.maps.len();
-    new.maps.push(MapNode::default());
-    forward.maps.set(key, new_idx as u32);
+    let to_old = forward.to_old(id.index(), |marks| marks.maps);
+    let new_idx = new.pick(to_old).maps.len();
+    new.pick(to_old).maps.push(MapNode::default());
+    let entry = FlushForward::entry(new_idx, to_old);
+    forward.maps.set(key, entry);
     let new_children: SmallVec<[MapId; 4]> = children_snapshot
         .iter()
         .map(|&c| {
@@ -579,7 +693,7 @@ pub(super) fn flush_map(
             )
         })
         .collect();
-    new.maps[new_idx] = MapNode {
+    new.pick(to_old).maps[new_idx] = MapNode {
         size,
         data_map,
         node_map,
@@ -587,26 +701,28 @@ pub(super) fn flush_map(
         data: new_data,
         children: new_children,
     };
-    forward.mint_map(new_idx)
+    forward.mint_map(entry)
 }
 
 pub(super) fn flush_closure(
     old: &mut Slabs,
-    new: &mut Slabs,
+    new: &mut Dests,
     forward: &mut FlushForward,
     id: ClosureId,
 ) -> ClosureId {
     let key = id.index() as u32;
     if let Some(new_idx) = forward.closures.lookup(key) {
-        return forward.mint_closure(new_idx as usize);
+        return forward.mint_closure(new_idx);
     }
     // Moved out of its source slot (see the module doc), so its name, docstring and arms
     // come along without a clone.
     let source_index = flush_bound!(old.closures, id, forward, "closure");
     let mut cl = std::mem::take(&mut old.closures[source_index]);
-    let new_idx = new.closures.len();
-    new.closures.push(Closure::default());
-    forward.closures.set(key, new_idx as u32);
+    let to_old = forward.to_old(source_index, |marks| marks.closures);
+    let new_idx = new.pick(to_old).closures.len();
+    new.pick(to_old).closures.push(Closure::default());
+    let entry = FlushForward::entry(new_idx, to_old);
+    forward.closures.set(key, entry);
     // A uniquely held arms list is rewritten in place. A shared one (the template cache's)
     // is rebuilt into a fresh list, exactly as every closure's was before.
     if let Some(arms) = std::sync::Arc::get_mut(&mut cl.arms) {
@@ -642,7 +758,7 @@ pub(super) fn flush_closure(
     }
     let arms = cl.arms;
     let env = cl.env.map(|e| flush_env(old, new, forward, e));
-    new.closures[new_idx] = Closure {
+    new.pick(to_old).closures[new_idx] = Closure {
         name: cl.name,
         arms,
         doc: cl.doc,
@@ -651,12 +767,12 @@ pub(super) fn flush_closure(
         // A move, not a creation: the hash of a map key must not change under it.
         identity: cl.identity,
     };
-    forward.mint_closure(new_idx)
+    forward.mint_closure(entry)
 }
 
 pub(super) fn flush_env(
     old: &mut Slabs,
-    new: &mut Slabs,
+    new: &mut Dests,
     forward: &mut FlushForward,
     env: EnvId,
 ) -> EnvId {
@@ -665,25 +781,27 @@ pub(super) fn flush_env(
     }
     let key = env.index() as u32;
     if let Some(new_idx) = forward.envs.lookup(key) {
-        return forward.mint_env(new_idx as usize);
+        return forward.mint_env(new_idx);
     }
     let (parent_snapshot, vars_snapshot): (Option<EnvId>, EnvVars) = {
         let frame = &old.envs[flush_bound!(old.envs, env, forward, "env")];
         (frame.parent, frame.vars.iter().copied().collect())
     };
-    let new_idx = new.envs.len();
-    new.envs.push(EnvFrame {
+    let to_old = forward.to_old(env.index(), |marks| marks.envs);
+    let new_idx = new.pick(to_old).envs.len();
+    new.pick(to_old).envs.push(EnvFrame {
         vars: SmallVec::new(),
         parent: None,
     });
-    forward.envs.set(key, new_idx as u32);
+    let entry = FlushForward::entry(new_idx, to_old);
+    forward.envs.set(key, entry);
     let parent = parent_snapshot.map(|p| flush_env(old, new, forward, p));
     let vars: EnvVars = vars_snapshot
         .iter()
         .map(|&(s, v)| (s, flush_value(old, new, forward, v)))
         .collect();
-    new.envs[new_idx] = EnvFrame { vars, parent };
-    forward.mint_env(new_idx)
+    new.pick(to_old).envs[new_idx] = EnvFrame { vars, parent };
+    forward.mint_env(entry)
 }
 
 /// During a **major collect**, rewrite the OLD handles that live *inside* nursery
@@ -705,7 +823,7 @@ pub(super) fn flush_env(
 pub(super) fn flush_nursery_old_refs(
     nursery: &mut Slabs,
     old_src: &mut Slabs,
-    dest: &mut Slabs,
+    dest: &mut Dests,
     forward: &mut FlushForward,
 ) {
     // EnvFrames: vars and parent chain.
