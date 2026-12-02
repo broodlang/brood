@@ -248,7 +248,9 @@ else
 fi
 if [ -n "$tests" ]; then
     echo "pre-push: running$tests" >&2
-    out=$("$nest_bin" test $tests 2>&1)
+    # (headless: a test that opens a window, `tests/gui_test.blsp`'s `gui/open`, painted it on
+    # the desktop of whoever pushed, over their work; painted in memory instead, as on CI)
+    out=$(BROOD_GUI_HEADLESS="${BROOD_GUI_HEADLESS:-paint}" "$nest_bin" test $tests 2>&1)
     status=$?
     # Assert the summary line is PRESENT, never that failures are absent: a runner that
     # died before printing anything has no "test failed" line either (CLAUDE.md).
