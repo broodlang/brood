@@ -3531,3 +3531,9 @@ the nursery's peak grew by half, and the next tenure copied the whole old genera
 doubled slab. The trim now shrinks the nursery only; `hibernate` still shrinks both. Measured on
 womanblend's course (headless GPU, 40 s): the visual workers' minor collections over 2 ms
 fell from 9 to 2 and from 5 to 1. Tests not run on the desktop: CI's.
+
+2026-12-02. **`%reverse-onto` walks a vector by index.** It took a vector through `%reverse-acc`'s
+`rest`; now an index loop, as `reverse` already walks one. `mapcat` (each piece spliced through
+it) and `%append-onto` gain: a `mapcat` of 100 three-item vector pieces 75 → 56 µs; list pieces
+unchanged. Found by profiling womanblend's course (`profile/start`, all processes), where
+`%reverse-onto` under `mapcat` was the top self-time function. Tests not run on the desktop: CI's.

@@ -461,7 +461,15 @@ splice it back in front of the remainder."
   ;; and one pass. `(fold %flip-cons tail acc)` is one pass too but
   ;; pays a per-element `%flip-cons` apply frame, which is why `%reverse-acc` is a
   ;; dedicated loop.
-  (%reverse-acc (seq coll) tail))
+  ;; A vector is walked by index, as `reverse` walks one natively, not through `rest`: a
+  ;; `mapcat` of 100 three-item vector pieces 75 → 56 µs (2026-12-02; list pieces as before).
+  (if (%eq (type-of coll) :vector)
+    (%reverse-vector-onto coll 0 (%vector-length coll) tail)
+    (%reverse-acc (seq coll) tail)))
+(defn- %reverse-vector-onto (items index size acc)
+  (if (%lt index size)
+    (%reverse-vector-onto items (%add index 1) size (cons (%vector-ref items index) acc))
+    acc))
 
 ;; Realise a lazy seq-view to a concrete list by running its transducer. Folding
 ;; `%flip-cons` over the view hits `fold`'s seq-view branch, which wraps the
