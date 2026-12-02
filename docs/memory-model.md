@@ -3,8 +3,9 @@
 > **2026-05-30 status (current) — the copying collector is now GENERATIONAL
 > (ADR-072), with Tier-1 observability.** The LOCAL heap is split into a
 > **nursery** (every `alloc_*` bumps into it) and a tenured **old** generation. A
-> *minor* collection copies only the nursery's survivors — tenuring them into old
-> once the nursery crosses `min_tenure`, else a young semi-space flip — and **never
+> *minor* collection copies only the nursery's survivors — once the nursery crosses
+> `min_tenure` tenuring those that had already survived the previous minor and keeping the
+> rest young (aging, ADR-872), else a young semi-space flip — and **never
 > recopies the old generation**; a rarer *major* compacts old when it doubles past
 > `major_floor`. This is sound with **almost no write barrier** because immutability
 > (ADR-026) forbids old→young pointers — the **sole** exception is a frame tenured

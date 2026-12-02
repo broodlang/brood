@@ -11,9 +11,22 @@ mod stall;
 mod tests;
 mod tuning;
 
+pub(crate) use flush::AgedMarks;
 use flush::*;
 pub(crate) use stall::{stall_guard, stall_guard_pid, stall_threshold_ms};
 pub(in crate::core::heap) use tuning::*;
+
+/// Where a minor collection sends the nursery's survivors (`Heap::minor_collect_as`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Minor {
+    /// Tenure those that survived the previous minor, keep the rest young.
+    Age,
+    /// Tenure every survivor (the unit tests' setting).
+    #[cfg_attr(not(test), allow(dead_code))]
+    TenureAll,
+    /// Keep every survivor young.
+    Flip,
+}
 
 impl Heap {
     //
@@ -183,19 +196,18 @@ impl Heap {
         // Where the old generation's buffer slabs end before a tenure appends to them, so
         // the bytes it adds are measured over what it copied, not the whole old generation.
         let old_mark = self.old_opt().map_or_default(buffer_mark);
-        self.minor_collect(tenure, extra_roots, extra_envs);
+        let mode = if tenure { Minor::Age } else { Minor::Flip };
+        self.minor_collect_as(mode, extra_roots, extra_envs);
         // The old generation's buffer bytes, kept in the extras: only a collection touches
         // them, and `collect` boxes the extras for its pause timing anyway.
         let mut old_bytes = self.extras().map_or(0, |extras| extras.old_buffer_bytes);
         // The byte budget refills from nothing spent: survivors are paid for, and keeping
         // them in the count would make a collection due at every safepoint over one large
         // live young vector. They size the budget instead, beside the old generation's bytes.
-        let young_bytes = if tenure {
+        if tenure {
             old_bytes = old_bytes.saturating_add(buffer_bytes_since(self.old(), old_mark));
-            0
-        } else {
-            buffer_bytes_since(&self.local, BufferMark::default())
-        };
+        }
+        let young_bytes = buffer_bytes_since(&self.local, BufferMark::default());
         let retained_bytes = young_bytes.saturating_add(old_bytes);
         self.byte_budget_spent = false;
         self.nursery_budget_left = budget_units(std::cmp::max(
@@ -255,7 +267,7 @@ impl Heap {
     fn flush_roots(
         &mut self,
         source: &mut Slabs,
-        dest: &mut Slabs,
+        dest: &mut Dests,
         forward: &mut FlushForward,
         value_roots: &mut [Value],
         env_roots: &mut [EnvId],
@@ -303,20 +315,37 @@ impl Heap {
         self.env_roots = operand_envs;
     }
 
-    /// A **minor collection**. `tenure` selects the destination of the nursery's
-    /// survivors:
-    /// - `true` (allocation pressure crossed `min_tenure`): survivors are copied
-    ///   into the **old** generation (tenured) — old objects are left in place,
-    ///   never recopied, which is the generational win.
-    /// - `false` (a premature/stress collection): survivors are copied into a
-    ///   **fresh nursery** (a young semi-space flip) and stay young, so transient
-    ///   garbage never reaches the old gen.
-    ///
-    /// Either way the dead nursery objects are reclaimed by dropping the source
-    /// nursery whole, and the nursery epoch is bumped (stale young handles trip the
-    /// tripwire). Roots, dynamics, the operand stack, and the write-barrier
-    /// remembered set are relocated/rewritten in place.
+    /// A **minor collection** that tenures every survivor (`true`) or flips them all
+    /// young (`false`): `minor_collect_as` with `Minor::TenureAll` / `Minor::Flip`.
+    #[cfg(test)]
     fn minor_collect(&mut self, tenure: bool, value_roots: &mut [Value], env_roots: &mut [EnvId]) {
+        let mode = if tenure {
+            Minor::TenureAll
+        } else {
+            Minor::Flip
+        };
+        self.minor_collect_as(mode, value_roots, env_roots);
+    }
+
+    /// A **minor collection**. `mode` says where the nursery's survivors go:
+    /// - `Minor::Age` (allocation pressure crossed `min_tenure`): a survivor that had
+    ///   already survived the previous minor is tenured into the **old** generation, one
+    ///   made since stays young in a fresh nursery. A young object is tenured only once
+    ///   it has lived across two collections, so the state a program rebuilds every step
+    ///   (a game's frame) dies young instead of filling the old generation and its majors.
+    /// - `Minor::TenureAll`: every survivor is tenured (the unit tests' fixed setting).
+    /// - `Minor::Flip` (a premature/stress collection): every survivor stays young.
+    ///
+    /// Either way the dead nursery objects are reclaimed by dropping the source nursery
+    /// whole, and the nursery epoch is bumped (stale young handles trip the tripwire).
+    /// Roots, dynamics, the operand stack, and the write-barrier remembered set are
+    /// relocated/rewritten in place.
+    fn minor_collect_as(
+        &mut self,
+        mode: Minor,
+        value_roots: &mut [Value],
+        env_roots: &mut [EnvId],
+    ) {
         let t_start = web_time::Instant::now();
         let before_young = self.local_live_count();
         let old_before = self.old_live_count();
@@ -324,65 +353,73 @@ impl Heap {
         // Every nursery handle is about to name something else (ADR-480).
         self.type_verdicts_forget_nursery();
         let mut young = std::mem::take(&mut self.local);
-        // Tenure: append survivors to the old gen (take it out, append, put back).
-        // Flip: survivors go to a fresh nursery that becomes the new `local`.
-        let (mut dest, epoch, dest_old) = if tenure {
-            (
-                self.old.take().map_or_default(|boxed| *boxed),
-                self.old_epoch,
-                true,
-            )
-        } else {
-            // Flip: seed the fresh nursery with the outgoing one's capacity so
-            // neither the survivor copy nor the next cycle's allocations re-pay
-            // the Vec-doubling ladder (see `Slabs::with_capacity_like`).
-            (Slabs::with_capacity_like(&young), self.local_epoch, false)
+        // The old generation is taken out as the old destination (copies are appended to
+        // it, old objects stay where they are); the survivors that stay young go to a
+        // fresh nursery seeded with the outgoing one's capacity, so neither the copy nor
+        // the next cycle's allocations re-pay the Vec-doubling ladder
+        // (`Slabs::with_capacity_like`).
+        let mut old_dest = self.old.take().map_or_default(|boxed| *boxed);
+        let old_envs_before = old_dest.envs.len();
+        let mut young_dest = match mode {
+            // Nothing stays young: the nursery restarts empty, and reserving the outgoing
+            // nursery's length would hold a peak-sized allocation the next cycle may never
+            // touch.
+            Minor::TenureAll => Slabs::default(),
+            Minor::Age | Minor::Flip => Slabs::with_capacity_like(&young),
         };
         let mut forward = FlushForward::for_source(&young);
-        forward.epoch = epoch;
+        forward.young_epoch = self.local_epoch;
+        forward.old_epoch = self.old_epoch;
         forward.src_old = false; // copy nursery objects
-        forward.dest_old = dest_old;
+        forward.route = match mode {
+            Minor::TenureAll => Route::Old,
+            Minor::Flip => Route::Young,
+            Minor::Age => Route::Aged(self.extras().map_or_default(|extras| extras.aged_marks)),
+        };
+        let mut dest = Dests {
+            young: &mut young_dest,
+            old: &mut old_dest,
+        };
         self.flush_roots(&mut young, &mut dest, &mut forward, value_roots, env_roots);
         let t_roots = web_time::Instant::now();
-        // Write barrier: an old frame that gained a young binding (`env_define`
-        // after a mid-bind tenure) holds an OLD->YOUNG edge not reachable from the
-        // normal roots. Its frame lives in `dest` while tenuring (we took the old
-        // gen into `dest`) or in `self.old` while flipping (old untouched). Flush
-        // each such var into `dest` and write it back.
+        // Write barrier: an old frame that gained a young binding (`env_define` after a
+        // mid-bind tenure) holds an OLD->YOUNG edge not reachable from the normal roots.
+        // Its frame is in the old destination (the old generation, taken out above).
+        // Flush each such var and write it back.
         let remembered = std::mem::take(&mut self.remembered);
         for &e in &remembered {
-            let n = if tenure {
-                dest.envs[e.index()].vars.len()
-            } else {
-                self.old().envs[e.index()].vars.len()
-            };
+            let n = dest.old.envs[e.index()].vars.len();
             for i in 0..n {
-                let (s, v) = if tenure {
-                    dest.envs[e.index()].vars[i]
-                } else {
-                    self.old().envs[e.index()].vars[i]
-                };
+                let (s, v) = dest.old.envs[e.index()].vars[i];
                 let nv = flush_value(&mut young, &mut dest, &mut forward, v);
-                if tenure {
-                    dest.envs[e.index()].vars[i] = (s, nv);
-                } else {
-                    self.old_mut().envs[e.index()].vars[i] = (s, nv);
-                }
+                dest.old.envs[e.index()].vars[i] = (s, nv);
             }
         }
-        // Tenuring resolves those edges to old->old (survivors are now old): drop
-        // the set. A flip keeps survivors young, so the old->young edges persist —
-        // retain the set (the frames didn't move) for the next collection.
-        if !tenure {
-            self.remembered = remembered;
+        // Which old frames now hold a young binding: the remembered ones whose bindings
+        // stayed young, and the frames this collection tenured that are bound to an
+        // object it kept young (an aging minor tenures a frame older than a binding it
+        // gained — the one old->young edge immutable data can make). A tenure-everything
+        // minor leaves no young object, a flip tenures nothing.
+        let young_binding = |frame: &EnvFrame| {
+            frame.vars.iter().any(|(_, v)| {
+                v.heap_handle()
+                    .is_some_and(|h| h.region() == LOCAL && !h.is_old())
+            })
+        };
+        if !matches!(mode, Minor::TenureAll) {
+            let tenured = (old_envs_before..dest.old.envs.len())
+                .map(|i| EnvId::local_old_gen(i, self.old_epoch));
+            self.remembered = remembered
+                .into_iter()
+                .chain(tenured)
+                .filter(|e| young_binding(&dest.old.envs[e.index()]))
+                .collect();
         }
-        // form_pos re-key: a surviving nursery pair moves to its new slot with the
-        // destination's age bit (old when tenuring, young when flipping); dead
-        // nursery entries drop; existing OLD entries are untouched (old didn't move
-        // in a minor).
+        // form_pos re-key: a surviving nursery pair moves to its new slot with the age bit
+        // of the generation it went to; dead nursery entries drop; existing OLD entries are
+        // untouched (old didn't move in a minor).
         let t_remembered = web_time::Instant::now();
         let positions = self.cold.as_ref().map_or(0, |c| c.form_pos.len());
-        let new_age_bit: u64 = if tenure { 1 << 32 } else { 0 };
         if self.cold.is_some() {
             // An OLD entry keeps its exact key — old doesn't move in a minor — so only the
             // young survivors need re-keying. Taking the whole map and reinserting every
@@ -394,8 +431,10 @@ impl Heap {
             cold.form_pos.retain(|&key, pos| {
                 if (key >> 32) & 1 == 1 {
                     true
-                } else if let Some(new_idx) = forward.pairs.lookup(key as u32) {
-                    moved.push(((new_idx as u64) | new_age_bit, pos.clone()));
+                } else if let Some(entry) = forward.pairs.lookup(key as u32) {
+                    let index = u64::from(entry & !FORWARD_OLD);
+                    let age_bit: u64 = if entry & FORWARD_OLD != 0 { 1 << 32 } else { 0 };
+                    moved.push((index | age_bit, pos.clone()));
                     false
                 } else {
                     false
@@ -424,32 +463,25 @@ impl Heap {
             }
         }
         let t_positions = web_time::Instant::now();
-        // Install the relocated space. Tenure: `dest` is the grown old gen; the
-        // nursery restarts empty but with the outgoing nursery's capacity (same
-        // doubling-ladder rationale as the flip path). Flip: `dest` is the fresh
-        // nursery; the old gen was untouched.
-        if tenure {
-            self.old = Some(Box::new(dest));
-            // The nursery restarts EMPTY on a tenure — every survivor moved into the old
-            // gen — so reserving the outgoing nursery's length would hold a peak-sized
-            // allocation the next cycle may never touch (unlike the flip path, whose
-            // `dest` really holds the survivors). `BROOD_GC_TENURE_RESERVE=1` reserves
-            // anyway, for an A/B.
-            static RESERVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            self.local =
-                if crate::diagnostics::debug_flags::is_set(&RESERVE, "BROOD_GC_TENURE_RESERVE") {
-                    Slabs::with_capacity_like(&young)
-                } else {
-                    Slabs::default()
-                };
-        } else {
-            self.local = dest;
+        // Install the relocated spaces. `BROOD_GC_TENURE_RESERVE=1` seeds an emptied
+        // nursery with the outgoing one's capacity anyway, for an A/B.
+        static RESERVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if matches!(mode, Minor::TenureAll)
+            && crate::diagnostics::debug_flags::is_set(&RESERVE, "BROOD_GC_TENURE_RESERVE")
+        {
+            young_dest = Slabs::with_capacity_like(&young);
         }
-        let survivors = if tenure {
-            self.old_live_count().saturating_sub(old_before)
-        } else {
-            self.local_live_count()
-        };
+        self.old = Some(Box::new(old_dest));
+        self.local = young_dest;
+        // Everything young now has survived this collection: the next aging minor tenures
+        // it if it is still alive then.
+        let marks = AgedMarks::all_of(&self.local);
+        if self.extras.is_some() || marks.any() {
+            self.extras_mut().aged_marks = marks;
+        }
+        let tenured = self.old_live_count().saturating_sub(old_before);
+        let kept_young = self.local_live_count();
+        let survivors = tenured.saturating_add(kept_young);
         self.gc_runs = self.gc_runs.saturating_add(1);
         let extras = self.extras_mut();
         extras.gc_copied = extras.gc_copied.saturating_add(survivors as u64);
@@ -460,12 +492,16 @@ impl Heap {
         if self.gc_trace() {
             let us = |a: web_time::Instant, b: web_time::Instant| b.duration_since(a).as_micros();
             eprintln!(
-                "[gc] minor {}: {} nursery objects, {} {}, {} reclaimed | {}us: roots={}us \
-                 remembered={}us positions={}us ({} entries) install={}us",
-                if tenure { "tenure" } else { "flip" },
+                "[gc] minor {}: {} nursery objects, {} tenured, {} kept young, {} reclaimed | \
+                 {}us: roots={}us remembered={}us positions={}us ({} entries) install={}us",
+                match mode {
+                    Minor::Age => "age",
+                    Minor::TenureAll => "tenure",
+                    Minor::Flip => "flip",
+                },
                 before_young,
-                survivors,
-                if tenure { "tenured" } else { "kept young" },
+                tenured,
+                kept_young,
                 before_young.saturating_sub(survivors),
                 t_start.elapsed().as_micros(),
                 us(t_start, t_roots),
@@ -497,12 +533,18 @@ impl Heap {
         // 2026-12-02).
         let mut dest = Slabs::with_capacity_like(&old_src);
         let mut forward = FlushForward::for_source(&old_src);
-        forward.epoch = self.old_epoch;
+        forward.old_epoch = self.old_epoch;
         forward.src_old = true; // copy old-gen objects
-        forward.dest_old = true; // into the fresh old space
+        forward.route = Route::Old; // into the fresh old space
+        // A major copies nothing young; the young destination stays empty.
+        let mut unused_young = Slabs::default();
+        let mut dests = Dests {
+            young: &mut unused_young,
+            old: &mut dest,
+        };
         self.flush_roots(
             &mut old_src,
-            &mut dest,
+            &mut dests,
             &mut forward,
             value_roots,
             env_roots,
@@ -514,7 +556,7 @@ impl Heap {
         // `forward.copies`, which is false for nursery objects during a major).
         // Rewrite those stale OLD handles in-place now, while `old_src` is
         // still live.
-        flush_nursery_old_refs(&mut self.local, &mut old_src, &mut dest, &mut forward);
+        flush_nursery_old_refs(&mut self.local, &mut old_src, &mut dests, &mut forward);
         // Write barrier across a major. After a *tenure* minor `remembered` is
         // empty (the minor cleared it). But `collect()` can run a major right
         // after a *flip* minor, and a flip RETAINS `remembered` — old EnvIds for
@@ -534,7 +576,7 @@ impl Heap {
                     forward
                         .envs
                         .lookup(e.index() as u32)
-                        .map(|n| forward.mint_env(n as usize))
+                        .map(|n| forward.mint_env(n))
                 })
                 .collect();
         }
