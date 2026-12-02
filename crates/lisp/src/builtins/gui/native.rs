@@ -1827,6 +1827,9 @@ fn probes_spec(
     }))
 }
 
+/// The most times `:accumulate` draws a still (ADR-869).
+const MAX_ACCUMULATE: i64 = 256;
+
 /// A `[:scene x y w h spec]` op's spec read into a `mesh::Scene` (ADR-786): `:camera` (16
 /// numbers, a column-major view-projection with clip depth 0 … 1 — required), `:eye [x y z]`,
 /// `:lights` (up to `MAX_LIGHTS`, each directional, point or spot — [`light_spec`], ADR-788),
@@ -1838,7 +1841,9 @@ fn probes_spec(
 /// {:highlights c :shadows c :detail d :blur b}` (or `true`: each pixel's exposure moved by the
 /// light round it, ADR-857 — off by default; refused when malformed), `:bloom {:threshold stops
 /// :knee k :intensity i :radius r}` (or `true`: the light above the threshold scattered round it
-/// before it is toned, ADR-860 — off by default; refused when malformed), `:palettes`
+/// before it is toned, ADR-860 — off by default; refused when malformed), `:accumulate n` (a
+/// still drawn n times, its shadows' taps turned and the picture moved by part of a pixel each time,
+/// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:palettes`
 /// (joint matrices, 16 numbers each: a vector of numbers or f32 bytes per skeleton) and `:draws [{:mesh h :model [16] :palette i
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
@@ -2479,6 +2484,17 @@ fn scene_spec(
             }
         }
     };
+    // `:accumulate 16`: a still drawn 16 times and averaged (ADR-869)
+    let accumulate = match get(map, "accumulate") {
+        None | Some(Value::Nil) => 1,
+        Some(Value::Int(count)) if (1..=MAX_ACCUMULATE).contains(&count) => count as u32,
+        Some(given) => {
+            return Err(format!(
+                ":accumulate is a whole number 1 … {MAX_ACCUMULATE}, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
     let ambient_sh = match get(map, "ambient-sh") {
@@ -2713,6 +2729,7 @@ fn scene_spec(
         local_exposure,
         bloom,
         show,
+        accumulate,
         ambient_occlusion,
         emitters,
         background,
@@ -5212,6 +5229,30 @@ mod gui_scene_light_tests {
         assert_eq!(within.lights.len(), 2);
         let error = scene_with("[]", "{:cast-shadow :no}").expect_err("cast-shadow");
         assert!(error.contains(":cast-shadow is true or false"), "{error}");
+    }
+
+    // ADR-869: `:accumulate n` draws a still n times; 1 without it; refused unless 1 … 256
+    #[test]
+    fn a_scenes_accumulate_is_its_rounds_and_a_wrong_one_is_refused() {
+        assert_eq!(scene_keyed("[]", "{}", "").expect("a scene").accumulate, 1);
+        assert_eq!(
+            scene_keyed("[]", "{}", ":accumulate 16")
+                .expect("a scene")
+                .accumulate,
+            16
+        );
+        for wrong in [
+            ":accumulate 0",
+            ":accumulate 257",
+            ":accumulate 2.5",
+            ":accumulate :many",
+        ] {
+            let error = scene_keyed("[]", "{}", wrong).expect_err(wrong);
+            assert!(
+                error.contains(":accumulate is a whole number 1"),
+                "{wrong}: {error}"
+            );
+        }
     }
 
     /// ADR-856: `:unlit` and `:distant` are read, an unlit one casts no shadow unless it says so,
