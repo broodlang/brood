@@ -489,7 +489,13 @@ impl Heap {
         // Every old-generation handle is about to name something else (ADR-480).
         self.type_verdicts_forget_local();
         let mut old_src = self.old.take().map_or_default(|boxed| *boxed);
-        let mut dest = Slabs::default();
+        // Room for as much as the old generation held before this compaction: the tenures
+        // that follow fill it back towards that before the next major is due. Fresh empty
+        // slabs re-walked the whole doubling ladder after every major, and each doubling
+        // copied the slab inside some later minor collection's pause: 2-14 ms collections
+        // in a 60 fps game, recurring for the life of the process (womanblend's course,
+        // 2026-12-02).
+        let mut dest = Slabs::with_capacity_like(&old_src);
         let mut forward = FlushForward::for_source(&old_src);
         forward.epoch = self.old_epoch;
         forward.src_old = true; // copy old-gen objects

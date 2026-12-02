@@ -205,10 +205,15 @@ impl Heap {
         let before =
             slab_capacity_bytes(&self.local) + self.old_opt().map_or(0, slab_capacity_bytes);
         self.collect(&mut [], &mut []);
+        // The nursery only. The old generation keeps its room: the tenures fill it between
+        // majors, and a major sizes it (`major_collect`). Shrunk here to fit, the next tenure
+        // copied the whole of it into a doubled slab — in a process that parks every frame
+        // (a game waiting for its next tick) a park-time trim fired each time the nursery's
+        // peak grew by half, and every one cost a whole-old-generation copy inside the next
+        // collection's pause: 2-7 ms in womanblend's 60 fps course (2026-12-02). A process
+        // parked for good holds at most a major's growth of slack there; `hibernate`, the
+        // deliberate deep shrink, still gives it back.
         shrink_slabs(&mut self.local);
-        if let Some(o) = self.old.as_deref_mut() {
-            shrink_slabs(o);
-        }
         self.roots.shrink_to_fit();
         self.env_roots.shrink_to_fit();
         let after =
