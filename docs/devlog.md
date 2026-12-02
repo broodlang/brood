@@ -3520,3 +3520,14 @@ vector of floats (womanblend's skinning palettes, 2736-4656 floats each, several
 collection) was walked at ~8 ns an element: 445k floats were 6 ms of one minor collection's
 pause, about 1 ms with this; the values visited in one such collection fell from ~700k to ~15k.
 No semantics change. Tests not run on the desktop: CI's.
+
+2026-12-02. **The old generation's slabs keep their room.** Two places threw it away, and each
+regrowth copied a whole slab inside a collection's pause. A major compacted into empty slabs
+(`Slabs::default()`), so the tenures after every major re-walked the doubling ladder; it now
+compacts into slabs as large as the old generation was before it (`with_capacity_like`, as a
+flip already did for the nursery). And the park-time trim shrank the old generation to fit: in a
+process that parks every frame (womanblend's game loop between ticks), a trim fired whenever
+the nursery's peak grew by half, and the next tenure copied the whole old generation into a
+doubled slab. The trim now shrinks the nursery only; `hibernate` still shrinks both. Measured on
+womanblend's course (headless GPU, 40 s): the visual workers' minor collections over 2 ms
+fell from 9 to 2 and from 5 to 1. Tests not run on the desktop: CI's.
