@@ -216,18 +216,33 @@ macro_rules! flush_bound {
     }};
 }
 
+#[inline]
 pub(super) fn flush_value(
     old: &mut Slabs,
     new: &mut Slabs,
     forward: &mut FlushForward,
     v: Value,
 ) -> Value {
-    // Deep-car-nesting guard — see `WALKER_RED_ZONE`. The GC copies live values
-    // at every collection, so a deep value must survive the walk regardless of
-    // how much native stack the collecting thread has left.
-    crate::stack::maybe_grow(WALKER_RED_ZONE, WALKER_STACK_CHUNK, || {
-        flush_value_grown(old, new, forward, v)
-    })
+    // An atom (a number, a symbol, `nil`…), or a handle this pass does not collect (the
+    // other generation, PRELUDE/RUNTIME), is its own copy: answered here, before the
+    // stack-depth check and the call. A vector of floats (a game's skinning palette, a
+    // mesh's positions) is almost all atoms, and walking each one through the whole
+    // path cost ~8 ns an element: 445k surviving floats were 6 ms of one minor
+    // collection's pause, about 1 ms with this (womanblend's course, 2026-12-02).
+    // `heap_handle` lists every kind without a `_` arm, so a new handle
+    // kind cannot be passed over here unseen; `flush_value_grown` copies exactly the
+    // handles this admits.
+    match v.heap_handle() {
+        Some(handle) if forward.copies(handle.region(), handle.is_old()) => {
+            // Deep-car-nesting guard — see `WALKER_RED_ZONE`. The GC copies live values
+            // at every collection, so a deep value must survive the walk regardless of
+            // how much native stack the collecting thread has left.
+            crate::stack::maybe_grow(WALKER_RED_ZONE, WALKER_STACK_CHUNK, || {
+                flush_value_grown(old, new, forward, v)
+            })
+        }
+        _ => v,
+    }
 }
 
 pub(super) fn flush_value_grown(

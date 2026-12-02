@@ -3512,3 +3512,11 @@ fill from the side, both without a map, lit her lower back teeth through her hea
 the draw's flags. Guards: the parse (`occlusion_shadows_is_read_off_by_default_and_a_wrong_one_refused`)
 and the shader's branch (`an_occlusion_map_shadows_the_lights_without_a_shadow_map_only_where_asked`).
 Tests not run on the desktop: CI's.
+
+2026-12-02. **A collection walks past atoms without a call.** `flush_value` answers an atom, and a
+handle the pass does not collect, at once (`Value::heap_handle` plus `FlushForward::copies`, the
+exact set `flush_value_grown` copies) before the stack-depth check and the call. A surviving
+vector of floats (womanblend's skinning palettes, 2736-4656 floats each, several live at a
+collection) was walked at ~8 ns an element: 445k floats were 6 ms of one minor collection's
+pause, about 1 ms with this; the values visited in one such collection fell from ~700k to ~15k.
+No semantics change. Tests not run on the desktop: CI's.
