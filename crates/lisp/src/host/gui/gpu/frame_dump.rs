@@ -16,7 +16,8 @@ pub(super) fn dump_path() -> Option<&'static str> {
 }
 
 /// Write `texture` (the frame just drawn, `w`×`h`, `format`) to `path` as a PPM, with the
-/// frame's `[:tag n]` in its header when it has one (ADR-851). Written to a file beside `path`
+/// frame's `[:tag n]` in its header when it has one (ADR-851), and how many rounds an
+/// accumulated still in it was drawn in when more than one (ADR-869). Written to a file beside `path`
 /// and renamed onto it, so a script reading the dump never reads one paint's header over
 /// another's pixels, nor a frame half written.
 pub(super) fn dump_frame(
@@ -27,12 +28,13 @@ pub(super) fn dump_frame(
     w: u32,
     h: u32,
     tag: Option<i64>,
+    rounds: u32,
     path: &str,
 ) {
     let Some(rgb) = read_frame(device, queue, texture, format, w, h) else {
         return;
     };
-    let header = ppm_header(w, h, tag);
+    let header = ppm_header(w, h, tag, rounds);
     let mut out = Vec::with_capacity(rgb.len() + header.len());
     out.extend_from_slice(header.as_bytes());
     out.extend_from_slice(&rgb);
@@ -43,12 +45,16 @@ pub(super) fn dump_frame(
 }
 
 /// A binary PPM's header for a `w`×`h` picture, its frame's tag as a comment line after the
-/// magic number (`# frame-tag n`, which every PPM reader skips) when it has one.
-pub(super) fn ppm_header(w: u32, h: u32, tag: Option<i64>) -> String {
-    match tag {
-        Some(n) => format!("P6\n# frame-tag {n}\n{w} {h}\n255\n"),
-        None => format!("P6\n{w} {h}\n255\n"),
-    }
+/// magic number (`# frame-tag n`, which every PPM reader skips) when it has one, and
+/// `# accumulated n` when a still in it was drawn n times and averaged (ADR-869).
+pub(super) fn ppm_header(w: u32, h: u32, tag: Option<i64>, rounds: u32) -> String {
+    let tag = tag.map_or(String::new(), |n| format!("# frame-tag {n}\n"));
+    let accumulated = if rounds > 1 {
+        format!("# accumulated {rounds}\n")
+    } else {
+        String::new()
+    };
+    format!("P6\n{tag}{accumulated}{w} {h}\n255\n")
 }
 
 /// The frame's name for the dump: its first top-level `[:tag n]` (a fragment holding one is
@@ -140,11 +146,27 @@ mod tests {
     #[test]
     fn a_tagged_frame_writes_its_tag_in_the_dump_header() {
         assert_eq!(
-            ppm_header(4, 3, Some(271)),
+            ppm_header(4, 3, Some(271), 1),
             "P6\n# frame-tag 271\n4 3\n255\n"
         );
-        assert_eq!(ppm_header(4, 3, Some(-2)), "P6\n# frame-tag -2\n4 3\n255\n");
-        assert_eq!(ppm_header(4, 3, None), "P6\n4 3\n255\n");
+        assert_eq!(
+            ppm_header(4, 3, Some(-2), 1),
+            "P6\n# frame-tag -2\n4 3\n255\n"
+        );
+        assert_eq!(ppm_header(4, 3, None, 1), "P6\n4 3\n255\n");
+    }
+
+    // ADR-869: and how many rounds an accumulated still in it was drawn in
+    #[test]
+    fn an_accumulated_still_says_its_rounds_in_the_dump_header() {
+        assert_eq!(
+            ppm_header(4, 3, Some(9), 16),
+            "P6\n# frame-tag 9\n# accumulated 16\n4 3\n255\n"
+        );
+        assert_eq!(
+            ppm_header(4, 3, None, 16),
+            "P6\n# accumulated 16\n4 3\n255\n"
+        );
     }
 
     #[test]

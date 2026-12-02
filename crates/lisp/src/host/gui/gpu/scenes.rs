@@ -404,6 +404,9 @@ pub(super) struct SceneTarget {
     probes: Option<ProbeBuffer>,
     /// Its finish pass's settings (`finish::FINISH_UNIFORM_BYTES`), written each frame.
     finish_uniform: wgpu::Buffer,
+    /// Its accumulated still's sum (ADR-869), while it has `:accumulate` above 1: each round's
+    /// finished light weighed by 1 / n and added.
+    summed: Option<wgpu::TextureView>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -1983,6 +1986,7 @@ impl MeshGpu {
             ring: None,
             fibres: None,
             seen: None,
+            summed: None,
             local: None,
             bloom: None,
             probes: None,
@@ -2125,6 +2129,7 @@ impl MeshGpu {
         textures: &HashMap<u32, GpuTexture>,
         tex_layout: &wgpu::BindGroupLayout,
         smooth: &wgpu::Sampler,
+        round: u32,
     ) {
         // every scene's uniform, every draw's, every palette: one buffer each, offsets apart
         let mut scene_bytes = Vec::new();
@@ -2172,7 +2177,13 @@ impl MeshGpu {
                         .and_then(|mesh| draw_bounds(scene, draw, &mesh.bounds));
                     union(bounds, more)
                 });
-            scene_bytes.extend(scene_uniform(scene, &shadows, &emitter_plan(scene), hair));
+            scene_bytes.extend(scene_uniform(
+                scene,
+                &shadows,
+                &emitter_plan(scene),
+                hair,
+                round,
+            ));
             shadow_plans.push(shadows);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
@@ -2632,6 +2643,14 @@ impl MeshGpu {
                 }
             } else {
                 target.seen = None;
+            }
+            // its accumulated still's sum (ADR-869), the light's own format: blended by adding
+            if scene.accumulate > 1 {
+                if target.summed.is_none() {
+                    target.summed = Some(super::finish::seen_texture(device, size));
+                }
+            } else {
+                target.summed = None;
             }
             match (&target.seen, scene.local_exposure) {
                 (Some(seen), Some(_)) => {
@@ -3733,6 +3752,22 @@ impl MeshGpu {
                 );
                 passes.encode(encoder, bloom);
             }
+            // an accumulated still (ADR-869): its rounds added into its sum, the sum encoded into
+            // its picture after the last; a round past its own n draws nothing new
+            let still = target
+                .summed
+                .as_ref()
+                .filter(|_| scene.accumulate > 1)
+                .map(|summed| (summed, scene.accumulate));
+            if let Some((_, count)) = still
+                && round >= count
+            {
+                continue;
+            }
+            let (into, adding) = match still {
+                Some((summed, count)) => (summed, Some((round == 0, 1.0 / count as f32))),
+                None => (&target.picture, None),
+            };
             self.finish.encode(
                 device,
                 queue,
@@ -3743,9 +3778,16 @@ impl MeshGpu {
                     local: target.local.as_ref().zip(scene.local_exposure),
                     bloom: target.bloom.as_ref().zip(scene.bloom),
                     uniform: &target.finish_uniform,
+                    adding,
                 },
-                &target.picture,
+                into,
             );
+            if let Some((summed, count)) = still
+                && round + 1 == count
+            {
+                self.finish
+                    .encode_summed(device, encoder, summed, &target.picture);
+            }
         }
         if let Some(timer) = &mut self.timer {
             timer.end_frame(encoder);
@@ -4097,8 +4139,9 @@ fn scene_uniform(
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
+    round: u32,
 ) -> Vec<u8> {
-    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair));
+    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair, round));
     bytes.resize(SCENE_BYTES as usize, 0);
     bytes
 }
@@ -4122,6 +4165,7 @@ pub(super) fn bare_scene() -> Scene {
         local_exposure: None,
         bloom: None,
         show: 0,
+        accumulate: 1,
         ambient_occlusion: None,
         emitters: Vec::new(),
         background: [0.0; 4],
@@ -4145,6 +4189,7 @@ pub(super) fn scene_uniform_len() -> usize {
         &shadow_plan(&scene, None),
         &emitter_plan(&scene),
         None,
+        0,
     )
     .len()
         * 4
@@ -4179,12 +4224,19 @@ fn scene_words(
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
+    round: u32,
 ) -> Vec<u32> {
     let mut words: Vec<u32> = Vec::with_capacity(SCENE_BYTES as usize / 4);
     let floats = |words: &mut Vec<u32>, values: &[f32]| {
         words.extend(values.iter().map(|value| value.to_bits()));
     };
-    floats(&mut words, &scene.view_proj);
+    // (a still's round k moves the picture by part of a pixel, ADR-869: none at k 0)
+    let (step, _) = still_round(round);
+    let (width, height) = scene.pixel_size();
+    floats(
+        &mut words,
+        &jittered(&scene.view_proj, step, (width as f32, height as f32)),
+    );
     floats(&mut words, &[scene.eye[0], scene.eye[1], scene.eye[2], 1.0]);
     for index in 0..MAX_LIGHTS {
         match scene.lights.get(index) {
@@ -4360,7 +4412,52 @@ fn scene_words(
         }
         None => words.extend_from_slice(&[0; 20]),
     }
+    // a still's round (ADR-869): k, and the turn it gives the soft shadows' taps
+    let (_, turn) = still_round(round);
+    words.extend_from_slice(&[round, turn.to_bits(), 0, 0]);
     words
+}
+
+/// Round `k` of an accumulated still (ADR-869): how far the picture is moved, in pixels (each
+/// axis −½ … ½: Halton's bases 2 and 3, none at k 0, so a still drawn once is the picture as
+/// before), and the offset the soft shadows' per-pixel noise is read at (0 at k 0: the same taps).
+pub(super) fn still_round(round: u32) -> ([f32; 2], f32) {
+    if round == 0 {
+        return ([0.0, 0.0], 0.0);
+    }
+    let halton = |mut index: u32, base: u32| {
+        let (mut fraction, mut result) = (1.0f32, 0.0f32);
+        while index > 0 {
+            fraction /= base as f32;
+            result += fraction * (index % base) as f32;
+            index /= base;
+        }
+        result
+    };
+    (
+        [halton(round, 2) - 0.5, halton(round, 3) - 0.5],
+        // (the step Jimenez's noise is offset by a frame, wrapping every 64)
+        5.588238 * (round % 64) as f32,
+    )
+}
+
+/// `view_proj` with its picture moved by `step` pixels of a `size` picture: clip x and y shifted
+/// by that many pixels' worth of clip space times w, so every depth moves alike.
+fn jittered(view_proj: &[f32; 16], step: [f32; 2], size: (f32, f32)) -> [f32; 16] {
+    if step == [0.0, 0.0] {
+        return *view_proj;
+    }
+    let shift = [
+        2.0 * step[0] / size.0.max(1.0),
+        2.0 * step[1] / size.1.max(1.0),
+    ];
+    let mut moved = *view_proj;
+    // (column-major: row r of column c is at 4c + r; row 3 is w)
+    for column in 0..4 {
+        moved[4 * column] += shift[0] * view_proj[4 * column + 3];
+        moved[4 * column + 1] += shift[1] * view_proj[4 * column + 3];
+    }
+    moved
 }
 
 /// A palette's joints as rotations for the shader (ADR-814, `mesh::joint_rotations`): sixteen

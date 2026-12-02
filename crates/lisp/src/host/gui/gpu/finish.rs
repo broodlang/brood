@@ -43,7 +43,8 @@ const FINISH_BODY: &str = r#"
 struct Finish {
     // `:local-exposure`'s `:highlights` `:shadows` `:detail` `:blur` (ADR-857)
     local_exposure: vec4<f32>,
-    // whether it has `:local-exposure` (1 or 0), `:bloom`'s `:intensity` (0: none), spare
+    // whether it has `:local-exposure` (1 or 0), `:bloom`'s `:intensity` (0: none), a still's
+    // round's weight 1 / n (ADR-869; 0: not accumulated), spare
     flags: vec4<f32>,
 };
 @group(0) @binding(3) var<uniform> finish: Finish;
@@ -168,8 +169,8 @@ fn fs_seen(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return sum / f32(SAMPLES);
 }
 
-@fragment
-fn fs_finish(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+// the pixel's light finished as linear display light (straight, 0 … 1) and its coverage
+fn finished(at: vec4<f32>) -> vec4<f32> {
     let pixel = vec2<i32>(floor(at.xy));
     let fibres = fibres_at(pixel);
     let uv = at.xy / vec2<f32>(textureDimensions(light));
@@ -202,8 +203,40 @@ fn fs_finish(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     if (alpha <= 1e-6) {
         return vec4<f32>(0.0);
     }
-    // premultiplied, encoded: the picture the textured pipeline draws as a smooth sprite
-    return vec4<f32>(linear_to_srgb(clamp(shown / covered, vec3<f32>(0.0), vec3<f32>(1.0))) * alpha, alpha);
+    return vec4<f32>(clamp(shown / covered, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+}
+
+// straight linear display light encoded, premultiplied: the picture the textured pipeline draws
+// as a smooth sprite
+fn encoded(shown: vec4<f32>) -> vec4<f32> {
+    if (shown.a <= 1e-6) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(linear_to_srgb(shown.rgb) * shown.a, shown.a);
+}
+
+@fragment
+fn fs_finish(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return encoded(finished(at));
+}
+
+// ADR-869: one round of an accumulated still, its finished light weighed by 1 / n
+// (`finish.flags.z`) and added into the still's sum (the pipeline blends by adding)
+@fragment
+fn fs_finish_add(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let shown = finished(at);
+    return vec4<f32>(shown.rgb * shown.a, shown.a) * finish.flags.z;
+}
+
+// … and the sum, after the last round, encoded into the picture
+@group(1) @binding(0) var summed: texture_2d<f32>;
+@fragment
+fn fs_finish_summed(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let sum = textureLoad(summed, vec2<i32>(floor(at.xy)), 0);
+    if (sum.a <= 1e-6) {
+        return vec4<f32>(0.0);
+    }
+    return encoded(vec4<f32>(clamp(sum.rgb / sum.a, vec3<f32>(0.0), vec3<f32>(1.0)), min(sum.a, 1.0)));
 }
 "#;
 
@@ -286,7 +319,7 @@ pub(super) fn background_light(background: [f32; 4]) -> wgpu::Color {
 }
 
 /// The finish pass's uniform (`Finish` in the shader): `:local-exposure`'s settings, whether it
-/// has the key, `:bloom`'s intensity.
+/// has the key, `:bloom`'s intensity, an accumulated still's round's weight (ADR-869).
 pub(super) const FINISH_UNIFORM_BYTES: u64 = 32;
 
 /// A scene's seen light (ADR-860): a pixel's samples averaged, the fibres over them, at `size`.
@@ -321,6 +354,9 @@ pub(super) struct Finishing<'a> {
     pub(super) bloom: Option<(&'a BloomTarget, Bloom)>,
     /// Its finish uniform (`FINISH_UNIFORM_BYTES`).
     pub(super) uniform: &'a wgpu::Buffer,
+    /// A round of an accumulated still (ADR-869): whether it is the first (the sum cleared) and
+    /// its weight, 1 / n; the finished light is then added into the sum, not encoded.
+    pub(super) adding: Option<(bool, f32)>,
 }
 
 /// The finish pass and the seen-light pass before it: their pipelines, their bind group layout,
@@ -329,6 +365,10 @@ pub(super) struct FinishPass {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     seen_pipeline: wgpu::RenderPipeline,
+    /// An accumulated still's round added into its sum, and the sum encoded (ADR-869).
+    add_pipeline: wgpu::RenderPipeline,
+    summed_layout: wgpu::BindGroupLayout,
+    summed_pipeline: wgpu::RenderPipeline,
     no_transmit: wgpu::TextureView,
     no_sum: wgpu::TextureView,
     no_grid: wgpu::Buffer,
@@ -385,10 +425,36 @@ impl FinishPass {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str, format: wgpu::TextureFormat| {
+        // (the sum's layout: group 1 alone, the encoding of the sum reads nothing else)
+        let summed_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("accumulated still's sum"),
+            entries: &[texture(0, false, false)],
+        });
+        let summed_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("accumulated still's sum"),
+                bind_group_layouts: &[None, Some(&summed_layout)],
+                immediate_size: 0,
+            });
+        let adding = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let pipeline_blended = |entry: &str,
+                                format: wgpu::TextureFormat,
+                                blend: Option<wgpu::BlendState>,
+                                layout: &wgpu::PipelineLayout| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&pipeline_layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &module,
                     entry_point: Some("vs_full"),
@@ -407,13 +473,16 @@ impl FinishPass {
                     },
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: None,
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        let pipeline = |entry: &str, format: wgpu::TextureFormat| {
+            pipeline_blended(entry, format, None, &pipeline_layout)
         };
         // one texel each: transmittance 1 (f16 1.0), nothing summed, no glow
         let one_texel = |label: &str, format: wgpu::TextureFormat, bytes: &[u8]| {
@@ -455,6 +524,19 @@ impl FinishPass {
         FinishPass {
             pipeline: pipeline("fs_finish", PICTURE_FORMAT),
             seen_pipeline: pipeline("fs_seen", LIGHT_FORMAT),
+            add_pipeline: pipeline_blended(
+                "fs_finish_add",
+                LIGHT_FORMAT,
+                Some(adding),
+                &pipeline_layout,
+            ),
+            summed_pipeline: pipeline_blended(
+                "fs_finish_summed",
+                PICTURE_FORMAT,
+                None,
+                &summed_pipeline_layout,
+            ),
+            summed_layout,
             no_transmit: one_texel(
                 "no fibre transmittance",
                 super::fibres::TRANSMIT_FORMAT,
@@ -557,7 +639,7 @@ impl FinishPass {
         let flags = [
             if finishing.local.is_some() { 1.0 } else { 0.0 },
             finishing.bloom.map_or(0.0, |(_, bloom)| bloom.intensity),
-            0.0,
+            finishing.adding.map_or(0.0, |(_, weight)| weight),
             0.0,
         ];
         let words: Vec<u8> = local
@@ -574,14 +656,44 @@ impl FinishPass {
             finishing.local.map(|(local, _)| &local.grid),
             finishing.bloom.map(|(bloom, _)| bloom.glow()),
         );
+        // (a round of an accumulated still adds into its sum, cleared by the first)
+        let (clear, pipeline) = match finishing.adding {
+            Some((first, _)) => (
+                first.then_some(wgpu::Color::TRANSPARENT),
+                &self.add_pipeline,
+            ),
+            None => (Some(wgpu::Color::TRANSPARENT), &self.pipeline),
+        };
+        let mut pass = super::passes::render_pass(encoder, "scene finish", picture, clear);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// An accumulated still's sum (ADR-869), after its last round, encoded into `picture`.
+    pub(super) fn encode_summed(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        summed: &wgpu::TextureView,
+        picture: &wgpu::TextureView,
+    ) {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("accumulated still's sum"),
+            layout: &self.summed_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(summed),
+            }],
+        });
         let mut pass = super::passes::render_pass(
             encoder,
-            "scene finish",
+            "accumulated still",
             picture,
             Some(wgpu::Color::TRANSPARENT),
         );
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_pipeline(&self.summed_pipeline);
+        pass.set_bind_group(1, &group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

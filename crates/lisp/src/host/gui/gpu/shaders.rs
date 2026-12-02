@@ -738,6 +738,9 @@ struct SceneU {
     probe_counts: vec4<u32>,    // xyz: probes along x, y, z; w: 1 when a next grid follows the first (ADR-862)
     probe_reach_low: vec4<f32>, // xyz: the box they light, its low corner …; w: how far toward the next grid (`:mix`)
     probe_reach_high: vec4<f32>, // … and its high one
+    // an accumulated still's round (ADR-869, `scenes::still_round`): x k; y (an f32's bits) the
+    // offset the soft shadows' per-pixel noise is read at, 0 at k 0
+    still: vec4<u32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -4023,7 +4026,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     let occlusion = select(1.0, occlusion_texel.r, (draw.flags.y & 16u) != 0u)
         * ambient_occlusion(fragment.world, surface_normal);
     // a soft shadow's taps turned by the pixel's noise, the CPU painter's at the same pixel
-    let turn = 6.28318531 * pixel_noise(floor(fragment.clip.xy));
+    let turn = 6.28318531 * pixel_noise(floor(fragment.clip.xy) + bitcast<f32>(scene.still.y));
     // a hair's strand: the bitangent, as its UV v runs
     var strand = safe_normalize(cross(surface_normal, safe_normalize(fragment.tangent.xyz)) * select(1.0, -1.0, fragment.tangent.w < 0.0));
     // a strand's own direction

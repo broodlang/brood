@@ -66,6 +66,7 @@ fn scene() -> Scene {
         local_exposure: None,
         bloom: None,
         show: 0,
+        accumulate: 1,
         ambient_occlusion: None,
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
@@ -4670,4 +4671,118 @@ fn a_pressed_skin_lays_its_detail_tile_at_its_true_size_as_an_unpressed_one_on_t
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-869: the soft-shadow scene `soft_shadow_on_both_painters` draws (a card's shadow on a
+/// floor, seen from above, its edges filtered over 0.3 m), `side` pixels square, and its meshes.
+fn soft_shadow_scene(side: u32) -> (Scene, Arc<Mesh>, Arc<Mesh>) {
+    let mut light = Light::directional([-1.0, -1.0, 0.0], [1.0, 1.0, 1.0]);
+    light.shadow = Some(Shadow {
+        softness: 0.3,
+        ..Shadow::default()
+    });
+    let material = Material {
+        double_sided: true,
+        specular: 0.0,
+        ..Material::default()
+    };
+    let mut scene = from_above(side);
+    // (closer: x −2 … 0 and z −1 … 1 fill the picture, the shadow's straight edges (x −1.5 and
+    // −0.5, along z −0.5 … 0.5) each a penumbra a sixth of the picture wide)
+    scene.view_proj = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.5, 1.0,
+    ];
+    scene.lights = vec![light];
+    scene.draws = vec![
+        flat_draw(1, material.clone(), 0.0),
+        flat_draw(2, material, 0.0),
+    ];
+    (
+        scene,
+        Arc::new(square(0.0, 4.0)),
+        Arc::new(square(1.0, 0.5)),
+    )
+}
+
+// ADR-869: a still drawn n times and averaged is the same picture every time it is drawn, its
+// soft shadow's grain settles, and its shades are the once-drawn picture's on average
+#[test]
+fn an_accumulated_still_is_one_picture_and_its_soft_shadow_settles_on_the_gpu() {
+    let side = 128u32;
+    let (once, floor, card) = soft_shadow_scene(side);
+    let still = Scene {
+        accumulate: 16,
+        ..once.clone()
+    };
+    let scenes = [once.clone(), still.clone(), still, once];
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor), (2, &card)], &scenes) {
+        assert!(
+            pictures[0] == pictures[3],
+            "{name}: drawn once, twice the same"
+        );
+        assert!(
+            pictures[1] == pictures[2],
+            "{name}: an accumulated still twice the same, byte for byte"
+        );
+        let red =
+            |picture: &[u8], x: usize, y: usize| i32::from(picture[(y * side as usize + x) * 3]);
+        // (the rows along the edges' straight middle, where the shade changes only across)
+        let rows = side as usize * 3 / 8..side as usize * 5 / 8;
+        let middle = side as usize / 2;
+        let (dark, bright) = (
+            red(&pictures[0], 48, middle),
+            red(&pictures[0], 120, middle),
+        );
+        assert!(
+            dark + 60 < bright,
+            "{name}: a shadow ({dark}) on a lit floor ({bright})"
+        );
+        // the penumbra's columns (the edges run down the picture), the grain the difference of
+        // each pixel from the next one down, where the true shade does not change
+        let penumbra: Vec<usize> = (0..side as usize)
+            .filter(|&x| {
+                let shade = red(&pictures[0], x, middle);
+                shade > dark + 12 && shade < bright - 12
+            })
+            .collect();
+        assert!(
+            penumbra.len() >= 4,
+            "{name}: a penumbra to measure, {penumbra:?}"
+        );
+        let grain = |picture: &[u8]| {
+            let steps: Vec<i32> = penumbra
+                .iter()
+                .flat_map(|&x| rows.clone().map(move |y| (x, y)))
+                .map(|(x, y)| (red(picture, x, y) - red(picture, x, y + 1)).abs())
+                .collect();
+            steps.iter().sum::<i32>() as f32 / steps.len() as f32
+        };
+        let mean = |picture: &[u8]| {
+            let shades: Vec<i32> = penumbra
+                .iter()
+                .flat_map(|&x| rows.clone().map(move |y| red(picture, x, y)))
+                .collect();
+            shades.iter().sum::<i32>() as f32 / shades.len() as f32
+        };
+        let (grain_once, grain_still) = (grain(&pictures[0]), grain(&pictures[1]));
+        eprintln!(
+            "{name}: penumbra grain {grain_once:.2} drawn once, {grain_still:.2} accumulated over 16"
+        );
+        assert!(
+            grain_once > 1.0,
+            "{name}: the once-drawn penumbra has grain to settle ({grain_once})"
+        );
+        assert!(
+            grain_still < 0.5 * grain_once,
+            "{name}: grain {grain_still} against {grain_once}"
+        );
+        let (mean_once, mean_still) = (mean(&pictures[0]), mean(&pictures[1]));
+        assert!(
+            (mean_once - mean_still).abs() < 4.0,
+            "{name}: the penumbra's shade {mean_still} against {mean_once}"
+        );
+        checked += 1;
+    }
+    eprintln!("checked on {checked} GPU(s)");
 }

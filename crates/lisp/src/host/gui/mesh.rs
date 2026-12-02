@@ -2033,6 +2033,10 @@ pub struct Scene {
     /// A diagnostic (`:show`): one term of the shading drawn alone in place of the picture, by
     /// its number ([`shown_term`]); 0 the picture itself. The GPU painter's alone.
     pub show: u32,
+    /// A still drawn this many times and averaged (`:accumulate`, ADR-869): each time `k` turns
+    /// the soft shadows' taps and moves the picture by a part of a pixel, so the grain and the
+    /// edges settle; 1 draws it once, as before. The GPU painter's alone.
+    pub accumulate: u32,
     /// What the rect shows where no mesh is: straight RGBA 0 … 1, transparent by default.
     pub background: [f32; 4],
     /// Joint matrices (column-major, 16 floats each), one list per skeleton.
@@ -6383,6 +6387,7 @@ mod tests {
             local_exposure: None,
             bloom: None,
             show: 0,
+            accumulate: 1,
             ambient_occlusion: None,
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],

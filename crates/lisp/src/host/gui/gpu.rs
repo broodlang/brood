@@ -764,20 +764,55 @@ impl GpuWindow {
                 label: Some("frame"),
             });
         // the frame's 3D scenes, each into its own target, before the passes that draw their
-        // pictures (ADR-786)
+        // pictures (ADR-786); an accumulated still's rounds before the last each drawn and
+        // submitted on their own, so each reads its own round's uniforms (ADR-869)
+        let rounds = fb
+            .scenes
+            .iter()
+            .map(|scene| scene.accumulate)
+            .max()
+            .unwrap_or(1)
+            .max(1);
         if !fb.scenes.is_empty() {
             let (device, queue, samples) = (&self.device, &self.queue, self.scene_samples);
-            self.scenes
-                .get_or_insert_with(|| MeshGpu::new(device, queue, samples))
-                .render(
+            let scenes = self
+                .scenes
+                .get_or_insert_with(|| MeshGpu::new(device, queue, samples));
+            for round in 0..rounds - 1 {
+                let mut round_encoder =
+                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("accumulated still's round"),
+                    });
+                scenes.render(
                     device,
                     queue,
-                    &mut encoder,
+                    &mut round_encoder,
                     &fb.scenes,
                     &self.textures,
                     &self.tex_layout,
                     &self.smooth_sampler,
+                    round,
                 );
+                queue.submit([round_encoder.finish()]);
+                // (each round's reads and timestamps let go as a frame's are)
+                if let Some(timer) = scenes.timer.as_mut() {
+                    timer.after_submit();
+                }
+                scenes.push_outs.after_submit();
+                scenes.posed_reader.after_submit();
+                scenes.displacement_reader.after_submit();
+                scenes.position_reader.after_submit();
+            }
+            scenes.render(
+                device,
+                queue,
+                &mut encoder,
+                &fb.scenes,
+                &self.textures,
+                &self.tex_layout,
+                &self.smooth_sampler,
+                rounds - 1,
+            );
         } else if let Some(scenes) = &mut self.scenes {
             // no scene this frame: their targets go back
             scenes.targets.clear();
@@ -901,6 +936,7 @@ impl GpuWindow {
                 fw,
                 fh,
                 frame_tag(frame),
+                rounds,
                 path,
             );
         }
