@@ -1843,7 +1843,9 @@ const MAX_ACCUMULATE: i64 = 256;
 /// :knee k :intensity i :radius r}` (or `true`: the light above the threshold scattered round it
 /// before it is toned, ADR-860 — off by default; refused when malformed), `:accumulate n` (a
 /// still drawn n times, its shadows' taps turned and the picture moved by part of a pixel each time,
-/// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:palettes`
+/// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:subsurface true` (a skin's
+/// diffuse light scattered across the screen by the skin profile, ADR-870 — off by default;
+/// refused unless true or false), `:palettes`
 /// (joint matrices, 16 numbers each: a vector of numbers or f32 bytes per skeleton) and `:draws [{:mesh h :model [16] :palette i
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
@@ -2495,6 +2497,17 @@ fn scene_spec(
             ));
         }
     };
+    // `:subsurface true`: the skin's diffuse light scattered across the screen (ADR-870)
+    let subsurface = match get(map, "subsurface") {
+        None | Some(Value::Nil) => false,
+        Some(Value::Bool(on)) => on,
+        Some(given) => {
+            return Err(format!(
+                ":subsurface is true or false, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
     let ambient_sh = match get(map, "ambient-sh") {
@@ -2730,6 +2743,7 @@ fn scene_spec(
         bloom,
         show,
         accumulate,
+        subsurface,
         ambient_occlusion,
         emitters,
         background,
@@ -5229,6 +5243,24 @@ mod gui_scene_light_tests {
         assert_eq!(within.lights.len(), 2);
         let error = scene_with("[]", "{:cast-shadow :no}").expect_err("cast-shadow");
         assert!(error.contains(":cast-shadow is true or false"), "{error}");
+    }
+
+    // ADR-870: `:subsurface true` scatters its skin's light across the picture; off without it
+    #[test]
+    fn a_scenes_subsurface_is_true_or_false_and_anything_else_is_refused() {
+        assert!(!scene_keyed("[]", "{}", "").expect("a scene").subsurface);
+        assert!(
+            scene_keyed("[]", "{}", ":subsurface true")
+                .expect("a scene")
+                .subsurface
+        );
+        assert!(
+            !scene_keyed("[]", "{}", ":subsurface false")
+                .expect("a scene")
+                .subsurface
+        );
+        let error = scene_keyed("[]", "{}", ":subsurface :on").expect_err("refused");
+        assert!(error.contains(":subsurface is true or false"), "{error}");
     }
 
     // ADR-869: `:accumulate n` draws a still n times; 1 without it; refused unless 1 … 256

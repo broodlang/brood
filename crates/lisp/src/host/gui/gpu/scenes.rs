@@ -407,6 +407,8 @@ pub(super) struct SceneTarget {
     /// Its accumulated still's sum (ADR-869), while it has `:accumulate` above 1: each round's
     /// finished light weighed by 1 / n and added.
     summed: Option<wgpu::TextureView>,
+    /// Its skin's scattering light and the passes' targets (ADR-870), while it has `:subsurface`.
+    subsurface: Option<super::subsurface::SubsurfaceTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -567,6 +569,13 @@ pub(super) struct MeshGpu {
     samples: u32,
     /// The colour pass's pipelines.
     colour: ColourPipelines,
+    /// … and those that also write a skin's scattering light (ADR-870), made the first frame a
+    /// scene has `:subsurface`, from the mesh shader and layout kept for them.
+    scattered_colour: Option<ColourPipelines>,
+    mesh_module: wgpu::ShaderModule,
+    mesh_layout: wgpu::PipelineLayout,
+    /// The scattering passes (ADR-870, `subsurface.rs`), made with them.
+    subsurface_passes: Option<super::subsurface::SubsurfacePasses>,
     /// The local exposure's grid passes (ADR-857, ADR-860) and the bloom's (ADR-860), made the
     /// first frame a scene has the key, so a game without it never compiles them.
     local_passes: Option<LocalExposurePasses>,
@@ -895,11 +904,14 @@ pub(super) struct ColourPipelines {
 }
 
 impl ColourPipelines {
+    /// `scattered`: for a scene with `:subsurface` (ADR-870), each pipeline writing its skin's
+    /// scattering light into a second target beside its light (`fs_mesh_scattered`).
     fn new(
         device: &wgpu::Device,
         module: &wgpu::ShaderModule,
         layout: &wgpu::PipelineLayout,
         samples: u32,
+        scattered: bool,
     ) -> ColourPipelines {
         let vertex_layout = Some(mesh_vertex_layout());
         // a colour pipeline: its faces, whether it blends, and its fragment entry, depth state and
@@ -910,11 +922,21 @@ impl ColourPipelines {
                          depth_write: bool,
                          depth_compare: wgpu::CompareFunction,
                          write_mask: wgpu::ColorWrites| {
-            let colour_target = [Some(wgpu::ColorTargetState {
+            let target = Some(wgpu::ColorTargetState {
                 format: LIGHT_FORMAT,
                 blend: blended.then_some(PREMULTIPLIED_OVER),
                 write_mask,
-            })];
+            });
+            let colour_target: &[Option<wgpu::ColorTargetState>] = if scattered {
+                &[target.clone(), target]
+            } else {
+                &[target]
+            };
+            let entry = match (scattered, entry) {
+                (true, "fs_mesh") => "fs_mesh_scattered",
+                (true, "fs_hair_front") => "fs_hair_front_scattered",
+                _ => entry,
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("mesh"),
                 layout: Some(layout),
@@ -956,7 +978,7 @@ impl ColourPipelines {
                         ],
                         ..Default::default()
                     },
-                    targets: &colour_target,
+                    targets: colour_target,
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -1244,7 +1266,7 @@ impl MeshGpu {
         });
         let vertex_layout = Some(mesh_vertex_layout());
         // the colour pipelines (ADR-802's hair passes among them)
-        let colour = ColourPipelines::new(device, &module, &layout, samples);
+        let colour = ColourPipelines::new(device, &module, &layout, samples, false);
         // the fibres' two passes (ADR-813, `fibres.rs`), one-sided and double-sided: single-sample,
         // against the fibres' own depth, never writing it
         let fibre_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1661,6 +1683,10 @@ impl MeshGpu {
             no_ring,
             no_ring_work,
             colour,
+            scattered_colour: None,
+            mesh_module: module,
+            mesh_layout: layout,
+            subsurface_passes: None,
             local_passes: None,
             bloom_passes: None,
             fibre_scene_layout,
@@ -1987,6 +2013,7 @@ impl MeshGpu {
             fibres: None,
             seen: None,
             summed: None,
+            subsurface: None,
             local: None,
             bloom: None,
             probes: None,
@@ -2651,6 +2678,35 @@ impl MeshGpu {
                 }
             } else {
                 target.summed = None;
+            }
+            // its skin's scattering light (ADR-870), and the pipelines and passes that write and
+            // spread it, made the first frame any scene has `:subsurface`
+            if scene.subsurface {
+                if target
+                    .subsurface
+                    .as_ref()
+                    .is_none_or(|subsurface| subsurface.size != size)
+                {
+                    target.subsurface = Some(super::subsurface::SubsurfaceTarget::new(
+                        device,
+                        size,
+                        self.samples,
+                    ));
+                }
+                if self.scattered_colour.is_none() {
+                    self.scattered_colour = Some(ColourPipelines::new(
+                        device,
+                        &self.mesh_module,
+                        &self.mesh_layout,
+                        self.samples,
+                        true,
+                    ));
+                }
+                if self.subsurface_passes.is_none() {
+                    self.subsurface_passes = Some(super::subsurface::SubsurfacePasses::new(device));
+                }
+            } else {
+                target.subsurface = None;
             }
             match (&target.seen, scene.local_exposure) {
                 (Some(seen), Some(_)) => {
@@ -3369,7 +3425,12 @@ impl MeshGpu {
                 .probes
                 .as_ref()
                 .map_or(&self.no_probes, |probes| &probes.buffer);
-            let colour = &self.colour;
+            // (the pipelines that also write the skin's scattering light, with `:subsurface`)
+            let scattering = target.subsurface.as_ref().filter(|_| scene.subsurface);
+            let colour = match (scattering, &self.scattered_colour) {
+                (Some(_), Some(scattered)) => scattered,
+                _ => &self.colour,
+            };
             // (built for each part of the colour pass: the part before a split reads the stand-in at
             // binding 10, since it writes the texture the part after reads, ADR-842)
             let scene_group_over = |behind: &wgpu::TextureView| {
@@ -3453,7 +3514,7 @@ impl MeshGpu {
                         .writes(first.then_some(start), last.then_some(end))
                 });
                 let part_group;
-                let colour_attachments = [Some(wgpu::RenderPassColorAttachment {
+                let light_attachment = Some(wgpu::RenderPassColorAttachment {
                     view: &target.color,
                     depth_slice: None,
                     // (the first part of a split resolves into what the second reads; the whole
@@ -3467,7 +3528,27 @@ impl MeshGpu {
                         },
                         store: wgpu::StoreOp::Store,
                     },
-                })];
+                });
+                // (and the skin's scattering light beside it, ADR-870, resolved by the last part)
+                let scattering_attachment =
+                    scattering.map(|subsurface| wgpu::RenderPassColorAttachment {
+                        view: &subsurface.multisampled,
+                        depth_slice: None,
+                        resolve_target: last.then_some(&subsurface.resolved),
+                        ops: wgpu::Operations {
+                            load: if first {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    });
+                let colour_attachments: Vec<Option<wgpu::RenderPassColorAttachment>> =
+                    match scattering_attachment {
+                        Some(attachment) => vec![light_attachment, Some(attachment)],
+                        None => vec![light_attachment],
+                    };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(if !split {
                         "scene"
@@ -3487,7 +3568,7 @@ impl MeshGpu {
                             },
                             // kept for the fibres' passes when the scene has them (ADR-813), and
                             // for the second part of a split
-                            store: if target.fibres.is_some() || !last {
+                            store: if target.fibres.is_some() || !last || scattering.is_some() {
                                 wgpu::StoreOp::Store
                             } else {
                                 wgpu::StoreOp::Discard
@@ -3564,6 +3645,25 @@ impl MeshGpu {
                     }
                 }
                 drop(pass);
+            }
+            // its skin's scattering light spread across the picture (ADR-870), from where the
+            // colour pass drew it (its view moved as this round of a still moves it, ADR-869)
+            if let (Some(subsurface), Some(passes)) = (scattering, &self.subsurface_passes) {
+                let (width, height) = scene.pixel_size();
+                let view_proj = jittered(
+                    &scene.view_proj,
+                    still_round(round).0,
+                    (width as f32, height as f32),
+                );
+                passes.encode(
+                    device,
+                    queue,
+                    encoder,
+                    subsurface,
+                    &target.depth,
+                    &view_proj,
+                    scene.eye,
+                );
             }
             // the scene's `:fibres` (ADR-813: `fibres.rs`): after its colour pass, over it
             let Some(fibre_target) = &target.fibres else {
@@ -3729,12 +3829,19 @@ impl MeshGpu {
                 .fibres
                 .as_ref()
                 .map(|fibres| (&fibres.transmit, &fibres.accum));
+            // (its skin's light, spread and as drawn, ADR-870)
+            let scattered = target
+                .subsurface
+                .as_ref()
+                .filter(|_| scene.subsurface)
+                .map(|subsurface| (&subsurface.blurred, &subsurface.resolved));
             if let Some(seen) = &target.seen {
                 self.finish.encode_seen(
                     device,
                     encoder,
                     &target.color,
                     fibres,
+                    scattered,
                     &target.finish_uniform,
                     seen,
                 );
@@ -3779,6 +3886,7 @@ impl MeshGpu {
                     bloom: target.bloom.as_ref().zip(scene.bloom),
                     uniform: &target.finish_uniform,
                     adding,
+                    scattered,
                 },
                 into,
             );
@@ -4166,6 +4274,7 @@ pub(super) fn bare_scene() -> Scene {
         bloom: None,
         show: 0,
         accumulate: 1,
+        subsurface: false,
         ambient_occlusion: None,
         emitters: Vec::new(),
         background: [0.0; 4],
@@ -4414,7 +4523,8 @@ fn scene_words(
     }
     // a still's round (ADR-869): k, and the turn it gives the soft shadows' taps
     let (_, turn) = still_round(round);
-    words.extend_from_slice(&[round, turn.to_bits(), 0, 0]);
+    // (and whether its skin's light scatters across the screen, ADR-870)
+    words.extend_from_slice(&[round, turn.to_bits(), u32::from(scene.subsurface), 0]);
     words
 }
 

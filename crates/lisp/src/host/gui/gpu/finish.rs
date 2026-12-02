@@ -44,7 +44,8 @@ struct Finish {
     // `:local-exposure`'s `:highlights` `:shadows` `:detail` `:blur` (ADR-857)
     local_exposure: vec4<f32>,
     // whether it has `:local-exposure` (1 or 0), `:bloom`'s `:intensity` (0: none), a still's
-    // round's weight 1 / n (ADR-869; 0: not accumulated), spare
+    // round's weight 1 / n (ADR-869; 0: not accumulated), whether its skin's light scatters
+    // across the picture (ADR-870; 1 or 0)
     flags: vec4<f32>,
 };
 @group(0) @binding(3) var<uniform> finish: Finish;
@@ -55,6 +56,10 @@ struct Finish {
 // the bloom's glow (ADR-860, `bloom.rs`) at half the picture's size, or a 1×1 stand-in
 @group(0) @binding(5) var glow: texture_2d<f32>;
 @group(0) @binding(6) var smooth_sampler: sampler;
+// a skin's scattering light (ADR-870, `subsurface.rs`): spread across the picture, and as the
+// colour pass drew it, each a pixel's samples averaged; 1×1 stand-ins without `:subsurface`
+@group(0) @binding(7) var scattered_light: texture_2d<f32>;
+@group(0) @binding(8) var drawn_scattering: texture_2d<f32>;
 
 override SAMPLES: u32 = 4u;
 const LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -156,15 +161,29 @@ fn fibres_at(pixel: vec2<i32>) -> Fibres {
     return fibres;
 }
 
+// ADR-870: what a pixel's light gains where its skin's light is spread across the picture: the
+// spread light less the light as drawn (the colour pass's own, sharp), added to each sample
+fn scattering_gained(pixel: vec2<i32>) -> vec4<f32> {
+    if (finish.flags.w < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let drawn = textureLoad(drawn_scattering, pixel, 0);
+    if (drawn.a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(textureLoad(scattered_light, pixel, 0).rgb - drawn.rgb, 0.0);
+}
+
 // ADR-860: the light the eye sees at a pixel, its samples (the fibres over each) averaged,
 // premultiplied: what the local exposure is measured from and the bloom made from
 @fragment
 fn fs_seen(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(floor(at.xy));
     let fibres = fibres_at(pixel);
+    let gained = scattering_gained(pixel);
     var sum = vec4<f32>(0.0);
     for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
-        sum = sum + fibres.over + textureLoad(light, pixel, i32(sample)) * fibres.through;
+        sum = sum + fibres.over + (textureLoad(light, pixel, i32(sample)) + gained) * fibres.through;
     }
     return sum / f32(SAMPLES);
 }
@@ -185,8 +204,9 @@ fn finished(at: vec4<f32>) -> vec4<f32> {
     // samples averaged as displayed light, weighted by their coverage
     var shown = vec3<f32>(0.0);
     var covered = 0.0;
+    let gained = scattering_gained(pixel);
     for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
-        var here = fibres.over + textureLoad(light, pixel, i32(sample)) * fibres.through;
+        var here = fibres.over + (textureLoad(light, pixel, i32(sample)) + gained) * fibres.through;
         if (here.a > 1e-6) {
             var surface = here.rgb / here.a;
             if (intensity > 0.0) {
@@ -357,6 +377,8 @@ pub(super) struct Finishing<'a> {
     /// A round of an accumulated still (ADR-869): whether it is the first (the sum cleared) and
     /// its weight, 1 / n; the finished light is then added into the sum, not encoded.
     pub(super) adding: Option<(bool, f32)>,
+    /// Its skin's scattering light spread and as drawn (ADR-870), when it has `:subsurface`.
+    pub(super) scattered: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
 }
 
 /// The finish pass and the seen-light pass before it: their pipelines, their bind group layout,
@@ -418,6 +440,8 @@ impl FinishPass {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                texture(7, false, false),
+                texture(8, false, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -570,7 +594,9 @@ impl FinishPass {
         uniform: &wgpu::Buffer,
         grid: Option<&wgpu::Buffer>,
         glow: Option<&wgpu::TextureView>,
+        scattered: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     ) -> wgpu::BindGroup {
+        let (spread, drawn) = scattered.unwrap_or((&self.no_glow, &self.no_glow));
         let (transmit, sum) = fibres.unwrap_or((&self.no_transmit, &self.no_sum));
         let view = |binding, view| wgpu::BindGroupEntry {
             binding,
@@ -596,6 +622,8 @@ impl FinishPass {
                     binding: 6,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                view(7, spread),
+                view(8, drawn),
             ],
         })
     }
@@ -608,10 +636,11 @@ impl FinishPass {
         encoder: &mut wgpu::CommandEncoder,
         light: &wgpu::TextureView,
         fibres: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        scattered: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         uniform: &wgpu::Buffer,
         seen: &wgpu::TextureView,
     ) {
-        let group = self.group(device, light, fibres, uniform, None, None);
+        let group = self.group(device, light, fibres, uniform, None, None, scattered);
         let mut pass = super::passes::render_pass(encoder, "scene seen light", seen, None);
         pass.set_pipeline(&self.seen_pipeline);
         pass.set_bind_group(0, &group, &[]);
@@ -640,7 +669,11 @@ impl FinishPass {
             if finishing.local.is_some() { 1.0 } else { 0.0 },
             finishing.bloom.map_or(0.0, |(_, bloom)| bloom.intensity),
             finishing.adding.map_or(0.0, |(_, weight)| weight),
-            0.0,
+            if finishing.scattered.is_some() {
+                1.0
+            } else {
+                0.0
+            },
         ];
         let words: Vec<u8> = local
             .iter()
@@ -655,6 +688,7 @@ impl FinishPass {
             finishing.uniform,
             finishing.local.map(|(local, _)| &local.grid),
             finishing.bloom.map(|(bloom, _)| bloom.glow()),
+            finishing.scattered,
         );
         // (a round of an accumulated still adds into its sum, cleared by the first)
         let (clear, pipeline) = match finishing.adding {

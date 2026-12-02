@@ -739,7 +739,8 @@ struct SceneU {
     probe_reach_low: vec4<f32>, // xyz: the box they light, its low corner …; w: how far toward the next grid (`:mix`)
     probe_reach_high: vec4<f32>, // … and its high one
     // an accumulated still's round (ADR-869, `scenes::still_round`): x k; y (an f32's bits) the
-    // offset the soft shadows' per-pixel noise is read at, 0 at k 0
+    // offset the soft shadows' per-pixel noise is read at, 0 at k 0; z 1 when its skin's light
+    // scatters across the screen (`:subsurface`, ADR-870)
     still: vec4<u32>,
 };
 struct DrawU {
@@ -1625,6 +1626,12 @@ var<private> shown_shadow: f32 = 1.0;
 // `diffuse_normal` `shade` is given
 var<private> split_diffuse: bool = false;
 var<private> diffuse_channels: array<vec3<f32>, 3>;
+// ADR-870: a skin's light that scatters under it, in a scene with `:subsurface` (`scene.still.z`
+// 1): its diffuse light, ambient and every light's, albedo times irradiance, unexposed; and how far
+// it spreads, world units a millimetre of the skin profile (`draw.skin.x` times the region's
+// thickness); none on any other surface. `fs_mesh_scattered` writes both for the scattering passes
+var<private> scattering: vec3<f32> = vec3<f32>(0.0);
+var<private> scattering_reach: f32 = 0.0;
 // `mesh::skin_spread_mm`: how far each colour spreads under human skin, one deviation (mm), the
 // skin profile's six Gaussians' variances weighted by that channel's weights (ADR-863)
 const SKIN_SPREAD_MM: vec3<f32> = vec3<f32>(1.1759542, 0.2610161, 0.1573919);
@@ -3457,6 +3464,13 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // the ambient light where it stands: the scene's, or its probes' (ADR-861)
     let here = ambient_here(world, surface_normal);
     var out = base * diffuse_ambient(here, diffuse_normal) * occlusion;
+    let scatters = screen_scattered();
+    scattering = vec3<f32>(0.0);
+    scattering_reach = 0.0;
+    if (scatters) {
+        scattering = out;
+        scattering_reach = draw.skin.x * region.y;
+    }
     if (shown >= 5u) {
         // (a specular term alone: no ambient diffuse under it)
         out = vec3<f32>(0.0);
@@ -3638,7 +3652,12 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             }
         }
         var diffuse = vec3<f32>(lambert * seen);
-        if (draw.flags.x == 0u || (draw.flags.x == 6u && under_cornea.w == 0.0)) {
+        // (the part that scatters across the screen, ADR-870: Lambert's, its shadow sharp)
+        var scattered_here = vec3<f32>(0.0);
+        if (scatters) {
+            scattered_here = diffuse;
+            diffuse = diffuse + skin_through(light, world, surface_normal, to_light, turn);
+        } else if (draw.flags.x == 0u || (draw.flags.x == 6u && under_cornea.w == 0.0)) {
             // the CPU's: the light under the skin in place of Lambert's; toward the terminator
             // what the scattering moved takes the light's shadow looked up just off the skin
             // (`mesh::SCATTER_LIFT`), clear of the body's own shadow there but not of a hand's or
@@ -3681,6 +3700,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             lit = lit * sheen_kept + draw.strand.rgb * (3.14159265 * sheen * seen);
         }
         out = out + light.color.rgb * arriving * lit;
+        scattering = scattering + light.color.rgb * arriving * base * scattered_here;
     }
     if (!reflects) {
         return out;
@@ -3761,6 +3781,14 @@ fn exposed(color: vec3<f32>) -> vec3<f32> {
     return max(color * scene.params.x, vec3<f32>(0.0));
 }
 
+// ADR-870: whether this fragment's diffuse light scatters across the screen (the scene's
+// `:subsurface`, a `:skin` surface with `:scatter`): its scattering is then the screen's, and the
+// table by curvature (ADR-794) and the diffuse normals by colour (ADR-863) are left out, so it is
+// spread once
+fn screen_scattered() -> bool {
+    return scene.still.z == 1u && draw.flags.x == 0u && draw.skin.x > 0.0;
+}
+
 // ADR-859: the light the finish pass's curve (ADR-830, `finish.rs`) shows as `displayed` (linear
 // display light, each channel 0 … 1): what a colour given as displayed (a `:show` picture, the
 // hair trial's flat colour) is drawn into the light as. The fit's quadratic solved for the
@@ -3813,6 +3841,11 @@ struct MeshFragment {
 
 @fragment
 fn fs_mesh(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragment {
+    return mesh_fragment(fragment, front);
+}
+
+// `fs_mesh`'s work, for it and `fs_mesh_scattered`
+fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     // every texture sampled before any branch (uniform control flow); a missing one is a
     // white or flat-normal pixel bound in its place
     let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
@@ -3871,6 +3904,22 @@ fn fs_mesh(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragm
     }
     let lit = mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, alpha);
     return MeshFragment(lit, mask);
+}
+
+// ADR-870: `fs_mesh` in a scene with `:subsurface`, its skin's scattering light written beside its
+// light (exposed, over its coverage) and how far it spreads (alpha: world units a profile
+// millimetre, over its coverage); 0 on every other surface
+struct ScatteredFragment {
+    @location(0) color: vec4<f32>,
+    @location(1) scattering: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+};
+
+@fragment
+fn fs_mesh_scattered(fragment: VertexOut, @builtin(front_facing) front: bool) -> ScatteredFragment {
+    let drawn = mesh_fragment(fragment, front);
+    let coverage = drawn.color.a;
+    return ScatteredFragment(drawn.color, vec4<f32>(exposed(scattering), scattering_reach) * coverage, drawn.mask);
 }
 
 // `fs_mesh`'s colour from its textures, its coverage decided: no `discard` anywhere in it, so
@@ -3964,7 +4013,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         // thickness), so pores and fine relief shade the diffuse as soft as real skin and only the
         // reflections, which leave from the surface, keep them sharp. A footprint already wider
         // than the spread (skin far off) reads the same texels as the sharp normal
-        if (draw.flags.x == 0u && draw.skin.x > 0.0) {
+        if (draw.flags.x == 0u && draw.skin.x > 0.0 && !screen_scattered()) {
             let footprint = max(max(length(world_dx), length(world_dy)), 1e-12);
             let detail_dx = uv_dx * detail_repeats(fragment);
             let detail_dy = uv_dy * detail_repeats(fragment);
@@ -4098,6 +4147,11 @@ fn fs_hair_depth(fragment: VertexOut) -> HairDepth {
 // the samples behind are never shaded
 @fragment
 fn fs_hair_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return hair_front(fragment, front);
+}
+
+// `fs_hair_front`'s work, for it and `fs_hair_front_scattered`
+fn hair_front(fragment: VertexOut, front: bool) -> vec4<f32> {
     let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
     let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
     let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);
@@ -4109,6 +4163,17 @@ fn fs_hair_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @lo
         return vec4<f32>(untone(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0);
     }
     return mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, 1.0);
+}
+
+// … in a scene with `:subsurface` (ADR-870): hair does not scatter, so nothing beside its light
+struct HairScattered {
+    @location(0) color: vec4<f32>,
+    @location(1) scattering: vec4<f32>,
+};
+
+@fragment
+fn fs_hair_front_scattered(fragment: VertexOut, @builtin(front_facing) front: bool) -> HairScattered {
+    return HairScattered(hair_front(fragment, front), vec4<f32>(0.0));
 }
 
 // ADR-813 (`fibres.rs`): a `:fibres` strand's three nearest depths a pixel, each kept as

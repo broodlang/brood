@@ -73,6 +73,7 @@ mod posed_reader;
 mod scenes;
 mod setup;
 mod shaders;
+mod subsurface;
 mod text_runs;
 
 #[cfg(test)]
