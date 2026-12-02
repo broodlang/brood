@@ -2037,6 +2037,11 @@ pub struct Scene {
     /// the soft shadows' taps and moves the picture by a part of a pixel, so the grain and the
     /// edges settle; 1 draws it once, as before. The GPU painter's alone.
     pub accumulate: u32,
+    /// Its skin's diffuse light scattered across the screen by the skin profile (`:subsurface`,
+    /// ADR-870), in place of the table by curvature (ADR-794) and the diffuse normals by colour
+    /// (ADR-863): what those leave sharp, a shadow's edge on skin, softened and reddened. The GPU
+    /// painter's alone.
+    pub subsurface: bool,
     /// What the rect shows where no mesh is: straight RGBA 0 … 1, transparent by default.
     pub background: [f32; 4],
     /// Joint matrices (column-major, 16 floats each), one list per skeleton.
@@ -6388,6 +6393,7 @@ mod tests {
             bloom: None,
             show: 0,
             accumulate: 1,
+            subsurface: false,
             ambient_occlusion: None,
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],

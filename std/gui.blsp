@@ -858,7 +858,11 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; averaged: each time its soft shadows' taps turned and its picture moved by part of a pixel, so
 ;; their grain and its edges settle, and the same picture every time it is drawn; 1 by default;
 ;; BROOD_GUI_DUMP's header then says `# accumulated n`; a still's key, n times a frame's work;
-;; refused unless 1 … 256; the GPU painter's alone, ADR-869), a `:background`
+;; refused unless 1 … 256; the GPU painter's alone, ADR-869), `:subsurface true` (its `:skin`
+;; surfaces' diffuse light scattered across the picture by the skin profile, in place of the table
+;; by curvature and the diffuse normals by colour: a shadow's edge on skin softened, its red carried
+;; furthest, never across a silhouette; off by default, refused unless true or false; the GPU
+;; painter's alone, ADR-870), a `:background`
 ;; ([r g b a], transparent by default), the skeletons' joint
 ;; `:palettes` (16 numbers a joint, or f32 bytes), and the `:draws` — each `{:mesh handle
 ;; :model [16] :palette i :morphs [[target weight] …] :material {…}}`, and on a `:deform` draw

@@ -67,6 +67,7 @@ fn scene() -> Scene {
         bloom: None,
         show: 0,
         accumulate: 1,
+        subsurface: false,
         ambient_occlusion: None,
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
@@ -4781,6 +4782,88 @@ fn an_accumulated_still_is_one_picture_and_its_soft_shadow_settles_on_the_gpu() 
         assert!(
             (mean_once - mean_still).abs() < 4.0,
             "{name}: the penumbra's shade {mean_still} against {mean_once}"
+        );
+        checked += 1;
+    }
+    eprintln!("checked on {checked} GPU(s)");
+}
+
+// ADR-870: a hard shadow's edge on skin, seen 2 cm across: with `:subsurface` its red spreads
+// across the edge further than its blue, as light under the skin carries it; without, red and blue
+// change over alike (flat skin: the table by curvature is Lambert's). A scene without the key draws
+// as before
+#[test]
+fn a_shadows_edge_on_skin_spreads_red_furthest_with_subsurface_on_the_gpu() {
+    let side = 128u32;
+    // a 1 cm card 1 cm over a 10 cm skin floor, lit from far to the side (its shadow 2 cm off):
+    // the shadow's edge at x −1.5 cm; the picture x −2.5 … −0.5 cm, z −1 … 1 cm
+    let mut light = Light::directional([-2.0, -1.0, 0.0], [3.0, 3.0, 3.0]);
+    light.shadow = Some(Shadow::default());
+    let skin = Material {
+        surface: Surface::Skin,
+        specular: 0.0,
+        double_sided: true,
+        color: [0.8, 0.8, 0.8, 1.0],
+        ..Material::default()
+    };
+    let mut sharp = from_above(side);
+    let scale = 100.0;
+    sharp.view_proj = [
+        scale, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -scale, 0.0, 0.0, 1.5, 0.0, 0.5, 1.0,
+    ];
+    sharp.lights = vec![light];
+    sharp.draws = vec![flat_draw(1, skin.clone(), 0.0), flat_draw(2, skin, 0.0)];
+    let scattered = Scene {
+        subsurface: true,
+        ..sharp.clone()
+    };
+    let floor = Arc::new(square(0.0, 0.05));
+    let card = Arc::new(square(0.01, 0.005));
+    let scenes = [sharp.clone(), scattered, sharp];
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor), (2, &card)], &scenes) {
+        assert!(
+            pictures[0] == pictures[2],
+            "{name}: without the key, the same picture"
+        );
+        let row = side as usize / 2;
+        let at = |picture: &[u8], x: usize, channel: usize| {
+            f32::from(picture[(row * side as usize + x) * 3 + channel])
+        };
+        // how many pixels the channel takes to rise from a tenth to nine tenths of its step
+        let width = |picture: &[u8], channel: usize| {
+            let (dark, lit) = (
+                at(picture, 4, channel),
+                at(picture, side as usize - 5, channel),
+            );
+            let (low, high) = (dark + 0.1 * (lit - dark), dark + 0.9 * (lit - dark));
+            (0..side as usize)
+                .filter(|&x| {
+                    let value = at(picture, x, channel);
+                    value > low && value < high
+                })
+                .count()
+        };
+        let (sharp_red, sharp_blue) = (width(&pictures[0], 0), width(&pictures[0], 2));
+        let (soft_red, soft_blue) = (width(&pictures[1], 0), width(&pictures[1], 2));
+        eprintln!(
+            "{name}: edge width red {sharp_red} blue {sharp_blue} sharp; red {soft_red} blue {soft_blue} with :subsurface"
+        );
+        assert!(
+            at(&pictures[0], 4, 0) + 40.0 < at(&pictures[0], side as usize - 5, 0),
+            "{name}: a shadow and a lit side"
+        );
+        assert!(
+            sharp_red.abs_diff(sharp_blue) <= 1,
+            "{name}: sharp, red {sharp_red} and blue {sharp_blue} alike"
+        );
+        assert!(
+            soft_red >= soft_blue + 4,
+            "{name}: red {soft_red} spreads further than blue {soft_blue}"
+        );
+        assert!(
+            soft_red >= sharp_red + 4,
+            "{name}: red {soft_red} spread against {sharp_red} sharp"
         );
         checked += 1;
     }
