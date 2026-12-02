@@ -2356,6 +2356,7 @@ fn scene_spec(
             )),
         };
         material.unlit = flag("unlit")?;
+        material.occlusion_shadows = flag("occlusion-shadows")?;
         material.distant = flag("distant")?;
         if material.distant && !material.unlit {
             return Err(
@@ -5463,6 +5464,16 @@ mod gui_scene_light_tests {
         assert_eq!(material.see_through, 0.0);
         assert!(!material.show_stretch);
         assert_eq!(material.knit_contact, 0.003);
+    }
+
+    #[test]
+    fn occlusion_shadows_is_read_off_by_default_and_a_wrong_one_refused() {
+        // ADR-871
+        let teeth = scene_with("[]", "{:occlusion-shadows true}").expect("a scene");
+        assert!(teeth.draws[0].material.occlusion_shadows);
+        let plain = scene_with("[]", "{}").expect("a scene");
+        assert!(!plain.draws[0].material.occlusion_shadows);
+        assert!(scene_with("[]", "{:occlusion-shadows 0.5}").is_err());
     }
 
     #[test]

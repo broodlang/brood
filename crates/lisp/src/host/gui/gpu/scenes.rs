@@ -2319,7 +2319,10 @@ impl MeshGpu {
                     // (and 65536 for a surface lit by nothing, 131072 for one drawn round the eye
                     // at the far plane, ADR-856)
                     | if material.unlit { 65536 } else { 0 }
-                    | if material.distant { 131072 } else { 0 };
+                    | if material.distant { 131072 } else { 0 }
+                    // (and 262144 for an occlusion map that is also the shadow of the lights
+                    // with no shadow map, ADR-871)
+                    | if material.occlusion_shadows { 262144 } else { 0 };
                 // its morphs blended here, sparse, into one offset a vertex (none when no target
                 // it names moves anything, or the frame's offsets would pass the binding limit)
                 let vertex_count = mesh.vertex_count as usize;

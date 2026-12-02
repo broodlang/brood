@@ -1004,6 +1004,24 @@ fn a_light_without_a_shadow_map_still_has_its_contact_shadow() {
     assert!(MESH_SRC.contains("            contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);\n            seen = contact;"));
 }
 
+#[test]
+fn an_occlusion_map_shadows_the_lights_without_a_shadow_map_only_where_asked() {
+    // ADR-871: the map's red alone (never the screen-space occlusion), only under bit 262144,
+    // only in the branch of a light with no shadow map on a surface that is not skin or hair
+    assert!(MESH_SRC.contains(
+        "let unshadowed = select(1.0, occlusion_mapped, (draw.flags.y & 262144u) != 0u);"
+    ));
+    assert!(MESH_SRC.contains("            seen = contact;\n"));
+    assert_eq!(MESH_SRC.matches("seen = seen * unshadowed;").count(), 1);
+    let branch = MESH_SRC
+        .find("} else if (draw.flags.x != 4u && draw.flags.x != 5u) {")
+        .expect("the branch of a light with no shadow map");
+    let scaled = MESH_SRC
+        .find("seen = seen * unshadowed;")
+        .expect("the scaling");
+    assert!(scaled > branch && scaled - branch < 1200);
+}
+
 // --- a cloth's sheen (ADR-836) ---------------------------------------------------------------
 
 #[test]
