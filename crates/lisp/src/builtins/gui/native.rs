@@ -2042,6 +2042,48 @@ fn scene_spec(
                 ));
             }
         };
+        // a skin's flush (ADR-876): `{:map h :weights [4 numbers from 0 to 1] :color [r g b]}`,
+        // refused whole when any part is wrong
+        material.flush = match get(material_map, "flush") {
+            None | Some(Value::Nil) => None,
+            Some(Value::Map(flush)) => {
+                let map = match get(flush, "map") {
+                    Some(Value::Int(given)) => u32::try_from(given).ok(),
+                    _ => None,
+                };
+                let weights = numbers(get(flush, "weights"), 4)
+                    .filter(|weights| weights.iter().all(|weight| (0.0..=1.0).contains(weight)));
+                let color = numbers(get(flush, "color"), 3)
+                    .filter(|color| color.iter().all(|part| (0.0..=1.0).contains(part)));
+                let uv = match get(flush, "uv") {
+                    None | Some(Value::Nil) => Some(0u32),
+                    Some(Value::Int(set @ (0 | 1))) => Some(set as u32),
+                    _ => None,
+                };
+                match (map, weights, color, uv) {
+                    (Some(map), Some(weights), Some(color), Some(uv)) => {
+                        Some(crate::host::gui::mesh::Flush {
+                            map,
+                            weights: std::array::from_fn(|zone| weights[zone]),
+                            color: std::array::from_fn(|part| color[part]),
+                            uv,
+                        })
+                    }
+                    _ => {
+                        return Err(format!(
+                            "a material's :flush is {{:map h :weights [4 numbers from 0 to 1] :color [r g b, each 0 to 1] :uv 0 or 1}} (a texture handle; :uv the UV set, 0 by default), not {}",
+                            crate::syntax::printer::print(heap, Value::Map(flush))
+                        ));
+                    }
+                }
+            }
+            Some(given) => {
+                return Err(format!(
+                    "a material's :flush is a map {{:map :weights :color}}, not {}",
+                    crate::syntax::printer::print(heap, given)
+                ));
+            }
+        };
         let repeats = |given: f32| given > 0.0 && given <= MAX_DETAIL_SCALE;
         material.detail_scale = match get(material_map, "detail-scale") {
             None | Some(Value::Nil) => material.detail_scale,

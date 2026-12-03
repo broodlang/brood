@@ -699,6 +699,24 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
+/// The mesh shader as a device takes it (ADR-876): `MESH_SRC` whole where the device has the
+/// seventeenth sampled texture a stage that a skin's flush map is (`flush_slot`,
+/// `scenes::MESH_SAMPLED_TEXTURES`), else without that binding, its map read as no flush anywhere:
+/// such a device (wgpu's baseline of 16) draws everything else as before.
+pub(super) fn mesh_source(flush_slot: bool) -> std::borrow::Cow<'static, str> {
+    if flush_slot {
+        MESH_SRC.into()
+    } else {
+        MESH_SRC
+            .replace(FLUSH_BINDING, "")
+            .replace(FLUSH_READ, "vec4<f32>(0.0)")
+            .into()
+    }
+}
+/// The flush map's binding and its one read in `MESH_SRC`: what `mesh_source` leaves out.
+pub(super) const FLUSH_BINDING: &str = "@group(3) @binding(17) var flush_map: texture_2d<f32>;\n";
+pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampler, at, 0.0)";
+
 pub(super) const MESH_SRC: &str = r#"
 struct Light {
     position: vec4<f32>,        // xyz, range (0: no window)
@@ -768,6 +786,8 @@ struct DrawU {
     wrinkles: array<vec4<f32>, 2>,  // a skin's eight wrinkle zones' weights (ADR-817; zero: none)
     fibre_look: vec4<f32>,      // a `:fibres` surface's scatter strength, scatter depth, colour spread, tip lighten (ADR-825)
     fibre_cut: vec4<f32>,       // its cuticle tilt, roughness spread, absorption a metre (ADR-825)
+    flush: vec4<f32>,           // a skin's four flush zones' weights (ADR-876)
+    flush_tint: vec4<f32>,      // rgb: what a full flush leaves of its colour; w: 0 no flush, 1 its map read by the first UV set, 2 the second
 };
 @group(0) @binding(0) var<uniform> scene: SceneU;
 @group(0) @binding(1) var<storage, read> palette: array<mat4x4<f32>>;
@@ -1651,6 +1671,8 @@ fn surface_roughness() -> f32 {
 @group(3) @binding(14) var wrinkle_stretch: texture_2d<f32>;
 @group(3) @binding(15) var wrinkle_mask_first: texture_2d<f32>;
 @group(3) @binding(16) var wrinkle_mask_second: texture_2d<f32>;
+// a skin's flush map (ADR-876): four zones, each texel how much of a zone's flush it takes
+@group(3) @binding(17) var flush_map: texture_2d<f32>;
 
 // `mesh::wrinkle_tilt`: each zone's mask times its weight, summed apart for the compress map
 // (weights above 0) and the stretch map (below), times each map's tilt
@@ -4008,6 +4030,13 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         // (`uv.y` 1 at the root, 0 at the tip: the last third eases toward the tip)
         let toward_tip = clamp((0.3333 - root) * 3.0, 0.0, 1.0);
         base = mix(base, sqrt(base), draw.fibre_look.w * toward_tip);
+    }
+    // a skin's flush (ADR-876): the blood come into it, by its zones' map and their weights a
+    // frame: its own colour times what a full flush leaves of it, as far as they say
+    if (draw.flush_tint.w > 0.5) {
+        let at = select(fragment.uv, fragment.uv2, draw.flush_tint.w > 1.5);
+        let flushed = clamp(dot(textureSampleLevel(flush_map, texture_sampler, at, 0.0), draw.flush), 0.0, 1.0);
+        base = base * mix(vec3<f32>(1.0), draw.flush_tint.rgb, flushed);
     }
     var normal = safe_normalize(fragment.normal);
     if (!front) {

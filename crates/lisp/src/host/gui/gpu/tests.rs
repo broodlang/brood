@@ -161,6 +161,18 @@ fn the_casters_pyramid_texels_read_cover_the_whole_reach() {
     assert!(MESH_SRC.contains("if (!caster_within_reach(u32(scene.occlusion.w), world)) {"));
 }
 
+/// ADR-876: a device without the slot a skin's flush map takes has the mesh shader with neither
+/// its binding nor its read, and that source is whole WGSL too.
+#[test]
+fn the_mesh_shader_without_the_flush_slot_validates() {
+    assert_eq!(MESH_SRC.matches(FLUSH_BINDING).count(), 1);
+    assert_eq!(MESH_SRC.matches(FLUSH_READ).count(), 1);
+    let without = mesh_source(false);
+    assert!(!without.contains("flush_map"));
+    validate_wgsl(&without, wgpu::naga::valid::Capabilities::default());
+    assert_eq!(mesh_source(true), MESH_SRC);
+}
+
 #[test]
 fn the_mesh_shader_validates() {
     // ADR-786: the WGSL twin of `host::gui::mesh`'s shading model, checked without a device
@@ -445,8 +457,8 @@ fn the_mesh_shader_validates() {
     assert_eq!(read(368), 0.0, "an eye keeps to no clamp planes");
     assert!(MESH_SRC.contains("let own = draw.clamps[which];"));
     assert_eq!(
-        draw_declared, 512,
-        "the eye's fields, then a hair's `:sheen` (ADR-799), `deform` (ADR-805), `loose` (ADR-812), the clamp planes (ADR-813), the wrinkle weights (ADR-817), then a hair's look (ADR-825): the whole of DRAW_BYTES"
+        draw_declared, 544,
+        "the eye's fields, then a hair's `:sheen` (ADR-799), `deform` (ADR-805), `loose` (ADR-812), the clamp planes (ADR-813), the wrinkle weights (ADR-817), a hair's look (ADR-825), then a skin's flush (ADR-876): within DRAW_BYTES"
     );
     // a hair surface's `:sheen` last, its fourth float 1 when given; its `:shift` in the
     // strand vector's spare two (ADR-799)
@@ -470,9 +482,9 @@ fn the_mesh_shader_validates() {
         .map(|word| f32::from_le_bytes(*word))
         .collect();
     // `sheen`, then the four words of `deform` (ADR-805), the four floats of `loose` (ADR-812), the
-    // clamps, the wrinkle weights and a hair's look (ADR-825)
+    // clamps, the wrinkle weights, a hair's look (ADR-825) and a skin's flush (ADR-876)
     assert_eq!(
-        floats[floats.len() - 48..floats.len() - 44],
+        floats[floats.len() - 56..floats.len() - 52],
         [0.5, 0.25, 0.125, 1.0]
     );
     assert_eq!(
@@ -942,7 +954,8 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
             .map(|word| f32::from_le_bytes(*word))
             .collect()
     };
-    let slot = |all: Vec<f32>| -> Vec<f32> { all[all.len() - 48..all.len() - 44].to_vec() };
+    // (56 floats from the end: a skin's flush, ADR-876, took the last eight)
+    let slot = |all: Vec<f32>| -> Vec<f32> { all[all.len() - 56..all.len() - 52].to_vec() };
     // teeth: their surroundings, given
     let teeth = floats(Material {
         surroundings: Some([0.39, 0.14, 0.12]),

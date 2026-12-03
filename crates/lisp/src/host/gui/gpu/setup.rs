@@ -551,14 +551,15 @@ fn refuse_software(adapter: &wgpu::Adapter) -> Result<(), String> {
 pub(super) fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("brood gui"),
-        // Dual-source blending where the adapter has it: subpixel text in one pass
-        // (`LCD_SRC`) rather than three (`LcdText`). `BROOD_GUI_NO_DUAL_SOURCE=1` declines
-        // it, to see the three-pass path on an adapter that has the feature.
-        // And the adapter's own format features where it has them: what lets a scene be
-        // multisampled 8× beyond the 4× every adapter offers (ADR-799, `scenes::scene_samples`).
-        required_features: (if std::env::var("BROOD_GUI_NO_DUAL_SOURCE").as_deref() == Ok("1") {
+    pollster::block_on(
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("brood gui"),
+            // Dual-source blending where the adapter has it: subpixel text in one pass
+            // (`LCD_SRC`) rather than three (`LcdText`). `BROOD_GUI_NO_DUAL_SOURCE=1` declines
+            // it, to see the three-pass path on an adapter that has the feature.
+            // And the adapter's own format features where it has them: what lets a scene be
+            // multisampled 8× beyond the 4× every adapter offers (ADR-799, `scenes::scene_samples`).
+            required_features: (if std::env::var("BROOD_GUI_NO_DUAL_SOURCE").as_deref() == Ok("1") {
             wgpu::Features::empty()
         } else {
             adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING
@@ -573,17 +574,27 @@ pub(super) fn request_device(
             } else {
                 wgpu::Features::empty()
             }),
-        // the defaults, but buffers as large as the card takes: a whole head of hair is over
-        // three million vertices (wgpu's default 256 MB dropped a mesh of 49 152 strands)
-        required_limits: wgpu::Limits {
-            max_buffer_size: adapter.limits().max_buffer_size,
-            max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
-            ..wgpu::Limits::default()
-        },
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::default(),
-        trace: wgpu::Trace::Off,
-    }))
+            // the defaults, but buffers as large as the card takes: a whole head of hair is over
+            // three million vertices (wgpu's default 256 MB dropped a mesh of 49 152 strands)
+            required_limits: wgpu::Limits {
+                max_buffer_size: adapter.limits().max_buffer_size,
+                max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+                // and the one sampled texture more a skin's flush map is, where the card has it
+                // (ADR-876; every desktop card does, wgpu's baseline of 16 does not)
+                max_sampled_textures_per_shader_stage: adapter
+                    .limits()
+                    .max_sampled_textures_per_shader_stage
+                    .clamp(
+                        wgpu::Limits::default().max_sampled_textures_per_shader_stage,
+                        super::scenes::MESH_SAMPLED_TEXTURES,
+                    ),
+                ..wgpu::Limits::default()
+            },
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::default(),
+            trace: wgpu::Trace::Off,
+        }),
+    )
     .map_err(|e| format!("gpu device: {e}"))
 }
 

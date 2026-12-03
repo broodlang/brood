@@ -886,6 +886,11 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; tangent-space normal maps laid over its own by eight zones' masks times their weights, above 0 the
 ;; compress map, below the stretch map; all four textures uploaded `:data`, ADR-817; the compress
 ;; map's alpha is how open the skin lies once folded, 1 open: the shade inside a fold, ADR-874).
+;; On a `:skin`, `:flush {:map h :weights [4] :color [r g b]}` (ADR-876) is the blood that comes into
+;; a face and goes: an RGBA mask of four zones on its UVs (`:uv 1` its second set), each zone's
+;; weight a frame 0 … 1, the skin's own colour multiplied by `:color` (linear; what a full flush
+;; leaves of red, green and blue) as far as mask times weights say. The GPU painter only, and
+;; only on a device with a seventeenth sampled texture a stage (every desktop card).
 ;; `:contacts [{:plane [nx ny nz d]} {:sphere [x y z r]} {:capsule [ax ay az bx by bz r]} …]`
 ;; (at most 64, world space; each may carry `:drag [x y z]`, the skin dragged along it by
 ;; friction, `:skip [j …]`, the joints of its own limb, whose skin it never presses, and `:only

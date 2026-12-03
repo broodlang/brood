@@ -3586,3 +3586,11 @@ alpha draw as before. Tests not run on the desktop beyond the one named in the A
 cavity's walls, in the surroundings' colour. For womanblend's back teeth in a smile, which drew
 black. Rides in `DrawU::sheen.w` as 1 + cavity; a material with none draws as before. Tests
 not run on the desktop beyond the one named in the ADR: CI's.
+
+2026-12-03. **A skin's flush (ADR-876).** A `:skin` material's `:flush {:map :weights :color}`:
+an RGBA mask of four zones and their weights a frame multiply the skin's own colour toward what
+a full flush leaves of it. For womanblend's Amy, who is to blush with what she feels. `DrawU`
+grew to 544 bytes and a draw's slot to 768; the map is a seventeenth sampled texture, asked of
+the adapter, left out of the shader on a device with 16. A material with none draws as before.
+On the desktop only `cargo test -p brood --lib --features gui,gui-gpu host::gui` was run (419
+pass): the rest is CI's.
