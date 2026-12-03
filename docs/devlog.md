@@ -3564,3 +3564,13 @@ space once (glibc's arena for a new thread, reserved, not resident: measured sta
 `BROOD_GC_TRACE` prints the drop apart, `(reclaimer)` or `(inline)`, each collection's whole
 time and the process id. The course's frame A/B is still to run on a quiet machine. Tests not
 run on the desktop: CI's.
+2026-12-03. **A soft shadow's blockers are what stands in front of the light's own disc
+(ADR-873).** The blocker search took every texel nearer the light within the shadow's whole
+`:softness` as a blocker. One far across the map and high over the receiver covers none of the
+light from there, but it raised the mean gap and widened a near blocker's penumbra: the shade of
+Amy's jaw lay on her neck as a blob that changed shape as her head swayed (womanblend, the user:
+"walking shadows"). The search now finds the widest light cone among the nearer texels, searches
+that reach alone, and counts a tap only inside its own cone. GPU shader only (the CPU painter is
+frozen, ADR-818). Guard: `a_blocker_beside_the_lights_disc_does_not_widen_a_near_shadow_on_the_gpu`
+(211 against 225 before, 220 after, both adapters here); the lib's 41 `shadow` tests pass. The
+whole suite not run on the desktop: CI's.
