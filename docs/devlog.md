@@ -3574,3 +3574,15 @@ that reach alone, and counts a tap only inside its own cone. GPU shader only (th
 frozen, ADR-818). Guard: `a_blocker_beside_the_lights_disc_does_not_widen_a_near_shadow_on_the_gpu`
 (211 against 225 before, 220 after, both adapters here); the lib's 41 `shadow` tests pass. The
 whole suite not run on the desktop: CI's.
+
+2026-12-03. **The shade inside an expression's fold (ADR-874).** `:wrinkles`' compress map's
+alpha is now how open to the sky the skin lies once folded: the fragment's occlusion times `1 -
+(1 - alpha) * pushed`, with the fold's own weight, on the GPU painter (`wrinkle_kept` in the mesh
+shader). For womanblend's cheek dimple, which a tilt alone drew as a bump under a front light. Maps with no
+alpha draw as before. Tests not run on the desktop beyond the one named in the ADR: CI's.
+
+2026-12-03. **A cavity's own light (ADR-875).** A material's `:cavity` (0 … 1, with
+`:surroundings`): what `:occlusion-shadows` takes from the lights comes back in part off the
+cavity's walls, in the surroundings' colour. For womanblend's back teeth in a smile, which drew
+black. Rides in `DrawU::sheen.w` as 1 + cavity; a material with none draws as before. Tests
+not run on the desktop beyond the one named in the ADR: CI's.

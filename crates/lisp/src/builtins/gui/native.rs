@@ -2179,6 +2179,9 @@ fn scene_spec(
                 surroundings[2].clamp(0.0, 1.0),
             ]);
         }
+        if let Some(cavity) = number("cavity") {
+            material.cavity = cavity.clamp(0.0, 1.0);
+        }
         material.lobes = match get(material_map, "lobes") {
             None | Some(Value::Nil) => None,
             Some(given) => match numbers(Some(given), 3) {

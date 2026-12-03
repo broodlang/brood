@@ -1662,6 +1662,17 @@ fn wrinkle_tilt(compress: vec4<f32>, stretch: vec4<f32>, first: vec4<f32>, secon
     return detail_tilt(compress) * pushed + detail_tilt(stretch) * drawn;
 }
 
+// How open to the sky the folds of its expression leave the skin (ADR-874): the compress map's
+// alpha is how open it lies there once folded (1 open, and a map with no alpha; 0 the bottom of
+// a fold), shown by how far its zones are folded (their masks times their weights above 0, as
+// `wrinkle_tilt`'s compress side, held to 1). It is occlusion, multiplied into the occlusion
+// map's. A tilt alone leaves a pit's middle as bright as the skin round it. The GPU painter
+// only (ADR-818)
+fn wrinkle_kept(compress: vec4<f32>, first: vec4<f32>, second: vec4<f32>) -> f32 {
+    let pushed = dot(first, max(draw.wrinkles[0], vec4<f32>(0.0))) + dot(second, max(draw.wrinkles[1], vec4<f32>(0.0)));
+    return clamp(1.0 - (1.0 - compress.a) * min(pushed, 1.0), 0.0, 1.0);
+}
+
 struct VertexIn {
     @builtin(vertex_index) index: u32,
     @location(0) position: vec3<f32>,
@@ -3556,10 +3567,13 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             brightest = max(brightest, skin_share(light, light_arrival(light, world), diffuse_normal, skin_curvature));
         }
     }
+    // every light's light arriving here, whatever stands in its way (ADR-875)
+    var entering = vec3<f32>(0.0);
     for (var slot = 0u; slot < count; slot = slot + 1u) {
         let light = scene.lights[slot];
         let arrival = light_arrival(light, world);
         let arriving = arrival.amount;
+        entering = entering + light.color.rgb * arriving;
         var seen = 1.0;
         var contact = 1.0;
         var share = 0.0;
@@ -3736,6 +3750,14 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         }
         out = out + light.color.rgb * arriving * lit;
         scattering = scattering + light.color.rgb * arriving * base * scattered_here;
+    }
+    // a cavity's own light (ADR-875, `:cavity` with `:surroundings`): what the surface's
+    // occlusion map took from the lights (`:occlusion-shadows`) comes back in part off the
+    // cavity's walls, in their colour: the walls hold `cavity` of the light arriving at the
+    // cavity, and the surface sees them over the share of its sky its occlusion closes. Deep
+    // in her mouth a tooth is dim and warm, not black
+    if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 1.0 && shown < 5u) {
+        out = out + base * draw.sheen.rgb * ((draw.sheen.w - 1.0) * (1.0 - unshadowed)) * entering;
     }
     if (!reflects) {
         return out;
@@ -4010,14 +4032,16 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // her expression's wrinkles (ADR-817, the CPU's `fill_triangle`): the compress and stretch
     // maps' tilts by the zones' masks and weights, laid over the rest
     var wrinkle = vec2<f32>(0.0);
+    var fold_open = 1.0;
     if ((draw.flags.y & 1024u) != 0u) {
         // (read at their own size, `:data`, by the UV set they name: `clamp_info.y` 1 the second)
         let at = select(fragment.uv, fragment.uv2, draw.clamp_info.y > 0.5);
-        wrinkle = wrinkle_tilt(
-            textureSampleLevel(wrinkle_compress, texture_sampler, at, 0.0),
-            textureSampleLevel(wrinkle_stretch, texture_sampler, at, 0.0),
-            textureSampleLevel(wrinkle_mask_first, texture_sampler, at, 0.0),
-            textureSampleLevel(wrinkle_mask_second, texture_sampler, at, 0.0));
+        let folds = textureSampleLevel(wrinkle_compress, texture_sampler, at, 0.0);
+        let first_mask = textureSampleLevel(wrinkle_mask_first, texture_sampler, at, 0.0);
+        let second_mask = textureSampleLevel(wrinkle_mask_second, texture_sampler, at, 0.0);
+        wrinkle = wrinkle_tilt(folds, textureSampleLevel(wrinkle_stretch, texture_sampler, at, 0.0), first_mask, second_mask);
+        // … and how open its folds leave it (ADR-874)
+        fold_open = wrinkle_kept(folds, first_mask, second_mask);
         if (wrinkle.x != 0.0 || wrinkle.y != 0.0) {
             local = detail_normal(local, wrinkle, 1.0);
             framed = true;
@@ -4107,7 +4131,8 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         }
     }
     // the ambient's occlusion: its map's, times the scene's screen-space ambient occlusion
-    let occlusion_mapped = select(1.0, occlusion_texel.r, (draw.flags.y & 16u) != 0u);
+    // (a fold of its expression closes it as its map's occlusion does, ADR-874)
+    let occlusion_mapped = select(1.0, occlusion_texel.r, (draw.flags.y & 16u) != 0u) * fold_open;
     let occlusion = occlusion_mapped * ambient_occlusion(fragment.world, surface_normal);
     // the map alone, as the shadow of the lights with no shadow map (ADR-871, bit 262144)
     let unshadowed = select(1.0, occlusion_mapped, (draw.flags.y & 262144u) != 0u);

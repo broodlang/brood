@@ -2226,11 +2226,13 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
     let stretch = texture([128, 128, 255, 255]);
     let first = texture([255, 0, 0, 0]);
     let second = texture([0, 0, 0, 0]);
+    // a flat compress map whose alpha says the skin lies a quarter open once folded (ADR-874)
+    let hollow = texture([128, 128, 255, 64]);
     let mut scene = self::scene();
     scene.w = side as f32;
     scene.h = side as f32;
     scene.lights = vec![Light::directional([0.8, 0.0, 0.6], [1.0, 1.0, 1.0])];
-    let shoot = |weight: f32| {
+    let shoot = |compress: u32, weight: f32| {
         let mut scene = scene.clone();
         let mut weights = [0.0f32; 8];
         weights[0] = weight;
@@ -2248,7 +2250,7 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
                 specular: 0.0,
                 color: [0.8, 0.8, 0.8, 1.0],
                 wrinkles: Some(Wrinkles {
-                    compress: 11,
+                    compress,
                     stretch: 12,
                     masks: [13, 14],
                     weights,
@@ -2266,6 +2268,7 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
             12 => &stretch,
             13 => &first,
             14 => &second,
+            15 => &hollow,
             _ => return None,
         };
         Some(TextureRef {
@@ -2275,8 +2278,17 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
             levels: &[],
         })
     };
-    let folded = shoot(1.0);
-    let still = shoot(0.0);
+    let folded = shoot(11, 1.0);
+    let still = shoot(11, 0.0);
+    // (under the sky alone: a fold's shade is occlusion, which a light's own beam does not take)
+    let under_sky = |compress: u32, weight: f32| {
+        let mut scene = shoot(compress, weight);
+        scene.lights = vec![];
+        scene.sky = [0.6, 0.6, 0.6];
+        scene.ground = [0.6, 0.6, 0.6];
+        scene
+    };
+    let (shaded, open, plain) = (under_sky(15, 1.0), under_sky(15, 0.0), under_sky(11, 0.0));
     let (_, _, cpu_folded) = rasterize(&folded, &meshes, &textures);
     let (_, _, cpu_still) = rasterize(&still, &meshes, &textures);
     let centre = ((side / 2 * side + side / 2) * 4) as usize;
@@ -2296,12 +2308,18 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
         let mut frames = Vec::new();
-        for scene in [&folded, &still] {
+        for scene in [&folded, &still, &shaded, &open, &plain] {
             let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
                 continue;
             };
             gpu.upload_mesh(1, &quad);
-            for (handle, rgba) in [(11, &compress), (12, &stretch), (13, &first), (14, &second)] {
+            for (handle, rgba) in [
+                (11, &compress),
+                (12, &stretch),
+                (13, &first),
+                (14, &second),
+                (15, &hollow),
+            ] {
                 gpu.upload_texture(handle, rgba, 4, 4, crate::host::gui::TextureFilter::Data);
             }
             let mut renderer = Renderer::new(1.0, default_families(), 15.0);
@@ -2310,7 +2328,7 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
                 .expect("an offscreen frame is never skipped");
             frames.push(gpu.read_pixels());
         }
-        if frames.len() < 2 {
+        if frames.len() < 5 {
             continue;
         }
         let at = ((side / 2 * side + side / 2) * 3) as usize;
@@ -2322,6 +2340,21 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
             || frames[1][at].abs_diff(cpu_still[centre]) > 6
         {
             failures.push(format!("{name}: GPU apart from the CPU at the centre"));
+        }
+        // the shade inside a fold (ADR-874, the GPU painter only): folded, the flat map's alpha
+        // of a quarter closes the skin to the sky, darker by far and never black (the skin's own
+        // colour bounces some back, ADR-831); at rest it is drawn as a map with no alpha
+        eprintln!(
+            "{name}: centre red under the sky: shaded {} open {} plain {}",
+            frames[2][at], frames[3][at], frames[4][at]
+        );
+        if frames[3][at].abs_diff(frames[4][at]) > 1 {
+            failures.push(format!("{name}: a fold at rest shades the skin"));
+        }
+        if frames[2][at] as f32 > 0.8 * frames[3][at] as f32 || frames[2][at] < 8 {
+            failures.push(format!(
+                "{name}: the fold's shade is not the occlusion its alpha asks"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
