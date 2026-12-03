@@ -1431,6 +1431,11 @@ pub struct Material {
     /// of its ambient that occlusion takes away comes back in part as light bounced off that
     /// colour (the GPU painter only; nil: occluded ambient is simply lost, as before).
     pub surroundings: Option<[f32; 3]>,
+    /// How much of the lights' light the walls of the cavity the surface sits in hold (`:cavity`,
+    /// 0 … 1, ADR-875): what its occlusion map takes from a light with no shadow map
+    /// (`:occlusion-shadows`) comes back in part as that light bounced off its `:surroundings`,
+    /// so a tooth deep in a mouth is dim and warm, not black (the GPU painter only; 0: none).
+    pub cavity: f32,
     /// A cloth's sheen (`:sheen-cloth [r g b roughness]`, ADR-836): the colour of the soft light
     /// its fibres throw back at grazing angles, linear RGB, and the sheen's roughness (0.07 … 1);
     /// a standard, cutout or blended surface only, the GPU painter only. Nil: none.
@@ -1565,6 +1570,7 @@ impl Default for Material {
             hair_shift: [HAIR_SHIFT_PRIMARY, HAIR_SHIFT_SECONDARY],
             sheen: None,
             surroundings: None,
+            cavity: 0.0,
             sheen_cloth: None,
             contact_caster: false,
             deform: false,

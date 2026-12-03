@@ -950,10 +950,21 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
         ..Material::default()
     });
     assert_eq!(slot(teeth), [0.39, 0.14, 0.12, 1.0]);
+    // … and their cavity's share of the lights' light over that 1 (ADR-875)
+    let deep = floats(Material {
+        surroundings: Some([0.39, 0.14, 0.12]),
+        cavity: 0.25,
+        ..Material::default()
+    });
+    assert_eq!(slot(deep), [0.39, 0.14, 0.12, 1.25]);
+    assert!(MESH_SRC.contains(
+        "out = out + base * draw.sheen.rgb * ((draw.sheen.w - 1.0) * (1.0 - unshadowed)) * entering;"
+    ));
     // hair: its sheen, whatever surroundings say
     let hair = floats(Material {
         surface: Surface::Strands,
         surroundings: Some([0.39, 0.14, 0.12]),
+        cavity: 0.25,
         sheen: Some([0.5, 0.25, 0.125]),
         ..Material::default()
     });

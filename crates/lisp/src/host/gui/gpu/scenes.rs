@@ -4001,12 +4001,17 @@ pub(super) fn draw_uniform(
     }
     bytes.extend(floats_bytes(&eye));
     // `DrawU::sheen`: a hair surface's second highlight's colour; any other surface's
-    // `:surroundings` (ADR-831: no surface reads both); the fourth float 1 when given
+    // `:surroundings` (ADR-831: no surface reads both); the fourth float 1 when given, and
+    // over 1 by the surroundings' `:cavity` (ADR-875)
+    let cavity = match material.surface {
+        Surface::Hair | Surface::Strands => 0.0,
+        _ => material.cavity,
+    };
     let sheen = match material.surface {
         Surface::Hair | Surface::Strands => material.sheen,
         _ => material.surroundings,
     }
-    .map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
+    .map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0 + cavity]);
     bytes.extend(floats_bytes(&sheen));
     // `DrawU::deform`: pressed by the scene's contacts, its first posed vertex, whether it has a
     // softness, its vertex count (ADR-805)

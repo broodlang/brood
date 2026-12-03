@@ -884,7 +884,8 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `:cast-shadow` (true by default), `:deform` (its skin pressed by the scene's `:contacts`), and on a
 ;; `:skin` `:wrinkles {:compress h :stretch h :masks [h h] :weights [8]}` (expression wrinkles: two
 ;; tangent-space normal maps laid over its own by eight zones' masks times their weights, above 0 the
-;; compress map, below the stretch map; all four textures uploaded `:data`, ADR-817).
+;; compress map, below the stretch map; all four textures uploaded `:data`, ADR-817; the compress
+;; map's alpha is how open the skin lies once folded, 1 open: the shade inside a fold, ADR-874).
 ;; `:contacts [{:plane [nx ny nz d]} {:sphere [x y z r]} {:capsule [ax ay az bx by bz r]} …]`
 ;; (at most 64, world space; each may carry `:drag [x y z]`, the skin dragged along it by
 ;; friction, `:skip [j …]`, the joints of its own limb, whose skin it never presses, and `:only
@@ -908,7 +909,9 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `:occlusion` texture's red channel (linear, glTF's convention) multiplies the ambient only.
 ;; `:occlusion-shadows true` (ADR-871) makes that map also the shadow of every light with no shadow
 ;; map, on that surface: for one inside a body (teeth, a tongue), which such a light would light
-;; straight through it. False by default.
+;; straight through it. False by default. `:cavity N` (0 … 1, ADR-875; with `:surroundings`) gives
+;; back, in the surroundings' colour, that share of every light's light where the map shades the
+;; surface: the light a cavity's walls hold (a tooth deep in a mouth is dim and warm, not black).
 ;;
 ;; SKIN (ADR-794). A :skin surface's diffuse light is scattered under it: read from a table of
 ;; Lambert's light blurred round a ring by skin's diffusion profile (Penner's pre-integrated
