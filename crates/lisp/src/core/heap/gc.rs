@@ -501,13 +501,13 @@ impl Heap {
         // vector's, string's and map's own buffer is freed one by one, so it is part of the
         // pause, timed apart.
         let t_install = web_time::Instant::now();
-        reclaim::release(young);
+        let handed = reclaim::release(young);
         if self.gc_trace() {
             let us = |a: web_time::Instant, b: web_time::Instant| b.duration_since(a).as_micros();
             eprintln!(
                 "[gc] minor {}: {} nursery objects, {} tenured, {} kept young, {} reclaimed | \
                  {}us: roots={}us remembered={}us positions={}us ({} entries) install={}us \
-                 drop={}us pid={}",
+                 drop={}us ({}) pid={}",
                 match mode {
                     Minor::Age => "age",
                     Minor::TenureAll => "tenure",
@@ -524,6 +524,7 @@ impl Heap {
                 positions,
                 us(t_positions, t_install),
                 t_install.elapsed().as_micros(),
+                if handed { "reclaimer" } else { "inline" },
                 crate::process::current_pid().unwrap_or(0),
             );
         }
@@ -634,7 +635,7 @@ impl Heap {
             );
         }
         // The pre-compaction old slabs, freed off the pause (`reclaim`).
-        reclaim::release(old_src);
+        let _ = reclaim::release(old_src);
     }
 
     /// Is the `BROOD_GC_VERIFY` heap-verifier armed? Read once. Available in release too
