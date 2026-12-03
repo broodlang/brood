@@ -2280,7 +2280,7 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
     };
     let folded = shoot(11, 1.0);
     let still = shoot(11, 0.0);
-    // (under the sky alone: a fold's shade is occlusion, which a light's own beam does not take)
+    // (under the sky alone: a fold's shade is occlusion, which a light's direct light does not take)
     let under_sky = |compress: u32, weight: f32| {
         let mut scene = shoot(compress, weight);
         scene.lights = vec![];
