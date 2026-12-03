@@ -2335,6 +2335,18 @@ fn receiver_slope(view: ShadowView, point: vec3<f32>, normal: vec3<f32>, to_ligh
     return clamp(slope, vec2<f32>(-cap), vec2<f32>(cap));
 }
 
+// how far across the map, in texels where the receiver stands, a light of diameter `size` is
+// covered by what stands `blocker` from it in front of a receiver at `receiver` (both along the
+// view's axis): the half-width of the penumbra that blocker casts there, and as far from the
+// point's own texel as it can stand and still cover any of the light (ADR-873)
+fn light_cone(size: f32, perspective: bool, receiver: f32, blocker: f32, texel: f32) -> f32 {
+    var across = size * max(receiver - blocker, 0.0);
+    if (perspective) {
+        across = across / max(blocker, 1e-4);
+    }
+    return across * 0.5 / max(texel, 1e-9);
+}
+
 // the CPU's `soft_shadow`: a disc of 32 bilinear taps, its radius `softness` texels, or with a
 // light `size` the penumbra its blockers cast there (percentage-closer soft shadows), each tap
 // compared against the receiver's plane where it reads
@@ -2348,6 +2360,11 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
     let softness = max(softness_given, 1.0);
     var radius = softness;
     if (size > 0.0) {
+        let receiver = view_distance(view, perspective, depth);
+        var texel = view.info.x;
+        if (perspective) {
+            texel = texel * receiver;
+        }
         var blockers = 0.0;
         var found = 0u;
         // the search's own centre first, the four texels round the point (ADR-867): the disc's
@@ -2361,15 +2378,37 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
                 found = found + 1u;
             }
         }
+        // the whole disc, to learn how far out anything nearer the light stands in front of the
+        // light's own disc as the point sees it (ADR-873): `reach`, the widest of those cones
+        var reach = 0.0;
+        var nearer = 0u;
         for (var index = 0u; index < 32u; index = index + 1u) {
             let offset = disc_tap(index, turn) * softness;
             let stored = stored_depth(view_index, floor(projected.at + offset));
             if (stored < depth + dot(slope, offset)) {
-                blockers = blockers + view_distance(view, perspective, stored);
-                found = found + 1u;
+                let across = light_cone(size, perspective, receiver, view_distance(view, perspective, stored), texel);
+                reach = max(reach, across);
+                nearer = nearer + 1u;
             }
         }
-        // none of the 32 found a blocker: the disc is sparse (a tap every few texels at its rim), so
+        // … then that reach alone, and only what stands inside its own cone counts as a blocker:
+        // a tap nearer the light but further across the map than the light's disc reaches at its
+        // depth covers none of the light, and counted it shaded skin the light fully reaches
+        if (nearer > 0u) {
+            reach = clamp(reach, 1.0, softness);
+            for (var index = 0u; index < 32u; index = index + 1u) {
+                let offset = disc_tap(index, turn) * reach;
+                let stored = stored_depth(view_index, floor(projected.at + offset));
+                if (stored < depth + dot(slope, offset)) {
+                    let distance = view_distance(view, perspective, stored);
+                    if (length(offset) <= max(light_cone(size, perspective, receiver, distance, texel), 1.0)) {
+                        blockers = blockers + distance;
+                        found = found + 1u;
+                    }
+                }
+            }
+        }
+        // none found a blocker: the disc is sparse (a tap every few texels at its rim), so
         // that is no proof of light, and a point in the shade of a thin edge the taps stepped over was
         // drawn fully lit, a speck at random pixels as the taps turn (ADR-867): the smallest filter,
         // round the point itself, says how lit it is
@@ -2377,15 +2416,7 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
             return shadow_sample(view_index, point);
         }
         let blocker = blockers / f32(found);
-        let receiver = view_distance(view, perspective, depth);
-        let gap = max(receiver - blocker, 0.0);
-        var penumbra = size * gap;
-        var texel = view.info.x;
-        if (perspective) {
-            penumbra = penumbra / max(blocker, 1e-4);
-            texel = texel * receiver;
-        }
-        radius = clamp(penumbra * 0.5 / max(texel, 1e-9), 1.0, softness);
+        radius = clamp(light_cone(size, perspective, receiver, blocker, texel), 1.0, softness);
     }
     var lit = 0.0;
     for (var index = 0u; index < 32u; index = index + 1u) {

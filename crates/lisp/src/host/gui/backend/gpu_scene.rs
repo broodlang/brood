@@ -4584,6 +4584,71 @@ fn a_point_under_a_blocker_the_sparse_search_steps_over_is_still_shaded_on_the_g
 }
 
 #[test]
+fn a_blocker_beside_the_lights_disc_does_not_widen_a_near_shadow_on_the_gpu() {
+    // ADR-873: a soft light straight down (0.1 rad across), a floor with 2 mm shadow texels, a low
+    // card a centimetre over it whose edge lies 4 mm to one side of the picture's middle (its true
+    // penumbra there half a millimetre wide) and a high card half a metre up whose edge lies 4 cm
+    // to the other side (its penumbra reaches 2.5 cm: not the middle). The middle of the floor
+    // sees the whole light. The blocker search reads 6.4 cm round it and found both cards; the
+    // high one, counted though it covers none of the light from there, widened the low card's
+    // penumbra to a centimetre, and the middle was drawn in its shade. It must be lit as the floor
+    // with no cards is.
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 1.0));
+    let low = Arc::new(square(0.01, 0.05));
+    let high = Arc::new(square(0.5, 0.1));
+    let mut light = Light::directional([0.0, -1.0, 0.0], [1.0, 1.0, 1.0]);
+    light.size = 0.1;
+    light.shadow = Some(Shadow {
+        resolution: 1024,
+        ..Shadow::default()
+    });
+    let mut open = from_above(side);
+    // (6 cm across the picture)
+    open.view_proj = [
+        33.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -33.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    open.sky = [0.0; 3];
+    open.ground = [0.0; 3];
+    open.lights = vec![light];
+    let matte = Material {
+        double_sided: true,
+        specular: 0.0,
+        color: [0.8, 0.8, 0.8, 1.0],
+        ..Material::default()
+    };
+    let casting = Material {
+        cast_shadow: true,
+        ..matte.clone()
+    };
+    // (the floor casts too in both scenes, so the map covers the same ground in each)
+    open.draws = vec![flat_draw(1, casting.clone(), 0.0)];
+    let mut carded = open.clone();
+    carded.draws = vec![
+        flat_draw(1, casting.clone(), 0.0),
+        flat_draw(2, casting.clone(), -0.054),
+        flat_draw(3, casting, 0.14),
+    ];
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_on_every_gpu(side, &[(1, &floor), (2, &low), (3, &high)], &[carded, open])
+    {
+        let between = grey_at(&pictures[0], side, 32, 32);
+        let bare = grey_at(&pictures[1], side, 32, 32);
+        eprintln!(
+            "{name}: the floor between the cards {between}, with no cards {bare}; row {:?}",
+            (24..48u32)
+                .map(|column| grey_at(&pictures[0], side, column, 32))
+                .collect::<Vec<_>>()
+        );
+        if between * 100 < bare * 97 {
+            failures.push(format!("{name}: the floor between the cards, which sees the whole light, is shaded: {between} against {bare}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn a_pressed_skin_lays_its_detail_tile_at_its_true_size_as_an_unpressed_one_on_the_gpu() {
     // ADR-865: a quad of a unit of surface a unit of its UVs (its span 1), a detail tile of stripes
     // laid at `:detail-size` 0.25 (four repeats), lit from the side: drawn pressed (`:deform`, a
