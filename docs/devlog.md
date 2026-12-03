@@ -3531,3 +3531,14 @@ the nursery's peak grew by half, and the next tenure copied the whole old genera
 doubled slab. The trim now shrinks the nursery only; `hibernate` still shrinks both. Measured on
 womanblend's course (headless GPU, 40 s): the visual workers' minor collections over 2 ms
 fell from 9 to 2 and from 5 to 1. Tests not run on the desktop: CI's.
+
+2026-12-03. **A soft shadow's blockers are what stands in front of the light's own disc
+(ADR-873).** The blocker search took every texel nearer the light within the shadow's whole
+`:softness` as a blocker. One far across the map and high over the receiver covers none of the
+light from there, but it raised the mean gap and widened a near blocker's penumbra: the shade of
+Amy's jaw lay on her neck as a blob that changed shape as her head swayed (womanblend, the user:
+"walking shadows"). The search now finds the widest light cone among the nearer texels, searches
+that reach alone, and counts a tap only inside its own cone. GPU shader only (the CPU painter is
+frozen, ADR-818). Guard: `a_blocker_beside_the_lights_disc_does_not_widen_a_near_shadow_on_the_gpu`
+(211 against 225 before, 220 after, both adapters here); the lib's 41 `shadow` tests pass. The
+whole suite not run on the desktop: CI's.
