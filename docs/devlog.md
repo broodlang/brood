@@ -3546,7 +3546,8 @@ minor time per 90 s over three processes. Tests not run on the desktop: CI's and
 2026-12-03. **A collection's dead space is freed off the pause** (`gc/reclaim.rs`). A minor's
 pause ended by dropping the nursery it copied out of, freeing each dead vector's, string's and
 map's buffer one by one (womanblend's course: most of each minor). Now that space goes to one
-reclaimer thread, handed over only while it is idle (a rendezvous; else freed inline, as before).
+reclaimer thread, one space waiting at most while it frees another (else freed inline, as before;
+a rendezvous left 3.4% of the course's minors inline, one waiting 1.1%, minor p99 2.9 → 1.8 ms).
 In the pause stay only the dead holds on append buffers a live vector can share: only an old
 vector's buffer can be (a survivor gets its own), so a buffer is marked when tenured
 (`AppendBuf::old_held`) and a space notes the stores over marked buffers as they are made
