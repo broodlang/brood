@@ -5,6 +5,7 @@ use super::*;
 
 mod accounting;
 mod flush;
+mod reclaim;
 mod roots;
 mod stall;
 #[cfg(test)]
@@ -116,6 +117,13 @@ impl Heap {
             extras.gc_ns_total = extras.gc_ns_total.saturating_add(ns);
             extras.gc_ns_max = extras.gc_ns_max.max(ns);
             extras.gc_ns_last = ns;
+            if self.gc_trace() {
+                eprintln!(
+                    "[gc] collect: {}us in all pid={}",
+                    ns / 1000,
+                    crate::process::current_pid().unwrap_or(0)
+                );
+            }
             // System-monitor GC event (the observability event stream). Emitted
             // *after* the collection completes — the heap is consistent and the
             // event build/deliver touches only Rust data, never this heap. The
@@ -489,11 +497,17 @@ impl Heap {
             .gc_reclaimed
             .saturating_add(before_young.saturating_sub(survivors) as u64);
         self.note_proc_limit();
+        // Dropping the source nursery reclaims every object that didn't survive: each dead
+        // vector's, string's and map's own buffer is freed one by one, so it is part of the
+        // pause, timed apart.
+        let t_install = web_time::Instant::now();
+        reclaim::release(young);
         if self.gc_trace() {
             let us = |a: web_time::Instant, b: web_time::Instant| b.duration_since(a).as_micros();
             eprintln!(
                 "[gc] minor {}: {} nursery objects, {} tenured, {} kept young, {} reclaimed | \
-                 {}us: roots={}us remembered={}us positions={}us ({} entries) install={}us",
+                 {}us: roots={}us remembered={}us positions={}us ({} entries) install={}us \
+                 drop={}us pid={}",
                 match mode {
                     Minor::Age => "age",
                     Minor::TenureAll => "tenure",
@@ -508,10 +522,11 @@ impl Heap {
                 us(t_roots, t_remembered),
                 us(t_remembered, t_positions),
                 positions,
-                t_positions.elapsed().as_micros(),
+                us(t_positions, t_install),
+                t_install.elapsed().as_micros(),
+                crate::process::current_pid().unwrap_or(0),
             );
         }
-        // `young` drops here, reclaiming every nursery object that didn't survive.
     }
 
     /// A **major collection**: compact the old generation (a semi-space copy of
@@ -618,7 +633,8 @@ impl Heap {
                 before_old.saturating_sub(survivors),
             );
         }
-        // `old_src` drops here, releasing the pre-compaction old slabs.
+        // The pre-compaction old slabs, freed off the pause (`reclaim`).
+        reclaim::release(old_src);
     }
 
     /// Is the `BROOD_GC_VERIFY` heap-verifier armed? Read once. Available in release too

@@ -3542,3 +3542,13 @@ per-frame state, alive at every collection, was tenured and died old; now it die
 womanblend's course (4 alternating pairs): majors 15 → 2, tenured objects ~4.1 M → ~0.63 M,
 minor p99 ~3.5 → ~1.9 ms, worst frame 90–146 → 67–93 ms; minors twice as often, +0.5 s of
 minor time per 90 s over three processes. Tests not run on the desktop: CI's and gcstress's.
+
+2026-12-03. **A collection's dead space is freed off the pause** (`gc/reclaim.rs`). A minor's
+pause ended by dropping the nursery it copied out of, freeing each dead vector's, string's and
+map's buffer one by one: 1.3 ms of a 1.7 ms minor at the median in womanblend's course. Now the
+dead vectors' holds on shared append buffers are released in the pause (so a survivor's next
+`conj` goes in place exactly as before) and the rest goes to one reclaimer thread, at most one
+space waiting (else freed inline). Inline under Miri, on wasm and with
+`BROOD_GC_RECLAIM_INLINE=1`. The same binary both ways, two pairs: minor pause p50 1.73–1.83 →
+0.89–0.99 ms, p90 2.81–3.12 → 1.76–1.94, p99 4.0–6.0 → 2.6–4.4. `BROOD_GC_TRACE` now prints the
+drop apart, each collection's whole time and the process id. Tests not run on the desktop: CI's.
