@@ -192,6 +192,32 @@ fn a_receive_inside_try_parks_instead_of_blocking_the_worker() {
     assert_eq!(interp.print(v), ":received");
 }
 
+/// The companion every unwinding shape runs beside its work: a process kept runnable for the
+/// work's whole run (with none, a spent budget does not unwind — nothing would run instead),
+/// spinning in short chunks between looks at its mailbox until the work's process tells it to
+/// stop. A fixed spin was wrong on both engines: on native code a 3-30 M spin can end before
+/// the work does (30 M: 0.08 s, against the count loop's 0.53 s), and on the tree-walker it
+/// was the test's whole cost (36.7 s of the count shape's 38 s, against its loop's 3.1 s, so
+/// the case sat at its 120 s budget under the full suite's load, 2026-12-03). Its chunk loop
+/// has a name of its own, so no shape's `n-spin` arm is warmed by it.
+const COMPANION: &str =
+    "(defn n-hog-chunk (j acc) (if (= j 0) acc (n-hog-chunk (- j 1) (+ acc j))))
+     (defn n-hog () (receive (:stop :stopped) (after 0 (do (n-hog-chunk 20000 0) (n-hog)))))";
+
+/// Start `work` (an expression) in a process that sends its value to the root, beside the
+/// companion ([`COMPANION`]), which it stops when done.
+fn spawn_beside_companion(interp: &mut Interp, work: &str) {
+    interp.eval_str(COMPANION).expect("companion errored");
+    interp
+        .eval_str(&format!(
+            "(do (def me (self))
+                 (def hog (spawn (n-hog)))
+                 (spawn (let (r {work}) (send hog :stop) (send me r)))
+                 :ok)"
+        ))
+        .expect("spawn errored");
+}
+
 /// Drive `warm` on the root until every `(name argc)` arm in `arms` has settled on native
 /// code, and fail if one bailed or never tiered — a shape that silently ran interpreted
 /// would pass for the wrong reason. Under a tier ceiling below native (`BROOD_TIER=0|1`, the
@@ -297,17 +323,10 @@ fn an_unwound_native_chain_returns_the_same_value() {
         "(doseq (i (range 200)) (n-outer 40 2 0))",
         &[("n-spin", 3), ("n-caller", 3), ("n-outer", 3)],
     );
-    // A companion hog keeps a process waiting for the worker throughout: with none, a spent
+    // The companion keeps a process waiting for the worker throughout: with none, a spent
     // budget does not unwind (nothing would run instead), and this test is about the value
     // an unwound and rebuilt chain returns.
-    interp
-        .eval_str(
-            "(do (def me (self))
-                 (spawn (send me (+ 7 (n-outer 200000 3 0))))
-                 (spawn (n-spin 3000000 0 0))
-                 :ok)",
-        )
-        .expect("spawn errored");
+    spawn_beside_companion(&mut interp, "(+ 7 (n-outer 200000 3 0))");
     let ran = std::thread::spawn(|| process::test_drive_quanta(100_000))
         .join()
         .unwrap();
@@ -367,8 +386,7 @@ fn an_unwound_native_recursion_returns_the_same_value() {
             "(defn n-make (d) (if (= d 0) [nil nil] [(n-make (- d 1)) (n-make (- d 1))]))
              (defn n-count (node)
                (if (nil? node) 1 (+ 1 (+ (n-count (nth node 0)) (n-count (nth node 1))))))
-             (def n-tree (n-make 16))
-             (defn n-spin (k j acc) (if (>= j k) acc (n-spin k (+ j 1) (+ acc j))))",
+             (def n-tree (n-make 16))",
         )
         .expect("prelude errored");
     settle_native(
@@ -377,14 +395,7 @@ fn an_unwound_native_recursion_returns_the_same_value() {
         &[("n-count", 1)],
     );
     // The companion keeps a process waiting, so spent budgets unwind (see above).
-    interp
-        .eval_str(
-            "(do (def me (self))
-                 (spawn (send me (n-count n-tree)))
-                 (spawn (n-spin 3000000 0 0))
-                 :ok)",
-        )
-        .expect("spawn errored");
+    spawn_beside_companion(&mut interp, "(n-count n-tree)");
     let ran = std::thread::spawn(|| process::test_drive_quanta(100_000))
         .join()
         .unwrap();
@@ -417,8 +428,7 @@ fn an_unwound_count_call_returns_the_same_value() {
     let mut interp = Interp::new();
     interp
         .eval_str(
-            "(defn n-spin (k j acc) (if (>= j k) acc (n-spin k (+ j 1) (+ acc j))))
-             (defrecord n-tally (n))
+            "(defrecord n-tally (n))
              (impl Counted n-tally (->count (tally) (get tally :n)))
              ;; its only call is the `count`, once it re-tiers as one (after four declines)
              (defn n-held (tally) (+ 7 (count tally)))
@@ -432,14 +442,7 @@ fn an_unwound_count_call_returns_the_same_value() {
         &[("n-held", 1), ("n-loop", 3)],
     );
     // The companion keeps a process waiting, so spent budgets unwind (see above).
-    interp
-        .eval_str(
-            "(do (def me (self))
-                 (spawn (send me (n-loop (n-tally 3) 300000 0)))
-                 (spawn (n-spin 30000000 0 0))
-                 :ok)",
-        )
-        .expect("spawn errored");
+    spawn_beside_companion(&mut interp, "(n-loop (n-tally 3) 300000 0)");
     let ran = std::thread::spawn(|| process::test_drive_quanta(100_000))
         .join()
         .unwrap();
