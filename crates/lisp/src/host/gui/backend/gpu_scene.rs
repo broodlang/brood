@@ -2360,6 +2360,128 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// ADR-876: a skin quad facing the light with a flush map whose red marks zone one whole and
+/// whose green marks zone two by half: at weight 0 it is drawn as with no flush; zone one at 1
+/// takes its green down toward what a full flush leaves of it, its red least; zone two at 1, by
+/// its half mask, lies between the two. The GPU painter only (ADR-818).
+#[test]
+fn a_flush_reddens_a_skin_by_its_zones_weights_on_the_gpu() {
+    use crate::host::gui::mesh::Flush;
+    let side = 64u32;
+    let positions = [
+        -0.5f32, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5,
+    ];
+    let normals = [0.0f32, 0.0, -1.0].repeat(4);
+    let uvs = [0.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+    let quad = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&positions),
+            normals: bytes_of(&normals),
+            uvs: bytes_of(&uvs),
+            indices: [0u16, 1, 2, 0, 2, 3]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a quad"),
+    );
+    let zones = [255u8, 128, 0, 0].repeat(16);
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.lights = vec![Light::directional([0.0, 0.0, 1.0], [1.0, 1.0, 1.0])];
+    let shoot = |flush: Option<[f32; 4]>| {
+        let mut scene = scene.clone();
+        scene.draws = vec![Draw {
+            loose: None,
+            mesh: 1,
+            model: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: None,
+            morphs: vec![],
+            material: Material {
+                surface: Surface::Skin,
+                double_sided: true,
+                specular: 0.0,
+                color: [0.6, 0.6, 0.6, 1.0],
+                flush: flush.map(|weights| Flush {
+                    map: 11,
+                    weights,
+                    color: [1.0, 0.5, 0.6],
+                    uv: 0,
+                }),
+                ..Material::default()
+            },
+        }];
+        scene
+    };
+    let scenes = [
+        shoot(None),
+        shoot(Some([0.0, 0.0, 0.0, 0.0])),
+        shoot(Some([1.0, 0.0, 0.0, 0.0])),
+        shoot(Some([0.0, 1.0, 0.0, 0.0])),
+    ];
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let mut frames = Vec::new();
+        for scene in &scenes {
+            let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+                continue;
+            };
+            gpu.upload_mesh(1, &quad);
+            gpu.upload_texture(11, &zones, 4, 4, crate::host::gui::TextureFilter::Data);
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            frames.push(gpu.read_pixels());
+        }
+        if frames.len() < scenes.len() {
+            continue;
+        }
+        let at = ((side / 2 * side + side / 2) * 3) as usize;
+        let pixel = |frame: usize| {
+            [
+                frames[frame][at],
+                frames[frame][at + 1],
+                frames[frame][at + 2],
+            ]
+        };
+        let (none, rest, whole, half) = (pixel(0), pixel(1), pixel(2), pixel(3));
+        eprintln!(
+            "{name}: none {none:?} at rest {rest:?} zone one {whole:?} zone two (half) {half:?}"
+        );
+        if (0..3).any(|part| none[part].abs_diff(rest[part]) > 1) {
+            failures.push(format!("{name}: a flush at rest colours the skin"));
+        }
+        // (green falls furthest, blue less, red least; a pixel's green is its second byte)
+        let fall = |shot: [u8; 3], part: usize| rest[part] as i32 - shot[part] as i32;
+        if fall(whole, 1) < 20
+            || fall(whole, 1) <= fall(whole, 2)
+            || fall(whole, 2) <= fall(whole, 0)
+        {
+            failures.push(format!(
+                "{name}: a whole flush does not take green most, then blue, red least"
+            ));
+        }
+        if fall(half, 1) < 6 || fall(half, 1) >= fall(whole, 1) {
+            failures.push(format!(
+                "{name}: half a zone's mask is not between none and whole"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn a_contact_shadow_darkens_what_lies_just_under_a_near_edge_on_the_gpu() {
     // seen from above, lit by one shadowed light grazing in from +x (no ambient): a card 4 mm

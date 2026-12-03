@@ -1524,6 +1524,9 @@ pub struct Material {
     /// A skin's expression wrinkles (`:wrinkles`, ADR-817): normal maps laid over its own by eight
     /// zones' masks and weights ([`Wrinkles`]), or none.
     pub wrinkles: Option<Wrinkles>,
+    /// A skin's flush (`:flush`, ADR-876): blood shown in its colour by four zones' weights a
+    /// frame ([`Flush`]), or none.
+    pub flush: Option<Flush>,
 }
 
 /// How far off her a knit may stand and still let her skin through (ADR-842): 3 mm.
@@ -1593,6 +1596,7 @@ impl Default for Material {
             fibre_look: [1.0, 0.5, 0.2, 0.0],
             fibre_cut: [0.035, 0.3, 40.0, 0.0],
             wrinkles: None,
+            flush: None,
         }
     }
 }
@@ -3045,6 +3049,22 @@ pub fn detail_normal(surface: [f32; 3], tilt: [f32; 2], strength: f32) -> [f32; 
         surface[1] * upright + tilt[1] * strength * surface[2],
         surface[2] * upright,
     ]
+}
+
+/// A skin's flush (`:flush {:map h :weights [4] :color [r g b]}`, ADR-876): the blood that comes
+/// into a face and goes again. `map` is an RGBA mask on its UVs marking four zones (its red the
+/// first … its alpha the fourth), each texel how much of a zone's flush that skin takes. Each
+/// zone's weight a frame, 0 … 1: the skin's own colour is multiplied by `color` (linear, what a
+/// full flush leaves of red, green and blue: blood takes green most) as far as the mask times the
+/// weights say, never past it. The game drives the weights from what she feels. The GPU painter
+/// only (ADR-818).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flush {
+    pub map: u32,
+    pub weights: [f32; 4],
+    pub color: [f32; 3],
+    /// Which UV set its map is read by: 0 the mesh's first, 1 its second (`:uvs2`).
+    pub uv: u32,
 }
 
 /// A skin's expression wrinkles (`:wrinkles {:compress h :stretch h :masks [h h] :weights [8]}`,

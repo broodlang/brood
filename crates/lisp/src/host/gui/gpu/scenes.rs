@@ -33,9 +33,13 @@ const HAIR_OPACITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Floa
 /// where its hair can be, ADR-827), padded to
 /// the dynamic-offset alignment.
 pub(super) const SCENE_BYTES: u64 = 4352;
-/// The `DrawU` uniform (336 bytes with an `:eye` surface's optics, ADR-796, and a hair's `:sheen`, ADR-799), padded to the
-/// dynamic-offset alignment.
-pub(super) const DRAW_BYTES: u64 = 512;
+/// The `DrawU` uniform (544 bytes since a skin's flush, ADR-876, which took it past the 512 it
+/// had filled), padded to the dynamic-offset alignment.
+pub(super) const DRAW_BYTES: u64 = 768;
+/// The sampled textures a fragment of the mesh pipeline reads with a skin's flush map among them
+/// (ADR-876): one over wgpu's baseline of 16, asked of the adapter where it has it
+/// (`setup::request_device`); a device without it draws no flush (`shaders::mesh_source`).
+pub(crate) const MESH_SAMPLED_TEXTURES: u32 = 17;
 /// The samples a pixel the scene is drawn with where the adapter cannot do eight (ADR-799).
 const FALLBACK_SAMPLES: u32 = 4;
 /// The scene's light (ADR-859): linear, after `:exposure`, premultiplied by
@@ -645,6 +649,8 @@ pub(super) struct MeshGpu {
     draw_layout: wgpu::BindGroupLayout,
     morph_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
+    /// Whether the device has the slot a skin's flush map takes (ADR-876, `MESH_SAMPLED_TEXTURES`).
+    flush_slot: bool,
     scene_buffer: wgpu::Buffer,
     scene_capacity: u64,
     draw_buffer: wgpu::Buffer,
@@ -1031,9 +1037,12 @@ impl ColourPipelines {
 
 impl MeshGpu {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, samples: u32) -> MeshGpu {
+        // whether this device has the slot a skin's flush map takes (ADR-876)
+        let flush_slot =
+            device.limits().max_sampled_textures_per_shader_stage >= MESH_SAMPLED_TEXTURES;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("brood gui meshes"),
-            source: wgpu::ShaderSource::Wgsl(MESH_SRC.into()),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(flush_slot)),
         });
         let uniform = |binding: u32, dynamic: bool| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1229,29 +1238,34 @@ impl MeshGpu {
                 compute_storage(18, false),
             ],
         });
+        let mut material_entries = vec![
+            texture(0),
+            texture(1),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            texture(3),
+            // the detail tile (ADR-797), through the same repeating sampler
+            texture(4),
+            // a skin's regions map (ADR-826)
+            texture(5),
+            // the expression wrinkles (ADR-817): the compress and stretch maps, the two zone masks
+            // (13 on: the contact passes hold 8 … 12 of this group in the same module)
+            texture(13),
+            texture(14),
+            texture(15),
+            texture(16),
+        ];
+        // a skin's flush map (ADR-876), on a device with the slot for it
+        if flush_slot {
+            material_entries.push(texture(17));
+        }
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mesh material"),
-            entries: &[
-                texture(0),
-                texture(1),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                texture(3),
-                // the detail tile (ADR-797), through the same repeating sampler
-                texture(4),
-                // a skin's regions map (ADR-826)
-                texture(5),
-                // the expression wrinkles (ADR-817): the compress and stretch maps, the two zone masks
-                // (13 on: the contact passes hold 8 … 12 of this group in the same module)
-                texture(13),
-                texture(14),
-                texture(15),
-                texture(16),
-            ],
+            entries: &material_entries,
         });
         let layouts = [
             Some(&scene_layout),
@@ -1731,6 +1745,7 @@ impl MeshGpu {
             draw_layout,
             morph_layout,
             material_layout,
+            flush_slot,
             white: one_pixel(device, queue, [255, 255, 255, 255]),
             flat: one_pixel(device, queue, [128, 128, 255, 255]),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -2881,51 +2896,61 @@ impl MeshGpu {
                     let stretch = view(wrinkles.map(|w| w.stretch)).unwrap_or(&self.flat);
                     let first_mask = view(wrinkles.map(|w| w.masks[0])).unwrap_or(&self.white);
                     let second_mask = view(wrinkles.map(|w| w.masks[1])).unwrap_or(&self.white);
+                    // its flush map (ADR-876): any texel where none (its weights are zero then)
+                    let flush_map = view(draw.material.flush.as_ref().map(|flush| flush.map))
+                        .unwrap_or(&self.white);
+                    let mut material_entries = vec![
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(base),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(normal),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(occlusion),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(detail),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(regions),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 13,
+                            resource: wgpu::BindingResource::TextureView(compress),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 14,
+                            resource: wgpu::BindingResource::TextureView(stretch),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 15,
+                            resource: wgpu::BindingResource::TextureView(first_mask),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 16,
+                            resource: wgpu::BindingResource::TextureView(second_mask),
+                        },
+                    ];
+                    if self.flush_slot {
+                        material_entries.push(wgpu::BindGroupEntry {
+                            binding: 17,
+                            resource: wgpu::BindingResource::TextureView(flush_map),
+                        });
+                    }
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("mesh material"),
                         layout: &self.material_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(base),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::TextureView(normal),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: wgpu::BindingResource::Sampler(&self.sampler),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: wgpu::BindingResource::TextureView(occlusion),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 4,
-                                resource: wgpu::BindingResource::TextureView(detail),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 5,
-                                resource: wgpu::BindingResource::TextureView(regions),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 13,
-                                resource: wgpu::BindingResource::TextureView(compress),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 14,
-                                resource: wgpu::BindingResource::TextureView(stretch),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 15,
-                                resource: wgpu::BindingResource::TextureView(first_mask),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 16,
-                                resource: wgpu::BindingResource::TextureView(second_mask),
-                            },
-                        ],
+                        entries: &material_entries,
                     })
                 })
                 .collect();
@@ -4079,6 +4104,20 @@ pub(super) fn draw_uniform(
     // `DrawU::fibre_look` and `fibre_cut`: a `:fibres` surface's look (ADR-825)
     bytes.extend(floats_bytes(&material.fibre_look));
     bytes.extend(floats_bytes(&material.fibre_cut));
+    // `DrawU::flush` and `flush_tint`: a skin's flush (ADR-876): its four zones' weights; what a
+    // full flush leaves of its colour, then 1 + the UV set its map is read by (0: no flush)
+    match material.flush.as_ref() {
+        Some(flush) if material.surface == crate::host::gui::mesh::Surface::Skin => {
+            bytes.extend(floats_bytes(&flush.weights));
+            bytes.extend(floats_bytes(&[
+                flush.color[0],
+                flush.color[1],
+                flush.color[2],
+                1.0 + flush.uv as f32,
+            ]));
+        }
+        _ => bytes.extend(floats_bytes(&[0.0f32; 8])),
+    }
     bytes
 }
 
