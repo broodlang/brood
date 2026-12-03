@@ -183,6 +183,10 @@ impl Chunks {
 /// own stores, so no other heap ever reaches it.
 pub(crate) struct AppendBuf {
     items: std::cell::UnsafeCell<Vec<Value>>,
+    /// An old-generation vector has held this buffer: set when the collector tenures a vector
+    /// over it, never cleared. A dead nursery vector over a buffer without it shares it with
+    /// nothing live, so the collector hands its hold to the reclaimer untouched (`gc/reclaim.rs`).
+    old_held: std::sync::atomic::AtomicBool,
 }
 
 // SAFETY: see the type's doc — one heap holds the buffer, and a heap runs on one thread at a
@@ -195,6 +199,7 @@ impl AppendBuf {
     pub(super) fn new(items: Vec<Value>) -> Arc<Self> {
         Arc::new(AppendBuf {
             items: std::cell::UnsafeCell::new(items),
+            old_held: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -210,6 +215,17 @@ impl AppendBuf {
 
     pub(super) fn capacity(&self) -> usize {
         self.items().capacity()
+    }
+
+    /// Mark the buffer held by an old-generation vector (see `old_held`).
+    pub(super) fn mark_old_held(&self) {
+        self.old_held
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether an old-generation vector has held the buffer.
+    pub(super) fn old_held(&self) -> bool {
+        self.old_held.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How far the buffer is claimed: the length of the longest vector built over it.
@@ -516,6 +532,13 @@ impl<T> std::ops::DerefMut for LazyVec<T> {
 pub(super) struct Slabs {
     pub(super) pairs: Vec<(Value, Value)>,
     pub(super) vectors: Vec<VecStore>,
+    /// The indices in `vectors` of every `VecStore::Shared` store over a buffer an old vector
+    /// has held (`AppendBuf::old_held`; in the old generation's slabs, every shared store),
+    /// in about the order they were pushed (slots are only ever pushed and truncated, never
+    /// reused). A collection that hands its dead space to the reclaimer releases those holds
+    /// in its pause — the only ones a live vector can share — and visits them alone, not
+    /// every vector (`gc/reclaim.rs`). [`Slabs::note_vector`] keeps it.
+    pub(super) shared_vectors: Vec<u32>,
     /// The buffers of the `VecStore::Arena` vectors in `vectors`, and of no other slabs'.
     pub(super) vec_arena: VecArena,
     /// Maps as a flat slab of CHAMP nodes (ADR-040). Each [`MapNode`] is
@@ -590,10 +613,39 @@ impl Slabs {
     /// allocates about as much as the last), so reserving them up front makes
     /// the next cycle's pushes copy-free while releasing the memory of any
     /// one-off spike (capacity follows the last cycle's actual use, not max).
+    /// Note slot `index` of `vectors` (its store in place) in `shared_vectors` when it is a
+    /// `VecStore::Shared` over a buffer an old-generation vector has held — or over any
+    /// buffer, for the old generation's own slabs (`old`), whose shared stores all are.
+    pub(super) fn note_vector(&mut self, index: usize, old: bool) {
+        if let VecStore::Shared { buf, .. } = &self.vectors[index] {
+            if old {
+                buf.mark_old_held();
+            }
+            if buf.old_held() {
+                self.shared_vectors.push(index as u32);
+            }
+        }
+    }
+
+    /// Cut `vectors` back to `len` slots and `shared_vectors` with it. (The list is nearly in
+    /// slot order — a collection notes a vector after the ones its elements reach — so it is
+    /// filtered whole, and only when its newest entry is cut.)
+    pub(super) fn truncate_vectors(&mut self, len: usize) {
+        self.vectors.truncate(len);
+        if self
+            .shared_vectors
+            .last()
+            .is_some_and(|&i| i as usize >= len)
+        {
+            self.shared_vectors.retain(|&i| (i as usize) < len);
+        }
+    }
+
     pub(super) fn with_capacity_like(like: &Slabs) -> Slabs {
         Slabs {
             pairs: Vec::with_capacity(like.pairs.len()),
             vectors: Vec::with_capacity(like.vectors.len()),
+            shared_vectors: Vec::with_capacity(like.shared_vectors.len()),
             vec_arena: VecArena::default(),
             maps: Vec::with_capacity(like.maps.len()),
             strings: Vec::with_capacity(like.strings.len()),

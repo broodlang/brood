@@ -568,7 +568,9 @@ pub(super) fn flush_vector(
             VecStore::from_flushed(items.len(), |i| flush_value(old, new, forward, items[i]))
         }
     };
-    new.pick(to_old).vectors[new_idx] = store;
+    let dest = new.pick(to_old);
+    dest.vectors[new_idx] = store;
+    dest.note_vector(new_idx, to_old);
     forward.mint_vector(entry)
 }
 

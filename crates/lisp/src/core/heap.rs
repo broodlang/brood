@@ -2247,7 +2247,7 @@ impl Heap {
             return;
         }
         self.local.pairs.truncate(checkpoint.pairs);
-        self.local.vectors.truncate(checkpoint.vectors);
+        self.local.truncate_vectors(checkpoint.vectors);
         // (after the vectors over it are gone)
         self.local.vec_arena.reset_to(checkpoint.vec_arena);
         self.local.maps.truncate(checkpoint.maps);
@@ -2404,6 +2404,7 @@ impl Heap {
             }
         };
         let idx = alloc_slot!(self, vectors, store);
+        self.local.note_vector(idx, false);
         Value::vector(VecId::local_gen(idx, self.local_epoch))
     }
 

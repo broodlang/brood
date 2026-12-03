@@ -3545,10 +3545,21 @@ minor time per 90 s over three processes. Tests not run on the desktop: CI's and
 
 2026-12-03. **A collection's dead space is freed off the pause** (`gc/reclaim.rs`). A minor's
 pause ended by dropping the nursery it copied out of, freeing each dead vector's, string's and
-map's buffer one by one: 1.3 ms of a 1.7 ms minor at the median in womanblend's course. Now the
-dead vectors' holds on shared append buffers are released in the pause (so a survivor's next
-`conj` goes in place exactly as before) and the rest goes to one reclaimer thread, at most one
-space waiting (else freed inline). Inline under Miri, on wasm and with
-`BROOD_GC_RECLAIM_INLINE=1`. The same binary both ways, two pairs: minor pause p50 1.73–1.83 →
-0.89–0.99 ms, p90 2.81–3.12 → 1.76–1.94, p99 4.0–6.0 → 2.6–4.4. `BROOD_GC_TRACE` now prints the
-drop apart, each collection's whole time and the process id. Tests not run on the desktop: CI's.
+map's buffer one by one (womanblend's course: most of each minor). Now that space goes to one
+reclaimer thread, handed over only while it is idle (a rendezvous; else freed inline, as before).
+In the pause stay only the dead holds on append buffers a live vector can share: only an old
+vector's buffer can be (a survivor gets its own), so a buffer is marked when tenured
+(`AppendBuf::old_held`) and a space notes the stores over marked buffers as they are made
+(`Slabs::shared_vectors`); the pause lets go of those (a buffer's last hold excepted, which
+goes with the space), so a live vector over the buffer holds it alone at once and its next
+`conj` goes in place, as before. A debug assertion checks no such store goes unnoted. A first
+cut walked every dead vector and let go of every hold, freeing each buffer whose last it was in
+the pause: 130-180 us of a minor over `conj`-built vectors. Measured on a 65 000-object nursery
+(`nest eval`, the same binary both ways): the free inside the minor 530 us inline → 4 us, 47 of 48
+spaces handed over; with no shared buffers also 4 us; 300 rounds of `conj` onto a tenured
+vector across 49 handed-over minors all right. The thread costs a process ~66 MB of address
+space once (glibc's arena for a new thread, reserved, not resident: measured stand-alone;
+`MALLOC_ARENA_MAX=1` 2 MB). Inline under Miri, on wasm and with `BROOD_GC_RECLAIM_INLINE=1`.
+`BROOD_GC_TRACE` prints the drop apart, `(reclaimer)` or `(inline)`, each collection's whole
+time and the process id. The course's frame A/B is still to run on a quiet machine. Tests not
+run on the desktop: CI's.
