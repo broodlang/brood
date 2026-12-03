@@ -21,16 +21,17 @@
 //! malloc) and its 2 MB stack — measured 2026-12-03 with a stand-alone thread (`MALLOC_ARENA_MAX=1`:
 //! 2 MB). Hand-offs add nothing after that (200 of 5 MB: none).
 //!
-//! A space is handed over only while the reclaimer is idle (a rendezvous, no queue): if it is
-//! still freeing the last one, this one is freed inline, as before — so the memory held for later
-//! freeing is never more than the one space being freed.
+//! One space may wait while the reclaimer frees another; a third is freed inline, as before —
+//! so the memory held for later freeing is at most two spaces. (A rendezvous, the reclaimer
+//! taking a space only while idle, freed 3.4% of the course's minors inline, 1.7 ms each; one
+//! waiting, 1.1%, and the minor's p99 2.9 → 1.8 ms, 2026-12-03.)
 //! Freed inline also under Miri and on wasm (no threads), and with `BROOD_GC_RECLAIM_INLINE=1`
 //! (for an A/B).
 
 use super::*;
 
 /// Free `space` — a collection's source, unreachable now — off the pause where possible:
-/// true when the reclaimer took it, false when it was freed here (the reclaimer busy, or
+/// true when the reclaimer took it, false when it was freed here (one space already waiting, or
 /// `BROOD_GC_RECLAIM_INLINE`). The collector's trace says which.
 pub(in crate::core::heap) fn release(mut space: Slabs) -> bool {
     if inline() {
@@ -93,13 +94,12 @@ fn inline() -> bool {
     crate::diagnostics::debug_flags::is_set(&INLINE, "BROOD_GC_RECLAIM_INLINE")
 }
 
-/// The way to the reclaimer: a rendezvous, so a space is taken only by an idle reclaimer and
-/// never waits behind another.
+/// The way to the reclaimer: one space may wait in it (the module's doc).
 fn reclaimer() -> &'static std::sync::mpsc::SyncSender<Slabs> {
     static QUEUE: std::sync::OnceLock<std::sync::mpsc::SyncSender<Slabs>> =
         std::sync::OnceLock::new();
     QUEUE.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::sync_channel::<Slabs>(0);
+        let (send, receive) = std::sync::mpsc::sync_channel::<Slabs>(1);
         let spawned = std::thread::Builder::new()
             .name("brood-gc-reclaim".into())
             .spawn(move || {
