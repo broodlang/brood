@@ -97,13 +97,15 @@ fn a_rewritten_map_loop_reuses_its_table_across_calls() {
             "(defn tally (xs m) (if (empty? xs) m (tally (rest xs) (%map-int-add m (first xs) 1))))
              (def xs (range 50))
              (defn spin (n) (if (= n 0) :ok (do (tally xs {}) (spin (dec n)))))
-             (spin 10)
-             (%gc-collect)",
+             (spin 2000)",
         )
         .expect("warm");
-    // (the warm-up collects once: the first collection starts the collector's reclaimer thread
-    // (`core/heap/gc/reclaim.rs`), whose glibc arena and stack are ~66 MB of address space reserved
-    // once a process — not growth across calls, which is what this measures)
+    // (the warm-up is a full round: the runtime's threads that start lazily — the JIT's
+    // compiler, the collector's reclaimer (`core/heap/gc/reclaim.rs`) — each reserve ~66 MB of
+    // address space once a process, a glibc arena and a stack, when they first run, which can be
+    // well into a short warm-up; measured on the test machine, 40 runs, a 10-call warm-up left
+    // 66-130 MB of them in the window, this one 0 MB in all. Not growth across calls, which is
+    // what this measures: without reuse 2000 calls are ~1000 MB)
     let counted = interp.eval_str("(count (tally xs {}))").expect("tally");
     assert_eq!(interp.print(counted), "50");
     let grew = growth_mb_over(&mut interp, "(spin 2000)");
