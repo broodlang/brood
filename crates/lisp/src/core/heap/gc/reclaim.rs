@@ -12,8 +12,9 @@
 //! holds it alone and its next `conj` goes in place (ADR-511), exactly as when the whole
 //! space was dropped inline. Everything else in a slab is owned by it alone.
 //!
-//! At most one space waits for the reclaimer: if it is still freeing the last one, this one is
-//! freed inline, as before — so the memory held for later freeing is bounded by one nursery.
+//! A space is handed over only while the reclaimer is idle (a rendezvous, no queue): if it is
+//! still freeing the last one, this one is freed inline, as before — so the memory held for later
+//! freeing is never more than the one space being freed.
 //! Freed inline also under Miri and on wasm (no threads), and with `BROOD_GC_RECLAIM_INLINE=1`
 //! (for an A/B).
 
@@ -51,12 +52,13 @@ fn inline() -> bool {
     crate::diagnostics::debug_flags::is_set(&INLINE, "BROOD_GC_RECLAIM_INLINE")
 }
 
-/// The reclaimer's queue: one slot, so a second space never waits behind a first.
+/// The way to the reclaimer: a rendezvous, so a space is taken only by an idle reclaimer and
+/// never waits behind another.
 fn reclaimer() -> &'static std::sync::mpsc::SyncSender<Slabs> {
     static QUEUE: std::sync::OnceLock<std::sync::mpsc::SyncSender<Slabs>> =
         std::sync::OnceLock::new();
     QUEUE.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::sync_channel::<Slabs>(1);
+        let (send, receive) = std::sync::mpsc::sync_channel::<Slabs>(0);
         let spawned = std::thread::Builder::new()
             .name("brood-gc-reclaim".into())
             .spawn(move || {

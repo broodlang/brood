@@ -458,6 +458,11 @@ pub const FLAGS: &[DebugFlag] = &[
         GC,
         "restore the peak-sized nursery reservation after a tenure — the A/B lever for that RSS fix",
     ),
+    f(
+        "BROOD_GC_RECLAIM_INLINE",
+        GC,
+        "free a collection's dead space inside its pause, not on the reclaimer thread — the A/B lever for that pause cut",
+    ),
     // ---- scheduler / messaging / distribution (added when the catalogue was completed) ----
     f(
         "BROOD_J",
