@@ -12,6 +12,11 @@
 //! holds it alone and its next `conj` goes in place (ADR-511), exactly as when the whole
 //! space was dropped inline. Everything else in a slab is owned by it alone.
 //!
+//! The thread costs each process ~66 MB of address space once, at its first collection: glibc's
+//! 64 MB malloc arena for a new thread (reserved, not resident; Rust's thread start calls glibc
+//! malloc) and its 2 MB stack — measured 2026-12-03 with a stand-alone thread (`MALLOC_ARENA_MAX=1`:
+//! 2 MB). Hand-offs add nothing after that (200 of 5 MB: none).
+//!
 //! A space is handed over only while the reclaimer is idle (a rendezvous, no queue): if it is
 //! still freeing the last one, this one is freed inline, as before — so the memory held for later
 //! freeing is never more than the one space being freed.
