@@ -2338,6 +2338,8 @@ impl MeshGpu {
                     // (and 262144 for an occlusion map that is also the shadow of the lights
                     // with no shadow map, ADR-871)
                     | if material.occlusion_shadows { 262144 } else { 0 }
+                    // (and 1048576 for a surface that makes no contact marches, ADR-878)
+                    | if material.contact_shadows { 0 } else { 1048576 }
                     // (and 524288 for a `:fibres` strand shaded by its baked self-shadow: its
                     // mesh carries one and its `:density` asks for some of it. Without the bit
                     // it takes the hair's cast shadow, ADR-877)

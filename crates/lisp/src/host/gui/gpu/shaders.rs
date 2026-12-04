@@ -3598,6 +3598,9 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // a `:fibres` strand shaded by its baked self-shadow (ADR-813; none on a strand without the
     // bit 524288, ADR-877)
     let fibre_baked = (draw.flags.y & 512u) != 0u && dot(fibre_visibility, fibre_visibility) > 0.0;
+    // whether it marches through the camera's depth view toward each light and along its
+    // reflection (`:contact-shadows`, ADR-878: bit 1048576 says not)
+    let marches = (draw.flags.y & 1048576u) == 0u;
     // every light's light arriving here, whatever stands in its way (ADR-875)
     var entering = vec3<f32>(0.0);
     for (var slot = 0u; slot < count; slot = slot + 1u) {
@@ -3636,7 +3639,9 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 // (never on skin: light travels millimetres under it, so its own creases never show
                 // shadows this sharp: on her neck and collarbones they drew hard dark lines)
                 if (draw.flags.x != 0u) {
-                    contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
+                    if (marches) {
+                        contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
+                    }
                 } else if (marched_on_skin) {
                     contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view);
                 }
@@ -3652,7 +3657,9 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // a light with no shadow map still stops at what stands a few millimetres in its
             // way (ADR-818, amended 2026-11-27): her fill, unshadowed, lit the side teeth behind
             // her lips and cheeks with a third of all their light, the most of any source
-            contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
+            if (marches) {
+                contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
+            }
             seen = contact;
             // … and at what its surface's occlusion map says stands round it, where the
             // material asks (`:occlusion-shadows`, ADR-871; 1 otherwise): a rim from behind and
@@ -3810,7 +3817,10 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // (the room's reflection hidden where something of the scene stands within `REFLECTION_REACH`
     // along the reflected direction, as the depth view holds it: deep in her mouth her cheeks and
     // lips hide the room from her side teeth, which shone grey as chrome, ADR-818)
-    let reflection_open = select(screen_blocked(world, reflected, REFLECTION_REACH, surface_normal, view), 1.0, draw.flags.x == 0u);
+    var reflection_open = 1.0;
+    if (draw.flags.x != 0u && marches) {
+        reflection_open = screen_blocked(world, reflected, REFLECTION_REACH, surface_normal, view);
+    }
     for (var layer = 0u; layer < 3u; layer = layer + 1u) {
         let weight = weights[layer];
         if (weight <= 0.0) {

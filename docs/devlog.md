@@ -3603,3 +3603,10 @@ light behind her reaching the under-layer at her nape through all her hair. The 
 whether a strand is shaded by its bake (a flag bit); any other strand takes the cast shadow as
 skin does. On the desktop only the new test was run
 (`a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu`): the rest is CI's.
+
+2026-12-04. **A surface may leave out its contact marches (ADR-878).** `:contact-shadows false`
+on a material: its fragments make no march through the camera's depth view toward the lights
+or along the reflection. For a scalp's cap under `:fibres` hair, which the marches cost 1.5 ms
+of its 3.4 a frame on womanblend's Amy and never shaded. True by default; nothing else changes.
+On the desktop only `cargo test -p brood --lib --features gui,gui-gpu host::gui` and the key's
+own test were run: the rest is CI's.

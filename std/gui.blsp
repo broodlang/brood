@@ -915,7 +915,10 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `:occlusion` texture's red channel (linear, glTF's convention) multiplies the ambient only.
 ;; `:occlusion-shadows true` (ADR-871) makes that map also the shadow of every light with no shadow
 ;; map, on that surface: for one inside a body (teeth, a tongue), which such a light would light
-;; straight through it. False by default. `:cavity N` (0 … 1, ADR-875; with `:surroundings`) gives
+;; straight through it. False by default. `:contact-shadows false` (ADR-878; true by default)
+;; leaves out the marches a surface that is not skin makes through the camera's depth view,
+;; toward each light and along its reflection (ADR-818): for one that lies under something that
+;; view does not hold (a scalp's cap under `:fibres` hair), where they cost and find nothing. `:cavity N` (0 … 1, ADR-875; with `:surroundings`) gives
 ;; back, in the surroundings' colour, that share of every light's light where the map shades the
 ;; surface: the light a cavity's walls hold (a tooth deep in a mouth is dim and warm, not black).
 ;;

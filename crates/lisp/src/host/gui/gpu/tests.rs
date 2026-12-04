@@ -1025,7 +1025,9 @@ fn a_light_without_a_shadow_map_still_has_its_contact_shadow() {
     // marching only the `:contact-caster` view (ADR-837)
     assert!(MESH_SRC.contains("} else if (draw.flags.x == 0u) {"));
     assert!(MESH_SRC.contains("} else if (draw.flags.x != 4u && draw.flags.x != 5u) {"));
-    assert!(MESH_SRC.contains("            contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);\n            seen = contact;"));
+    // (unless the surface asks for no marches, `:contact-shadows false`, ADR-878)
+    assert!(MESH_SRC.contains("            if (marches) {\n                contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);\n            }\n            seen = contact;"));
+    assert!(MESH_SRC.contains("let marches = (draw.flags.y & 1048576u) == 0u;"));
 }
 
 #[test]
