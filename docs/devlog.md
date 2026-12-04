@@ -3627,3 +3627,11 @@ the writes open the link before its cells and close it where unlinked cells foll
 frame's end, control characters left out of the URL. A linked blank is never erased. The window
 ignores the key. For plaude, whose transcript names files the user wants to open. On the desktop
 only clippy and the build ran; the two new `screen` tests and the rest are CI's.
+
+2026-12-04. **A sibling file no longer makes any prefix of its name "findable" to the checker.**
+`%module-findable?` counted `util.blsp` beside the checked file as module `util` whatever it
+declared, so in a project, where `src/app/util.blsp` is `app/util`, a `util/…` reference left
+without its alias went unreported (plaude's `agent.blsp` lost `(:alias plaude/hooks …)` and only
+its tests caught it). A sibling now provides `util` only when it declares no module, or `util`
+itself. `nest check` over std/, tests/, bedit and plaude finds nothing new. On the desktop only
+the checks ran; the new `gradual_checks` test and the rest are CI's.
