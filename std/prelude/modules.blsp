@@ -1278,24 +1278,42 @@ not a header, or does not read: the load itself reports a malformed one."
     nil
     (fn (found entry) (if found found (if (= (second entry) path) (first entry) nil)))))
 
+(defn- %declared-modules (path)
+  ;; The names of the modules the file at `path` declares at top level (`defmodule`), as
+  ;; strings; empty when it declares none or cannot be read.
+  ;; check-allow :discarded-catch — a best-effort probe: an unreadable file declares nothing
+  (fold (or (check-allow :discarded-catch (try (%read-all (file/slurp path)) (catch _ nil))) [])
+    []
+    (fn (names form)
+      (if (and (pair? form) (= (first form) 'defmodule) (not (empty? (rest form))))
+        (conj names (->string (first (rest form))))
+        names))))
+
 (defn- %module-findable? (mod beside)
   "Could `require-one` find module `mod` — WITHOUT loading it? Every place
 `%require-force-in` looks, in its order: a module already provided or loading, a baked-in
 std module (or a dependency's, by its bare name), an installed image's section, a named
 project's `*module-files*`, `<mod>.blsp` on the load path, and a file on the load path that
-declares it. `beside` (a directory, or nil) is searched as the load path is: a script loads
-its siblings by path. The checker asks this of a qualified reference `mod/name` whose module
+declares it. `beside` (a directory, or nil) is searched too, since a script loads its
+siblings by path; a sibling that declares other modules only (a project's `app/util`, in the
+`util.blsp` beside it) does not provide `util`. The checker asks this of a qualified reference `mod/name` whose module
 is not loaded: a module nothing could ever load is a misspelling (`net/http/post` for
 `http/post`), not a module defined dynamically."
-  (let (key (->string mod)
-        dirs (if beside (cons beside *load-path*) *load-path*))
+  (let (key (->string mod))
     (or (contains? *features* key)
       (contains? *features-loading* key)
       (%builtin-module? key)
       (not (nil? (%bundle-resolve-bare key)))
       (not (nil? (%image-section-for key)))
       (contains? *module-files* key)
-      (not (nil? (%require-find (str key ".blsp") dirs)))
+      (not (nil? (%require-find (str key ".blsp") *load-path*)))
+      ;; a sibling `<mod>.blsp` provides `mod` unless it declares other modules only: in a
+      ;; project, `src/app/util.blsp` beside the checked file is `app/util`, whose names are
+      ;; `app/util/…`, so a `util/…` reference there is unbound whatever loads
+      (let (sibling (when beside (%require-find (str key ".blsp") [beside])))
+        (and sibling
+          (let (declared (%declared-modules sibling))
+            (or (empty? declared) (includes? declared key)))))
       ;; Two files declaring it is an error at load, but the module is there to find.
       ;; check-allow :discarded-catch — a probe: the duplicate is `require`'s to report
       (check-allow :discarded-catch

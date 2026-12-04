@@ -943,6 +943,39 @@ fn a_module_beside_the_checked_file_counts_as_findable() {
 }
 
 #[test]
+fn a_sibling_declaring_another_module_does_not_provide_its_file_name() {
+    // In a project, `src/app/hooks.blsp` beside `src/app/agent.blsp` declares `app/hooks`:
+    // its names are `app/hooks/…`, so `hooks/run` in agent.blsp (an alias left out) is
+    // unbound whatever loads. The file's name alone once made `hooks` findable, and every
+    // such reference went unreported.
+    let dir = std::env::temp_dir().join(format!("brood-check-sibling-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(
+        dir.join("siblinghooks.blsp"),
+        "(defmodule proj/siblinghooks)\n(defn run () 1)\n",
+    )
+    .expect("sibling");
+    let interp = crate::Interp::new();
+    let mut heap =
+        crate::core::heap::Heap::with_regions(interp.heap.prelude_arc(), interp.heap.runtime_arc());
+    heap.set_global(crate::core::value::EnvId::GLOBAL);
+    let forms = crate::syntax::reader::read_all(&mut heap, "(defn tick () (siblinghooks/run))")
+        .expect("parse");
+    heap.set_current_file(Some(dir.join("agent.blsp").to_string_lossy().into_owned()));
+    let warnings: Vec<String> = crate::types::check::check_file_ext(&mut heap, &forms, &[])
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        warnings
+            .iter()
+            .any(|message| message.contains("unbound symbol: siblinghooks/run")),
+        "a sibling declaring another module does not provide its file's name: {warnings:?}"
+    );
+}
+
+#[test]
 fn a_typo_in_a_known_module_is_unbound() {
     // A typo in a *known* module (some `mod/*` is loaded) is still flagged:
     // requiring `io` makes `io/` a known prefix. `io` and not `test`, deliberately — a
