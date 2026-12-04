@@ -16,6 +16,8 @@ pub(super) struct FaceFields {
     pub(super) italic: bool,
     pub(super) reverse: bool,
     pub(super) underline: Option<UnderlineSpec>,
+    /// `:link`, a URL the text links to (a terminal writes it as an OSC 8 hyperlink).
+    pub(super) link: Option<Value>,
 }
 
 /// A truthy `:underline`: a flag, a colour (`"#ff5f59"`, `:red`), or `{:color c :style :wave}`.
@@ -65,6 +67,7 @@ pub(super) fn read_face(heap: &Heap, face: Value) -> Option<FaceFields> {
         italic: flag(k.italic),
         reverse: flag(k.reverse),
         underline,
+        link: heap.map_get(id, k.link),
     })
 }
 
@@ -153,6 +156,7 @@ pub(super) struct FaceKeys {
     pub(super) color: Value,
     pub(super) style: Value,
     pub(super) wave: Value,
+    pub(super) link: Value,
 }
 pub(super) static FACE_KEYS: std::sync::LazyLock<FaceKeys> =
     std::sync::LazyLock::new(|| FaceKeys {
@@ -167,6 +171,7 @@ pub(super) static FACE_KEYS: std::sync::LazyLock<FaceKeys> =
         color: value::kw("color"),
         style: value::kw("style"),
         wave: value::kw("wave"),
+        link: value::kw("link"),
     });
 
 /// Brood truthiness for a face flag: only `nil`/`false` are falsy.

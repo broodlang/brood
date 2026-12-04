@@ -43,6 +43,9 @@
 ;;   both rendering as the same true colour in either frontend (so a curated
 ;;   palette looks identical in the terminal and the GUI window). Unknown
 ;;   keys/colours are ignored by the frontend.
+;; A face's `:link` (a URL string, e.g. "file:///home/me/notes.txt") makes the text a
+;;   hyperlink: the terminal writes it as OSC 8, so the user can click or Ctrl-click it
+;;   open (a terminal without OSC 8 shows the text as it is); the window ignores it.
 
 (defmodule editor/display
   "The render-op protocol for the display seam (M3, ADR-046): pure constructors
