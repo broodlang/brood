@@ -2402,6 +2402,17 @@ fn scene_spec(
         };
         material.unlit = flag("unlit")?;
         material.occlusion_shadows = flag("occlusion-shadows")?;
+        // (true unless it says false, ADR-878)
+        material.contact_shadows = match get(material_map, "contact-shadows") {
+            None | Some(Value::Nil) | Some(Value::Bool(true)) => true,
+            Some(Value::Bool(false)) => false,
+            Some(other) => {
+                return Err(format!(
+                    "a material's :contact-shadows is true or false, not {}",
+                    crate::syntax::printer::print(heap, other)
+                ));
+            }
+        };
         material.distant = flag("distant")?;
         if material.distant && !material.unlit {
             return Err(
@@ -5509,6 +5520,16 @@ mod gui_scene_light_tests {
         assert_eq!(material.see_through, 0.0);
         assert!(!material.show_stretch);
         assert_eq!(material.knit_contact, 0.003);
+    }
+
+    #[test]
+    fn contact_shadows_is_read_on_by_default_and_a_wrong_one_refused() {
+        // ADR-878
+        let cap = scene_with("[]", "{:contact-shadows false}").expect("a scene");
+        assert!(!cap.draws[0].material.contact_shadows);
+        let plain = scene_with("[]", "{}").expect("a scene");
+        assert!(plain.draws[0].material.contact_shadows);
+        assert!(scene_with("[]", "{:contact-shadows 0.5}").is_err());
     }
 
     #[test]

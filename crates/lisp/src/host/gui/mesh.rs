@@ -1490,6 +1490,13 @@ pub struct Material {
     /// this surface. For a surface inside a body (teeth, a tongue) that a fill or a rim with no
     /// map would light straight through the head. The GPU painter only; without a map, nothing.
     pub occlusion_shadows: bool,
+    /// Whether it looks through the camera's depth view for what stands a few centimetres
+    /// between it and each light, and along its reflection (`:contact-shadows`, true by default;
+    /// ADR-818's marches, ADR-878). False for a surface that lies under something that view
+    /// does not hold and that hides it (a scalp's cap under `:fibres` hair): the marches, 12
+    /// steps a light a fragment, found nothing there to shade it by. The GPU painter only;
+    /// skin makes its own march (ADR-837) and is not asked.
+    pub contact_shadows: bool,
     /// Drawn round the eye at the far plane (ADR-856, `:unlit` only): its model's turn and scale
     /// place it about the eye wherever the eye is, its translation is not used, and it is written
     /// at the far plane's depth, behind everything and never clipped: a sky's dome. The CPU
@@ -1588,6 +1595,7 @@ impl Default for Material {
             show_stretch: false,
             unlit: false,
             occlusion_shadows: false,
+            contact_shadows: true,
             distant: false,
             fibres: false,
             clamp_planes: Vec::new(),
