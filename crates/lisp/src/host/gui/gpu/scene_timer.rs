@@ -259,6 +259,16 @@ impl SceneTimer {
         }
     }
 
+    /// A compute pass's timestamp writes with only its end: the hair's pyramid, which ends the
+    /// span of a scene's shadow passes (ADR-879).
+    pub(super) fn compute_end(&self, end: u32) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: None,
+            end_of_pass_write_index: Some(end),
+        }
+    }
+
     /// Scene `scene`'s colour pass stamps.
     pub(super) fn colour_stamps(&mut self, scene: usize) -> Option<(u32, u32)> {
         if scene >= TIMED_SCENES {
