@@ -2642,13 +2642,18 @@ fn of_two_fibres_over_a_pixel_the_nearer_counts_more_on_the_gpu() {
         gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
             .expect("an offscreen frame is never skipped");
         let pixels = gpu.read_pixels();
-        let channel = |x: u32, c: u32| i32::from(pixels[((64 * side + x) * 3 + c) as usize]);
+        // (in linear light, what the compositing weighs: the frame's bytes are sRGB, whose curve
+        // brings two bright values nearer each other. The strands carry no bake and are lit
+        // whole, ADR-877; while a stand-in bake dimmed them the bytes' own ratio passed)
+        let channel = |x: u32, c: u32| {
+            (f32::from(pixels[((64 * side + x) * 3 + c) as usize]) / 255.0).powf(2.2)
+        };
         let red = channel(63, 0) + channel(64, 0);
         let blue = channel(63, 2) + channel(64, 2);
         eprintln!("{name}: over the two fibres red {red} blue {blue}");
         // (each fibre lies over two pixels, ~0.32 of each: front to back gives red ~1/(1 − 0.32) of
         // blue, averaged alike they were even)
-        if !(red * 4 > blue * 5 && blue > 0) {
+        if !(red * 4.0 > blue * 5.0 && blue > 0.0) {
             failures.push(format!(
                 "{name}: the nearer fibre does not count more: red {red} blue {blue}"
             ));
@@ -5088,4 +5093,163 @@ fn a_shadows_edge_on_skin_spreads_red_furthest_with_subsurface_on_the_gpu() {
         checked += 1;
     }
     eprintln!("checked on {checked} GPU(s)");
+}
+
+#[test]
+fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
+    // ADR-877. Seen from above: a strand along z through the middle, at the ground, and a tress
+    // of eight strands 0.2 m up and 0.2 m toward the light, which comes down at 45°: the tress
+    // stands between the light and the strand, and not between the camera and the strand. No
+    // mesh here carries a bake. The strand is lit whole when the tress casts no shadow and
+    // under half as bright when it casts one (`:shadow-keep` 0.95). Before, a mesh with no bake read its
+    // stand-in tangent as a bake of one hair crossed, and a strand with a bake never takes the
+    // hair's cast shadow: the tress took nothing from the strand's light (womanblend's Amy, a
+    // rim light behind her lighting the hair at her nape through all the hair over it). The
+    // same with a bake in the mesh and `:density` 0: no bake is asked for, so the cast shadow.
+    let side = 128u32;
+    let strands = |count: usize, x: f32, height: f32, baked: bool| {
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uvs = Vec::new();
+        let mut indices: Vec<u16> = Vec::new();
+        let mut visibility = Vec::new();
+        for strand in 0..count {
+            let first = (strand * 4) as u16;
+            positions.extend_from_slice(&[
+                x, height, -2.0, x, height, -2.0, x, height, 2.0, x, height, 2.0,
+            ]);
+            normals
+                .extend_from_slice(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+            uvs.extend_from_slice(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]);
+            indices.extend_from_slice(&[
+                first,
+                first + 1,
+                first + 2,
+                first + 1,
+                first + 3,
+                first + 2,
+            ]);
+            // (a bake that says nothing is crossed: at any `:density` above 0 it is fully lit)
+            visibility.extend_from_slice(&[1.0e-3f32; 16]);
+        }
+        Arc::new(
+            Mesh::from_parts(MeshParts {
+                positions: bytes_of(&positions),
+                normals: bytes_of(&normals),
+                uvs: bytes_of(&uvs),
+                indices: indices
+                    .iter()
+                    .flat_map(|index| index.to_le_bytes())
+                    .collect(),
+                visibility: if baked {
+                    bytes_of(&visibility)
+                } else {
+                    Vec::new()
+                },
+                ..MeshParts::default()
+            })
+            .expect("strands"),
+        )
+    };
+    let strand = strands(1, 0.0, 0.0, false);
+    let baked_strand = strands(1, 0.0, 0.0, true);
+    let tress = strands(8, 0.2, 0.2, false);
+    let mut light = Light::directional([-1.0, -1.0, 0.0], [1.0, 1.0, 1.0]);
+    light.shadow = Some(Shadow::default());
+    let scene_with = |receiver: u32, density: f32, tress_casts: bool| {
+        let mut scene = self::scene();
+        scene.w = side as f32;
+        scene.h = side as f32;
+        scene.view_proj = [
+            0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+        ];
+        scene.eye = [0.0, 10.0, 0.0];
+        scene.lights = vec![light.clone()];
+        let fibre = |mesh: u32, color: [f32; 4], cast_shadow: bool| Draw {
+            loose: None,
+            mesh,
+            model: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: None,
+            morphs: vec![],
+            material: Material {
+                surface: Surface::Strands,
+                fibres: true,
+                double_sided: true,
+                strand_width: [0.04, 0.04],
+                roughness: 0.6,
+                specular: 0.0,
+                color,
+                cast_shadow,
+                fibre_density: density,
+                fibre_shadow_keep: 0.95,
+                ..Material::default()
+            },
+        };
+        scene.draws = vec![
+            fibre(receiver, [1.0, 1.0, 1.0, 1.0], false),
+            fibre(3, [0.0, 0.0, 0.0, 1.0], tress_casts),
+        ];
+        scene
+    };
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &strand);
+        gpu.upload_mesh(2, &baked_strand);
+        gpu.upload_mesh(3, &tress);
+        let mut lit = |receiver: u32, density: f32, tress_casts: bool| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(
+                &[Op::Scene(Arc::new(scene_with(
+                    receiver,
+                    density,
+                    tress_casts,
+                )))],
+                &mut renderer,
+            )
+            .expect("an offscreen frame is never skipped");
+            let pixels = gpu.read_pixels();
+            // (the strand lies over the two middle pixels of the row)
+            (63..=64u32)
+                .map(|x| i32::from(pixels[((64 * side + x) * 3) as usize]))
+                .sum::<i32>()
+        };
+        for (what, receiver, density) in [
+            ("a strand with no bake", 1u32, 0.4f32),
+            ("a strand whose bake is not asked for (:density 0)", 2, 0.0),
+        ] {
+            let open = lit(receiver, density, false);
+            let shaded = lit(receiver, density, true);
+            eprintln!("{name}: {what}: lit {open}, under the tress's shadow {shaded}");
+            if !(open > 20 && shaded * 2 < open) {
+                failures.push(format!(
+                    "{name}: {what} takes no cast shadow: lit {open}, under the tress {shaded}"
+                ));
+            }
+        }
+        // a strand shaded by its bake keeps it in the cast shadow's place (ADR-813)
+        let open = lit(2, 0.4, false);
+        let shaded = lit(2, 0.4, true);
+        eprintln!(
+            "{name}: a strand shaded by its bake: lit {open}, with the tress casting {shaded}"
+        );
+        if (open - shaded).abs() > 2 {
+            failures.push(format!(
+                "{name}: a strand shaded by its bake changed with the cast shadow: {open} against {shaded}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -875,7 +875,8 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; pixel wide at least, `:width [root tip]` metres — or :fibres, strands at their real width
 ;; with exact coverage, the nearest three a pixel lit as Karis 2016, a light without a shadow map
 ;; lighting them by reflection only, `:density` (0.4) how much of the mesh's baked hair count
-;; dims their light, ADR-813; on :strands and :fibres `:clamp-planes [[px py pz nx ny nz] …]`
+;; dims their light, ADR-813 (a mesh with no bake, or `:density 0`: the hair's cast shadow
+;; shades them instead, ADR-877); on :strands and :fibres `:clamp-planes [[px py pz nx ny nz] …]`
 ;; (at most 4): planes the strands are laid on, never through, the normal toward their side; on either, `:shift [first second]` the two
 ;; highlights' shifts and `:sheen [r g b]` the second's colour, the hair's own by default), `:base`, `:normal` and `:occlusion` (texture
 ;; handles), `:color`, `:roughness`, `:specular`, `:lobes`, `:scatter` (light under the skin,
