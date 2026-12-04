@@ -29,6 +29,15 @@ pub(super) const FIBRE_SHADOW_SHARE: u32 = 8;
 /// depth does. Its four slices behind the nearest hair are `HAIR_SLICES` in the shader.
 pub(super) const HAIR_OPACITY_SIDE: u32 = 1024;
 const HAIR_OPACITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The hair's opacity pyramid (ADR-879, `HAIR_PYRAMID_SRC`): level 0 a texel each 2×2 of the
+/// opacity maps, `HAIR_PYRAMID_LEVELS` levels (the shader's constant of that name), the last one's
+/// texels as wide as the widest penumbra reaches each way (16 of the maps' texels). Full floats:
+/// a texel's first number is a distance in metres that the receiver takes its own from to within
+/// the first slice's 2 cm, and a half float at a few metres steps by millimetres; the format is
+/// also one a compute pass may write on every device.
+pub(super) const HAIR_PYRAMID_LEVELS: u32 = 5;
+const HAIR_PYRAMID_SIDE: u32 = HAIR_OPACITY_SIDE / 2;
+const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The `SceneU` uniform (4128 bytes: each shadow view says where its map is kept, ADR-800, and
 /// where its hair can be, ADR-827), padded to
 /// the dynamic-offset alignment.
@@ -506,14 +515,136 @@ struct ShadowTarget {
     whole: [Option<wgpu::TextureView>; 2],
     /// The hair's opacity maps (ADR-827), a layer a view by its index, at `HAIR_OPACITY_SIDE`:
     /// the nearest hair's depth, and the hair's density summed in four slices behind it. Each
-    /// view's layers for the passes that render them, and each whole array to read.
+    /// view's layers for the passes that render them, and the whole array of the nearest depths
+    /// for the pass that renders the densities to read.
     views: u32,
     opacity_front_layers: Vec<wgpu::TextureView>,
     opacity_layers: Vec<wgpu::TextureView>,
     opacity_front: wgpu::TextureView,
-    opacity: wgpu::TextureView,
+    /// The hair's opacity pyramid (ADR-879), made from the two maps above: what the colour pass
+    /// reads of them.
+    hair_pyramid: HairPyramid,
     /// The casters' pyramid (ADR-837), while the scene has a `:contact-caster` view.
     caster_pyramid: Option<CasterPyramid>,
+}
+
+/// The hair's opacity pyramid (ADR-879, `HAIR_PYRAMID_SRC`): a layer a shadow view, each level
+/// half the one before, filled right after a view's opacity maps are drawn (only for a view its
+/// hair can be in), read by the colour pass in place of the maps.
+struct HairPyramid {
+    /// Every layer and level, for the colour pass.
+    whole: wgpu::TextureView,
+    /// Each view's passes.
+    views: Vec<HairPyramidView>,
+}
+
+/// What fills one shadow view's layer of the hair's pyramid: its near and far distance and
+/// whether it is a perspective view (16 bytes, written each frame), the group that makes level 0
+/// from its opacity maps, and the group for each level after it. Made once with the shadow
+/// target, as the textures they bind are.
+struct HairPyramidView {
+    range: wgpu::Buffer,
+    first: wgpu::BindGroup,
+    next: Vec<wgpu::BindGroup>,
+}
+
+impl HairPyramid {
+    fn new(
+        device: &wgpu::Device,
+        first_layout: &wgpu::BindGroupLayout,
+        next_layout: &wgpu::BindGroupLayout,
+        nearest_layers: &[wgpu::TextureView],
+        sums_layers: &[wgpu::TextureView],
+    ) -> HairPyramid {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hair opacity pyramid"),
+            size: wgpu::Extent3d {
+                width: HAIR_PYRAMID_SIDE,
+                height: HAIR_PYRAMID_SIDE,
+                depth_or_array_layers: nearest_layers.len() as u32,
+            },
+            mip_level_count: HAIR_PYRAMID_LEVELS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HAIR_PYRAMID_FORMAT,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let views = nearest_layers
+            .iter()
+            .zip(sums_layers)
+            .enumerate()
+            .map(|(layer, (nearest, sums))| {
+                let levels: Vec<_> = (0..HAIR_PYRAMID_LEVELS)
+                    .map(|level| {
+                        texture.create_view(&wgpu::TextureViewDescriptor {
+                            label: Some("hair opacity pyramid level"),
+                            dimension: Some(wgpu::TextureViewDimension::D2),
+                            base_mip_level: level,
+                            mip_level_count: Some(1),
+                            base_array_layer: layer as u32,
+                            array_layer_count: Some(1),
+                            ..Default::default()
+                        })
+                    })
+                    .collect();
+                let range = buffer(
+                    device,
+                    "hair opacity pyramid view",
+                    16,
+                    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                );
+                let first = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("hair opacity pyramid first"),
+                    layout: first_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(nearest),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(sums),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: range.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&levels[0]),
+                        },
+                    ],
+                });
+                let next = levels
+                    .windows(2)
+                    .map(|pair| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("hair opacity pyramid next"),
+                            layout: next_layout,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 4,
+                                    resource: wgpu::BindingResource::TextureView(&pair[0]),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 5,
+                                    resource: wgpu::BindingResource::TextureView(&pair[1]),
+                                },
+                            ],
+                        })
+                    })
+                    .collect();
+                HairPyramidView { range, first, next }
+            })
+            .collect();
+        let whole = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("hair opacity pyramid"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        HairPyramid { whole, views }
+    }
 }
 
 /// The `:contact-caster` view's depth halved level by level to a single texel, each texel the
@@ -639,6 +770,12 @@ pub(super) struct MeshGpu {
     pyramid_first_layout: wgpu::BindGroupLayout,
     pyramid_next_layout: wgpu::BindGroupLayout,
     no_pyramid: wgpu::TextureView,
+    /// The hair's opacity pyramid's passes (ADR-879): level 0 from a view's opacity maps, each
+    /// level after from the one before; and their layouts.
+    hair_pyramid_first_pipeline: wgpu::ComputePipeline,
+    hair_pyramid_next_pipeline: wgpu::ComputePipeline,
+    hair_pyramid_first_layout: wgpu::BindGroupLayout,
+    hair_pyramid_next_layout: wgpu::BindGroupLayout,
     /// What a see-through draw reads when nothing was split off behind it (ADR-842): one texel.
     no_behind: wgpu::TextureView,
     /// What `probe_sh` reads in a scene without probes (ADR-861): one probe of zeros.
@@ -1109,8 +1246,9 @@ impl MeshGpu {
                 count: None,
             },
             shadow_maps(5),
-            // the hair's opacity maps (ADR-827): its nearest depth, and its density in four
-            // slices behind it (loaded texel by texel: not filterable)
+            // the hair's nearest depth (ADR-827), which its opacity pass reads, and its opacity
+            // pyramid (ADR-879), which the colour pass does (loaded texel by texel: not
+            // filterable)
             shadow_maps(7),
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
@@ -1484,8 +1622,8 @@ impl MeshGpu {
             multiview_mask: None,
             cache: None,
         });
-        // the hair's opacity maps bound where a scene has none: one layer each (a nearest depth
-        // of 0 and no density: nothing in the way)
+        // what is bound for the hair's nearest depths and its pyramid (ADR-879) where a scene
+        // has no shadow view: one layer each, which no receiver reads
         let empty_array = |label, format| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -1594,6 +1732,74 @@ impl MeshGpu {
         };
         let pyramid_first_pipeline = pyramid_pipeline(&pyramid_first_layout, "first");
         let pyramid_next_pipeline = pyramid_pipeline(&pyramid_next_layout, "next");
+        // the hair's opacity pyramid (ADR-879): its own module too
+        let hair_pyramid_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("hair opacity pyramid"),
+            source: wgpu::ShaderSource::Wgsl(HAIR_PYRAMID_SRC.into()),
+        });
+        let hair_pyramid_in = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let hair_pyramid_out = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: HAIR_PYRAMID_FORMAT,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            count: None,
+        };
+        let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
+        let hair_pyramid_first_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("hair opacity pyramid first"),
+                entries: &[
+                    hair_pyramid_in(0, wgpu::TextureSampleType::Depth),
+                    hair_pyramid_in(1, unfiltered),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    hair_pyramid_out(3),
+                ],
+            });
+        let hair_pyramid_next_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("hair opacity pyramid next"),
+                entries: &[hair_pyramid_in(4, unfiltered), hair_pyramid_out(5)],
+            });
+        let hair_pyramid_pipeline = |layout: &wgpu::BindGroupLayout, entry: &str| {
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hair opacity pyramid"),
+                bind_group_layouts: &[Some(layout)],
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("hair opacity pyramid"),
+                layout: Some(&pipeline_layout),
+                module: &hair_pyramid_module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let hair_pyramid_first_pipeline =
+            hair_pyramid_pipeline(&hair_pyramid_first_layout, "first");
+        let hair_pyramid_next_pipeline = hair_pyramid_pipeline(&hair_pyramid_next_layout, "next");
         let no_pyramid = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("no casters' pyramid"),
@@ -1730,6 +1936,10 @@ impl MeshGpu {
             pyramid_first_layout,
             pyramid_next_layout,
             no_pyramid,
+            hair_pyramid_first_pipeline,
+            hair_pyramid_next_pipeline,
+            hair_pyramid_first_layout,
+            hair_pyramid_next_layout,
             no_behind,
             no_probes: buffer(device, "no probes", 9 * 16, wgpu::BufferUsages::STORAGE),
             skin_table: skin_table_texture(device, queue),
@@ -2105,7 +2315,14 @@ impl MeshGpu {
         };
         let (opacity_front_layers, opacity_front) =
             opacity_array("scene hair nearest depth", DEPTH_FORMAT);
-        let (opacity_layers, opacity) = opacity_array("scene hair opacity", HAIR_OPACITY_FORMAT);
+        let (opacity_layers, _) = opacity_array("scene hair opacity", HAIR_OPACITY_FORMAT);
+        let hair_pyramid = HairPyramid::new(
+            device,
+            &self.hair_pyramid_first_layout,
+            &self.hair_pyramid_next_layout,
+            &opacity_front_layers,
+            &opacity_layers,
+        );
         let mut layers: [Vec<wgpu::TextureView>; 2] = [Vec::new(), Vec::new()];
         let mut whole: [Option<wgpu::TextureView>; 2] = [None, None];
         for array in 0..2 {
@@ -2153,7 +2370,7 @@ impl MeshGpu {
             opacity_front_layers,
             opacity_layers,
             opacity_front,
-            opacity,
+            hair_pyramid,
             caster_pyramid: None,
         });
     }
@@ -3352,6 +3569,24 @@ impl MeshGpu {
                     .collect();
                 let side = HAIR_OPACITY_SIDE as f32;
                 let last_view = shadow_plans[index].views.len().saturating_sub(1);
+                // the views whose pyramid is filled (ADR-879): those the receivers read, which
+                // is where the hair's whole box can be seen (`hair_rect`), so also a view no one
+                // mesh of it is in, whose maps are only cleared
+                let hair_box = hair.iter().try_fold(None, |bounds, (draw, _)| {
+                    Some(union(bounds, Some(draw.hair_bounds?)))
+                });
+                let filled: Vec<usize> = shadow_plans[index]
+                    .views
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, view)| {
+                        !hair.is_empty()
+                            && hair_box.is_none_or(|bounds| {
+                                bounds.is_some_and(|bounds| seen_by(&view.view_proj, bounds, 0.05))
+                            })
+                    })
+                    .map(|(view_index, _)| view_index)
+                    .collect();
                 for (view_index, view) in shadow_plans[index].views.iter().enumerate() {
                     let instance = view_index as u32;
                     // (only the hair this view can see: a box beyond its frustum is not drawn;
@@ -3421,11 +3656,13 @@ impl MeshGpu {
                             },
                         })],
                         depth_stencil_attachment: None,
-                        // (the shadow passes' span ends here, ADR-801)
+                        // (the shadow passes' span ends here, ADR-801, when no pyramid is
+                        // filled after it)
                         timestamp_writes: stamps.and_then(|(_, end)| {
-                            self.timer
-                                .as_ref()?
-                                .writes(None, (view_index == last_view).then_some(end))
+                            self.timer.as_ref()?.writes(
+                                None,
+                                (view_index == last_view && filled.is_empty()).then_some(end),
+                            )
                         }),
                         occlusion_query_set: None,
                         multiview_mask: None,
@@ -3435,6 +3672,40 @@ impl MeshGpu {
                         pass.set_pipeline(&self.opacity_pipeline);
                         pass.set_bind_group(0, &opacity_scene_group, &[scene_offset]);
                         draw_hair(&mut pass);
+                    }
+                }
+                // the hair's pyramid (ADR-879): each such view's layer from its maps as drawn
+                // just now, level by level, in one pass; the shadow passes' span ends with it
+                if !filled.is_empty() {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("hair opacity pyramid"),
+                        timestamp_writes: stamps
+                            .and_then(|(_, end)| Some(self.timer.as_ref()?.compute_end(end))),
+                    });
+                    for &view_index in &filled {
+                        let view = &shadow_plans[index].views[view_index];
+                        let pyramid_view = &shadow.hair_pyramid.views[view_index];
+                        let range = floats_bytes(&[
+                            view.depth_range[0],
+                            view.depth_range[1],
+                            if view.perspective { 1.0 } else { 0.0 },
+                            0.0,
+                        ]);
+                        queue.write_buffer(&pyramid_view.range, 0, &range);
+                        pass.set_pipeline(&self.hair_pyramid_first_pipeline);
+                        pass.set_bind_group(0, &pyramid_view.first, &[]);
+                        let mut level_side = HAIR_PYRAMID_SIDE;
+                        pass.dispatch_workgroups(level_side.div_ceil(8), level_side.div_ceil(8), 1);
+                        pass.set_pipeline(&self.hair_pyramid_next_pipeline);
+                        for next_group in &pyramid_view.next {
+                            level_side /= 2;
+                            pass.set_bind_group(0, next_group, &[]);
+                            pass.dispatch_workgroups(
+                                level_side.div_ceil(8),
+                                level_side.div_ceil(8),
+                                1,
+                            );
+                        }
                     }
                 }
             }
@@ -3447,9 +3718,10 @@ impl MeshGpu {
                     .unwrap_or(&self.no_shadows)
             };
             let (shadow_maps, smaller_shadow_maps) = (shadow_array(0), shadow_array(1));
-            // the hair's opacity maps (ADR-827), or the empty ones
-            let (hair_nearest_maps, hair_opacity_maps) = match &target.shadow {
-                Some(shadow) => (&shadow.opacity_front, &shadow.opacity),
+            // the hair's nearest depths (ADR-827) and its opacity pyramid (ADR-879), or the empty
+            // ones (no shadow view: no receiver reads them)
+            let (hair_nearest_maps, hair_pyramid_maps) = match &target.shadow {
+                Some(shadow) => (&shadow.opacity_front, &shadow.hair_pyramid.whole),
                 None => (&self.no_opacity_front, &self.no_opacity),
             };
             // the casters' pyramid (ADR-837), or the 1×1 stand-in
@@ -3500,7 +3772,7 @@ impl MeshGpu {
                         },
                         wgpu::BindGroupEntry {
                             binding: 8,
-                            resource: wgpu::BindingResource::TextureView(hair_opacity_maps),
+                            resource: wgpu::BindingResource::TextureView(hair_pyramid_maps),
                         },
                         wgpu::BindGroupEntry {
                             binding: 9,
@@ -3737,7 +4009,7 @@ impl MeshGpu {
                     },
                     wgpu::BindGroupEntry {
                         binding: 8,
-                        resource: wgpu::BindingResource::TextureView(hair_opacity_maps),
+                        resource: wgpu::BindingResource::TextureView(hair_pyramid_maps),
                     },
                     wgpu::BindGroupEntry {
                         binding: 9,

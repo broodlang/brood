@@ -5096,6 +5096,152 @@ fn a_shadows_edge_on_skin_spreads_red_furthest_with_subsurface_on_the_gpu() {
 }
 
 #[test]
+fn a_floor_under_a_tress_takes_its_shadow_from_the_hairs_pyramid_on_the_gpu() {
+    // ADR-879. Seen from above: an 8 m floor, and half a metre over it a tress of 128 strands
+    // along z, 0.6 m across (x 0.2 … 0.8), lit at 45° toward −x, so its shadow lies on the
+    // floor at x −0.3 … 0.3, beside the tress as the camera sees it. The floor reads the hair's
+    // light from the pyramid made of the tress's opacity maps: dark in the shadow's middle,
+    // as lit as without the tress 2 m away, and under a light with a size neither at the
+    // shadow's edge, where the penumbra (the light's size times the gap to the tress) reads a
+    // coarser level than the middle does.
+    let side = 128u32;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices: Vec<u16> = Vec::new();
+    for strand in 0..128usize {
+        let first = (strand * 4) as u16;
+        // (the shadow passes draw the first eighth of the strands: spread them in any eighth)
+        let x = 0.2 + 0.6 * ((strand * 37) % 128) as f32 / 128.0;
+        positions.extend_from_slice(&[x, 0.5, -2.0, x, 0.5, -2.0, x, 0.5, 2.0, x, 0.5, 2.0]);
+        normals.extend_from_slice(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+        uvs.extend_from_slice(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]);
+        indices.extend_from_slice(&[first, first + 1, first + 2, first + 1, first + 3, first + 2]);
+    }
+    let tress = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&positions),
+            normals: bytes_of(&normals),
+            uvs: bytes_of(&uvs),
+            indices: indices
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a tress"),
+    );
+    let floor = Arc::new(square(0.0, 4.0));
+    let scene_with = |light_size: f32, tress_casts: bool| {
+        let mut light = Light::directional([-1.0, -1.0, 0.0], [1.0, 1.0, 1.0]);
+        light.size = light_size;
+        light.shadow = Some(Shadow::default());
+        let mut scene = self::scene();
+        scene.w = side as f32;
+        scene.h = side as f32;
+        scene.view_proj = [
+            0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+        ];
+        scene.eye = [0.0, 10.0, 0.0];
+        scene.lights = vec![light];
+        let model = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        scene.draws = vec![
+            Draw {
+                loose: None,
+                mesh: 1,
+                model,
+                palette: None,
+                morphs: vec![],
+                material: Material {
+                    double_sided: true,
+                    specular: 0.0,
+                    cast_shadow: false,
+                    ..Material::default()
+                },
+            },
+            Draw {
+                loose: None,
+                mesh: 2,
+                model,
+                palette: None,
+                morphs: vec![],
+                material: Material {
+                    surface: Surface::Strands,
+                    fibres: true,
+                    double_sided: true,
+                    strand_width: [0.02, 0.02],
+                    roughness: 0.6,
+                    specular: 0.0,
+                    color: [0.0, 0.0, 0.0, 1.0],
+                    cast_shadow: tress_casts,
+                    fibre_shadow_keep: 0.95,
+                    ..Material::default()
+                },
+            },
+        ];
+        scene
+    };
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &tress);
+        // the floor's red along the middle row: 2 m from the shadow, at its edge (x −0.3: the
+        // two pixels about it), in its middle
+        let mut floor_light = |light_size: f32, tress_casts: bool| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(
+                &[Op::Scene(Arc::new(scene_with(light_size, tress_casts)))],
+                &mut renderer,
+            )
+            .expect("an offscreen frame is never skipped");
+            let pixels = gpu.read_pixels();
+            let red = |x: u32| i32::from(pixels[((64 * side + x) * 3) as usize]);
+            [red(32), (red(58) + red(59)) / 2, red(63)]
+        };
+        for light_size in [0.0f32, 0.5] {
+            let [open_far, open_edge, open_middle] = floor_light(light_size, false);
+            let [far, edge, middle] = floor_light(light_size, true);
+            eprintln!(
+                "{name}: a light of size {light_size}: the floor without the tress's shadow \
+                 {open_far} {open_edge} {open_middle}, with it {far} {edge} {middle}"
+            );
+            if !(open_middle > 40 && middle * 2 < open_middle) {
+                failures.push(format!(
+                    "{name}: size {light_size}: the floor under the tress is not in its shadow: \
+                     {middle} against {open_middle} lit"
+                ));
+            }
+            if (far - open_far).abs() > 2 {
+                failures.push(format!(
+                    "{name}: size {light_size}: the floor far from the tress changed: {far} \
+                     against {open_far}"
+                ));
+            }
+            if light_size > 0.0 && !(edge > middle + 10 && edge + 10 < open_edge) {
+                failures.push(format!(
+                    "{name}: size {light_size}: no penumbra at the shadow's edge: {edge} between \
+                     {middle} and {open_edge}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
     // ADR-877. Seen from above: a strand along z through the middle, at the ground, and a tress
     // of eight strands 0.2 m up and 0.2 m toward the light, which comes down at 45°: the tress

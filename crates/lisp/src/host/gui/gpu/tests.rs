@@ -107,6 +107,27 @@ fn the_casters_pyramid_shader_validates() {
 }
 
 #[test]
+fn the_hairs_pyramid_shader_validates_and_the_mesh_shader_reads_it_as_it_is_built() {
+    // ADR-879: the hair's opacity maps prefiltered level by level, apart from the mesh shader's
+    // group 0; the mesh shader reads the pyramid's levels and the same steps behind the nearest
+    // hair, in place of the maps themselves
+    validate_wgsl(HAIR_PYRAMID_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(MESH_SRC.contains(&format!(
+        "const HAIR_PYRAMID_LEVELS: i32 = {};",
+        scenes::HAIR_PYRAMID_LEVELS
+    )));
+    let steps = "const HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25);";
+    assert!(HAIR_PYRAMID_SRC.contains(steps) && MESH_SRC.contains(steps));
+    let slices = "const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);";
+    assert!(HAIR_PYRAMID_SRC.contains(slices) && MESH_SRC.contains(slices));
+    // the colour pass loads the pyramid alone: the maps' sums are not bound to it, and the
+    // nearest depth is read only by the pass that renders the sums
+    assert!(MESH_SRC.contains("@group(0) @binding(8) var hair_pyramid: texture_2d_array<f32>;"));
+    assert!(!MESH_SRC.contains("hair_opacity,"));
+    assert_eq!(MESH_SRC.matches("textureLoad(hair_nearest,").count(), 1);
+}
+
+#[test]
 fn the_local_exposure_and_bloom_shaders_validate_and_the_finish_pass_reads_the_grid_as_it_is_built()
 {
     // ADR-857, ADR-860: the grid's passes, the bloom's and the finish pass validate; the finish

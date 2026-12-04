@@ -3610,3 +3610,12 @@ or along the reflection. For a scalp's cap under `:fibres` hair, which the march
 of its 3.4 a frame on womanblend's Amy and never shaded. True by default; nothing else changes.
 On the desktop only `cargo test -p brood --lib --features gui,gui-gpu host::gui` and the key's
 own test were run: the rest is CI's.
+
+2026-12-04. **The hair's cast shadow is read from a pyramid made once a frame (ADR-879).** The
+hair's opacity maps are prefiltered by a compute pass into five levels of `Rgba32Float` a
+shadow view (the nearest hair's distance, the light let through 2 cm and 7 cm behind it and
+through all of it); a fragment loads 12 texels of it a light where it took 48 of the maps, and
+the penumbra has no noise. womanblend's Amy: the scene 15.6 → 14.0 ms a frame, shadow 2.1 →
+2.2 ms, the picture within 0.5 of 255 on average. A texel that kept the mean of the nearest
+distances lit a strip of her temple beside the hair; it keeps the nearest. On the desktop only
+`cargo test -p brood --lib --features gui,gui-gpu host::gui` was run: the rest is CI's.
