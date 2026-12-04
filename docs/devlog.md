@@ -3594,3 +3594,12 @@ grew to 544 bytes and a draw's slot to 768; the map is a seventeenth sampled tex
 the adapter, left out of the shader on a device with 16. A material with none draws as before.
 On the desktop only `cargo test -p brood --lib --features gui,gui-gpu host::gui` was run (419
 pass): the rest is CI's.
+
+2026-12-04. **A strand with no baked shade takes the hair's cast shadow (ADR-877).** A `:fibres`
+strand whose mesh has no bake, or whose material asks for none of it (`:density 0`), was shaded
+by neither the bake nor the hair's cast shadow: a mesh with no tangents is given a stand-in one,
+which read as a bake. womanblend's Amy showed it as a glow either side of her neck, the rim
+light behind her reaching the under-layer at her nape through all her hair. The draw now says
+whether a strand is shaded by its bake (a flag bit); any other strand takes the cast shadow as
+skin does. On the desktop only the new test was run
+(`a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu`): the rest is CI's.

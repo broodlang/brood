@@ -2337,7 +2337,15 @@ impl MeshGpu {
                     | if material.distant { 131072 } else { 0 }
                     // (and 262144 for an occlusion map that is also the shadow of the lights
                     // with no shadow map, ADR-871)
-                    | if material.occlusion_shadows { 262144 } else { 0 };
+                    | if material.occlusion_shadows { 262144 } else { 0 }
+                    // (and 524288 for a `:fibres` strand shaded by its baked self-shadow: its
+                    // mesh carries one and its `:density` asks for some of it. Without the bit
+                    // it takes the hair's cast shadow, ADR-877)
+                    | if material.fibres && mesh.has_tangents && material.fibre_density > 0.0 {
+                        524288
+                    } else {
+                        0
+                    };
                 // its morphs blended here, sparse, into one offset a vertex (none when no target
                 // it names moves anything, or the frame's offsets would pass the binding limit)
                 let vertex_count = mesh.vertex_count as usize;

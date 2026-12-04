@@ -2022,8 +2022,13 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         out.normal = ribbon.normal;
         out.tangent = vec4<f32>(direction, ribbon.coverage);
         out.strand_px = ribbon.pixels;
-        // (its tangent slot carries its baked self-shadow, ADR-813: a strand's direction is its normal)
-        out.visibility = vec4<f32>(input.tangent.x, (posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz);
+        // (its tangent slot carries its baked self-shadow, ADR-813: a strand's direction is its
+        // normal. Only a `:fibres` strand whose mesh has a bake and whose `:density` asks for it
+        // (bit 524288, ADR-877): a mesh with none holds a stand-in tangent there, which read as
+        // a bake of one hair crossed, and a strand with a bake never takes the hair's cast shadow)
+        if ((draw.flags.y & 524288u) != 0u) {
+            out.visibility = vec4<f32>(input.tangent.x, (posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz);
+        }
     }
     return out;
 }
@@ -3044,7 +3049,7 @@ const SKIN_PROFILE_WEIGHTS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
 // against a light behind it; a hand or a body in the way is centimetres through and passes nothing.
 // The entry is the mean of the four nearest map texels that lie before the point (a texel past it,
 // off a silhouette's edge, is no entry; none: nothing comes through). Lights with a shadow map only
-fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> vec3<f32> {
+fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, hair_through: f32) -> vec3<f32> {
     let behind = -dot(surface_normal, to_light);
     if (behind <= 0.0 || draw.skin.x <= 0.0 || light.shadow.z == 0u) {
         return vec3<f32>(0.0);
@@ -3078,8 +3083,9 @@ fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_li
     }
     // (and what her `:fibres` hair lets through on the light's way in, as every light on skin takes
     // it, ADR-827: the depth maps hold what is opaque only, so an ear under her hair, lit from
-    // behind, glowed as though no hair lay over it)
-    return left * behind * hair_transmittance(light, view_index, world, turn);
+    // behind, glowed as though no hair lay over it. `hair_through` is the light loop's own, read
+    // once a light for this point, ADR-877)
+    return left * behind * hair_through;
 }
 
 // a light whose share is at least `CONTACT_SHARE` of the brightest light's there: a dimmer light's
@@ -3589,6 +3595,9 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             brightest = max(brightest, skin_share(light, light_arrival(light, world), diffuse_normal, skin_curvature));
         }
     }
+    // a `:fibres` strand shaded by its baked self-shadow (ADR-813; none on a strand without the
+    // bit 524288, ADR-877)
+    let fibre_baked = (draw.flags.y & 512u) != 0u && dot(fibre_visibility, fibre_visibility) > 0.0;
     // every light's light arriving here, whatever stands in its way (ADR-875)
     var entering = vec3<f32>(0.0);
     for (var slot = 0u; slot < count; slot = slot + 1u) {
@@ -3599,6 +3608,8 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         var seen = 1.0;
         var contact = 1.0;
         var share = 0.0;
+        // (what the `:fibres` hair in the light's way lets through to this point: 1 with none)
+        var hair_through = 1.0;
         if (draw.flags.x == 0u) {
             share = skin_share(light, arrival, diffuse_normal, skin_curvature);
         }
@@ -3606,9 +3617,12 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         // what is opaque in a strand's way (ADR-827): her head shadows her hair
         var opaque = 1.0;
         if (light.shadow.z > 0u) {
-            // the `:fibres` hair in the way (ADR-827: its opacity maps; none, 1)
+            // the `:fibres` hair in the way (ADR-827: its opacity maps; none, 1). Not read for a
+            // strand shaded by its bake, which takes the bake in the maps' place (ADR-877)
             let view_index = light_view(light, world);
-            let hair_through = hair_transmittance(light, view_index, world, turn);
+            if (!fibre_baked) {
+                hair_through = hair_transmittance(light, view_index, world, turn);
+            }
             if (draw.flags.x == 5u) {
                 // a strand: the opaque maps a centimetre toward the light (its own scalp, under
                 // it, does not shadow it), and the hair before it
@@ -3684,9 +3698,8 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // bake already coloured the light by the fibres it crossed, or it was coloured twice,
             // each channel apart the second time (the under-layer behind her jaw a near-black
             // crimson, G/R 0.10)
-            var baked = false;
-            if (dot(fibre_visibility, fibre_visibility) > 0.0) {
-                baked = true;
+            let baked = fibre_baked;
+            if (baked) {
                 let crossed = draw.material.z * max(0.0, fibre_visibility.x + dot(fibre_visibility.yzw, to_light));
                 through = pow(fibre_transmittance(base), vec3<f32>(crossed)) * exp(-0.03 * crossed) * opaque;
             }
@@ -3727,7 +3740,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         var scattered_here = vec3<f32>(0.0);
         if (scatters) {
             scattered_here = diffuse;
-            diffuse = diffuse + skin_through(light, world, surface_normal, to_light, turn);
+            diffuse = diffuse + skin_through(light, world, surface_normal, to_light, hair_through);
         } else if (draw.flags.x == 0u || (draw.flags.x == 6u && under_cornea.w == 0.0)) {
             // the CPU's: the light under the skin in place of Lambert's; toward the terminator
             // what the scattering moved takes the light's shadow looked up just off the skin
@@ -3746,7 +3759,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             diffuse = diffuse + (scattered - lamberts) * scattered_seen;
             // (and what comes through it from behind, ADR-864: its own shadow is the light's way in)
             if (draw.flags.x == 0u) {
-                diffuse = diffuse + skin_through(light, world, surface_normal, to_light, turn);
+                diffuse = diffuse + skin_through(light, world, surface_normal, to_light, hair_through);
             }
         }
         var lit = base * diffuse + vec3<f32>(specular * seen);
