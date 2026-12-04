@@ -1800,12 +1800,17 @@ mod tests {
             },
         );
         let bytes = rendered(Some(&before), &after);
-        // opened right before the linked cells, closed after them when the frame ends
+        // opened before the linked cells (a style change may come between), closed after
+        // them when the frame ends
         let opened = bytes
-            .find("\x1b]8;;file:///tmp/a.txt\x1b\\file")
-            .expect("the link opens before its text");
+            .find("\x1b]8;;file:///tmp/a.txt\x1b\\")
+            .expect("the link opens");
+        let linked = opened
+            + bytes[opened..]
+                .find("file\x1b")
+                .expect("the linked text follows");
         let closed = bytes.rfind(LINK_END).expect("the link closes");
-        assert!(closed > opened, "{bytes:?}");
+        assert!(opened < linked && linked < closed, "{bytes:?}");
         // the same link in the next frame is no change at all
         let mut again = after.clone();
         again.clear(Style::default());
@@ -1839,11 +1844,15 @@ mod tests {
         screen.put_text(0, 2, "cd", Style::default());
         let bytes = rendered(Some(&Screen::new(20, 1)), &screen);
         // control characters in the URL are left out, so it cannot end the sequence early
-        assert!(
-            bytes.contains("\x1b]8;;https://example.com/]evil\x1b\\ab"),
-            "{bytes:?}"
-        );
-        assert!(bytes.contains(&format!("{LINK_END}cd")), "{bytes:?}");
+        let opened = bytes
+            .find("\x1b]8;;https://example.com/]evil\x1b\\")
+            .expect("the link opens, its URL cleaned");
+        let linked = opened + bytes[opened..].find("ab").expect("the linked text follows");
+        let closed = linked
+            + bytes[linked..]
+                .find(&format!("{LINK_END}cd"))
+                .expect("plain text follows the link's end");
+        assert!(opened < linked && linked < closed, "{bytes:?}");
     }
 
     #[test]
