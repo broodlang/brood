@@ -609,6 +609,7 @@ impl TerminalScreen {
                 underline: screen::Underline::None,
                 underline_colour: None,
                 reverse: false,
+                link: None,
             },
             graphics: None,
             pictures: graphics::Kitty::new(),
@@ -761,6 +762,8 @@ fn style_of(heap: &Heap, face: Value) -> screen::Style {
         underline,
         underline_colour,
         reverse: face.reverse,
+        // the URL is the screen's to keep: the text op sets the key (`Screen::link`)
+        link: None,
     }
 }
 
@@ -956,8 +959,15 @@ fn paint_ops(
             // the default face gives a missing foreground; a missing background is the
             // cell's own (`put_text`), so text over a rect keeps the rect, as in a window
             let style = style_of(heap, face);
+            // a `:link` URL is kept with the screen, the cells naming it by its key
+            let link = read_face(heap, face)
+                .and_then(|fields| fields.link)
+                .and_then(|url| expect_string(heap, "%term-draw", url).ok())
+                .filter(|url| !url.is_empty())
+                .map(|url| target.link(&url));
             let style = screen::Style {
                 fg: style.fg.or(default_face.fg),
+                link,
                 ..style
             };
             target.put_text(row, col, &text, style);

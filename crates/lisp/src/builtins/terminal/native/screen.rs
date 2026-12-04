@@ -245,6 +245,8 @@ pub struct Style {
     pub underline: Underline,
     pub underline_colour: Option<Colour>,
     pub reverse: bool,
+    /// The hyperlink the cell is part of (OSC 8): a key of its screen's [`Screen::links`].
+    pub link: Option<u64>,
 }
 
 impl Style {
@@ -303,6 +305,8 @@ pub struct Screen {
     pub rows: u16,
     cells: Vec<Cell>,
     pub cursor: Option<Cursor>,
+    /// The URLs the cells' [`Style::link`]s name, by the key [`Screen::link`] gave them.
+    pub links: std::collections::BTreeMap<u64, String>,
     /// Whether the terminal measures a grapheme cluster as one glyph of its Unicode width
     /// (mode 2027, [`glyph`]); without it a cluster whose code points add up to another width
     /// is drawn as its first code point.
@@ -377,8 +381,21 @@ impl Screen {
             rows,
             cells: vec![Cell::blank(style); cols as usize * rows as usize],
             cursor: None,
+            links: std::collections::BTreeMap::new(),
             clusters: false,
         }
+    }
+
+    /// The key a cell's [`Style::link`] names `url` by, `url` kept in [`Screen::links`]. The
+    /// key is the URL's hash, so the same URL has the same key in every frame and a cell
+    /// that still links to it is unchanged.
+    pub fn link(&mut self, url: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut hasher);
+        let key = hasher.finish();
+        self.links.entry(key).or_insert_with(|| url.to_string());
+        key
     }
 
     /// The cells of `row`, left to right.
@@ -436,6 +453,8 @@ impl Screen {
         for cell in &mut self.cells {
             *cell = Cell::blank(style);
         }
+        // no cell links anywhere now: the frame's text names its links again
+        self.links.clear();
     }
 
     /// Make the cell at `row`, `col` safe to overwrite alone: when it is half of a wide
@@ -761,8 +780,40 @@ impl From<ColorDepth> for Output {
 /// Whether erasing in `style` draws the cell as `Cell::blank(style)` would: a space with no
 /// underline or reverse, whose look is only its background.
 fn erasable(cell: &Cell) -> bool {
-    cell.text == " " && cell.style.underline == Underline::None && !cell.style.reverse
+    cell.text == " "
+        && cell.style.underline == Underline::None
+        && !cell.style.reverse
+        && cell.style.link.is_none()
 }
+
+/// The OSC 8 sequence that turns writing in `from`'s hyperlink into writing in `to`'s: the
+/// link opened (its URL from `links`, control characters left out so it cannot end the
+/// sequence early), or closed when `to` has none. Empty when the link stays, or when nothing
+/// is known of `from` and `to` has no link (every frame closes the link it leaves open).
+pub fn link_change(
+    from: Option<Style>,
+    to: Style,
+    links: &std::collections::BTreeMap<u64, String>,
+) -> String {
+    let was = from.and_then(|style| style.link);
+    if was == to.link {
+        return String::new();
+    }
+    match to.link.and_then(|key| links.get(&key)) {
+        Some(url) => {
+            let url: String = url
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect();
+            format!("\x1b]8;;{url}\x1b\\")
+        }
+        None if was.is_some() => LINK_END.to_string(),
+        None => String::new(),
+    }
+}
+
+/// What ends an OSC 8 hyperlink: the cells written after it link to nothing.
+pub const LINK_END: &str = "\x1b]8;;\x1b\\";
 
 /// The fewest blank cells worth an erase: below it, writing the spaces costs no more.
 const ERASE_AT_LEAST: u16 = 6;
@@ -820,6 +871,7 @@ pub fn render(
     let scrolled;
     let previous = match find_scroll(previous, next, output) {
         Some(scroll) => {
+            body.push_str(&link_change(current_style, scroll.fill, &next.links));
             body.push_str(&sgr_change(current_style, scroll.fill, output.depth));
             current_style = Some(scroll.fill);
             body.push_str(&scroll.sequence(next.cols, output.column_margins));
@@ -877,6 +929,9 @@ fn frame(
         frame.push_str("\x1b[?25l");
     }
     frame.push_str(body);
+    if current_style.is_some_and(|style| style.link.is_some()) {
+        frame.push_str(LINK_END);
+    }
     if current_style.is_some_and(|style| style != Style::default()) {
         frame.push_str("\x1b[0m");
     }
@@ -1273,6 +1328,7 @@ fn write_row_changes(
         None
     };
     let mut set_style = |style: Style, body: &mut String| {
+        body.push_str(&link_change(*current_style, style, &next.links));
         body.push_str(&sgr_change(*current_style, style, depth));
         *current_style = Some(style);
     };
@@ -1511,6 +1567,7 @@ mod tests {
                     underline: [Underline::None, Underline::Curly, Underline::Straight][index % 3],
                     underline_colour: colours[(index + 1) % 4],
                     reverse: index == 3,
+                    link: None,
                 });
             }
         }
@@ -1725,6 +1782,68 @@ mod tests {
         assert!(!bytes.contains("brown"));
         assert!(!bytes.contains("untouched"));
         assert!(!bytes.contains("\x1b[2J"));
+    }
+
+    #[test]
+    fn linked_text_is_wrapped_in_an_osc_8_hyperlink() {
+        let mut before = Screen::new(30, 2);
+        before.put_text(0, 0, "see the file", Style::default());
+        let mut after = before.clone();
+        let key = after.link("file:///tmp/a.txt");
+        after.put_text(
+            0,
+            8,
+            "file",
+            Style {
+                link: Some(key),
+                ..Style::default()
+            },
+        );
+        let bytes = rendered(Some(&before), &after);
+        // opened right before the linked cells, closed after them when the frame ends
+        let opened = bytes
+            .find("\x1b]8;;file:///tmp/a.txt\x1b\\file")
+            .expect("the link opens before its text");
+        let closed = bytes.rfind(LINK_END).expect("the link closes");
+        assert!(closed > opened, "{bytes:?}");
+        // the same link in the next frame is no change at all
+        let mut again = after.clone();
+        again.clear(Style::default());
+        again.put_text(0, 0, "see the ", Style::default());
+        let key = again.link("file:///tmp/a.txt");
+        again.put_text(
+            0,
+            8,
+            "file",
+            Style {
+                link: Some(key),
+                ..Style::default()
+            },
+        );
+        assert_eq!(rendered(Some(&after), &again), "");
+    }
+
+    #[test]
+    fn a_link_ends_where_plain_text_follows_and_cannot_be_cut_short() {
+        let mut screen = Screen::new(20, 1);
+        let key = screen.link("https://example.com/\x1b]evil");
+        screen.put_text(
+            0,
+            0,
+            "ab",
+            Style {
+                link: Some(key),
+                ..Style::default()
+            },
+        );
+        screen.put_text(0, 2, "cd", Style::default());
+        let bytes = rendered(Some(&Screen::new(20, 1)), &screen);
+        // control characters in the URL are left out, so it cannot end the sequence early
+        assert!(
+            bytes.contains("\x1b]8;;https://example.com/]evil\x1b\\ab"),
+            "{bytes:?}"
+        );
+        assert!(bytes.contains(&format!("{LINK_END}cd")), "{bytes:?}");
     }
 
     #[test]
@@ -2183,6 +2302,7 @@ mod tests {
         underline: Underline::None,
         underline_colour: None,
         reverse: false,
+        link: None,
     };
 
     /// Lines of words in a few colours, some blank, some with a wide grapheme.

@@ -3619,3 +3619,11 @@ the penumbra has no noise. womanblend's Amy: the scene 15.6 → 14.0 ms a frame,
 2.2 ms, the picture within 0.5 of 255 on average. A texel that kept the mean of the nearest
 distances lit a strip of her temple beside the hair; it keeps the nearest. On the desktop only
 `cargo test -p brood --lib --features gui,gui-gpu host::gui` was run: the rest is CI's.
+
+2026-12-04. **A face's `:link` is an OSC 8 hyperlink in the terminal.** `{:link "file:///…"}` on
+a text op: the cells keep the URL's key (`Style::link`, its hash, so the same URL is the same
+cell from frame to frame), the screen keeps the URL (`Screen::links`, emptied by `[:clear]`), and
+the writes open the link before its cells and close it where unlinked cells follow and at the
+frame's end, control characters left out of the URL. A linked blank is never erased. The window
+ignores the key. For plaude, whose transcript names files the user wants to open. On the desktop
+only clippy and the build ran; the two new `screen` tests and the rest are CI's.
