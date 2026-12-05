@@ -2338,6 +2338,7 @@ fn scene_spec(
             (0usize, "cuticle-tilt", 0.0, 0.2),
             (1, "roughness-spread", 0.0, 1.0),
             (2, "absorption", 0.0, 400.0),
+            (3, "scatter-through", 0.0, 1.0),
         ] {
             if let Some(item) = get(material_map, key) {
                 if !is_number(item) || !(low..=high).contains(&num(item)) {
@@ -2349,6 +2350,18 @@ fn scene_spec(
                 material.fibre_cut[slot] = num(item);
             }
         }
+        // a `:fibres` surface's `:strand-lod`: fewer, wider strands where they are thin on screen
+        // (ADR-881)
+        material.strand_lod = match get(material_map, "strand-lod") {
+            None | Some(Value::Nil) => false,
+            Some(Value::Bool(on)) => on,
+            Some(other) => {
+                return Err(format!(
+                    "a material's :strand-lod is true or false, not {}",
+                    crate::syntax::printer::print(heap, other)
+                ));
+            }
+        };
         material.fibre_shadow_keep = match get(material_map, "shadow-keep") {
             None => crate::host::gui::mesh::DEFAULT_FIBRE_SHADOW_KEEP,
             Some(item) if is_number(item) && (0.0..=1.0).contains(&num(item)) => num(item),
@@ -5467,6 +5480,26 @@ mod gui_scene_light_tests {
         let error = scene_with("[]", "{:surface :fibres :clamp-planes [[0 0 0 0 0 0]]}")
             .expect_err("no normal");
         assert!(error.contains(":clamp-planes are each"), "{error}");
+    }
+
+    #[test]
+    fn strand_lod_and_scatter_through_read_off_by_default_and_refused_when_wrong() {
+        // ADR-881
+        let given = scene_with(
+            "[]",
+            "{:surface :fibres :strand-lod true :scatter-through 0.6}",
+        )
+        .expect("a scene");
+        assert!(given.draws[0].material.strand_lod);
+        assert!((given.draws[0].material.fibre_cut[3] - 0.6).abs() < 1e-6);
+        let plain = scene_with("[]", "{:surface :fibres}").expect("a scene");
+        assert!(!plain.draws[0].material.strand_lod);
+        assert_eq!(plain.draws[0].material.fibre_cut[3], 0.0);
+        let error = scene_with("[]", "{:surface :fibres :strand-lod 1}").expect_err("not a flag");
+        assert!(error.contains(":strand-lod is true or false"), "{error}");
+        let error =
+            scene_with("[]", "{:surface :fibres :scatter-through 1.5}").expect_err("past all");
+        assert!(error.contains(":scatter-through is a number"), "{error}");
     }
 
     #[test]

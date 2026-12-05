@@ -3656,3 +3656,13 @@ roots, bleached tips, balayage, grey hairs and dye come out as plausible hair, i
 them. The map is bound in the regions map's slot, which hair never has. For strand-hair's bench,
 whose cards bake the same arithmetic. On the desktop only the build, clippy and a naga validation
 of the mesh shader ran; the new `native` and `gpu::tests` cases and the rest are CI's.
+
+2026-12-05. **Fewer, wider strands where hair is thin on screen, and light scattered on through it
+(ADR-881).** `:strand-lod true` on a `:fibres` material draws, for the camera, the leading share of
+its strands (they are ordered at random at upload) each 1 / share as wide, the share its root width
+in pixels at the hair's nearest point (an eighth at least, the shadow pass's own share);
+`:scatter-through` lets the share of light a fibre does not pass straight, times its albedo, go on
+through the hair in its baked shade instead of being absorbed, so fair and red hair stay lit on the
+side away from the light. Both off by default. For strand-hair's bench. Also: two `gpu::tests`
+expectations ADR-880 left stale (the draw's 560 bytes and its sheen's place) are brought up to date.
+On the desktop only the build, clippy and the three new and changed tests ran; the rest are CI's.

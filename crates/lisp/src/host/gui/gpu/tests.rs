@@ -208,8 +208,15 @@ fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_docu
         material,
     };
     let last = |material: Material| -> Vec<f32> {
-        let packed =
-            scenes::draw_uniform(&draw_of(material), [0; 4], [0; 4], [0; 4], [0.0; 4], None);
+        let packed = scenes::draw_uniform(
+            &draw_of(material),
+            1.0,
+            [0; 4],
+            [0; 4],
+            [0; 4],
+            [0.0; 4],
+            None,
+        );
         packed[packed.len() - 16..]
             .as_chunks::<4>()
             .0
@@ -353,7 +360,7 @@ fn the_mesh_shader_validates() {
             ..Material::default()
         },
     };
-    let packed = scenes::draw_uniform(&draw, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
+    let packed = scenes::draw_uniform(&draw, 1.0, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
     assert_eq!(
         packed.len() as u64,
         draw_declared,
@@ -407,7 +414,7 @@ fn the_mesh_shader_validates() {
         },
         ..draw
     };
-    let packed = scenes::draw_uniform(&coated, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
+    let packed = scenes::draw_uniform(&coated, 1.0, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
     let floats: Vec<f32> = packed[80..112]
         .as_chunks::<4>()
         .0
@@ -471,7 +478,7 @@ fn the_mesh_shader_validates() {
                 ..Material::default()
             },
         };
-        let packed = scenes::draw_uniform(&eyed, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
+        let packed = scenes::draw_uniform(&eyed, 1.0, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
         assert_eq!(packed.len() as u64, draw_declared);
         packed[192..192 + 32 * 4]
             .as_chunks::<4>()
@@ -513,6 +520,7 @@ fn the_mesh_shader_validates() {
                 ..Material::default()
             },
         },
+        1.0,
         [0; 4],
         [0; 4],
         [0; 4],
@@ -551,14 +559,15 @@ fn the_mesh_shader_validates() {
             ..Material::default()
         },
     };
-    let floats: Vec<f32> = scenes::draw_uniform(&hair, [0; 4], [0; 4], [0; 4], [0.0; 4], None)
+    let floats: Vec<f32> = scenes::draw_uniform(&hair, 1.0, [0; 4], [0; 4], [0; 4], [0.0; 4], None)
         .as_chunks::<4>()
         .0
         .iter()
         .map(|word| f32::from_le_bytes(*word))
         .collect();
     // `sheen`, then the four words of `deform` (ADR-805), the four floats of `loose` (ADR-812), the
-    // clamps, the wrinkle weights, a hair's look (ADR-825) and a skin's flush (ADR-876)
+    // clamps, the wrinkle weights, a hair's look (ADR-825), a skin's flush (ADR-876) and a hair's
+    // dye (ADR-880)
     assert_eq!(
         floats[floats.len() - 60..floats.len() - 56],
         [0.5, 0.25, 0.125, 1.0]
@@ -569,6 +578,33 @@ fn the_mesh_shader_validates() {
         "strand.zw: after 32 floats, 8 words and the widths"
     );
     assert_eq!(scenes::DRAW_BYTES % 256, 0, "a dynamic offset's alignment");
+    // (ADR-881) a `:strand-lod` hair drawn as half its strands: each twice as wide, and its shadow's
+    // eighth of all of them a quarter of these; nothing else changed
+    let fibres = Draw {
+        material: Material {
+            surface: Surface::Hair,
+            fibres: true,
+            strand_width: [0.0002, 0.0001],
+            ..Material::default()
+        },
+        ..hair.clone()
+    };
+    let packed = |share: f32| -> Vec<f32> {
+        scenes::draw_uniform(&fibres, share, [0; 4], [0; 4], [0; 4], [0.0; 4], None)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| f32::from_le_bytes(*word))
+            .collect()
+    };
+    let (all, half) = (packed(1.0), packed(0.5));
+    let changed: Vec<(f32, f32)> = all
+        .iter()
+        .zip(&half)
+        .filter(|(whole, halved)| whole != halved)
+        .map(|(whole, halved)| (*whole, *halved))
+        .collect();
+    assert_eq!(changed, [(0.0002, 0.0004), (0.0001, 0.0002), (8.0, 4.0)]);
     assert_eq!((PUPIL_EDGE, CORNEA_EDGE), (0.08, 0.85));
     // (the GPU's pupil edge is half a pixel, its ruff beyond it: ADR-835; `PUPIL_EDGE` the CPU's)
     assert!(MESH_SRC.contains("seen.pupil = 1.0 - smoothstep(edge - soft, edge + soft, reach);"));
@@ -1023,7 +1059,7 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
             morphs: Vec::new(),
             material,
         };
-        scenes::draw_uniform(&draw, [0; 4], [0; 4], [0; 4], [0.0; 4], None)
+        scenes::draw_uniform(&draw, 1.0, [0; 4], [0; 4], [0; 4], [0.0; 4], None)
             .as_chunks::<4>()
             .0
             .iter()
@@ -1138,12 +1174,13 @@ fn a_cloths_sheen_rides_in_the_strand_slot_of_a_surface_that_is_not_hair() {
             morphs: Vec::new(),
             material,
         };
-        let floats: Vec<f32> = scenes::draw_uniform(&draw, [0; 4], [0; 4], [0; 4], [0.0; 4], None)
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|word| f32::from_le_bytes(*word))
-            .collect();
+        let floats: Vec<f32> =
+            scenes::draw_uniform(&draw, 1.0, [0; 4], [0; 4], [0; 4], [0.0; 4], None)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| f32::from_le_bytes(*word))
+                .collect();
         floats[40..44].to_vec()
     };
     // a knit: its sheen's colour and roughness where a strand's widths would be
@@ -1288,7 +1325,7 @@ fn a_stretched_knits_cover_rides_in_the_clamp_slots() {
             ..Material::default()
         },
     };
-    let packed = scenes::draw_uniform(&draw, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
+    let packed = scenes::draw_uniform(&draw, 1.0, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
     let read = |at: usize| f32::from_le_bytes(packed[at..at + 4].try_into().expect("a float"));
     assert_eq!((read(384), read(388)), (0.96, 2.0));
     assert_eq!(read(368), 0.0, "a knit keeps to no clamp planes");
@@ -1314,7 +1351,8 @@ fn a_see_through_share_rides_in_the_materials_third_float_and_its_stretch_in_bit
         material,
     };
     let third = |material: Material| {
-        let packed = scenes::draw_uniform(&draw(material), [0; 4], [0; 4], [0; 4], [0.0; 4], None);
+        let packed =
+            scenes::draw_uniform(&draw(material), 1.0, [0; 4], [0; 4], [0; 4], [0.0; 4], None);
         f32::from_le_bytes(packed[104..108].try_into().expect("a float"))
     };
     let garment = Material {

@@ -2682,8 +2682,23 @@ impl MeshGpu {
                 } else {
                     [0; 4]
                 };
+                // (a `:strand-lod` hair's share of its strands the camera draws this frame, ADR-881)
+                let strand_share = if material.fibres && material.strand_lod {
+                    draw_bounds(scene, draw, &mesh.bounds).map_or(1.0, |bounds| {
+                        crate::host::gui::mesh::strand_share(
+                            &scene.view_proj,
+                            scene.eye,
+                            scene.pixel_size().1 as f32,
+                            bounds,
+                            material.strand_width[0],
+                        )
+                    })
+                } else {
+                    1.0
+                };
                 let mut bytes = draw_uniform(
                     draw,
+                    strand_share,
                     [surface, bits, palette_start, skinned],
                     [
                         u32::from(morphed),
@@ -2732,6 +2747,7 @@ impl MeshGpu {
                     garment: material.garment,
                     posed_start: deform[1],
                     palette: palette_start,
+                    strand_share,
                     hair_bounds: if material.fibres && material.cast_shadow {
                         draw_bounds(scene, draw, &mesh.bounds)
                     } else {
@@ -2753,6 +2769,7 @@ impl MeshGpu {
                     Some((start, count)) if count == skin_count => {
                         let mut bytes = draw_uniform(
                             draw,
+                            1.0,
                             flags,
                             morph_info,
                             deform,
@@ -4132,7 +4149,13 @@ impl MeshGpu {
                     pass.set_bind_group(3, *material, &[]);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                    // (its leading share of strands, ordered at random, ADR-881)
+                    let drawn = if draw.strand_share < 1.0 {
+                        ((mesh.index_count as f32 * draw.strand_share).ceil() as u32).max(3) / 3 * 3
+                    } else {
+                        mesh.index_count
+                    };
+                    pass.draw_indexed(0..drawn.min(mesh.index_count), 0, 0..1);
                 }
             };
             geometry(
@@ -4272,6 +4295,7 @@ pub(super) fn texture_bits(textures: [Option<bool>; 4], has_tangents: bool) -> u
 /// offset, skinned) and `morph_info` (morphed, vertex count, palette joint count, first offset).
 pub(super) fn draw_uniform(
     draw: &crate::host::gui::mesh::Draw,
+    strand_share: f32,
     flags: [u32; 4],
     morph_info: [u32; 4],
     deform: [u32; 4],
@@ -4319,8 +4343,9 @@ pub(super) fn draw_uniform(
             material.sheen_cloth.unwrap_or([0.0; 4])
         }
         _ => [
-            material.strand_width[0],
-            material.strand_width[1],
+            // (as wide as the strands each drawn one stands for, ADR-881)
+            material.strand_width[0] / strand_share,
+            material.strand_width[1] / strand_share,
             material.hair_shift[0],
             material.hair_shift[1],
         ],
@@ -4379,8 +4404,10 @@ pub(super) fn draw_uniform(
         .map_or(0.0, |wrinkles| wrinkles.uv as f32);
     // (and for a `:fibres` draw, how many of its strands the shadow pass stands each one it draws
     // for: `FIBRE_SHADOW_SHARE`, ADR-813)
+    // (a `:strand-lod` draw's strands already stand for 1 / `strand_share` each, ADR-881: the shadow's
+    // eighth of all of them is then `FIBRE_SHADOW_SHARE × strand_share` of theirs, never under one)
     let shadow_share = if material.fibres {
-        FIBRE_SHADOW_SHARE as f32
+        (FIBRE_SHADOW_SHARE as f32 * strand_share).max(1.0)
     } else {
         1.0
     };
@@ -4538,6 +4565,9 @@ struct DrawPlan {
     /// its place in the scene's ring and its weld group (ADR-852).
     posed_start: u32,
     palette: u32,
+    /// The share of a `:fibres` draw's strands the camera's fibre passes draw (ADR-881: 1 unless
+    /// `:strand-lod` finds them thin on screen), its leading triangles.
+    strand_share: f32,
     /// A casting `:fibres` draw's world bounds this frame (ADR-827): the shadow views it is in
     /// (`seen_by`) are the only ones it is drawn into for its opacity maps.
     hair_bounds: Option<Bounds>,
