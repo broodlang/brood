@@ -3782,7 +3782,8 @@ fn karis_hair(base: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>, to_light: ve
     // and so sends most back: it glows where it is shaded, as Frostbite and UE add it
     var back = vec3<f32>(0.0);
     if (draw.fibre_scatter.x > 0.0) {
-        let passed = min(fibre_passed(colour), vec3<f32>(0.97));
+        // (held to 0.9: nearer 1 the sum runs away, and fair hair lit by it went white)
+        let passed = min(fibre_passed(colour), vec3<f32>(0.9));
         let backward = vec3<f32>(0.06) + 0.051 * pow(colour, vec3<f32>(1.6));
         let squared = passed * passed;
         let open = vec3<f32>(1.0) - squared;
