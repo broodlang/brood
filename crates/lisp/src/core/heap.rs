@@ -22,9 +22,9 @@
 //! GC is **per-process, single-threaded, generational semi-space copying**
 //! (ADR-055/061/072, see `docs/memory-model.md` and `docs/memory-review.md`). The
 //! LOCAL heap is a **nursery** + a tenured **old** generation; a *minor*
-//! collection ([`collect`](Self::collect) → [`minor_collect`](Self::minor_collect))
-//! copies the nursery's survivors (tenuring or flipping) and drops the rest, a
-//! rare *major* compacts old. Because survivors **move**, a handle held across a
+//! collection ([`collect`](Self::collect) → [`minor_collect_as`](Self::minor_collect_as))
+//! copies the nursery's survivors (tenuring the aged, keeping the rest young) and
+//! drops the rest, a rare *major* compacts old. Because survivors **move**, a handle held across a
 //! collection without being re-rooted goes stale — so the evaluator keeps its
 //! in-flight LOCAL handles on an explicit operand stack ([`roots`](Self::roots) +
 //! [`env_roots`](Self::env_roots)) that the collector relocates in place, letting
@@ -755,9 +755,10 @@ pub(crate) struct VmHandler {
 pub struct Heap {
     /// The **nursery** (young generation): every `alloc_*` bumps into here, so it
     /// holds the freshly-allocated, mostly-short-lived objects. A *minor*
-    /// collection ([`minor_collect`](Self::minor_collect)) copies its survivors
-    /// into [`old`](Self::old) and drops the rest whole. Kept named `local` because
-    /// it's the allocation hot path and the common case for an accessor.
+    /// collection ([`minor_collect_as`](Self::minor_collect_as)) copies its survivors
+    /// (into [`old`](Self::old) those that survived the previous minor too) and drops
+    /// the rest whole. Kept named `local` because it's the allocation hot path and the
+    /// common case for an accessor.
     local: Slabs,
     /// The **old (tenured) generation**: objects that survived a minor collection,
     /// addressed by LOCAL handles with the [`AGE_OLD`](crate::core::value::AGE_OLD)

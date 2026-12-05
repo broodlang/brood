@@ -796,13 +796,7 @@ impl GpuWindow {
                 );
                 queue.submit([round_encoder.finish()]);
                 // (each round's reads and timestamps let go as a frame's are)
-                if let Some(timer) = scenes.timer.as_mut() {
-                    timer.after_submit();
-                }
-                scenes.push_outs.after_submit();
-                scenes.posed_reader.after_submit();
-                scenes.displacement_reader.after_submit();
-                scenes.position_reader.after_submit();
+                scenes.after_submit();
             }
             scenes.render(
                 device,
@@ -913,20 +907,9 @@ impl GpuWindow {
         };
         self.queue.submit(std::iter::once(encoder.finish()));
         let t_submit = std::time::Instant::now();
-        // the scene timestamps this frame wrote: read at a later frame (ADR-801)
-        if let Some(timer) = self
-            .scenes
-            .as_mut()
-            .and_then(|scenes| scenes.timer.as_mut())
-        {
-            timer.after_submit();
-        }
-        // and the push-out net's count (ADR-839)
+        // the scene timestamps and read-backs this frame wrote: read at a later frame
         if let Some(scenes) = self.scenes.as_mut() {
-            scenes.push_outs.after_submit();
-            scenes.posed_reader.after_submit();
-            scenes.displacement_reader.after_submit();
-            scenes.position_reader.after_submit();
+            scenes.after_submit();
         }
         if let Some(path) = dump_path() {
             dump_frame(
