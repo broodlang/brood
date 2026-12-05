@@ -948,7 +948,7 @@ struct DrawU {
     clamps: array<vec4<f32>, 4>,  // each plane: its unit normal toward the strands' side, `normal · point`; on an `:eye` its pupils (ADR-835: [0] [1] each eye's scale, offset across and up, ruff width; [2] [3] its two waves, turns + phase's share of a turn, depth)
     wrinkles: array<vec4<f32>, 2>,  // a skin's eight wrinkle zones' weights (ADR-817; zero: none)
     fibre_look: vec4<f32>,      // a `:fibres` surface's scatter strength, scatter depth, colour spread, tip lighten (ADR-825)
-    fibre_cut: vec4<f32>,       // its cuticle tilt, roughness spread, absorption a metre (ADR-825)
+    fibre_cut: vec4<f32>,       // its cuticle tilt, roughness spread, absorption a metre (ADR-825), scatter-through (ADR-881)
     flush: vec4<f32>,           // a skin's four flush zones' weights (ADR-876)
     flush_tint: vec4<f32>,      // rgb: what a full flush leaves of its colour; w: 0 no flush, 1 its map read by the first UV set, 2 the second
     fibre_dye: vec4<f32>,       // a `:fibres` surface's dye colour (linear), w 1 when it has one (ADR-880)
@@ -3628,6 +3628,16 @@ fn fibre_transmittance(colour: vec3<f32>) -> vec3<f32> {
     return exp(-2.0 * melanin_fit(fibre_absorption(colour)));
 }
 
+// what one hair crossed passes on of the light (ADR-881): its transmittance straight through, and
+// of the rest, the share `:scatter-through` (`fibre_cut.w`) times its albedo scattered on through
+// the hair rather than absorbed. Absorbed alone (0, the default), light hair crossed many times went
+// as black as dark: the side of a head of fair hair away from its light lost its sky, though that
+// light is mostly scattered, not taken (Chiang's albedo is what scattering leaves of it)
+fn fibre_passed(colour: vec3<f32>) -> vec3<f32> {
+    let straight = fibre_transmittance(colour);
+    return straight + (vec3<f32>(1.0) - straight) * clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)) * draw.fibre_cut.w;
+}
+
 // eumelanin's and pheomelanin's absorption a unit of each (d'Eon et al. 2011, as pbrt holds them)
 const EUMELANIN: vec3<f32> = vec3<f32>(0.419, 0.697, 1.37);
 const PHEOMELANIN: vec3<f32> = vec3<f32>(0.187, 0.4, 1.05);
@@ -3840,7 +3850,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // quartile L* 21 against a photograph's 13, womanblend-39)
     if ((draw.flags.y & 512u) != 0u && dot(fibre_visibility, fibre_visibility) > 0.0) {
         let crossed = draw.material.z * max(fibre_visibility.x, 0.0);
-        out = out * pow(fibre_transmittance(base), vec3<f32>(crossed)) * exp(-0.03 * crossed);
+        out = out * pow(fibre_passed(base), vec3<f32>(crossed)) * exp(-0.03 * crossed);
     }
     let f0 = draw.lobes.w;
     // a `:hair` surface's highlights: as sharp as its roughness asks
@@ -3982,7 +3992,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             let baked = fibre_baked;
             if (baked) {
                 let crossed = draw.material.z * max(0.0, fibre_visibility.x + dot(fibre_visibility.yzw, to_light));
-                through = pow(fibre_transmittance(base), vec3<f32>(crossed)) * exp(-0.03 * crossed) * opaque;
+                through = pow(fibre_passed(base), vec3<f32>(crossed)) * exp(-0.03 * crossed) * opaque;
             }
             let shadowed = select(dot(through, vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0, baked);
             out = out + light.color.rgb * arriving * through * karis_hair(base, strand, view, to_light, shadowed, select(0.0, 1.0, light.shadow.z > 0u));

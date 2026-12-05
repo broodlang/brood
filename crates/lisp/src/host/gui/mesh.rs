@@ -1525,9 +1525,15 @@ pub struct Material {
     /// depth times the shaded share); `:colour-spread` (0.2) each strand's lightness times 1 ± it;
     /// `:tip-lighten` (0) its last third lightened toward its tip by up to it; `:cuticle-tilt`
     /// (0.035 rad) where its highlights sit; `:roughness-spread` (0.3) each strand's roughness
-    /// within 1 ± half of it; `:absorption` (40 a metre) how fast light dims through hair.
+    /// within 1 ± half of it; `:absorption` (40 a metre) how fast light dims through hair;
+    /// `:scatter-through` (0, ADR-881) the share of the light a fibre does not pass straight that
+    /// it scatters on through the hair, times its albedo, rather than absorbs (`fibre_cut[3]`).
     pub fibre_look: [f32; 4],
     pub fibre_cut: [f32; 4],
+    /// A `:fibres` surface's `:strand-lod` (ADR-881): drawn by the camera as a share of its strands
+    /// each that much wider when they are thinner than [`STRAND_LOD_PIXELS`] on screen
+    /// ([`strand_share`]); false: every strand at its own width.
+    pub strand_lod: bool,
     /// A `:fibres` surface's melanin map (`:melanin-map`, ADR-880): a `:data` texture handle, read
     /// at (the strand's own value `_STRAND` across, its place from the root down), each texel
     /// `[melanin redness dye roughness]` changing the material's pigment there
@@ -1616,6 +1622,7 @@ impl Default for Material {
             fibre_shadow_keep: DEFAULT_FIBRE_SHADOW_KEEP,
             fibre_look: [1.0, 0.5, 0.2, 0.0],
             fibre_cut: [0.035, 0.3, 40.0, 0.0],
+            strand_lod: false,
             melanin_map: None,
             dye_color: None,
             wrinkles: None,
@@ -3808,6 +3815,48 @@ pub struct ShadowPlan {
 
 /// Where `draw`'s vertices can be in the world this frame — morphed, skinned and moved — from
 /// its mesh's `bounds` alone: what both painters fit a shadow map to.
+/// How wide on screen, in pixels, a `:strand-lod` strand must be before every one is drawn
+/// (ADR-881): below it the camera draws fewer, wider strands.
+pub const STRAND_LOD_PIXELS: f32 = 1.0;
+
+/// The fewest of its strands a `:strand-lod` draw is drawn with: an eighth, the share the shadow
+/// pass draws (ADR-813), so a shadow never stands for more strands than it draws.
+pub const STRAND_LOD_LEAST: f32 = 0.125;
+
+/// The share of a `:fibres` draw's strands the camera draws (ADR-881): its root's width in pixels
+/// where its world `bounds` come nearest the eye, over [`STRAND_LOD_PIXELS`], held to
+/// [`STRAND_LOD_LEAST`] … 1. A strand is drawn its width and 1.4 pixels more for its coverage
+/// (ADR-813), so one far thinner than a pixel costs as much as one a pixel wide: a share of them,
+/// each 1 / share as wide, covers the same and costs that share (Frostbite's and UE5's strand
+/// LOD). Its triangles are ordered by their strand's random number at upload, so any leading
+/// share of them is an even random choice of its strands. `picture_height` in pixels.
+pub fn strand_share(
+    view_proj: &[f32; 16],
+    eye: [f32; 3],
+    picture_height: f32,
+    bounds: Bounds,
+    root_width: f32,
+) -> f32 {
+    // (the nearest point of the box to the eye: the hair's widest strands on screen)
+    let nearest = [0, 1, 2].map(|axis| eye[axis].clamp(bounds[0][axis], bounds[1][axis]));
+    // (the eye inside it: strands all round the camera, every one drawn)
+    if nearest == eye {
+        return 1.0;
+    }
+    let depth = view_proj[3] * nearest[0]
+        + view_proj[7] * nearest[1]
+        + view_proj[11] * nearest[2]
+        + view_proj[15];
+    // (a turned camera keeps its projection's vertical scale as the length of the matrix's
+    // second row)
+    let scale = (view_proj[1].powi(2) + view_proj[5].powi(2) + view_proj[9].powi(2)).sqrt();
+    if depth <= 1e-6 || !scale.is_finite() || root_width <= 0.0 {
+        return 1.0;
+    }
+    let pixels = root_width * scale / depth * picture_height * 0.5;
+    (pixels / STRAND_LOD_PIXELS).clamp(STRAND_LOD_LEAST, 1.0)
+}
+
 pub fn draw_bounds(scene: &Scene, draw: &Draw, bounds: &MeshBounds) -> Option<Bounds> {
     // what the morphs can add to a position, before skinning
     let mut grow = [[0.0f32; 3]; 2];
@@ -6401,6 +6450,40 @@ impl MeshBook {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_strand_lod_share_is_its_width_in_pixels_held_to_an_eighth_and_all() {
+        // ADR-881: a camera at the origin looking down −z, its vertical scale 2 (a 53° field), the
+        // picture 1000 pixels high: a strand 1 mm wide 2 m off is 0.001 × 2 / 2 × 500 = 0.5 px
+        let view_proj = [
+            2.0, 0.0, 0.0, 0.0, //
+            0.0, 2.0, 0.0, 0.0, //
+            0.0, 0.0, -1.0, -1.0, //
+            0.0, 0.0, -0.1, 0.0,
+        ];
+        let at = |distance: f32| -> super::Bounds {
+            [[-0.1, -0.1, -distance - 0.2], [0.1, 0.1, -distance]]
+        };
+        let share = |distance: f32, width: f32| {
+            super::strand_share(&view_proj, [0.0; 3], 1000.0, at(distance), width)
+        };
+        assert!(
+            (share(2.0, 0.001) - 0.5).abs() < 1e-4,
+            "{}",
+            share(2.0, 0.001)
+        );
+        assert_eq!(share(0.5, 0.001), 1.0, "two pixels wide: every strand");
+        assert_eq!(
+            share(40.0, 0.001),
+            super::STRAND_LOD_LEAST,
+            "never under an eighth"
+        );
+        // (the eye inside the box: as near as can be, every strand)
+        assert_eq!(
+            super::strand_share(&view_proj, [0.0, 0.0, -2.1], 1000.0, at(2.0), 0.001),
+            1.0
+        );
+    }
+
     use super::*;
 
     fn bytes_of(values: &[f32]) -> Vec<u8> {
