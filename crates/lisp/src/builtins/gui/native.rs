@@ -2350,14 +2350,27 @@ fn scene_spec(
                 material.fibre_cut[slot] = num(item);
             }
         }
+        // a `:fibres` surface's `:back-scatter` (ADR-882)
+        if let Some(item) = get(material_map, "back-scatter") {
+            if !is_number(item) || !(0.0..=2.0).contains(&num(item)) {
+                return Err(format!(
+                    "a material's :back-scatter is a number from 0 to 2, not {}",
+                    crate::syntax::printer::print(heap, item)
+                ));
+            }
+            material.back_scatter = num(item);
+        }
         // a `:fibres` surface's `:strand-lod`: fewer, wider strands where they are thin on screen
         // (ADR-881)
+        // (`true` thins below a pixel; a number, below that many pixels)
         material.strand_lod = match get(material_map, "strand-lod") {
-            None | Some(Value::Nil) => false,
-            Some(Value::Bool(on)) => on,
+            None | Some(Value::Nil) | Some(Value::Bool(false)) => 0.0,
+            Some(Value::Bool(true)) => crate::host::gui::mesh::STRAND_LOD_PIXELS,
+            Some(Value::Int(pixels)) if pixels >= 0 => pixels as f32,
+            Some(Value::Float(pixels)) if pixels >= 0.0 && pixels.is_finite() => pixels as f32,
             Some(other) => {
                 return Err(format!(
-                    "a material's :strand-lod is true or false, not {}",
+                    "a material's :strand-lod is true, false or the pixels below which strands thin, not {}",
                     crate::syntax::printer::print(heap, other)
                 ));
             }
@@ -5490,13 +5503,28 @@ mod gui_scene_light_tests {
             "{:surface :fibres :strand-lod true :scatter-through 0.6}",
         )
         .expect("a scene");
-        assert!(given.draws[0].material.strand_lod);
+        assert_eq!(
+            given.draws[0].material.strand_lod,
+            crate::host::gui::mesh::STRAND_LOD_PIXELS
+        );
         assert!((given.draws[0].material.fibre_cut[3] - 0.6).abs() < 1e-6);
         let plain = scene_with("[]", "{:surface :fibres}").expect("a scene");
-        assert!(!plain.draws[0].material.strand_lod);
+        assert_eq!(plain.draws[0].material.strand_lod, 0.0);
+        let pixels =
+            scene_with("[]", "{:surface :fibres :strand-lod 2.5}").expect("a width in pixels");
+        assert_eq!(pixels.draws[0].material.strand_lod, 2.5);
+        // `:back-scatter` (ADR-882): none unless asked, 0 … 2
+        assert_eq!(plain.draws[0].material.back_scatter, 0.0);
+        let scattered =
+            scene_with("[]", "{:surface :fibres :back-scatter 1.2}").expect("a back-scatter");
+        assert!((scattered.draws[0].material.back_scatter - 1.2).abs() < 1e-6);
+        assert!(scene_with("[]", "{:surface :fibres :back-scatter 3}").is_err());
         assert_eq!(plain.draws[0].material.fibre_cut[3], 0.0);
-        let error = scene_with("[]", "{:surface :fibres :strand-lod 1}").expect_err("not a flag");
-        assert!(error.contains(":strand-lod is true or false"), "{error}");
+        let error = scene_with("[]", "{:surface :fibres :strand-lod -1}").expect_err("not a width");
+        assert!(
+            error.contains(":strand-lod is true, false or the pixels"),
+            "{error}"
+        );
         let error =
             scene_with("[]", "{:surface :fibres :scatter-through 1.5}").expect_err("past all");
         assert!(error.contains(":scatter-through is a number"), "{error}");

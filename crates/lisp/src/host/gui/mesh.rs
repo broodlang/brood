@@ -1530,10 +1530,17 @@ pub struct Material {
     /// it scatters on through the hair, times its albedo, rather than absorbs (`fibre_cut[3]`).
     pub fibre_look: [f32; 4],
     pub fibre_cut: [f32; 4],
+    /// A `:fibres` surface's `:back-scatter` (ADR-882, 0 none … 2): how much of Zinke's dual
+    /// scattering's backscatter it adds, the light the hair round a strand sends back toward its
+    /// light, a strand's per-fibre pass and its R and TRT summed over the fibres behind it. Fair
+    /// and red hair glow in their shade with it; dark hair, passing little, hardly changes.
+    pub back_scatter: f32,
     /// A `:fibres` surface's `:strand-lod` (ADR-881): drawn by the camera as a share of its strands
-    /// each that much wider when they are thinner than [`STRAND_LOD_PIXELS`] on screen
-    /// ([`strand_share`]); false: every strand at its own width.
-    pub strand_lod: bool,
+    /// each that much wider when they are thinner than this many pixels on screen
+    /// ([`strand_share`]): `true` is [`STRAND_LOD_PIXELS`], a number its own width (2–3 thins
+    /// hair seen at a bench's distance, where its strands are about a pixel and a half); 0 (or
+    /// false): every strand at its own width.
+    pub strand_lod: f32,
     /// A `:fibres` surface's melanin map (`:melanin-map`, ADR-880): a `:data` texture handle, read
     /// at (the strand's own value `_STRAND` across, its place from the root down), each texel
     /// `[melanin redness dye roughness]` changing the material's pigment there
@@ -1622,7 +1629,8 @@ impl Default for Material {
             fibre_shadow_keep: DEFAULT_FIBRE_SHADOW_KEEP,
             fibre_look: [1.0, 0.5, 0.2, 0.0],
             fibre_cut: [0.035, 0.3, 40.0, 0.0],
-            strand_lod: false,
+            back_scatter: 0.0,
+            strand_lod: 0.0,
             melanin_map: None,
             dye_color: None,
             wrinkles: None,
@@ -3836,6 +3844,7 @@ pub fn strand_share(
     picture_height: f32,
     bounds: Bounds,
     root_width: f32,
+    least_pixels: f32,
 ) -> f32 {
     // (the nearest point of the box to the eye: the hair's widest strands on screen)
     let nearest = [0, 1, 2].map(|axis| eye[axis].clamp(bounds[0][axis], bounds[1][axis]));
@@ -3854,7 +3863,7 @@ pub fn strand_share(
         return 1.0;
     }
     let pixels = root_width * scale / depth * picture_height * 0.5;
-    (pixels / STRAND_LOD_PIXELS).clamp(STRAND_LOD_LEAST, 1.0)
+    (pixels / least_pixels.max(1e-3)).clamp(STRAND_LOD_LEAST, 1.0)
 }
 
 pub fn draw_bounds(scene: &Scene, draw: &Draw, bounds: &MeshBounds) -> Option<Bounds> {
@@ -6464,7 +6473,14 @@ mod tests {
             [[-0.1, -0.1, -distance - 0.2], [0.1, 0.1, -distance]]
         };
         let share = |distance: f32, width: f32| {
-            super::strand_share(&view_proj, [0.0; 3], 1000.0, at(distance), width)
+            super::strand_share(
+                &view_proj,
+                [0.0; 3],
+                1000.0,
+                at(distance),
+                width,
+                super::STRAND_LOD_PIXELS,
+            )
         };
         assert!(
             (share(2.0, 0.001) - 0.5).abs() < 1e-4,
@@ -6479,7 +6495,14 @@ mod tests {
         );
         // (the eye inside the box: as near as can be, every strand)
         assert_eq!(
-            super::strand_share(&view_proj, [0.0, 0.0, -2.1], 1000.0, at(2.0), 0.001),
+            super::strand_share(
+                &view_proj,
+                [0.0, 0.0, -2.1],
+                1000.0,
+                at(2.0),
+                0.001,
+                super::STRAND_LOD_PIXELS
+            ),
             1.0
         );
     }

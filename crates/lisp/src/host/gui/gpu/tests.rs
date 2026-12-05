@@ -196,8 +196,8 @@ fn the_mesh_shader_without_the_flush_slot_validates() {
 
 #[test]
 fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_documented() {
-    // ADR-880: `DrawU::fibre_dye` is the uniform's last vec4, w 1 only on a `:fibres` surface with
-    // a dye
+    // ADR-880: `DrawU::fibre_dye` is the uniform's last vec4 but `fibre_scatter` (ADR-882), w 1
+    // only on a `:fibres` surface with a dye
     use crate::host::gui::mesh::{Draw, MELANIN_MAP_NEUTRAL, Material, Surface};
     let draw_of = |material: Material| Draw {
         loose: None,
@@ -217,7 +217,7 @@ fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_docu
             [0.0; 4],
             None,
         );
-        packed[packed.len() - 16..]
+        packed[packed.len() - 32..packed.len() - 16]
             .as_chunks::<4>()
             .0
             .iter()
@@ -541,8 +541,8 @@ fn the_mesh_shader_validates() {
     assert_eq!(read(368), 0.0, "an eye keeps to no clamp planes");
     assert!(MESH_SRC.contains("let own = draw.clamps[which];"));
     assert_eq!(
-        draw_declared, 560,
-        "the eye's fields, then a hair's `:sheen` (ADR-799), `deform` (ADR-805), `loose` (ADR-812), the clamp planes (ADR-813), the wrinkle weights (ADR-817), a hair's look (ADR-825), a skin's flush (ADR-876), then a hair's dye (ADR-880): within DRAW_BYTES"
+        draw_declared, 576,
+        "the eye's fields, then a hair's `:sheen` (ADR-799), `deform` (ADR-805), `loose` (ADR-812), the clamp planes (ADR-813), the wrinkle weights (ADR-817), a hair's look (ADR-825), a skin's flush (ADR-876), a hair's dye (ADR-880), then its back-scatter (ADR-882): within DRAW_BYTES"
     );
     // a hair surface's `:sheen` last, its fourth float 1 when given; its `:shift` in the
     // strand vector's spare two (ADR-799)
@@ -567,9 +567,9 @@ fn the_mesh_shader_validates() {
         .collect();
     // `sheen`, then the four words of `deform` (ADR-805), the four floats of `loose` (ADR-812), the
     // clamps, the wrinkle weights, a hair's look (ADR-825), a skin's flush (ADR-876) and a hair's
-    // dye (ADR-880)
+    // dye (ADR-880) and back-scatter (ADR-882)
     assert_eq!(
-        floats[floats.len() - 60..floats.len() - 56],
+        floats[floats.len() - 64..floats.len() - 60],
         [0.5, 0.25, 0.125, 1.0]
     );
     assert_eq!(
