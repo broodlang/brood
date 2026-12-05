@@ -31,8 +31,8 @@
 use super::*;
 
 /// Free `space` — a collection's source, unreachable now — off the pause where possible:
-/// true when the reclaimer took it, false when it was freed here (one space already waiting, or
-/// `BROOD_GC_RECLAIM_INLINE`). The collector's trace says which.
+/// true when the reclaimer took it, false when it was freed here (one space already waiting, no
+/// reclaimer thread, or `BROOD_GC_RECLAIM_INLINE`). The collector's trace says which.
 pub(in crate::core::heap) fn release(mut space: Slabs) -> bool {
     if inline() {
         drop(space);
@@ -54,12 +54,16 @@ pub(in crate::core::heap) fn release(mut space: Slabs) -> bool {
     // taken down, so a live vector over its buffer holds it alone at once. (Visiting every
     // shared store, and freeing the buffers whose last hold it let go, was 130-180 us of a
     // minor over `conj`-built vectors, 2026-12-03.)
+    #[cfg(debug_assertions)]
     let mut seen = 0usize;
     for &index in &space.shared_vectors {
         if let Some(store) = space.vectors.get_mut(index as usize)
             && let VecStore::Shared { buf, .. } = store
         {
-            seen += 1;
+            #[cfg(debug_assertions)]
+            {
+                seen += 1;
+            }
             if Arc::strong_count(buf) > 1 {
                 *store = VecStore::Inline {
                     len: 0,
@@ -73,7 +77,6 @@ pub(in crate::core::heap) fn release(mut space: Slabs) -> bool {
         seen, all_shared,
         "a VecStore::Shared over an old-held buffer went into a space's vectors without `Slabs::note_vector`"
     );
-    let _ = seen;
     match reclaimer().try_send(space) {
         Ok(()) => true,
         Err(
@@ -100,17 +103,15 @@ fn reclaimer() -> &'static std::sync::mpsc::SyncSender<Slabs> {
         std::sync::OnceLock::new();
     QUEUE.get_or_init(|| {
         let (send, receive) = std::sync::mpsc::sync_channel::<Slabs>(1);
-        let spawned = std::thread::Builder::new()
+        // A started thread runs detached. With no thread to be had the receiver is gone with
+        // the closure, so every send is refused and the space freed inline.
+        let _ = std::thread::Builder::new()
             .name("brood-gc-reclaim".into())
             .spawn(move || {
                 for space in receive {
                     drop(space);
                 }
             });
-        if spawned.is_err() {
-            // No thread to be had: the receiver is gone with the closure, so every send is
-            // refused and freed inline.
-        }
         send
     })
 }

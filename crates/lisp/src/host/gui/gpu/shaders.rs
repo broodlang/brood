@@ -699,6 +699,43 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
+/// ADR-879: the share of the light a texel of the hair's pyramid lets through to `distance` along
+/// its view: all of it before its hair, its three shares at `HAIR_STEPS` behind, its density
+/// straight between, the last one beyond. One text in both shaders that use it,
+/// `HAIR_PYRAMID_SRC` (which fills the pyramid) and `MESH_SRC` (which reads it), so the two
+/// never read a texel differently; each declares `HAIR_STEPS` itself.
+macro_rules! hair_through_at_wgsl {
+    () => {
+        r#"
+// ADR-879: the share of the light a texel of the hair's pyramid lets through to `distance` along
+// its view: all of it before its hair, its three shares at `HAIR_STEPS` behind, its density
+// straight between, the last one beyond (`hair_through_at_wgsl!` in shaders.rs: the pyramid's
+// and the mesh shader's alike)
+fn hair_through_at(texel: vec4<f32>, distance: f32) -> f32 {
+    let beyond = distance - texel.x;
+    if (beyond <= 0.0) {
+        return 1.0;
+    }
+    let shares = texel.yzw;
+    var start = 0.0;
+    var before = 1.0;
+    for (var step = 0u; step < 3u; step = step + 1u) {
+        let end = HAIR_STEPS[step];
+        if (beyond < end) {
+            // (the density, the share's logarithm, taken as straight between: the share itself
+            // would let a third of the light through a third of the way into hair that stops all)
+            let part = (beyond - start) / (end - start);
+            return exp(mix(log(max(before, 1e-6)), log(max(shares[step], 1e-6)), part));
+        }
+        start = end;
+        before = shares[step];
+    }
+    return texel.w;
+}
+"#
+    };
+}
+
 /// The hair's opacity pyramid (ADR-879): a shadow view's opacity maps (ADR-827) prefiltered once a
 /// frame, so a receiver reads a penumbra's worth of hair in a few texels of the level as coarse as
 /// the penumbra is wide, where it took 16 taps of the nearest depth and 16 of both maps.
@@ -709,8 +746,9 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 /// point between two depths of hair is then shaded by the nearer, where the mean left it lit
 /// (a strip of her temple beside her hair). `first` makes level 0 from each 2×2 of the maps;
 /// `next` each level from the 2×2 below, each texel's shares read at the new distance.
-/// `hair_through_at` is `MESH_SRC`'s too.
-pub(super) const HAIR_PYRAMID_SRC: &str = r#"
+/// `hair_through_at` is `MESH_SRC`'s too (`hair_through_at_wgsl!`).
+pub(super) const HAIR_PYRAMID_SRC: &str = concat!(
+    r#"
 struct HairView {
     // the view's near and far distance, 1 for a perspective view (as `ShadowView`'s), one spare
     range: vec4<f32>,
@@ -753,31 +791,9 @@ fn hair_density(sums: vec4<f32>, beyond: f32) -> f32 {
     return sums.w;
 }
 
-// the share of the light a pyramid texel lets through to `distance` along the view: all of it
-// before its hair, its three shares at `HAIR_STEPS` behind, its density straight between, the
-// last one beyond
-fn hair_through_at(texel: vec4<f32>, distance: f32) -> f32 {
-    let beyond = distance - texel.x;
-    if (beyond <= 0.0) {
-        return 1.0;
-    }
-    let shares = texel.yzw;
-    var start = 0.0;
-    var before = 1.0;
-    for (var step = 0u; step < 3u; step = step + 1u) {
-        let end = HAIR_STEPS[step];
-        if (beyond < end) {
-            // (the density, the share's logarithm, taken as straight between: the share itself
-            // would let a third of the light through a third of the way into hair that stops all)
-            let part = (beyond - start) / (end - start);
-            return exp(mix(log(max(before, 1e-6)), log(max(shares[step], 1e-6)), part));
-        }
-        start = end;
-        before = shares[step];
-    }
-    return texel.w;
-}
-
+"#,
+    hair_through_at_wgsl!(),
+    r#"
 @compute @workgroup_size(8, 8)
 fn first(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(first_out);
@@ -860,7 +876,8 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     textureStore(next_out, vec2<i32>(id.xy), vec4<f32>(nearest, shares * 0.25));
 }
-"#;
+"#
+);
 
 /// The mesh shader as a device takes it (ADR-876): `MESH_SRC` whole where the device has the
 /// seventeenth sampled texture a stage that a skin's flush map is (`flush_slot`,
@@ -880,7 +897,8 @@ pub(super) fn mesh_source(flush_slot: bool) -> std::borrow::Cow<'static, str> {
 pub(super) const FLUSH_BINDING: &str = "@group(3) @binding(17) var flush_map: texture_2d<f32>;\n";
 pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampler, at, 0.0)";
 
-pub(super) const MESH_SRC: &str = r#"
+pub(super) const MESH_SRC: &str = concat!(
+    r#"
 struct Light {
     position: vec4<f32>,        // xyz, range (0: no window)
     direction: vec4<f32>,       // xyz: the way the light travels, size (metres; radians directional)
@@ -2701,31 +2719,9 @@ fn light_view(light: Light, world: vec3<f32>) -> u32 {
     return light.shadow.y;
 }
 
-// ADR-879: the share of the light a texel of the hair's pyramid lets through to `distance` along
-// its view: all of it before its hair, its three shares at `HAIR_STEPS` behind, its density
-// straight between, the last one beyond (`HAIR_PYRAMID_SRC`'s, which fills the pyramid)
-fn hair_through_at(texel: vec4<f32>, distance: f32) -> f32 {
-    let beyond = distance - texel.x;
-    if (beyond <= 0.0) {
-        return 1.0;
-    }
-    let shares = texel.yzw;
-    var start = 0.0;
-    var before = 1.0;
-    for (var step = 0u; step < 3u; step = step + 1u) {
-        let end = HAIR_STEPS[step];
-        if (beyond < end) {
-            // (the density, the share's logarithm, taken as straight between: the share itself
-            // would let a third of the light through a third of the way into hair that stops all)
-            let part = (beyond - start) / (end - start);
-            return exp(mix(log(max(before, 1e-6)), log(max(shares[step], 1e-6)), part));
-        }
-        start = end;
-        before = shares[step];
-    }
-    return texel.w;
-}
-
+"#,
+    hair_through_at_wgsl!(),
+    r#"
 // ADR-879: the four texels of the pyramid's `level` about `place` (in the opacity maps' texels,
 // a texel's centre at its half), and how far `place` lies from the first toward the last
 struct HairTexels {
@@ -3989,12 +3985,11 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // bake already coloured the light by the fibres it crossed, or it was coloured twice,
             // each channel apart the second time (the under-layer behind her jaw a near-black
             // crimson, G/R 0.10)
-            let baked = fibre_baked;
-            if (baked) {
+            if (fibre_baked) {
                 let crossed = draw.material.z * max(0.0, fibre_visibility.x + dot(fibre_visibility.yzw, to_light));
                 through = pow(fibre_passed(base), vec3<f32>(crossed)) * exp(-0.03 * crossed) * opaque;
             }
-            let shadowed = select(dot(through, vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0, baked);
+            let shadowed = select(dot(through, vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0, fibre_baked);
             out = out + light.color.rgb * arriving * through * karis_hair(base, strand, view, to_light, shadowed, select(0.0, 1.0, light.shadow.z > 0u));
             continue;
         }
@@ -4723,4 +4718,5 @@ fn fs_hair_opacity(fragment: ShadowOut) -> @location(0) vec4<f32> {
     let density = -log(1.0 - clamp(draw.clamp_info.w, 0.0, 0.99));
     return density * select(vec4<f32>(0.0), vec4<f32>(1.0), vec4<f32>(beyond) < HAIR_SLICES);
 }
-"#;
+"#
+);

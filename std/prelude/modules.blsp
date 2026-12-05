@@ -575,16 +575,17 @@ docstring names the target and the written parameters, so `M-.` and the docs lea
 ;; (rooted), so `require` finds it there; a NAMELESS project or a bare `brood file.blsp` run
 ;; has no such registry, so `require` instead scans `*load-path*` for the file that declares
 ;; the name. Reached only AFTER the filename probe misses, so the common path is untouched.
-(defn- %require-file-declares? (path key-name)
-  ;; True if `path` has a top-level `(defmodule key-name …)`. Read-only; a parse error is
-  ;; false (the file's real error surfaces when something actually loads it).
-  ;; check-allow :discarded-catch — a best-effort probe (doc / parse / ls / image index): absence is the answer
-  (any? (check-allow :discarded-catch (try (%read-all (file/slurp path)) (catch _ nil)))
-    (fn (form)
-      (and (pair? form)
-        (= (first form) 'defmodule)
-        (not (empty? (rest form)))
-        (= (->string (first (rest form))) key-name)))))
+(defn- %declared-modules (path)
+  ;; The names of the modules the file at `path` declares at top level (`defmodule`), as
+  ;; strings. Read-only; empty when it declares none or does not read (the file's real error
+  ;; surfaces when something actually loads it).
+  ;; check-allow :discarded-catch — a best-effort probe: an unreadable file declares nothing
+  (fold (or (check-allow :discarded-catch (try (%read-all (file/slurp path)) (catch _ nil))) [])
+    []
+    (fn (names form)
+      (if (and (pair? form) (= (first form) 'defmodule) (not (empty? (rest form))))
+        (conj names (->string (first (rest form))))
+        names))))
 (defn- %require-colocated-files (key-name dirs)
   ;; Every `.blsp` on `dirs` (searched top-level, not recursively) that declares `key-name`.
   (fold dirs
@@ -596,7 +597,7 @@ docstring names the target and the written parameters, so `M-.` and the docs lea
         acc
         (fn (a entry)
           (if (and (string/ends-with? entry ".blsp")
-                (%require-file-declares? (%path-join dir entry) key-name))
+                (includes? (%declared-modules (%path-join dir entry)) key-name))
             (cons (%path-join dir entry) a)
             a))))))
 (defn- %require-find-colocated (key)
@@ -1278,17 +1279,6 @@ not a header, or does not read: the load itself reports a malformed one."
     nil
     (fn (found entry) (if found found (if (= (second entry) path) (first entry) nil)))))
 
-(defn- %declared-modules (path)
-  ;; The names of the modules the file at `path` declares at top level (`defmodule`), as
-  ;; strings; empty when it declares none or cannot be read.
-  ;; check-allow :discarded-catch — a best-effort probe: an unreadable file declares nothing
-  (fold (or (check-allow :discarded-catch (try (%read-all (file/slurp path)) (catch _ nil))) [])
-    []
-    (fn (names form)
-      (if (and (pair? form) (= (first form) 'defmodule) (not (empty? (rest form))))
-        (conj names (->string (first (rest form))))
-        names))))
-
 (defn- %module-findable? (mod beside)
   "Could `require-one` find module `mod` — WITHOUT loading it? Every place
 `%require-force-in` looks, in its order: a module already provided or loading, a baked-in
@@ -1296,9 +1286,9 @@ std module (or a dependency's, by its bare name), an installed image's section, 
 project's `*module-files*`, `<mod>.blsp` on the load path, and a file on the load path that
 declares it. `beside` (a directory, or nil) is searched too, since a script loads its
 siblings by path; a sibling that declares other modules only (a project's `app/util`, in the
-`util.blsp` beside it) does not provide `util`. The checker asks this of a qualified reference `mod/name` whose module
-is not loaded: a module nothing could ever load is a misspelling (`net/http/post` for
-`http/post`), not a module defined dynamically."
+`util.blsp` beside it) does not provide `util`. The checker asks this of a qualified
+reference `mod/name` whose module is not loaded: a module nothing could ever load is a
+misspelling (`net/http/post` for `http/post`), not a module defined dynamically."
   (let (key (->string mod))
     (or (contains? *features* key)
       (contains? *features-loading* key)

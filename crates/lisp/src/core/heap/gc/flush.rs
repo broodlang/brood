@@ -114,20 +114,20 @@ impl AgedMarks {
             > 0
     }
 
-    /// The marks for `s`: every object in it counts as having survived.
-    pub(in crate::core::heap) fn all_of(s: &Slabs) -> Self {
+    /// The marks for `slabs`: every object in it counts as having survived.
+    pub(in crate::core::heap) fn all_of(slabs: &Slabs) -> Self {
         Self {
-            pairs: s.pairs.len(),
-            vectors: s.vectors.len(),
-            maps: s.maps.len(),
-            strings: s.strings.len(),
-            bigints: s.bigints.len(),
-            decimals: s.decimals.len(),
-            ratios: s.ratios.len(),
-            bytes: s.bytes.len(),
-            ropes: s.ropes.len(),
-            closures: s.closures.len(),
-            envs: s.envs.len(),
+            pairs: slabs.pairs.len(),
+            vectors: slabs.vectors.len(),
+            maps: slabs.maps.len(),
+            strings: slabs.strings.len(),
+            bigints: slabs.bigints.len(),
+            decimals: slabs.decimals.len(),
+            ratios: slabs.ratios.len(),
+            bytes: slabs.bytes.len(),
+            ropes: slabs.ropes.len(),
+            closures: slabs.closures.len(),
+            envs: slabs.envs.len(),
         }
     }
 }
@@ -173,8 +173,9 @@ pub(super) struct FlushForward {
 }
 
 /// A forwarding entry's top bit: the copy went to the old destination. The rest is its index
-/// there; a slab never reaches 2^31 objects.
-pub(super) const FORWARD_OLD: u32 = 1 << 31;
+/// there; a slab never reaches 2^31 objects. Read through `FlushForward::entry_index` and
+/// `FlushForward::entry_is_old`.
+const FORWARD_OLD: u32 = 1 << 31;
 
 impl FlushForward {
     /// A forwarding set sized for `src` — the generation this collection copies *out of*.
@@ -226,6 +227,18 @@ impl FlushForward {
     pub(super) fn entry(index: usize, old: bool) -> u32 {
         index as u32 | if old { FORWARD_OLD } else { 0 }
     }
+
+    /// The index in its destination of the copy a forwarding entry names.
+    #[inline]
+    pub(super) fn entry_index(entry: u32) -> usize {
+        (entry & !FORWARD_OLD) as usize
+    }
+
+    /// Whether the copy a forwarding entry names went to the old destination.
+    #[inline]
+    pub(super) fn entry_is_old(entry: u32) -> bool {
+        entry & FORWARD_OLD != 0
+    }
 }
 
 /// Generate a `FlushForward::mint_*` that mints the handle of type `$id` a forwarding entry
@@ -236,8 +249,8 @@ macro_rules! mint_fn {
         impl FlushForward {
             #[inline]
             pub(super) fn $name(&self, entry: u32) -> $id {
-                let index = (entry & !FORWARD_OLD) as usize;
-                if entry & FORWARD_OLD != 0 {
+                let index = FlushForward::entry_index(entry);
+                if FlushForward::entry_is_old(entry) {
                     <$id>::local_old_gen(index, self.old_epoch)
                 } else {
                     <$id>::local_gen(index, self.young_epoch)
@@ -491,16 +504,13 @@ pub(super) fn flush_vector(
         },
     );
     let to_old = forward.to_old(src_idx, |marks| marks.vectors);
-    let entry = {
-        let dest = new.pick(to_old);
-        let new_idx = dest.vectors.len();
-        dest.vectors.push(VecStore::Inline {
-            len: 0,
-            items: [Value::nil(); INLINE_VEC_CAP],
-        });
-        FlushForward::entry(new_idx, to_old)
-    };
-    let new_idx = (entry & !FORWARD_OLD) as usize;
+    let dest = new.pick(to_old);
+    let new_idx = dest.vectors.len();
+    dest.vectors.push(VecStore::Inline {
+        len: 0,
+        items: [Value::nil(); INLINE_VEC_CAP],
+    });
+    let entry = FlushForward::entry(new_idx, to_old);
     forward.vectors.set(key, entry);
     let store = match source {
         VecStore::Spill { mut vec, .. } => {
@@ -667,8 +677,9 @@ pub(super) fn flush_map(
         )
     };
     let to_old = forward.to_old(id.index(), |marks| marks.maps);
-    let new_idx = new.pick(to_old).maps.len();
-    new.pick(to_old).maps.push(MapNode::default());
+    let dest = new.pick(to_old);
+    let new_idx = dest.maps.len();
+    dest.maps.push(MapNode::default());
     let entry = FlushForward::entry(new_idx, to_old);
     forward.maps.set(key, entry);
     let new_children: SmallVec<[MapId; 4]> = children_snapshot
@@ -721,8 +732,9 @@ pub(super) fn flush_closure(
     let source_index = flush_bound!(old.closures, id, forward, "closure");
     let mut cl = std::mem::take(&mut old.closures[source_index]);
     let to_old = forward.to_old(source_index, |marks| marks.closures);
-    let new_idx = new.pick(to_old).closures.len();
-    new.pick(to_old).closures.push(Closure::default());
+    let dest = new.pick(to_old);
+    let new_idx = dest.closures.len();
+    dest.closures.push(Closure::default());
     let entry = FlushForward::entry(new_idx, to_old);
     forward.closures.set(key, entry);
     // A uniquely held arms list is rewritten in place. A shared one (the template cache's)
@@ -790,8 +802,9 @@ pub(super) fn flush_env(
         (frame.parent, frame.vars.iter().copied().collect())
     };
     let to_old = forward.to_old(env.index(), |marks| marks.envs);
-    let new_idx = new.pick(to_old).envs.len();
-    new.pick(to_old).envs.push(EnvFrame {
+    let dest = new.pick(to_old);
+    let new_idx = dest.envs.len();
+    dest.envs.push(EnvFrame {
         vars: SmallVec::new(),
         parent: None,
     });
