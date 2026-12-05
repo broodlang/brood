@@ -41,6 +41,12 @@ use crate::host::owned::OwnedTable;
 /// The one kernel signature.
 type KernelFn = unsafe extern "C" fn(*const f64, usize, *mut f64, usize) -> i32;
 
+/// The same signature writing BYTES (ADR-807 amended): `int32_t name(const double *in, size_t
+/// in_count, uint8_t *out, size_t out_count)`, for a kernel whose answer is an image or other
+/// bytes, which as doubles cost more to turn into Brood values than to compute (a 256 × 128
+/// RGBA map: 131k doubles, tens of milliseconds, where the kernel takes well under one).
+type BytesKernelFn = unsafe extern "C" fn(*const f64, usize, *mut u8, usize) -> i32;
+
 /// The most doubles one call may ask for back: 1 GiB of output. A count past it is a
 /// mistake in the caller, refused before the allocation rather than an OOM.
 const MAX_OUT_COUNT: usize = 1 << 27;
@@ -179,21 +185,9 @@ fn kernel(who: &str, token: u64) -> Result<Arc<Kernel>, LispError> {
         .ok_or_else(|| kernel_err(who, "no such kernel library (already closed?)"))
 }
 
-/// Call entry point `name` of kernel library `token` on `input`, asking `out_count` doubles
-/// back.
-pub fn call(
-    token: u64,
-    name: &str,
-    input: &[f64],
-    out_count: usize,
-) -> Result<Vec<f64>, LispError> {
-    let who = "%native-call";
-    if out_count > MAX_OUT_COUNT {
-        return Err(kernel_err(
-            who,
-            format!("asked for {out_count} doubles back, more than {MAX_OUT_COUNT}"),
-        ));
-    }
+/// Entry point `name` of kernel library `token`, looked up once and kept, with the library
+/// held for as long as the answer is.
+fn entry_of(who: &str, token: u64, name: &str) -> Result<(Arc<Kernel>, KernelFn), LispError> {
     let kernel = kernel(who, token)?;
     let entry = {
         let mut entries = crate::core::sync::lock(&kernel.entries);
@@ -216,6 +210,35 @@ pub fn call(
             }
         }
     };
+    Ok((kernel, entry))
+}
+
+fn checked(who: &str, name: &str, kernel: &Kernel, status: i32) -> Result<(), LispError> {
+    if status != 0 {
+        return Err(kernel_err(
+            who,
+            format!("`{name}` in {} returned {status}", kernel.path),
+        ));
+    }
+    Ok(())
+}
+
+/// Call entry point `name` of kernel library `token` on `input`, asking `out_count` doubles
+/// back.
+pub fn call(
+    token: u64,
+    name: &str,
+    input: &[f64],
+    out_count: usize,
+) -> Result<Vec<f64>, LispError> {
+    let who = "%native-call";
+    if out_count > MAX_OUT_COUNT {
+        return Err(kernel_err(
+            who,
+            format!("asked for {out_count} doubles back, more than {MAX_OUT_COUNT}"),
+        ));
+    }
+    let (kernel, entry) = entry_of(who, token, name)?;
     let mut out = vec![0.0f64; out_count];
     let status = {
         let _marked = crate::cli_support::enter_foreign_code(Some(kernel.mark));
@@ -224,16 +247,44 @@ pub fn call(
         // is native code misbehaving, which the mark attributes and quarantines.
         unsafe { entry(input.as_ptr(), input.len(), out.as_mut_ptr(), out_count) }
     };
-    if status != 0 {
-        return Err(kernel_err(
-            who,
-            format!("`{name}` in {} returned {status}", kernel.path),
-        ));
-    }
+    checked(who, name, &kernel, status)?;
     Ok(out)
 }
 
-/// Close kernel library `token`. The library is unloaded once no call still holds it.
+/// Call entry point `name` of kernel library `token` on `input`, asking `out_count` BYTES back
+/// (the entry point built to [`BytesKernelFn`]).
+pub fn call_bytes(
+    token: u64,
+    name: &str,
+    input: &[f64],
+    out_count: usize,
+) -> Result<Vec<u8>, LispError> {
+    let who = "%native-call";
+    if out_count > MAX_OUT_COUNT * 8 {
+        return Err(kernel_err(
+            who,
+            format!(
+                "asked for {out_count} bytes back, more than {}",
+                MAX_OUT_COUNT * 8
+            ),
+        ));
+    }
+    let (kernel, entry) = entry_of(who, token, name)?;
+    // SAFETY: the caller asked for bytes, so the entry point is built to the bytes signature,
+    // which differs from the doubles one only in its out pointer's type; both are a pointer
+    // and a count, passed the same way.
+    let entry: BytesKernelFn = unsafe { std::mem::transmute::<KernelFn, BytesKernelFn>(entry) };
+    let mut out = vec![0u8; out_count];
+    let status = {
+        let _marked = crate::cli_support::enter_foreign_code(Some(kernel.mark));
+        // SAFETY: `input` is `input.len()` readable doubles and `out` `out_count` writable
+        // bytes, the counts passed beside them; the kernel may touch nothing else.
+        unsafe { entry(input.as_ptr(), input.len(), out.as_mut_ptr(), out_count) }
+    };
+    checked(who, name, &kernel, status)?;
+    Ok(out)
+}
+
 pub fn close(token: u64) -> Result<(), LispError> {
     registry()
         .remove(&token)
