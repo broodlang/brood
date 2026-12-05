@@ -26,7 +26,8 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
 ;; "NAME"`): it keeps working, warns, and drops out of completion (`resolve-flag`). A positional is `[name values]`: its allowed values as a
 ;; list, the name of a completion kind for free text, or nil. `:many true` admits any number
 ;; of positionals; `:trailing true` hands every word after the first positional through
-;; unparsed, hyphens included; `:arity n` demands exactly n and `:arity [lo hi]` between lo
+;; unparsed, hyphens included; `:program-flags true` does the same from the first flag the
+;; command does not know (`nest run --scene face`: the project's `:main` takes it); `:arity n` demands exactly n and `:arity [lo hi]` between lo
 ;; and hi (hi nil for no bound), named by `:names` in usage and in the missing-argument error. The clap constraints a command had are data too: `:requires {flag
 ;; needed-flag}`, `:conflicts [[a b] …]` and `:no-positional-with [flag …]`. Completion
 ;; (`nest complete`) reads the same table, so a flag added here is completable the same day —
@@ -111,7 +112,7 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
                         ["--watch" "--repeat-until-failure"]
                         ["--watch" "--stale"]]
            :run (fn (options) (run-test options))}
-   "run" {:about "Run the project's entry point (`:main`, default `main/main`), or a `.blsp` FILE with the project's sources reachable; a non-`.blsp` FILE is handed to `:main` as a document. Outside a project FILE is required and runs like `brood FILE`. Trailing words go to the entry function as strings."
+   "run" {:about "Run the project's entry point (`:main`, default `main/main`), or a `.blsp` FILE with the project's sources reachable; a non-`.blsp` FILE is handed to `:main` as a document. Outside a project FILE is required and runs like `brood FILE`. Trailing words go to the entry function as strings, and so does every word from the first flag nest does not know (`nest run --scene face` gives `:main` `--scene face`): nest's own flags come first."
           :flags {"--watch" {:value "PATH" :repeat true}
                   "--for" "DURATION"
                   "--main" {:value "MODULE[/FN]" :complete "project-module"}
@@ -121,8 +122,11 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
           :positional ["file" "blsp-file"]
           :many true
           ;; After FILE every word is the program's, hyphens included (clap's
-          ;; `trailing_var_arg` + `allow_hyphen_values`).
+          ;; `trailing_var_arg` + `allow_hyphen_values`); so is every word from a flag nest
+          ;; does not know, so a project's `:main` takes flags of its own (`run-run` refuses
+          ;; one outside a project, where there is no `:main` to take it).
           :trailing true
+          :program-flags true
           :conflicts [["--check-boot" "--watch"]
                        ["--check-boot" "--for"]
                        ["--check-boot" "--no-check"]]
@@ -398,6 +402,10 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
                 [canon kind warning] (or resolved [nil nil nil])
                 acc (if warning (assoc acc :warnings (conj (get acc :warnings []) warning)) acc))
             (cond
+              ;; a command whose program takes flags of its own (`run`'s `:program-flags`):
+              ;; a flag nest does not know starts the program's words, it and every word after
+              (and (nil? resolved) (get spec :program-flags))
+                (assoc acc :positionals (append (get acc :positionals) words))
               (nil? resolved) (assoc acc :error (str "unexpected argument '" word "'"))
               (and (= kind :bool) inline)
                 (assoc acc
@@ -1115,6 +1123,16 @@ parsed command line."
       (and (nil? file) (nil? root))
         (do
           (require-project "run" "To run one file outside a project: nest run <file>.blsp")
+          2)
+      ;; a flag nest does not know is the program's (`:program-flags`), but outside a project
+      ;; there is no `:main` to take it before a FILE
+      (and (nil? root) (string/starts-with? file "-") (not (= file "-")))
+        (do
+          (eputs "error: unexpected argument '" file "'")
+          (eputs "")
+          (eputs (usage-line "run"))
+          (eputs "")
+          (eputs "For more information, try '--help'.")
           2)
       ;; Load every module and resolve `:main`, run NOTHING (KI-66). `--main` still applies:
       ;; checking that a *specific* entry boots is the point when a project ships several.

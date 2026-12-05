@@ -146,8 +146,15 @@
       (assert= "2s" (get (get o :flags) "--for"))
       (assert= (list "app.blsp" "--verbose" "-x" "7") (get o :positionals))))
 
-  (test "a flag before the first positional is still a flag, and an unknown one an error"
-    (is (includes? (get (nest/parse "run" ["--verbose" "app.blsp"]) :error)
+  (test "a flag nest knows before the first positional is nest's; one it does not know starts the program's words"
+    (let (o (nest/parse "run" ["--for" "2s" "--scene" "face" "--for" "3s"]))
+      (assert= nil (get o :error))
+      (assert= "2s" (get (get o :flags) "--for"))
+      (assert= (list "--scene" "face" "--for" "3s") (get o :positionals)))
+    (assert= (list "--scene=face") (get (nest/parse "run" ["--scene=face"]) :positionals)))
+
+  (test "a command without :program-flags still refuses a flag it does not know"
+    (is (includes? (get (nest/parse "check" ["--verbose"]) :error)
           "unexpected argument '--verbose'")))
 
   (test "--check-boot stands alone"

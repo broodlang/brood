@@ -417,6 +417,24 @@ fn run_hands_trailing_words_to_the_entry_point_hyphens_included() {
         out.contains("ARGS nil"),
         "no trailing words: the empty list prints as nil:\n{out}"
     );
+    // A flag nest does not know is the entry point's, and so is every word after it.
+    let (code, out, err) = nest_in(&proj, &["run", "--scene", "face", "--hair=off"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("ARGS (--scene face --hair=off)"),
+        "a flag nest does not know leads the program's words:\n{out}\n{err}"
+    );
+}
+
+#[test]
+fn run_outside_a_project_refuses_a_flag_it_does_not_know() {
+    let dir = scratch("run-flag-outside");
+    let (code, out, err) = nest_in(&dir, &["run", "--scene", "face"]);
+    assert_eq!(code, 2, "{out}\n{err}");
+    assert!(
+        err.contains("unexpected argument '--scene'") && err.contains("--help"),
+        "{err}"
+    );
 }
 
 #[test]
