@@ -9,6 +9,7 @@
 //! pixel's, counts as the pixel itself, so light never leaks across a silhouette. The finish pass
 //! then puts the blurred light in place of the sharp (`finish.rs`).
 
+use super::finish::light_texture;
 use super::scenes::LIGHT_FORMAT;
 use crate::host::gui::mesh::SKIN_PROFILE;
 
@@ -240,10 +241,11 @@ fn fs_scatter(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
 }
 "#;
 
-/// The scattering passes' pipeline and layout.
+/// The scattering passes' pipeline and layout, and the kernel they spread by (`kernel`).
 pub(super) struct SubsurfacePasses {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    kernel: [[f32; 4]; TAPS],
 }
 
 /// A scene's scattering targets (ADR-870), at its picture's size: the colour pass's second
@@ -256,30 +258,6 @@ pub(super) struct SubsurfaceTarget {
     rows: wgpu::TextureView,
     pub(super) blurred: wgpu::TextureView,
     uniforms: [wgpu::Buffer; 2],
-}
-
-fn light_texture(
-    device: &wgpu::Device,
-    label: &str,
-    size: (u32, u32),
-    samples: u32,
-) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: samples,
-            dimension: wgpu::TextureDimension::D2,
-            format: LIGHT_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 impl SubsurfaceTarget {
@@ -376,7 +354,11 @@ impl SubsurfacePasses {
             multiview_mask: None,
             cache: None,
         });
-        SubsurfacePasses { layout, pipeline }
+        SubsurfacePasses {
+            layout,
+            pipeline,
+            kernel: kernel(),
+        }
     }
 
     /// The scene's resolved scattering light spread along its rows, then its columns, into
@@ -395,7 +377,6 @@ impl SubsurfacePasses {
         let Some(inverse_view_proj) = inverse(view_proj) else {
             return;
         };
-        let kernel = kernel();
         let (width, height) = (target.size.0 as f32, target.size.1 as f32);
         let passes = [
             (&target.resolved, &target.rows, [1.0, 0.0]),
@@ -406,7 +387,7 @@ impl SubsurfacePasses {
             words.extend_from_slice(&[eye[0], eye[1], eye[2], 1.0]);
             words.extend_from_slice(&[width, height, direction[0], direction[1]]);
             words.extend_from_slice(&[MAX_STEP_PIXELS, 0.0, 0.0, 0.0]);
-            for tap in &kernel {
+            for tap in &self.kernel {
                 words.extend_from_slice(tap);
             }
             let bytes: Vec<u8> = words.iter().flat_map(|value| value.to_le_bytes()).collect();

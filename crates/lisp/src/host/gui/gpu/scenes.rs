@@ -728,13 +728,13 @@ pub(super) struct MeshGpu {
     /// opaque (hair has its own maps).
     shadow_pipeline: wgpu::RenderPipeline,
     /// The hair's opacity maps (ADR-827): its nearest depth, then its density in slices behind
-    /// it (its own scene group: the nearest depth read); and the empty ones bound where a scene
-    /// has none.
+    /// it (its own scene group: the nearest depth read); and the nearest depths and the opacity
+    /// pyramid (ADR-879) bound where a scene has no shadow view.
     opacity_front_pipeline: wgpu::RenderPipeline,
     opacity_pipeline: wgpu::RenderPipeline,
     opacity_scene_layout: wgpu::BindGroupLayout,
     no_opacity_front: wgpu::TextureView,
-    no_opacity: wgpu::TextureView,
+    no_hair_pyramid: wgpu::TextureView,
     /// The contact passes' layouts and pipelines (ADR-805), and the posed buffer bound where a
     /// scene presses nothing.
     contact_morph_layout: wgpu::BindGroupLayout,
@@ -1646,7 +1646,7 @@ impl MeshGpu {
                 })
         };
         let no_opacity_front = empty_array("no hair nearest depth", DEPTH_FORMAT);
-        let no_opacity = empty_array("no hair opacity", HAIR_OPACITY_FORMAT);
+        let no_hair_pyramid = empty_array("no hair opacity pyramid", HAIR_OPACITY_FORMAT);
         let no_shadows = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("no shadow maps"),
@@ -1920,7 +1920,7 @@ impl MeshGpu {
             opacity_pipeline,
             opacity_scene_layout,
             no_opacity_front,
-            no_opacity,
+            no_hair_pyramid,
             shadow_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("mesh shadows"),
                 address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -2306,16 +2306,18 @@ impl MeshGpu {
                     })
                 })
                 .collect();
-            let whole = texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some(label),
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            });
-            (layers, whole)
+            (texture, layers)
         };
-        let (opacity_front_layers, opacity_front) =
+        let (opacity_front_texture, opacity_front_layers) =
             opacity_array("scene hair nearest depth", DEPTH_FORMAT);
-        let (opacity_layers, _) = opacity_array("scene hair opacity", HAIR_OPACITY_FORMAT);
+        // (the nearest depths whole, for the densities' pass; the densities are read only
+        // through the pyramid)
+        let opacity_front = opacity_front_texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("scene hair nearest depth"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let (_, opacity_layers) = opacity_array("scene hair opacity", HAIR_OPACITY_FORMAT);
         let hair_pyramid = HairPyramid::new(
             device,
             &self.hair_pyramid_first_layout,
@@ -2373,6 +2375,18 @@ impl MeshGpu {
             hair_pyramid,
             caster_pyramid: None,
         });
+    }
+
+    /// After the encoder its passes were recorded in is submitted: the timestamps (ADR-801) and
+    /// the read-backs it wrote (ADR-839, 841, 847, 848) are read at a later frame.
+    pub(super) fn after_submit(&mut self) {
+        if let Some(timer) = self.timer.as_mut() {
+            timer.after_submit();
+        }
+        self.push_outs.after_submit();
+        self.posed_reader.after_submit();
+        self.displacement_reader.after_submit();
+        self.position_reader.after_submit();
     }
 
     /// Render the frame's `scenes` into their targets (`self.targets[i]` for scene `i`), in
@@ -2955,7 +2969,12 @@ impl MeshGpu {
             // first time any scene has one)
             if scene.local_exposure.is_some() || scene.bloom.is_some() {
                 if target.seen.is_none() {
-                    target.seen = Some(super::finish::seen_texture(device, size));
+                    target.seen = Some(super::finish::light_texture(
+                        device,
+                        "scene seen light",
+                        size,
+                        1,
+                    ));
                 }
             } else {
                 target.seen = None;
@@ -2963,7 +2982,12 @@ impl MeshGpu {
             // its accumulated still's sum (ADR-869), the light's own format: blended by adding
             if scene.accumulate > 1 {
                 if target.summed.is_none() {
-                    target.summed = Some(super::finish::seen_texture(device, size));
+                    target.summed = Some(super::finish::light_texture(
+                        device,
+                        "accumulated still's sum",
+                        size,
+                        1,
+                    ));
                 }
             } else {
                 target.summed = None;
@@ -3773,7 +3797,7 @@ impl MeshGpu {
             // ones (no shadow view: no receiver reads them)
             let (hair_nearest_maps, hair_pyramid_maps) = match &target.shadow {
                 Some(shadow) => (&shadow.opacity_front, &shadow.hair_pyramid.whole),
-                None => (&self.no_opacity_front, &self.no_opacity),
+                None => (&self.no_opacity_front, &self.no_hair_pyramid),
             };
             // the casters' pyramid (ADR-837), or the 1×1 stand-in
             let caster_pyramid = target
@@ -4369,15 +4393,11 @@ pub(super) fn draw_uniform(
     // `DrawU::sheen`: a hair surface's second highlight's colour; any other surface's
     // `:surroundings` (ADR-831: no surface reads both); the fourth float 1 when given, and
     // over 1 by the surroundings' `:cavity` (ADR-875)
-    let cavity = match material.surface {
-        Surface::Hair | Surface::Strands => 0.0,
-        _ => material.cavity,
+    let (sheen, cavity) = match material.surface {
+        Surface::Hair | Surface::Strands => (material.sheen, 0.0),
+        _ => (material.surroundings, material.cavity),
     };
-    let sheen = match material.surface {
-        Surface::Hair | Surface::Strands => material.sheen,
-        _ => material.surroundings,
-    }
-    .map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0 + cavity]);
+    let sheen = sheen.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0 + cavity]);
     bytes.extend(floats_bytes(&sheen));
     // `DrawU::deform`: pressed by the scene's contacts, its first posed vertex, whether it has a
     // softness, its vertex count (ADR-805)
@@ -4450,7 +4470,7 @@ pub(super) fn draw_uniform(
     // `DrawU::flush` and `flush_tint`: a skin's flush (ADR-876): its four zones' weights; what a
     // full flush leaves of its colour, then 1 + the UV set its map is read by (0: no flush)
     match material.flush.as_ref() {
-        Some(flush) if material.surface == crate::host::gui::mesh::Surface::Skin => {
+        Some(flush) if material.surface == Surface::Skin => {
             bytes.extend(floats_bytes(&flush.weights));
             bytes.extend(floats_bytes(&[
                 flush.color[0],
@@ -4739,8 +4759,9 @@ fn scene_words(
     let floats = |words: &mut Vec<u32>, values: &[f32]| {
         words.extend(values.iter().map(|value| value.to_bits()));
     };
-    // (a still's round k moves the picture by part of a pixel, ADR-869: none at k 0)
-    let (step, _) = still_round(round);
+    // (a still's round k moves the picture by part of a pixel and turns the soft shadows' taps,
+    // ADR-869: neither at k 0)
+    let (step, turn) = still_round(round);
     let (width, height) = scene.pixel_size();
     floats(
         &mut words,
@@ -4922,7 +4943,6 @@ fn scene_words(
         None => words.extend_from_slice(&[0; 20]),
     }
     // a still's round (ADR-869): k, and the turn it gives the soft shadows' taps
-    let (_, turn) = still_round(round);
     // (and whether its skin's light scatters across the screen, ADR-870)
     words.extend_from_slice(&[round, turn.to_bits(), u32::from(scene.subsurface), 0]);
     words

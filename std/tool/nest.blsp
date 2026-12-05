@@ -387,8 +387,9 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
       [word nil])))
 
 (defn- parse-words (spec words acc)
-  "Fold `words` into `{:flags {} :positionals () :error nil}`. Unknown flag → `:error`; a
-`--help`/`-h` read as nest's own flag sets `:help`."
+  "Fold `words` into `{:flags {} :positionals () :error nil}`. Unknown flag → `:error`, or
+under `:program-flags` the first of the program's words; a `--help`/`-h` read as nest's own
+flag sets `:help`."
   (if (empty? words)
     acc
     (let ([word inline] (split-eq (first words))
@@ -583,6 +584,16 @@ arrives as an int; a `:repeat` flag's as a list. A deprecated flag adds its noti
         (get spec :arity) (positional-usage spec)
         positional (str " [" (string/upper (nth positional 0)) "]" (if (get spec :many) "..." ""))
         else ""))))
+
+(defn- usage-error (cmd message)
+  "Report a command line `cmd` cannot take, as clap did — `message`, the usage line and the
+pointer to `--help` on stderr — and answer exit code 2."
+  (eputs "error: " message)
+  (eputs "")
+  (eputs (usage-line cmd))
+  (eputs "")
+  (eputs "For more information, try '--help'.")
+  2)
 
 (defn- usage (cmd)
   (let (spec (get *commands* cmd)
@@ -1127,13 +1138,7 @@ parsed command line."
       ;; a flag nest does not know is the program's (`:program-flags`), but outside a project
       ;; there is no `:main` to take it before a FILE
       (and (nil? root) (string/starts-with? file "-") (not (= file "-")))
-        (do
-          (eputs "error: unexpected argument '" file "'")
-          (eputs "")
-          (eputs (usage-line "run"))
-          (eputs "")
-          (eputs "For more information, try '--help'.")
-          2)
+        (usage-error "run" (str "unexpected argument '" file "'"))
       ;; Load every module and resolve `:main`, run NOTHING (KI-66). `--main` still applies:
       ;; checking that a *specific* entry boots is the point when a project ships several.
       (get flags "--check-boot")
@@ -1434,14 +1439,7 @@ words, it is the program's.
         (let (options (parse cmd (rest argv)))
           (cond
             (get options :help) (usage cmd)
-            (get options :error)
-              (do
-                (eputs "error: " (get options :error))
-                (eputs "")
-                (eputs (usage-line cmd))
-                (eputs "")
-                (eputs "For more information, try '--help'.")
-                2)
+            (get options :error) (usage-error cmd (get options :error))
             else
               (do
                 (doseq (warning (seq/distinct (get options :warnings [])))

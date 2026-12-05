@@ -339,21 +339,29 @@ pub(super) fn background_light(background: [f32; 4]) -> wgpu::Color {
 }
 
 /// The finish pass's uniform (`Finish` in the shader): `:local-exposure`'s settings, whether it
-/// has the key, `:bloom`'s intensity, an accumulated still's round's weight (ADR-869).
+/// has the key, `:bloom`'s intensity, an accumulated still's round's weight (ADR-869), whether
+/// its skin's light scatters across the picture (ADR-870).
 pub(super) const FINISH_UNIFORM_BYTES: u64 = 32;
 
-/// A scene's seen light (ADR-860): a pixel's samples averaged, the fibres over them, at `size`.
-pub(super) fn seen_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+/// A texture of the scene's light format at `size`, `samples` a pixel, drawn into and read: a
+/// scene's seen light (ADR-860), an accumulated still's sum (ADR-869), a skin's scattering
+/// light and its passes' targets (ADR-870).
+pub(super) fn light_texture(
+    device: &wgpu::Device,
+    label: &str,
+    size: (u32, u32),
+    samples: u32,
+) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
-            label: Some("scene seen light"),
+            label: Some(label),
             size: wgpu::Extent3d {
                 width: size.0,
                 height: size.1,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: samples,
             dimension: wgpu::TextureDimension::D2,
             format: LIGHT_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
@@ -460,17 +468,14 @@ impl FinishPass {
                 bind_group_layouts: &[None, Some(&summed_layout)],
                 immediate_size: 0,
             });
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
         let adding = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
+            color: add,
+            alpha: add,
         };
         let pipeline_blended = |entry: &str,
                                 format: wgpu::TextureFormat,
