@@ -1990,6 +1990,32 @@ fn scene_spec(
                 ));
             }
         };
+        // a `:fibres` surface's melanin map (ADR-880): a texture handle, refused when not one
+        material.melanin_map = match get(material_map, "melanin-map") {
+            None | Some(Value::Nil) => None,
+            Some(Value::Int(given)) if u32::try_from(given).is_ok() => u32::try_from(given).ok(),
+            Some(given) => {
+                return Err(format!(
+                    "a material's :melanin-map is a texture handle (a whole number, 0 or more), not {}",
+                    crate::syntax::printer::print(heap, given)
+                ));
+            }
+        };
+        // and its dye (ADR-880): linear [r g b], each 0 … 1, refused when not
+        material.dye_color = match get(material_map, "dye-color") {
+            None | Some(Value::Nil) => None,
+            Some(given) => match numbers(Some(given), 3) {
+                Some(colour) if colour.iter().all(|channel| (0.0..=1.0).contains(channel)) => {
+                    Some([colour[0], colour[1], colour[2]])
+                }
+                _ => {
+                    return Err(format!(
+                        "a material's :dye-color is three numbers from 0 to 1 (linear r g b), not {}",
+                        crate::syntax::printer::print(heap, given)
+                    ));
+                }
+            },
+        };
         // a skin's expression wrinkles (ADR-817): `{:compress h :stretch h :masks [h h] :weights
         // [8 numbers from -1 to 1]}`, refused whole when any part is wrong
         material.wrinkles = match get(material_map, "wrinkles") {
@@ -5441,6 +5467,32 @@ mod gui_scene_light_tests {
         let error = scene_with("[]", "{:surface :fibres :clamp-planes [[0 0 0 0 0 0]]}")
             .expect_err("no normal");
         assert!(error.contains(":clamp-planes are each"), "{error}");
+    }
+
+    #[test]
+    fn melanin_map_and_dye_read_absent_by_default_and_refused_when_wrong() {
+        // ADR-880
+        let given = scene_with(
+            "[]",
+            "{:surface :fibres :melanin-map 9 :dye-color [0.8 0.2 0.1]}",
+        )
+        .expect("a scene");
+        assert_eq!(given.draws[0].material.melanin_map, Some(9));
+        assert_eq!(given.draws[0].material.dye_color, Some([0.8, 0.2, 0.1]));
+        let plain = scene_with("[]", "{:surface :fibres}").expect("a scene");
+        assert_eq!(plain.draws[0].material.melanin_map, None);
+        assert_eq!(plain.draws[0].material.dye_color, None);
+        let error =
+            scene_with("[]", "{:surface :fibres :melanin-map :map}").expect_err("not a handle");
+        assert!(
+            error.contains(":melanin-map is a texture handle"),
+            "{error}"
+        );
+        let error =
+            scene_with("[]", "{:surface :fibres :dye-color [1.5 0 0]}").expect_err("past 1");
+        assert!(error.contains(":dye-color is three numbers"), "{error}");
+        let error = scene_with("[]", "{:surface :fibres :dye-color [1 0]}").expect_err("two");
+        assert!(error.contains(":dye-color is three numbers"), "{error}");
     }
 
     #[test]

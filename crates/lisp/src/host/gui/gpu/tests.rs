@@ -195,6 +195,60 @@ fn the_mesh_shader_without_the_flush_slot_validates() {
 }
 
 #[test]
+fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_documented() {
+    // ADR-880: `DrawU::fibre_dye` is the uniform's last vec4, w 1 only on a `:fibres` surface with
+    // a dye
+    use crate::host::gui::mesh::{Draw, MELANIN_MAP_NEUTRAL, Material, Surface};
+    let draw_of = |material: Material| Draw {
+        loose: None,
+        mesh: 1,
+        model: [0.0; 16],
+        palette: None,
+        morphs: Vec::new(),
+        material,
+    };
+    let last = |material: Material| -> Vec<f32> {
+        let packed =
+            scenes::draw_uniform(&draw_of(material), [0; 4], [0; 4], [0; 4], [0.0; 4], None);
+        packed[packed.len() - 16..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect()
+    };
+    let dyed = Material {
+        surface: Surface::Strands,
+        fibres: true,
+        dye_color: Some([0.8, 0.2, 0.1]),
+        ..Material::default()
+    };
+    assert_eq!(last(dyed.clone()), vec![0.8, 0.2, 0.1, 1.0]);
+    assert_eq!(
+        last(Material {
+            fibres: false,
+            ..dyed
+        }),
+        vec![0.0; 4]
+    );
+    // the map's texel as the shader decodes it: the neutral one is melanin ×1, no redness shift,
+    // no dye, roughness ×1
+    for decoding in [
+        "let scale = texel.x * 255.0 / 256.0;",
+        "let melanin = total * 4.0 * scale * scale;",
+        "(texel.y * 255.0 - 128.0) / 127.5",
+        "fibre_roughness_scale = exp2((pigment.w * 255.0 - 128.0) / 64.0);",
+    ] {
+        assert!(MESH_SRC.contains(decoding), "the shader decodes {decoding}");
+    }
+    let [melanin, redness, dye, roughness] = MELANIN_MAP_NEUTRAL.map(f32::from);
+    assert_eq!(4.0 * (melanin / 256.0) * (melanin / 256.0), 1.0);
+    assert_eq!((redness - 128.0) / 127.5, 0.0);
+    assert_eq!(dye, 0.0);
+    assert_eq!(((roughness - 128.0) / 64.0).exp2(), 1.0);
+}
+
+#[test]
 fn the_mesh_shader_validates() {
     // ADR-786: the WGSL twin of `host::gui::mesh`'s shading model, checked without a device
     validate_wgsl(MESH_SRC, wgpu::naga::valid::Capabilities::default());
