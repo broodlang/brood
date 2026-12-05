@@ -3635,3 +3635,14 @@ without its alias went unreported (plaude's `agent.blsp` lost `(:alias plaude/ho
 its tests caught it). A sibling now provides `util` only when it declares no module, or `util`
 itself. `nest check` over std/, tests/, bedit and plaude finds nothing new. On the desktop only
 the checks ran; the new `gradual_checks` test and the rest are CI's.
+
+2026-12-05. **`nest run` hands a flag it does not know to the project's `:main`.** Before, a flag
+before the first word had to be nest's own: `nest run --scene face` was refused ("unexpected
+argument") while `nest run face --scene x` went through, so a program with flags of its own had to
+be started with a word or `--` first. `run` now carries `:program-flags`: from the first flag nest
+does not know, that word and every one after it are the program's, as after a FILE (inside a
+project a first word that is not a `.blsp` file already goes to `:main`). nest's own flags come
+first (`nest run --for 6s --scene face`); one after an unknown flag is the program's. Outside a
+project, where there is no `:main`, the flag is still refused. For womanblend, whose `nest run`
+takes `--scene`, `--character`, `--clothing` and `--hair`. On the desktop only the checks ran; the
+changed `nest_test` case and the two `blsp_dispatch` cases are CI's.
