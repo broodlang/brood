@@ -262,10 +262,6 @@ pub fn add_morphs(
     });
 }
 
-/// Adds `morphs` to `packed`, the GPU target's offsets as its vertex shader reads them: 32
-/// little-endian bytes a vertex, the position's offset (3 f32 and a pad), then the normal's.
-/// Blended straight into the bytes it uploads, so a frame zeroes the draw's span once and
-/// touches only the vertices its targets move.
 /// Whether `morphs` move any vertex of this mesh: a target in `targets`, of some weight, that
 /// lists a vertex (a face's shape names every part of it, but most move only a few parts; a
 /// part it leaves still needs no offsets set aside).
@@ -278,6 +274,10 @@ pub fn morphs_move_any(targets: &[Morph], morphs: &[(u32, f32)]) -> bool {
     })
 }
 
+/// Adds `morphs` to `packed`, the GPU target's offsets as its vertex shader reads them: 32
+/// little-endian bytes a vertex, the position's offset (3 f32 and a pad), then the normal's.
+/// Blended straight into the bytes it uploads, so a frame zeroes the draw's span once and
+/// touches only the vertices its targets move.
 pub fn add_morphs_packed(targets: &[Morph], morphs: &[(u32, f32)], packed: &mut [u8]) {
     let mut add = |at: usize, amount: f32| {
         let bytes: &mut [u8; 4] = (&mut packed[at..at + 4]).try_into().expect("four bytes");

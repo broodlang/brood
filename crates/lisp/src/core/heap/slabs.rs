@@ -605,14 +605,6 @@ impl Slabs {
         }
     }
 
-    /// A fresh, empty `Slabs` whose per-slab `Vec`s carry the **capacity of
-    /// `like`'s lengths** — the flip-side nursery allocator. A zero-capacity
-    /// nursery would re-pay the full Vec-doubling ladder every cycle (each
-    /// doubling memmoves everything allocated so far). The previous
-    /// nursery's *lengths* are the steady-state high-water mark (each cycle
-    /// allocates about as much as the last), so reserving them up front makes
-    /// the next cycle's pushes copy-free while releasing the memory of any
-    /// one-off spike (capacity follows the last cycle's actual use, not max).
     /// Note slot `index` of `vectors` (its store in place) in `shared_vectors` when it is a
     /// `VecStore::Shared` over a buffer an old-generation vector has held — or over any
     /// buffer, for the old generation's own slabs (`old`), whose shared stores all are.
@@ -635,12 +627,20 @@ impl Slabs {
         if self
             .shared_vectors
             .last()
-            .is_some_and(|&i| i as usize >= len)
+            .is_some_and(|&index| index as usize >= len)
         {
-            self.shared_vectors.retain(|&i| (i as usize) < len);
+            self.shared_vectors.retain(|&index| (index as usize) < len);
         }
     }
 
+    /// A fresh, empty `Slabs` whose per-slab `Vec`s carry the **capacity of
+    /// `like`'s lengths** — a minor's fresh nursery, a major's fresh old space. A zero-capacity
+    /// nursery would re-pay the full Vec-doubling ladder every cycle (each
+    /// doubling memmoves everything allocated so far). The previous
+    /// nursery's *lengths* are the steady-state high-water mark (each cycle
+    /// allocates about as much as the last), so reserving them up front makes
+    /// the next cycle's pushes copy-free while releasing the memory of any
+    /// one-off spike (capacity follows the last cycle's actual use, not max).
     pub(super) fn with_capacity_like(like: &Slabs) -> Slabs {
         Slabs {
             pairs: Vec::with_capacity(like.pairs.len()),

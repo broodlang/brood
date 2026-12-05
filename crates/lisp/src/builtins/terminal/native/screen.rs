@@ -10,6 +10,8 @@
 //!
 //! Pure: nothing here touches the tty, so the grid and the diff are tested as data.
 
+use std::collections::BTreeMap;
+
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -306,7 +308,7 @@ pub struct Screen {
     cells: Vec<Cell>,
     pub cursor: Option<Cursor>,
     /// The URLs the cells' [`Style::link`]s name, by the key [`Screen::link`] gave them.
-    pub links: std::collections::BTreeMap<u64, String>,
+    pub links: BTreeMap<u64, String>,
     /// Whether the terminal measures a grapheme cluster as one glyph of its Unicode width
     /// (mode 2027, [`glyph`]); without it a cluster whose code points add up to another width
     /// is drawn as its first code point.
@@ -381,7 +383,7 @@ impl Screen {
             rows,
             cells: vec![Cell::blank(style); cols as usize * rows as usize],
             cursor: None,
-            links: std::collections::BTreeMap::new(),
+            links: BTreeMap::new(),
             clusters: false,
         }
     }
@@ -390,10 +392,7 @@ impl Screen {
     /// key is the URL's hash, so the same URL has the same key in every frame and a cell
     /// that still links to it is unchanged.
     pub fn link(&mut self, url: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        url.hash(&mut hasher);
-        let key = hasher.finish();
+        let key = hash_of(url);
         self.links.entry(key).or_insert_with(|| url.to_string());
         key
     }
@@ -790,11 +789,7 @@ fn erasable(cell: &Cell) -> bool {
 /// link opened (its URL from `links`, control characters left out so it cannot end the
 /// sequence early), or closed when `to` has none. Empty when the link stays, or when nothing
 /// is known of `from` and `to` has no link (every frame closes the link it leaves open).
-pub fn link_change(
-    from: Option<Style>,
-    to: Style,
-    links: &std::collections::BTreeMap<u64, String>,
-) -> String {
+pub fn link_change(from: Option<Style>, to: Style, links: &BTreeMap<u64, String>) -> String {
     let was = from.and_then(|style| style.link);
     if was == to.link {
         return String::new();
@@ -1059,9 +1054,14 @@ const COLUMN_SCROLL_COST: i64 = 16;
 /// A row's content in `columns`, hashed: rows are matched by it before their cells are
 /// compared.
 fn row_hash(screen: &Screen, row: u16, columns: &std::ops::Range<usize>) -> u64 {
-    use std::hash::{Hash, Hasher};
+    hash_of(screen.segment(row, columns))
+}
+
+/// `value` hashed with the standard hasher: the same value, the same hash, in every frame.
+fn hash_of<T: std::hash::Hash + ?Sized>(value: &T) -> u64 {
+    use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    screen.segment(row, columns).hash(&mut hasher);
+    value.hash(&mut hasher);
     hasher.finish()
 }
 
