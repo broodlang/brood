@@ -2697,7 +2697,7 @@ impl MeshGpu {
                     [0; 4]
                 };
                 // (a `:strand-lod` hair's share of its strands the camera draws this frame, ADR-881)
-                let strand_share = if material.fibres && material.strand_lod {
+                let strand_share = if material.fibres && material.strand_lod > 0.0 {
                     draw_bounds(scene, draw, &mesh.bounds).map_or(1.0, |bounds| {
                         crate::host::gui::mesh::strand_share(
                             &scene.view_proj,
@@ -2705,6 +2705,7 @@ impl MeshGpu {
                             scene.pixel_size().1 as f32,
                             bounds,
                             material.strand_width[0],
+                            material.strand_lod,
                         )
                     })
                 } else {
@@ -4488,6 +4489,13 @@ pub(super) fn draw_uniform(
         }
         _ => bytes.extend(floats_bytes(&[0.0f32; 4])),
     }
+    // `DrawU::fibre_scatter`: a `:fibres` surface's `:back-scatter` (ADR-882)
+    let back_scatter = if material.fibres {
+        material.back_scatter
+    } else {
+        0.0
+    };
+    bytes.extend(floats_bytes(&[back_scatter, 0.0, 0.0, 0.0]));
     bytes
 }
 

@@ -970,6 +970,7 @@ struct DrawU {
     flush: vec4<f32>,           // a skin's four flush zones' weights (ADR-876)
     flush_tint: vec4<f32>,      // rgb: what a full flush leaves of its colour; w: 0 no flush, 1 its map read by the first UV set, 2 the second
     fibre_dye: vec4<f32>,       // a `:fibres` surface's dye colour (linear), w 1 when it has one (ADR-880)
+    fibre_scatter: vec4<f32>,   // x: a `:fibres` surface's `:back-scatter` (ADR-882)
 };
 @group(0) @binding(0) var<uniform> scene: SceneU;
 @group(0) @binding(1) var<storage, read> palette: array<mat4x4<f32>>;
@@ -2234,6 +2235,9 @@ var<private> fibre_strand: f32 = 0.0;
 var<private> fibre_visibility: vec4<f32> = vec4<f32>(0.0);
 // a `:fibres` fragment's roughness scale from its melanin map (ADR-880), 1 without one
 var<private> fibre_roughness_scale: f32 = 1.0;
+// how far a `:fibres` strand's direction turns across its pixel (ADR-882): what its highlights
+// are widened by, so a lobe narrower than the pixel's spread of tangents does not sparkle
+var<private> fibre_turn: f32 = 0.0;
 
 // a `:hair` surface's coverage step at `sample`, as `mesh::HAIR_COVERAGE_STEPS` holds them:
 // eight, (k + 0.5) / 8 in an order that spreads them; with four samples the four of them that
@@ -3721,8 +3725,12 @@ fn karis_hair(base: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>, to_light: ve
     let roughness = clamp(draw.material.x, 1.0 / 255.0, 1.0);
     // each strand a little rougher or smoother than the next (`_STRAND`, ADR-813; `:roughness-spread`)
     let spread = draw.fibre_cut.y;
-    let width = roughness * roughness * fibre_roughness_scale * fibre_roughness_scale
+    let own_width = roughness * roughness * fibre_roughness_scale * fibre_roughness_scale
         * (1.0 - 0.5 * spread + spread * fract(fibre_strand * 7.13));
+    // (widened by the tangents the pixel spans, ADR-882: the lobe a pixel of strands shows, as
+    // Frostbite and UE filter a hair's specular; a single shade a fragment otherwise caught a
+    // narrow R peak on one strand and missed it on the next, a crown of sparkles)
+    let width = sqrt(own_width * own_width + 0.25 * fibre_turn * fibre_turn);
     let sin_light = clamp(dot(tangent, to_light), -1.0, 1.0);
     let sin_view = clamp(dot(tangent, view), -1.0, 1.0);
     let cos_difference = cos(0.5 * abs(asin(sin_view) - asin(sin_light)));
@@ -3733,7 +3741,8 @@ fn karis_hair(base: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>, to_light: ve
     let cos_half_phi = sqrt(clamp(0.5 + 0.5 * cos_phi, 0.0, 1.0));
     // the cuticle's tilt (2°) and the index the fibre's cross-section shows (Karis's fit)
     // (each strand's own, ± half of it: `_STRAND`; `:cuticle-tilt`)
-    let tilt = draw.fibre_cut.x * (1.0 + (fract(fibre_strand) - 0.5));
+    // (± a fifth since ADR-882: ± a half moved neighbouring strands' highlights apart, sparkling)
+    let tilt = draw.fibre_cut.x * (1.0 + 0.4 * (fract(fibre_strand) - 0.5));
     let index = 1.19 / cos_difference + 0.36 * cos_difference;
     let colour = max(base, vec3<f32>(1e-4));
     let along = sin_light + sin_view;
@@ -3765,7 +3774,23 @@ fn karis_hair(base: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>, to_light: ve
     // crimson where real hair goes dark auburn, 39's photo patches)
     let tint = pow(colour, vec3<f32>(draw.fibre_look.y * (1.0 - clamp(seen, 0.0, 1.0))));
     let shine = vec3<f32>(reflected * draw.material.y * 2.0) + transmitted + second;
-    return 3.14159265 * (shine + sqrt(colour) * scatter * tint);
+    // ADR-882: dual scattering's backscatter (Zinke et al. 2008): of the light reaching the
+    // strand (its forward transmittance is `through`, outside), what the fibres behind it send
+    // back, `a_b a_f² / (1 − a_f²)` and the third-order `a_b³ a_f² / (1 − a_f²)³`, with `a_f` a
+    // fibre's pass (`fibre_passed`) and `a_b` its R and TRT backward (Fresnel 0.06 and TRT's
+    // 0.76 (1 − f)² f its colour twice), toward the light's side, `d_b` 0.7. Fair hair passes most
+    // and so sends most back: it glows where it is shaded, as Frostbite and UE add it
+    var back = vec3<f32>(0.0);
+    if (draw.fibre_scatter.x > 0.0) {
+        let passed = min(fibre_passed(colour), vec3<f32>(0.97));
+        let backward = vec3<f32>(0.06) + 0.051 * pow(colour, vec3<f32>(1.6));
+        let squared = passed * passed;
+        let open = vec3<f32>(1.0) - squared;
+        let summed = backward * squared / open + backward * backward * backward * squared / (open * open * open);
+        let toward_light = clamp(dot(facing, to_light) * 0.5 + 0.5, 0.0, 1.0);
+        back = draw.fibre_scatter.x * 0.7 * summed * toward_light;
+    }
+    return 3.14159265 * (shine + sqrt(colour) * scatter * tint) + back;
 }
 // ADR-831: an ambient `visibility` (its occlusion) with the light bounced back off surroundings
 // of `albedo`, per channel: GTAO's multi-bounce fit to path-traced references (Jimenez, Wu,
@@ -3808,6 +3833,26 @@ fn sheen_albedo(r: f32, normal_dot_view: f32) -> f32 {
 fn has_sheen() -> bool {
     return draw.flags.x >= 1u && draw.flags.x <= 3u && draw.strand.w > 0.0;
 }
+// ADR-882: what a `:fibres` strand reflects of the sky. A strand reflects into a cone about its
+// own direction (R) and sends back a coloured second highlight (TRT); over every direction the
+// ambient comes from, R's share is about its Fresnel (its azimuthal lobe integrates to 1) and
+// TRT's 0.76 of `(1 − f)² f` its colour twice (Karis 2016's lobes integrated), each of the sky
+// seen along the cone's side toward the eye. Hair had only the lights' highlights: matte,
+// plastic waves between narrow sparkles, where every renderer runs its hair BSDF against the
+// environment (UE's hair, Frostbite's)
+fn fibre_sky(here: AmbientLight, base: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    let sin_view = clamp(dot(tangent, view), -1.0, 1.0);
+    let cos_view = sqrt(max(1.0 - sin_view * sin_view, 0.0));
+    let facing = safe_normalize(view - tangent * sin_view);
+    let mirrored = safe_normalize(facing * cos_view - tangent * sin_view);
+    let sky = ambient(here, mirrored);
+    let colour = max(base, vec3<f32>(1e-4));
+    let reflected = hair_fresnel(0.7 * cos_view) * draw.material.y * 2.0;
+    let inside = hair_fresnel(0.5 * max(cos_view, 0.05));
+    let twice = pow(colour, vec3<f32>(0.8 / max(cos_view, 0.05)));
+    let second = 0.76 * (1.0 - inside) * (1.0 - inside) * inside * twice;
+    return sky * (vec3<f32>(reflected) + second);
+}
 // (`diffuse_normal` is what the light falls on and `mirror_surface` the surface a reflection must
 // not go under: `normal` and `surface_normal` but for an `:eye` under its cornea, ADR-796)
 fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>, unshadowed: f32) -> vec3<f32> {
@@ -3844,9 +3889,11 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // colour's share and scattering a little away. A grey exp(-0.05 crossings) let inner strands
     // keep nearly all of it: the gaps between locks never went dark (her brown hair's shade
     // quartile L* 21 against a photograph's 13, womanblend-39)
+    var ambient_passed = vec3<f32>(1.0);
     if ((draw.flags.y & 512u) != 0u && dot(fibre_visibility, fibre_visibility) > 0.0) {
         let crossed = draw.material.z * max(fibre_visibility.x, 0.0);
-        out = out * pow(fibre_passed(base), vec3<f32>(crossed)) * exp(-0.03 * crossed);
+        ambient_passed = pow(fibre_passed(base), vec3<f32>(crossed)) * exp(-0.03 * crossed);
+        out = out * ambient_passed;
     }
     let f0 = draw.lobes.w;
     // a `:hair` surface's highlights: as sharp as its roughness asks
@@ -4079,6 +4126,11 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // in her mouth a tooth is dim and warm, not black
     if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 1.0 && shown < 5u) {
         out = out + base * draw.sheen.rgb * ((draw.sheen.w - 1.0) * (1.0 - unshadowed)) * entering;
+    }
+    // a `:fibres` strand's highlights of the sky (ADR-882), through the hair round it as its
+    // ambient comes
+    if ((draw.flags.y & 512u) != 0u) {
+        out = out + fibre_sky(here, base, strand, view) * occlusion * ambient_passed;
     }
     if (!reflects) {
         return out;
@@ -4334,7 +4386,10 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
             fibre_roughness_scale = exp2((pigment.w * 255.0 - 128.0) / 64.0);
         }
         let spread = draw.fibre_look.z;
-        base = base * (1.0 - spread + 2.0 * spread * fract(fibre_strand)) * mix(1.0, 0.75, root * root);
+        // (the root's darkening only without a melanin map, ADR-882: the map's own roots are
+        // darker already, and darkened again they banded)
+        let darker_root = select(mix(1.0, 0.75, root * root), 1.0, (draw.flags.y & 2048u) != 0u);
+        base = base * (1.0 - spread + 2.0 * spread * fract(fibre_strand)) * darker_root;
         // (`uv.y` 1 at the root, 0 at the tip: the last third eases toward the tip)
         let toward_tip = clamp((0.3333 - root) * 3.0, 0.0, 1.0);
         base = mix(base, sqrt(base), draw.fibre_look.w * toward_tip);
@@ -4623,7 +4678,15 @@ fn fs_fibre_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @l
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);
+    // (how far the strand's direction turns across the pixel, ADR-882, before any branch)
+    let direction = safe_normalize(fragment.tangent.xyz);
+    fibre_turn = min(length(dpdx(direction)) + length(dpdy(direction)), 1.0);
     let coverage = fibre_coverage(fragment);
+    // (a fragment of the strand's padding covers nothing: the layer pass kept none of it, and
+    // lit it was shaded for nothing, ADR-882)
+    if (coverage < 0.002) {
+        return vec4<f32>(0.0);
+    }
     let lit = mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, 1.0);
     // composited front to back among the pixel's three nearest: weighed by its coverage and by
     // what the nearer of them let through (averaged alike, the front strand counted no more than
