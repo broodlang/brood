@@ -83,7 +83,9 @@
   (test "a command's help names only the flags it takes"
     ;; `nest test --help` advertised `--doc FILE…` long after ADR-716 moved it to `nest
     ;; doctest`. A flag of ANOTHER command named on purpose is listed here.
-    (let (elsewhere {"attach" #{"--daemon"}})
+    (let (elsewhere {"attach" #{"--daemon"}
+                     ;; the example of a flag `nest run` hands to the project's `:main`
+                     "run" #{"--scene"}})
       (doseq (command (nest/subcommands))
         (let (about (or (get (get nest/*commands* command) :about) "")
               takes (into (get elsewhere command #{}) (nest/flags-of command))
