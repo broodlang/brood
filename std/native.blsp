@@ -41,11 +41,15 @@ in order (sixteen-float matrices go in as they are); or `{:records rs :keys ks}`
 (a map or a `defrecord` value) in `rs` contributing its values under `ks` in order, each a
 number or a vector of numbers — a pose crosses with no gathering in Brood (ADR-810). `out` is
 an int, for a flat vector of that many floats, or `[count size]`, for `count` vectors of
-`size` floats. A nonzero return from the kernel raises an error naming it. Runs inline — for
+`size` floats; or `[:bytes n]`, for `n` BYTES answered as a bytes value, from an entry point
+built to `int32_t name(const double *in, size_t in_count, uint8_t *out, size_t out_count)` (an
+image a kernel draws goes to `gui/texture` as it is). A nonzero return from the kernel raises
+an error naming it. Runs inline — for
 calls short enough not to hold a scheduler worker; see `call-blocking`.
 
     (native/call lib \"scale\" [1.0 2.0] 2)   ;~> [2.0 4.0], for a kernel that doubles each input
-    (native/call lib \"world-matrices\" {:records pose :keys [:translation :rotation :scale]} [176 16])   ;~> 176 sixteen-float matrices"
+    (native/call lib \"world-matrices\" {:records pose :keys [:translation :rotation :scale]} [176 16])   ;~> 176 sixteen-float matrices
+    (native/call lib \"draw\" [256.0 128.0] [:bytes 131072])   ;~> a bytes value of 131072 bytes"
   (%native-call lib name input out))
 
 (defn call-blocking (lib:int name:string input out)

@@ -1,7 +1,7 @@
 ;; Native numeric kernels through the one C ABI (ADR-807): `int32_t name(const double *in,
 ;; size_t in_count, double *out, size_t out_count)`. The library is a few lines of C compiled
 ;; here, so the file is skipped without a C compiler, as `grammar_vet_test.blsp` is. Covered:
-;; a call's doubles in and out, ints taken as doubles, a kernel's nonzero return as an error,
+;; a call's doubles in and out, bytes out (`[:bytes n]`), ints taken as doubles, a kernel's nonzero return as an error,
 ;; a missing entry point, the refusal of a fetched package's library (`_deps`), the
 ;; offloaded call, and a crash in a CHILD runtime that names and quarantines the library,
 ;; which the parent then refuses until `forget`.
@@ -22,6 +22,11 @@
     "  double s = 0; for (size_t i = 0; i < n; i++) s += in[i];\n"
     "  if (m < 1) return 3; out[0] = s; return 0; }\n"
     "int32_t refuse(const double *in, size_t n, double *out, size_t m) { return 7; }\n"
+    ;; BYTES out (ADR-807 amended): out[i] = the first input + 3 i, as a byte
+    "int32_t ramp(const double *in, size_t n, uint8_t *out, size_t m) {\n"
+    "  int start = n > 0 ? (int)in[0] : 0;\n"
+    "  for (size_t i = 0; i < m; i++) out[i] = (uint8_t)(start + 3 * (int)i); return 0; }\n"
+    "int32_t refuse_bytes(const double *in, size_t n, uint8_t *out, size_t m) { return 5; }\n"
     "int32_t crash(const double *in, size_t n, double *out, size_t m) {\n"
     "  *(volatile int *)0 = 1; return 0; }\n"))
 
@@ -51,6 +56,17 @@
         (assert= [6.0] (call lib "sum" (list 1 2 3.0) 1))
         (assert= [] (call lib "twice" [] 0))
         (assert= [0.0] (call lib "sum" nil 1))
+        (close lib)))
+
+    (test "[:bytes n] asks n bytes back, answered as a bytes value; a refusal is still an error"
+      (let (lib (open (nkt-build (nkt-dir) "kern"))
+            answer (call lib "ramp" [10] [:bytes 4]))
+        (assert (bytes? answer))
+        (assert= 4 (count answer))
+        (assert= [10 13 16 19] (seq/mapv (range 4) (fn (index) (bytes/at answer index))))
+        (assert= 0 (count (call lib "ramp" [] [:bytes 0])))
+        (assert-error (call lib "refuse_bytes" [] [:bytes 2]))
+        (assert-error (call lib "ramp" [] [:bytes -1]))
         (close lib)))
 
     (test "a vector of number vectors flattens one level, in order"

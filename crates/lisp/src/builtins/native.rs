@@ -59,7 +59,8 @@ pub(super) fn native_open(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
 
 /// `(%native-call token name input out)` — call entry point `name` on `input` (`host::numbers`'
 /// shapes: numbers, vectors of numbers, or `{:records … :keys …}`), asking `out` doubles back:
-/// an int for a flat vector of floats, `[count size]` for `count` vectors of `size`.
+/// an int for a flat vector of floats, `[count size]` for `count` vectors of `size`; or
+/// `[:bytes n]`, `n` bytes, answered as a bytes value.
 pub(super) fn native_call(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let who = "%native-call";
     let token = expect_int(heap, who, arg(args, 0))? as u64;
@@ -73,9 +74,35 @@ pub(super) fn native_call(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
             other => Err(LispError::wrong_type(heap, who, "number", other)),
         })
         .collect::<Result<Vec<f64>, _>>()?;
+    // `[:bytes n]`: the kernel writes `n` bytes, answered as a bytes value (ADR-807 amended)
+    if let Some(count) = bytes_wanted(heap, who, arg(args, 3))? {
+        let out = crate::host::native::call_bytes(token, &name, &input, count)?;
+        return Ok(heap.alloc_bytes(crate::core::blob::SharedBlob::new(&out)));
+    }
     let (out_count, row_size) = crate::host::numbers::out_shape(heap, who, arg(args, 3))?;
     let out = crate::host::native::call(token, &name, &input, out_count)?;
     Ok(crate::host::numbers::shaped_floats(heap, out, row_size))
+}
+
+/// The byte count of an `out` of `[:bytes n]`, or None for any other `out` (the doubles' shapes).
+fn bytes_wanted(heap: &Heap, who: &str, out: Value) -> Result<Option<usize>, LispError> {
+    let Value::Vector(id) = out else {
+        return Ok(None);
+    };
+    match heap.vector(id) {
+        &[Value::Keyword(tag), count] if tag == crate::core::value::intern("bytes") => {
+            match count {
+                Value::Int(n) if n >= 0 => Ok(Some(n as usize)),
+                other => Err(LispError::wrong_type(
+                    heap,
+                    who,
+                    "a byte count that is not negative",
+                    other,
+                )),
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 /// `(%native-close token)` — close a kernel library.
