@@ -526,6 +526,21 @@ struct ShadowTarget {
     hair_pyramid: HairPyramid,
     /// The casters' pyramid (ADR-837), while the scene has a `:contact-caster` view.
     caster_pyramid: Option<CasterPyramid>,
+    /// What the maps were last drawn from (ADR-883): while the next frame's is the same, its
+    /// shadow passes are skipped and these maps read as they are.
+    drawn_from: std::cell::RefCell<Option<ShadowInputs>>,
+}
+
+/// Everything a scene's shadow passes read (ADR-883): its shadow views, its palettes, its draws
+/// and each draw's mesh by its upload's serial (a mesh uploaded again under a freed id is
+/// another). The same two frames running, the maps drawn the first time hold for the
+/// second: the camera turning round still hair moves no shadow.
+#[derive(PartialEq)]
+struct ShadowInputs {
+    plan: ShadowPlan,
+    palettes: Vec<std::sync::Arc<[f32]>>,
+    draws: Vec<crate::host::gui::mesh::Draw>,
+    meshes: Vec<Option<u64>>,
 }
 
 /// The hair's opacity pyramid (ADR-879, `HAIR_PYRAMID_SRC`): a layer a shadow view, each level
@@ -2365,6 +2380,7 @@ impl MeshGpu {
             }));
         }
         target.shadow = Some(ShadowTarget {
+            drawn_from: std::cell::RefCell::new(None),
             arrays,
             layers,
             whole,
@@ -2415,6 +2431,7 @@ impl MeshGpu {
         // each scene's pressed vertices, all its `:deform` draws' (ADR-805): its posed buffer's size
         let mut pressed_totals: Vec<u32> = Vec::new();
         let mut shadow_plans: Vec<ShadowPlan> = Vec::new();
+        let mut shadow_inputs: Vec<Option<ShadowInputs>> = Vec::new();
         // the draw a probe asked to read back (ADR-841), and where its posed vertices lie this frame
         let posed_asked =
             crate::host::gui::scene_posed::requested().filter(|_| self.posed_reader.free());
@@ -2438,6 +2455,24 @@ impl MeshGpu {
                 union(bounds, more)
             });
             let shadows = shadow_plan(scene, world);
+            // what its shadow passes read (ADR-883): none to compare when a draw is pressed or
+            // its flesh lags (their vertices come from passes of their own each frame)
+            shadow_inputs.push(
+                scene
+                    .draws
+                    .iter()
+                    .all(|draw| draw.loose.is_none() && !draw.material.deform)
+                    .then(|| ShadowInputs {
+                        plan: shadows.clone(),
+                        palettes: scene.palettes.clone(),
+                        draws: scene.draws.clone(),
+                        meshes: scene
+                            .draws
+                            .iter()
+                            .map(|draw| self.meshes.get(&draw.mesh).map(|mesh| mesh.serial))
+                            .collect(),
+                    }),
+            );
             // where its casting hair can be (ADR-827: each view's `hair_rect`)
             let hair = scene
                 .draws
@@ -3495,8 +3530,21 @@ impl MeshGpu {
                 }
             }
             // the shadow maps: every casting draw, once a view, the view by instance index, into
-            // the layer of the array its `map` names (ADR-800)
-            if let Some(shadow) = &target.shadow {
+            // the layer of the array its `map` names (ADR-800); none drawn when the target's one
+            // scene reads what it read the frame before (ADR-883)
+            let shadows_kept = scenes.len() == 1
+                && target.shadow.as_ref().is_some_and(|shadow| {
+                    shadow_inputs[index].is_some()
+                        && *shadow.drawn_from.borrow() == shadow_inputs[index]
+                });
+            if let Some(shadow) = &target.shadow
+                && !shadows_kept
+            {
+                *shadow.drawn_from.borrow_mut() = if scenes.len() == 1 {
+                    shadow_inputs[index].take()
+                } else {
+                    None
+                };
                 let drawn: Vec<_> = shadow_plans[index]
                     .views
                     .iter()
