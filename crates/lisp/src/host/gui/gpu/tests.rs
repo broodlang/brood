@@ -235,7 +235,8 @@ fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_docu
     // no dye, roughness ×1
     for decoding in [
         "let scale = texel.x * 255.0 / 256.0;",
-        "let melanin = total * 4.0 * scale * scale;",
+        "let factor = 4.0 * scale * scale;",
+        "let melanin = total * factor;",
         "(texel.y * 255.0 - 128.0) / 127.5",
         "fibre_roughness_scale = exp2((pigment.w * 255.0 - 128.0) / 64.0);",
     ] {
