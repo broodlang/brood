@@ -951,6 +951,7 @@ struct DrawU {
     fibre_cut: vec4<f32>,       // its cuticle tilt, roughness spread, absorption a metre (ADR-825)
     flush: vec4<f32>,           // a skin's four flush zones' weights (ADR-876)
     flush_tint: vec4<f32>,      // rgb: what a full flush leaves of its colour; w: 0 no flush, 1 its map read by the first UV set, 2 the second
+    fibre_dye: vec4<f32>,       // a `:fibres` surface's dye colour (linear), w 1 when it has one (ADR-880)
 };
 @group(0) @binding(0) var<uniform> scene: SceneU;
 @group(0) @binding(1) var<storage, read> palette: array<mat4x4<f32>>;
@@ -2213,6 +2214,8 @@ override HAIR_TRIAL: u32 = 0u;
 // a `:fibres` fragment's strand value and baked self-shadow, set by `mesh_lit` for `shade`
 var<private> fibre_strand: f32 = 0.0;
 var<private> fibre_visibility: vec4<f32> = vec4<f32>(0.0);
+// a `:fibres` fragment's roughness scale from its melanin map (ADR-880), 1 without one
+var<private> fibre_roughness_scale: f32 = 1.0;
 
 // a `:hair` surface's coverage step at `sample`, as `mesh::HAIR_COVERAGE_STEPS` holds them:
 // eight, (k + 0.5) / 8 in an order that spreads them; with four samples the four of them that
@@ -3596,33 +3599,47 @@ fn eye_seen(centre: vec4<f32>, frame_axis: vec3<f32>, frame_up: vec3<f32>, world
 // facing the viewer, tinted deeper the more it was shadowed. `tangent` the strand's direction,
 // `seen` how much of the light its shadow lets through. Brood's lights put no 1/π on diffuse,
 // so the whole is π times UE's.
-// one hair fibre's transmittance, crossed once through its middle (two radii), from its colour:
-// the absorption Chiang & Bitterli 2016 ("A practical and controllable hair and fur model") give
-// for a hair of that albedo at its roughness β, σa = (ln A / (5.969 − 0.215β + 2.532β² − 10.73β³
-// + 5.574β⁴ + 0.245β⁵))², so a light hair passes much and a dark one little, each its own hue
-fn fibre_transmittance(colour: vec3<f32>) -> vec3<f32> {
+// Chiang & Bitterli 2016's ("A practical and controllable hair and fur model") tie between a
+// hair's albedo A and its absorption at its roughness β: σa = (ln A / d(β))², d(β) = 5.969 −
+// 0.215β + 2.532β² − 10.73β³ + 5.574β⁴ + 0.245β⁵; `fibre_absorption` one way, `fibre_colour` the
+// other (exactly its inverse, A = exp(−√σa · d(β)))
+fn chiang_denominator() -> f32 {
     let b = clamp(draw.material.x, 0.0, 1.0);
     let b2 = b * b;
-    let denominator = 5.969 - 0.215 * b + 2.532 * b2 - 10.73 * b2 * b + 5.574 * b2 * b2 + 0.245 * b2 * b2 * b;
-    let ratio = log(clamp(colour, vec3<f32>(1e-4), vec3<f32>(1.0))) / denominator;
+    return 5.969 - 0.215 * b + 2.532 * b2 - 10.73 * b2 * b + 5.574 * b2 * b2 + 0.245 * b2 * b2 * b;
+}
+fn fibre_absorption(colour: vec3<f32>) -> vec3<f32> {
+    let ratio = log(clamp(colour, vec3<f32>(1e-4), vec3<f32>(1.0))) / chiang_denominator();
+    return ratio * ratio;
+}
+fn fibre_colour(absorption: vec3<f32>) -> vec3<f32> {
+    return exp(-sqrt(max(absorption, vec3<f32>(0.0))) * chiang_denominator());
+}
+
+// one hair fibre's transmittance, crossed once through its middle (two radii), from its colour:
+// the absorption Chiang's inversion gives for a hair of that albedo, so a light hair passes much
+// and a dark one little, each its own hue
+fn fibre_transmittance(colour: vec3<f32>) -> vec3<f32> {
     // (ADR-827) a fibre's absorption is its two melanins', whose spectra tie the channels
     // together (d'Eon et al. 2011, as pbrt holds them): the absorption Chiang's inversion asks of
     // each channel apart, fitted by least squares with neither amount below none. Each channel
     // apart, a red hair's red was hardly absorbed at all (green 7.6 times red, where pheomelanin
     // absorbs it 2.1 times), so light through her hair came out a pure, bright red
-    return exp(-2.0 * melanin_fit(ratio * ratio));
+    return exp(-2.0 * melanin_fit(fibre_absorption(colour)));
 }
 
+// eumelanin's and pheomelanin's absorption a unit of each (d'Eon et al. 2011, as pbrt holds them)
+const EUMELANIN: vec3<f32> = vec3<f32>(0.419, 0.697, 1.37);
+const PHEOMELANIN: vec3<f32> = vec3<f32>(0.187, 0.4, 1.05);
+
 // the absorption `wanted`, channel by channel, as the nearest sum of eumelanin's and pheomelanin's
-// (amounts never below none): their absorption a unit of each, d'Eon et al. 2011
-fn melanin_fit(wanted: vec3<f32>) -> vec3<f32> {
-    let eumelanin = vec3<f32>(0.419, 0.697, 1.37);
-    let pheomelanin = vec3<f32>(0.187, 0.4, 1.05);
-    let eu_eu = dot(eumelanin, eumelanin);
-    let pheo_pheo = dot(pheomelanin, pheomelanin);
-    let eu_pheo = dot(eumelanin, pheomelanin);
-    let eu_wanted = dot(eumelanin, wanted);
-    let pheo_wanted = dot(pheomelanin, wanted);
+// (amounts never below none): the amounts, eumelanin's then pheomelanin's
+fn melanin_amounts(wanted: vec3<f32>) -> vec2<f32> {
+    let eu_eu = dot(EUMELANIN, EUMELANIN);
+    let pheo_pheo = dot(PHEOMELANIN, PHEOMELANIN);
+    let eu_pheo = dot(EUMELANIN, PHEOMELANIN);
+    let eu_wanted = dot(EUMELANIN, wanted);
+    let pheo_wanted = dot(PHEOMELANIN, wanted);
     let determinant = eu_eu * pheo_pheo - eu_pheo * eu_pheo;
     var eu_amount = (eu_wanted * pheo_pheo - pheo_wanted * eu_pheo) / determinant;
     var pheo_amount = (pheo_wanted * eu_eu - eu_wanted * eu_pheo) / determinant;
@@ -3634,7 +3651,51 @@ fn melanin_fit(wanted: vec3<f32>) -> vec3<f32> {
         pheo_amount = 0.0;
         eu_amount = max(eu_wanted / eu_eu, 0.0);
     }
-    return eu_amount * eumelanin + pheo_amount * pheomelanin;
+    return vec2<f32>(eu_amount, pheo_amount);
+}
+fn melanin_fit(wanted: vec3<f32>) -> vec3<f32> {
+    let amounts = melanin_amounts(wanted);
+    return amounts.x * EUMELANIN + amounts.y * PHEOMELANIN;
+}
+
+// ADR-880: a `:fibres` strand's melanin map (bound in the regions map's place) at its own value
+// across (`_STRAND`, the column nearest) and `from_root` (0 at the root … 1 at the tip) down, row
+// 0 the root, rows blended: `[melanin redness dye roughness]`, straight
+fn melanin_texel(strand: f32, from_root: f32) -> vec4<f32> {
+    let size = textureDimensions(regions_texture);
+    let column = min(u32(fract(strand) * f32(size.x)), size.x - 1u);
+    let place = clamp(from_root * f32(size.y) - 0.5, 0.0, f32(size.y) - 1.0);
+    let low = min(u32(floor(place)), size.y - 1u);
+    let high = min(low + 1u, size.y - 1u);
+    let premultiplied = (draw.flags.y & 4096u) != 0u;
+    let first = straight(textureLoad(regions_texture, vec2<u32>(column, low), 0), premultiplied);
+    let second = straight(textureLoad(regions_texture, vec2<u32>(column, high), 0), premultiplied);
+    return mix(first, second, place - f32(low));
+}
+
+// ADR-880: the albedo of a hair of colour `base` whose pigment a melanin map's texel changes, as
+// pbrt, Cycles' Principled Hair and RenderMan's PxrHairColor make hair: its absorption fitted to
+// its two melanins, their total scaled by 4·(r·255/256)² (128: ×1, 0: none, a white hair), the
+// share of it pheomelanin moved by (g·255 − 128) / 127.5 (128: kept), the dye's absorption
+// (`:dye-color` by the same inversion) added b of; what the melanins could not make kept as it
+// was where the melanin is not reduced, so a neutral texel gives `base` back
+fn fibre_pigmented(base: vec3<f32>, texel: vec4<f32>) -> vec3<f32> {
+    let absorption = fibre_absorption(base);
+    let amounts = melanin_amounts(absorption);
+    let kept = absorption - (amounts.x * EUMELANIN + amounts.y * PHEOMELANIN);
+    let total = amounts.x + amounts.y;
+    let scale = texel.x * 255.0 / 256.0;
+    let factor = 4.0 * scale * scale;
+    let melanin = total * factor;
+    let share = select(0.0, amounts.y / max(total, 1e-6), total > 1e-6);
+    let redness = clamp(share + (texel.y * 255.0 - 128.0) / 127.5, 0.0, 1.0);
+    // (the residual fades with less melanin, never grows with more: on dark hair it is mostly the
+    // colour's clamp, and kept whole it tinted a white hair pink)
+    var changed = kept * min(factor, 1.0) + melanin * (1.0 - redness) * EUMELANIN + melanin * redness * PHEOMELANIN;
+    if (draw.fibre_dye.w > 0.5) {
+        changed = changed + texel.z * fibre_absorption(draw.fibre_dye.rgb);
+    }
+    return fibre_colour(changed);
 }
 
 fn hair_gaussian(width: f32, angle: f32) -> f32 {
@@ -3654,7 +3715,8 @@ fn karis_hair(base: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>, to_light: ve
     let roughness = clamp(draw.material.x, 1.0 / 255.0, 1.0);
     // each strand a little rougher or smoother than the next (`_STRAND`, ADR-813; `:roughness-spread`)
     let spread = draw.fibre_cut.y;
-    let width = roughness * roughness * (1.0 - 0.5 * spread + spread * fract(fibre_strand * 7.13));
+    let width = roughness * roughness * fibre_roughness_scale * fibre_roughness_scale
+        * (1.0 - 0.5 * spread + spread * fract(fibre_strand * 7.13));
     let sin_light = clamp(dot(tangent, to_light), -1.0, 1.0);
     let sin_view = clamp(dot(tangent, view), -1.0, 1.0);
     let cos_difference = cos(0.5 * abs(asin(sin_view) - asin(sin_light)));
@@ -4260,6 +4322,12 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         fibre_strand = fragment.curvature;
         fibre_visibility = fragment.visibility;
         let root = clamp(fragment.uv.y, 0.0, 1.0);
+        // its pigment where its melanin map says (ADR-880; texture bit 2048 on a `:fibres` draw)
+        if ((draw.flags.y & 2048u) != 0u) {
+            let pigment = melanin_texel(fibre_strand, 1.0 - root);
+            base = fibre_pigmented(base, pigment);
+            fibre_roughness_scale = exp2((pigment.w * 255.0 - 128.0) / 64.0);
+        }
         let spread = draw.fibre_look.z;
         base = base * (1.0 - spread + 2.0 * spread * fract(fibre_strand)) * mix(1.0, 0.75, root * root);
         // (`uv.y` 1 at the root, 0 at the tip: the last third eases toward the tip)

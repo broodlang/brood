@@ -1528,6 +1528,15 @@ pub struct Material {
     /// within 1 ± half of it; `:absorption` (40 a metre) how fast light dims through hair.
     pub fibre_look: [f32; 4],
     pub fibre_cut: [f32; 4],
+    /// A `:fibres` surface's melanin map (`:melanin-map`, ADR-880): a `:data` texture handle, read
+    /// at (the strand's own value `_STRAND` across, its place from the root down), each texel
+    /// `[melanin redness dye roughness]` changing the material's pigment there
+    /// ([`MELANIN_MAP_NEUTRAL`] changes nothing); none: every strand the material's colour.
+    pub melanin_map: Option<u32>,
+    /// A `:fibres` surface's dye (`:dye-color`, ADR-880): linear [r g b], the colour a hair of
+    /// that dye alone would be, its absorption added where the melanin map's dye channel says;
+    /// none: no dye.
+    pub dye_color: Option<[f32; 3]>,
     /// A skin's expression wrinkles (`:wrinkles`, ADR-817): normal maps laid over its own by eight
     /// zones' masks and weights ([`Wrinkles`]), or none.
     pub wrinkles: Option<Wrinkles>,
@@ -1535,6 +1544,10 @@ pub struct Material {
     /// frame ([`Flush`]), or none.
     pub flush: Option<Flush>,
 }
+
+/// A melanin map's texel that changes nothing (ADR-880): melanin ×1 (128: 4·(r/256)²), no
+/// redness shift (128), no dye (0), roughness ×1 (128: 2^((a − 128)/64)).
+pub const MELANIN_MAP_NEUTRAL: [u8; 4] = [128, 128, 0, 128];
 
 /// How far off her a knit may stand and still let her skin through (ADR-842): 3 mm.
 pub const DEFAULT_KNIT_CONTACT: f32 = 0.003;
@@ -1603,6 +1616,8 @@ impl Default for Material {
             fibre_shadow_keep: DEFAULT_FIBRE_SHADOW_KEEP,
             fibre_look: [1.0, 0.5, 0.2, 0.0],
             fibre_cut: [0.035, 0.3, 40.0, 0.0],
+            melanin_map: None,
+            dye_color: None,
             wrinkles: None,
             flush: None,
         }

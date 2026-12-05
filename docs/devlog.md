@@ -3646,3 +3646,13 @@ first (`nest run --for 6s --scene face`); one after an unknown flag is the progr
 project, where there is no `:main`, the flag is still refused. For womanblend, whose `nest run`
 takes `--scene`, `--character`, `--clothing` and `--hair`. On the desktop only the checks ran; the
 changed `nest_test` case and the two `blsp_dispatch` cases are CI's.
+
+2026-12-05. **A `:fibres` hair's melanin by strand and along it (ADR-880).** `:melanin-map` (a
+`:data` texture, `[melanin redness dye roughness]` a texel, read at the strand's own value across
+and its place from the root down) and `:dye-color` change a strand's pigment the way pbrt, Blender
+and MetaHuman do: the material's colour fitted to eumelanin and pheomelanin, their total scaled,
+their red share moved, a dye's absorption added, back to an albedo by Chiang's inverse, so darker
+roots, bleached tips, balayage, grey hairs and dye come out as plausible hair, its TT and TRT with
+them. The map is bound in the regions map's slot, which hair never has. For strand-hair's bench,
+whose cards bake the same arithmetic. On the desktop only the build, clippy and a naga validation
+of the mesh shader ran; the new `native` and `gpu::tests` cases and the rest are CI's.

@@ -42,8 +42,8 @@ const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Floa
 /// where its hair can be, ADR-827), padded to
 /// the dynamic-offset alignment.
 pub(super) const SCENE_BYTES: u64 = 4352;
-/// The `DrawU` uniform (544 bytes since a skin's flush, ADR-876, which took it past the 512 it
-/// had filled), padded to the dynamic-offset alignment.
+/// The `DrawU` uniform (560 bytes since a `:fibres` surface's dye, ADR-880; past the 512 it had
+/// filled since a skin's flush, ADR-876), padded to the dynamic-offset alignment.
 pub(super) const DRAW_BYTES: u64 = 768;
 /// The sampled textures a fragment of the mesh pipeline reads with a skin's flush map among them
 /// (ADR-876): one over wgpu's baseline of 16, asked of the adapter where it has it
@@ -2542,6 +2542,33 @@ impl MeshGpu {
                     } else {
                         0
                     }
+                    // (on a `:fibres` surface, which never has a regions map, 2048 says its melanin
+                    // map is bound in the regions map's place and 4096 that it was uploaded
+                    // premultiplied, ADR-880)
+                    | if material.fibres
+                        && material
+                            .melanin_map
+                            .is_some_and(|handle| textures.contains_key(&handle))
+                    {
+                        2048
+                    } else {
+                        0
+                    }
+                    | if material.fibres
+                        && material
+                            .melanin_map
+                            .and_then(|handle| textures.get(&handle))
+                            .is_some_and(|texture| {
+                                matches!(
+                                    texture.filter,
+                                    TextureFilter::Smooth | TextureFilter::Coverage | TextureFilter::Colour
+                                )
+                            })
+                    {
+                        4096
+                    } else {
+                        0
+                    }
                     // (and 8192 for a garment, its vertices pushed out of her skin, ADR-839)
                     | if material.garment { 8192 } else { 0 }
                     // (and 16384 for a garment's stretch read from its second UV set, ADR-840)
@@ -3116,7 +3143,14 @@ impl MeshGpu {
                     // no tile: a flat, open texel (the normal map's stand-in is one)
                     let detail = view(draw.material.detail_texture()).unwrap_or(&self.flat);
                     // a skin's regions map (ADR-826): an open texel where none (read only with bit 2048)
-                    let regions = view(draw.material.regions).unwrap_or(&self.white);
+                    // (a `:fibres` surface's melanin map in its place, ADR-880: the stage's sixteen
+                    // sampled textures are all taken, and hair never has a regions map)
+                    let regions = view(if draw.material.fibres {
+                        draw.material.melanin_map
+                    } else {
+                        draw.material.regions
+                    })
+                    .unwrap_or(&self.white);
                     // its wrinkle maps and masks (ADR-817): flat maps and open masks where none
                     let wrinkles = draw.material.wrinkles.as_ref();
                     let compress = view(wrinkles.map(|w| w.compress)).unwrap_or(&self.flat);
@@ -4399,6 +4433,13 @@ pub(super) fn draw_uniform(
             ]));
         }
         _ => bytes.extend(floats_bytes(&[0.0f32; 8])),
+    }
+    // `DrawU::fibre_dye`: a `:fibres` surface's dye colour, w 1 when it has one (ADR-880)
+    match material.dye_color {
+        Some(colour) if material.fibres => {
+            bytes.extend(floats_bytes(&[colour[0], colour[1], colour[2], 1.0]));
+        }
+        _ => bytes.extend(floats_bytes(&[0.0f32; 4])),
     }
     bytes
 }
