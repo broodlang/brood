@@ -351,6 +351,15 @@ A `[:rect row col w h face]` op fills a w×h cell block with the face's backgrou
         &["id"],
         "Window id's current frame painted into memory as the window paints it — the picture map %gui-render-frame returns. Works for a real window and, headless, for a window opened under BROOD_GUI_HEADLESS=paint (the CPU painter's picture) or =gpu (the frame the GPU drew, read back; ADR-798); a plain headless window has no painter, so that errors. Needs --features gui.",
         gui_capture);
+    // The offline path-traced reference (ADR-886): a scene rendered to ground truth, to tune
+    // the painters against and to make stills.
+    primitives.def(
+        "%gui-path-trace",
+        Arity::exact(3),
+        Sig::new(vec![vec_ty, map_ty.union(nil_ty), map_ty.union(nil_ty)], map_ty),
+        &["scene", "assets", "opts"],
+        "Path trace scene — a [:scene x y w h spec] op, as gui/draw takes it — offline to ground truth (ADR-886) and return the toned picture {:width :height :rgba :samples}: the same meshes posed by the same skinning, morphs and contacts, the same camera, lights, ambient and materials as the painters draw, the light carried by a path tracer (GGX and an energy-conserving diffuse, skin under its surface by the painters' diffusion profile, hair as fibres by a Marschner BSDF of the same melanin, eyes through the same cornea) and toned as the GPU painter tones it. assets gives what the scene names by handle, since no window is asked: {:meshes {handle spec} :textures {handle {:width :height :rgba}}}, each mesh spec as gui/mesh takes it and each texture straight-alpha RGBA bytes. opts (every key optional): :samples a pixel (16), :seed (0), :bounces (16), :threads (0: one a core), :hdr a path for the linear light (OpenEXR when it ends .exr, PFM otherwise; premultiplied by coverage, before exposure) and :png a path for the toned picture. The picture's size is the scene op's w and h. Draws on every core until done; a render of n samples is the first n of a longer one with the same seed. Errors on a malformed scene, mesh or texture, or a path that cannot be written.",
+        gui_path_trace);
     primitives.def(
         "%gui-windows",
         Arity::exact(0),
