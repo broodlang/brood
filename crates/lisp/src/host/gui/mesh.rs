@@ -1792,6 +1792,9 @@ impl Default for Gtao {
     }
 }
 
+/// The most `:keep-off` capsules a scene takes (ADR-890).
+pub const KEEP_OFF_MOST: usize = 48;
+
 /// A scene's contact shadows (`:contact-shadows`, ADR-885): every light's march through the
 /// camera's depth view toward it (ADR-818), `reach` metres long, made whether or not the scene
 /// has `:ambient-occlusion` (which turned them on with it, at [`CONTACT_REACH`]). With
@@ -2142,6 +2145,10 @@ pub struct Scene {
     /// The contact shadows' march, if asked for on its own (`:contact-shadows`, ADR-885). The GPU
     /// painter's alone.
     pub contact_shadows: Option<ContactShadows>,
+    /// Capsules its strands are kept out of (`:keep-off`, ADR-890), each `[from to radius]` in the
+    /// world, at most [`KEEP_OFF_MOST`]: a `:strands` or `:fibres` point inside one is drawn on its
+    /// surface. The GPU painter's alone.
+    pub keep_off: Vec<[f32; 7]>,
     /// Shapes seen only in reflections (`:emitters`, ADR-795).
     pub emitters: Vec<Emitter>,
     /// Scales the light before tone mapping.
@@ -6761,6 +6768,7 @@ mod tests {
             ambient_occlusion: None,
             gtao: None,
             contact_shadows: None,
+            keep_off: Vec::new(),
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],
             palettes: vec![],

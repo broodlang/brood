@@ -973,6 +973,10 @@ struct SceneU {
     previous_view_proj: mat4x4<f32>,
     previous_eye: vec4<f32>,
     temporal: vec4<f32>,
+    // ADR-890 (`:keep-off`): x how many capsules its strands are kept out of; each capsule two
+    // of `keep_off`, its one end and its radius, then its other end
+    keep_off_count: vec4<u32>,
+    keep_off: array<vec4<f32>, 96>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -2370,6 +2374,24 @@ struct ClampedStrand {
 fn clamped_strand(centre_given: vec3<f32>, direction_given: vec3<f32>) -> ClampedStrand {
     var centre = centre_given;
     var direction = direction_given;
+    // the scene's `:keep-off` capsules (ADR-890): a point inside one is moved out to its surface
+    // along the way from its axis, its direction laid along the surface there
+    let capsules = min(scene.keep_off_count.x, 48u);
+    for (var index = 0u; index < capsules; index = index + 1u) {
+        let capsule_start = scene.keep_off[index * 2u];
+        let along = scene.keep_off[index * 2u + 1u].xyz - capsule_start.xyz;
+        let share = clamp(dot(centre - capsule_start.xyz, along) / max(dot(along, along), 1e-12), 0.0, 1.0);
+        let away = centre - (capsule_start.xyz + along * share);
+        let apart = dot(away, away);
+        if (apart < capsule_start.w * capsule_start.w && apart > 1e-12) {
+            let outward = away * inverseSqrt(apart);
+            centre = centre + outward * (capsule_start.w - sqrt(apart));
+            let laid = direction - outward * dot(direction, outward);
+            if (dot(laid, laid) >= 1e-8) {
+                direction = normalize(laid);
+            }
+        }
+    }
     let reach = CLAMP_BAND - CLAMP_HOLD;
     let count = min(u32(draw.clamp_info.x + 0.5), 4u);
     for (var index = 0u; index < count; index = index + 1u) {

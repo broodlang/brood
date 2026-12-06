@@ -38,10 +38,12 @@ const HAIR_OPACITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Floa
 pub(super) const HAIR_PYRAMID_LEVELS: u32 = 5;
 const HAIR_PYRAMID_SIDE: u32 = HAIR_OPACITY_SIDE / 2;
 const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-/// The `SceneU` uniform (4128 bytes: each shadow view says where its map is kept, ADR-800, and
-/// where its hair can be, ADR-827), padded to
+/// The `SceneU` uniform (each shadow view says where its map is kept, ADR-800, and where its hair
+/// can be, ADR-827; its `:keep-off` capsules last, ADR-890), padded to
 /// the dynamic-offset alignment.
-pub(super) const SCENE_BYTES: u64 = 4352;
+pub(super) const SCENE_BYTES: u64 = 6144;
+/// The most `:keep-off` capsules a scene's strands are kept out of (ADR-890; `SceneU::keep_off`).
+pub(super) const KEEP_OFF_MOST: usize = crate::host::gui::mesh::KEEP_OFF_MOST;
 /// The `DrawU` uniform (560 bytes since a `:fibres` surface's dye, ADR-880; past the 512 it had
 /// filled since a skin's flush, ADR-876), padded to the dynamic-offset alignment.
 pub(super) const DRAW_BYTES: u64 = 768;
@@ -5226,6 +5228,7 @@ pub(super) fn bare_scene() -> Scene {
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
+        keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0; 4],
         palettes: Vec::new(),
@@ -5528,6 +5531,17 @@ fn scene_words(
         }
         None => words.extend_from_slice(&[0; 24]),
     }
+    // `SceneU::keep_off_count` and `keep_off` (ADR-890): the capsules its strands are kept out of
+    let capsules = &scene.keep_off[..scene.keep_off.len().min(KEEP_OFF_MOST)];
+    words.extend_from_slice(&[capsules.len() as u32, 0, 0, 0]);
+    for capsule in capsules {
+        floats(
+            &mut words,
+            &[capsule[0], capsule[1], capsule[2], capsule[6]],
+        );
+        floats(&mut words, &[capsule[3], capsule[4], capsule[5], 0.0]);
+    }
+    words.resize(words.len() + (KEEP_OFF_MOST - capsules.len()) * 8, 0);
     words
 }
 
