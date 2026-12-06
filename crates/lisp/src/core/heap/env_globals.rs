@@ -93,6 +93,28 @@ impl Heap {
         EnvId::local_gen(idx, self.local_epoch)
     }
 
+    /// A closure's capture frame under the global scope: `names[i]` bound to the i-th of the
+    /// top `names.len()` roots, which are popped. Built whole, in one push: the frame is
+    /// fresh and LOCAL, so none of [`Self::env_define`]'s global or tenured-frame cases can
+    /// apply, and the per-binding dispatch through it was most of a closure's construction
+    /// (`MakeClosure`, on the VM and in native code alike).
+    pub(crate) fn capture_env(&mut self, names: &[Symbol]) -> EnvId {
+        let top = self.roots_len();
+        let first = top - names.len();
+        let vars: EnvVars = names
+            .iter()
+            .enumerate()
+            .map(|(index, &name)| (name, self.root_at(first + index)))
+            .collect();
+        self.truncate_roots(first);
+        let idx = self.local.envs.len();
+        self.local.envs.push(EnvFrame {
+            vars,
+            parent: Some(self.global()),
+        });
+        EnvId::local_gen(idx, self.local_epoch)
+    }
+
     /// Is `sym` bound in a LEXICAL frame of `env`'s chain — a local, not a global? Cold:
     /// an error path names a local callee with it.
     pub(crate) fn is_lexically_bound(&self, env: EnvId, sym: Symbol) -> bool {
