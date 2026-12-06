@@ -422,6 +422,8 @@ pub(super) struct SceneTarget {
     summed: Option<wgpu::TextureView>,
     /// Its skin's scattering light and the passes' targets (ADR-870), while it has `:subsurface`.
     subsurface: Option<super::subsurface::SubsurfaceTarget>,
+    /// Its motion, histories and what it drew last frame (ADR-884), while it has `:temporal`.
+    temporal: Option<super::temporal::TemporalTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -726,6 +728,14 @@ pub(super) struct MeshGpu {
     mesh_layout: wgpu::PipelineLayout,
     /// The scattering passes (ADR-870, `subsurface.rs`), made with them.
     subsurface_passes: Option<super::subsurface::SubsurfacePasses>,
+    /// The colour pipelines that also write each fragment's motion (ADR-884), without and with
+    /// the skin's scattering light; the fibres' front pass that does; and the temporal resolve
+    /// (`temporal.rs`): made the first frame a scene has `:temporal`.
+    moving_colour: Option<ColourPipelines>,
+    scattered_moving_colour: Option<ColourPipelines>,
+    fibre_layout: wgpu::PipelineLayout,
+    fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    temporal_passes: Option<super::temporal::TemporalPasses>,
     /// The local exposure's grid passes (ADR-857, ADR-860) and the bloom's (ADR-860), made the
     /// first frame a scene has the key, so a game without it never compiles them.
     local_passes: Option<LocalExposurePasses>,
@@ -1063,13 +1073,17 @@ pub(super) struct ColourPipelines {
 
 impl ColourPipelines {
     /// `scattered`: for a scene with `:subsurface` (ADR-870), each pipeline writing its skin's
-    /// scattering light into a second target beside its light (`fs_mesh_scattered`).
+    /// scattering light into a second target beside its light (`fs_mesh_scattered`). `moving`:
+    /// for a scene with `:temporal` (ADR-884), each writing its fragments' motion into a third
+    /// (`temporal::VELOCITY_FORMAT`; the second is then no target without `scattered`), but for a
+    /// blended surface, which leaves the motion of what lies behind it, and the hair's depth pass.
     fn new(
         device: &wgpu::Device,
         module: &wgpu::ShaderModule,
         layout: &wgpu::PipelineLayout,
         samples: u32,
         scattered: bool,
+        moving: bool,
     ) -> ColourPipelines {
         let vertex_layout = Some(mesh_vertex_layout());
         // a colour pipeline: its faces, whether it blends, and its fragment entry, depth state and
@@ -1085,14 +1099,28 @@ impl ColourPipelines {
                 blend: blended.then_some(PREMULTIPLIED_OVER),
                 write_mask,
             });
-            let colour_target: &[Option<wgpu::ColorTargetState>] = if scattered {
-                &[target.clone(), target]
-            } else {
-                &[target]
+            let motion_target = Some(wgpu::ColorTargetState {
+                format: super::temporal::VELOCITY_FORMAT,
+                blend: None,
+                write_mask: if blended {
+                    wgpu::ColorWrites::empty()
+                } else {
+                    write_mask
+                },
+            });
+            let colour_target: &[Option<wgpu::ColorTargetState>] = match (scattered, moving) {
+                (false, false) => &[target],
+                (true, false) => &[target.clone(), target],
+                (false, true) => &[target, None, motion_target],
+                (true, true) => &[target.clone(), target, motion_target],
             };
-            let entry = match (scattered, entry) {
-                (true, "fs_mesh") => "fs_mesh_scattered",
-                (true, "fs_hair_front") => "fs_hair_front_scattered",
+            let entry = match (scattered, moving, entry) {
+                (true, false, "fs_mesh") => "fs_mesh_scattered",
+                (true, false, "fs_hair_front") => "fs_hair_front_scattered",
+                (false, true, "fs_mesh") => "fs_mesh_moving",
+                (false, true, "fs_hair_front") => "fs_hair_front_moving",
+                (true, true, "fs_mesh") => "fs_mesh_scattered_moving",
+                (true, true, "fs_hair_front") => "fs_hair_front_scattered_moving",
                 _ => entry,
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1185,6 +1213,64 @@ impl ColourPipelines {
             hair_front,
         }
     }
+}
+
+/// A fibre pass's pipeline (ADR-813, `fibres.rs`): single-sample, against the fibres' own depth,
+/// never writing it; its faces, its fragment `entry`, its depth test and its colour targets.
+#[allow(clippy::too_many_arguments)]
+fn fibre_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    samples: u32,
+    double_sided: bool,
+    entry: &str,
+    depth_compare: wgpu::CompareFunction,
+    targets: &[Option<wgpu::ColorTargetState>],
+) -> wgpu::RenderPipeline {
+    let vertex_layout = Some(mesh_vertex_layout());
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_mesh"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&vertex_layout),
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if double_sided {
+                None
+            } else {
+                Some(wgpu::Face::Back)
+            },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(depth_compare),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[
+                    ("SAMPLES", f64::from(samples)),
+                    ("HAIR_TRIAL", f64::from(hair_trial())),
+                ],
+                ..Default::default()
+            },
+            targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl MeshGpu {
@@ -1433,7 +1519,7 @@ impl MeshGpu {
         });
         let vertex_layout = Some(mesh_vertex_layout());
         // the colour pipelines (ADR-802's hair passes among them)
-        let colour = ColourPipelines::new(device, &module, &layout, samples, false);
+        let colour = ColourPipelines::new(device, &module, &layout, samples, false, false);
         // the fibres' two passes (ADR-813, `fibres.rs`), one-sided and double-sided: single-sample,
         // against the fibres' own depth, never writing it
         let fibre_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1446,67 +1532,28 @@ impl MeshGpu {
             ],
             immediate_size: 0,
         });
-        let make_fibre = |double_sided: bool,
-                          entry: &str,
-                          depth_compare: wgpu::CompareFunction,
-                          target: wgpu::ColorTargetState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&fibre_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_mesh"),
-                    compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertex_layout),
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: if double_sided {
-                        None
-                    } else {
-                        Some(wgpu::Face::Back)
-                    },
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(depth_compare),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[
-                            ("SAMPLES", f64::from(samples)),
-                            ("HAIR_TRIAL", f64::from(hair_trial())),
-                        ],
-                        ..Default::default()
-                    },
-                    targets: &[Some(target)],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         let fibre_layers_pipelines = [false, true].map(|double_sided| {
-            make_fibre(
+            fibre_pipeline(
+                device,
+                &module,
+                &fibre_layout,
+                samples,
                 double_sided,
                 "fs_fibre_layers",
                 wgpu::CompareFunction::Less,
-                super::fibres::transmit_target(),
+                &[Some(super::fibres::transmit_target())],
             )
         });
         let fibre_front_pipelines = [false, true].map(|double_sided| {
-            make_fibre(
+            fibre_pipeline(
+                device,
+                &module,
+                &fibre_layout,
+                samples,
                 double_sided,
                 "fs_fibre_front",
                 wgpu::CompareFunction::LessEqual,
-                super::fibres::accum_target(),
+                &[Some(super::fibres::accum_target())],
             )
         });
         let fibre_full = super::fibres::FibreFullScreen::new(device);
@@ -1919,6 +1966,11 @@ impl MeshGpu {
             no_ring_work,
             colour,
             scattered_colour: None,
+            moving_colour: None,
+            scattered_moving_colour: None,
+            fibre_layout,
+            fibre_front_moving_pipelines: None,
+            temporal_passes: None,
             mesh_module: module,
             mesh_layout: layout,
             subsurface_passes: None,
@@ -2254,6 +2306,7 @@ impl MeshGpu {
             seen: None,
             summed: None,
             subsurface: None,
+            temporal: None,
             local: None,
             bloom: None,
             probes: None,
@@ -2446,7 +2499,32 @@ impl MeshGpu {
             crate::host::gui::scene_positions::watched().filter(|_| self.position_reader.free());
         let mut place_ranges: Vec<Option<(u32, u32)>> =
             vec![None; watched_places.as_ref().map_or(0, Vec::len)];
+        // each scene's motion this frame and what it drew, while it has `:temporal` (ADR-884)
+        let mut motions: Vec<Option<super::temporal::SceneMotion>> = Vec::new();
+        let mut drawn_frames: Vec<Option<super::temporal::DrawnFrame>> = Vec::new();
         for scene in scenes {
+            // a scene with `:temporal` (ADR-884), in a frame without an accumulated still's
+            // rounds: what it drew last frame (kept while its picture's size stays), its jitter and
+            // turn by its frame, and last frame's camera (its own on its first)
+            let scene_index = plans.len();
+            let temporal_now = scene.temporal && scene.accumulate <= 1 && round == 0;
+            let kept = self
+                .targets
+                .get(scene_index)
+                .filter(|target| target.size == scene.pixel_size())
+                .and_then(|target| target.temporal.as_ref())
+                .filter(|_| temporal_now);
+            let last = kept.and_then(|temporal| temporal.drawn.as_ref());
+            let motion = temporal_now.then(|| {
+                let (step, turn) =
+                    super::temporal::jitter(kept.map_or(0, |temporal| temporal.frame));
+                super::temporal::SceneMotion {
+                    previous_view_proj: last.map_or(scene.view_proj, |drawn| drawn.view_proj),
+                    previous_eye: last.map_or(scene.eye, |drawn| drawn.eye),
+                    step,
+                    turn,
+                }
+            });
             let world = scene.draws.iter().fold(None, |bounds, draw| {
                 let more = self
                     .meshes
@@ -2491,11 +2569,13 @@ impl MeshGpu {
                 &emitter_plan(scene),
                 hair,
                 round,
+                motion.as_ref(),
             ));
             shadow_plans.push(shadows);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
             let mut palette_starts = Vec::with_capacity(scene.palettes.len());
+            let scene_palette_base = (palette_floats.len() / 16) as u32;
             for palette in &scene.palettes {
                 palette_starts.push((palette_floats.len() / 16) as u32);
                 // whole matrices only, so its joints' rotations below start where the shader
@@ -2504,6 +2584,29 @@ impl MeshGpu {
                 palette_floats.extend_from_slice(whole);
                 palette_floats.extend(joint_rotation_floats(whole));
             }
+            // with `:temporal` (ADR-884): its palettes kept for the next frame, and last frame's
+            // laid after them, and last frame's morph offsets where they fit, so each draw's place
+            // then is posed from what posed it then
+            let own_palettes = motion
+                .as_ref()
+                .map(|_| palette_floats[scene_palette_base as usize * 16..].to_vec());
+            let previous_palette_base = (palette_floats.len() / 16) as u32;
+            if let Some(drawn) = last {
+                palette_floats.extend_from_slice(&drawn.palette_floats);
+            }
+            let previous_morph_base = last
+                .filter(|drawn| {
+                    !drawn.morph_offsets.is_empty()
+                        && morph_offsets.len() + drawn.morph_offsets.len() <= morph_offset_limit
+                })
+                .map(|drawn| {
+                    let base = (morph_offsets.len() / 32) as u32;
+                    morph_offsets.extend_from_slice(&drawn.morph_offsets);
+                    base
+                });
+            let scene_morph_base = (morph_offsets.len() / 32) as u32;
+            let mut drawn_draws: Vec<super::temporal::DrawnDraw> = Vec::new();
+            let mut draw_motions: Vec<(usize, Vec<u8>)> = Vec::new();
             let mut plan = Vec::new();
             // (each pressed draw's posed range, and the garments carried by a skin, ADR-846: a
             // carried draw's uniform is made again once its carrier's range is known)
@@ -2763,6 +2866,49 @@ impl MeshGpu {
                 bytes.resize(DRAW_BYTES as usize, 0);
                 let at = draw_bytes.len() / DRAW_BYTES as usize;
                 draw_bytes.extend(bytes);
+                // where it was last frame (ADR-884): the draw at its place in last frame's order,
+                // when that drew the same mesh; else where it is (it moves with the camera alone)
+                if motion.is_some() {
+                    let palette_now = (skinned != 0).then_some((palette_start, palette_joints));
+                    let morph_now = morphed.then_some(morph_start);
+                    let previous = last
+                        .and_then(|drawn| drawn.draws.get(drawn_draws.len()))
+                        .filter(|previous| previous.mesh == draw.mesh);
+                    let (model, palette_then, morph_then) = match previous {
+                        Some(previous) => (
+                            previous.model,
+                            previous
+                                .palette
+                                .map(|(start, joints)| (previous_palette_base + start, joints))
+                                .or(palette_now),
+                            // (its morphs then where they were kept; none moved it then: none)
+                            previous.morph.and_then(|start| {
+                                previous_morph_base.map(|base| base + start).or(morph_now)
+                            }),
+                        ),
+                        None => (draw.model, palette_now, morph_now),
+                    };
+                    let (palette_start_then, joints_then) = palette_then.unwrap_or((0, 0));
+                    draw_motions.push((
+                        at,
+                        super::temporal::draw_motion_bytes(
+                            &model,
+                            [
+                                1,
+                                palette_start_then,
+                                joints_then,
+                                morph_then.map_or(0, |start| start + 1),
+                            ],
+                        ),
+                    ));
+                    drawn_draws.push(super::temporal::DrawnDraw {
+                        mesh: draw.mesh,
+                        model: draw.model,
+                        palette: palette_now
+                            .map(|(start, joints)| (start - scene_palette_base, joints)),
+                        morph: morph_now.map(|start| start - scene_morph_base),
+                    });
+                }
                 if pressed
                     && let (Some(carrier), Some(skin_count)) =
                         (material.carried_by, mesh.skin_vertex_count)
@@ -2839,6 +2985,20 @@ impl MeshGpu {
                     _ => {}
                 }
             }
+            // (each draw's place last frame over its uniform's zeros, ADR-884, after the carried
+            // garments' uniforms are made again)
+            for (at, bytes) in draw_motions {
+                let from = at * DRAW_BYTES as usize + super::temporal::DRAW_MOTION_AT;
+                draw_bytes[from..from + bytes.len()].copy_from_slice(&bytes);
+            }
+            drawn_frames.push(motion.as_ref().map(|_| super::temporal::DrawnFrame {
+                view_proj: scene.view_proj,
+                eye: scene.eye,
+                palette_floats: own_palettes.unwrap_or_default(),
+                morph_offsets: morph_offsets[scene_morph_base as usize * 32..].to_vec(),
+                draws: drawn_draws,
+            }));
+            motions.push(motion);
             plans.push(plan);
             pressed_totals.push(pressed_vertices);
         }
@@ -3003,7 +3163,8 @@ impl MeshGpu {
             // its seen light, local exposure and bloom (ADR-860): only while it has a key that
             // reads them, so a scene without costs nothing for them (and their passes are made the
             // first time any scene has one)
-            if scene.local_exposure.is_some() || scene.bloom.is_some() {
+            // (and with `:temporal`, which resolves into it, ADR-884)
+            if scene.local_exposure.is_some() || scene.bloom.is_some() || motions[index].is_some() {
                 if target.seen.is_none() {
                     target.seen = Some(super::finish::light_texture(
                         device,
@@ -3049,6 +3210,7 @@ impl MeshGpu {
                         &self.mesh_layout,
                         self.samples,
                         true,
+                        false,
                     ));
                 }
                 if self.subsurface_passes.is_none() {
@@ -3056,6 +3218,67 @@ impl MeshGpu {
                 }
             } else {
                 target.subsurface = None;
+            }
+            // its motion and histories (ADR-884), and the pipelines and the pass that write and
+            // resolve them, made the first frame any scene has `:temporal`
+            let fibres = plans[index].iter().any(|draw| draw.fibres);
+            match drawn_frames[index].take() {
+                Some(drawn) => {
+                    if target
+                        .temporal
+                        .as_ref()
+                        .is_none_or(|temporal| temporal.size != size)
+                    {
+                        target.temporal = Some(super::temporal::TemporalTarget::new(
+                            device,
+                            size,
+                            self.samples,
+                        ));
+                    }
+                    if let Some(temporal) = target.temporal.as_mut() {
+                        temporal.keep_fibre_velocity(device, fibres);
+                        temporal.drawn = Some(drawn);
+                        temporal.frame += 1;
+                    }
+                    let moving = if scene.subsurface {
+                        &mut self.scattered_moving_colour
+                    } else {
+                        &mut self.moving_colour
+                    };
+                    if moving.is_none() {
+                        *moving = Some(ColourPipelines::new(
+                            device,
+                            &self.mesh_module,
+                            &self.mesh_layout,
+                            self.samples,
+                            scene.subsurface,
+                            true,
+                        ));
+                    }
+                    if fibres && self.fibre_front_moving_pipelines.is_none() {
+                        self.fibre_front_moving_pipelines =
+                            Some([false, true].map(|double_sided| {
+                                fibre_pipeline(
+                                    device,
+                                    &self.mesh_module,
+                                    &self.fibre_layout,
+                                    self.samples,
+                                    double_sided,
+                                    "fs_fibre_front_moving",
+                                    wgpu::CompareFunction::LessEqual,
+                                    &[
+                                        Some(super::fibres::accum_target()),
+                                        Some(super::fibres::accum_target()),
+                                    ],
+                                )
+                            }));
+                    }
+                    if self.temporal_passes.is_none() {
+                        self.temporal_passes =
+                            Some(super::temporal::TemporalPasses::new(device, queue));
+                    }
+                }
+                None => target.temporal = None,
             }
             match (&target.seen, scene.local_exposure) {
                 (Some(seen), Some(_)) => {
@@ -3861,10 +4084,18 @@ impl MeshGpu {
                 .map_or(&self.no_probes, |probes| &probes.buffer);
             // (the pipelines that also write the skin's scattering light, with `:subsurface`)
             let scattering = target.subsurface.as_ref().filter(|_| scene.subsurface);
-            let colour = match (scattering, &self.scattered_colour) {
-                (Some(_), Some(scattered)) => scattered,
-                _ => &self.colour,
-            };
+            // (and that write each fragment's motion, with `:temporal`, ADR-884)
+            let moving = target
+                .temporal
+                .as_ref()
+                .filter(|_| motions[index].is_some());
+            let colour = match (scattering, moving) {
+                (Some(_), Some(_)) => self.scattered_moving_colour.as_ref(),
+                (None, Some(_)) => self.moving_colour.as_ref(),
+                (Some(_), None) => self.scattered_colour.as_ref(),
+                (None, None) => None,
+            }
+            .unwrap_or(&self.colour);
             // (built for each part of the colour pass: the part before a split reads the stand-in at
             // binding 10, since it writes the texture the part after reads, ADR-842)
             let scene_group_over = |behind: &wgpu::TextureView| {
@@ -3978,11 +4209,29 @@ impl MeshGpu {
                             store: wgpu::StoreOp::Store,
                         },
                     });
-                let colour_attachments: Vec<Option<wgpu::RenderPassColorAttachment>> =
-                    match scattering_attachment {
-                        Some(attachment) => vec![light_attachment, Some(attachment)],
-                        None => vec![light_attachment],
-                    };
+                // (and each fragment's motion third, ADR-884: the second then no target without
+                // the skin's light)
+                let motion_attachment = moving.map(|temporal| wgpu::RenderPassColorAttachment {
+                    view: &temporal.velocity,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if first {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                });
+                let mut colour_attachments: Vec<Option<wgpu::RenderPassColorAttachment>> =
+                    vec![light_attachment];
+                if scattering_attachment.is_some() || motion_attachment.is_some() {
+                    colour_attachments.push(scattering_attachment);
+                }
+                if motion_attachment.is_some() {
+                    colour_attachments.push(motion_attachment);
+                }
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(if !split {
                         "scene"
@@ -4084,11 +4333,11 @@ impl MeshGpu {
             // colour pass drew it (its view moved as this round of a still moves it, ADR-869)
             if let (Some(subsurface), Some(passes)) = (scattering, &self.subsurface_passes) {
                 let (width, height) = scene.pixel_size();
-                let view_proj = jittered(
-                    &scene.view_proj,
-                    still_round(round).0,
-                    (width as f32, height as f32),
-                );
+                // (or as this frame of a temporal scene moves it, ADR-884)
+                let step = motions[index]
+                    .as_ref()
+                    .map_or_else(|| still_round(round).0, |motion| motion.step);
+                let view_proj = jittered(&scene.view_proj, step, (width as f32, height as f32));
                 passes.encode(
                     device,
                     queue,
@@ -4200,14 +4449,23 @@ impl MeshGpu {
             // 2. each fibre fragment's depth among its pixel's nearest three, its coverage out
             //    of the pixel's transmittance; then 4. the nearest three shaded: one geometry pass
             //    each, the same draws
+            //    (the front pass of a temporal scene writes the fibres' motion beside, ADR-884)
             let geometry = |encoder: &mut wgpu::CommandEncoder,
                             label: &str,
                             view: &wgpu::TextureView,
                             clear: wgpu::Color,
+                            motion_view: Option<&wgpu::TextureView>,
                             pipelines: &[wgpu::RenderPipeline; 2]| {
+                let mut attachments = vec![colour_attachment(view, wgpu::LoadOp::Clear(clear))];
+                if let Some(motion_view) = motion_view {
+                    attachments.push(colour_attachment(
+                        motion_view,
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    ));
+                }
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(label),
-                    color_attachments: &[colour_attachment(view, wgpu::LoadOp::Clear(clear))],
+                    color_attachments: &attachments,
                     depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load),
                     timestamp_writes: None,
                     occlusion_query_set: None,
@@ -4236,6 +4494,7 @@ impl MeshGpu {
                 "fibre layers",
                 &fibre_target.transmit,
                 wgpu::Color::WHITE,
+                None,
                 &self.fibre_layers_pipelines,
             );
             // 3. the third nearest depth, where a pixel has three
@@ -4253,18 +4512,22 @@ impl MeshGpu {
                 pass.draw(0..3, 0..1);
             }
             // (5., the fibres laid over the scene's light, is its finish pass's, below)
+            let fibre_motion = moving
+                .and_then(|temporal| temporal.fibre_velocity.as_ref())
+                .zip(self.fibre_front_moving_pipelines.as_ref());
             geometry(
                 encoder,
                 "fibre front",
                 &fibre_target.accum,
                 wgpu::Color::TRANSPARENT,
-                &self.fibre_front_pipelines,
+                fibre_motion.map(|(view, _)| view),
+                fibre_motion.map_or(&self.fibre_front_pipelines, |(_, pipelines)| pipelines),
             );
         }
         // each scene's picture finished from its light (ADR-859), its fibres over it; and, with
         // the keys, first what it sees measured into its local exposure's grid and its bloom made
         // from it (ADR-860)
-        for (target, scene) in self.targets.iter().zip(scenes) {
+        for (index, (target, scene)) in self.targets.iter().zip(scenes).enumerate() {
             let fibres = target
                 .fibres
                 .as_ref()
@@ -4275,7 +4538,44 @@ impl MeshGpu {
                 .as_ref()
                 .filter(|_| scene.subsurface)
                 .map(|subsurface| (&subsurface.blurred, &subsurface.resolved));
-            if let Some(seen) = &target.seen {
+            // with `:temporal` (ADR-884): its own seen light by tone-aware weights, resolved into
+            // its history and its seen light, which the bloom, the local exposure and the finish
+            // pass then read in place of its samples, the fibres and the skin's light in it
+            let temporal = target
+                .temporal
+                .as_ref()
+                .zip(motions[index].as_ref())
+                .zip(self.temporal_passes.as_ref())
+                .zip(target.seen.as_ref());
+            if let Some((((temporal, motion), passes), seen)) = temporal {
+                queue.write_buffer(
+                    &temporal.seen_uniform,
+                    0,
+                    &super::finish::uniform_bytes(
+                        [0.0; 4],
+                        [0.0, 0.0, 0.0, if scattered.is_some() { 1.0 } else { 0.0 }],
+                    ),
+                );
+                self.finish.encode_seen(
+                    device,
+                    encoder,
+                    &target.color,
+                    fibres,
+                    scattered,
+                    &temporal.seen_uniform,
+                    &temporal.current,
+                    true,
+                );
+                passes.encode(
+                    device,
+                    queue,
+                    encoder,
+                    temporal,
+                    target.fibres.as_ref().map(|fibres| &fibres.transmit),
+                    motion.shift(),
+                    seen,
+                );
+            } else if let Some(seen) = &target.seen {
                 self.finish.encode_seen(
                     device,
                     encoder,
@@ -4284,8 +4584,10 @@ impl MeshGpu {
                     scattered,
                     &target.finish_uniform,
                     seen,
+                    false,
                 );
             }
+            let resolved = temporal.map(|(_, seen)| seen);
             if let (Some(local), Some(passes)) = (&target.local, &self.local_passes) {
                 passes.encode(encoder, local);
             }
@@ -4320,13 +4622,14 @@ impl MeshGpu {
                 queue,
                 encoder,
                 super::finish::Finishing {
-                    light: &target.color,
-                    fibres,
+                    light: resolved.unwrap_or(&target.color),
+                    fibres: fibres.filter(|_| resolved.is_none()),
                     local: target.local.as_ref().zip(scene.local_exposure),
                     bloom: target.bloom.as_ref().zip(scene.bloom),
                     uniform: &target.finish_uniform,
                     adding,
-                    scattered,
+                    scattered: scattered.filter(|_| resolved.is_none()),
+                    resolved: resolved.is_some(),
                 },
                 into,
             );
@@ -4544,6 +4847,10 @@ pub(super) fn draw_uniform(
         0.0
     };
     bytes.extend(floats_bytes(&[back_scatter, 0.0, 0.0, 0.0]));
+    // `DrawU::previous_model` and `previous` (ADR-884): zeros here, its scene keeping no motion;
+    // `render` writes them over for a scene with `:temporal` (`temporal::draw_motion_bytes`)
+    debug_assert_eq!(bytes.len(), super::temporal::DRAW_MOTION_AT);
+    bytes.extend([0u8; 80]);
     bytes
 }
 
@@ -4724,8 +5031,9 @@ fn scene_uniform(
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
     round: u32,
+    motion: Option<&super::temporal::SceneMotion>,
 ) -> Vec<u8> {
-    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair, round));
+    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair, round, motion));
     bytes.resize(SCENE_BYTES as usize, 0);
     bytes
 }
@@ -4751,6 +5059,7 @@ pub(super) fn bare_scene() -> Scene {
         show: 0,
         accumulate: 1,
         subsurface: false,
+        temporal: false,
         ambient_occlusion: None,
         emitters: Vec::new(),
         background: [0.0; 4],
@@ -4775,9 +5084,26 @@ pub(super) fn scene_uniform_len() -> usize {
         &emitter_plan(&scene),
         None,
         0,
+        None,
     )
     .len()
         * 4
+}
+
+/// [`scene_words`] of `scene` with no shadows, emitters or hair, round 0, with `motion` (ADR-884).
+#[cfg(test)]
+pub(super) fn scene_words_for_tests(
+    scene: &Scene,
+    motion: Option<&super::temporal::SceneMotion>,
+) -> Vec<u32> {
+    scene_words(
+        scene,
+        &shadow_plan(scene, None),
+        &emitter_plan(scene),
+        None,
+        0,
+        motion,
+    )
 }
 
 /// The contact press's passes a diagnostic leaves out (`BROOD_GUI_CONTACT_SKIP`).
@@ -4803,13 +5129,15 @@ fn contact_skips() -> ContactSkips {
 }
 
 /// The words of `scene`'s `SceneU`: its camera, its lights, its ambient and exposure, and the
-/// shadow views `shadows` plans.
+/// shadow views `shadows` plans; with `motion` (`:temporal`, ADR-884) the picture moved and the
+/// soft shadows' taps turned by its frame, not by a still's round, and last frame's camera.
 fn scene_words(
     scene: &Scene,
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
     round: u32,
+    motion: Option<&super::temporal::SceneMotion>,
 ) -> Vec<u32> {
     let mut words: Vec<u32> = Vec::with_capacity(SCENE_BYTES as usize / 4);
     let floats = |words: &mut Vec<u32>, values: &[f32]| {
@@ -4817,7 +5145,9 @@ fn scene_words(
     };
     // (a still's round k moves the picture by part of a pixel and turns the soft shadows' taps,
     // ADR-869: neither at k 0)
-    let (step, turn) = still_round(round);
+    // (a temporal scene's frame moves and turns them the same way, ADR-884)
+    let (step, turn) =
+        motion.map_or_else(|| still_round(round), |motion| (motion.step, motion.turn));
     let (width, height) = scene.pixel_size();
     floats(
         &mut words,
@@ -5001,6 +5331,18 @@ fn scene_words(
     // a still's round (ADR-869): k, and the turn it gives the soft shadows' taps
     // (and whether its skin's light scatters across the screen, ADR-870)
     words.extend_from_slice(&[round, turn.to_bits(), u32::from(scene.subsurface), 0]);
+    // last frame's camera, unjittered, and its eye; this frame's jitter in pixels down, and 1: the
+    // scene keeps its motion (ADR-884); zeros without `:temporal`
+    match motion {
+        Some(motion) => {
+            floats(&mut words, &motion.previous_view_proj);
+            let eye = motion.previous_eye;
+            floats(&mut words, &[eye[0], eye[1], eye[2], 1.0]);
+            let shift = motion.shift();
+            floats(&mut words, &[shift[0], shift[1], 1.0, 0.0]);
+        }
+        None => words.extend_from_slice(&[0; 24]),
+    }
     words
 }
 

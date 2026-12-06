@@ -196,8 +196,8 @@ fn the_mesh_shader_without_the_flush_slot_validates() {
 
 #[test]
 fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_documented() {
-    // ADR-880: `DrawU::fibre_dye` is the uniform's last vec4 but `fibre_scatter` (ADR-882), w 1
-    // only on a `:fibres` surface with a dye
+    // ADR-880: `DrawU::fibre_dye` is the uniform's last vec4 but `fibre_scatter` (ADR-882) and
+    // the draw's place last frame (ADR-884, 80 bytes), w 1 only on a `:fibres` surface with a dye
     use crate::host::gui::mesh::{Draw, MELANIN_MAP_NEUTRAL, Material, Surface};
     let draw_of = |material: Material| Draw {
         loose: None,
@@ -217,7 +217,7 @@ fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_docu
             [0.0; 4],
             None,
         );
-        packed[packed.len() - 32..packed.len() - 16]
+        packed[packed.len() - 112..packed.len() - 96]
             .as_chunks::<4>()
             .0
             .iter()
@@ -541,8 +541,8 @@ fn the_mesh_shader_validates() {
     assert_eq!(read(368), 0.0, "an eye keeps to no clamp planes");
     assert!(MESH_SRC.contains("let own = draw.clamps[which];"));
     assert_eq!(
-        draw_declared, 576,
-        "the eye's fields, then a hair's `:sheen` (ADR-799), `deform` (ADR-805), `loose` (ADR-812), the clamp planes (ADR-813), the wrinkle weights (ADR-817), a hair's look (ADR-825), a skin's flush (ADR-876), a hair's dye (ADR-880), then its back-scatter (ADR-882): within DRAW_BYTES"
+        draw_declared, 656,
+        "the eye's fields, then a hair's `:sheen` (ADR-799), `deform` (ADR-805), `loose` (ADR-812), the clamp planes (ADR-813), the wrinkle weights (ADR-817), a hair's look (ADR-825), a skin's flush (ADR-876), a hair's dye (ADR-880), its back-scatter (ADR-882), then its place last frame (ADR-884): within DRAW_BYTES"
     );
     // a hair surface's `:sheen` last, its fourth float 1 when given; its `:shift` in the
     // strand vector's spare two (ADR-799)
@@ -567,9 +567,9 @@ fn the_mesh_shader_validates() {
         .collect();
     // `sheen`, then the four words of `deform` (ADR-805), the four floats of `loose` (ADR-812), the
     // clamps, the wrinkle weights, a hair's look (ADR-825), a skin's flush (ADR-876) and a hair's
-    // dye (ADR-880) and back-scatter (ADR-882)
+    // dye (ADR-880) and back-scatter (ADR-882), and the draw's place last frame (ADR-884)
     assert_eq!(
-        floats[floats.len() - 64..floats.len() - 60],
+        floats[floats.len() - 84..floats.len() - 80],
         [0.5, 0.25, 0.125, 1.0]
     );
     assert_eq!(
@@ -1066,8 +1066,9 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
             .map(|word| f32::from_le_bytes(*word))
             .collect()
     };
-    // (60 floats from the end: a skin's flush, ADR-876, took eight, a hair's dye, ADR-880, four)
-    let slot = |all: Vec<f32>| -> Vec<f32> { all[all.len() - 60..all.len() - 56].to_vec() };
+    // (84 floats from the end: a skin's flush, ADR-876, took eight, a hair's dye, ADR-880, four,
+    // its back-scatter, ADR-882, four, a draw's place last frame, ADR-884, twenty)
+    let slot = |all: Vec<f32>| -> Vec<f32> { all[all.len() - 84..all.len() - 80].to_vec() };
     // teeth: their surroundings, given
     let teeth = floats(Material {
         surroundings: Some([0.39, 0.14, 0.12]),
@@ -1439,4 +1440,94 @@ fn the_finish_shader_validates_and_its_curve_shows_an_untoned_colour_as_given() 
     assert_eq!(clear.a, 0.5);
     assert!((clear.r / 0.5 - f64::from(finish::untone([1.0; 3])[0])).abs() < 1e-6);
     assert!(clear.r / 0.5 > 7.0, "white is about 7.2 exposed: {clear:?}");
+}
+
+#[test]
+fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads() {
+    // ADR-884: the resolve and the finish pass over light one sample a pixel validate; the mesh
+    // shader's entries for a temporal scene exist, each writing its motion where the colour pass's
+    // pipelines put the velocity target (location 2: after the skin's scattering light), the
+    // fibres' beside their colour sum; the uniforms' new fields where `scene_words` and
+    // `draw_uniform` pack them
+    let capabilities = wgpu::naga::valid::Capabilities::default();
+    validate_wgsl(&temporal::temporal_source(), capabilities);
+    validate_wgsl(&finish::resolved_finish_source(), capabilities);
+    assert!(finish::finish_source().contains("fn fs_seen_weighted("));
+    for wanted in [
+        "fn fs_mesh_moving(",
+        "fn fs_mesh_scattered_moving(",
+        "fn fs_hair_front_moving(",
+        "fn fs_hair_front_scattered_moving(",
+        "fn fs_fibre_front_moving(",
+        "@location(2) motion: vec4<f32>,",
+        "@location(13) previous_clip: vec4<f32>,",
+        "let now = fragment.clip.xy - scene.temporal.xy;",
+        "previous_model: mat4x4<f32>,",
+        "previous_view_proj: mat4x4<f32>,",
+    ] {
+        assert!(MESH_SRC.contains(wanted), "MESH_SRC lacks `{wanted}`");
+    }
+    assert!(
+        temporal::temporal_source().contains("textureLoad(velocity, there, 0)"),
+        "the resolve reads the motion the colour pass writes"
+    );
+    // `previous_model` starts where `draw_uniform` leaves its zeros for it
+    let module = wgpu::naga::front::wgsl::parse_str(MESH_SRC).expect("parses");
+    let mut layouter = wgpu::naga::proc::Layouter::default();
+    layouter.update(module.to_ctx()).expect("lays out");
+    let draw_type = module
+        .types
+        .iter()
+        .find(|(_, ty)| ty.name.as_deref() == Some("DrawU"))
+        .expect("DrawU");
+    let wgpu::naga::TypeInner::Struct { members, .. } = &draw_type.1.inner else {
+        panic!("DrawU is a struct");
+    };
+    let offset = |name: &str| {
+        members
+            .iter()
+            .find(|member| member.name.as_deref() == Some(name))
+            .map(|member| member.offset as usize)
+            .expect("a member")
+    };
+    assert_eq!(offset("previous_model"), temporal::DRAW_MOTION_AT);
+    assert_eq!(offset("previous"), temporal::DRAW_MOTION_AT + 64);
+    let scene_type = module
+        .types
+        .iter()
+        .find(|(_, ty)| ty.name.as_deref() == Some("SceneU"))
+        .expect("SceneU");
+    let wgpu::naga::TypeInner::Struct {
+        members: scene_members,
+        span,
+    } = &scene_type.1.inner
+    else {
+        panic!("SceneU is a struct");
+    };
+    let temporal_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("temporal"))
+        .map(|member| member.offset)
+        .expect("SceneU::temporal");
+    assert_eq!(temporal_at + 16, *span, "SceneU::temporal is its last vec4");
+    // a temporal scene's words end in last frame's camera, its eye and the jitter in pixels down
+    let mut scene = scenes::bare_scene();
+    scene.w = 64.0;
+    scene.h = 64.0;
+    let motion = temporal::SceneMotion {
+        previous_view_proj: [2.0; 16],
+        previous_eye: [1.0, 2.0, 3.0],
+        step: [0.25, 0.125],
+        turn: 7.0,
+    };
+    let words = scenes::scene_words_for_tests(&scene, Some(&motion));
+    let last: Vec<f32> = words[words.len() - 24..]
+        .iter()
+        .map(|word| f32::from_bits(*word))
+        .collect();
+    assert_eq!(last[..16], [2.0; 16]);
+    assert_eq!(last[16..20], [1.0, 2.0, 3.0, 1.0]);
+    assert_eq!(last[20..24], [0.25, -0.125, 1.0, 0.0]);
+    let still = scenes::scene_words_for_tests(&scene, None);
+    assert!(still[still.len() - 24..].iter().all(|word| *word == 0));
 }

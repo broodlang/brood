@@ -862,7 +862,12 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; surfaces' diffuse light scattered across the picture by the skin profile, in place of the table
 ;; by curvature and the diffuse normals by colour: a shadow's edge on skin softened, its red carried
 ;; furthest, never across a silhouette; off by default, refused unless true or false; the GPU
-;; painter's alone, ADR-870), a `:background`
+;; painter's alone, ADR-870), `:temporal true` (its picture resolved over time: each frame moved
+;; by part of a pixel and its soft shadows' taps turned, and mixed into the frames before it where
+;; what it shows was there, found by each surface's motion, so edges, hair and the shadows' grain
+;; settle over about ten frames; a frame then depends on the frames drawn before it, so a still
+;; wants `:accumulate`, which turns it off; off by default, refused unless true or false; the GPU
+;; painter's alone, ADR-884), a `:background`
 ;; ([r g b a], transparent by default), the skeletons' joint
 ;; `:palettes` (16 numbers a joint, or f32 bytes), and the `:draws` — each `{:mesh handle
 ;; :model [16] :palette i :morphs [[target weight] …] :material {…}}`, and on a `:deform` draw
