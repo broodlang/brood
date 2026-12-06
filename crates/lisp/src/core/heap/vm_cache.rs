@@ -786,6 +786,35 @@ impl Heap {
         }
     }
 
+    /// [`Self::vm_global_ic_probe`] for native code: on a hit, the entry's value is copied
+    /// from the table straight into `out` and the answer is true. Returning the 24-byte
+    /// `Value` in an `Option` built it in a stack temporary, its tag-adjacent bytes as two
+    /// overlapping 4-byte stores, which the caller's copy into `out` then re-read across both
+    /// — a load the CPU cannot forward from its stores, so every native global read waited
+    /// for them to retire (`wordcount` +18% wall at an unchanged instruction count,
+    /// `brood_rt_global_ic` 40% of the run's store-forward blocks; 2026-12-06).
+    #[inline]
+    pub fn vm_global_ic_probe_into(
+        &self,
+        site: u32,
+        sym: Symbol,
+        epoch: u64,
+        out: &mut Value,
+    ) -> bool {
+        let table = self.vm_global_ics.borrow();
+        let Some(Some(entry)) = table.get((self.cur_gic_base.get() + site) as usize) else {
+            return false;
+        };
+        if entry.sym != sym || entry.epoch != epoch {
+            return false;
+        }
+        // SAFETY: `entry.value` and `out` are both live, aligned `Value`s, distinct (one is
+        // borrowed from the cache table, the other is the caller's slot); `Value` is `Copy`,
+        // so a bitwise copy is a valid copy of it.
+        unsafe { std::ptr::copy_nonoverlapping(&entry.value, out, 1) };
+        true
+    }
+
     /// Install global-read site `site`'s entry. Same skip rules as
     /// [`Self::vm_call_ic_put`]: out-of-range sites and movable (builder-heap)
     /// values are ignored.
