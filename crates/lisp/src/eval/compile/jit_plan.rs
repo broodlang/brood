@@ -179,7 +179,11 @@ pub(crate) fn jit_spill_reserve(code: &[Inst]) -> usize {
         .iter()
         .filter(|inst| matches!(inst, Inst::MakeClosure { .. }))
         .count();
-    if non_tail_call_count(code) + closure_literals < 1 {
+    // A `try` keeps the entries beneath it for its handler, spilling each that is a handle or
+    // a slot its body rewrites (ADR-891): at most its entry depth, and those are spills the
+    // producer count does not bound (a slot is not a producer).
+    let try_spills = try_entry_depths(code);
+    if non_tail_call_count(code) + closure_literals + try_spills < 1 {
         return 0;
     }
     // Two bounds on the call-result spills, both sound, so the smaller: one per handle
@@ -187,6 +191,7 @@ pub(crate) fn jit_spill_reserve(code: &[Inst]) -> usize {
     producers
         .saturating_sub(1)
         .min(operands_below_safepoints(code))
+        + try_spills
         + max_leader_depth(code)
 }
 
@@ -246,6 +251,30 @@ pub(crate) fn blockarg_spill_window(
 /// what keeps the clamp in one place (KI-64).
 /// `0` without a backend: `jit_lower` (and its `prepass`) do not exist in that build, and
 /// the reserve's contract is that a `--without-jit` build's frames are unchanged.
+/// The operand depths at the chunk's `TryEnter`s, summed: how many entries its `try`s keep for
+/// their handlers (ADR-891). `0` without a backend, as [`max_leader_depth`] is.
+#[cfg(not(feature = "jit"))]
+fn try_entry_depths(_code: &[Inst]) -> usize {
+    0
+}
+
+#[cfg(feature = "jit")]
+fn try_entry_depths(code: &[Inst]) -> usize {
+    if !code
+        .iter()
+        .any(|inst| matches!(inst, Inst::TryEnter { .. }))
+    {
+        return 0;
+    }
+    let (_, depth) = crate::eval::compile::jit_lower::prepass::block_analysis(code, code.len());
+    code.iter()
+        .enumerate()
+        .filter(|(_, inst)| matches!(inst, Inst::TryEnter { .. }))
+        .filter_map(|(ip, _)| depth[ip])
+        .map(|entries| entries.max(0) as usize)
+        .sum()
+}
+
 #[cfg(not(feature = "jit"))]
 fn max_leader_depth(_code: &[Inst]) -> usize {
     0
@@ -520,6 +549,72 @@ fn non_tail_call_count(code: &[Inst]) -> usize {
         .count()
 }
 
+/// One `try` of a chunk (ADR-891): `TryEnter` at `enter`, the body after it up to and
+/// including the `TryExit` at `exit`, a `Jump` past the handler, and the handler at `handler`,
+/// which starts with the caught value in slot `bind_slot`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TryRegion {
+    pub(crate) enter: usize,
+    pub(crate) exit: usize,
+    pub(crate) handler: usize,
+    pub(crate) bind_slot: usize,
+}
+
+impl TryRegion {
+    /// Is `ip` in the body, where an error is this region's to catch? A frame paused there
+    /// (just after a call, the `TryExit` not yet run) is inside it.
+    pub(crate) fn holds(&self, ip: usize) -> bool {
+        ip > self.enter && ip <= self.exit
+    }
+}
+
+/// The `try` regions of `code`, in the order their `TryEnter`s appear (so an enclosing region
+/// comes before the regions inside it). `None` when one is not laid out as the compiler lays a
+/// `try` out (`emit.rs`, ADR-400), which nothing here may then assume.
+pub(crate) fn try_regions(code: &[Inst]) -> Option<Vec<TryRegion>> {
+    code.iter()
+        .enumerate()
+        .filter_map(|(enter, inst)| match inst {
+            Inst::TryEnter { handler, bind_slot } => Some((enter, *handler, *bind_slot)),
+            _ => None,
+        })
+        .map(|(enter, handler, bind_slot)| {
+            let exit = handler.checked_sub(2)?;
+            let laid_out = exit > enter
+                && matches!(code.get(exit), Some(Inst::TryExit))
+                && matches!(code.get(handler - 1), Some(Inst::Jump(_)));
+            laid_out.then_some(TryRegion {
+                enter,
+                exit,
+                handler,
+                bind_slot,
+            })
+        })
+        .collect()
+}
+
+/// May native code run the `try`s of `code` (ADR-891)? Each laid out as the compiler lays
+/// one out, with no self tail call in a body (a back edge out of a region the lowering does
+/// not follow) and no `receive` in the chunk (a park out of native code re-runs the arm from
+/// its first instruction, which a region's effects would then repeat).
+fn tries_lowerable(code: &[Inst], receive_sym: Symbol) -> bool {
+    if !crate::diagnostics::debug_flags::jit_try() {
+        return false;
+    }
+    let Some(regions) = try_regions(code) else {
+        return false;
+    };
+    let receives = code
+        .iter()
+        .any(|inst| matches!(inst, Inst::Call { head: Some(head), .. } if *head == receive_sym));
+    !receives
+        && regions.iter().all(|region| {
+            !code[region.enter + 1..region.exit]
+                .iter()
+                .any(|inst| matches!(inst, Inst::SelfCall { .. }))
+        })
+}
+
 /// True iff every opcode in `code` is in the integer JIT subset — i.e. a backend could lower
 /// this chunk (modulo the handle-spill, which is what the reserve enables).
 ///
@@ -589,8 +684,10 @@ pub(super) fn chunk_in_jit_subset(code: &[Inst]) -> bool {
             |inst| matches!(inst, Inst::Call { head: Some(head), .. } if *head == receive_sym),
         )
         && !only_call_plumbing(code);
+    let tries_ok = || tries_lowerable(code, receive_sym);
     code.iter().all(|inst| match inst {
         Inst::Const(_) => true,
+        Inst::TryEnter { .. } | Inst::TryExit => tries_ok(),
         Inst::Call { head: Some(h), .. } if *h == receive_sym => receive_ok,
         Inst::Call { head: Some(h), .. } if *h == interruptible_sym => false,
         Inst::Global(sym) | Inst::GlobalIc { sym, .. } if *sym == interruptible_sym => false,
