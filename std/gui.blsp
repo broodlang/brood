@@ -839,7 +839,12 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `:sky`/`:ground` ambient (or `:ambient-sh`, below; darkened in folds and corners with
 ;; `:ambient-occlusion {:radius m :strength s}`, or `true` for 3 cm at full strength, which also
 ;; gives each shadowed light contact shadows 3 cm deep and hides reflections behind what stands
-;; within 4 cm, on the GPU painter, ADR-818), an
+;; within 4 cm, on the GPU painter, ADR-818; or by the horizons round each point in the camera's
+;; depth with `:gtao {:radius m :strength s}`, or `true` for `{:radius 0.2 :strength 1}`, in place
+;; of its taps, what it takes given back by the surface's own colour, never a light's; and every
+;; light's contact shadow on its own with `:contact-shadows {:reach m}`, or `true` for 3 cm, which
+;; with `:subsurface` also shades skin by whatever lies on it, a hand on a thigh, the chin over the
+;; neck; both off by default, refused when malformed, the GPU painter's alone, ADR-885), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle

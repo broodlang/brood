@@ -16,8 +16,8 @@ use super::render::Renderer;
 use crate::host::gui::Op;
 use crate::host::gui::gpu::{GpuWindow, hardware_adapters};
 use crate::host::gui::mesh::{
-    AmbientOcclusion, Bloom, Draw, Light, LocalExposure, Material, Mesh, MeshParts, Scene, Shadow,
-    Surface, rasterize,
+    AmbientOcclusion, Bloom, Draw, Gtao, Light, LocalExposure, Material, Mesh, MeshParts, Scene,
+    Shadow, Surface, rasterize,
 };
 
 const SIDE: u32 = 64;
@@ -70,6 +70,8 @@ fn scene() -> Scene {
         subsurface: false,
         temporal: false,
         ambient_occlusion: None,
+        gtao: None,
+        contact_shadows: None,
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
         palettes: vec![],
@@ -1172,6 +1174,142 @@ fn ambient_occlusion_draws_on_the_gpu_as_on_the_cpu() {
             .any(|(cpu, gpu)| (cpu - gpu).abs() > 12)
         {
             failures.push(format!("{name}: GPU {gpu_reds:?} against CPU {cpu_reds:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The grey floor's red across from a box standing on it (ADR-885), seen from straight above at
+/// 64 pixels a metre, at `points` (metres from the box's middle along x, at its middle in z): a
+/// 4 m floor and a box 0.6 m across whose top is 15 cm over it (its sides edge-on from above, so
+/// the depth view holds its top alone, as it would a box's). Each hardware adapter's reds, by name.
+fn floor_beside_a_box(gtao: Option<Gtao>, lit: bool, points: &[f32]) -> Vec<(String, Vec<i32>)> {
+    let side = 256u32;
+    let floor = Arc::new(square(0.0, 2.0));
+    let box_top = Arc::new(square(0.15, 0.3));
+    let material = Material {
+        double_sided: true,
+        specular: 0.0,
+        color: [0.5, 0.5, 0.5, 1.0],
+        ..Material::default()
+    };
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    // x → clip x / 2, z → clip −y / 2, height → depth
+    scene.view_proj = [
+        0.5, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    if lit {
+        // a light straight down and no ambient: what the occlusion must leave alone
+        scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [0.6, 0.6, 0.6])];
+        scene.sky = [0.0; 3];
+        scene.ground = [0.0; 3];
+    } else {
+        scene.lights = vec![];
+        scene.sky = [0.6, 0.6, 0.6];
+        scene.ground = [0.6, 0.6, 0.6];
+    }
+    scene.gtao = gtao;
+    let draw = |mesh: u32| Draw {
+        loose: None,
+        mesh,
+        model: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material: material.clone(),
+    };
+    scene.draws = vec![draw(1), draw(2)];
+    let mut found = Vec::new();
+    for adapter in &hardware_adapters() {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &box_top);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+            .expect("an offscreen frame is never skipped");
+        let pixels = gpu.read_pixels();
+        let reds = points
+            .iter()
+            .map(|x| {
+                let (column, row) = ((128.0 + 64.0 * x) as u32, 128u32);
+                i32::from(pixels[(row * side + column) as usize * 3])
+            })
+            .collect();
+        found.push((name, reds));
+    }
+    found
+}
+
+#[test]
+fn gtao_darkens_the_floor_toward_a_box_and_leaves_the_open_floor_and_the_light_alone_on_the_gpu() {
+    // ADR-885: lit by its ambient alone, the floor beside the box darkens toward the box's foot
+    // (2, 6 and 15 cm out, then 40 cm, at the radius's edge), the open floor 1.3 m out and the
+    // box's own top as without `:gtao`; lit by a light alone, nothing moves: the occlusion is the
+    // ambient's, never a light's
+    if hardware_adapters().is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let points = [-0.32f32, -0.36, -0.45, -0.7, -1.6, 0.0];
+    let gtao = Some(Gtao {
+        radius: 0.4,
+        strength: 1.0,
+    });
+    let without = floor_beside_a_box(None, false, &points);
+    let with = floor_beside_a_box(gtao, false, &points);
+    let lit_without = floor_beside_a_box(None, true, &points);
+    let lit_with = floor_beside_a_box(gtao, true, &points);
+    let mut failures = Vec::new();
+    for (((name, plain), (_, occluded)), ((_, lit_plain), (_, lit_occluded))) in without
+        .iter()
+        .zip(&with)
+        .zip(lit_without.iter().zip(&lit_with))
+    {
+        eprintln!(
+            "{name}: ambient without {plain:?} with {occluded:?}; lit without {lit_plain:?} with {lit_occluded:?}"
+        );
+        let open = plain[4];
+        // without it the floor is the same everywhere it is open to the sky
+        if plain[..5].iter().any(|red| (red - open).abs() > 1) {
+            failures.push(format!("{name}: without :gtao the floor varies {plain:?}"));
+        }
+        // with it: darker toward the box, by a clear margin at its foot (both GPUs 162 169 175
+        // 177 against 177: a grey floor's occlusion there, 0.7 or so, given back to about 0.82 by
+        // its own albedo of 0.5)
+        if !(occluded[0] + 10 < open
+            && occluded[0] <= occluded[1]
+            && occluded[1] <= occluded[2]
+            && occluded[2] <= occluded[3]
+            && occluded[3] <= open + 1)
+        {
+            failures.push(format!(
+                "{name}: not darkening toward the box {occluded:?} (open {open})"
+            ));
+        }
+        // the open floor and the box's top untouched
+        if (occluded[4] - plain[4]).abs() > 2 || (occluded[5] - plain[5]).abs() > 2 {
+            failures.push(format!(
+                "{name}: the open floor or the box's top moved {plain:?} → {occluded:?}"
+            ));
+        }
+        // a light's own light untouched anywhere
+        if lit_plain
+            .iter()
+            .zip(lit_occluded)
+            .any(|(before, after)| (before - after).abs() > 1)
+        {
+            failures.push(format!(
+                "{name}: a light moved {lit_plain:?} → {lit_occluded:?}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -5409,6 +5547,7 @@ const TEMPORAL_FRAMES: usize = 40;
 // grain (each frame's taps turned, as an accumulated still's rounds turn them) falls as the
 // accumulated still's does, its shades stay the once-drawn picture's on average, and once settled
 // one frame hardly differs from the next although each is moved by part of a pixel
+// (on two GPUs: grain 3.0 once, 0.5 after 40 frames; 0.05 apart on average, 4 at most)
 #[test]
 fn a_still_scene_resolved_over_time_settles_its_grain_and_holds_still_on_the_gpu() {
     let side = 128u32;
@@ -5535,7 +5674,7 @@ fn moving_card_frames(side: u32, start: f32, step: f32, pan: f32, temporal: bool
 // ADR-884: a striped card moving 4 px a frame, and a still one under a camera panning 3 px a
 // frame, leave no ghost with `:temporal`: where the card was a few frames before is the
 // background again, and across the card its gaps stay black (2 at most on two GPUs) and its
-// stripes their grey but for a softened edge column (48 short at most): its history was found
+// stripes their grey but for a softened edge column (36 short at most): its history was found
 // where it was, by its motion. (With the motion taken as none the gaps fill with grey, 122 … 181
 // on both GPUs: each pixel's 3 × 3 holds both, so the clip lets the wrong place's history through.)
 #[test]
