@@ -107,6 +107,43 @@ fn the_casters_pyramid_shader_validates() {
 }
 
 #[test]
+fn the_gtao_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built() {
+    // ADR-885: the horizon pass and its blur, apart from the mesh shader's group 0; the colour
+    // pass halves the grid past the same side the passes do, reads it at binding 12, and the
+    // passes' uniform is the size the shader's struct is
+    use super::gtao::{GTAO_SRC, HALF_FROM, UNIFORM_BYTES, grid_side, uniform};
+    validate_wgsl(GTAO_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(MESH_SRC.contains(&format!("const GTAO_HALF_FROM: i32 = {HALF_FROM};")));
+    assert!(
+        MESH_SRC.contains("@group(0) @binding(12) var<storage, read> gtao_visibility: array<f32>;")
+    );
+    assert_eq!(
+        (grid_side(1024), grid_side(1025), grid_side(1920)),
+        (1024, 513, 960)
+    );
+    let identity: [f32; 16] = std::array::from_fn(|index| if index % 5 == 0 { 1.0 } else { 0.0 });
+    let bytes = uniform(&identity, 0.2, 1920).expect("the identity's inverse");
+    assert_eq!(bytes.len() as u64, UNIFORM_BYTES);
+    let float = |at: usize| f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"));
+    assert_eq!(
+        [float(32), float(33), float(34), float(35)],
+        [0.2, 1920.0, 2.0, 960.0]
+    );
+    assert!(
+        uniform(&[0.0; 16], 0.2, 256).is_none(),
+        "no inverse: no pass"
+    );
+    // the multi-bounce is the ambient's alone, before the skin's scattered light is taken from it
+    let bounce = MESH_SRC
+        .find("ambient_left = bounced_occlusion(occlusion, base);")
+        .expect("the bounce by the surface's own colour");
+    let scattered = MESH_SRC
+        .find("scattering = out;")
+        .expect("the scattered light");
+    assert!(bounce < scattered);
+}
+
+#[test]
 fn the_hairs_pyramid_shader_validates_and_the_mesh_shader_reads_it_as_it_is_built() {
     // ADR-879: the hair's opacity maps prefiltered level by level, apart from the mesh shader's
     // group 0; the mesh shader reads the pyramid's levels and the same steps behind the nearest
@@ -179,7 +216,7 @@ fn the_casters_pyramid_texels_read_cover_the_whole_reach() {
             );
         }
     }
-    assert!(MESH_SRC.contains("if (!caster_within_reach(u32(scene.occlusion.w), world)) {"));
+    assert!(MESH_SRC.contains("if (!caster_within_reach(u32(scene.occlusion.w), world, reach)) {"));
 }
 
 /// ADR-876: a device without the slot a skin's flush map takes has the mesh shader with neither
@@ -1101,7 +1138,7 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
             .contains("fn bounced_occlusion(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {")
     );
     assert!(
-        MESH_SRC.contains("if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 0.5) {")
+        MESH_SRC.contains("let not_hair = draw.flags.x != 4u && draw.flags.x != 5u;\n    if (not_hair && draw.sheen.w > 0.5) {")
     );
 }
 
@@ -1276,8 +1313,8 @@ fn a_garments_contact_is_flagged_in_its_drags_fourth_float() {
 fn skin_marches_its_contact_shadow_through_the_casters_view_alone() {
     // ADR-837: on skin the contact march reads the `:contact-caster` view (scene.occlusion.w),
     // under shadowed and unshadowed lights alike; every other surface keeps the camera's own
-    assert!(MESH_SRC.contains("return screen_blocked_in(u32(scene.occlusion.w), world, to_light, CONTACT_REACH, surface_normal, to_eye, light_spread(light, world), CASTER_THICKNESS);"));
-    assert!(MESH_SRC.contains("} else if (marched_on_skin) {\n                    contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view);"));
+    assert!(MESH_SRC.contains("return screen_blocked_in(u32(scene.occlusion.w), world, to_light, reach, surface_normal, to_eye, light_spread(light, world), CASTER_THICKNESS, 0.0);"));
+    assert!(MESH_SRC.contains("} else if (marched_on_skin) {\n                    contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);"));
     // only for a light giving at least a tenth of the brightest light's direct share here
     assert!(
         MESH_SRC
@@ -1296,7 +1333,7 @@ fn a_lights_size_softens_its_contact_shadow() {
     assert!(
         MESH_SRC.contains("return size * 0.5 / max(length(light.position.xyz - world), 0.05);")
     );
-    assert!(MESH_SRC.contains("return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, 0.0, CONTACT_THICKNESS);"));
+    assert!(MESH_SRC.contains("return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, 0.0, CONTACT_THICKNESS, 0.0);"));
     // the geometry: her 1.3 m key 2 m off spreads 0.325; a strap edge 2 mm above the ray 1 cm
     // along it hides 62 % of the softbox, 1 cm along and 5 mm above all of it
     let spread = 1.3_f32 * 0.5 / 2.0;
