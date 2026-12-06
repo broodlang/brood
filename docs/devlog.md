@@ -3819,3 +3819,15 @@ lobe's roughness, under the same Karis fit and occlusions as before. The path tr
 and draws toward it by its light. On the desktop only the build, the parse, shader-validation and
 path-tracer tests and the two GPU tests (a mirror's reflection to the level on Intel and NVIDIA,
 a matte surface's irradiance to the level through the turn) ran; the rest are CI's.
+2026-12-06. **An arm resolves its trace name once; a scalar worker's `throw` interns nothing.**
+`CompiledArm::fn_name_text` holds `fn_name`'s spelling, set where the arm is built, so the three
+places that record a trace frame (the JIT's callback, the VM's two walkers) read it instead of
+looking the symbol up per frame. `brood_rt_i64_throw` interned `"throw"` on every throw to check
+the global still binds the builtin (gdb: one `intern` per `errors-deep` iteration); the symbol is
+interned once. `ab-bench -n 15 --floor --counters` against `c203d7446`: `errors-deep` instructions
+−6.5% (wall −3.8% at load average 8), `errors` and `fib` flat. `make test` 2811/2811.
+
+What is left of `errors-deep` is the loop around the `try`: `loop` is refused by the JIT
+(`[jit-bail] arm=loop reason=chunk-outside-jit-subset`, the `TryEnter`), so every iteration's
+`try`, call and add run on the VM (`exec_chunk` ~14% of instructions). ADR-400 kept arms holding
+`try` off the JIT; lowering it is the next lever, for every hot function with a `try` in it.
