@@ -535,7 +535,7 @@ pub(super) fn emit_checkpoint_reset(
         let offset = b.ins().imul_imm_s(index, STRIDE);
         let roots_base = b.use_var(roots_base_variable);
         let address = b.ins().iadd(roots_base, offset);
-        let tag = b.ins().iconst(types::I8, TAG_INT as i64);
+        let tag = b.ins().iconst(types::I64, TAG_INT as i64);
         let zero = b.ins().iconst(types::I64, 0);
         b.ins().store(MemFlagsData::trusted(), tag, address, 0);
         b.ins().store(
