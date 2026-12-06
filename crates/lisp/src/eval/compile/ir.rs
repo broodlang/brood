@@ -834,6 +834,9 @@ pub struct CompiledArm {
     /// `i64_mark_too_deep`), this is purely diagnostic and set for *any* named
     /// closure.
     pub fn_name: Option<Symbol>,
+    /// `fn_name`'s spelling, resolved when the arm is built: an error records it on every
+    /// frame it unwinds through, where looking the symbol up cost a table read per frame.
+    pub fn_name_text: Option<&'static str>,
     /// The source file this arm's body was read from (via `Heap::form_pos` at
     /// compile time), for error stack traces. `None` for REPL/eval'd code.
     pub src_file: Option<crate::error::SourceFile>,
@@ -977,6 +980,7 @@ impl Default for CompiledArm {
             settled_code: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             capture_names: Box::new([]),
             fn_name: None,
+            fn_name_text: None,
             src_file: None,
             module: None,
             #[cfg(feature = "jit")]

@@ -1789,7 +1789,7 @@ pub(crate) fn attach_vm_trace(e: &mut LispError, cur_arm: &CompiledArm, frames: 
     if !is_contract_arm(cur_arm, contract_module) {
         let (file, pos) = entry_site(frames, frames.len(), contract_module);
         e.push_trace(TraceFrame {
-            name: cur_arm.fn_name.map(value::symbol_name_ref),
+            name: cur_arm.fn_name_text,
             file,
             pos,
         });
@@ -1953,7 +1953,7 @@ pub(crate) fn attach_vm_trace_callers(e: &mut LispError, frames: &[BcFrame]) {
         }
         let (file, pos) = entry_site(frames, k, contract_module);
         e.push_trace(TraceFrame {
-            name: frames[k].arm.fn_name.map(value::symbol_name_ref),
+            name: frames[k].arm.fn_name_text,
             file,
             pos,
         });
