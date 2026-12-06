@@ -473,6 +473,15 @@ fn the_mesh_shader_validates() {
         scenes::SCENE_BYTES
     );
     assert_eq!(scenes::SCENE_BYTES % 256, 0, "a dynamic offset's alignment");
+    // ADR-890: the shader holds two vec4 for each capsule the CPU packs
+    assert!(MESH_SRC.contains(&format!(
+        "keep_off: array<vec4<f32>, {}>",
+        scenes::KEEP_OFF_MOST * 2
+    )));
+    assert!(MESH_SRC.contains(&format!(
+        "min(scene.keep_off_count.x, {}u)",
+        scenes::KEEP_OFF_MOST
+    )));
     assert!(MESH_SRC.contains(&format!("emitters: array<Emitter, {MAX_EMITTERS}>")));
     assert_eq!(MAX_LIGHTS, 8, "the shader's `shaping` holds a light's each");
     assert!(MESH_SRC.contains("var shaping: array<f32, 8>;"));

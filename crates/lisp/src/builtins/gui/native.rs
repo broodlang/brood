@@ -2705,6 +2705,53 @@ fn scene_spec(
         "{:reach metres}",
     )?
     .map(|[reach]| ContactShadows { reach });
+    // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
+    // strands are kept out of. Refused when malformed or too many: hair would pass through a
+    // body without a word
+    let keep_off = match get(map, "keep-off") {
+        None | Some(Value::Nil) => Vec::new(),
+        Some(Value::Vector(capsules_id)) => {
+            let capsules = heap.vector(capsules_id).to_vec();
+            if capsules.len() > crate::host::gui::mesh::KEEP_OFF_MOST {
+                return Err(format!(
+                    "a scene's :keep-off holds at most {} capsules",
+                    crate::host::gui::mesh::KEEP_OFF_MOST
+                ));
+            }
+            let mut read = Vec::with_capacity(capsules.len());
+            for capsule in capsules {
+                let numbers: Vec<f32> = match capsule {
+                    Value::Vector(capsule_id) => heap
+                        .vector(capsule_id)
+                        .iter()
+                        .filter(|item| is_number(**item))
+                        .map(|item| num(*item))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if numbers.len() != 7
+                    || numbers.iter().any(|number| !number.is_finite())
+                    || numbers[6] <= 0.0
+                {
+                    return Err(format!(
+                        "a scene's :keep-off are each [fx fy fz tx ty tz radius], a capsule's ends and its radius, not {}",
+                        crate::syntax::printer::print(heap, capsule)
+                    ));
+                }
+                read.push([
+                    numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5],
+                    numbers[6],
+                ]);
+            }
+            read
+        }
+        Some(other) => {
+            return Err(format!(
+                "a scene's :keep-off is a vector of [fx fy fz tx ty tz radius], not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
     // `:local-exposure {:highlights c :shadows c :detail d :blur b}` (or `true` for the defaults):
     // each pixel's exposure moved by the light round it (ADR-857, `mesh::LocalExposure`); off
     // without it. Refused when malformed: a mistake would tone the whole picture wrongly unseen
@@ -2899,6 +2946,7 @@ fn scene_spec(
         ambient_occlusion,
         gtao,
         contact_shadows,
+        keep_off,
         emitters,
         background,
         palettes,
@@ -6811,6 +6859,17 @@ mod gui_scene_light_tests {
                 .contact_shadows,
             Some(ContactShadows { reach: 0.05 })
         );
+        // `:keep-off` (ADR-890): none unless given; each a capsule's two ends and its radius
+        assert!(keyed("").expect("a scene").keep_off.is_empty());
+        assert_eq!(
+            keyed(":keep-off [[0 1 2 3 4 5 0.5]]")
+                .expect("a scene")
+                .keep_off,
+            vec![[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 0.5]]
+        );
+        assert!(keyed(":keep-off [[0 1 2 3 4 5]]").is_err());
+        assert!(keyed(":keep-off [[0 1 2 3 4 5 0]]").is_err());
+        assert!(keyed(":keep-off 3").is_err());
         for (malformed, says) in [
             (
                 ":gtao {:reach 0.2}",

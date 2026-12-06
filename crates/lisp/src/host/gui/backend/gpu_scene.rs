@@ -72,6 +72,7 @@ fn scene() -> Scene {
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
+        keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
         palettes: vec![],
