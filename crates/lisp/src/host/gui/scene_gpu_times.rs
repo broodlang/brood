@@ -23,6 +23,9 @@ pub struct SceneGpuSample {
     /// The contact compute passes (posing, relax, press and its smoothing, ADR-844), over every
     /// scene timed.
     pub contacts_us: f64,
+    /// The fibres' passes (ADR-813: their depth copy, layers, third depth and front pass), over
+    /// every scene timed (ADR-887).
+    pub fibres_us: f64,
     /// How many scenes were timed (at most `gpu::scene_timer::TIMED_SCENES`).
     pub scenes: u32,
 }
@@ -56,6 +59,7 @@ mod tests {
                 shadow_us: index as f64,
                 scene_us: 0.0,
                 contacts_us: 0.0,
+                fibres_us: 0.0,
                 scenes: 1,
             });
         }

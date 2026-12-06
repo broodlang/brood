@@ -4168,7 +4168,7 @@ pub(in crate::builtins) fn gui_capture(args: &[Value], _: EnvId, heap: &mut Heap
 }
 
 /// `(%gui-path-trace scene assets opts)` — `scene` (a `[:scene x y w h spec]` op) path traced
-/// offline to ground truth (ADR-886, `host::gui::pathtrace`), its meshes and textures given in
+/// offline to ground truth (ADR-887, `host::gui::pathtrace`), its meshes and textures given in
 /// `assets` (`{:meshes {handle spec} :textures {handle {:width :height :rgba}}}`, the specs
 /// `%gui-mesh` and `gui/texture` take), `opts` `{:samples :seed :bounces :threads :hdr :png}`:
 /// the light written to `:hdr` (OpenEXR by a `.exr` name, PFM otherwise) and the toned
@@ -4346,7 +4346,8 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
 
 /// `(%gui-windows)` — the ids of the open windows, oldest first.
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
-/// first, as maps of milliseconds: `:shadow`, `:scene`, and `:scenes` timed.
+/// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887), and
+/// `:scenes` timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -4362,6 +4363,7 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
                 value::kw("contacts"),
                 Value::float(sample.contacts_us / 1000.0),
             ),
+            (value::kw("fibres"), Value::float(sample.fibres_us / 1000.0)),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
     }
