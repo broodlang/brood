@@ -3666,3 +3666,18 @@ through the hair in its baked shade instead of being absorbed, so fair and red h
 side away from the light. Both off by default. For strand-hair's bench. Also: two `gpu::tests`
 expectations ADR-880 left stale (the draw's 560 bytes and its sheen's place) are brought up to date.
 On the desktop only the build, clippy and the three new and changed tests ran; the rest are CI's.
+
+2026-12-06. **A closure's capture frame is built in one push (`Heap::capture_env`).** `MakeClosure`
+on the VM (`exec_chunk`) and in native code (`brood_rt_make_closure`) each built a frame with
+`new_env` and then one `env_define` per capture, and every `env_define` went through the global
+trace check, the global-scope test and the tenured-frame test to push one pair into a frame that
+was fresh and LOCAL by construction. Both now call `capture_env`, which collects the staged roots
+into the frame's `EnvVars` and pushes it once. Measured on whklat, `perf stat -e instructions:u
+-r 5`: `nqueens` 788.8M → 781.6M (−0.9%, a capturing `fn` per `solve` call). `make ab
+BASE=origin/main N=11` and `scripts/ab-bench.sh -n 15 --floor`, pinned cpu2: `nqueens` +0.0%
+(floor 1.4%), `pipeline`, `wordcount`, `sort`, `supervisor` flat; `errors` read −12.5% (floor 0.0%)
+and −14.7% at `--tier 1`, but its instruction count is unchanged (760.3M → 760.4M), so that is
+layout, not this change, and is not claimed. Found while profiling and left for later: a `throw`
+prints its payload into the error's `message` eagerly (`LispError::thrown`), ~6% of `errors` in
+integer formatting, and the error box, message and trace are ~15% in the allocator; a lazy message
+needs care where an error outlives its heap.
