@@ -1511,13 +1511,7 @@ pub unsafe extern "C" fn brood_rt_global(
                 crate::core::value::symbol_name(sym)
             );
         }
-        match crate::eval::compile::jit_resolve_global(&mut *heap, sym) {
-            Ok(v) => {
-                *out = v;
-                status::DONE
-            }
-            Err(miss) => miss,
-        }
+        crate::eval::compile::jit_resolve_global(&mut *heap, sym, &mut *out)
     }
 }
 
@@ -1553,13 +1547,7 @@ pub unsafe extern "C" fn brood_rt_global_ic(
                 site
             );
         }
-        match crate::eval::compile::jit_resolve_global_ic(&mut *heap, sym, site) {
-            Ok(v) => {
-                *out = v;
-                status::DONE
-            }
-            Err(miss) => miss,
-        }
+        crate::eval::compile::jit_resolve_global_ic(&mut *heap, sym, site, &mut *out)
     }
 }
 

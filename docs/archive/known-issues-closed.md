@@ -5,6 +5,40 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-417 — every native global read stalled on store forwarding ✅ fixed 2026-12-06
+
+**Symptom.** The 2026-12-06 Brood column refresh read `wordcount` 55.7 → 67.9 ms (+21.9%) and
+`persistent-map` 62.9 → 66.1 ms against the 2026-11-24 column (`057b0e4c2`). `ab-bench -a` of the
+two binaries: `wordcount` +22.4%, `persistent-map` +9.4%, floors 0.0%. Instruction counts barely
+moved (651.0M → 651.2M for the bisected pair) while cycles rose 23%: `ld_blocks.store_forward`
+5.6M → 8.6M, `cycle_activity.stalls_mem_any` 28.9M → 69.9M, `exe_activity.bound_on_stores`
+doubled. Sampling `ld_blocks.store_forward` put 40% of the blocks in `brood_rt_global_ic`.
+
+**Cause.** `b03617718` (ADR-803's flip) changed `jit_resolve_global_ic` from `Option<Value>` to
+`Result<Value, i64>`. `Value` is `#[repr(C, u8)]` with small payloads (`Bool`, `Sym`, …) in
+bytes 1–7, so LLVM moves those bytes as two overlapping 4-byte pieces: the hit's value went into
+a stack temporary that way, and the copy into `*out` re-read it with a 4-byte load spanning both
+stores, which the CPU cannot forward — every native global read (`n` and `kk` in `wordcount`'s
+loop, a global-headed call's callee) waited for the stores to retire. `BROOD_NO_JIT_CLOSURES=1`
+did not recover it, because the return type changed whatever the flag said.
+
+**Why it survived.** The commit's sweep, and every A/B since, judged by instruction counts, which
+cannot see a stall that adds no instructions. `make ab` against `HEAD` compares a commit with its
+parent, and the regression was one commit; the published column was the first thing measured
+across it.
+
+**Fix.** `Heap::vm_global_ic_probe_into` copies the cache entry straight into the caller's slot
+(`ptr::copy_nonoverlapping`), and `jit_resolve_global{,_ic}` take `out` and answer the status.
+`wordcount` cycles 286.8M → 230.3M, store-forward blocks 9.3M → 6.3M. Not done:
+`brood_rt_call_native_fl` (`answer_or_park`) and `Heap::alloc_vector_from_slice` show the same
+pattern; copying `answer_or_park`'s answer in place measured flat (the value is assembled
+piecewise before it gets there), and the general fix — payloads that do not live in bytes 1–7 —
+changes the JIT's `Value` layout.
+
+**Guard.** None that CI can run: a timing gate on a shared runner cannot see 10 ms, and the
+instruction-count gates are the thing that missed it. By construction: the hit path builds no
+`Value` temporary. The trap is recorded in `docs/benchmarking.md` §7.
+
 ## KI-416 — the checker gave up on a file whose return re-typed non-monotonically ✅ fixed 2026-11-26
 
 **Symptom.** `nest check` on b3d: `b3d-mass.blsp` and `b3d-hair.blsp` each answered `checker gave
