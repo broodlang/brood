@@ -163,6 +163,8 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
     ("host/gui/scene_displacements.rs", "LATEST", Diagnostic),
     ("host/gui/scene_positions.rs", "WATCH", Diagnostic),
     ("host/gui/scene_positions.rs", "LATEST", Diagnostic),
+    // the last `:environment`'s texels, keyed by its bytes' digest and size (ADR-892)
+    ("builtins/gui/native.rs", "LAST_ENVIRONMENT", PureCache),
     // (a test's lock: the GPU tests that read the process-wide read-backs above take turns)
     ("host/gui/backend/gpu_scene.rs", "READBACK_TURN", OneMachine),
     // the offscreen painter's one thread (gui/render-frame, ADR-609): text shaping cannot
