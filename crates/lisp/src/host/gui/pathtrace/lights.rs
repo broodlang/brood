@@ -20,7 +20,9 @@
 //! show only in reflections, are here what they stand for: shapes of that radiance, which light
 //! the scene too, found only by rays a surface scatters (not sampled toward, not seen by the
 //! camera). `:probes` are the GPU painter's stand-in for bounced light, which a path tracer has
-//! of its own: they are not read.
+//! of its own: they are not read. A scene's `:environment` (ADR-892) is the map itself, read
+//! bilinearly as the GPU's level 0 is, and drawn toward by its light: a texel by its luminance
+//! times the solid angle it stands for, then a point within it.
 
 use super::sampling::{UNIFORM_SPHERE_PDF, uniform_cone, uniform_cone_pdf, uniform_sphere};
 use super::vector::{Frame, Vector};
@@ -222,12 +224,132 @@ fn sphere_distance(origin: Vector, direction: Vector, centre: Vector, radius: f3
 /// The scene's ambient as the radiance arriving from every way.
 #[derive(Clone, Debug)]
 pub enum Environment {
-    Hemispheric { sky: Vector, ground: Vector },
+    Hemispheric {
+        sky: Vector,
+        ground: Vector,
+    },
     Harmonic([[f32; 3]; 9]),
+    /// A captured map (`:environment`, ADR-892), drawn toward by its light.
+    Map(Box<MapLight>),
+}
+
+/// A `mesh::Environment` with what drawing toward it by its light takes: each row's share of the
+/// whole and each texel's of its row, as running sums (0 … 1, the last 1).
+#[derive(Clone, Debug)]
+pub struct MapLight {
+    map: crate::host::gui::mesh::Environment,
+    rows: Vec<f32>,
+    columns: Vec<f32>,
+    /// Each texel's share of the whole.
+    shares: Vec<f32>,
+    black: bool,
+}
+
+impl MapLight {
+    fn new(map: &crate::host::gui::mesh::Environment) -> MapLight {
+        let (width, height) = (map.width as usize, map.height as usize);
+        // a texel's weight: its luminance (and a thousandth of the mean, so no texel the
+        // bilinear read lights is never drawn) times the solid angle it stands for
+        let luminance = |column: usize, row: usize| {
+            Vector::from_array(map.texel(column as u32, row as u32)).luminance() * map.intensity
+        };
+        let mean = (0..height)
+            .flat_map(|row| (0..width).map(move |column| (column, row)))
+            .map(|(column, row)| luminance(column, row))
+            .sum::<f32>()
+            / (width * height) as f32;
+        let mut weights = vec![0.0f32; width * height];
+        for row in 0..height {
+            let sine = (PI * (row as f32 + 0.5) / height as f32).sin();
+            for column in 0..width {
+                weights[row * width + column] = (luminance(column, row) + mean * 1e-3) * sine;
+            }
+        }
+        let total: f32 = weights.iter().sum();
+        let black = total.is_nan() || total <= 0.0 || map.intensity == 0.0;
+        let shares: Vec<f32> = weights
+            .iter()
+            .map(|weight| if black { 0.0 } else { weight / total })
+            .collect();
+        let mut rows = Vec::with_capacity(height);
+        let mut columns = Vec::with_capacity(width * height);
+        let mut running = 0.0f32;
+        for row in 0..height {
+            let row_shares = &shares[row * width..(row + 1) * width];
+            let row_total: f32 = row_shares.iter().sum();
+            running += row_total;
+            rows.push(running);
+            let mut along = 0.0f32;
+            for share in row_shares {
+                along += if row_total > 0.0 {
+                    share / row_total
+                } else {
+                    1.0 / width as f32
+                };
+                columns.push(along);
+            }
+        }
+        MapLight {
+            map: map.clone(),
+            rows,
+            columns,
+            shares,
+            black,
+        }
+    }
+
+    /// A direction drawn toward the map's light, and its density over solid angle.
+    fn sample(&self, numbers: [f32; 2]) -> (Vector, f32) {
+        let (width, height) = (self.map.width as usize, self.map.height as usize);
+        let first = |sums: &[f32], number: f32| {
+            sums.partition_point(|sum| *sum <= number)
+                .min(sums.len() - 1)
+        };
+        let row = first(&self.rows, numbers[0] * self.rows[height - 1]);
+        let row_sums = &self.columns[row * width..(row + 1) * width];
+        let column = first(row_sums, numbers[1] * row_sums[width - 1]);
+        // (where within the texel: what each number leaves past the running sum it picked,
+        // stretched to 0 … 1)
+        let below = if row == 0 { 0.0 } else { self.rows[row - 1] };
+        let first_left = ((numbers[0] * self.rows[height - 1] - below) / (self.rows[row] - below))
+            .clamp(0.0, 1.0);
+        let left = if column == 0 {
+            0.0
+        } else {
+            row_sums[column - 1]
+        };
+        let second_left =
+            ((numbers[1] * row_sums[width - 1] - left) / (row_sums[column] - left)).clamp(0.0, 1.0);
+        let u = (column as f32 + first_left) / width as f32;
+        let v = (row as f32 + second_left) / height as f32;
+        let direction = Vector::from_array(
+            self.map
+                .to_world(crate::host::gui::mesh::Environment::map_direction(u, v)),
+        );
+        (direction, self.pdf(direction))
+    }
+
+    /// The density `sample` draws the world's unit `direction` with.
+    fn pdf(&self, direction: Vector) -> f32 {
+        let (width, height) = (self.map.width as usize, self.map.height as usize);
+        let way = self.map.to_map(direction.to_array());
+        let [u, v] = crate::host::gui::mesh::Environment::map_place(way);
+        let column = ((u * width as f32) as usize).min(width - 1);
+        let row = ((v * height as f32) as usize).min(height - 1);
+        let sine = (PI * v).sin();
+        if sine <= 0.0 {
+            return 0.0;
+        }
+        // a texel's share spread evenly over its (u, v), whose solid angle is 2π² sin θ du dv
+        self.shares[row * width + column] * (width * height) as f32 / (2.0 * PI * PI * sine)
+    }
 }
 
 impl Environment {
     pub fn of(scene: &Scene) -> Environment {
+        if let Some(map) = &scene.environment {
+            return Environment::Map(Box::new(MapLight::new(map)));
+        }
         match scene.ambient_sh {
             Some(coefficients) => Environment::Harmonic(coefficients),
             None => Environment::Hemispheric {
@@ -243,6 +365,7 @@ impl Environment {
             Environment::Harmonic(coefficients) => coefficients
                 .iter()
                 .all(|rgb| rgb.iter().all(|value| *value == 0.0)),
+            Environment::Map(map) => map.black,
         }
     }
 
@@ -251,6 +374,9 @@ impl Environment {
         match self {
             Environment::Hemispheric { sky, ground } => {
                 ((*sky + *ground) * 0.5 + (*sky - *ground) * (0.75 * direction.y)).max(Vector::ZERO)
+            }
+            Environment::Map(map) => {
+                Vector::from_array(map.map.radiance_from(direction.to_array()))
             }
             Environment::Harmonic(coefficients) => {
                 let Vector { x, y, z } = direction;
@@ -274,13 +400,21 @@ impl Environment {
         }
     }
 
-    /// A direction drawn toward it (uniformly over the sphere) and its density.
+    /// A direction drawn toward it (uniformly over the sphere; a map by its light) and its
+    /// density.
     pub fn sample(&self, numbers: [f32; 2]) -> (Vector, f32) {
-        (uniform_sphere(numbers), UNIFORM_SPHERE_PDF)
+        match self {
+            Environment::Map(map) => map.sample(numbers),
+            _ => (uniform_sphere(numbers), UNIFORM_SPHERE_PDF),
+        }
     }
 
-    pub fn pdf(&self) -> f32 {
-        UNIFORM_SPHERE_PDF
+    /// The density `sample` draws the unit `direction` with.
+    pub fn pdf(&self, direction: Vector) -> f32 {
+        match self {
+            Environment::Map(map) => map.pdf(direction),
+            _ => UNIFORM_SPHERE_PDF,
+        }
     }
 }
 

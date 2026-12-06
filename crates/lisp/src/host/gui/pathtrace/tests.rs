@@ -86,6 +86,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         ground: [ambient; 3],
         ambient_sh: None,
         probes: None,
+        environment: None,
         exposure: 1.0,
         local_exposure: None,
         bloom: None,
@@ -167,6 +168,105 @@ fn a_white_diffuse_sphere_in_a_white_furnace_comes_out_white() {
     // (about 8000 samples in all: the mean is within a percent; one pixel's 32 within a fifth)
     assert!((mean - 1.0).abs() < 0.01, "the furnace's mean is {mean}");
     assert!(worst < 0.2, "a pixel is {worst} from 1");
+}
+
+/// A `width` × `width / 2` `:environment` whose texel along the map-frame way `way` holds
+/// `radiance(way)` (grey).
+fn environment_of(
+    width: u32,
+    rotation: f32,
+    radiance: impl Fn([f32; 3]) -> f32,
+) -> crate::host::gui::mesh::Environment {
+    use crate::host::gui::mesh::Environment;
+    let height = width / 2;
+    let texels: Vec<f32> = (0..height)
+        .flat_map(|row| (0..width).map(move |column| (column, row)))
+        .flat_map(|(column, row)| {
+            [radiance(Environment::map_direction(
+                (column as f32 + 0.5) / width as f32,
+                (row as f32 + 0.5) / height as f32,
+            )); 3]
+        })
+        .collect();
+    Environment {
+        width,
+        height,
+        digest: *blake3::hash(&bytes_of(&texels)).as_bytes(),
+        radiance: Arc::from(texels),
+        intensity: 1.0,
+        rotation,
+    }
+}
+
+#[test]
+fn a_white_diffuse_sphere_in_a_white_environment_comes_out_white() {
+    // ADR-892: the furnace again, its light a 64 × 32 `:environment` of radiance 1 drawn toward
+    // by its light in place of the sky and ground
+    let material = Material {
+        specular: 0.0,
+        roughness: 1.0,
+        ..Material::default()
+    };
+    let mut scene = sphere_scene(32.0, material, Vec::new(), 0.0);
+    scene.environment = Some(environment_of(64, 0.7, |_| 1.0));
+    let picture = render_sphere(&scene, 32);
+    let (mean, worst, count) = covered_light(&picture);
+    assert!(count > 200, "the sphere covers {count} pixels");
+    assert!((mean - 1.0).abs() < 0.01, "the furnace's mean is {mean}");
+    assert!(worst < 0.2, "a pixel is {worst} from 1");
+}
+
+#[test]
+fn an_environment_is_drawn_toward_by_its_light_with_the_density_it_gives() {
+    // ADR-892: a map dim but for a bright patch, turned: each direction drawn has the density
+    // `pdf` gives it, the density integrates to 1 over the sphere, and the light over the
+    // density drawn that way averages to the map's whole light (its texels by their solid
+    // angles), far nearer than drawing uniformly does with as many samples
+    use super::lights::Environment as Light;
+    let patch = [0.6f32, 0.64, -0.48];
+    let map = environment_of(64, 1.3, |way| {
+        let along = way[0] * patch[0] + way[1] * patch[1] + way[2] * patch[2];
+        0.02 + 40.0 * along.max(0.0).powi(16)
+    });
+    let mut whole = 0.0f64;
+    for row in 0..map.height {
+        let v = (row as f32 + 0.5) / map.height as f32;
+        let angle =
+            (std::f32::consts::TAU / map.width as f32) * (PI / map.height as f32) * (PI * v).sin();
+        for column in 0..map.width {
+            whole += f64::from(map.texel(column, row)[0] * angle);
+        }
+    }
+    let mut scene = sphere_scene(8.0, Material::default(), Vec::new(), 0.0);
+    scene.environment = Some(map);
+    let light = Light::of(&scene);
+    let mut random = Random::new(3, 0);
+    let count = 20_000;
+    let (mut drawn_sum, mut uniform_sum, mut density_sum) = (0.0f64, 0.0f64, 0.0f64);
+    for _ in 0..count {
+        let (direction, pdf) = light.sample(random.pair());
+        assert!(
+            (pdf - light.pdf(direction)).abs() <= 1e-3 * pdf.max(1.0),
+            "drawn with {pdf}, `pdf` says {}",
+            light.pdf(direction)
+        );
+        drawn_sum += f64::from(light.radiance(direction)[0] / pdf);
+        let uniform = uniform_sphere(random.pair());
+        uniform_sum += f64::from(light.radiance(uniform)[0] * 4.0 * PI);
+        density_sum += f64::from(light.pdf(uniform) * 4.0 * PI);
+    }
+    let drawn = drawn_sum / f64::from(count);
+    let uniform = uniform_sum / f64::from(count);
+    let density = density_sum / f64::from(count);
+    assert!(
+        (density - 1.0).abs() < 0.05,
+        "the density integrates to {density}"
+    );
+    assert!(
+        (drawn - whole).abs() < 0.01 * whole,
+        "drawn by its light {drawn}, the whole {whole}"
+    );
+    eprintln!("the whole {whole}: by its light {drawn}, uniformly {uniform}");
 }
 
 #[test]

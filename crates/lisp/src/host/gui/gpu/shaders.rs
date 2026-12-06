@@ -977,6 +977,10 @@ struct SceneU {
     // of `keep_off`, its one end and its radius, then its other end
     keep_off_count: vec4<u32>,
     keep_off: array<vec4<f32>, 96>,
+    // ADR-892 (`:environment`, `environment.rs`): x its intensity, y z the cosine and sine of its
+    // turn about the vertical, w 1 when the scene has one (0: none); its map's width and height
+    environment: vec4<f32>,
+    environment_size: vec4<u32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -1051,6 +1055,14 @@ struct DrawU {
 @group(0) @binding(12) var<storage, read> gtao_visibility: array<f32>;
 // the view's side past which the grid is half its size (`gtao::HALF_FROM`)
 const GTAO_HALF_FROM: i32 = 1024;
+// the scene's captured surroundings (ADR-892, `environment.rs`): the nine SH coefficients of its
+// light in its own frame (a vec4 each), then its prefiltered levels, each half as wide as the one
+// before down to `ENVIRONMENT_NARROWEST` (or the map's own width), row by row, rgb a texel; the
+// header alone without `:environment`. A storage buffer, as the probes are, for the same reason
+@group(0) @binding(13) var<storage, read> environment_map: array<f32>;
+const ENVIRONMENT_LEVELS: u32 = 6u;
+const ENVIRONMENT_HEADER: u32 = 36u;
+const ENVIRONMENT_NARROWEST: u32 = 64u;
 const HAIR_OPACITY_SIDE: f32 = 1024.0;
 const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);
 // ADR-879: the pyramid's levels, and the metres behind the nearest hair its three shares are at
@@ -2963,7 +2975,66 @@ fn hair_light(seen: f32, base: vec3<f32>) -> vec3<f32> {
 struct AmbientLight {
     sh: array<vec4<f32>, 9>,
     harmonic: bool,
+    // the scene's `:environment` (ADR-892): `sh` its coefficients in its own frame, times its
+    // intensity, and its reflections read from its prefiltered levels
+    environment: bool,
 };
+
+// ADR-892: the world's unit `direction` in the environment's own frame (`mesh::Environment::to_map`)
+fn environment_way(direction: vec3<f32>) -> vec3<f32> {
+    let cosine = scene.environment.y;
+    let sine = scene.environment.z;
+    return vec3<f32>(direction.x * cosine - direction.z * sine, direction.y, direction.x * sine + direction.z * cosine);
+}
+
+// the width of the environment's prefiltered level `level` (`environment::level_width`)
+fn environment_level_width(level: u32) -> u32 {
+    let width = scene.environment_size.x;
+    return max(width >> level, min(width, ENVIRONMENT_NARROWEST));
+}
+
+// level `level` read bilinearly at the map-frame unit `way`, across its seam round the vertical
+// and held at its top and bottom rows (`mesh::Environment::radiance_from` at level 0)
+fn environment_bilinear(level: u32, way: vec3<f32>) -> vec3<f32> {
+    var start = ENVIRONMENT_HEADER;
+    for (var below = 0u; below < level; below = below + 1u) {
+        let below_width = environment_level_width(below);
+        start = start + below_width * (below_width / 2u) * 3u;
+    }
+    let width = environment_level_width(level);
+    let height = width / 2u;
+    let u = 0.5 + atan2(way.x, -way.z) / 6.28318531;
+    let v = acos(clamp(way.y, -1.0, 1.0)) / 3.14159265;
+    let x = u * f32(width) - 0.5;
+    let y = clamp(v * f32(height) - 0.5, 0.0, f32(height - 1u));
+    let left = floor(x);
+    let top = floor(y);
+    let across = x - left;
+    let down = y - top;
+    let columns = vec2<u32>(u32(i32(left) + i32(width)) % width, u32(i32(left) + 1 + i32(width)) % width);
+    let rows = vec2<u32>(u32(top), min(u32(top) + 1u, height - 1u));
+    var corners: array<vec3<f32>, 4>;
+    for (var corner = 0u; corner < 4u; corner = corner + 1u) {
+        let at = start + (rows[corner / 2u] * width + columns[corner % 2u]) * 3u;
+        corners[corner] = vec3<f32>(environment_map[at], environment_map[at + 1u], environment_map[at + 2u]);
+    }
+    return mix(mix(corners[0], corners[1], across), mix(corners[2], corners[3], across), down);
+}
+
+// ADR-892: the radiance the environment sends along the world's unit `direction`, gathered by a
+// GGX lobe of `roughness` (its prefiltered levels at roughness k / 5, mixed between the two
+// round it), times its intensity
+fn environment_radiance(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let way = environment_way(direction);
+    let level = clamp(roughness, 0.0, 1.0) * f32(ENVIRONMENT_LEVELS - 1u);
+    let lower = min(u32(floor(level)), ENVIRONMENT_LEVELS - 1u);
+    var radiance = environment_bilinear(lower, way);
+    let between = level - f32(lower);
+    if (between > 0.0 && lower + 1u < ENVIRONMENT_LEVELS) {
+        radiance = mix(radiance, environment_bilinear(lower + 1u, way), between);
+    }
+    return radiance * scene.environment.x;
+}
 
 // `mesh::probe_coefficients`: inside the reach of the scene's probes, the eight round the point
 // moved `bias` along the surface's normal, each by its trilinear share times DDGI's back-face
@@ -2972,6 +3043,16 @@ fn ambient_here(world: vec3<f32>, normal: vec3<f32>) -> AmbientLight {
     var out: AmbientLight;
     out.sh = scene.ambient_sh;
     out.harmonic = scene.params.w > 0.5;
+    out.environment = false;
+    // (the scene's `:environment`, ADR-892: its own coefficients, which the GPU projected from it)
+    if (scene.environment.w > 0.5) {
+        for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
+            let at = coefficient * 4u;
+            out.sh[coefficient] = vec4<f32>(environment_map[at], environment_map[at + 1u], environment_map[at + 2u], 0.0) * scene.environment.x;
+        }
+        out.harmonic = true;
+        out.environment = true;
+    }
     if (scene.probe_spacing.w < 0.5) {
         return out;
     }
@@ -3019,6 +3100,8 @@ fn ambient_here(world: vec3<f32>, normal: vec3<f32>) -> AmbientLight {
         out.sh[coefficient] = sum[coefficient] / max(total, 1e-6);
     }
     out.harmonic = true;
+    // (inside the probes' reach they stand in for the environment too, its reflections as well)
+    out.environment = false;
     return out;
 }
 
@@ -3043,6 +3126,10 @@ fn sh_irradiance(sh: array<vec4<f32>, 9>, normal: vec3<f32>) -> vec3<f32> {
 
 // the CPU's `ambient`, from the light the fragment stands in (`ambient_here`)
 fn ambient(here: AmbientLight, normal: vec3<f32>) -> vec3<f32> {
+    if (here.environment) {
+        // (the environment's coefficients are in its own frame, ADR-892)
+        return sh_irradiance(here.sh, environment_way(normal));
+    }
     if (here.harmonic) {
         return sh_irradiance(here.sh, normal);
     }
@@ -3124,8 +3211,12 @@ fn sh_radiance(sh: array<vec4<f32>, 9>, direction: vec3<f32>, exponent: f32) -> 
 }
 
 // `mesh::ambient_radiance`, from the light the fragment stands in (`ambient_here`): where its
-// probes light it, the rough reflections show the room round it too
-fn ambient_radiance(here: AmbientLight, direction: vec3<f32>, exponent: f32) -> vec3<f32> {
+// probes light it, the rough reflections show the room round it too; under the scene's
+// `:environment` the environment itself, prefiltered by the lobe's roughness (ADR-892)
+fn ambient_radiance(here: AmbientLight, direction: vec3<f32>, exponent: f32, roughness: f32) -> vec3<f32> {
+    if (here.environment) {
+        return environment_radiance(direction, roughness);
+    }
     if (here.harmonic) {
         return sh_radiance(here.sh, direction, exponent);
     }
@@ -4355,7 +4446,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let open = weight * kept * reflection_open * specular_occlusion(normal_dot_view, occlusion, roughness);
         let fit = environment_brdf(roughness, normal_dot_view);
         let surrounding = open * (reflectance * fit.x + min(50.0 * reflectance, 1.0) * fit.y);
-        out = out + ambient_radiance(here, reflected, lobe) * surrounding;
+        out = out + ambient_radiance(here, reflected, lobe, roughness) * surrounding;
         let mirrored = open * fresnel(reflectance, normal_dot_view);
         let spread = lobe_spread(lobe, reflection_turn);
         for (var index = 0u; index < emitter_count; index = index + 1u) {

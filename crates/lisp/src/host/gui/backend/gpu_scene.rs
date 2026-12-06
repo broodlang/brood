@@ -62,6 +62,7 @@ fn scene() -> Scene {
         ground: [0.1, 0.1, 0.1],
         ambient_sh: None,
         probes: None,
+        environment: None,
         exposure: 1.0,
         local_exposure: None,
         bloom: None,
@@ -5764,5 +5765,239 @@ fn a_moving_scene_resolved_over_time_leaves_no_ghost_on_the_gpu() {
         }
     }
     eprintln!("checked {checked} case(s) on the GPU(s)");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A `width` × `width / 2` `:environment` whose texel looking along the map-frame unit way `way`
+/// (at its middle) holds `radiance(way)`, turned `rotation` about the vertical.
+fn environment_of(
+    width: u32,
+    rotation: f32,
+    radiance: impl Fn([f32; 3]) -> [f32; 3],
+) -> crate::host::gui::mesh::Environment {
+    let height = width / 2;
+    let texels: Vec<f32> = (0..height)
+        .flat_map(|row| (0..width).map(move |column| (column, row)))
+        .flat_map(|(column, row)| {
+            radiance(crate::host::gui::mesh::Environment::map_direction(
+                (column as f32 + 0.5) / width as f32,
+                (row as f32 + 0.5) / height as f32,
+            ))
+        })
+        .collect();
+    crate::host::gui::mesh::Environment {
+        width,
+        height,
+        digest: *blake3::hash(&bytes_of(&texels)).as_bytes(),
+        radiance: Arc::from(texels),
+        intensity: 1.0,
+        rotation,
+    }
+}
+
+/// `environment`'s light as nine SH coefficients in the world's frame (`:ambient-sh`'s basis),
+/// summed over its texels by the solid angle each stands for: what the GPU's projection, made
+/// in the map's own frame and read through its turn, must light a surface as.
+fn environment_sh(environment: &crate::host::gui::mesh::Environment) -> [[f32; 3]; 9] {
+    let (width, height) = (environment.width, environment.height);
+    let mut sums = [[0.0f32; 3]; 9];
+    for row in 0..height {
+        let v = (row as f32 + 0.5) / height as f32;
+        let angle = (std::f32::consts::TAU / width as f32)
+            * (std::f32::consts::PI / height as f32)
+            * (std::f32::consts::PI * v).sin();
+        for column in 0..width {
+            let way = crate::host::gui::mesh::Environment::map_direction(
+                (column as f32 + 0.5) / width as f32,
+                v,
+            );
+            let [x, y, z] = environment.to_world(way);
+            let basis = [
+                0.282_095,
+                0.488_603 * y,
+                0.488_603 * z,
+                0.488_603 * x,
+                1.092_548 * x * y,
+                1.092_548 * y * z,
+                0.315_392 * (3.0 * z * z - 1.0),
+                1.092_548 * x * z,
+                0.546_274 * (x * x - y * y),
+            ];
+            let light = environment.texel(column, row);
+            for (coefficient, weight) in basis.iter().enumerate() {
+                for channel in 0..3 {
+                    sums[coefficient][channel] +=
+                        light[channel] * environment.intensity * weight * angle;
+                }
+            }
+        }
+    }
+    sums
+}
+
+/// A flat square `half` metres each way about the origin at height 0 whose shading normal is
+/// the unit `normal` everywhere.
+fn square_facing(half: f32, normal: [f32; 3]) -> Mesh {
+    let corners = [[-half, half], [half, half], [half, -half], [-half, -half]];
+    let positions: Vec<f32> = corners.iter().flat_map(|[x, z]| [*x, 0.0, *z]).collect();
+    let normals: Vec<f32> = (0..4).flat_map(|_| normal).collect();
+    let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+        .iter()
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&normals),
+        indices,
+        ..MeshParts::default()
+    })
+    .expect("a whole square")
+}
+
+#[test]
+fn a_mirror_reflects_the_environment_where_it_lies_turned_by_its_rotation_on_the_gpu() {
+    // ADR-892: a black mirror floor (F0 1, roughness 0) under a 64 × 32 environment that is a
+    // grey 0.6 within 25° of one way and 0.05 everywhere else, seen from far off at 45°. Its
+    // middle shows the patch exactly where the reflection meets it, through the environment's
+    // `:rotation` counter-clockwise seen from above, at Karis's fit of its light (Intel RPL-S and
+    // RTX 5060 alike: 214 where it shows the patch, 59 where not, as foretold to the level)
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let patch_way = [
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+        0.0,
+    ];
+    let patch = |way: [f32; 3]| {
+        let along = way[0] * patch_way[0] + way[1] * patch_way[1] + way[2] * patch_way[2];
+        [if along > 25.0f32.to_radians().cos() {
+            0.6
+        } else {
+            0.05
+        }; 3]
+    };
+    let mirror = Material {
+        color: [0.0, 0.0, 0.0, 1.0],
+        roughness: 0.0,
+        specular: 1.0 / crate::host::gui::mesh::SPECULAR_TO_F0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let seen = |rotation: f32, eye: [f32; 3]| {
+        let mut scene = from_above(side);
+        scene.sky = [0.0; 3];
+        scene.ground = [0.0; 3];
+        scene.eye = eye;
+        scene.environment = Some(environment_of(64, rotation, patch));
+        scene.draws = vec![flat_draw(1, mirror.clone(), 0.0)];
+        scene
+    };
+    let far = 1000.0;
+    // (each: the turn, where the eye is, whether the patch is what the middle shows)
+    let cases = [
+        // seen from −x the reflection leaves up and toward +x, where the patch lies
+        (0.0, [-far, far, 0.0], true),
+        // the environment turned half round: the patch is behind the eye
+        (std::f32::consts::PI, [-far, far, 0.0], false),
+        // … and seen from +x it is in front again
+        (std::f32::consts::PI, [far, far, 0.0], true),
+        // a quarter turn counter-clockwise from above takes the patch from +x to −z
+        (std::f32::consts::FRAC_PI_2, [0.0, far, far], true),
+        (std::f32::consts::FRAC_PI_2, [-far, far, 0.0], false),
+        (-std::f32::consts::FRAC_PI_2, [0.0, far, far], false),
+    ];
+    let scenes: Vec<Scene> = cases
+        .iter()
+        .map(|(rotation, eye, _)| seen(*rotation, *eye))
+        .collect();
+    let [scale, bias] =
+        crate::host::gui::mesh::environment_brdf(0.0, std::f32::consts::FRAC_1_SQRT_2);
+    let fit = scale + bias;
+    let (bright, dim) = (shown_grey(0.6 * fit), shown_grey(0.05 * fit));
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor)], &scenes) {
+        for ((rotation, eye, shows_patch), pixels) in cases.iter().zip(&pictures) {
+            let middle = grey_at(pixels, side, side / 2, side / 2);
+            let green = i32::from(pixels[((side / 2) * side + side / 2) as usize * 3 + 1]);
+            let wanted = if *shows_patch { bright } else { dim };
+            eprintln!(
+                "{name}: turned {rotation:.3}, eye {eye:?}: the middle {middle} (foretold {wanted})"
+            );
+            if (middle - wanted).abs() > 3 || green != middle {
+                failures.push(format!(
+                    "{name}: turned {rotation}, eye {eye:?}: the middle {middle} (green {green}), not {wanted}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_matte_surface_takes_the_environments_irradiance_through_its_rotation_on_the_gpu() {
+    // ADR-892: a grey matte surface whose normal leans toward +x and −z, under an environment
+    // brightest toward +x and a little toward −z, turned 0 and 1 radian about the vertical: it
+    // shows the irradiance of the nine coefficients the GPU projects, as the same scene under
+    // `:ambient-sh` of the environment's own projection in the world's frame shows it, and as
+    // `sh_irradiance` foretells it, each to two levels (Intel RPL-S and RTX 5060: 188 and 178, all
+    // three to the level); the turn moves it
+    let side = 64u32;
+    let leaning = {
+        let length = (1.0f32 + 1.0 + 0.25).sqrt();
+        [1.0 / length, 1.0 / length, -0.5 / length]
+    };
+    let surface = Arc::new(square_facing(4.0, leaning));
+    let light = |way: [f32; 3]| [0.15 + 0.9 * way[0].max(0.0) + 0.4 * (-way[2]).max(0.0); 3];
+    let matte = Material {
+        color: [FLOOR_ALBEDO, FLOOR_ALBEDO, FLOOR_ALBEDO, 1.0],
+        specular: 0.0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let mut scenes = Vec::new();
+    let mut foretold = Vec::new();
+    let rotations = [0.0f32, 1.0];
+    for rotation in rotations {
+        let environment = environment_of(64, rotation, light);
+        let coefficients = environment_sh(&environment);
+        let mut lit = from_above(side);
+        lit.sky = [0.0; 3];
+        lit.ground = [0.0; 3];
+        lit.environment = Some(environment);
+        lit.draws = vec![flat_draw(1, matte.clone(), 0.0)];
+        let mut harmonic = lit.clone();
+        harmonic.environment = None;
+        harmonic.ambient_sh = Some(coefficients);
+        scenes.push(lit);
+        scenes.push(harmonic);
+        foretold.push(shown_grey(
+            FLOOR_ALBEDO * crate::host::gui::mesh::sh_irradiance(&coefficients, leaning)[0],
+        ));
+    }
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &surface)], &scenes) {
+        let middle = |pixels: &Vec<u8>| grey_at(pixels, side, side / 2, side / 2);
+        let mut shown = Vec::new();
+        for (index, rotation) in rotations.iter().enumerate() {
+            let (lit, harmonic) = (
+                middle(&pictures[index * 2]),
+                middle(&pictures[index * 2 + 1]),
+            );
+            eprintln!(
+                "{name}: turned {rotation}: the environment {lit}, its :ambient-sh {harmonic}, foretold {}",
+                foretold[index]
+            );
+            if (lit - harmonic).abs() > 2 || (lit - foretold[index]).abs() > 2 {
+                failures.push(format!(
+                    "{name}: turned {rotation}: the environment {lit}, its :ambient-sh {harmonic}, foretold {}",
+                    foretold[index]
+                ));
+            }
+            shown.push(lit);
+        }
+        if (shown[0] - shown[1]).abs() < 8 {
+            failures.push(format!("{name}: the turn moved nothing {shown:?}"));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

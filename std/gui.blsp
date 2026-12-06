@@ -993,6 +993,22 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; game bakes the light ahead (this minute's and the next's) and moves `:mix` every frame, so its
 ;; bounced light changes continuously; the mix is a uniform, and each grid goes to the card only
 ;; when its numbers change.
+;; CAPTURED SURROUNDINGS (ADR-892): `:environment {:width w :height h :rgb bytes :intensity i
+;; :rotation radians}` is an equirectangular HDR map of the light arriving from every way, the
+;; scene's whole ambient in place of :sky/:ground and `:ambient-sh` (refused beside any of them):
+;; `:width` a power of two 16 … 2048, `:height` half of it, `:rgb` its texels as little-endian
+;; f32 bytes, linear, three a texel, row by row from straight up to straight down, the middle
+;; column looking along −z and a quarter of the way right of it along +x, so a room's panorama
+;; reads as it was taken; `:intensity` (1) scales it and `:rotation` (0) turns it about the
+;; vertical, counter-clockwise seen from above. Every surface's diffuse ambient (and a cloth's
+;; sheen, a `:fibres` strand's sky) is its irradiance, nine SH coefficients the GPU projects from
+;; it; every reflection of the surroundings reads it prefiltered by the lobe's roughness (six
+;; levels, a mirror's the map itself), under the same occlusion as before. A `:probes` grid
+;; still stands in for it, diffuse and reflections alike, inside its reach. The card makes it
+;; once, the first frame it is drawn, and keeps it while the same bytes come; read a .hdr or
+;; .exr file into the bytes in Brood (no decoder is built in). It is not drawn where nothing is
+;; (`:background` is). Refused when malformed. The GPU painter's and gui/path-trace's (which
+;; draws rays toward it by its light); the CPU painter draws :sky/:ground.
 ;;
 ;; REFLECTIONS (ADR-795). Every surface but :hair and :strands reflects its surroundings, a
 ;; specular lobe at a time: the ambient light's radiance along the reflection of the view (the

@@ -1827,6 +1827,158 @@ fn probes_spec(
     }))
 }
 
+/// The last `:environment`'s texels read from its bytes (ADR-892), by their digest and size: a
+/// game hands the same bytes frame after frame, and 24 MB read and checked each frame would cost
+/// more than the frame.
+type EnvironmentTexels = ([u8; 32], u32, u32, std::sync::Arc<[f32]>);
+static LAST_ENVIRONMENT: std::sync::Mutex<Option<EnvironmentTexels>> = std::sync::Mutex::new(None);
+
+/// A scene's `:environment {:width w :height h :rgb bytes :intensity i :rotation radians}` read
+/// (ADR-892): an equirectangular map `width` a power of two 16 … 2048 wide and half as high,
+/// `:rgb` its texels as little-endian f32 bytes, three a texel, row by row from straight up,
+/// each finite and 0 or more; `:intensity` (1) scales it and `:rotation` (0) turns it about the
+/// vertical. Absent or nil: none. Anything malformed is refused, naming the key and what it
+/// takes: a map read wrongly would light the whole scene wrongly without a word.
+fn environment_spec(
+    heap: &Heap,
+    given: Option<Value>,
+    num: &dyn Fn(Value) -> f32,
+) -> Result<Option<crate::host::gui::mesh::Environment>, String> {
+    use crate::host::gui::mesh::{Environment, MAX_ENVIRONMENT_WIDTH, MIN_ENVIRONMENT_WIDTH};
+    const SHAPE: &str = "{:width w :height h :rgb f32-bytes :intensity i :rotation radians}";
+    let settings = match given {
+        None | Some(Value::Nil) => return Ok(None),
+        Some(Value::Map(settings)) => settings,
+        Some(other) => {
+            return Err(format!(
+                ":environment is {SHAPE}, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
+    for (item_key, _) in heap.map_entries(settings) {
+        let name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        if !["width", "height", "rgb", "intensity", "rotation"].contains(&name) {
+            return Err(format!(
+                ":environment has no {}; it takes :width :height :rgb :intensity :rotation",
+                crate::syntax::printer::print(heap, item_key)
+            ));
+        }
+    }
+    let get = |key: &str| heap.map_get(settings, value::kw(key));
+    let shown = |item: Option<Value>| {
+        item.map_or("absent".to_string(), |item| {
+            crate::syntax::printer::print(heap, item)
+        })
+    };
+    let width = match get("width") {
+        Some(Value::Int(width))
+            if (i64::from(MIN_ENVIRONMENT_WIDTH)..=i64::from(MAX_ENVIRONMENT_WIDTH))
+                .contains(&width)
+                && (width as u64).is_power_of_two() =>
+        {
+            width as u32
+        }
+        other => {
+            return Err(format!(
+                ":environment :width is a power of two {MIN_ENVIRONMENT_WIDTH} … \
+                 {MAX_ENVIRONMENT_WIDTH}, not {}",
+                shown(other)
+            ));
+        }
+    };
+    let height = match get("height") {
+        Some(Value::Int(height)) if height == i64::from(width / 2) => width / 2,
+        other => {
+            return Err(format!(
+                ":environment :height is half its :width ({}), not {}",
+                width / 2,
+                shown(other)
+            ));
+        }
+    };
+    let wanted = width as usize * height as usize * 3;
+    let blob = match get("rgb") {
+        Some(Value::Bytes(id)) if heap.bytes(id).len() == wanted * 4 => heap.bytes(id),
+        Some(Value::Bytes(id)) => {
+            return Err(format!(
+                ":environment :rgb is {width} × {height} × 3 = {wanted} f32 numbers ({} bytes), \
+                 not {} bytes",
+                wanted * 4,
+                heap.bytes(id).len()
+            ));
+        }
+        other => {
+            return Err(format!(
+                ":environment :rgb is {width} × {height} × 3 = {wanted} numbers as little-endian \
+                 f32 bytes, not {}",
+                shown(other)
+            ));
+        }
+    };
+    let number = |key: &str, default: f32, low: f32, top: f32, what: &str| match get(key) {
+        None => Ok(default),
+        Some(item)
+            if matches!(
+                item,
+                Value::Int(_) | Value::Float(_) | Value::Ratio(_) | Value::Decimal(_)
+            ) && num(item).is_finite()
+                && (low..=top).contains(&num(item)) =>
+        {
+            Ok(num(item))
+        }
+        Some(item) => Err(format!(
+            ":environment :{key} is {what}, not {}",
+            crate::syntax::printer::print(heap, item)
+        )),
+    };
+    let intensity = number("intensity", 1.0, 0.0, 1.0e6, "a number 0 … 1000000")?;
+    let rotation = number("rotation", 0.0, -1.0e3, 1.0e3, "an angle in radians")?;
+    let digest = blob.digest();
+    let mut last = LAST_ENVIRONMENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let radiance = match last.as_ref() {
+        Some((kept, kept_width, kept_height, texels))
+            if *kept == digest && (*kept_width, *kept_height) == (width, height) =>
+        {
+            texels.clone()
+        }
+        _ => {
+            let texels: Vec<f32> = blob
+                .as_bytes()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| f32::from_le_bytes(*word))
+                .collect();
+            if let Some(at) = texels
+                .iter()
+                .position(|number| !number.is_finite() || *number < 0.0)
+            {
+                return Err(format!(
+                    ":environment :rgb's number {at} is not a finite number 0 or more ({})",
+                    texels[at]
+                ));
+            }
+            let texels: std::sync::Arc<[f32]> = std::sync::Arc::from(texels);
+            *last = Some((digest, width, height, texels.clone()));
+            texels
+        }
+    };
+    Ok(Some(Environment {
+        width,
+        height,
+        radiance,
+        digest,
+        intensity,
+        rotation,
+    }))
+}
+
 /// The most times `:accumulate` draws a still (ADR-869).
 const MAX_ACCUMULATE: i64 = 256;
 
@@ -1835,7 +1987,9 @@ const MAX_ACCUMULATE: i64 = 256;
 /// `:lights` (up to `MAX_LIGHTS`, each directional, point or spot — [`light_spec`], ADR-788),
 /// `:sky` / `:ground [r g b]` (the ambient from above and below) or `:ambient-sh` (nine
 /// `[r g b]` spherical-harmonic coefficients, ADR-793), `:probes` (a grid of such coefficients
-/// that lights a room by where a surface stands, ADR-861 — [`probes_spec`]), `:exposure`, `:background
+/// that lights a room by where a surface stands, ADR-861 — [`probes_spec`]), `:environment` (an
+/// equirectangular HDR map, the scene's whole ambient, ADR-892 — [`environment_spec`]),
+/// `:exposure`, `:background
 /// [r g b a]` (0 … 1, transparent by default), `:ambient-occlusion {:radius m :strength s}`
 /// (or `true`: folds and corners darken the ambient light — off by default), `:local-exposure
 /// {:highlights c :shadows c :detail d :blur b}` (or `true`: each pixel's exposure moved by the
@@ -1851,7 +2005,7 @@ const MAX_ACCUMULATE: i64 = 256;
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
 /// wrong shape keeps its default and a draw without a mesh handle is dropped — except the
-/// lights, `:ambient-sh`, `:probes`, and a material's `:cast-shadow`, `:lobes`, `:scatter` and `:detail`
+/// lights, `:ambient-sh`, `:probes`, `:environment`, and a material's `:cast-shadow`, `:lobes`, `:scatter` and `:detail`
 /// keys (ADR-797) and its `:eye` (ADR-796), where a mistake would light the scene wrongly
 /// without a word: those are
 /// refused (`Err`, which `%gui-draw` raises).
@@ -2656,6 +2810,19 @@ fn scene_spec(
     // room (ADR-861). Refused when malformed, as `:ambient-sh` is: a mistake would light the room
     // wrongly without a word
     let probes = probes_spec(heap, get(map, "probes"), num)?;
+    // `:environment {:width :height :rgb :intensity :rotation}`: the captured surroundings, the
+    // scene's whole ambient (ADR-892). Refused when malformed, and beside another ambient: which
+    // of the two lit the scene would be a guess
+    let environment = environment_spec(heap, get(map, "environment"), num)?;
+    if environment.is_some() {
+        for other in ["sky", "ground", "ambient-sh"] {
+            if !matches!(get(map, other), None | Some(Value::Nil)) {
+                return Err(format!(
+                    ":environment is the scene's ambient; it takes no :{other} beside it"
+                ));
+            }
+        }
+    }
     // `:ambient-occlusion {:radius metres :strength 0 … 1}` (or `true` for the defaults): the
     // ambient light darkened in folds and corners (`mesh::ambient_occlusion`); off without it
     let ambient_occlusion = match get(map, "ambient-occlusion") {
@@ -2936,6 +3103,7 @@ fn scene_spec(
         ground: three(get(map, "ground"), [0.1, 0.08, 0.06]),
         ambient_sh,
         probes,
+        environment,
         exposure,
         local_exposure,
         bloom,
@@ -7021,6 +7189,95 @@ mod gui_scene_light_tests {
         assert_eq!(from_bytes.reach, [-1.0, -1.0, -1.0, 4.0, 4.0, 4.0]);
         assert_eq!(keyed("").expect("a scene").probes, None);
         assert_eq!(keyed(":probes nil").expect("a scene").probes, None);
+    }
+
+    #[test]
+    fn an_environment_is_read_as_given_and_refused_when_malformed() {
+        // ADR-892: a 16 × 8 map's f32 bytes read texel for texel, `:intensity` 1 and `:rotation`
+        // 0 when not given; none without the key; anything else refused, naming what it takes
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let texels: Vec<f32> = (0..16 * 8 * 3).map(|index| index as f32 * 0.25).collect();
+        let bytes = f32_bytes_literal(&texels);
+        let read = keyed(&format!(
+            ":environment {{:width 16 :height 8 :rgb {bytes}}}"
+        ))
+        .expect("a scene")
+        .environment
+        .expect("its environment");
+        assert_eq!((read.width, read.height), (16, 8));
+        assert_eq!(&*read.radiance, texels.as_slice());
+        assert_eq!((read.intensity, read.rotation), (1.0, 0.0));
+        assert_eq!(read.texel(1, 0), [0.75, 1.0, 1.25]);
+        let turned = keyed(&format!(
+            ":environment {{:width 16 :height 8 :rgb {bytes} :intensity 2.5 :rotation -1.5}}"
+        ))
+        .expect("a scene")
+        .environment
+        .expect("its environment");
+        assert_eq!((turned.intensity, turned.rotation), (2.5, -1.5));
+        assert!(
+            std::sync::Arc::ptr_eq(&read.radiance, &turned.radiance),
+            "the same bytes are read once"
+        );
+        assert_eq!(keyed("").expect("a scene").environment, None);
+        assert_eq!(
+            keyed(":environment nil").expect("a scene").environment,
+            None
+        );
+        let negative = f32_bytes_literal(&[vec![1.0f32; 7], vec![-1.0], vec![1.0; 376]].concat());
+        let short = f32_bytes_literal(&texels[..300]);
+        for (malformed, says) in [
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {bytes}}} :sky [1 1 1]"),
+                "it takes no :sky beside it".to_string(),
+            ),
+            (
+                format!(
+                    ":environment {{:width 16 :height 8 :rgb {bytes}}} :ambient-sh [{}]",
+                    "[1 1 1] ".repeat(9)
+                ),
+                "it takes no :ambient-sh beside it".to_string(),
+            ),
+            (
+                format!(":environment {{:width 24 :height 12 :rgb {bytes}}}"),
+                ":width is a power of two 16 … 2048, not 24".to_string(),
+            ),
+            (
+                format!(":environment {{:width 4096 :height 2048 :rgb {bytes}}}"),
+                ":width is a power of two 16 … 2048, not 4096".to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 16 :rgb {bytes}}}"),
+                ":height is half its :width (8), not 16".to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {short}}}"),
+                "= 384 f32 numbers (1536 bytes), not 1200 bytes".to_string(),
+            ),
+            (
+                ":environment {:width 16 :height 8 :rgb [1 2 3]}".to_string(),
+                ":rgb is 16 × 8 × 3 = 384 numbers as little-endian f32 bytes".to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {negative}}}"),
+                ":rgb's number 7 is not a finite number 0 or more (-1)".to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {bytes} :intensity -1}}"),
+                ":intensity is a number 0 … 1000000, not -1".to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {bytes} :turn 1}}"),
+                "has no :turn; it takes :width :height :rgb :intensity :rotation".to_string(),
+            ),
+            (
+                ":environment true".to_string(),
+                ":environment is {:width w :height h :rgb f32-bytes".to_string(),
+            ),
+        ] {
+            let error = keyed(&malformed).expect_err(&malformed);
+            assert!(error.contains(&says), "{malformed}: {error}");
+        }
     }
 
     #[test]

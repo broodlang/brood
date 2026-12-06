@@ -1913,6 +1913,144 @@ impl Probes {
     }
 }
 
+/// The widest `:environment` a scene takes, in texels (ADR-892): 2048 × 1024 of three f32s is
+/// 24 MB, and its prefiltered levels and box chain 67 MB on the card.
+pub const MAX_ENVIRONMENT_WIDTH: u32 = 2048;
+/// The narrowest: below it the rough levels have nothing left to blur.
+pub const MIN_ENVIRONMENT_WIDTH: u32 = 16;
+
+/// A scene's captured surroundings (`:environment`, ADR-892): an equirectangular map of the
+/// radiance arriving from every way, linear RGB, `width` × `height` texels (`width` a power of
+/// two, `height` half of it), row by row from straight up (row 0) to straight down, three f32s
+/// a texel. The map's middle column looks along −z and a quarter of the way right of it along
+/// +x, so a picture of a room seen from inside reads as it was taken (`map_direction`). It is the
+/// scene's ambient: every surface's diffuse ambient is its irradiance (nine SH coefficients the
+/// GPU projects from it, `:ambient-sh`'s basis), and every reflection of the surroundings reads it
+/// prefiltered by roughness, in place of `:sky`/`:ground`/`:ambient-sh`; a `:probes` grid still
+/// stands in for it inside its reach (ADR-861). `intensity` scales it, `rotation` turns it about
+/// the vertical axis (radians, counter-clockwise seen from above). `digest` is the BLAKE3 hash of
+/// its bytes, by which the card knows it has it already. The GPU painter's and the path tracer's;
+/// the CPU painter (frozen, ADR-818) draws `:sky`/`:ground`.
+#[derive(Clone)]
+pub struct Environment {
+    pub width: u32,
+    pub height: u32,
+    pub radiance: Arc<[f32]>,
+    pub digest: [u8; 32],
+    pub intensity: f32,
+    pub rotation: f32,
+}
+
+impl PartialEq for Environment {
+    fn eq(&self, other: &Environment) -> bool {
+        (
+            self.width,
+            self.height,
+            self.digest,
+            self.intensity,
+            self.rotation,
+        ) == (
+            other.width,
+            other.height,
+            other.digest,
+            other.intensity,
+            other.rotation,
+        )
+    }
+}
+
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // (not its texels: a scene's Debug would be megabytes)
+        formatter
+            .debug_struct("Environment")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("intensity", &self.intensity)
+            .field("rotation", &self.rotation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Environment {
+    /// The unit direction, in the map's own frame, of the point `u` of the way across and `v`
+    /// of the way down (each 0 … 1): `u` ½ is −z, ¾ is +x; `v` 0 straight up.
+    pub fn map_direction(u: f32, v: f32) -> [f32; 3] {
+        let around = std::f32::consts::TAU * (u - 0.5);
+        let down = std::f32::consts::PI * v;
+        [
+            down.sin() * around.sin(),
+            down.cos(),
+            -down.sin() * around.cos(),
+        ]
+    }
+
+    /// Where in the map (`u`, `v`, each 0 … 1) the map-frame unit `direction` is.
+    pub fn map_place(direction: [f32; 3]) -> [f32; 2] {
+        let around = direction[0].atan2(-direction[2]);
+        [
+            0.5 + around / std::f32::consts::TAU,
+            direction[1].clamp(-1.0, 1.0).acos() / std::f32::consts::PI,
+        ]
+    }
+
+    /// The world direction a map-frame one stands for, turned by `rotation` about +y.
+    pub fn to_world(&self, direction: [f32; 3]) -> [f32; 3] {
+        let (sine, cosine) = self.rotation.sin_cos();
+        [
+            direction[0] * cosine + direction[2] * sine,
+            direction[1],
+            -direction[0] * sine + direction[2] * cosine,
+        ]
+    }
+
+    /// The map-frame direction a world one is: `to_world`'s inverse.
+    pub fn to_map(&self, direction: [f32; 3]) -> [f32; 3] {
+        let (sine, cosine) = self.rotation.sin_cos();
+        [
+            direction[0] * cosine - direction[2] * sine,
+            direction[1],
+            direction[0] * sine + direction[2] * cosine,
+        ]
+    }
+
+    /// Texel `column`, `row`'s radiance as given (before `intensity`).
+    pub fn texel(&self, column: u32, row: u32) -> [f32; 3] {
+        let at = (row as usize * self.width as usize + column as usize) * 3;
+        [
+            self.radiance[at],
+            self.radiance[at + 1],
+            self.radiance[at + 2],
+        ]
+    }
+
+    /// The radiance arriving from the world's unit `direction`, times `intensity`: the map read
+    /// bilinearly, across its seam round the vertical and held at its top and bottom rows, as the
+    /// shader reads its level 0.
+    pub fn radiance_from(&self, direction: [f32; 3]) -> [f32; 3] {
+        let [u, v] = Environment::map_place(self.to_map(direction));
+        let x = u * self.width as f32 - 0.5;
+        let y = (v * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let (left, top) = (x.floor(), y.floor());
+        let (across, down) = (x - left, y - top);
+        let column = |offset: f32| (left + offset).rem_euclid(self.width as f32) as u32;
+        let row = |offset: f32| ((top + offset) as u32).min(self.height - 1);
+        let mut out = [0.0f32; 3];
+        for (column_offset, row_offset, share) in [
+            (0.0, 0.0, (1.0 - across) * (1.0 - down)),
+            (1.0, 0.0, across * (1.0 - down)),
+            (0.0, 1.0, (1.0 - across) * down),
+            (1.0, 1.0, across * down),
+        ] {
+            let texel = self.texel(column(column_offset), row(row_offset));
+            for channel in 0..3 {
+                out[channel] += texel[channel] * share * self.intensity;
+            }
+        }
+        out
+    }
+}
+
 /// The nine coefficients of the light at `world` on a surface facing the unit `normal`, from a
 /// probe grid (ADR-861), or `None` outside its reach (the scene's ambient lights it). The point
 /// is moved `bias` along the normal; each of the eight probes of the cell round it is weighted
@@ -2137,6 +2275,10 @@ pub struct Scene {
     /// The bounced light that varies over a room (`:probes`, ADR-861): inside its reach the
     /// ambient comes from it in place of `ambient_sh` (or `sky`/`ground`). The GPU painter's alone.
     pub probes: Option<Probes>,
+    /// Its captured surroundings (`:environment`, ADR-892), in place of `sky`/`ground` and
+    /// `ambient_sh` for the diffuse ambient and every reflection; `probes` still stand in for it
+    /// inside their reach. The GPU painter's and the path tracer's.
+    pub environment: Option<Environment>,
     /// The ambient occlusion, if any (`:ambient-occlusion`).
     pub ambient_occlusion: Option<AmbientOcclusion>,
     /// The ground-truth ambient occlusion, if any (`:gtao`, ADR-885): where given it stands in
@@ -6758,6 +6900,7 @@ mod tests {
             ground: [0.1, 0.1, 0.1],
             ambient_sh: None,
             probes: None,
+            environment: None,
             exposure: 1.0,
             local_exposure: None,
             bloom: None,
