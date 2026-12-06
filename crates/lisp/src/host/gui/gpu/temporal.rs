@@ -16,11 +16,12 @@
 //!   the distances the history kept round where it was, within `DEPTH_SLACK` of itself: else the
 //!   point was hidden or off the picture, and the history is not used (a disocclusion). Hair is
 //!   not tested so: its distance is not in the depth the test reads, and the clip below does it.
-//! - **What it may be.** The history is clipped toward the box the frame's own 3 × 3 spans in
-//!   YCoCg (its mean ± `CLIP_GAMMA` deviations, within its extremes: Salvi's variance clip, the
-//!   clip toward the box's centre as INSIDE's), so a colour the neighbourhood cannot show (a ghost
-//!   of what moved away, light that changed) is pulled back to one it can.
-//! - **How much.** The clipped history keeps `HISTORY_WEIGHT` (0.9) of the result, the frame's
+//! - **What it may be.** The history is clamped to the box the frame's own 3 × 3 spans in
+//!   YCoCg (its mean ± `CLIP_GAMMA` deviations, within its extremes: Salvi's variance box, widened
+//!   to hold the pixel's own colour, each channel clamped by itself), so a colour the
+//!   neighbourhood cannot show (a ghost of what moved away, light that changed) is pulled back
+//!   to one it can.
+//! - **How much.** The clamped history keeps `HISTORY_WEIGHT` (0.9) of the result, the frame's
 //!   own light the rest: the pixel's own jittered sample, unfiltered, so a still subject settles
 //!   on the picture an accumulated still of the same steps gives (a Gaussian rebuilt from the
 //!   3 × 3, σ ≈ 0.47 px, softened her against it). All of this in
@@ -49,7 +50,7 @@ const HISTORY_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub(super) const JITTER_PHASES: u32 = 8;
 /// The history's share of a pixel's result, where it was there to be used.
 pub(super) const HISTORY_WEIGHT: f32 = 0.9;
-/// How many deviations of its 3 × 3 the box the history is clipped to spans each way.
+/// How many deviations of its 3 × 3 the box the history is clamped to spans each way.
 const CLIP_GAMMA: f32 = 1.0;
 /// How far, as a share of itself, a surface's distance last frame may lie from the nearest and
 /// farthest the history kept round where it was and still count as having been there.
@@ -162,17 +163,6 @@ fn history_at(uv: vec2<f32>) -> vec4<f32> {
     return max(sum / max(total, 1e-6), vec4<f32>(0.0));
 }
 
-// `colour` pulled along the line to `centre` until it lies within the box `centre ± extent`
-fn clipped(colour: vec4<f32>, centre: vec4<f32>, extent: vec4<f32>) -> vec4<f32> {
-    let offset = colour - centre;
-    let units = abs(offset) / max(extent, vec4<f32>(1e-5));
-    let most = max(max(units.x, units.y), max(units.z, units.w));
-    if (most > 1.0) {
-        return centre + offset / most;
-    }
-    return colour;
-}
-
 struct Resolved {
     @location(0) history: vec4<f32>,
     @location(1) distance: f32,
@@ -264,14 +254,19 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
     if (keep > 0.0) {
         let mean = first / 9.0;
         let deviation = sqrt(max(second / 9.0 - mean * mean, vec4<f32>(0.0)));
-        let box_low = max(mean - CLIP_GAMMA * deviation, lowest);
-        let box_high = min(mean + CLIP_GAMMA * deviation, highest);
+        // (the box always holds the pixel's own colour: one deviation round the 3 × 3's mean
+        // leaves out a pixel that stands apart from its neighbours, a pore, a lash a pixel wide,
+        // whose history is that pore or lash. And the history is clamped channel by channel, not
+        // pulled along the line to the box's centre: a channel the 3 × 3 holds nearly constant,
+        // a skin's chroma, its coverage, has a box of almost no width, the history a jitter's
+        // phase away lay several widths outside it, and the pull scaled every channel by that
+        // one's excess. A still face's history was then the 3 × 3's mean each frame: her pores
+        // soft, her lashes broken into dots, two frames three apart 0.47 of a level different;
+        // clamped, 0.08, and her eyes as an accumulated still draws them)
+        let box_low = min(max(mean - CLIP_GAMMA * deviation, lowest), now_colour);
+        let box_high = max(min(mean + CLIP_GAMMA * deviation, highest), now_colour);
         let then = compress(history_at(uv));
-        let then_colour = clipped(
-            vec4<f32>(to_ycocg(then.rgb), then.a),
-            0.5 * (box_low + box_high),
-            0.5 * (box_high - box_low),
-        );
+        let then_colour = clamp(vec4<f32>(to_ycocg(then.rgb), then.a), box_low, box_high);
         let mixed = mix(now_colour, then_colour, keep);
         result = vec4<f32>(from_ycocg(mixed.rgb), mixed.a);
     }
