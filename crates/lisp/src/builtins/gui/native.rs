@@ -1845,7 +1845,8 @@ const MAX_ACCUMULATE: i64 = 256;
 /// still drawn n times, its shadows' taps turned and the picture moved by part of a pixel each time,
 /// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:subsurface true` (a skin's
 /// diffuse light scattered across the screen by the skin profile, ADR-870 — off by default;
-/// refused unless true or false), `:palettes`
+/// refused unless true or false), `:temporal true` (the picture resolved over time by each
+/// surface's motion, ADR-884 — off by default; refused unless true or false), `:palettes`
 /// (joint matrices, 16 numbers each: a vector of numbers or f32 bytes per skeleton) and `:draws [{:mesh h :model [16] :palette i
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
@@ -1862,9 +1863,9 @@ fn scene_spec(
     num: &dyn Fn(Value) -> f32,
 ) -> Result<Option<crate::host::gui::mesh::Scene>, String> {
     use crate::host::gui::mesh::{
-        AmbientOcclusion, Bloom, DEFAULT_OCCLUSION_RADIUS, Draw, LocalExposure, Loose,
-        MAX_DETAIL_SCALE, MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER, Material, SPECULAR_TO_F0,
-        Scene, Surface,
+        AmbientOcclusion, Bloom, ContactShadows, DEFAULT_OCCLUSION_RADIUS, Draw, Gtao,
+        LocalExposure, Loose, MAX_DETAIL_SCALE, MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER,
+        Material, SPECULAR_TO_F0, Scene, Surface,
     };
     let Value::Map(map) = spec else {
         return Ok(None);
@@ -2617,6 +2618,17 @@ fn scene_spec(
             ));
         }
     };
+    // `:temporal true`: the picture resolved over time by each surface's motion (ADR-884)
+    let temporal = match get(map, "temporal") {
+        None | Some(Value::Nil) => false,
+        Some(Value::Bool(on)) => on,
+        Some(given) => {
+            return Err(format!(
+                ":temporal is true or false, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
     let ambient_sh = match get(map, "ambient-sh") {
@@ -2663,6 +2675,36 @@ fn scene_spec(
         }
         _ => None,
     };
+    // `:gtao {:radius metres :strength 0 … 1}` (or `true` for the defaults): the ambient and probe
+    // light darkened by the horizons round each point in the camera's depth (ADR-885,
+    // `mesh::Gtao`); none without it. Refused when malformed, as `:local-exposure` is
+    let gtao = settings_map(
+        heap,
+        num,
+        get(map, "gtao"),
+        "gtao",
+        // a centimetre … two metres round a point; the share of what it finds that is kept
+        &[("radius", 0.01, 2.0), ("strength", 0.0, 1.0)],
+        {
+            let defaults = Gtao::default();
+            [defaults.radius, defaults.strength]
+        },
+        "{:radius metres :strength s}",
+    )?
+    .map(|[radius, strength]| Gtao { radius, strength });
+    // `:contact-shadows {:reach metres}` (or `true` for the defaults): every light's march through
+    // the camera's depth toward it, on its own (ADR-885, `mesh::ContactShadows`); with
+    // `:ambient-occlusion` alone the marches run at its 3 cm, as before
+    let contact_shadows = settings_map(
+        heap,
+        num,
+        get(map, "contact-shadows"),
+        "contact-shadows",
+        &[("reach", 0.005, 0.2)],
+        [ContactShadows::default().reach],
+        "{:reach metres}",
+    )?
+    .map(|[reach]| ContactShadows { reach });
     // `:local-exposure {:highlights c :shadows c :detail d :blur b}` (or `true` for the defaults):
     // each pixel's exposure moved by the light round it (ADR-857, `mesh::LocalExposure`); off
     // without it. Refused when malformed: a mistake would tone the whole picture wrongly unseen
@@ -2853,7 +2895,10 @@ fn scene_spec(
         show,
         accumulate,
         subsurface,
+        temporal,
         ambient_occlusion,
+        gtao,
+        contact_shadows,
         emitters,
         background,
         palettes,
@@ -3864,6 +3909,16 @@ pub(in crate::builtins) fn gui_mesh(args: &[Value], _: EnvId, heap: &mut Heap) -
             arg(args, 2),
         ));
     };
+    let mesh = mesh_of_spec(heap, map)?;
+    crate::host::gui::mesh(id, handle, std::sync::Arc::new(mesh)).map_err(LispError::runtime)?;
+    Ok(Value::nil())
+}
+
+/// The mesh a `%gui-mesh` spec map describes, checked and unpacked (ADR-786).
+fn mesh_of_spec(
+    heap: &mut Heap,
+    map: crate::core::value::MapId,
+) -> Result<crate::host::gui::mesh::Mesh, LispError> {
     let keyword_is = |heap: &Heap, key: &str, wanted: &str| matches!(heap.map_get(map, value::kw(key)), Some(Value::Keyword(found)) if value::symbol_name_ref(found) == wanted);
     let joints_wide = keyword_is(heap, "joint-type", "u16");
     let indices_wide = keyword_is(heap, "index-type", "u32");
@@ -3928,10 +3983,8 @@ pub(in crate::builtins) fn gui_mesh(args: &[Value], _: EnvId, heap: &mut Heap) -
             parts.morphs.push((positions, normals));
         }
     }
-    let mesh = crate::host::gui::mesh::Mesh::from_parts(parts)
-        .map_err(|why| LispError::runtime(format!("%gui-mesh: {why}")))?;
-    crate::host::gui::mesh(id, handle, std::sync::Arc::new(mesh)).map_err(LispError::runtime)?;
-    Ok(Value::nil())
+    crate::host::gui::mesh::Mesh::from_parts(parts)
+        .map_err(|why| LispError::runtime(format!("%gui-mesh: {why}")))
 }
 
 /// `(%gui-skin-centres spec)` — each vertex's centre of rotation for skinning that blends
@@ -4114,9 +4167,187 @@ pub(in crate::builtins) fn gui_capture(args: &[Value], _: EnvId, heap: &mut Heap
     Ok(frame_image_value(heap, image))
 }
 
+/// `(%gui-path-trace scene assets opts)` — `scene` (a `[:scene x y w h spec]` op) path traced
+/// offline to ground truth (ADR-887, `host::gui::pathtrace`), its meshes and textures given in
+/// `assets` (`{:meshes {handle spec} :textures {handle {:width :height :rgba}}}`, the specs
+/// `%gui-mesh` and `gui/texture` take), `opts` `{:samples :seed :bounces :threads :hdr :png}`:
+/// the light written to `:hdr` (OpenEXR by a `.exr` name, PFM otherwise) and the toned
+/// picture to `:png` when given. Answers the toned picture `{:width :height :rgba :samples}`.
+/// Needs no window; draws on every core until it is done.
+pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    use crate::host::gui::mesh::{Mesh, TextureRef};
+    use crate::host::gui::pathtrace;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let who = "%gui-path-trace";
+    let tags = GuiOpTags::new();
+    let ops = parse_gui_ops(
+        heap,
+        tagged_ops(heap, vec![arg(args, 0)]),
+        &tags,
+        &mut fragments::FragmentPass::empty(),
+    );
+    tags.refused(who)?;
+    let Some(crate::host::gui::Op::Scene(scene)) = ops.into_iter().next() else {
+        return Err(LispError::wrong_type(
+            heap,
+            who,
+            "a [:scene x y w h spec] op with a :camera",
+            arg(args, 0),
+        ));
+    };
+    let handle_of = |heap: &Heap, key: Value| -> Result<u32, LispError> {
+        match key {
+            Value::Int(handle) if (0..=i64::from(u32::MAX)).contains(&handle) => Ok(handle as u32),
+            other => Err(LispError::wrong_type(
+                heap,
+                who,
+                "a non-negative int handle",
+                other,
+            )),
+        }
+    };
+    let mut meshes: HashMap<u32, Arc<Mesh>> = HashMap::new();
+    let mut textures: HashMap<u32, (u32, u32, Vec<u8>)> = HashMap::new();
+    match arg(args, 1) {
+        Value::Nil => {}
+        Value::Map(assets) => {
+            if let Some(Value::Map(specs)) = heap.map_get(assets, value::kw("meshes")) {
+                for (key, spec) in heap.map_entries(specs) {
+                    let handle = handle_of(heap, key)?;
+                    let Value::Map(spec) = spec else {
+                        return Err(LispError::wrong_type(heap, who, "a mesh spec map", spec));
+                    };
+                    meshes.insert(handle, Arc::new(mesh_of_spec(heap, spec)?));
+                }
+            }
+            if let Some(Value::Map(images)) = heap.map_get(assets, value::kw("textures")) {
+                for (key, image) in heap.map_entries(images) {
+                    let handle = handle_of(heap, key)?;
+                    let Value::Map(image) = image else {
+                        return Err(LispError::wrong_type(
+                            heap,
+                            who,
+                            "a {:width :height :rgba} image",
+                            image,
+                        ));
+                    };
+                    let side = |heap: &Heap, key: &str| match heap.map_get(image, value::kw(key)) {
+                        Some(Value::Int(side)) if side > 0 && side <= i64::from(u32::MAX) => {
+                            Some(side as u32)
+                        }
+                        _ => None,
+                    };
+                    let (Some(width), Some(height)) = (side(heap, "width"), side(heap, "height"))
+                    else {
+                        return Err(LispError::runtime(format!(
+                            "{who}: texture {handle} needs a positive :width and :height"
+                        )));
+                    };
+                    let rgba = match heap.map_get(image, value::kw("rgba")) {
+                        Some(given) => collect_bytes(who, given, heap)?,
+                        None => Vec::new(),
+                    };
+                    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+                        return Err(LispError::runtime(format!(
+                            "{who}: texture {handle} is {width}x{height}, which needs {} bytes \
+                             of :rgba, got {}",
+                            u64::from(width) * u64::from(height) * 4,
+                            rgba.len()
+                        )));
+                    }
+                    textures.insert(handle, (width, height, rgba));
+                }
+            }
+        }
+        other => {
+            return Err(LispError::wrong_type(
+                heap,
+                who,
+                "an assets map or nil",
+                other,
+            ));
+        }
+    }
+    let options = match arg(args, 2) {
+        Value::Nil => None,
+        Value::Map(options) => Some(options),
+        other => {
+            return Err(LispError::wrong_type(
+                heap,
+                who,
+                "an options map or nil",
+                other,
+            ));
+        }
+    };
+    let integer =
+        |heap: &Heap, key: &str, default: i64, low: i64, high: i64| -> Result<i64, LispError> {
+            match options.and_then(|options| heap.map_get(options, value::kw(key))) {
+                None | Some(Value::Nil) => Ok(default),
+                Some(Value::Int(given)) if (low..=high).contains(&given) => Ok(given),
+                Some(other) => Err(LispError::wrong_type(
+                    heap,
+                    who,
+                    &format!(":{key} an int {low}..{high}"),
+                    other,
+                )),
+            }
+        };
+    let path = |heap: &Heap, key: &str| -> Result<Option<String>, LispError> {
+        match options.and_then(|options| heap.map_get(options, value::kw(key))) {
+            None | Some(Value::Nil) => Ok(None),
+            Some(given) => expect_string(heap, who, given).map(Some),
+        }
+    };
+    let samples = integer(heap, "samples", 16, 1, 1 << 20)? as u32;
+    let settings = pathtrace::Settings {
+        seed: integer(heap, "seed", 0, 0, i64::MAX)? as u64,
+        max_bounces: integer(heap, "bounces", 16, 0, 1024)? as u32,
+        threads: integer(heap, "threads", 0, 0, 1024)? as usize,
+    };
+    let hdr = path(heap, "hdr")?;
+    let png = path(heap, "png")?;
+    let texture = |handle: u32| {
+        textures
+            .get(&handle)
+            .map(|(width, height, rgba)| TextureRef {
+                w: *width,
+                h: *height,
+                rgba,
+                levels: &[],
+            })
+    };
+    let (picture, rgba) = pathtrace::render(
+        &scene,
+        &|handle| meshes.get(&handle).cloned(),
+        &texture,
+        samples,
+        settings,
+    )
+    .ok_or_else(|| LispError::runtime(format!("{who}: the scene's :camera has no inverse")))?;
+    if let Some(hdr) = &hdr {
+        pathtrace::write_light(&picture, hdr)
+            .map_err(|why| LispError::runtime(format!("{who}: {why}")))?;
+    }
+    if let Some(png) = &png {
+        pathtrace::write_png(&rgba, picture.width, picture.height, png)
+            .map_err(|why| LispError::runtime(format!("{who}: {why}")))?;
+    }
+    let rgba = crate::builtins::bytes::bytes_to_value(&rgba, heap);
+    let pairs = vec![
+        (value::kw("width"), Value::int(i64::from(picture.width))),
+        (value::kw("height"), Value::int(i64::from(picture.height))),
+        (value::kw("rgba"), rgba),
+        (value::kw("samples"), Value::int(i64::from(picture.samples))),
+    ];
+    Ok(heap.map_from_pairs(pairs))
+}
+
 /// `(%gui-windows)` — the ids of the open windows, oldest first.
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
-/// first, as maps of milliseconds: `:shadow`, `:scene`, and `:scenes` timed.
+/// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887), and
+/// `:scenes` timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -4132,6 +4363,7 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
                 value::kw("contacts"),
                 Value::float(sample.contacts_us / 1000.0),
             ),
+            (value::kw("fibres"), Value::float(sample.fibres_us / 1000.0)),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
     }
@@ -5372,6 +5604,24 @@ mod gui_scene_light_tests {
         assert!(error.contains(":subsurface is true or false"), "{error}");
     }
 
+    // ADR-884: `:temporal true` resolves the picture over time; off without it
+    #[test]
+    fn a_scenes_temporal_is_true_or_false_and_anything_else_is_refused() {
+        assert!(!scene_keyed("[]", "{}", "").expect("a scene").temporal);
+        assert!(
+            scene_keyed("[]", "{}", ":temporal true")
+                .expect("a scene")
+                .temporal
+        );
+        assert!(
+            !scene_keyed("[]", "{}", ":temporal false")
+                .expect("a scene")
+                .temporal
+        );
+        let error = scene_keyed("[]", "{}", ":temporal 0.9").expect_err("refused");
+        assert!(error.contains(":temporal is true or false"), "{error}");
+    }
+
     // ADR-869: `:accumulate n` draws a still n times; 1 without it; refused unless 1 … 256
     #[test]
     fn a_scenes_accumulate_is_its_rounds_and_a_wrong_one_is_refused() {
@@ -6520,6 +6770,64 @@ mod gui_scene_light_tests {
             (":bloom {:intensity 5}", ":intensity is a number 0 … 4"),
             (":bloom {:radius \"wide\"}", ":radius is a number 0 … 1"),
             (":bloom 0.5", ":bloom is {:threshold stops"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn gtao_and_contact_shadows_are_read_with_their_defaults_and_refused_when_malformed() {
+        // ADR-885: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range; anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::{ContactShadows, Gtao};
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let plain = keyed("").expect("a scene");
+        assert_eq!((plain.gtao, plain.contact_shadows), (None, None));
+        assert_eq!(keyed(":gtao false").expect("a scene").gtao, None);
+        assert_eq!(
+            keyed(":gtao true").expect("a scene").gtao,
+            Some(Gtao {
+                radius: 0.2,
+                strength: 1.0
+            })
+        );
+        assert_eq!(
+            keyed(":gtao {:radius 0.5}").expect("a scene").gtao,
+            Some(Gtao {
+                radius: 0.5,
+                strength: 1.0
+            })
+        );
+        assert_eq!(
+            keyed(":contact-shadows true")
+                .expect("a scene")
+                .contact_shadows,
+            Some(ContactShadows { reach: 0.03 })
+        );
+        assert_eq!(
+            keyed(":contact-shadows {:reach 0.05}")
+                .expect("a scene")
+                .contact_shadows,
+            Some(ContactShadows { reach: 0.05 })
+        );
+        for (malformed, says) in [
+            (
+                ":gtao {:reach 0.2}",
+                "has no :reach; it takes :radius :strength",
+            ),
+            (":gtao {:radius 0}", ":radius is a number 0.01 … 2"),
+            (":gtao {:strength 2}", ":strength is a number 0 … 1"),
+            (":gtao 0.2", ":gtao is {:radius metres"),
+            (
+                ":contact-shadows {:reach 1}",
+                ":reach is a number 0.005 … 0.2",
+            ),
+            (
+                ":contact-shadows {:radius 0.03}",
+                "has no :radius; it takes :reach",
+            ),
+            (":contact-shadows 3", ":contact-shadows is {:reach metres}"),
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");

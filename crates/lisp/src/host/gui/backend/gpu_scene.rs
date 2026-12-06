@@ -16,8 +16,8 @@ use super::render::Renderer;
 use crate::host::gui::Op;
 use crate::host::gui::gpu::{GpuWindow, hardware_adapters};
 use crate::host::gui::mesh::{
-    AmbientOcclusion, Bloom, Draw, Light, LocalExposure, Material, Mesh, MeshParts, Scene, Shadow,
-    Surface, rasterize,
+    AmbientOcclusion, Bloom, Draw, Gtao, Light, LocalExposure, Material, Mesh, MeshParts, Scene,
+    Shadow, Surface, rasterize,
 };
 
 const SIDE: u32 = 64;
@@ -68,7 +68,10 @@ fn scene() -> Scene {
         show: 0,
         accumulate: 1,
         subsurface: false,
+        temporal: false,
         ambient_occlusion: None,
+        gtao: None,
+        contact_shadows: None,
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
         palettes: vec![],
@@ -1171,6 +1174,142 @@ fn ambient_occlusion_draws_on_the_gpu_as_on_the_cpu() {
             .any(|(cpu, gpu)| (cpu - gpu).abs() > 12)
         {
             failures.push(format!("{name}: GPU {gpu_reds:?} against CPU {cpu_reds:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The grey floor's red across from a box standing on it (ADR-885), seen from straight above at
+/// 64 pixels a metre, at `points` (metres from the box's middle along x, at its middle in z): a
+/// 4 m floor and a box 0.6 m across whose top is 15 cm over it (its sides edge-on from above, so
+/// the depth view holds its top alone, as it would a box's). Each hardware adapter's reds, by name.
+fn floor_beside_a_box(gtao: Option<Gtao>, lit: bool, points: &[f32]) -> Vec<(String, Vec<i32>)> {
+    let side = 256u32;
+    let floor = Arc::new(square(0.0, 2.0));
+    let box_top = Arc::new(square(0.15, 0.3));
+    let material = Material {
+        double_sided: true,
+        specular: 0.0,
+        color: [0.5, 0.5, 0.5, 1.0],
+        ..Material::default()
+    };
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    // x → clip x / 2, z → clip −y / 2, height → depth
+    scene.view_proj = [
+        0.5, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    if lit {
+        // a light straight down and no ambient: what the occlusion must leave alone
+        scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [0.6, 0.6, 0.6])];
+        scene.sky = [0.0; 3];
+        scene.ground = [0.0; 3];
+    } else {
+        scene.lights = vec![];
+        scene.sky = [0.6, 0.6, 0.6];
+        scene.ground = [0.6, 0.6, 0.6];
+    }
+    scene.gtao = gtao;
+    let draw = |mesh: u32| Draw {
+        loose: None,
+        mesh,
+        model: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material: material.clone(),
+    };
+    scene.draws = vec![draw(1), draw(2)];
+    let mut found = Vec::new();
+    for adapter in &hardware_adapters() {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &box_top);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+            .expect("an offscreen frame is never skipped");
+        let pixels = gpu.read_pixels();
+        let reds = points
+            .iter()
+            .map(|x| {
+                let (column, row) = ((128.0 + 64.0 * x) as u32, 128u32);
+                i32::from(pixels[(row * side + column) as usize * 3])
+            })
+            .collect();
+        found.push((name, reds));
+    }
+    found
+}
+
+#[test]
+fn gtao_darkens_the_floor_toward_a_box_and_leaves_the_open_floor_and_the_light_alone_on_the_gpu() {
+    // ADR-885: lit by its ambient alone, the floor beside the box darkens toward the box's foot
+    // (2, 6 and 15 cm out, then 40 cm, at the radius's edge), the open floor 1.3 m out and the
+    // box's own top as without `:gtao`; lit by a light alone, nothing moves: the occlusion is the
+    // ambient's, never a light's
+    if hardware_adapters().is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let points = [-0.32f32, -0.36, -0.45, -0.7, -1.6, 0.0];
+    let gtao = Some(Gtao {
+        radius: 0.4,
+        strength: 1.0,
+    });
+    let without = floor_beside_a_box(None, false, &points);
+    let with = floor_beside_a_box(gtao, false, &points);
+    let lit_without = floor_beside_a_box(None, true, &points);
+    let lit_with = floor_beside_a_box(gtao, true, &points);
+    let mut failures = Vec::new();
+    for (((name, plain), (_, occluded)), ((_, lit_plain), (_, lit_occluded))) in without
+        .iter()
+        .zip(&with)
+        .zip(lit_without.iter().zip(&lit_with))
+    {
+        eprintln!(
+            "{name}: ambient without {plain:?} with {occluded:?}; lit without {lit_plain:?} with {lit_occluded:?}"
+        );
+        let open = plain[4];
+        // without it the floor is the same everywhere it is open to the sky
+        if plain[..5].iter().any(|red| (red - open).abs() > 1) {
+            failures.push(format!("{name}: without :gtao the floor varies {plain:?}"));
+        }
+        // with it: darker toward the box, by a clear margin at its foot (both GPUs 162 169 175
+        // 177 against 177: a grey floor's occlusion there, 0.7 or so, given back to about 0.82 by
+        // its own albedo of 0.5)
+        if !(occluded[0] + 10 < open
+            && occluded[0] <= occluded[1]
+            && occluded[1] <= occluded[2]
+            && occluded[2] <= occluded[3]
+            && occluded[3] <= open + 1)
+        {
+            failures.push(format!(
+                "{name}: not darkening toward the box {occluded:?} (open {open})"
+            ));
+        }
+        // the open floor and the box's top untouched
+        if (occluded[4] - plain[4]).abs() > 2 || (occluded[5] - plain[5]).abs() > 2 {
+            failures.push(format!(
+                "{name}: the open floor or the box's top moved {plain:?} → {occluded:?}"
+            ));
+        }
+        // a light's own light untouched anywhere
+        if lit_plain
+            .iter()
+            .zip(lit_occluded)
+            .any(|(before, after)| (before - after).abs() > 1)
+        {
+            failures.push(format!(
+                "{name}: a light moved {lit_plain:?} → {lit_occluded:?}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -5397,5 +5536,232 @@ fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
             ));
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// How many frames the temporal tests draw a scene for before they measure it: about four times
+/// the history's reach (`HISTORY_WEIGHT` 0.9: what is older than 40 frames weighs under 2 %).
+const TEMPORAL_FRAMES: usize = 40;
+
+// ADR-884: a still scene with `:temporal`, drawn frame after frame, settles: its soft shadow's
+// grain (each frame's taps turned, as an accumulated still's rounds turn them) falls as the
+// accumulated still's does, its shades stay the once-drawn picture's on average, and once settled
+// one frame hardly differs from the next although each is moved by part of a pixel
+// (on two GPUs: grain 3.0 once, 0.5 after 40 frames; 0.05 apart on average, 4 at most)
+#[test]
+fn a_still_scene_resolved_over_time_settles_its_grain_and_holds_still_on_the_gpu() {
+    let side = 128u32;
+    let (once, floor, card) = soft_shadow_scene(side);
+    let temporal = Scene {
+        temporal: true,
+        ..once.clone()
+    };
+    let mut scenes = vec![once.clone()];
+    scenes.extend(std::iter::repeat_n(temporal, TEMPORAL_FRAMES));
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor), (2, &card)], &scenes) {
+        let red =
+            |picture: &[u8], x: usize, y: usize| i32::from(picture[(y * side as usize + x) * 3]);
+        let rows = side as usize * 3 / 8..side as usize * 5 / 8;
+        let middle = side as usize / 2;
+        let (dark, bright) = (
+            red(&pictures[0], 48, middle),
+            red(&pictures[0], 120, middle),
+        );
+        let penumbra: Vec<usize> = (0..side as usize)
+            .filter(|&x| {
+                let shade = red(&pictures[0], x, middle);
+                shade > dark + 12 && shade < bright - 12
+            })
+            .collect();
+        assert!(
+            penumbra.len() >= 4,
+            "{name}: a penumbra to measure, {penumbra:?}"
+        );
+        let grain = |picture: &[u8]| {
+            let steps: Vec<i32> = penumbra
+                .iter()
+                .flat_map(|&x| rows.clone().map(move |y| (x, y)))
+                .map(|(x, y)| (red(picture, x, y) - red(picture, x, y + 1)).abs())
+                .collect();
+            steps.iter().sum::<i32>() as f32 / steps.len() as f32
+        };
+        let mean = |picture: &[u8]| {
+            let shades: Vec<i32> = penumbra
+                .iter()
+                .flat_map(|&x| rows.clone().map(move |y| red(picture, x, y)))
+                .collect();
+            shades.iter().sum::<i32>() as f32 / shades.len() as f32
+        };
+        let (first, settled, before) = (
+            &pictures[1],
+            &pictures[TEMPORAL_FRAMES],
+            &pictures[TEMPORAL_FRAMES - 1],
+        );
+        let (grain_once, grain_first, grain_settled) =
+            (grain(&pictures[0]), grain(first), grain(settled));
+        // how much the settled frame differs from the one before it, over the whole picture
+        let differences: Vec<i32> = settled
+            .iter()
+            .zip(before.iter())
+            .map(|(now, then)| (i32::from(*now) - i32::from(*then)).abs())
+            .collect();
+        let largest = differences.iter().copied().max().unwrap_or(0);
+        let average = differences.iter().sum::<i32>() as f32 / differences.len() as f32;
+        eprintln!(
+            "{name}: penumbra grain {grain_once:.2} drawn once, {grain_first:.2} the first temporal frame, {grain_settled:.2} after {TEMPORAL_FRAMES}; the last two frames differ by {average:.3} on average, {largest} at most; the penumbra's shade {:.1} once, {:.1} settled",
+            mean(&pictures[0]),
+            mean(settled)
+        );
+        assert!(
+            grain_once > 1.0,
+            "{name}: the once-drawn penumbra has grain to settle ({grain_once})"
+        );
+        assert!(
+            grain_settled < 0.5 * grain_once,
+            "{name}: grain {grain_settled} settled against {grain_once} drawn once"
+        );
+        assert!(
+            (mean(&pictures[0]) - mean(settled)).abs() < 4.0,
+            "{name}: the penumbra's shade {} settled against {} drawn once",
+            mean(settled),
+            mean(&pictures[0])
+        );
+        assert!(
+            average < 0.5 && largest <= 6,
+            "{name}: settled, a frame differs from the one before by {average} on average, {largest} at most"
+        );
+        checked += 1;
+    }
+    eprintln!("checked on {checked} GPU(s)");
+}
+
+/// How many stripes the moving card has, and each stripe's width and the gap after it, in metres
+/// (3 px at `side` 128, where the picture spans x −4 … 4).
+const STRIPES: usize = 4;
+const STRIPE_WIDTH: f32 = 0.1875;
+
+/// Frames of a grey unlit card of `STRIPES` stripes, `STRIPE_WIDTH` wide and as far apart, over
+/// black, from above: at frame k its first stripe at x `start + k · step` (metres) and the camera
+/// moved along x by `pan · k`, `temporal` or not. Stripes six pixels apart, moving four or three a
+/// frame, are where a history read from the wrong place shows: a neighbourhood holding both the
+/// grey and the black lets the wrong one through its clip.
+fn moving_card_frames(side: u32, start: f32, step: f32, pan: f32, temporal: bool) -> Vec<Scene> {
+    (0..TEMPORAL_FRAMES)
+        .map(|frame| {
+            let mut scene = from_above(side);
+            scene.background = [0.0, 0.0, 0.0, 1.0];
+            scene.temporal = temporal;
+            // (column-major: clip x = 0.25 (x − camera))
+            scene.view_proj[12] = -0.25 * pan * frame as f32;
+            scene.draws = (0..STRIPES)
+                .map(|stripe| {
+                    let mut draw = flat_draw(
+                        1,
+                        unlit_material([0.5, 0.5, 0.5, 1.0], false),
+                        start + step * frame as f32 + 2.0 * STRIPE_WIDTH * stripe as f32,
+                    );
+                    // (the square 1 m wide, narrowed to a stripe)
+                    draw.model[0] = STRIPE_WIDTH;
+                    draw
+                })
+                .collect();
+            scene
+        })
+        .collect()
+}
+
+// ADR-884: a striped card moving 4 px a frame, and a still one under a camera panning 3 px a
+// frame, leave no ghost with `:temporal`: where the card was a few frames before is the
+// background again, and across the card its gaps stay black (2 at most on two GPUs) and its
+// stripes their grey but for a softened edge column (36 short at most): its history was found
+// where it was, by its motion. (With the motion taken as none the gaps fill with grey, 122 … 181
+// on both GPUs: each pixel's 3 × 3 holds both, so the clip lets the wrong place's history through.)
+#[test]
+fn a_moving_scene_resolved_over_time_leaves_no_ghost_on_the_gpu() {
+    let side = 128u32;
+    let card = Arc::new(square(1.0, 0.5));
+    // (the card moving 0.25 m a frame to the right, from x −8, off the picture, to 1.75; the camera
+    // panning 0.1875 m a frame to the right over a still card at x 6.5, which so moves 3 px a frame
+    // to the left on the picture, from off it on the right to −0.8 m from the camera)
+    let cases = [
+        ("a moving card", -8.0f32, 0.25f32, 0.0f32),
+        ("a panning camera", 6.5, 0.0, 0.1875),
+    ];
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (what, start, step, pan) in cases {
+        let mut scenes = moving_card_frames(side, start, step, pan, true);
+        scenes.push(
+            moving_card_frames(side, start, step, pan, false)
+                .pop()
+                .expect("a frame"),
+        );
+        for (name, pictures) in drawn_on_every_gpu(side, &[(1, &card)], &scenes) {
+            let (resolved, plain) = (&pictures[TEMPORAL_FRAMES - 1], &pictures[TEMPORAL_FRAMES]);
+            let row = side as usize / 2;
+            let grey = |picture: &[u8], x: usize| i32::from(picture[(row * side as usize + x) * 3]);
+            // the card's columns in the frame's own picture, and which way it moves on it
+            let covered: Vec<usize> = (0..side as usize)
+                .filter(|&x| grey(plain, x) > 40)
+                .collect();
+            let (Some(&left), Some(&right)) = (covered.first(), covered.last()) else {
+                failures.push(format!("{name}: {what}: no card drawn"));
+                continue;
+            };
+            let rightward = step - pan > 0.0;
+            // behind it, 3 … 12 px past its trailing edge, where it was 1 … 4 frames ago
+            let behind: Vec<i32> = (3..=12)
+                .filter_map(|offset| {
+                    if rightward {
+                        left.checked_sub(offset)
+                    } else {
+                        Some(right + offset).filter(|&x| x < side as usize)
+                    }
+                })
+                .map(|x| grey(resolved, x))
+                .collect();
+            // across it, a pixel past each edge: resolved against drawn alone
+            let across: Vec<(i32, i32)> = (left.saturating_sub(1)
+                ..=(right + 1).min(side as usize - 1))
+                .map(|x| (grey(resolved, x), grey(plain, x)))
+                .collect();
+            // a gap (black drawn alone) resolved lighter than a few levels is history let through
+            // from where a stripe was; a stripe's grey may soften at its edges a little (the
+            // rebuild at the pixels' centres of a frame moved by part of a pixel), not fade
+            let ghost = across
+                .iter()
+                .filter(|(_, alone)| *alone == 0)
+                .map(|(now, _)| *now)
+                .max()
+                .unwrap_or(0);
+            let faded = across
+                .iter()
+                .filter(|(_, alone)| *alone > 0)
+                .map(|(now, alone)| alone - now)
+                .max()
+                .unwrap_or(0);
+            eprintln!(
+                "{name}: {what}: the card over columns {left} … {right}; across it resolved against drawn alone {across:?}: its gaps at most {ghost}, its stripes at most {faded} short; behind it {behind:?}"
+            );
+            if behind.iter().any(|value| *value > 8) {
+                failures.push(format!(
+                    "{name}: {what}: a ghost behind the card {behind:?}"
+                ));
+            }
+            if ghost > 16 {
+                failures.push(format!(
+                    "{name}: {what}: the card's gaps resolved as light as {ghost}: {across:?}"
+                ));
+            }
+            if faded > 64 {
+                failures.push(format!(
+                    "{name}: {what}: the card's stripes resolved {faded} darker than drawn alone: {across:?}"
+                ));
+            }
+            checked += 1;
+        }
+    }
+    eprintln!("checked {checked} case(s) on the GPU(s)");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

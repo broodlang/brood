@@ -1162,9 +1162,23 @@ impl Mesh {
         let indices = if parts.strand.is_empty() {
             indices
         } else {
-            let mut triangles: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
-            triangles.sort_by(|a, b| curvature[a[0] as usize].total_cmp(&curvature[b[0] as usize]));
-            triangles.into_iter().flatten().collect()
+            // (by runs of triangles of one number, a strand's, sorted stably: the order sorting
+            // every triangle gave, from 17k runs where copper's 870k triangles took 60 ms)
+            let triangles = indices.as_chunks::<3>().0;
+            let key = |triangle: &[u32; 3]| curvature[triangle[0] as usize];
+            let mut runs: Vec<(f32, usize, usize)> = Vec::new();
+            for (at, triangle) in triangles.iter().enumerate() {
+                match runs.last_mut() {
+                    Some((number, _, end)) if number.total_cmp(&key(triangle)).is_eq() => {
+                        *end = at + 1
+                    }
+                    _ => runs.push((key(triangle), at, at + 1)),
+                }
+            }
+            runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            runs.iter()
+                .flat_map(|&(_, start, end)| triangles[start..end].iter().flatten().copied())
+                .collect()
         };
         // (each UV island's span, ADR-865: a strand mesh reads none)
         let uv_span = if parts.strand.is_empty() {
@@ -1754,6 +1768,54 @@ pub struct AmbientOcclusion {
     pub strength: f32,
 }
 
+/// A scene's ground-truth ambient occlusion (`:gtao`, ADR-885; Jimenez, Wu, Pesce and Jarabo,
+/// "Practical Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016): how much of
+/// the ambient and probe light reaches each point past what stands round it, integrated over the
+/// horizons a pass finds in the camera's depth view (`gpu/gtao.rs`), rather than read from a few
+/// fixed taps at the fragment ([`AmbientOcclusion`]). `radius` is how far round a point it looks,
+/// in metres (under the chin, between an arm and the body: a fifth of a metre by default);
+/// `strength` how much of the occlusion found is kept, 0 … 1. What it leaves is given back by the
+/// surface's own colour, GTAO's multi-bounce fit, and lights are not touched: they have their
+/// shadows and contact shadows. The GPU painter's alone (the CPU painter is frozen, ADR-818).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gtao {
+    pub radius: f32,
+    pub strength: f32,
+}
+
+impl Default for Gtao {
+    fn default() -> Gtao {
+        Gtao {
+            radius: 0.2,
+            strength: 1.0,
+        }
+    }
+}
+
+/// A scene's contact shadows (`:contact-shadows`, ADR-885): every light's march through the
+/// camera's depth view toward it (ADR-818), `reach` metres long, made whether or not the scene
+/// has `:ambient-occlusion` (which turned them on with it, at [`CONTACT_REACH`]). With
+/// `:subsurface` as well, a skin's march reads the whole of that view, so a hand on a thigh or a
+/// chin over a neck shades the skin under it; the scattering softens the line ADR-818's
+/// amendment saw drawn sharp. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactShadows {
+    pub reach: f32,
+}
+
+impl Default for ContactShadows {
+    fn default() -> ContactShadows {
+        ContactShadows {
+            reach: CONTACT_REACH,
+        }
+    }
+}
+
+/// How far toward a light a contact shadow's march looks, in metres, when `:contact-shadows`
+/// names no reach, and the reach `:ambient-occlusion` gives its marches (ADR-818: 3 cm since her
+/// mouth). The shader's `CONTACT_REACH`.
+pub const CONTACT_REACH: f32 = 0.03;
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2074,6 +2136,12 @@ pub struct Scene {
     pub probes: Option<Probes>,
     /// The ambient occlusion, if any (`:ambient-occlusion`).
     pub ambient_occlusion: Option<AmbientOcclusion>,
+    /// The ground-truth ambient occlusion, if any (`:gtao`, ADR-885): where given it stands in
+    /// for `ambient_occlusion`'s taps. The GPU painter's alone.
+    pub gtao: Option<Gtao>,
+    /// The contact shadows' march, if asked for on its own (`:contact-shadows`, ADR-885). The GPU
+    /// painter's alone.
+    pub contact_shadows: Option<ContactShadows>,
     /// Shapes seen only in reflections (`:emitters`, ADR-795).
     pub emitters: Vec<Emitter>,
     /// Scales the light before tone mapping.
@@ -2096,6 +2164,11 @@ pub struct Scene {
     /// (ADR-863): what those leave sharp, a shadow's edge on skin, softened and reddened. The GPU
     /// painter's alone.
     pub subsurface: bool,
+    /// Its picture resolved over time (`:temporal`, ADR-884): each frame moved by part of a pixel
+    /// and its soft shadows' taps turned, and mixed into the frames before it where what it shows
+    /// was there, by each surface's motion; edges, hair and the shadows' grain settle over about
+    /// ten frames. The GPU painter's alone.
+    pub temporal: bool,
     /// What the rect shows where no mesh is: straight RGBA 0 … 1, transparent by default.
     pub background: [f32; 4],
     /// Joint matrices (column-major, 16 floats each), one list per skeleton.
@@ -3688,6 +3761,29 @@ pub fn tone(color: [f32; 3], exposure: f32) -> [f32; 3] {
     color.map(|channel| linear_to_srgb(displayed(channel * exposure)))
 }
 
+/// Exposed light as linear display light, 0 … 1 a channel, by the GPU painter's curve (ADR-830):
+/// Narkowicz's ACES fit on the luminance alone (Rec. 709 weights), the colour scaled with it so
+/// its hue and chroma are the scene's, moved toward white only past the display's top. The
+/// finish pass's `tone` (`gpu/finish.rs`) is the same; the path tracer tones its stills by it
+/// (ADR-886). The CPU painter (frozen, ADR-818) still tones each channel apart ([`tone`]).
+pub fn display_tone(exposed: [f32; 3]) -> [f32; 3] {
+    const LUMINANCE_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
+    let fit =
+        |amount: f32| (amount * (2.51 * amount + 0.03)) / (amount * (2.43 * amount + 0.59) + 0.14);
+    let exposed = exposed.map(|channel| channel.max(0.0));
+    let luminance = exposed[0] * LUMINANCE_WEIGHTS[0]
+        + exposed[1] * LUMINANCE_WEIGHTS[1]
+        + exposed[2] * LUMINANCE_WEIGHTS[2];
+    let mapped_luminance = fit(luminance);
+    let mut mapped = exposed.map(|channel| channel * (mapped_luminance / luminance.max(1e-6)));
+    let peak = mapped[0].max(mapped[1]).max(mapped[2]);
+    if peak > 1.0 {
+        let toward = ((peak - 1.0) / (peak - mapped_luminance).max(1e-6)).clamp(0.0, 1.0);
+        mapped = mapped.map(|channel| channel + (mapped_luminance - channel) * toward);
+    }
+    mapped.map(|channel| channel.clamp(0.0, 1.0))
+}
+
 /// One channel of exposed light as displayed light (linear, 0 … 1): the curve of [`tone`].
 fn displayed(exposed: f32) -> f32 {
     let exposed = exposed.max(0.0);
@@ -4188,7 +4284,12 @@ pub fn shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
     }
     // the ambient occlusion's view: the camera's own, square (its depth is read by where a
     // point falls in the picture, not texel for pixel), as fine as the picture up to a limit
-    if scene.ambient_occlusion.is_some() && plan.views.len() < MAX_SHADOW_VIEWS {
+    // (also for the ground-truth occlusion's pass and the contact shadows' march, ADR-885,
+    // which read the same view)
+    let camera_depth = scene.ambient_occlusion.is_some()
+        || scene.gtao.is_some()
+        || scene.contact_shadows.is_some();
+    if camera_depth && plan.views.len() < MAX_SHADOW_VIEWS {
         let (width, height) = scene.pixel_size();
         let side = width.max(height).clamp(MIN_SHADOW_SIDE, MAX_OCCLUSION_SIDE);
         if texels_with(&plan.views, &[side]) <= MAX_SHADOW_TEXELS {
@@ -4863,7 +4964,7 @@ fn mip_levels(
 /// `texture` at `u, v` as numbers (ADR-817, a `:data` texture: wrinkle maps, zone masks): bilinear
 /// at its own size, every channel raw (its alpha a fourth number, nothing premultiplied), as the
 /// GPU's linear sampler reads a `:data` texture stored as given.
-fn sample_raw(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
+pub(crate) fn sample_raw(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
     if texture.w == 0 || texture.h == 0 || texture.rgba.len() < (texture.w * texture.h * 4) as usize
     {
         return [1.0; 4];
@@ -4889,7 +4990,7 @@ fn sample_raw(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
         upper + (lower - upper) * fraction_y
     })
 }
-fn sample(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
+pub(crate) fn sample(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
     if texture.w == 0 || texture.h == 0 || texture.rgba.len() < (texture.w * texture.h * 4) as usize
     {
         return [1.0; 4];
@@ -5969,9 +6070,20 @@ pub fn strand_vertex(
     (vertex, normal, coverage)
 }
 
+/// How a `:strands` draw's vertices are posed ([`pose_vertices`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StrandPose {
+    /// As ribbons turned to face the camera, never under a pixel wide: what a rasteriser draws.
+    FacingCamera,
+    /// At the strand's own point (laid against its `:clamp-planes`), both of a point's vertices
+    /// on it, the normal and the tangent its direction: what a renderer that intersects the
+    /// strands as curves reads (the path tracer, ADR-886).
+    Centre,
+}
+
 /// The vertices of `mesh` drawn by `draw`: morphed, skinned, moved by the model matrix and seen
 /// through the scene's camera.
-fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw) -> Vec<ClipVertex> {
+fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw, strands: StrandPose) -> Vec<ClipVertex> {
     let palette = scene.palette_of(draw);
     // morphed only where its targets move it (sparse: a face target is a few thousand vertices
     // of a body's seventy thousand)
@@ -6029,6 +6141,18 @@ fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw) -> Vec<ClipVertex> {
                     [world[0], world[1], world[2]],
                     direction,
                 );
+                if strands == StrandPose::Centre {
+                    return ClipVertex {
+                        clip: transform(&scene.view_proj, centre, 1.0),
+                        world: centre,
+                        normal: direction,
+                        tangent: [direction[0], direction[1], direction[2], 1.0],
+                        uv,
+                        uv2: uv,
+                        curvature: mesh.curvature[index],
+                        eye: EyeFrame::default(),
+                    };
+                }
                 let (vertex, ribbon_normal, coverage) =
                     strand_vertex(scene, centre, direction, uv[0].signum(), width);
                 return ClipVertex {
@@ -6339,7 +6463,7 @@ pub fn rasterize<'t>(
         .draw_order()
         .filter_map(|draw| {
             let mesh = meshes(draw.mesh)?;
-            let vertices = pose_vertices(scene, &mesh, draw);
+            let vertices = pose_vertices(scene, &mesh, draw, StrandPose::FacingCamera);
             Some(Posed {
                 draw,
                 mesh,
@@ -6436,6 +6560,84 @@ pub fn rasterize<'t>(
         }
     }
     (out_width, out_height, rgba)
+}
+
+/// One draw of a scene posed in the world, for a renderer that does not rasterise it (the path
+/// tracer, ADR-886): its index in the scene's `:draws`, its mesh and its vertices.
+pub struct WorldDraw {
+    pub draw_index: usize,
+    pub mesh: Arc<Mesh>,
+    pub vertices: Vec<WorldVertex>,
+}
+
+/// A vertex posed in the world ([`pose_in_world`]): what the CPU painter's rasteriser
+/// interpolates over a triangle, without the camera's clip position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldVertex {
+    pub world: [f32; 3],
+    /// Unit length; a `:strands` vertex's is its strand's direction.
+    pub normal: [f32; 3],
+    /// Unit length, the bitangent's sign in `w` (a `:strands` vertex's: its direction, then 1).
+    pub tangent: [f32; 4],
+    pub uv: [f32; 2],
+    pub uv2: [f32; 2],
+    /// How sharply the mesh curves here ([`Mesh::curvature`]); a strand mesh's own value
+    /// (`_STRAND`, ADR-813), which it carries in that slot.
+    pub curvature: f32,
+    /// Its eye's frame, on an `:eye` surface ([`eye_frame`]).
+    pub eye: EyeFrame,
+}
+
+/// Every draw of `scene` whose mesh `meshes` holds, posed exactly as the CPU painter poses it
+/// before it rasterises ([`rasterize`]): morphed, skinned (its centres turned by its joints'
+/// blended rotations, ADR-814), its soft flesh lagging (ADR-812), moved by its model matrix,
+/// and its skin pressed by the scene's contacts (ADR-805). A `:strands` draw's vertices stay
+/// on their strands' points (laid against its clamp planes) rather than turned into ribbons
+/// facing the camera, so a renderer can intersect them as curves. In the scene's draw order.
+pub fn pose_in_world(scene: &Scene, meshes: &dyn Fn(u32) -> Option<Arc<Mesh>>) -> Vec<WorldDraw> {
+    // (`draw_order`'s order, by index: the solid draws, then the blended)
+    let blended = |index: &usize| scene.draws[*index].material.surface == Surface::Blend;
+    let order: Vec<usize> = (0..scene.draws.len())
+        .filter(|index| !blended(index))
+        .chain((0..scene.draws.len()).filter(blended))
+        .collect();
+    let mut indices = Vec::new();
+    let mut posed: Vec<Posed> = order
+        .into_iter()
+        .filter_map(|draw_index| {
+            let draw = &scene.draws[draw_index];
+            let mesh = meshes(draw.mesh)?;
+            let vertices = pose_vertices(scene, &mesh, draw, StrandPose::Centre);
+            indices.push(draw_index);
+            Some(Posed {
+                draw,
+                mesh,
+                vertices,
+            })
+        })
+        .collect();
+    press_posed(scene, &mut posed);
+    posed
+        .into_iter()
+        .zip(indices)
+        .map(|(item, draw_index)| WorldDraw {
+            draw_index,
+            vertices: item
+                .vertices
+                .iter()
+                .map(|vertex| WorldVertex {
+                    world: vertex.world,
+                    normal: vertex.normal,
+                    tangent: vertex.tangent,
+                    uv: vertex.uv,
+                    uv2: vertex.uv2,
+                    curvature: vertex.curvature,
+                    eye: vertex.eye,
+                })
+                .collect(),
+            mesh: item.mesh,
+        })
+        .collect()
 }
 
 /// The meshes a window keeps, by handle — shared by both painters (the CPU one rasterises
@@ -6555,7 +6757,10 @@ mod tests {
             show: 0,
             accumulate: 1,
             subsurface: false,
+            temporal: false,
             ambient_occlusion: None,
+            gtao: None,
+            contact_shadows: None,
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],
             palettes: vec![],
@@ -8218,7 +8423,7 @@ mod tests {
         });
         posed.palettes = vec![Arc::from([identity(), turned].concat().as_slice())];
         let bounds = draw_bounds(&posed, &posed.draws[0], &mesh.bounds).unwrap();
-        for vertex in pose_vertices(&posed, &mesh, &posed.draws[0]) {
+        for vertex in pose_vertices(&posed, &mesh, &posed.draws[0], StrandPose::FacingCamera) {
             for axis in 0..3 {
                 assert!(
                     vertex.world[axis] >= bounds[0][axis] - 1e-5
@@ -8274,7 +8479,7 @@ mod tests {
             morphs: (0..count).map(|target| (target, 1.0)).collect(),
             ..draw()
         });
-        let vertices = pose_vertices(&morphed, &mesh, &morphed.draws[0]);
+        let vertices = pose_vertices(&morphed, &mesh, &morphed.draws[0], StrandPose::FacingCamera);
         assert!(
             (vertices[2].world[1] - (1.0 + 0.01 * count as f32)).abs() < 1e-5,
             "every target moved it: {:?}",
@@ -9293,7 +9498,12 @@ mod tests {
             let morphed = scene(Draw { morphs, ..draw() });
             let start = std::time::Instant::now();
             for _ in 0..rounds {
-                std::hint::black_box(pose_vertices(&morphed, &mesh, &morphed.draws[0]));
+                std::hint::black_box(pose_vertices(
+                    &morphed,
+                    &mesh,
+                    &morphed.draws[0],
+                    StrandPose::FacingCamera,
+                ));
             }
             eprintln!(
                 "MORPH COST {count} targets: BLEND {blend:.3} ms, POSE {:.2} ms",
@@ -11174,6 +11384,58 @@ mod tests {
             .map(|triangle| triangle[0] / 4)
             .collect();
         assert_eq!(order, vec![1, 1, 2, 2, 0, 0]);
+    }
+
+    #[test]
+    fn a_strand_meshs_order_is_every_triangle_sorted_stably_by_its_number() {
+        // triangles out of strand order, two strands sharing a number: the order is that of
+        // sorting each triangle stably by its first vertex's number, as it was before runs
+        let bytes = |values: &[f32]| {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect::<Vec<u8>>()
+        };
+        let numbers = [0.7f32, 0.2, 0.7, 0.4];
+        let mut positions = Vec::new();
+        let mut strand = Vec::new();
+        for (index, number) in numbers.iter().enumerate() {
+            let x = index as f32;
+            positions.extend([x, 0.0, 0.0, x, 0.0, 0.0, x, 1.0, 0.0, x, 1.0, 0.0]);
+            strand.extend([*number; 4]);
+        }
+        let triangles: Vec<[u16; 3]> = [0u16, 1, 0, 2, 3, 1, 2, 3]
+            .iter()
+            .enumerate()
+            .map(|(at, &owner)| {
+                let first = owner * 4;
+                if at % 2 == 0 {
+                    [first, first + 1, first + 2]
+                } else {
+                    [first + 1, first + 3, first + 2]
+                }
+            })
+            .collect();
+        let mut expected = triangles.clone();
+        expected.sort_by(|a, b| numbers[a[0] as usize / 4].total_cmp(&numbers[b[0] as usize / 4]));
+        let mesh = Mesh::from_parts(MeshParts {
+            positions: bytes(&positions),
+            normals: bytes(&[0.0, 1.0, 0.0].repeat(16)),
+            strand: bytes(&strand),
+            indices: triangles
+                .iter()
+                .flatten()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("four strands");
+        let expected: Vec<u32> = expected
+            .iter()
+            .flatten()
+            .map(|&index| u32::from(index))
+            .collect();
+        assert_eq!(mesh.indices, expected);
     }
 
     #[test]
