@@ -1845,7 +1845,8 @@ const MAX_ACCUMULATE: i64 = 256;
 /// still drawn n times, its shadows' taps turned and the picture moved by part of a pixel each time,
 /// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:subsurface true` (a skin's
 /// diffuse light scattered across the screen by the skin profile, ADR-870 — off by default;
-/// refused unless true or false), `:palettes`
+/// refused unless true or false), `:temporal true` (the picture resolved over time by each
+/// surface's motion, ADR-884 — off by default; refused unless true or false), `:palettes`
 /// (joint matrices, 16 numbers each: a vector of numbers or f32 bytes per skeleton) and `:draws [{:mesh h :model [16] :palette i
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
@@ -2617,6 +2618,17 @@ fn scene_spec(
             ));
         }
     };
+    // `:temporal true`: the picture resolved over time by each surface's motion (ADR-884)
+    let temporal = match get(map, "temporal") {
+        None | Some(Value::Nil) => false,
+        Some(Value::Bool(on)) => on,
+        Some(given) => {
+            return Err(format!(
+                ":temporal is true or false, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
     let ambient_sh = match get(map, "ambient-sh") {
@@ -2853,6 +2865,7 @@ fn scene_spec(
         show,
         accumulate,
         subsurface,
+        temporal,
         ambient_occlusion,
         emitters,
         background,
@@ -5370,6 +5383,24 @@ mod gui_scene_light_tests {
         );
         let error = scene_keyed("[]", "{}", ":subsurface :on").expect_err("refused");
         assert!(error.contains(":subsurface is true or false"), "{error}");
+    }
+
+    // ADR-884: `:temporal true` resolves the picture over time; off without it
+    #[test]
+    fn a_scenes_temporal_is_true_or_false_and_anything_else_is_refused() {
+        assert!(!scene_keyed("[]", "{}", "").expect("a scene").temporal);
+        assert!(
+            scene_keyed("[]", "{}", ":temporal true")
+                .expect("a scene")
+                .temporal
+        );
+        assert!(
+            !scene_keyed("[]", "{}", ":temporal false")
+                .expect("a scene")
+                .temporal
+        );
+        let error = scene_keyed("[]", "{}", ":temporal 0.9").expect_err("refused");
+        assert!(error.contains(":temporal is true or false"), "{error}");
     }
 
     // ADR-869: `:accumulate n` draws a still n times; 1 without it; refused unless 1 … 256

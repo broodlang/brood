@@ -188,6 +188,36 @@ fn fs_seen(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return sum / f32(SAMPLES);
 }
 
+// ADR-884: the seen light of a scene with `:temporal`, which the temporal resolve reads one sample a
+// pixel and the finish pass then tones as one: its samples averaged as the surfaces they show,
+// each weighed by its coverage over 1 + its luminance (Karis's tone-aware resolve, which ADR-859's
+// toning of each sample is exact for), so a bright sample at an edge does not alias once the
+// curve folds it; the coverage averaged plainly
+@fragment
+fn fs_seen_weighted(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(floor(at.xy));
+    let fibres = fibres_at(pixel);
+    let gained = scattering_gained(pixel);
+    var shown = vec3<f32>(0.0);
+    var weights = 0.0;
+    var covered = 0.0;
+    for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
+        let here = fibres.over + (textureLoad(light, pixel, i32(sample)) + gained) * fibres.through;
+        if (here.a > 1e-6) {
+            let surface = max(here.rgb, vec3<f32>(0.0)) / here.a;
+            let weight = here.a / (1.0 + dot(surface, LUMINANCE_WEIGHTS));
+            shown = shown + surface * weight;
+            weights = weights + weight;
+            covered = covered + here.a;
+        }
+    }
+    let alpha = clamp(covered / f32(SAMPLES), 0.0, 1.0);
+    if (weights <= 1e-12) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(shown / weights * alpha, alpha);
+}
+
 // the pixel's light finished as linear display light (straight, 0 … 1) and its coverage
 fn finished(at: vec4<f32>) -> vec4<f32> {
     let pixel = vec2<i32>(floor(at.xy));
@@ -343,6 +373,27 @@ pub(super) fn background_light(background: [f32; 4]) -> wgpu::Color {
 /// its skin's light scatters across the picture (ADR-870).
 pub(super) const FINISH_UNIFORM_BYTES: u64 = 32;
 
+/// The finish shader's uniform (`Finish`): `:local-exposure`'s settings, then the flags.
+pub(super) fn uniform_bytes(local: [f32; 4], flags: [f32; 4]) -> Vec<u8> {
+    local
+        .iter()
+        .chain(&flags)
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+/// `finish_source` reading a scene's light one sample a pixel (ADR-884: the temporal resolve's
+/// output, the fibres and the skin's spread light already in it), for `SAMPLES` 1.
+pub(super) fn resolved_finish_source() -> String {
+    let source = finish_source();
+    let multisampled = "@group(0) @binding(0) var light: texture_multisampled_2d<f32>;";
+    debug_assert!(source.contains(multisampled));
+    source.replace(
+        multisampled,
+        "@group(0) @binding(0) var light: texture_2d<f32>;",
+    )
+}
+
 /// A texture of the scene's light format at `size`, `samples` a pixel, drawn into and read: a
 /// scene's seen light (ADR-860), an accumulated still's sum (ADR-869), a skin's scattering
 /// light and its passes' targets (ADR-870).
@@ -387,6 +438,16 @@ pub(super) struct Finishing<'a> {
     pub(super) adding: Option<(bool, f32)>,
     /// Its skin's scattering light spread and as drawn (ADR-870), when it has `:subsurface`.
     pub(super) scattered: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
+    /// Whether `light` is one sample a pixel, the temporal resolve's (ADR-884), with the fibres
+    /// and the skin's spread light already in it (then `fibres` and `scattered` are none).
+    pub(super) resolved: bool,
+}
+
+/// The finish pass over light one sample a pixel (ADR-884): its layout and pipeline, made the
+/// first frame a scene has `:temporal`.
+struct ResolvedFinish {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
 }
 
 /// The finish pass and the seen-light pass before it: their pipelines, their bind group layout,
@@ -404,6 +465,59 @@ pub(super) struct FinishPass {
     no_grid: wgpu::Buffer,
     no_glow: wgpu::TextureView,
     sampler: wgpu::Sampler,
+    /// The seen light averaged by Karis's tone-aware weights (ADR-884, `fs_seen_weighted`) and the
+    /// finish pass over light one sample a pixel, made the first frame a scene has `:temporal`
+    /// from the module and layout kept for them.
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    samples: u32,
+    weighted_seen_pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
+    resolved: std::cell::OnceCell<ResolvedFinish>,
+}
+
+/// A fragment texture of the finish shader's group.
+fn texture_entry(binding: u32, multisampled: bool, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled,
+        },
+        count: None,
+    }
+}
+
+/// The finish shader's group: the light (multisampled), the fibres' two textures, the uniform,
+/// the local exposure's grid, the glow, its sampler, the skin's two scattering textures.
+fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 9] {
+    let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    [
+        texture_entry(0, true, false),
+        texture_entry(1, false, false),
+        texture_entry(2, false, false),
+        buffer(3, wgpu::BufferBindingType::Uniform),
+        buffer(4, wgpu::BufferBindingType::Storage { read_only: true }),
+        texture_entry(5, false, true),
+        wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        texture_entry(7, false, false),
+        texture_entry(8, false, false),
+    ]
 }
 
 impl FinishPass {
@@ -412,45 +526,11 @@ impl FinishPass {
             label: Some("scene finish"),
             source: wgpu::ShaderSource::Wgsl(finish_source().into()),
         });
-        let fragment = wgpu::ShaderStages::FRAGMENT;
-        let texture = |binding, multisampled, filterable| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: fragment,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled,
-            },
-            count: None,
-        };
-        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: fragment,
-            ty: wgpu::BindingType::Buffer {
-                ty,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
+        let texture =
+            |binding, multisampled, filterable| texture_entry(binding, multisampled, filterable);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene finish"),
-            entries: &[
-                texture(0, true, false),
-                texture(1, false, false),
-                texture(2, false, false),
-                buffer(3, wgpu::BufferBindingType::Uniform),
-                buffer(4, wgpu::BufferBindingType::Storage { read_only: true }),
-                texture(5, false, true),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: fragment,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                texture(7, false, false),
-                texture(8, false, false),
-            ],
+            entries: &layout_entries(),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene finish"),
@@ -586,14 +666,96 @@ impl FinishPass {
                 ..Default::default()
             }),
             layout,
+            module,
+            pipeline_layout,
+            samples,
+            weighted_seen_pipeline: std::cell::OnceCell::new(),
+            resolved: std::cell::OnceCell::new(),
         }
+    }
+
+    /// A full-screen pipeline of `module`'s fragment `entry` into `format`, `samples` the
+    /// shader's `SAMPLES`.
+    fn full_screen(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        entry: &str,
+        format: wgpu::TextureFormat,
+        samples: u32,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("SAMPLES", f64::from(samples))],
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// The finish pass over light one sample a pixel (ADR-884), made the first time it is asked
+    /// for: the same shader with `light` a plain texture and `SAMPLES` 1.
+    fn resolved_finish(&self, device: &wgpu::Device) -> &ResolvedFinish {
+        self.resolved.get_or_init(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("scene finish, resolved"),
+                source: wgpu::ShaderSource::Wgsl(resolved_finish_source().into()),
+            });
+            let mut entries = layout_entries();
+            entries[0].ty = wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            };
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("scene finish, resolved"),
+                entries: &entries,
+            });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("scene finish, resolved"),
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
+            });
+            let pipeline = Self::full_screen(
+                device,
+                &module,
+                &pipeline_layout,
+                "fs_finish",
+                PICTURE_FORMAT,
+                1,
+            );
+            ResolvedFinish { layout, pipeline }
+        })
     }
 
     /// The bind group over `light`, `fibres`, `uniform`, `grid` and `glow` (stand-ins for what
     /// is none).
+    #[allow(clippy::too_many_arguments)]
     fn group(
         &self,
         device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
         light: &wgpu::TextureView,
         fibres: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         uniform: &wgpu::Buffer,
@@ -609,7 +771,7 @@ impl FinishPass {
         };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene finish"),
-            layout: &self.layout,
+            layout,
             entries: &[
                 view(0, light),
                 view(1, transmit),
@@ -634,7 +796,9 @@ impl FinishPass {
     }
 
     /// The seen light (ADR-860): `light`'s samples a pixel averaged, `fibres` over them, into
-    /// `seen`, for the local exposure to measure and the bloom to be made from.
+    /// `seen`, for the local exposure to measure and the bloom to be made from; `weighted`, by
+    /// Karis's tone-aware weights, for the temporal resolve to read (ADR-884, `fs_seen_weighted`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_seen(
         &self,
         device: &wgpu::Device,
@@ -644,10 +808,34 @@ impl FinishPass {
         scattered: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         uniform: &wgpu::Buffer,
         seen: &wgpu::TextureView,
+        weighted: bool,
     ) {
-        let group = self.group(device, light, fibres, uniform, None, None, scattered);
+        let group = self.group(
+            device,
+            &self.layout,
+            light,
+            fibres,
+            uniform,
+            None,
+            None,
+            scattered,
+        );
+        let pipeline = if weighted {
+            self.weighted_seen_pipeline.get_or_init(|| {
+                Self::full_screen(
+                    device,
+                    &self.module,
+                    &self.pipeline_layout,
+                    "fs_seen_weighted",
+                    LIGHT_FORMAT,
+                    self.samples,
+                )
+            })
+        } else {
+            &self.seen_pipeline
+        };
         let mut pass = super::passes::render_pass(encoder, "scene seen light", seen, None);
-        pass.set_pipeline(&self.seen_pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -680,14 +868,15 @@ impl FinishPass {
                 0.0
             },
         ];
-        let words: Vec<u8> = local
-            .iter()
-            .chain(&flags)
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        queue.write_buffer(finishing.uniform, 0, &words);
+        queue.write_buffer(finishing.uniform, 0, &uniform_bytes(local, flags));
+        // (light one sample a pixel, the temporal resolve's, ADR-884: the plain-texture twin)
+        let resolved = finishing
+            .resolved
+            .then(|| self.resolved_finish(device))
+            .filter(|_| finishing.adding.is_none());
         let group = self.group(
             device,
+            resolved.map_or(&self.layout, |resolved| &resolved.layout),
             finishing.light,
             finishing.fibres,
             finishing.uniform,
@@ -701,7 +890,10 @@ impl FinishPass {
                 first.then_some(wgpu::Color::TRANSPARENT),
                 &self.add_pipeline,
             ),
-            None => (Some(wgpu::Color::TRANSPARENT), &self.pipeline),
+            None => (
+                Some(wgpu::Color::TRANSPARENT),
+                resolved.map_or(&self.pipeline, |resolved| &resolved.pipeline),
+            ),
         };
         let mut pass = super::passes::render_pass(encoder, "scene finish", picture, clear);
         pass.set_pipeline(pipeline);

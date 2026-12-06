@@ -941,6 +941,13 @@ struct SceneU {
     // offset the soft shadows' per-pixel noise is read at, 0 at k 0; z 1 when its skin's light
     // scatters across the screen (`:subsurface`, ADR-870)
     still: vec4<u32>,
+    // ADR-884 (`:temporal`, `temporal.rs`): last frame's camera, unjittered, and its eye, where
+    // its draws were (`previous_clip_of`); this frame's jitter in pixels, x right and y down (how
+    // far the picture was moved: a fragment's unjittered place is its own less this), z 1 when the
+    // scene keeps its motion; zeros without the key
+    previous_view_proj: mat4x4<f32>,
+    previous_eye: vec4<f32>,
+    temporal: vec4<f32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -971,6 +978,12 @@ struct DrawU {
     flush_tint: vec4<f32>,      // rgb: what a full flush leaves of its colour; w: 0 no flush, 1 its map read by the first UV set, 2 the second
     fibre_dye: vec4<f32>,       // a `:fibres` surface's dye colour (linear), w 1 when it has one (ADR-880)
     fibre_scatter: vec4<f32>,   // x: a `:fibres` surface's `:back-scatter` (ADR-882)
+    // ADR-884 (`:temporal`): where the draw was last frame, its model then, and x 1 when its
+    // scene keeps its motion (0: `previous_clip_of` is never called), y z its palette's offset and
+    // joint count then (in the palettes buffer, after this frame's), w one past its first morph
+    // offset then (0: no morph moved it)
+    previous_model: mat4x4<f32>,
+    previous: vec4<u32>,
 };
 @group(0) @binding(0) var<uniform> scene: SceneU;
 @group(0) @binding(1) var<storage, read> palette: array<mat4x4<f32>>;
@@ -1951,6 +1964,9 @@ struct VertexOut {
     // how much surface a unit of its UVs spans on its UV island (ADR-865): what lays a
     // `:detail-size` tile at one true size
     @location(12) uv_span: f32,
+    // where this point was last frame, in last frame's clip space, unjittered (ADR-884,
+    // `previous_clip_of`); zeros in a scene that keeps no motion
+    @location(13) previous_clip: vec4<f32>,
 };
 
 // the garment's stretch at this fragment (ADR-840, `:stretch-from-uv2`: its second UV set holds
@@ -2142,6 +2158,44 @@ fn pose(input: VertexIn) -> Posed {
     return Posed(matrix, position, normal);
 }
 
+// ADR-884: vertex `input` posed as it was last frame, `pose`'s twin from `draw.previous_model`,
+// the palette's offset and joint count then (`draw.previous.yz`, last frame's palettes laid
+// after this frame's) and its morph offsets then (`draw.previous.w`, one past the first)
+fn pose_previous(input: VertexIn) -> Posed {
+    var position = input.position;
+    var normal = input.normal;
+    if (draw.previous.w != 0u) {
+        let at = (draw.previous.w - 1u + input.index) * 2u;
+        position = position + morphs[at].xyz;
+        normal = normal + morphs[at + 1u].xyz;
+    }
+    var matrix = draw.previous_model;
+    if (draw.flags.w != 0u && draw.previous.z != 0u) {
+        let skin = skinning(input, draw.previous.y, draw.previous.z);
+        if (skin[3].w != 0.0) {
+            matrix = draw.previous_model * skin;
+        }
+    }
+    return Posed(matrix, position, normal);
+}
+
+// ADR-884: where the point drawn at `world` (vertex `input`, posed `now` this frame) was last
+// frame, in last frame's clip space, unjittered. The point is moved by what its pose moved it
+// since: the model, the palette and the morphs, last frame's against this frame's. What the
+// contact passes add to a pressed draw (the press, the lag of loose flesh) and what turns a
+// strand's ribbon to the camera are taken as they are now, a frame's change of a few tenths of
+// a millimetre. A surface drawn round the eye at the far plane (bit 131072, ADR-856) was round
+// last frame's eye, turned by last frame's model.
+fn previous_clip_of(input: VertexIn, world: vec3<f32>, now: Posed) -> vec4<f32> {
+    let before = pose_previous(input);
+    if ((draw.flags.y & 131072u) != 0u) {
+        let around = scene.previous_eye.xyz + (before.matrix * vec4<f32>(before.position, 0.0)).xyz;
+        return scene.previous_view_proj * vec4<f32>(around, 1.0);
+    }
+    let moved = (before.matrix * vec4<f32>(before.position, 1.0)).xyz - (now.matrix * vec4<f32>(now.position, 1.0)).xyz;
+    return scene.previous_view_proj * vec4<f32>(world + moved, 1.0);
+}
+
 @vertex
 fn vs_mesh(input: VertexIn) -> VertexOut {
     // a pressed draw (ADR-805): its vertex as the contact passes posed and pressed it
@@ -2162,6 +2216,9 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         pressed.eye_centre = vec4<f32>(0.0);
         pressed.eye_axis = vec3<f32>(0.0);
         pressed.eye_up = vec3<f32>(0.0);
+        if (draw.previous.x != 0u) {
+            pressed.previous_clip = previous_clip_of(input, pressed.world, pose(input));
+        }
         return pressed;
     }
     let posed = pose(input);
@@ -2219,6 +2276,9 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         if ((draw.flags.y & 524288u) != 0u) {
             out.visibility = vec4<f32>(input.tangent.x, (posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz);
         }
+    }
+    if (draw.previous.x != 0u) {
+        out.previous_clip = previous_clip_of(input, out.world, posed);
     }
     return out;
 }
@@ -4351,9 +4411,57 @@ struct ScatteredFragment {
 
 @fragment
 fn fs_mesh_scattered(fragment: VertexOut, @builtin(front_facing) front: bool) -> ScatteredFragment {
+    return scattered_fragment(fragment, front);
+}
+
+// `fs_mesh_scattered`'s work, for it and `fs_mesh_scattered_moving`
+fn scattered_fragment(fragment: VertexOut, front: bool) -> ScatteredFragment {
     let drawn = mesh_fragment(fragment, front);
     let coverage = drawn.color.a;
     return ScatteredFragment(drawn.color, vec4<f32>(exposed(scattering), scattering_reach) * coverage, drawn.mask);
+}
+
+// ADR-884: how far this fragment moved on the picture since last frame, in pixels (x right, y
+// down: where it is less where it was, both unjittered), its distance along last frame's line of
+// sight then (that clip's w; 0 when it was behind last frame's camera) and along this frame's:
+// what the temporal resolve (`temporal.rs`) reprojects its history by and tests it against
+fn motion(fragment: VertexOut) -> vec4<f32> {
+    let distance = (scene.view_proj * vec4<f32>(fragment.world, 1.0)).w;
+    let before = fragment.previous_clip;
+    if (before.w <= 1e-6) {
+        return vec4<f32>(0.0, 0.0, 0.0, distance);
+    }
+    let size = scene.picture.xy;
+    let was = vec2<f32>((before.x / before.w * 0.5 + 0.5) * size.x, (0.5 - before.y / before.w * 0.5) * size.y);
+    let now = fragment.clip.xy - scene.temporal.xy;
+    return vec4<f32>(now - was, before.w, distance);
+}
+
+// ADR-884: the colour pass's fragments in a scene with `:temporal`, each with its motion in the
+// velocity target (location 2; location 1 is the skin's scattering light, or no target)
+struct MovingFragment {
+    @location(0) color: vec4<f32>,
+    @location(2) motion: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+};
+
+@fragment
+fn fs_mesh_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> MovingFragment {
+    let drawn = mesh_fragment(fragment, front);
+    return MovingFragment(drawn.color, motion(fragment), drawn.mask);
+}
+
+struct ScatteredMovingFragment {
+    @location(0) color: vec4<f32>,
+    @location(1) scattering: vec4<f32>,
+    @location(2) motion: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+};
+
+@fragment
+fn fs_mesh_scattered_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> ScatteredMovingFragment {
+    let drawn = scattered_fragment(fragment, front);
+    return ScatteredMovingFragment(drawn.color, drawn.scattering, motion(fragment), drawn.mask);
 }
 
 // `fs_mesh`'s colour from its textures, its coverage decided: no `discard` anywhere in it, so
@@ -4631,6 +4739,29 @@ fn fs_hair_front_scattered(fragment: VertexOut, @builtin(front_facing) front: bo
     return HairScattered(hair_front(fragment, front), vec4<f32>(0.0));
 }
 
+// … and in a scene with `:temporal` (ADR-884): its motion beside its light, with or without the
+// skin's scattering light between
+struct HairMoving {
+    @location(0) color: vec4<f32>,
+    @location(2) motion: vec4<f32>,
+};
+
+@fragment
+fn fs_hair_front_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> HairMoving {
+    return HairMoving(hair_front(fragment, front), motion(fragment));
+}
+
+struct HairScatteredMoving {
+    @location(0) color: vec4<f32>,
+    @location(1) scattering: vec4<f32>,
+    @location(2) motion: vec4<f32>,
+};
+
+@fragment
+fn fs_hair_front_scattered_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> HairScatteredMoving {
+    return HairScatteredMoving(hair_front(fragment, front), vec4<f32>(0.0), motion(fragment));
+}
+
 // ADR-813 (`fibres.rs`): a `:fibres` strand's three nearest depths a pixel, each kept as
 // 0xFFFFFFFF − its bits, so the nearest is the largest and a cleared slot (0) is empty
 @group(0) @binding(6) var<storage, read_write> fibre_layers: array<atomic<u32>>;
@@ -4672,6 +4803,26 @@ fn fs_fibre_layers(fragment: VertexOut) -> @location(0) vec4<f32> {
 // test, early: no `discard` here), their colour and coverage added up
 @fragment
 fn fs_fibre_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return fibre_front(fragment, front);
+}
+
+// ADR-884: the fibres' front pass in a scene with `:temporal`: beside the colour sum, each
+// fragment's motion weighed as its colour is, and that weight (`temporal.rs` divides them out:
+// the motion of the hair a pixel shows, its nearer strands counting more)
+struct FibreMoving {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec4<f32>,
+};
+
+@fragment
+fn fs_fibre_front_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> FibreMoving {
+    let added = fibre_front(fragment, front);
+    let moved = motion(fragment);
+    return FibreMoving(added, vec4<f32>(moved.xy * added.a, added.a, 0.0));
+}
+
+// `fs_fibre_front`'s work, for it and `fs_fibre_front_moving`
+fn fibre_front(fragment: VertexOut, front: bool) -> vec4<f32> {
     let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
     let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
     let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);

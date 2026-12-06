@@ -74,6 +74,7 @@ mod scenes;
 mod setup;
 mod shaders;
 mod subsurface;
+mod temporal;
 mod text_runs;
 
 #[cfg(test)]

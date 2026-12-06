@@ -2096,6 +2096,11 @@ pub struct Scene {
     /// (ADR-863): what those leave sharp, a shadow's edge on skin, softened and reddened. The GPU
     /// painter's alone.
     pub subsurface: bool,
+    /// Its picture resolved over time (`:temporal`, ADR-884): each frame moved by part of a pixel
+    /// and its soft shadows' taps turned, and mixed into the frames before it where what it shows
+    /// was there, by each surface's motion; edges, hair and the shadows' grain settle over about
+    /// ten frames. The GPU painter's alone.
+    pub temporal: bool,
     /// What the rect shows where no mesh is: straight RGBA 0 … 1, transparent by default.
     pub background: [f32; 4],
     /// Joint matrices (column-major, 16 floats each), one list per skeleton.
@@ -6555,6 +6560,7 @@ mod tests {
             show: 0,
             accumulate: 1,
             subsurface: false,
+            temporal: false,
             ambient_occlusion: None,
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],
