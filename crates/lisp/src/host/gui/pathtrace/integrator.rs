@@ -219,7 +219,7 @@ pub fn trace(
             if bounces > 0 {
                 let environment = prepared.environment.radiance(direction);
                 let weight = if bsdf_pdf > 0.0 {
-                    power_heuristic(bsdf_pdf, prepared.environment.pdf())
+                    power_heuristic(bsdf_pdf, prepared.environment.pdf(direction))
                 } else {
                     1.0
                 };

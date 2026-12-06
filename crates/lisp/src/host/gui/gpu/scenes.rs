@@ -814,6 +814,9 @@ pub(super) struct MeshGpu {
     /// and what `gtao_visibility` reads in a scene without it: one texel.
     gtao_pipelines: Option<super::gtao::GtaoPipelines>,
     no_gtao: wgpu::Buffer,
+    /// The scenes' environments on the card (ADR-892), each prefiltered once, and what
+    /// `environment_map` reads in a scene without one.
+    environments: super::environment::EnvironmentMaps,
     /// `mesh::skin_table` as the colour passes read it (ADR-794): `Rgba32Float`, the CPU
     /// painter's own numbers.
     skin_table: wgpu::TextureView,
@@ -1412,6 +1415,17 @@ impl MeshGpu {
             // the ground-truth occlusion's grid (ADR-885), read by index, for the same reason
             wgpu::BindGroupLayoutEntry {
                 binding: 12,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            // the scene's environment, prefiltered (ADR-892), read by index, for the same reason
+            wgpu::BindGroupLayoutEntry {
+                binding: 13,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -2035,6 +2049,7 @@ impl MeshGpu {
             no_behind,
             no_probes: buffer(device, "no probes", 9 * 16, wgpu::BufferUsages::STORAGE),
             gtao_pipelines: None,
+            environments: super::environment::EnvironmentMaps::new(device),
             no_gtao: buffer(
                 device,
                 "no ground-truth occlusion",
@@ -3409,6 +3424,9 @@ impl MeshGpu {
         }
         // a scene the frame no longer draws gives its target back
         self.targets.truncate(scenes.len());
+        // the environments the scenes draw (ADR-892): each prefiltered and projected the first
+        // frame it is drawn, ahead of every pass that reads it, and kept while it is drawn
+        self.environments.prepare(device, queue, encoder, scenes);
         let scene_uniform_entry = || wgpu::BindGroupEntry {
             binding: 0,
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -4168,6 +4186,8 @@ impl MeshGpu {
                 .as_ref()
                 .and_then(|shadow| shadow.gtao.as_ref())
                 .map_or(&self.no_gtao, |grid| &grid.visibility);
+            // the scene's environment, prefiltered (ADR-892), or its empty header
+            let environment_buffer = self.environments.buffer(scene.environment.as_ref());
             // (the pipelines that also write the skin's scattering light, with `:subsurface`)
             let scattering = target.subsurface.as_ref().filter(|_| scene.subsurface);
             // (and that write each fragment's motion, with `:temporal`, ADR-884)
@@ -4230,6 +4250,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 12,
                             resource: gtao_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 13,
+                            resource: environment_buffer.as_entire_binding(),
                         },
                     ],
                 })
@@ -4495,6 +4519,10 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 12,
                         resource: gtao_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 13,
+                        resource: environment_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -5218,6 +5246,7 @@ pub(super) fn bare_scene() -> Scene {
         ground: [0.0; 3],
         ambient_sh: None,
         probes: None,
+        environment: None,
         exposure: 1.0,
         local_exposure: None,
         bloom: None,
@@ -5542,6 +5571,16 @@ fn scene_words(
         floats(&mut words, &[capsule[3], capsule[4], capsule[5], 0.0]);
     }
     words.resize(words.len() + (KEEP_OFF_MOST - capsules.len()) * 8, 0);
+    // `SceneU::environment` and `environment_size` (ADR-892): its intensity, the cosine and sine
+    // of its turn, 1; its map's size. Zeros without one
+    match &scene.environment {
+        Some(environment) => {
+            let (sine, cosine) = environment.rotation.sin_cos();
+            floats(&mut words, &[environment.intensity, cosine, sine, 1.0]);
+            words.extend_from_slice(&[environment.width, environment.height, 0, 0]);
+        }
+        None => words.extend_from_slice(&[0; 8]),
+    }
     words
 }
 

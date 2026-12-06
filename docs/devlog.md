@@ -3806,3 +3806,16 @@ the stack and passed it by value to an out-of-line `push_trace`, which re-read i
 vector. `ab-bench -n 15 --floor --counters` against `05bb8242a`: `errors-deep` 75 → 70 ms (−6.7%,
 floor 1.3%; instructions −6.1%, store-forward blocks −73%), `errors` and an `(error …)` loop flat.
 Over the day's five changes `errors-deep` went 89 → 70 ms and `errors` 69 → 61 ms.
+
+2026-12-07. **Image-based lighting from a captured environment (ADR-892).** A scene's
+`:environment {:width :height :rgb :intensity :rotation}` takes an equirectangular HDR map as
+little-endian f32 bytes (read once by the blob's digest) and makes it the scene's whole ambient,
+refused beside `:sky`/`:ground`/`:ambient-sh`; probes still stand in for it inside their reach. The
+GPU makes each map once (`gpu/environment.rs`): a solid-angle-weighted box chain, six GGX levels by
+filtered importance sampling (level 0 the map itself), and its nine SH coefficients, which lead the
+storage buffer the colour pass reads at group 0 binding 13. Every diffuse ambient reads the
+coefficients through the turned normal, every reflection of the surroundings the levels at the
+lobe's roughness, under the same Karis fit and occlusions as before. The path tracer sees the map
+and draws toward it by its light. On the desktop only the build, the parse, shader-validation and
+path-tracer tests and the two GPU tests (a mirror's reflection to the level on Intel and NVIDIA,
+a matte surface's irradiance to the level through the turn) ran; the rest are CI's.

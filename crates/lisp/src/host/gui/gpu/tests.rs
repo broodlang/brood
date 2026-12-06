@@ -146,6 +146,94 @@ fn the_gtao_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
 }
 
 #[test]
+fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_is_built() {
+    // ADR-892: the chain, prefilter and projection passes, apart from the mesh shader's group 0;
+    // the colour pass reads the buffer at binding 13 with the passes' level count, header and
+    // narrowest level, and every reflection of the surroundings goes through `ambient_radiance`,
+    // which reads the environment at the lobe's roughness
+    use super::environment::{
+        ENVIRONMENT_SRC, HEADER_FLOATS, LEVELS, NARROWEST_LEVEL, chain_levels, level_width,
+        prefiltered_floats, projected_level,
+    };
+    validate_wgsl(ENVIRONMENT_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(
+        MESH_SRC.contains("@group(0) @binding(13) var<storage, read> environment_map: array<f32>;")
+    );
+    for (source, prefix) in [(ENVIRONMENT_SRC, ""), (MESH_SRC, "ENVIRONMENT_")] {
+        assert!(source.contains(&format!("const {prefix}LEVELS: u32 = {LEVELS}u;")));
+        assert!(source.contains(&format!(
+            "const {}: u32 = {HEADER_FLOATS}u;",
+            if prefix.is_empty() {
+                "HEADER_FLOATS"
+            } else {
+                "ENVIRONMENT_HEADER"
+            }
+        )));
+        assert!(source.contains(&format!(
+            "const {}: u32 = {NARROWEST_LEVEL}u;",
+            if prefix.is_empty() {
+                "NARROWEST_LEVEL"
+            } else {
+                "ENVIRONMENT_NARROWEST"
+            }
+        )));
+    }
+    // a 2048 map's levels halve to 64, a 16's stay 16; its chain runs to 4 × 2 and is projected
+    // from its level 64 wide
+    assert_eq!(
+        (0..LEVELS)
+            .map(|level| level_width(2048, level))
+            .collect::<Vec<_>>(),
+        [2048, 1024, 512, 256, 128, 64]
+    );
+    assert_eq!(level_width(16, 5), 16);
+    assert_eq!((chain_levels(2048), chain_levels(16)), (10, 3));
+    assert_eq!(
+        (
+            projected_level(2048),
+            projected_level(64),
+            projected_level(16)
+        ),
+        (5, 0, 0)
+    );
+    assert_eq!(prefiltered_floats(16), 36 + 6 * 16 * 8 * 3);
+    // every reflection reads it, and only through the ambient the fragment stands in, so the
+    // probes still stand in for it inside their reach
+    assert_eq!(MESH_SRC.matches("ambient_radiance(here, ").count(), 1);
+    assert!(
+        MESH_SRC.contains(
+            "out = out + ambient_radiance(here, reflected, lobe, roughness) * surrounding;"
+        )
+    );
+    assert!(MESH_SRC.contains(
+        "    if (here.environment) {
+        return environment_radiance(direction, roughness);"
+    ));
+    assert!(MESH_SRC.contains("    // (inside the probes' reach they stand in for the environment too, its reflections as well)
+    out.environment = false;"));
+    assert!(MESH_SRC.contains("return sh_irradiance(here.sh, environment_way(normal));"));
+    // the uniform: its intensity, the turn's cosine and sine, 1; its size. Zeros without
+    let mut scene = scenes::bare_scene();
+    let none = scenes::scene_words_for_tests(&scene, None);
+    assert!(none[none.len() - 8..].iter().all(|word| *word == 0));
+    scene.environment = Some(crate::host::gui::mesh::Environment {
+        width: 16,
+        height: 8,
+        radiance: std::sync::Arc::from(vec![0.0f32; 16 * 8 * 3]),
+        digest: [0; 32],
+        intensity: 2.0,
+        rotation: std::f32::consts::FRAC_PI_2,
+    });
+    let words = scenes::scene_words_for_tests(&scene, None);
+    let tail = &words[words.len() - 8..];
+    let floats: Vec<f32> = tail[..4].iter().map(|word| f32::from_bits(*word)).collect();
+    assert_eq!(floats[0], 2.0);
+    assert!(floats[1].abs() < 1e-6 && (floats[2] - 1.0).abs() < 1e-6);
+    assert_eq!(floats[3], 1.0);
+    assert_eq!(tail[4..], [16, 8, 0, 0]);
+}
+
+#[test]
 fn the_hairs_pyramid_shader_validates_and_the_mesh_shader_reads_it_as_it_is_built() {
     // ADR-879: the hair's opacity maps prefiltered level by level, apart from the mesh shader's
     // group 0; the mesh shader reads the pyramid's levels and the same steps behind the nearest
@@ -1603,7 +1691,8 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         .find(|member| member.name.as_deref() == Some("temporal"))
         .map(|member| member.offset)
         .expect("SceneU::temporal");
-    // only the `:keep-off` capsules (ADR-890) follow it, to the struct's end
+    // only the `:keep-off` capsules (ADR-890) and the environment's two vec4s (ADR-892) follow it,
+    // to the struct's end
     let keep_off_at = scene_members
         .iter()
         .find(|member| member.name.as_deref() == Some("keep_off_count"))
@@ -1614,10 +1703,20 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         keep_off_at,
         "SceneU::keep_off follows temporal"
     );
+    let environment_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("environment"))
+        .map(|member| member.offset)
+        .expect("SceneU::environment");
     assert_eq!(
         keep_off_at as usize + 16 + scenes::KEEP_OFF_MOST * 32,
+        environment_at as usize,
+        "SceneU's environment follows its keep-off capsules"
+    );
+    assert_eq!(
+        environment_at as usize + 32,
         *span as usize,
-        "SceneU ends in its keep-off capsules"
+        "SceneU ends in its environment"
     );
     // a temporal scene's words, up to its capsules, end in last frame's camera, its eye and
     // the jitter in pixels down

@@ -53,6 +53,7 @@
 mod atlas;
 mod bloom;
 mod effects;
+mod environment;
 mod expand;
 mod fibres;
 mod finish;
