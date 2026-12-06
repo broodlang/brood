@@ -15,8 +15,9 @@ moved (651.0M → 651.2M for the bisected pair) while cycles rose 23%: `ld_block
 doubled. Sampling `ld_blocks.store_forward` put 40% of the blocks in `brood_rt_global_ic`.
 
 **Cause.** `b03617718` (ADR-803's flip) changed `jit_resolve_global_ic` from `Option<Value>` to
-`Result<Value, i64>`. `Value` is `#[repr(C, u8)]` with small payloads (`Bool`, `Sym`, …) in
-bytes 1–7, so LLVM moves those bytes as two overlapping 4-byte pieces: the hit's value went into
+`Result<Value, i64>`. `Value` was `#[repr(C, u8)]`: a one-byte tag, bytes 1–7 padding, the
+payload at 8; LLVM moved the padding as two overlapping 4-byte pieces when it took a `Value`
+apart (a correction: this entry first said small payloads lived there; they never did): the hit's value went into
 a stack temporary that way, and the copy into `*out` re-read it with a 4-byte load spanning both
 stores, which the CPU cannot forward — every native global read (`n` and `kk` in `wordcount`'s
 loop, a global-headed call's callee) waited for the stores to retire. `BROOD_NO_JIT_CLOSURES=1`
@@ -32,8 +33,9 @@ across it.
 `wordcount` cycles 286.8M → 230.3M, store-forward blocks 9.3M → 6.3M. Not done:
 `brood_rt_call_native_fl` (`answer_or_park`) and `Heap::alloc_vector_from_slice` show the same
 pattern; copying `answer_or_park`'s answer in place measured flat (the value is assembled
-piecewise before it gets there), and the general fix — payloads that do not live in bytes 1–7 —
-changes the JIT's `Value` layout.
+piecewise before it gets there), and the general fix — a `Value` with no padding — changes the JIT's
+`Value` layout. Done the same day: `Value` is `#[repr(C, u64)]` and native code writes the tag as
+a whole word (see the devlog).
 
 **Guard.** None that CI can run: a timing gate on a shared runner cannot see 10 ms, and the
 instruction-count gates are the thing that missed it. By construction: the hit path builds no

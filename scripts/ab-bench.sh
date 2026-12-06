@@ -17,6 +17,7 @@
 #   scripts/ab-bench.sh --all                  # every row (slow)
 #   scripts/ab-bench.sh --list                 # show available rows
 #   scripts/ab-bench.sh --floor fib nbody      # + each row's own noise floor + a verdict
+#   scripts/ab-bench.sh --counters wordcount   # + instructions, cycles, store-forward blocks
 #   scripts/ab-bench.sh --json /tmp/ab.json    # + machine-readable rows
 #   scripts/ab-bench.sh --tier 1 pfib          # measure on the VM (see `ab_tier` below)
 #   scripts/ab-bench.sh --contracts fib        # with every `sig` armed, as `nest run` runs
@@ -117,6 +118,7 @@ while [ $# -gt 0 ]; do
     --allow-same) allow_same=1; shift ;;
     --json)       json_out="${2:?--json needs a path}"; shift 2 ;;
     --floor)      measure_floor=1; shift ;;
+    --counters)   measure_counters=1; shift ;;
     --tier)       ab_tier="$2"; shift 2 ;;
     --contracts)  ab_contracts=1; shift ;;
     --all)        rows=(ALL); shift ;;
@@ -166,6 +168,26 @@ timeout_s="${AB_TIMEOUT:-120}"
 # because it costs one extra timed pass per row.
 json_out="${json_out:-}"
 measure_floor="${measure_floor:-0}"
+# `--counters`: also count each side's instructions, cycles and store-forward blocks with
+# `perf stat` (pinned, best of 3) and flag a row whose cycles rose while its instructions did
+# not. KI-417 was +22% wall on `wordcount` at an unchanged instruction count for eleven days,
+# because every sweep judged by instructions — a stall adds cycles and no instructions. Needs
+# `perf` and `kernel.perf_event_paranoid` <= 2; `ld_blocks.store_forward` is Intel's, so a CPU
+# without it gets the first two columns only.
+measure_counters="${measure_counters:-0}"
+counter_events=""
+if [ "$measure_counters" -eq 1 ]; then
+  if ! command -v perf >/dev/null 2>&1; then
+    echo "ab-bench: --counters needs perf; skipping the counter columns" >&2; measure_counters=0
+  elif perf stat -e ld_blocks.store_forward:u -x, true >/dev/null 2>&1; then
+    counter_events="instructions:u,cycles:u,ld_blocks.store_forward:u"
+  elif perf stat -e instructions:u -x, true >/dev/null 2>&1; then
+    counter_events="instructions:u,cycles:u"
+  else
+    echo "ab-bench: perf cannot count here (perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)); skipping the counter columns" >&2
+    measure_counters=0
+  fi
+fi
 
 # ---- build side A (baseline) ----------------------------------------------
 if [ -n "$prebuilt_base" ]; then
@@ -306,6 +328,14 @@ best_of() { # $1 binary  $2 program  $3 cpu spec -> best wall ms
   echo "$best"
 }
 
+counts_of() { # $1 binary  $2 program  $3 cpu spec -> "instructions cycles store_forward" (min of 3)
+  env ${ab_tier:+BROOD_TIER=$ab_tier} ${ab_contracts:+BROOD_CONTRACTS=1} \
+    perf stat -e "$counter_events" -x, -r 3 taskset -c "$3" "$1" "$2" 2>&1 >/dev/null \
+    | awk -F, '$3 ~ /^instructions/ {i=$1} $3 ~ /^cycles/ {c=$1} $3 ~ /store_forward/ {f=$1}
+               END {printf "%s %s %s", (i==""?"nan":i), (c==""?"nan":c), (f==""?"nan":f)}'
+}
+pct() { awk -v a="$1" -v b="$2" 'BEGIN{ if (a=="nan" || b=="nan" || a==0) print "nan"; else printf "%+.1f", (b-a)*100.0/a }'; }
+
 printf 'ab-bench: base=%s  new=working tree  reps=best-of-%s  pin=cpu%s (concurrency rows: all cores)  tier=%s  contracts=%s\n\n' \
   "$base_desc" "$reps" "$pin_cpu" "${ab_tier:-default}" "$([ -n "$ab_contracts" ] && echo armed || echo off)" >&2
 if [ "$measure_floor" -eq 1 ]; then
@@ -375,8 +405,18 @@ for r in "${rows[@]}"; do
   else
     printf '%-16s %7sms %7sms %9s\n' "$r" "$b" "$n" "$d"
   fi
-  json_rows+=("$(printf '{"row":"%s","base_ms":%s,"new_ms":%s,"delta_pct":%s,"floor_pct":%s,"verdict":"%s"}' \
-    "$r" "$b" "$n" "${d_num/nan/null}" "${floor:-null}" "$verdict")")
+  counters_json=""
+  if [ "$measure_counters" -eq 1 ]; then
+    read -r bi bc bf <<<"$(counts_of "$base_bin" "$prog" "$cpus")"
+    read -r ni nc nf <<<"$(counts_of "$new_bin" "$prog" "$cpus")"
+    di=$(pct "$bi" "$ni"); dc=$(pct "$bc" "$nc"); df=$(pct "$bf" "$nf")
+    # The KI-417 signature: cycles up by 5% or more with instructions within 1.5%.
+    stall=$(awk -v i="$di" -v c="$dc" 'BEGIN{ if (i=="nan"||c=="nan") print ""; else if (c>=5 && i<1.5 && i>-1.5) print "  stall? cycles rose, instructions did not"; else print "" }')
+    printf '%-16s instructions %s%%  cycles %s%%  store-forward blocks %s%%%s\n' "" "$di" "$dc" "$df" "$stall"
+    counters_json=$(printf ',"instructions_pct":%s,"cycles_pct":%s,"store_forward_pct":%s' "${di/nan/null}" "${dc/nan/null}" "${df/nan/null}")
+  fi
+  json_rows+=("$(printf '{"row":"%s","base_ms":%s,"new_ms":%s,"delta_pct":%s,"floor_pct":%s,"verdict":"%s"%s}' \
+    "$r" "$b" "$n" "${d_num/nan/null}" "${floor:-null}" "$verdict" "$counters_json")")
 done
 
 if [ -n "$json_out" ]; then

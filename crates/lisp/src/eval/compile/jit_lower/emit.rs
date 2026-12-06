@@ -707,7 +707,7 @@ pub(super) fn store_int(
     let idx = b.ins().iadd_imm_s(f.base, k);
     let off = b.ins().imul_imm_s(idx, STRIDE);
     let addr = b.ins().iadd(roots_base, off);
-    let tag = b.ins().iconst(types::I8, tag_byte as i64);
+    let tag = b.ins().iconst(types::I64, tag_byte as i64);
     b.ins().store(MemFlagsData::trusted(), tag, addr, 0);
     b.ins().store(
         MemFlagsData::trusted(),
