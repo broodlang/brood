@@ -3864,6 +3864,16 @@ pub(in crate::builtins) fn gui_mesh(args: &[Value], _: EnvId, heap: &mut Heap) -
             arg(args, 2),
         ));
     };
+    let mesh = mesh_of_spec(heap, map)?;
+    crate::host::gui::mesh(id, handle, std::sync::Arc::new(mesh)).map_err(LispError::runtime)?;
+    Ok(Value::nil())
+}
+
+/// The mesh a `%gui-mesh` spec map describes, checked and unpacked (ADR-786).
+fn mesh_of_spec(
+    heap: &mut Heap,
+    map: crate::core::value::MapId,
+) -> Result<crate::host::gui::mesh::Mesh, LispError> {
     let keyword_is = |heap: &Heap, key: &str, wanted: &str| matches!(heap.map_get(map, value::kw(key)), Some(Value::Keyword(found)) if value::symbol_name_ref(found) == wanted);
     let joints_wide = keyword_is(heap, "joint-type", "u16");
     let indices_wide = keyword_is(heap, "index-type", "u32");
@@ -3928,10 +3938,8 @@ pub(in crate::builtins) fn gui_mesh(args: &[Value], _: EnvId, heap: &mut Heap) -
             parts.morphs.push((positions, normals));
         }
     }
-    let mesh = crate::host::gui::mesh::Mesh::from_parts(parts)
-        .map_err(|why| LispError::runtime(format!("%gui-mesh: {why}")))?;
-    crate::host::gui::mesh(id, handle, std::sync::Arc::new(mesh)).map_err(LispError::runtime)?;
-    Ok(Value::nil())
+    crate::host::gui::mesh::Mesh::from_parts(parts)
+        .map_err(|why| LispError::runtime(format!("%gui-mesh: {why}")))
 }
 
 /// `(%gui-skin-centres spec)` — each vertex's centre of rotation for skinning that blends
@@ -4112,6 +4120,183 @@ pub(in crate::builtins) fn gui_capture(args: &[Value], _: EnvId, heap: &mut Heap
     let win = gui_window_id(heap, "%gui-capture", arg(args, 0))?;
     let image = crate::host::gui::capture(win).map_err(LispError::runtime)?;
     Ok(frame_image_value(heap, image))
+}
+
+/// `(%gui-path-trace scene assets opts)` — `scene` (a `[:scene x y w h spec]` op) path traced
+/// offline to ground truth (ADR-886, `host::gui::pathtrace`), its meshes and textures given in
+/// `assets` (`{:meshes {handle spec} :textures {handle {:width :height :rgba}}}`, the specs
+/// `%gui-mesh` and `gui/texture` take), `opts` `{:samples :seed :bounces :threads :hdr :png}`:
+/// the light written to `:hdr` (OpenEXR by a `.exr` name, PFM otherwise) and the toned
+/// picture to `:png` when given. Answers the toned picture `{:width :height :rgba :samples}`.
+/// Needs no window; draws on every core until it is done.
+pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    use crate::host::gui::mesh::{Mesh, TextureRef};
+    use crate::host::gui::pathtrace;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let who = "%gui-path-trace";
+    let tags = GuiOpTags::new();
+    let ops = parse_gui_ops(
+        heap,
+        tagged_ops(heap, vec![arg(args, 0)]),
+        &tags,
+        &mut fragments::FragmentPass::empty(),
+    );
+    tags.refused(who)?;
+    let Some(crate::host::gui::Op::Scene(scene)) = ops.into_iter().next() else {
+        return Err(LispError::wrong_type(
+            heap,
+            who,
+            "a [:scene x y w h spec] op with a :camera",
+            arg(args, 0),
+        ));
+    };
+    let handle_of = |heap: &Heap, key: Value| -> Result<u32, LispError> {
+        match key {
+            Value::Int(handle) if (0..=i64::from(u32::MAX)).contains(&handle) => Ok(handle as u32),
+            other => Err(LispError::wrong_type(
+                heap,
+                who,
+                "a non-negative int handle",
+                other,
+            )),
+        }
+    };
+    let mut meshes: HashMap<u32, Arc<Mesh>> = HashMap::new();
+    let mut textures: HashMap<u32, (u32, u32, Vec<u8>)> = HashMap::new();
+    match arg(args, 1) {
+        Value::Nil => {}
+        Value::Map(assets) => {
+            if let Some(Value::Map(specs)) = heap.map_get(assets, value::kw("meshes")) {
+                for (key, spec) in heap.map_entries(specs) {
+                    let handle = handle_of(heap, key)?;
+                    let Value::Map(spec) = spec else {
+                        return Err(LispError::wrong_type(heap, who, "a mesh spec map", spec));
+                    };
+                    meshes.insert(handle, Arc::new(mesh_of_spec(heap, spec)?));
+                }
+            }
+            if let Some(Value::Map(images)) = heap.map_get(assets, value::kw("textures")) {
+                for (key, image) in heap.map_entries(images) {
+                    let handle = handle_of(heap, key)?;
+                    let Value::Map(image) = image else {
+                        return Err(LispError::wrong_type(
+                            heap,
+                            who,
+                            "a {:width :height :rgba} image",
+                            image,
+                        ));
+                    };
+                    let side = |heap: &Heap, key: &str| match heap.map_get(image, value::kw(key)) {
+                        Some(Value::Int(side)) if side > 0 && side <= i64::from(u32::MAX) => {
+                            Some(side as u32)
+                        }
+                        _ => None,
+                    };
+                    let (Some(width), Some(height)) = (side(heap, "width"), side(heap, "height"))
+                    else {
+                        return Err(LispError::runtime(format!(
+                            "{who}: texture {handle} needs a positive :width and :height"
+                        )));
+                    };
+                    let rgba = match heap.map_get(image, value::kw("rgba")) {
+                        Some(given) => collect_bytes(who, given, heap)?,
+                        None => Vec::new(),
+                    };
+                    if rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+                        return Err(LispError::runtime(format!(
+                            "{who}: texture {handle} is {width}x{height}, which needs {} bytes \
+                             of :rgba, got {}",
+                            u64::from(width) * u64::from(height) * 4,
+                            rgba.len()
+                        )));
+                    }
+                    textures.insert(handle, (width, height, rgba));
+                }
+            }
+        }
+        other => {
+            return Err(LispError::wrong_type(
+                heap,
+                who,
+                "an assets map or nil",
+                other,
+            ));
+        }
+    }
+    let options = match arg(args, 2) {
+        Value::Nil => None,
+        Value::Map(options) => Some(options),
+        other => {
+            return Err(LispError::wrong_type(
+                heap,
+                who,
+                "an options map or nil",
+                other,
+            ));
+        }
+    };
+    let integer =
+        |heap: &Heap, key: &str, default: i64, low: i64, high: i64| -> Result<i64, LispError> {
+            match options.and_then(|options| heap.map_get(options, value::kw(key))) {
+                None | Some(Value::Nil) => Ok(default),
+                Some(Value::Int(given)) if (low..=high).contains(&given) => Ok(given),
+                Some(other) => Err(LispError::wrong_type(
+                    heap,
+                    who,
+                    &format!(":{key} an int {low}..{high}"),
+                    other,
+                )),
+            }
+        };
+    let path = |heap: &Heap, key: &str| -> Result<Option<String>, LispError> {
+        match options.and_then(|options| heap.map_get(options, value::kw(key))) {
+            None | Some(Value::Nil) => Ok(None),
+            Some(given) => expect_string(heap, who, given).map(Some),
+        }
+    };
+    let samples = integer(heap, "samples", 16, 1, 1 << 20)? as u32;
+    let settings = pathtrace::Settings {
+        seed: integer(heap, "seed", 0, 0, i64::MAX)? as u64,
+        max_bounces: integer(heap, "bounces", 16, 0, 1024)? as u32,
+        threads: integer(heap, "threads", 0, 0, 1024)? as usize,
+    };
+    let hdr = path(heap, "hdr")?;
+    let png = path(heap, "png")?;
+    let texture = |handle: u32| {
+        textures
+            .get(&handle)
+            .map(|(width, height, rgba)| TextureRef {
+                w: *width,
+                h: *height,
+                rgba,
+                levels: &[],
+            })
+    };
+    let (picture, rgba) = pathtrace::render(
+        &scene,
+        &|handle| meshes.get(&handle).cloned(),
+        &texture,
+        samples,
+        settings,
+    )
+    .ok_or_else(|| LispError::runtime(format!("{who}: the scene's :camera has no inverse")))?;
+    if let Some(hdr) = &hdr {
+        pathtrace::write_light(&picture, hdr)
+            .map_err(|why| LispError::runtime(format!("{who}: {why}")))?;
+    }
+    if let Some(png) = &png {
+        pathtrace::write_png(&rgba, picture.width, picture.height, png)
+            .map_err(|why| LispError::runtime(format!("{who}: {why}")))?;
+    }
+    let rgba = crate::builtins::bytes::bytes_to_value(&rgba, heap);
+    let pairs = vec![
+        (value::kw("width"), Value::int(i64::from(picture.width))),
+        (value::kw("height"), Value::int(i64::from(picture.height))),
+        (value::kw("rgba"), rgba),
+        (value::kw("samples"), Value::int(i64::from(picture.samples))),
+    ];
+    Ok(heap.map_from_pairs(pairs))
 }
 
 /// `(%gui-windows)` — the ids of the open windows, oldest first.

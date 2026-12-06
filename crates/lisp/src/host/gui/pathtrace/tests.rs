@@ -1,0 +1,591 @@
+//! The path tracer's tests (ADR-886): its integrals against their closed forms, its hierarchy
+//! against brute force, and whole renders in a white furnace. Every render here is tiny (at most
+//! 32×32, a few samples), so the file runs in seconds.
+
+use super::bvh::{Bounds, Bvh};
+use super::geometry::{Segment, intersect_segment, intersect_triangle};
+use super::hair::HairBsdf;
+use super::microfacet::{
+    alpha_of, distribution, eval_ggx, ggx_albedo, ggx_average_albedo, sample_ggx, smith_masking,
+};
+use super::sampling::{Random, hammersley, uniform_sphere};
+use super::subsurface::Profile;
+use super::vector::Vector;
+use super::*;
+use crate::host::gui::mesh::{Draw, Light, Material, MeshParts, Surface};
+use std::f32::consts::PI;
+
+fn bytes_of(values: &[f32]) -> Vec<u8> {
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+/// A unit sphere about the origin, `rings` × `segments`, its normals outward.
+fn sphere(rings: usize, segments: usize) -> Mesh {
+    let point = |ring: usize, segment: usize| {
+        let polar = PI * ring as f32 / rings as f32;
+        let around = std::f32::consts::TAU * segment as f32 / segments as f32;
+        [
+            polar.sin() * around.cos(),
+            polar.cos(),
+            polar.sin() * around.sin(),
+        ]
+    };
+    let mut positions: Vec<f32> = Vec::new();
+    for ring in 0..=rings {
+        for segment in 0..=segments {
+            positions.extend(point(ring, segment));
+        }
+    }
+    let at = |ring: usize, segment: usize| (ring * (segments + 1) + segment) as u32;
+    let mut indices: Vec<u32> = Vec::new();
+    for ring in 0..rings {
+        for segment in 0..segments {
+            indices.extend([
+                at(ring, segment),
+                at(ring + 1, segment),
+                at(ring + 1, segment + 1),
+            ]);
+            indices.extend([
+                at(ring, segment),
+                at(ring + 1, segment + 1),
+                at(ring, segment + 1),
+            ]);
+        }
+    }
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&positions),
+        indices: indices
+            .iter()
+            .flat_map(|index| index.to_le_bytes())
+            .collect(),
+        indices_wide: true,
+        ..MeshParts::default()
+    })
+    .expect("a sphere")
+}
+
+/// A `side`×`side` scene looking down +z at the unit sphere through an orthographic camera
+/// (world z −2 … 2 is depth 0 … 1, the sphere filling 0.6 of the picture), lit by `lights` and
+/// a uniform sky and ground of `ambient`.
+fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32) -> Scene {
+    Scene {
+        x: 0.0,
+        y: 0.0,
+        w: side,
+        h: side,
+        view_proj: [
+            0.6, 0.0, 0.0, 0.0, 0.0, 0.6, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.5, 1.0,
+        ],
+        eye: [0.0, 0.0, -10.0],
+        lights,
+        sky: [ambient; 3],
+        ground: [ambient; 3],
+        ambient_sh: None,
+        probes: None,
+        exposure: 1.0,
+        local_exposure: None,
+        bloom: None,
+        show: 0,
+        accumulate: 1,
+        subsurface: false,
+        ambient_occlusion: None,
+        emitters: Vec::new(),
+        background: [0.0, 0.0, 0.0, 0.0],
+        palettes: vec![],
+        contacts: Vec::new(),
+        contact_drags: Vec::new(),
+        contact_skips: Vec::new(),
+        contact_garments: Vec::new(),
+        contact_onlys: Vec::new(),
+        contact_withins: Vec::new(),
+        draws: vec![Draw {
+            mesh: 1,
+            model: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: None,
+            morphs: Vec::new(),
+            material,
+            loose: None,
+        }],
+    }
+}
+
+/// `scene` rendered with `samples` samples over the sphere mesh: its picture.
+fn render_sphere(scene: &Scene, samples: u32) -> Picture {
+    // (fine enough that its facets' normals stray little from the smooth ones: where they part,
+    // a direction above the smooth normal but below the facet is lost)
+    let mesh = Arc::new(sphere(64, 128));
+    let settings = Settings {
+        seed: 7,
+        max_bounces: 8,
+        threads: 2,
+    };
+    render(scene, &|_| Some(mesh.clone()), &|_| None, samples, settings)
+        .expect("an invertible camera")
+        .0
+}
+
+/// The mean light of the pixels wholly on the sphere, and the farthest any of them is from 1.
+fn covered_light(picture: &Picture) -> (f32, f32, usize) {
+    let mut sum = 0.0f32;
+    let mut worst = 0.0f32;
+    let mut count = 0;
+    for (light, coverage) in picture.light.iter().zip(&picture.coverage) {
+        if *coverage < 1.0 {
+            continue;
+        }
+        for channel in light {
+            sum += channel;
+            worst = worst.max((channel - 1.0).abs());
+        }
+        count += 1;
+    }
+    (sum / (3 * count.max(1)) as f32, worst, count)
+}
+
+#[test]
+fn a_white_diffuse_sphere_in_a_white_furnace_comes_out_white() {
+    // a matte white sphere (no specular) under a uniform white sky and ground and no light: every
+    // point sees the furnace's radiance of 1 over its whole hemisphere and reflects all of it
+    let material = Material {
+        specular: 0.0,
+        roughness: 1.0,
+        ..Material::default()
+    };
+    let picture = render_sphere(&sphere_scene(32.0, material, Vec::new(), 1.0), 32);
+    let (mean, worst, count) = covered_light(&picture);
+    assert!(count > 200, "the sphere covers {count} pixels");
+    // (about 8000 samples in all: the mean is within a percent; one pixel's 32 within a fifth)
+    assert!((mean - 1.0).abs() < 0.01, "the furnace's mean is {mean}");
+    assert!(worst < 0.2, "a pixel is {worst} from 1");
+}
+
+#[test]
+fn a_glossy_white_sphere_in_a_white_furnace_comes_out_white_too() {
+    // the painters' default specular (F0 0.04) over the energy-conserving diffuse, at a middling
+    // and a rough roughness: what the specular does not reflect the diffuse does, so a white
+    // surface loses nothing and gains nothing
+    for roughness in [0.3, 0.8] {
+        let material = Material {
+            roughness,
+            ..Material::default()
+        };
+        let picture = render_sphere(&sphere_scene(24.0, material, Vec::new(), 1.0), 8);
+        let (mean, _, count) = covered_light(&picture);
+        assert!(count > 100);
+        assert!(
+            (mean - 1.0).abs() < 0.02,
+            "at roughness {roughness} the furnace's mean is {mean}"
+        );
+    }
+}
+
+#[test]
+fn a_white_skin_sphere_in_a_white_furnace_comes_out_white() {
+    // the skin's diffuse carried under the surface by the profile (a sphere a metre across, so
+    // the probes find the surface again): its albedo is still all it gives back
+    let material = Material {
+        surface: Surface::Skin,
+        specular: 0.0,
+        roughness: 1.0,
+        scatter: Some(50.0),
+        ..Material::default()
+    };
+    let picture = render_sphere(&sphere_scene(16.0, material, Vec::new(), 1.0), 16);
+    let (mean, _, count) = covered_light(&picture);
+    assert!(count > 40);
+    assert!(
+        (mean - 1.0).abs() < 0.05,
+        "the skin furnace's mean is {mean}"
+    );
+}
+
+#[test]
+fn a_directional_light_lights_a_white_card_square_to_it_by_its_colour() {
+    // ADR-786: no 1/π on the diffuse, so a white matte surface facing a directional light of
+    // colour C shows C. The sphere's middle faces the camera (−z); the light travels +z.
+    let material = Material {
+        specular: 0.0,
+        roughness: 1.0,
+        ..Material::default()
+    };
+    let light = Light::directional([0.0, 0.0, 1.0], [0.5, 0.5, 0.5]);
+    let picture = render_sphere(&sphere_scene(17.0, material, vec![light], 0.0), 4);
+    let middle = &picture.light[8 * 17 + 8];
+    // (the middle pixel's normal is within a few degrees of the light)
+    assert!(
+        (middle[0] - 0.5).abs() < 0.02,
+        "the middle shows {middle:?}"
+    );
+}
+
+#[test]
+fn ggx_normals_project_to_one_and_their_visible_ones_too() {
+    // ∫ D(h) cos θh dω = 1 (the distribution is normalised), and for any view the visible normals
+    // integrate to one: ∫ G1(o) D(h) max(0, o·h) / cos θo dω = 1 (Heitz 2014's weak white
+    // furnace); both by quadrature over the hemisphere
+    let count = 1 << 18;
+    for roughness in [0.1f32, 0.3, 0.6, 1.0] {
+        let alpha = alpha_of(roughness);
+        let mut projected = 0.0f64;
+        let views = [0.95f32, 0.5, 0.15];
+        let mut visible = [0.0f64; 3];
+        for index in 0..count {
+            // (uniform in cos θ ∈ [0, 1] warped toward the pole for sharp lobes: θ = (π/2) u²)
+            let [first, second] = hammersley(index, count);
+            let theta = 0.5 * PI * first * first;
+            let jacobian = 0.5 * PI * 2.0 * first * theta.sin() * 2.0 * PI;
+            let phi = 2.0 * PI * second;
+            let half = Vector::new(
+                theta.sin() * phi.cos(),
+                theta.sin() * phi.sin(),
+                theta.cos(),
+            );
+            let density = distribution(alpha, half);
+            projected += f64::from(density * half.z * jacobian);
+            for (slot, cosine) in visible.iter_mut().zip(views) {
+                let outgoing = Vector::new((1.0 - cosine * cosine).sqrt(), 0.0, cosine);
+                *slot += f64::from(
+                    smith_masking(alpha, outgoing) * density * outgoing.dot(half).max(0.0) / cosine
+                        * jacobian,
+                );
+            }
+        }
+        let projected = projected / f64::from(count);
+        assert!(
+            (projected - 1.0).abs() < 0.01,
+            "α {alpha}: ∫D cos = {projected}"
+        );
+        for (total, cosine) in visible.iter().zip(views) {
+            let total = total / f64::from(count);
+            assert!(
+                (total - 1.0).abs() < 0.01,
+                "α {alpha}, cos θo {cosine}: the visible normals integrate to {total}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_white_ggx_lobe_reflects_at_most_its_light_and_its_table_agrees_with_its_samples() {
+    // a white furnace for the specular alone (F0 = 1): ∫ f cos dω ≤ 1, all of it for a smooth
+    // lobe (the single-scattering loss only appears with roughness), and the tabulated albedo
+    // equal to an independent estimate by the lobe's own sampling
+    let mut random = Random::new(3, 0);
+    for roughness in [0.05f32, 0.4, 0.9] {
+        for cosine in [0.9f32, 0.4, 0.1] {
+            let outgoing = Vector::new((1.0 - cosine * cosine).sqrt(), 0.0, cosine);
+            let count = 20_000;
+            let mut sum = 0.0f64;
+            for _ in 0..count {
+                if let Some(incoming) = sample_ggx(alpha_of(roughness), outgoing, random.pair()) {
+                    let (value, pdf) = eval_ggx(alpha_of(roughness), 1.0, outgoing, incoming);
+                    if pdf > 0.0 {
+                        sum += f64::from(value / pdf);
+                    }
+                }
+            }
+            let estimate = (sum / f64::from(count)) as f32;
+            let table = ggx_albedo(roughness, 1.0, cosine);
+            assert!(
+                estimate <= 1.0 + 1e-3,
+                "r {roughness}, μ {cosine}: {estimate}"
+            );
+            assert!(
+                (estimate - table).abs() < 0.02,
+                "r {roughness}, μ {cosine}: sampled {estimate}, tabulated {table}"
+            );
+            if roughness < 0.1 {
+                assert!(estimate > 0.97, "a smooth white lobe reflects {estimate}");
+            }
+        }
+        let average = ggx_average_albedo(roughness, 1.0);
+        assert!(
+            average > 0.5 && average <= 1.0 + 1e-3,
+            "the average is {average}"
+        );
+    }
+}
+
+#[test]
+fn a_fibre_that_absorbs_nothing_scatters_all_its_light() {
+    // pbrt's hair white furnace: with no absorption the fibre's paths together carry all the
+    // light, `∫ f |cos| dω = 1` over the sphere, for any direction and roughness (that its
+    // sampling agrees with its density is the next test's)
+    let mut random = Random::new(11, 0);
+    for roughness in [0.2f32, 0.5, 0.9] {
+        for _ in 0..4 {
+            let outgoing = uniform_sphere(random.pair());
+            let bsdf = HairBsdf::new(random.next() * 2.0 - 1.0, Vector::ZERO, roughness, 0.035);
+            // (by its own sampling: a uniform estimate of a narrow lobe is too noisy to pin)
+            let count = 40_000;
+            let mut sum = 0.0f64;
+            for _ in 0..count {
+                let numbers = [random.next(), random.next(), random.next(), random.next()];
+                if let Some((_, value, pdf)) = bsdf.sample(outgoing, numbers) {
+                    sum += f64::from(value.luminance() / pdf);
+                }
+            }
+            let total = sum / f64::from(count);
+            assert!(
+                (total - 1.0).abs() < 0.05,
+                "roughness {roughness}: the fibre scatters {total}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fibres_samples_agree_with_its_density() {
+    // its importance sampling against its own evaluation: the mean of f / pdf over its samples
+    // is the uniform estimate of ∫ f |cos| dω
+    let mut random = Random::new(5, 0);
+    let bsdf = HairBsdf::new(0.3, Vector::new(0.4, 0.8, 1.6), 0.4, 0.035);
+    let outgoing = Vector::new(0.3, 0.5, 0.81).normalized();
+    let count = 40_000;
+    let (mut sampled, mut uniform) = (Vector::ZERO, Vector::ZERO);
+    for _ in 0..count {
+        if let Some((_, value, pdf)) = bsdf.sample(
+            outgoing,
+            [random.next(), random.next(), random.next(), random.next()],
+        ) {
+            sampled += value / pdf;
+        }
+        let incoming = uniform_sphere(random.pair());
+        uniform += bsdf.eval(outgoing, incoming).0 * (4.0 * PI);
+    }
+    let (sampled, uniform) = (sampled / count as f32, uniform / count as f32);
+    for channel in 0..3 {
+        assert!(
+            (sampled[channel] - uniform[channel]).abs() < 0.05 * uniform[channel].max(0.05),
+            "sampled {sampled:?}, uniform {uniform:?}"
+        );
+    }
+}
+
+#[test]
+fn the_skin_profile_gives_back_one_a_channel() {
+    // ∫ R(r) 2πr dr = 1 a channel: the profile only moves the light (ADR-794)
+    let profile = Profile::new(1.0);
+    let steps = 20_000;
+    let step = profile.reach / steps as f32;
+    let mut total = Vector::ZERO;
+    for index in 0..steps {
+        let radius = (index as f32 + 0.5) * step;
+        total += profile.radial(radius) * (2.0 * PI * radius * step);
+    }
+    for channel in 0..3 {
+        assert!(
+            (total[channel] - 1.0).abs() < 0.01,
+            "the profile gives back {total:?}"
+        );
+    }
+}
+
+#[test]
+fn the_hierarchy_finds_what_brute_force_finds() {
+    // a thousand random triangles and two hundred random strand segments, a thousand random rays:
+    // the nearest hit through each hierarchy is the nearest by testing every primitive
+    let mut random = Random::new(1, 0);
+    let point = |random: &mut Random| {
+        Vector::new(random.next(), random.next(), random.next()) * 4.0 - Vector::splat(2.0)
+    };
+    let triangles: Vec<[Vector; 3]> = (0..1000)
+        .map(|_| {
+            let centre = point(&mut random);
+            let mut corner = || {
+                centre
+                    + (Vector::new(random.next(), random.next(), random.next())
+                        - Vector::splat(0.5))
+                        * 0.6
+            };
+            [corner(), corner(), corner()]
+        })
+        .collect();
+    let segments: Vec<Segment> = (0..200)
+        .map(|_| {
+            let start = point(&mut random);
+            let end = start
+                + (Vector::new(random.next(), random.next(), random.next()) - Vector::splat(0.5))
+                    * 0.5;
+            Segment {
+                points: [start, end],
+                radii: [0.02 + 0.02 * random.next(), 0.01],
+            }
+        })
+        .collect();
+    let triangle_bounds: Vec<Bounds> = triangles
+        .iter()
+        .map(|corners| {
+            corners
+                .iter()
+                .fold(Bounds::EMPTY, |bounds, corner| bounds.grow(*corner))
+        })
+        .collect();
+    let segment_bounds: Vec<Bounds> = segments
+        .iter()
+        .map(|segment| {
+            Bounds::of_point(segment.points[0])
+                .padded(segment.radii[0])
+                .union(Bounds::of_point(segment.points[1]).padded(segment.radii[1]))
+        })
+        .collect();
+    let triangle_hierarchy = Bvh::build(&triangle_bounds);
+    let segment_hierarchy = Bvh::build(&segment_bounds);
+    assert!(triangle_hierarchy.nodes.len() > 100);
+    let (mut triangle_hits, mut segment_hits) = (0, 0);
+    for _ in 0..1000 {
+        let origin = point(&mut random) * 1.5;
+        let direction = (point(&mut random) - origin).normalized();
+        let brute_triangle = triangles
+            .iter()
+            .enumerate()
+            .filter_map(|(index, corners)| {
+                intersect_triangle(origin, direction, corners, 0.0, f32::INFINITY)
+                    .map(|hit| (hit.distance, index as u32))
+            })
+            .min_by(|left, right| left.0.total_cmp(&right.0));
+        let through = triangle_hierarchy.closest(origin, direction, f32::INFINITY, |index, far| {
+            intersect_triangle(origin, direction, &triangles[index as usize], 0.0, far)
+                .map(|hit| hit.distance)
+        });
+        assert_eq!(through, brute_triangle);
+        triangle_hits += usize::from(through.is_some());
+        let brute_segment = segments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, segment)| {
+                intersect_segment(origin, direction, segment, 0.0, f32::INFINITY)
+                    .map(|hit| (hit.distance, index as u32))
+            })
+            .min_by(|left, right| left.0.total_cmp(&right.0));
+        let through = segment_hierarchy.closest(origin, direction, f32::INFINITY, |index, far| {
+            intersect_segment(origin, direction, &segments[index as usize], 0.0, far)
+                .map(|hit| hit.distance)
+        });
+        assert_eq!(through, brute_segment);
+        segment_hits += usize::from(through.is_some());
+        let any = triangle_hierarchy.any(origin, direction, f32::INFINITY, |index, far| {
+            intersect_triangle(origin, direction, &triangles[index as usize], 0.0, far).is_some()
+        });
+        assert_eq!(any, brute_triangle.is_some());
+    }
+    // (enough of the rays hit something for the agreement to mean something)
+    assert!(triangle_hits > 300, "{triangle_hits} rays met a triangle");
+    assert!(segment_hits > 20, "{segment_hits} rays met a segment");
+}
+
+#[test]
+fn a_render_is_the_same_however_its_samples_are_split_and_whatever_threads_draw_it() {
+    // sample n of pixel p is always drawn from the same stream: 2 + 2 samples on one thread are
+    // 4 samples on three
+    let material = Material::default();
+    let light = Light::directional([0.3, -0.5, 1.0], [1.0, 0.9, 0.8]);
+    let scene = sphere_scene(16.0, material, vec![light], 0.2);
+    let mesh = Arc::new(sphere(12, 24));
+    let meshes = |_| Some(mesh.clone());
+    let mut split = Render::new(
+        &scene,
+        &meshes,
+        &|_| None,
+        Settings {
+            threads: 1,
+            ..Settings::default()
+        },
+    )
+    .expect("a render");
+    split.advance(2);
+    split.advance(2);
+    let mut whole = Render::new(
+        &scene,
+        &meshes,
+        &|_| None,
+        Settings {
+            threads: 3,
+            ..Settings::default()
+        },
+    )
+    .expect("a render");
+    whole.advance(4);
+    assert_eq!(split.picture(), whole.picture());
+}
+
+#[test]
+fn the_light_files_hold_the_picture() {
+    // a 2×1 picture: the PFM's header and bottom-row-first floats, the EXR's magic, header end,
+    // offsets and channels in A B G R order
+    let picture = Picture {
+        width: 2,
+        height: 1,
+        light: vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+        coverage: vec![1.0, 0.5],
+        samples: 1,
+    };
+    let pfm = pfm_bytes(&picture);
+    assert!(pfm.starts_with(b"PF\n2 1\n-1.0\n"));
+    assert_eq!(pfm.len(), 12 + 2 * 3 * 4);
+    assert_eq!(&pfm[12..16], &1.0f32.to_le_bytes());
+    let exr = exr_bytes(&picture);
+    assert_eq!(&exr[..4], &[0x76, 0x2f, 0x31, 0x01]);
+    // the one line: its y, its size, then A A B B G G R R
+    let line = &exr[exr.len() - (8 + 2 * 4 * 4)..];
+    assert_eq!(&line[..4], &0i32.to_le_bytes());
+    assert_eq!(&line[4..8], &32i32.to_le_bytes());
+    let floats: Vec<f32> = line[8..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
+        .collect();
+    assert_eq!(floats, vec![1.0, 0.5, 3.0, 6.0, 2.0, 5.0, 1.0, 4.0]);
+    // the offset table's one entry points at the line
+    let offset = u64::from_le_bytes(exr[exr.len() - 40 - 8..exr.len() - 40].try_into().unwrap());
+    assert_eq!(offset as usize, exr.len() - 40);
+}
+
+#[test]
+fn the_layered_surface_reflects_all_the_light_a_white_one_is_given() {
+    // the BSDF alone in a white furnace: a white base under the specular (no coat, no sheen)
+    // reflects ∫ f cos dω = 1 from every direction, the diffuse taking what the specular leaves
+    use super::material::SurfaceBsdf;
+    use super::vector::Frame;
+    let mut random = Random::new(9, 0);
+    for (roughness, f0) in [(1.0f32, 0.0f32), (0.3, 0.04), (0.8, 0.04), (0.5, 0.5)] {
+        let frame = Frame::about(Vector::new(0.0, 0.0, 1.0));
+        let bsdf = SurfaceBsdf {
+            frame,
+            diffuse_frame: frame,
+            albedo: Vector::ONE,
+            f0,
+            lobes: [(roughness, 1.0), (roughness, 0.0)],
+            coat: None,
+            sheen: None,
+            profile: None,
+            under_cornea: None,
+            exit: false,
+        };
+        for cosine in [0.95f32, 0.5, 0.15] {
+            let outgoing = Vector::new((1.0 - cosine * cosine).sqrt(), 0.0, cosine);
+            // (by its own sampling, which draws each lobe by its share)
+            let count = 100_000;
+            let mut sum = 0.0f64;
+            for _ in 0..count {
+                if let Some(super::material::Sampled::Direction { weight, .. }) =
+                    bsdf.sample(outgoing, [random.next(), random.next(), random.next()])
+                {
+                    sum += f64::from(weight.x);
+                }
+            }
+            let total = sum / f64::from(count);
+            assert!(
+                (total - 1.0).abs() < 0.01,
+                "roughness {roughness}, F0 {f0}, μo {cosine}: the surface reflects {total}"
+            );
+        }
+    }
+}
