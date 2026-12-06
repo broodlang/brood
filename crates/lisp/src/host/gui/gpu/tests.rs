@@ -256,6 +256,29 @@ fn the_mesh_shader_tests_the_fibres_depth_first_where_the_device_can() {
     assert_eq!(early.replace(" @early_depth_test(force)", ""), MESH_SRC);
 }
 
+/// ADR-889: the fibres' full-screen passes, the opaque depth and the carry among them, are whole
+/// WGSL, and the layer pass leaves a fragment behind its pixel's third nearest before any exchange.
+#[test]
+fn the_fibres_layer_pass_skips_what_its_nearest_hide() {
+    validate_wgsl(
+        super::fibres::FIBRE_SRC,
+        wgpu::naga::valid::Capabilities::default(),
+    );
+    assert!(super::fibres::FIBRE_SRC.contains("fn fs_opaque("));
+    assert!(super::fibres::FIBRE_SRC.contains("fn fs_carry("));
+    let layers = MESH_SRC
+        .split("fn fs_fibre_layers(")
+        .nth(1)
+        .expect("the layer pass");
+    let skip = layers
+        .find("if (kept <= atomicLoad(&fibre_layers[base + 2u]))")
+        .expect("the skip");
+    let exchange = layers
+        .find("atomicCompareExchangeWeak")
+        .or_else(|| layers.find("atomicMax"));
+    assert!(exchange.is_none_or(|exchange| skip < exchange));
+}
+
 #[test]
 fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_documented() {
     // ADR-880: `DrawU::fibre_dye` is the uniform's last vec4 but `fibre_scatter` (ADR-882) and
