@@ -1156,7 +1156,7 @@ fn typecheck_diagnostics(
             index.position(text, offset),
             index.position(text, index.next_char(text, offset)),
         );
-        let mut diag = Diagnostic::new_simple(range, format!("cannot read: {}", error.message));
+        let mut diag = Diagnostic::new_simple(range, format!("cannot read: {}", error.message()));
         diag.severity = Some(DiagnosticSeverity::ERROR);
         diag.source = Some("brood".to_string());
         out.push(diag);

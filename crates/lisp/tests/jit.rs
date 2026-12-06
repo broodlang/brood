@@ -31,7 +31,7 @@ fn run(src: &'static str) -> Result<String, String> {
             let mut interp = Interp::new();
             match interp.eval_str(src) {
                 Ok(v) => Ok(interp.print(v)),
-                Err(e) => Err(e.message.clone()),
+                Err(e) => Err(e.message().to_string()),
             }
         })
         .expect("spawn jit test thread")
@@ -107,7 +107,7 @@ fn comparisons_and_maps_are_correct_under_jit() {
         let got = interp
             .eval_str(&src)
             .map(|v| interp.print(v))
-            .map_err(|e| e.message.clone());
+            .map_err(|e| e.message().to_string());
         assert_eq!(
             got.as_deref(),
             Ok(want),

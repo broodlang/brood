@@ -2261,13 +2261,17 @@ mod declared_grammar_tests {
         let path = "/nonexistent/libtree-sitter-missing.so";
         declare_grammar(path, lang).expect("declares");
         let error = parse_cached("x", lang).expect_err("nothing parses this language");
-        assert!(error.message.contains("did not load"), "{}", error.message);
-        assert!(error.message.contains(path), "{}", error.message);
+        assert!(
+            error.message().contains("did not load"),
+            "{}",
+            error.message()
+        );
+        assert!(error.message().contains(path), "{}", error.message());
         let mut heap = Heap::new();
         let reported = grammar_status(&mut heap, lang).expect("status answers");
         assert_eq!(
             heap.failure_message(reported).as_deref(),
-            Some(error.message.as_str()),
+            Some(error.message()),
             "the status carries the load's message as a failure value"
         );
         // Kept, not retried: the second use answers the same message from the table.
@@ -2276,7 +2280,7 @@ mod declared_grammar_tests {
             Some(Declared::Failed { .. })
         ));
         let again = parse_cached("x", lang).expect_err("still nothing parses it");
-        assert_eq!(again.message, error.message);
+        assert_eq!(again.message(), error.message());
         // A new declaration is a new attempt.
         declare_grammar(path, lang).expect("declares again");
         assert!(is_keyword(status(lang), "declared"));

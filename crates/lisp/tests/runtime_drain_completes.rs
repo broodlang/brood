@@ -58,7 +58,7 @@ fn redefinitions_are_reclaimed_while_other_processes_run() {
             interp.eval_str("(self)").expect("mint the root context");
             interp
                 .run_program(PROGRAM, None)
-                .map_err(|e| e.message.clone())
+                .map_err(|e| e.message().to_string())
         })
         .expect("spawn test thread")
         .join()

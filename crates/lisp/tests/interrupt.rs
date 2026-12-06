@@ -20,7 +20,7 @@ fn run_at(tier: Tier, src: String) -> String {
             let mut interp = Interp::new();
             match interp.eval_str(&src) {
                 Ok(value) => interp.print(value),
-                Err(error) => format!("error: {}", error.message),
+                Err(error) => format!("error: {}", error.message()),
             }
         })
         .expect("spawn interrupt test thread")
@@ -374,7 +374,7 @@ fn a_request_lands_in_the_innermost_window_and_the_outer_needs_its_own() {
     let mut interp = brood::Interp::new();
     let printed = match interp.eval_str(src) {
         Ok(value) => interp.print(value),
-        Err(error) => format!("error: {}", error.message),
+        Err(error) => format!("error: {}", error.message()),
     };
     assert_eq!(
         printed,
@@ -466,7 +466,7 @@ fn a_receive_inside_a_region_parks_and_an_interrupt_lands_after_it_resumes() {
     let mut interp = brood::Interp::new();
     let printed = match interp.eval_str(src) {
         Ok(value) => interp.print(value),
-        Err(error) => format!("error: {}", error.message),
+        Err(error) => format!("error: {}", error.message()),
     };
     assert_eq!(printed, "[:ran true :interrupted :landed :interrupted]");
     assert_eq!(

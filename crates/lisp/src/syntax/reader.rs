@@ -1024,7 +1024,7 @@ mod tests {
     fn a_missing_closer_names_the_opener_and_the_line_it_belongs_before() {
         let error = read_error("(defn a ()\n  (let (x 1)\n    (foo x)\n\n(defn b ()\n  2)\n");
         assert_eq!(
-            error.message,
+            error.message(),
             "unclosed list: `(let` opened at 2:3 is still open when line 5 starts `(defn b` at \
              column 1 — `))` are missing before line 5"
         );
@@ -1037,7 +1037,7 @@ mod tests {
     fn one_missing_closer_names_the_outer_form_the_dedent_leaves() {
         let error = read_error("(defn a ()\n  (let (x 1)\n    (foo x))\n(defn b ()\n  2)\n");
         assert_eq!(
-            error.message,
+            error.message(),
             "unclosed list: `(defn a` opened at 1:1 is still open when line 4 starts `(defn b` \
              at column 1 — a `)` is missing before line 4"
         );
@@ -1049,18 +1049,18 @@ mod tests {
         // The docstring's second line and the closed `(foo` are not dedents of an open
         // form; with no dedent the innermost opener is named, as it always was.
         let error = read_error("(defn a ()\n  \"doc\nmore\"\n  (let (x (foo\n  1))\n    x)");
-        assert_eq!(error.message, "unclosed list (opened here)");
+        assert_eq!(error.message(), "unclosed list (opened here)");
         assert_eq!(at(&error), (1, 1));
         assert_eq!(error.code, Some(INCOMPLETE_INPUT));
         let error = read_error("[1 2");
-        assert_eq!(error.message, "unclosed vector (opened here)");
+        assert_eq!(error.message(), "unclosed vector (opened here)");
         assert_eq!(error.code, Some(INCOMPLETE_INPUT));
     }
 
     #[test]
     fn an_unclosed_map_value_is_incomplete_input() {
         let error = read_error("{:a");
-        assert_eq!(error.message, "unclosed map (opened here)");
+        assert_eq!(error.message(), "unclosed map (opened here)");
         assert_eq!(error.code, Some(INCOMPLETE_INPUT));
     }
 
@@ -1095,7 +1095,7 @@ mod tests {
         ];
         for (source, message, position) in cases {
             let error = read_error(source);
-            assert_eq!(error.message, message, "{source}");
+            assert_eq!(error.message(), message, "{source}");
             assert_eq!(at(&error), position, "{source}");
             assert_ne!(
                 error.code,
@@ -1109,13 +1109,13 @@ mod tests {
     fn an_extra_closer_names_the_form_it_falls_after() {
         let error = read_error("(defn a ()\n  (let (x 1)\n    (foo x))))\n");
         assert_eq!(
-            error.message,
+            error.message(),
             "unexpected ')' — nothing is open here: the form `(defn a` that started at 1:1 \
              closed at 3:13"
         );
         assert_eq!(at(&error), (3, 14));
         assert_eq!(
-            read_error(")").message,
+            read_error(")").message(),
             "unexpected ')' — nothing is open here"
         );
     }
@@ -1124,7 +1124,7 @@ mod tests {
     fn an_extra_closer_after_indented_top_level_forms_names_the_form_that_closed_early() {
         let error = read_error("(defn a ()\n  (let (x 1)\n    (foo x)))\n  (bar x))\n");
         assert_eq!(
-            error.message,
+            error.message(),
             "unexpected ')' — nothing is open here: `(defn a` that started at 1:1 already \
              closed at 3:13, so the indented lines after it are read as top-level forms"
         );

@@ -68,6 +68,50 @@ pub fn display_into(out: &mut String, heap: &Heap, v: Value) {
     write_value(out, heap, v, false, 0);
 }
 
+/// [`display`] for a value that needs no heap to print — `nil`, a boolean, a fixnum, a
+/// float, a symbol, a keyword — and `None` for any other. What a value of those kinds
+/// prints as does not depend on a heap that may be gone by the time it is read, which is
+/// what lets a `throw` of one defer its error's message (`LispError::thrown`).
+pub fn display_immediate(v: Value) -> Option<String> {
+    let mut out = String::new();
+    write_immediate(&mut out, v, false).then_some(out)
+}
+
+/// Is `v` one of the kinds [`display_immediate`] prints — a test of its tag, printing nothing.
+pub fn prints_without_heap(v: Value) -> bool {
+    matches!(
+        v.unpack(),
+        ValueRef::Nil
+            | ValueRef::Bool(_)
+            | ValueRef::Int(_)
+            | ValueRef::Float(_)
+            | ValueRef::Sym(_)
+            | ValueRef::Keyword(_)
+    )
+}
+
+/// Write `v` to `out` when it is one of the kinds [`display_immediate`] names; `false`,
+/// writing nothing, for every other. The one rendering of those kinds — [`write_value`]
+/// reaches them only through here.
+fn write_immediate(out: &mut String, v: Value, readable: bool) -> bool {
+    match v.unpack() {
+        ValueRef::Nil => out.push_str("nil"),
+        ValueRef::Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
+        // Formatted straight into `out` — no temporary `String` per integer.
+        ValueRef::Int(number) => {
+            let _ = std::fmt::Write::write_fmt(out, format_args!("{number}"));
+        }
+        ValueRef::Float(number) => out.push_str(&format_float(number)),
+        ValueRef::Sym(symbol) => write_symbol(out, symbol_name_ref(symbol), readable, false),
+        ValueRef::Keyword(symbol) => {
+            out.push(':');
+            write_symbol(out, symbol_name_ref(symbol), readable, true);
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u32) {
     if depth >= MAX_DEPTH {
         // Past the cap, stop descending. In *readable* output a bare `…` would
@@ -78,13 +122,10 @@ fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u
         out.push_str(if readable { "#<deep>" } else { "…" });
         return;
     }
+    if write_immediate(out, v, readable) {
+        return;
+    }
     match v.unpack() {
-        ValueRef::Nil => out.push_str("nil"),
-        ValueRef::Bool(b) => out.push_str(if b { "true" } else { "false" }),
-        // Formatted straight into `out` — no temporary `String` per integer.
-        ValueRef::Int(n) => {
-            let _ = std::fmt::Write::write_fmt(out, format_args!("{n}"));
-        }
         // A bignum prints as its decimal string, exactly like an `Int`.
         ValueRef::BigInt(id) => out.push_str(&heap.bigint(id).to_string()),
         // A decimal prints as its canonical decimal string with the `M` suffix so
@@ -117,12 +158,6 @@ fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u
                 }
             }
             out.push('"');
-        }
-        ValueRef::Float(f) => out.push_str(&format_float(f)),
-        ValueRef::Sym(s) => write_symbol(out, symbol_name_ref(s), readable, false),
-        ValueRef::Keyword(s) => {
-            out.push(':');
-            write_symbol(out, symbol_name_ref(s), readable, true);
         }
         ValueRef::Str(id) => {
             let s = heap.string(id);
@@ -277,6 +312,13 @@ fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u
             out.push_str(&id.to_string());
             out.push('>');
         }
+        // Written by `write_immediate` above.
+        ValueRef::Nil
+        | ValueRef::Bool(_)
+        | ValueRef::Int(_)
+        | ValueRef::Float(_)
+        | ValueRef::Sym(_)
+        | ValueRef::Keyword(_) => unreachable!("write_immediate writes {v:?}"),
     }
 }
 

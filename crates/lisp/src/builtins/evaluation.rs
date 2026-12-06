@@ -1161,9 +1161,9 @@ mod tests {
                 error.located()
             );
             assert!(
-                error.message.contains("dispatch character"),
+                error.message().contains("dispatch character"),
                 "{}",
-                error.message
+                error.message()
             );
         }
         let _ = std::fs::remove_dir_all(&directory);

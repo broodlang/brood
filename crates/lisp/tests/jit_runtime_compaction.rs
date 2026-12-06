@@ -33,7 +33,7 @@ fn run(src: &'static str) -> Result<String, String> {
             let mut interp = Interp::new();
             match interp.eval_str(src) {
                 Ok(v) => Ok(interp.print(v)),
-                Err(e) => Err(e.message.clone()),
+                Err(e) => Err(e.message().to_string()),
             }
         })
         .expect("spawn test thread")

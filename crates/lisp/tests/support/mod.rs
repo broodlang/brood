@@ -82,7 +82,7 @@ pub fn eval_on(src: &str, ceiling: Tier) -> Result<String, String> {
     let mut interp = Interp::new();
     let out = match interp.eval_str(src) {
         Ok(value) => Ok(interp.print(value)),
-        Err(error) => Err(error.message.clone()),
+        Err(error) => Err(error.message().to_string()),
     };
     set_forced_ceiling(None);
     out
