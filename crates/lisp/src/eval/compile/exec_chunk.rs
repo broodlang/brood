@@ -424,14 +424,14 @@ pub(crate) fn exec_chunk(
             // from the instruction and the file from the arm being executed, which is
             // why nothing had to be threaded through the executor.
             Inst::RecordLine(line) => {
-                if let Some(file) = arm_arc.src_file.as_deref() {
+                if let Some(file) = arm_arc.src_file {
                     crate::diagnostics::coverage::record(file, *line);
                 }
             }
             // Branch coverage (ADR-148 tier 2) — as RecordLine, present only in a
             // coverage-armed chunk. Records which edge of a branch was taken.
             Inst::RecordBranch(line, col, taken) => {
-                if let Some(file) = arm_arc.src_file.as_deref() {
+                if let Some(file) = arm_arc.src_file {
                     crate::diagnostics::coverage::record_branch(file, *line, *col, *taken);
                 }
             }
@@ -1856,7 +1856,7 @@ pub(crate) fn attach_vm_trace(e: &mut LispError, cur_arm: &CompiledArm, frames: 
         // only): it happened in THIS arm's source file. Left unset, the file runner would
         // report a `std/math.blsp` line under the script's name, unlike the tree-walker
         // (`or_form_pos`), which names the right file.
-        e.file = cur_arm.src_file.as_deref().map(str::to_string);
+        e.file = cur_arm.src_file.map(str::to_string);
     }
     attach_vm_trace_callers(e, frames);
 }
@@ -1876,14 +1876,16 @@ fn is_contract_arm(arm: &CompiledArm, contract_module: Symbol) -> bool {
 /// The call site a pending frame's saved `ip` returns to: `code[ip - 1]` is the
 /// `Inst::Call` that pushed its callee, and its recorded `pos` (plus the arm's `src_file`)
 /// locate the call.
-pub(crate) fn call_site(f: &BcFrame) -> (Option<std::sync::Arc<str>>, Option<crate::error::Pos>) {
+pub(crate) fn call_site(
+    f: &BcFrame,
+) -> (Option<crate::error::SourceFile>, Option<crate::error::Pos>) {
     let pos = f
         .arm
         .chunk
         .as_ref()
         .and_then(|c| f.ip.checked_sub(1).and_then(|i| c.code.get(i)))
         .and_then(|inst| inst.call_pos());
-    (f.arm.src_file.clone(), pos)
+    (f.arm.src_file, pos)
 }
 
 /// The call site that entered `frames[k]` (`k == frames.len()` for the running arm): the
@@ -1893,7 +1895,7 @@ fn entry_site(
     frames: &[BcFrame],
     k: usize,
     contract_module: Symbol,
-) -> (Option<std::sync::Arc<str>>, Option<crate::error::Pos>) {
+) -> (Option<crate::error::SourceFile>, Option<crate::error::Pos>) {
     frames[..k]
         .iter()
         .rev()

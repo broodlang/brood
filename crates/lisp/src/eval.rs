@@ -103,7 +103,7 @@ pub(crate) fn is_special_form(s: Symbol) -> bool {
 struct TwFrame {
     name: Option<Symbol>,
     call_pos: Option<crate::error::Pos>,
-    call_file: Option<std::sync::Arc<str>>,
+    call_file: Option<crate::error::SourceFile>,
     /// `Some` while the closure this frame is in is a contract shim. Boxed: every frame on
     /// the tree-walker's stack carries a `TwFrame`, and almost none is in a shim.
     shim: Option<Box<ShimEntry>>,
@@ -113,10 +113,10 @@ struct TwFrame {
 struct ShimEntry {
     /// The source file the shim's own forms carry (`std/contract.blsp`). See
     /// [`contract_shim_file`].
-    file: std::sync::Arc<str>,
+    file: crate::error::SourceFile,
     /// The call form that entered the shim — the user's call of the contracted function,
     /// which a TAIL entry knows and `call_pos` (the frame's first entry) does not.
-    call: Option<(crate::error::Pos, Option<std::sync::Arc<str>>)>,
+    call: Option<(crate::error::Pos, Option<crate::error::SourceFile>)>,
 }
 
 impl TwFrame {
@@ -145,7 +145,7 @@ fn contract_shim_file(
     heap: &Heap,
     module: Option<Symbol>,
     body: &[Value],
-) -> Option<std::sync::Arc<str>> {
+) -> Option<crate::error::SourceFile> {
     if module != Some(*CONTRACT_MODULE_SYM) {
         return None;
     }
@@ -156,10 +156,10 @@ fn contract_shim_file(
 /// Where an error leaving a shim frame is reported: the call form that entered the shim,
 /// else the frame's own first call site.
 fn shim_call_site(
-    shim_call: Option<(crate::error::Pos, Option<std::sync::Arc<str>>)>,
-    call_file: Option<std::sync::Arc<str>>,
+    shim_call: Option<(crate::error::Pos, Option<crate::error::SourceFile>)>,
+    call_file: Option<crate::error::SourceFile>,
     call_pos: Option<crate::error::Pos>,
-) -> (Option<std::sync::Arc<str>>, Option<crate::error::Pos>) {
+) -> (Option<crate::error::SourceFile>, Option<crate::error::Pos>) {
     match shim_call {
         Some((p, file)) => (file, Some(p)),
         None => (call_file, call_pos),
@@ -178,7 +178,7 @@ fn shim_call_site(
 fn untag_shim(
     e: &mut LispError,
     shim_file: Option<&str>,
-    call_file: Option<std::sync::Arc<str>>,
+    call_file: Option<crate::error::SourceFile>,
     call_pos: Option<crate::error::Pos>,
 ) {
     if e.is_control() || shim_file.is_none() {
@@ -186,11 +186,11 @@ fn untag_shim(
     }
     if e.file.as_deref() == shim_file {
         e.pos = call_pos;
-        e.file = call_pos.and(call_file.as_deref().map(str::to_string));
+        e.file = call_pos.and(call_file.map(str::to_string));
     }
     for t in &mut e.trace {
-        if t.file.as_deref() == shim_file {
-            t.file = call_file.clone();
+        if t.file == shim_file {
+            t.file = call_file;
             t.pos = call_pos;
         }
     }
@@ -208,7 +208,7 @@ fn record_tw_entry(
     // stable, so it survives; re-reading `heap.closure(id)` here would deref a stale
     // handle (a use-after-GC crash on the tree-walker, kernel-audit #2's twin).
     name: Option<value::Symbol>,
-    shim_file: Option<std::sync::Arc<str>>,
+    shim_file: Option<crate::error::SourceFile>,
     call_form: Value,
 ) {
     // Only a shim entry looks its call form up on a tail entry: every other closure keeps
@@ -222,7 +222,7 @@ fn record_tw_entry(
             // frame keeps the call that entered the shim (KI-399). Only a call from user code
             // names a new one.
             let shim_call = match (&fr.shim, &shim_call) {
-                (Some(prev), Some((_, Some(file)))) if **file == *prev.file => prev.call.clone(),
+                (Some(prev), Some((_, Some(file)))) if **file == *prev.file => prev.call,
                 _ => shim_call,
             };
             fr.shim = shim_file.map(|file| {
@@ -234,7 +234,7 @@ fn record_tw_entry(
         }
         None => {
             let (call_pos, call_file) = match &shim_call {
-                Some((p, file)) => (Some(*p), file.clone()),
+                Some((p, file)) => (Some(*p), *file),
                 None => match heap.form_pos(call_form) {
                     Some((p, file)) => (Some(p), file),
                     None => (None, None),
@@ -275,7 +275,7 @@ fn close_frame(mut e: LispError, frame: Option<TwFrame>) -> LispError {
             ..
         }) => {
             let (file, pos) = shim_call_site(shim.call, call_file, call_pos);
-            untag_shim(&mut e, Some(&shim.file), file, pos);
+            untag_shim(&mut e, Some(shim.file), file, pos);
         }
         Some(fr) => e.push_trace(crate::error::TraceFrame {
             name: fr.name.map(value::symbol_name_ref),

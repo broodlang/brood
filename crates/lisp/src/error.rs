@@ -198,14 +198,37 @@ pub struct CaughtOrigin {
     pub trace: Vec<TraceFrame>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct TraceFrame {
     pub name: Option<&'static str>,
-    /// Shared, not owned: every producer already holds the arm's `src_file` as an
-    /// `Arc<str>`, so cloning the handle costs a refcount bump where `to_string()`
-    /// cost an allocation per frame per unwind — 1.6M of them on `errors-deep`.
-    pub file: Option<std::sync::Arc<str>>,
+    /// Interned ([`source_file`]), so a frame is plain data: building one copies a pointer,
+    /// and dropping an error's trace does nothing per frame. As an `Arc<str>` each frame cost
+    /// an atomic increment as it was recorded and a decrement as the error dropped, a third
+    /// of `errors-deep`'s unwind; as a `String`, an allocation per frame per unwind.
+    pub file: Option<SourceFile>,
     pub pos: Option<Pos>,
+}
+
+/// A source file's path, interned for the life of the process by [`source_file`]. Every
+/// position, trace frame and compiled arm names its file by one, so copying it is free and
+/// two of the same path are the same pointer. The paths a process loads are a finite set, as
+/// its symbols are, and a reload of a file finds the entry its first load made.
+pub type SourceFile = &'static str;
+
+/// Intern `path` as a [`SourceFile`]. Called where a file name enters the runtime (a load
+/// sets its current file, a rethrown error map names its frames' files), never per form.
+pub fn source_file(path: &str) -> SourceFile {
+    static FILES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<SourceFile>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut files = FILES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(interned) = files.get(path) {
+        return interned;
+    }
+    let interned: SourceFile = Box::leak(path.into());
+    files.insert(interned);
+    interned
 }
 
 /// Cap on `:trace` length — deep recursion keeps the *innermost* frames (the
@@ -694,7 +717,7 @@ impl LispError {
             Some((p, file)) => {
                 let e = self.with_pos(p);
                 match file {
-                    Some(f) => e.or_file(f.as_ref()),
+                    Some(f) => e.or_file(f),
                     None => e,
                 }
             }
@@ -742,16 +765,12 @@ impl LispError {
             && !self
                 .trace
                 .iter()
-                .any(|frame| frame.file.as_deref() == Some(raised_in.as_str()))
+                .any(|frame| frame.file == Some(raised_in.as_str()))
         {
             return self;
         }
         let in_program = |frame: &TraceFrame| {
-            frame.pos.is_some()
-                && frame
-                    .file
-                    .as_deref()
-                    .is_some_and(|f| Some(f) == program_file)
+            frame.pos.is_some() && frame.file.is_some_and(|f| Some(f) == program_file)
         };
         let user_site = self.trace.iter().find(|f| in_program(f)).map(|f| f.pos);
         // The library function the program called: the frame its code entered (whose call
@@ -775,11 +794,11 @@ impl LispError {
         }
         // The raise site, on the innermost frame — the library function it is in — when that
         // frame has no call site of its own (a tail call), else as a frame of its own.
-        let site = (Some(std::sync::Arc::from(raised_in.as_str())), raised_at);
+        let site = (Some(source_file(&raised_in)), raised_at);
         let shown = self
             .trace
             .iter()
-            .any(|f| f.pos == raised_at && f.file.as_deref() == Some(raised_in.as_str()));
+            .any(|f| f.pos == raised_at && f.file == Some(raised_in.as_str()));
         match self.trace.first_mut() {
             _ if shown => {}
             Some(frame) if frame.pos.is_none() => (frame.file, frame.pos) = site,
@@ -952,7 +971,7 @@ impl LispError {
                     let field = |field: Value| heap.map_get(frame, field);
                     Some(TraceFrame {
                         name: string_of(field(keys.function)).map(|n| symbol_name_ref(intern(&n))),
-                        file: string_of(field(keys.file)).map(std::sync::Arc::from),
+                        file: string_of(field(keys.file)).map(|path| source_file(&path)),
                         pos: pos_of(field(keys.line), field(keys.col)),
                     })
                 })
@@ -1211,7 +1230,7 @@ mod tests {
             .or_file("std/regex.blsp");
         raised.trace.push(TraceFrame {
             name: Some("regex/regex-repeat"),
-            file: Some(std::sync::Arc::from("std/regex.blsp")),
+            file: Some(source_file("std/regex.blsp")),
             pos: Some(at_line(395)),
         });
         let raised = raised.relocated_out_of_std(Some("src/main.blsp"), Some(at_line(3)));

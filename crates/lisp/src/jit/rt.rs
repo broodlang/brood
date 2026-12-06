@@ -1651,19 +1651,19 @@ pub unsafe extern "C" fn brood_rt_trace_push(
         if !e.is_control()
             && let Some(Some((pos, file))) = (&*arm).site_pos.get(error_site as usize)
         {
-            let file = file.clone().or_else(|| (&*arm).src_file.clone());
+            let file = (*file).or_else(|| (&*arm).src_file);
             if let Some(entered) = e.trace.last_mut()
                 && entered.pos.is_none()
             {
                 entered.pos = Some(*pos);
                 if entered.file.is_none() {
-                    entered.file = file.clone();
+                    entered.file = file;
                 }
             }
             if e.pos.is_none() {
                 e.pos = Some(*pos);
                 if e.file.is_none() {
-                    e.file = file.as_deref().map(str::to_string);
+                    e.file = file.map(str::to_string);
                 }
             }
         }
@@ -1672,7 +1672,7 @@ pub unsafe extern "C" fn brood_rt_trace_push(
             if let Some(&(_, pos)) = arm.staged_head_pos.iter().find(|(s, _)| *s == miss_site) {
                 e.pos = Some(pos);
                 if e.file.is_none() {
-                    e.file = arm.src_file.as_deref().map(str::to_string);
+                    e.file = arm.src_file.map(str::to_string);
                 }
             }
         }
@@ -1687,11 +1687,7 @@ pub unsafe extern "C" fn brood_rt_trace_push(
         let arm = &*arm;
         e.push_trace(crate::error::TraceFrame {
             name: arm.fn_name.map(crate::core::value::symbol_name_ref),
-            file: if tail_native {
-                None
-            } else {
-                arm.src_file.clone()
-            },
+            file: if tail_native { None } else { arm.src_file },
             pos: None,
         });
     }

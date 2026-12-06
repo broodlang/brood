@@ -699,7 +699,7 @@ fn catch_in_driver(
     } else {
         // Raised by an instruction of the handler's own frame: it tagged the position
         // (`tag_pos`); the file is this arm's.
-        if let Some(f) = cur_arm.src_file.as_deref() {
+        if let Some(f) = cur_arm.src_file {
             e = e.or_file(f.to_string());
         }
         None

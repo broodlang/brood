@@ -61,7 +61,7 @@ pub(crate) struct Scope {
     /// the [`CompiledArm`] at construction; see `CompiledArm::site_pos`. Unconditional
     /// (not debug-gated) so every construction site stays cfg-free; the cost is a few
     /// hundred bytes per compiled arm, shared per-runtime once arms are shared.
-    pub(crate) site_pos: Vec<Option<(crate::error::Pos, Option<std::sync::Arc<str>>)>>,
+    pub(crate) site_pos: Vec<Option<(crate::error::Pos, Option<crate::error::SourceFile>)>>,
     /// The module the closure being compiled was written in (`Closure::module`, or the
     /// module of its own qualified name) — the contract boundary (ADR-383): a reference
     /// from this arm to a CONTRACTED sibling of that module compiles to the sibling's
@@ -1475,13 +1475,13 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                         if scope.site_pos.len() <= idx {
                             scope.site_pos.resize(idx + 1, None);
                         }
-                        scope.site_pos[idx] = pos.map(|p| (p, file.clone()));
+                        scope.site_pos[idx] = pos.map(|p| (p, file));
                         acc = Node::Call {
                             callee: Box::new(Node::Global(h)),
                             args: Box::new([acc, k, v]),
                             tail: false,
                             pos,
-                            file: file.clone(),
+                            file,
                             site,
                             staged: false,
                         };
@@ -1601,7 +1601,7 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                 if scope.site_pos.len() <= idx {
                     scope.site_pos.resize(idx + 1, None);
                 }
-                scope.site_pos[idx] = pos.map(|p| (p, file.clone()));
+                scope.site_pos[idx] = pos.map(|p| (p, file));
             }
             Some(Node::Call {
                 staged,
@@ -1688,7 +1688,7 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
             if scope.site_pos.len() <= idx {
                 scope.site_pos.resize(idx + 1, None);
             }
-            scope.site_pos[idx] = pos.map(|p| (p, file.clone()));
+            scope.site_pos[idx] = pos.map(|p| (p, file));
             Some(Node::Call {
                 staged: false,
                 callee: Box::new(Node::Global(value::intern("%set"))),

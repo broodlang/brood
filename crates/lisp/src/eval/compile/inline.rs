@@ -872,7 +872,7 @@ fn relocate(node: &Node, delta: usize, tails: Tails) -> Node {
                 Tails::Keep => *tail,
             },
             pos: *pos,
-            file: file.clone(),
+            file: *file,
             site: *site,
         },
         Node::SelfCall { args, pos } => Node::SelfCall {

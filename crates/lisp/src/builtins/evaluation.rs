@@ -360,7 +360,7 @@ pub(super) fn load(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
             .with_code(crate::error::error_codes::FILE_IO)
     })?;
     // The file must be CURRENT before the READ, not just before the eval: the reader
-    // stamps every form's position record with `current_file_arc` at read time, so a
+    // stamps every form's position record with `current_source_file` at read time, so a
     // read-then-set ordering would give every loaded form the CALLER's file (or none) at
     // birth — and rebuilds copy that original record (ADR-297), breaking
     // coverage/attribution for loaded modules.

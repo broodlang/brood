@@ -167,7 +167,7 @@ pub(crate) fn compile_arm(
         )
     {
         crate::diagnostics::coverage::note_instrumented(
-            &file,
+            file,
             chunk.code.iter().filter_map(|inst| match inst {
                 Inst::RecordLine(line) => Some(*line),
                 _ => None,
@@ -176,7 +176,7 @@ pub(crate) fn compile_arm(
         // The branch denominator: each distinct `(line, col)` decision point (both
         // edges of one `if` carry the same site, so the set dedups them).
         crate::diagnostics::coverage::note_branches(
-            &file,
+            file,
             chunk.code.iter().filter_map(|inst| match inst {
                 Inst::RecordBranch(line, col, _) => Some((*line, *col)),
                 _ => None,
@@ -320,7 +320,7 @@ pub(crate) fn compile_arm(
                                     // to the cross-process cache, as this arm is reachable
                                     // only through its caller's derivation.
                                     fn_name: trace_name,
-                                    src_file: src_file.clone(),
+                                    src_file,
                                     module: scope.module,
                                     capture_names: capture_names.clone(),
                                     dbg_name: defn_name,

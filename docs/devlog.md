@@ -3774,3 +3774,27 @@ stack, copying the frames each time. It now reserves the cap when the first fram
 `ab-bench -n 15 --floor --counters` against `49a3675eb`: `errors-deep` 86 → 83 ms (instructions
 −5.1%, store-forward blocks −44%), `errors` 62 → 61 ms (instructions +0.5%: its errors carry a
 frame or two and now allocate room for 32).
+
+2026-12-06. **Source file names are interned (`error::SourceFile`), so a trace frame is plain
+data.** With a live stdlib image, `errors-deep` spends a third of its unwind recording frames:
+`brood_rt_trace_push` cloned the arm's file name, an `Arc<str>`, for each of the 32 frames kept
+(27% of the callback on one `lock incq`), and dropping the error decremented them again (7%).
+File names are now interned once into a `&'static str` by `error::source_file` (a load interns
+its file as it sets it, never per form), and every position, trace frame, compiled arm and call
+site holds that: `TraceFrame` is `Copy`, recording a frame copies a pointer, dropping a trace
+does nothing per frame, and `form_pos` no longer bumps a refcount per lookup. The paths a process
+loads are a finite set, as its symbols are; the interner is listed in `process_wide_statics`
+beside the symbol tables. `ab-bench -n 15 --floor --counters` against `2826bb3b`: `errors-deep` 85
+→ 75 ms (−11.8%, instructions −6.4%, cycles −14%), `errors` −3.2%, `json` flat. A first run read
+`json` +48% while another session's build held the machine (load 28); alone it is 0.0%.
+
+An earlier profile of `errors-deep` put two thirds of its time in the tree-walker's `env_get`
+on the main thread. That was the measuring binary: a `make perf-symbols` build has no stdlib image
+of its own (`(stdimage/status)` said `:stale`), so every module loaded from source. Write one
+(`nest stdimage` from the same tree) before profiling with it.
+
+Not done: a `(throw "string")` copies the string into the message, ~410 instructions a throw
+(637M vs 719M over 200 000 int and string throws), about a sixth of a minimal throw and catch.
+A heap string cannot be read after its heap is gone and may move under the GC, so deferring it
+needs the error to hold a refcounted handle to the bytes, which is the atomic traffic just taken
+out of traces.
