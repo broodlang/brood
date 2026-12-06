@@ -134,7 +134,7 @@
   (%gui-latency-histogram id))
 
 (defn scene-gpu-times ()
-  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
+  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
 
     (gui/scene-gpu-times)   ;~> [{:shadow 0.41 :scene 2.9 :scenes 1} …]
     (vector? (gui/scene-gpu-times))   ;=> true"
@@ -677,6 +677,13 @@ afterwards wins. Needs --features gui. Returns nil.
     (gui/write-png (gui/capture (first (gui/windows))) \"/tmp/editor.png\")   ;~> \"/tmp/editor.png\""
   (%gui-capture id))
 
+(defn path-trace (scene assets &optional opts)
+  "Path trace `scene` — a [:scene x y w h spec] op, as a gui/draw frame holds it — offline to ground truth (ADR-886), and return the picture as the GPU painter would tone it: `{:width :height :rgba :samples}`, straight-alpha RGBA bytes like gui/render-frame's. The scene is the painters' own — the same meshes posed by the same skinning, morphs and contacts, the same camera, lights, ambient and materials — and the light is carried by a path tracer: GGX over an energy-conserving diffuse, skin under its surface by the painters' diffusion profile, hair as fibres by a Marschner BSDF of the same melanin, eyes through the same cornea. It exists to tune the real-time painter against, and to make stills. No window is asked, so `assets` gives what the scene names by handle: `{:meshes {handle spec} :textures {handle image}}`, each spec as gui/mesh takes it and each image a `{:width :height :rgba}` map as gui/texture takes it (keep them beside the handles gui/mesh and gui/texture answered). `opts`, every key optional: `:samples` a pixel (16), `:seed` (0), `:bounces` (16), `:threads` (0: one a core), `:hdr` a path the linear light is written to (OpenEXR when it ends `.exr`, PFM otherwise; before exposure, premultiplied by coverage) and `:png` a path for the toned picture. The picture's size is the op's w and h. It draws on every core until it is done, so keep a test's scene tiny; a render of n samples is the first n of a longer one with the same seed. Errors on a malformed scene, mesh or texture, or a path that cannot be written.
+
+    (gui/path-trace [:scene 0 0 640 480 spec] {:meshes {1 head-spec} :textures {2 skin-image}} {:samples 256 :hdr \"/tmp/head.exr\" :png \"/tmp/head.png\"})   ;~> {:width 640 :height 480 :rgba … :samples 256}
+    (try (gui/path-trace [:scene 0 0 8 8 {}] nil) (catch e :refused))   ;=> :refused   ; no :camera, no scene"
+  (%gui-path-trace scene assets opts))
+
 (defn windows ()
   "The ids of the windows open in this runtime, oldest first — how a driver finds the window an app's loop opened, to gui/capture it. Empty without --features gui.
 
@@ -839,7 +846,12 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `:sky`/`:ground` ambient (or `:ambient-sh`, below; darkened in folds and corners with
 ;; `:ambient-occlusion {:radius m :strength s}`, or `true` for 3 cm at full strength, which also
 ;; gives each shadowed light contact shadows 3 cm deep and hides reflections behind what stands
-;; within 4 cm, on the GPU painter, ADR-818), an
+;; within 4 cm, on the GPU painter, ADR-818; or by the horizons round each point in the camera's
+;; depth with `:gtao {:radius m :strength s}`, or `true` for `{:radius 0.2 :strength 1}`, in place
+;; of its taps, what it takes given back by the surface's own colour, never a light's; and every
+;; light's contact shadow on its own with `:contact-shadows {:reach m}`, or `true` for 3 cm, which
+;; with `:subsurface` also shades skin by whatever lies on it, a hand on a thigh, the chin over the
+;; neck; both off by default, refused when malformed, the GPU painter's alone, ADR-885), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
@@ -862,7 +874,12 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; surfaces' diffuse light scattered across the picture by the skin profile, in place of the table
 ;; by curvature and the diffuse normals by colour: a shadow's edge on skin softened, its red carried
 ;; furthest, never across a silhouette; off by default, refused unless true or false; the GPU
-;; painter's alone, ADR-870), a `:background`
+;; painter's alone, ADR-870), `:temporal true` (its picture resolved over time: each frame moved
+;; by part of a pixel and its soft shadows' taps turned, and mixed into the frames before it where
+;; what it shows was there, found by each surface's motion, so edges, hair and the shadows' grain
+;; settle over about ten frames; a frame then depends on the frames drawn before it, so a still
+;; wants `:accumulate`, which turns it off; off by default, refused unless true or false; the GPU
+;; painter's alone, ADR-884), a `:background`
 ;; ([r g b a], transparent by default), the skeletons' joint
 ;; `:palettes` (16 numbers a joint, or f32 bytes), and the `:draws` — each `{:mesh handle
 ;; :model [16] :palette i :morphs [[target weight] …] :material {…}}`, and on a `:deform` draw

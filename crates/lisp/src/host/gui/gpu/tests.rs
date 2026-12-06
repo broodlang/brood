@@ -107,6 +107,45 @@ fn the_casters_pyramid_shader_validates() {
 }
 
 #[test]
+fn the_gtao_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built() {
+    // ADR-885: the horizon pass and its blur, apart from the mesh shader's group 0; the colour
+    // pass halves the grid past the same side the passes do, reads it at binding 12, and the
+    // passes' uniform is the size the shader's struct is
+    use super::gtao::{GTAO_SRC, HALF_FROM, UNIFORM_BYTES, grid_side, uniform};
+    validate_wgsl(GTAO_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(MESH_SRC.contains(&format!("const GTAO_HALF_FROM: i32 = {HALF_FROM};")));
+    assert!(
+        MESH_SRC.contains("@group(0) @binding(12) var<storage, read> gtao_visibility: array<f32>;")
+    );
+    assert_eq!(
+        (grid_side(1024), grid_side(1025), grid_side(1920)),
+        (1024, 513, 960)
+    );
+    let identity: [f32; 16] = std::array::from_fn(|index| if index % 5 == 0 { 1.0 } else { 0.0 });
+    let bytes = uniform(&identity, 0.2, 1920, [0.25, 0.75]).expect("the identity's inverse");
+    assert_eq!(bytes.len() as u64, UNIFORM_BYTES);
+    let float = |at: usize| f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"));
+    assert_eq!(
+        [float(32), float(33), float(34), float(35)],
+        [0.2, 1920.0, 2.0, 960.0]
+    );
+    // (the frame's turns last, ADR-884: zeros in a frame not resolved over time)
+    assert_eq!([float(36), float(37)], [0.25, 0.75]);
+    assert!(
+        uniform(&[0.0; 16], 0.2, 256, [0.0, 0.0]).is_none(),
+        "no inverse: no pass"
+    );
+    // the multi-bounce is the ambient's alone, before the skin's scattered light is taken from it
+    let bounce = MESH_SRC
+        .find("ambient_left = bounced_occlusion(occlusion, base);")
+        .expect("the bounce by the surface's own colour");
+    let scattered = MESH_SRC
+        .find("scattering = out;")
+        .expect("the scattered light");
+    assert!(bounce < scattered);
+}
+
+#[test]
 fn the_hairs_pyramid_shader_validates_and_the_mesh_shader_reads_it_as_it_is_built() {
     // ADR-879: the hair's opacity maps prefiltered level by level, apart from the mesh shader's
     // group 0; the mesh shader reads the pyramid's levels and the same steps behind the nearest
@@ -179,7 +218,7 @@ fn the_casters_pyramid_texels_read_cover_the_whole_reach() {
             );
         }
     }
-    assert!(MESH_SRC.contains("if (!caster_within_reach(u32(scene.occlusion.w), world)) {"));
+    assert!(MESH_SRC.contains("if (!caster_within_reach(u32(scene.occlusion.w), world, reach)) {"));
 }
 
 /// ADR-876: a device without the slot a skin's flush map takes has the mesh shader with neither
@@ -188,16 +227,39 @@ fn the_casters_pyramid_texels_read_cover_the_whole_reach() {
 fn the_mesh_shader_without_the_flush_slot_validates() {
     assert_eq!(MESH_SRC.matches(FLUSH_BINDING).count(), 1);
     assert_eq!(MESH_SRC.matches(FLUSH_READ).count(), 1);
-    let without = mesh_source(false);
+    let without = mesh_source(false, false);
     assert!(!without.contains("flush_map"));
     validate_wgsl(&without, wgpu::naga::valid::Capabilities::default());
-    assert_eq!(mesh_source(true), MESH_SRC);
+    assert_eq!(mesh_source(true, false), MESH_SRC);
+}
+
+/// ADR-888: with early depth tests, each fibre entry of `FIBRE_EARLY_ENTRIES` is tagged once and
+/// the source still validates (with the capability); nothing else changes.
+#[test]
+fn the_mesh_shader_tests_the_fibres_depth_first_where_the_device_can() {
+    let early = mesh_source(true, true);
+    assert_eq!(
+        early.matches("@early_depth_test(force)").count(),
+        FIBRE_EARLY_ENTRIES.len()
+    );
+    for entry in FIBRE_EARLY_ENTRIES {
+        assert!(
+            early.contains(&format!("@fragment @early_depth_test(force)\nfn {entry}(")),
+            "{entry}"
+        );
+    }
+    validate_wgsl(
+        &early,
+        wgpu::naga::valid::Capabilities::default()
+            | wgpu::naga::valid::Capabilities::EARLY_DEPTH_TEST,
+    );
+    assert_eq!(early.replace(" @early_depth_test(force)", ""), MESH_SRC);
 }
 
 #[test]
 fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_documented() {
-    // ADR-880: `DrawU::fibre_dye` is the uniform's last vec4 but `fibre_scatter` (ADR-882), w 1
-    // only on a `:fibres` surface with a dye
+    // ADR-880: `DrawU::fibre_dye` is the uniform's last vec4 but `fibre_scatter` (ADR-882) and
+    // the draw's place last frame (ADR-884, 80 bytes), w 1 only on a `:fibres` surface with a dye
     use crate::host::gui::mesh::{Draw, MELANIN_MAP_NEUTRAL, Material, Surface};
     let draw_of = |material: Material| Draw {
         loose: None,
@@ -217,7 +279,7 @@ fn a_fibres_draw_packs_its_dye_last_and_the_shader_reads_its_melanin_map_as_docu
             [0.0; 4],
             None,
         );
-        packed[packed.len() - 32..packed.len() - 16]
+        packed[packed.len() - 112..packed.len() - 96]
             .as_chunks::<4>()
             .0
             .iter()
@@ -541,8 +603,8 @@ fn the_mesh_shader_validates() {
     assert_eq!(read(368), 0.0, "an eye keeps to no clamp planes");
     assert!(MESH_SRC.contains("let own = draw.clamps[which];"));
     assert_eq!(
-        draw_declared, 576,
-        "the eye's fields, then a hair's `:sheen` (ADR-799), `deform` (ADR-805), `loose` (ADR-812), the clamp planes (ADR-813), the wrinkle weights (ADR-817), a hair's look (ADR-825), a skin's flush (ADR-876), a hair's dye (ADR-880), then its back-scatter (ADR-882): within DRAW_BYTES"
+        draw_declared, 656,
+        "the eye's fields, then a hair's `:sheen` (ADR-799), `deform` (ADR-805), `loose` (ADR-812), the clamp planes (ADR-813), the wrinkle weights (ADR-817), a hair's look (ADR-825), a skin's flush (ADR-876), a hair's dye (ADR-880), its back-scatter (ADR-882), then its place last frame (ADR-884): within DRAW_BYTES"
     );
     // a hair surface's `:sheen` last, its fourth float 1 when given; its `:shift` in the
     // strand vector's spare two (ADR-799)
@@ -567,9 +629,9 @@ fn the_mesh_shader_validates() {
         .collect();
     // `sheen`, then the four words of `deform` (ADR-805), the four floats of `loose` (ADR-812), the
     // clamps, the wrinkle weights, a hair's look (ADR-825), a skin's flush (ADR-876) and a hair's
-    // dye (ADR-880) and back-scatter (ADR-882)
+    // dye (ADR-880) and back-scatter (ADR-882), and the draw's place last frame (ADR-884)
     assert_eq!(
-        floats[floats.len() - 64..floats.len() - 60],
+        floats[floats.len() - 84..floats.len() - 80],
         [0.5, 0.25, 0.125, 1.0]
     );
     assert_eq!(
@@ -1066,9 +1128,9 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
             .map(|word| f32::from_le_bytes(*word))
             .collect()
     };
-    // (64 floats from the end: a skin's flush, ADR-876, took eight, a hair's dye, ADR-880, four,
-    // a hair's back-scatter, ADR-882, four)
-    let slot = |all: Vec<f32>| -> Vec<f32> { all[all.len() - 64..all.len() - 60].to_vec() };
+    // (84 floats from the end: a skin's flush, ADR-876, took eight, a hair's dye, ADR-880, four,
+    // its back-scatter, ADR-882, four, a draw's place last frame, ADR-884, twenty)
+    let slot = |all: Vec<f32>| -> Vec<f32> { all[all.len() - 84..all.len() - 80].to_vec() };
     // teeth: their surroundings, given
     let teeth = floats(Material {
         surroundings: Some([0.39, 0.14, 0.12]),
@@ -1102,7 +1164,7 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
             .contains("fn bounced_occlusion(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {")
     );
     assert!(
-        MESH_SRC.contains("if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 0.5) {")
+        MESH_SRC.contains("let not_hair = draw.flags.x != 4u && draw.flags.x != 5u;\n    if (not_hair && draw.sheen.w > 0.5) {")
     );
 }
 
@@ -1277,8 +1339,8 @@ fn a_garments_contact_is_flagged_in_its_drags_fourth_float() {
 fn skin_marches_its_contact_shadow_through_the_casters_view_alone() {
     // ADR-837: on skin the contact march reads the `:contact-caster` view (scene.occlusion.w),
     // under shadowed and unshadowed lights alike; every other surface keeps the camera's own
-    assert!(MESH_SRC.contains("return screen_blocked_in(u32(scene.occlusion.w), world, to_light, CONTACT_REACH, surface_normal, to_eye, light_spread(light, world), CASTER_THICKNESS);"));
-    assert!(MESH_SRC.contains("} else if (marched_on_skin) {\n                    contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view);"));
+    assert!(MESH_SRC.contains("return screen_blocked_in(u32(scene.occlusion.w), world, to_light, reach, surface_normal, to_eye, light_spread(light, world), CASTER_THICKNESS, 0.0);"));
+    assert!(MESH_SRC.contains("} else if (marched_on_skin) {\n                    contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);"));
     // only for a light giving at least a tenth of the brightest light's direct share here
     assert!(
         MESH_SRC
@@ -1297,7 +1359,7 @@ fn a_lights_size_softens_its_contact_shadow() {
     assert!(
         MESH_SRC.contains("return size * 0.5 / max(length(light.position.xyz - world), 0.05);")
     );
-    assert!(MESH_SRC.contains("return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, 0.0, CONTACT_THICKNESS);"));
+    assert!(MESH_SRC.contains("return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, 0.0, CONTACT_THICKNESS, 0.0);"));
     // the geometry: her 1.3 m key 2 m off spreads 0.325; a strap edge 2 mm above the ray 1 cm
     // along it hides 62 % of the softbox, 1 cm along and 5 mm above all of it
     let spread = 1.3_f32 * 0.5 / 2.0;
@@ -1440,4 +1502,95 @@ fn the_finish_shader_validates_and_its_curve_shows_an_untoned_colour_as_given() 
     assert_eq!(clear.a, 0.5);
     assert!((clear.r / 0.5 - f64::from(finish::untone([1.0; 3])[0])).abs() < 1e-6);
     assert!(clear.r / 0.5 > 7.0, "white is about 7.2 exposed: {clear:?}");
+}
+
+#[test]
+fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads() {
+    // ADR-884: the resolve and the finish pass over light one sample a pixel validate; the mesh
+    // shader's entries for a temporal scene exist, each writing its motion where the colour pass's
+    // pipelines put the velocity target (location 2: after the skin's scattering light), the
+    // fibres' beside their colour sum; the uniforms' new fields where `scene_words` and
+    // `draw_uniform` pack them
+    let capabilities = wgpu::naga::valid::Capabilities::default();
+    validate_wgsl(&temporal::temporal_source(), capabilities);
+    validate_wgsl(&finish::resolved_finish_source(), capabilities);
+    assert!(finish::finish_source().contains("fn fs_seen_weighted("));
+    for wanted in [
+        "fn fs_mesh_moving(",
+        "fn fs_mesh_scattered_moving(",
+        "fn fs_hair_front_moving(",
+        "fn fs_hair_front_scattered_moving(",
+        "fn fs_fibre_front_moving(",
+        "@location(2) motion: vec4<f32>,",
+        "@location(13) previous_clip: vec4<f32>,",
+        "let now = fragment.clip.xy - scene.temporal.xy;",
+        "previous_model: mat4x4<f32>,",
+        "previous_view_proj: mat4x4<f32>,",
+    ] {
+        assert!(MESH_SRC.contains(wanted), "MESH_SRC lacks `{wanted}`");
+    }
+    assert!(
+        temporal::temporal_source().contains("textureLoad(velocity, there, 0)"),
+        "the resolve reads the motion the colour pass writes"
+    );
+    // `previous_model` starts where `draw_uniform` leaves its zeros for it
+    let module = wgpu::naga::front::wgsl::parse_str(MESH_SRC).expect("parses");
+    let mut layouter = wgpu::naga::proc::Layouter::default();
+    layouter.update(module.to_ctx()).expect("lays out");
+    let draw_type = module
+        .types
+        .iter()
+        .find(|(_, ty)| ty.name.as_deref() == Some("DrawU"))
+        .expect("DrawU");
+    let wgpu::naga::TypeInner::Struct { members, .. } = &draw_type.1.inner else {
+        panic!("DrawU is a struct");
+    };
+    let offset = |name: &str| {
+        members
+            .iter()
+            .find(|member| member.name.as_deref() == Some(name))
+            .map(|member| member.offset as usize)
+            .expect("a member")
+    };
+    assert_eq!(offset("previous_model"), temporal::DRAW_MOTION_AT);
+    assert_eq!(offset("previous"), temporal::DRAW_MOTION_AT + 64);
+    let scene_type = module
+        .types
+        .iter()
+        .find(|(_, ty)| ty.name.as_deref() == Some("SceneU"))
+        .expect("SceneU");
+    let wgpu::naga::TypeInner::Struct {
+        members: scene_members,
+        span,
+    } = &scene_type.1.inner
+    else {
+        panic!("SceneU is a struct");
+    };
+    let temporal_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("temporal"))
+        .map(|member| member.offset)
+        .expect("SceneU::temporal");
+    assert_eq!(temporal_at + 16, *span, "SceneU::temporal is its last vec4");
+    // a temporal scene's words end in last frame's camera, its eye and the jitter in pixels down
+    let mut scene = scenes::bare_scene();
+    scene.w = 64.0;
+    scene.h = 64.0;
+    let motion = temporal::SceneMotion {
+        previous_view_proj: [2.0; 16],
+        previous_eye: [1.0, 2.0, 3.0],
+        step: [0.25, 0.125],
+        turn: 7.0,
+        occlusion_turns: [0.0, 0.0],
+    };
+    let words = scenes::scene_words_for_tests(&scene, Some(&motion));
+    let last: Vec<f32> = words[words.len() - 24..]
+        .iter()
+        .map(|word| f32::from_bits(*word))
+        .collect();
+    assert_eq!(last[..16], [2.0; 16]);
+    assert_eq!(last[16..20], [1.0, 2.0, 3.0, 1.0]);
+    assert_eq!(last[20..24], [0.25, -0.125, 1.0, 0.0]);
+    let still = scenes::scene_words_for_tests(&scene, None);
+    assert!(still[still.len() - 24..].iter().all(|word| *word == 0));
 }

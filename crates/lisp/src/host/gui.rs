@@ -1600,6 +1600,11 @@ pub(crate) mod effects; // lighting, post-processing and particles, shared by bo
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub mod mesh;
 
+// an offline path-traced reference for a `[:scene …]` op (ADR-886): the painters' scene rendered to
+// ground truth, built always as `mesh` is (it needs no window)
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub mod pathtrace;
+
 // each skinned vertex's centre of rotation, worked out once from the rest pose and the weights
 // (ADR-814): what skinning that blends rotations turns the vertex about
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]

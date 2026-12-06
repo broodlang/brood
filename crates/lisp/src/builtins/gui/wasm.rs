@@ -66,6 +66,7 @@ wasm_unsupported_builtins!(
     gui_draw,
     gui_render_frame,
     gui_capture,
+    gui_path_trace,
     gui_windows,
     gui_font,
     gui_inset,
