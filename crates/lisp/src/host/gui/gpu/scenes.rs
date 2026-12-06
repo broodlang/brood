@@ -4437,6 +4437,12 @@ impl MeshGpu {
             };
             let full = &self.fibre_full;
             let full_group = fibre_target.group(device, full, &target.depth);
+            // (timed from the depth copy to the end of the front pass: `:fibres`, ADR-887)
+            let fibre_stamps = self
+                .timer
+                .as_mut()
+                .and_then(|timer| timer.fibre_stamps(index));
+            let timer = self.timer.as_ref();
             let fibre_scene_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fibre scene"),
                 layout: &self.fibre_scene_layout,
@@ -4525,7 +4531,8 @@ impl MeshGpu {
                     label: Some("fibre depth copy"),
                     color_attachments: &[],
                     depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Clear(1.0)),
-                    timestamp_writes: None,
+                    timestamp_writes: fibre_stamps
+                        .and_then(|(start, _)| timer?.writes(Some(start), None)),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -4542,7 +4549,8 @@ impl MeshGpu {
                             view: &wgpu::TextureView,
                             clear: wgpu::Color,
                             motion_view: Option<&wgpu::TextureView>,
-                            pipelines: &[wgpu::RenderPipeline; 2]| {
+                            pipelines: &[wgpu::RenderPipeline; 2],
+                            end: Option<u32>| {
                 let mut attachments = vec![colour_attachment(view, wgpu::LoadOp::Clear(clear))];
                 if let Some(motion_view) = motion_view {
                     attachments.push(colour_attachment(
@@ -4554,7 +4562,7 @@ impl MeshGpu {
                     label: Some(label),
                     color_attachments: &attachments,
                     depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load),
-                    timestamp_writes: None,
+                    timestamp_writes: end.and_then(|end| timer?.writes(None, Some(end))),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -4583,6 +4591,7 @@ impl MeshGpu {
                 wgpu::Color::WHITE,
                 None,
                 &self.fibre_layers_pipelines,
+                None,
             );
             // 3. the third nearest depth, where a pixel has three
             {
@@ -4609,6 +4618,7 @@ impl MeshGpu {
                 wgpu::Color::TRANSPARENT,
                 fibre_motion.map(|(view, _)| view),
                 fibre_motion.map_or(&self.fibre_front_pipelines, |(_, pipelines)| pipelines),
+                fibre_stamps.map(|(_, end)| end),
             );
         }
         // each scene's picture finished from its light (ADR-859), its fibres over it; and, with

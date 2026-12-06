@@ -13,9 +13,9 @@ use crate::host::gui::scene_gpu_times::{SceneGpuSample, record};
 
 /// How many scenes a frame are timed; any more are drawn untimed.
 pub(super) const TIMED_SCENES: usize = 4;
-/// Two stamps round the shadow passes, two round the colour pass and two round the contact pass
-/// (ADR-844), a scene.
-const PASS_QUERIES: u32 = 6 * TIMED_SCENES as u32;
+/// Two stamps round the shadow passes, two round the colour pass, two round the contact pass
+/// (ADR-844) and two round the fibres' passes (ADR-887), a scene.
+const PASS_QUERIES: u32 = 8 * TIMED_SCENES as u32;
 /// Under `BROOD_GUI_GPU_TIMES=draws`, a stamp before each draw of a colour pass and one after
 /// its last, at most this many a frame: past it the rest of the frame's draws go untimed.
 const DRAW_QUERIES: u32 = 1024;
@@ -34,6 +34,9 @@ struct SceneStamps {
     colour: Option<(u32, u32)>,
     /// The contact compute pass (ADR-805, ADR-844): posed, relaxed, pressed, smoothed.
     contacts: Option<(u32, u32)>,
+    /// The fibres' passes (ADR-813), from their depth copy to the end of their front pass
+    /// (ADR-887).
+    fibres: Option<(u32, u32)>,
     /// Each timed draw of the colour pass, in order, with the stamp written before it; the
     /// stamp after the last is `draws_end`.
     draws: Vec<DrawStamp>,
@@ -250,6 +253,17 @@ impl SceneTimer {
         pair
     }
 
+    /// Scene `scene`'s fibre pass stamps (ADR-887): the first fibre pass writes the start, the
+    /// front pass the end.
+    pub(super) fn fibre_stamps(&mut self, scene: usize) -> Option<(u32, u32)> {
+        if scene >= TIMED_SCENES {
+            return None;
+        }
+        let pair = self.take();
+        self.scene_entry(scene).fibres = pair;
+        pair
+    }
+
     /// The contact pass's timestamp writes: its start and end index into the query set.
     pub(super) fn compute_writes(&self, pair: (u32, u32)) -> wgpu::ComputePassTimestampWrites<'_> {
         wgpu::ComputePassTimestampWrites {
@@ -390,6 +404,7 @@ fn measure(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<SceneGp
         shadow_us: stamps.iter().map(|scene| span(scene.shadow)).sum(),
         scene_us: stamps.iter().map(|scene| span(scene.colour)).sum(),
         contacts_us: stamps.iter().map(|scene| span(scene.contacts)).sum(),
+        fibres_us: stamps.iter().map(|scene| span(scene.fibres)).sum(),
         scenes: timed as u32,
     })
 }
@@ -417,6 +432,7 @@ mod tests {
         let sample = measure(&stamps, &ticks, 2.0).expect("timed");
         assert_eq!(sample.shadow_us, 2.0);
         assert_eq!(sample.scene_us, 6.0 + 1.0);
+        assert_eq!(sample.fibres_us, 0.0);
         assert_eq!(sample.scenes, 2);
     }
 

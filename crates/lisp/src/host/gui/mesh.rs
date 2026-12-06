@@ -1162,9 +1162,23 @@ impl Mesh {
         let indices = if parts.strand.is_empty() {
             indices
         } else {
-            let mut triangles: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
-            triangles.sort_by(|a, b| curvature[a[0] as usize].total_cmp(&curvature[b[0] as usize]));
-            triangles.into_iter().flatten().collect()
+            // (by runs of triangles of one number, a strand's, sorted stably: the order sorting
+            // every triangle gave, from 17k runs where copper's 870k triangles took 60 ms)
+            let triangles = indices.as_chunks::<3>().0;
+            let key = |triangle: &[u32; 3]| curvature[triangle[0] as usize];
+            let mut runs: Vec<(f32, usize, usize)> = Vec::new();
+            for (at, triangle) in triangles.iter().enumerate() {
+                match runs.last_mut() {
+                    Some((number, _, end)) if number.total_cmp(&key(triangle)).is_eq() => {
+                        *end = at + 1
+                    }
+                    _ => runs.push((key(triangle), at, at + 1)),
+                }
+            }
+            runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            runs.iter()
+                .flat_map(|&(_, start, end)| triangles[start..end].iter().flatten().copied())
+                .collect()
         };
         // (each UV island's span, ADR-865: a strand mesh reads none)
         let uv_span = if parts.strand.is_empty() {
@@ -11370,6 +11384,58 @@ mod tests {
             .map(|triangle| triangle[0] / 4)
             .collect();
         assert_eq!(order, vec![1, 1, 2, 2, 0, 0]);
+    }
+
+    #[test]
+    fn a_strand_meshs_order_is_every_triangle_sorted_stably_by_its_number() {
+        // triangles out of strand order, two strands sharing a number: the order is that of
+        // sorting each triangle stably by its first vertex's number, as it was before runs
+        let bytes = |values: &[f32]| {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect::<Vec<u8>>()
+        };
+        let numbers = [0.7f32, 0.2, 0.7, 0.4];
+        let mut positions = Vec::new();
+        let mut strand = Vec::new();
+        for (index, number) in numbers.iter().enumerate() {
+            let x = index as f32;
+            positions.extend([x, 0.0, 0.0, x, 0.0, 0.0, x, 1.0, 0.0, x, 1.0, 0.0]);
+            strand.extend([*number; 4]);
+        }
+        let triangles: Vec<[u16; 3]> = [0u16, 1, 0, 2, 3, 1, 2, 3]
+            .iter()
+            .enumerate()
+            .map(|(at, &owner)| {
+                let first = owner * 4;
+                if at % 2 == 0 {
+                    [first, first + 1, first + 2]
+                } else {
+                    [first + 1, first + 3, first + 2]
+                }
+            })
+            .collect();
+        let mut expected = triangles.clone();
+        expected.sort_by(|a, b| numbers[a[0] as usize / 4].total_cmp(&numbers[b[0] as usize / 4]));
+        let mesh = Mesh::from_parts(MeshParts {
+            positions: bytes(&positions),
+            normals: bytes(&[0.0, 1.0, 0.0].repeat(16)),
+            strand: bytes(&strand),
+            indices: triangles
+                .iter()
+                .flatten()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("four strands");
+        let expected: Vec<u32> = expected
+            .iter()
+            .flatten()
+            .map(|&index| u32::from(index))
+            .collect();
+        assert_eq!(mesh.indices, expected);
     }
 
     #[test]
