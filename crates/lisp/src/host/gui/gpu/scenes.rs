@@ -1287,7 +1287,12 @@ impl MeshGpu {
             device.limits().max_sampled_textures_per_shader_stage >= MESH_SAMPLED_TEXTURES;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("brood gui meshes"),
-            source: wgpu::ShaderSource::Wgsl(mesh_source(flush_slot)),
+            source: wgpu::ShaderSource::Wgsl(mesh_source(
+                flush_slot,
+                device
+                    .features()
+                    .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
+            )),
         });
         let uniform = |binding: u32, dynamic: bool| wgpu::BindGroupLayoutEntry {
             binding,
