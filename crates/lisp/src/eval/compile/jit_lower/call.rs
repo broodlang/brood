@@ -810,7 +810,7 @@ pub(super) fn emit_self_call(
                 // Box as `Int`, or (a comparison `i8`) `Bool` — a loop can carry a
                 // boolean arg.
                 let (tag_byte, payload) = box_scalar(b, v);
-                let tag = b.ins().iconst(types::I8, tag_byte as i64);
+                let tag = b.ins().iconst(types::I64, tag_byte as i64);
                 vals.push(vec![(0, tag), (PAYLOAD_OFFSET as i32, payload)]);
             }
             Op::Slot(k) => {
@@ -851,12 +851,12 @@ pub(super) fn emit_self_call(
             // reads it back via `as_f64` (tag-checked).
             Op::Float(v) => {
                 let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), v);
-                let tag = b.ins().iconst(types::I8, TAG_FLOAT as i64);
+                let tag = b.ins().iconst(types::I64, TAG_FLOAT as i64);
                 vals.push(vec![(0, tag), (PAYLOAD_OFFSET as i32, bits)]);
             }
             // A crossed-boundary boolean (already `i64` 0/1) → Value::Bool.
             Op::Bool(v) => {
-                let tag = b.ins().iconst(types::I8, TAG_BOOL as i64);
+                let tag = b.ins().iconst(types::I64, TAG_BOOL as i64);
                 vals.push(vec![(0, tag), (PAYLOAD_OFFSET as i32, v)]);
             }
         }

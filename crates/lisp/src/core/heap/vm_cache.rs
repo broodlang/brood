@@ -788,8 +788,8 @@ impl Heap {
 
     /// [`Self::vm_global_ic_probe`] for native code: on a hit, the entry's value is copied
     /// from the table straight into `out` and the answer is true. Returning the 24-byte
-    /// `Value` in an `Option` built it in a stack temporary, its tag-adjacent bytes as two
-    /// overlapping 4-byte stores, which the caller's copy into `out` then re-read across both
+    /// `Value` in an `Option` built it in a stack temporary, its padding bytes as two
+    /// overlapping 4-byte stores (before `Value` became `repr(C, u64)`, KI-417), which the caller's copy into `out` then re-read across both
     /// — a load the CPU cannot forward from its stores, so every native global read waited
     /// for them to retire (`wordcount` +18% wall at an unchanged instruction count,
     /// `brood_rt_global_ic` 40% of the run's store-forward blocks; 2026-12-06).

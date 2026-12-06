@@ -3707,3 +3707,33 @@ worse (`strings` +3.8% re-ran +0.0% at N=21). Two tries that did not help and we
 returning the status with `out` alone (the probe still built the temporary), and copying
 `answer_or_park`'s answer in place. `docs/benchmarking.md` §7 has the trap: instruction counts
 cannot see this.
+
+2026-12-06. **`Value` is `#[repr(C, u64)]`: no padding, and native code writes the tag as a whole
+word (KI-417's general fix).** Under `repr(C, u8)` bytes 1–7 of a `Value` were padding (every
+payload sits at 8; KI-417's entry first said small payloads lived there — corrected), which LLVM
+moved as overlapping 4-byte pieces when it took a `Value` apart, so a later load spanning two of
+them could not be forwarded from the stores; and five JIT sites stored a ONE-byte tag
+(`store_int`, the loop-carry reset, a self-call's boxed args), which a later 8- or 16-byte read
+of the word cannot forward from either. Stage A widened the five stores (`wordcount` −4.8%,
+`reduce` −4.5%, store-forward blocks −12% / `nbody` −23%); stage B made the discriminant a `u64`.
+`raw_words` no longer reads uninitialised padding as integers. The layout test pins the
+discriminant at 8 bytes (`size_of::<Discriminant<Value>>()`), sabotage-verified (red under
+`repr(C, u8)`; a first version that wrote a `Value` over 0xFF bytes passed under the sabotage,
+because the write copied the local's zero padding). `ab-bench -b origin/main -n 11 --floor`,
+pinned cpu2, default tier: `sieve` −17.0%, `sort` −13.8%, `wordcount` −5.0% (floors ≤ 1.9%), the
+rest within their floors; `--tier 1`: `mandelbrot` −12.5%, `fib` −7.3%, `nbody` −6.3%, `bintree`
+−6.0%, `primes` +6.3% (floor 0.5%, re-run alone at N=21). That `primes` reading is code placement
+in `exec_chunk`, not the change: instructions −0.8% and store-forward blocks −25% while cycles
+rose, and the `make perf-symbols` builds of the same two trees read the new one 11% FASTER
+(1.617G against 1.813G cycles). `ab-bench --counters` now prints instructions, cycles and
+store-forward blocks per row and flags `stall?` (cycles up, instructions flat).
+
+2026-12-06. **KI-418: leaf- and self-inlined arms kept their own tail calls as tail calls.**
+`lazy_load_wait_parks` failed on the merged tree (9/80 under load): waiters for another process's
+`http` load blocked their workers right after `%require-await`'s leaf-spliced upgrade installed.
+A backtrace at the dirty block and the last slow-call head named `%require-await-loop` at
+`%require-await`'s tail site: both inliners copied the caller's body with `shift_slots`, which
+demotes every call (it exists to splice bodies into operand positions), so the upgrade made the
+tail call nested and its `receive` could not park. `copy_keeping_tails` keeps them; 50/80 dirty → 0.
+Pre-existing (`origin/main` booted from source: 40/80); the layout change only moved the timing.
+Two structural guards, each sabotage-verified.

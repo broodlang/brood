@@ -3412,3 +3412,107 @@ fn three_argument_subtraction_and_division_fold_into_primitives() {
     );
     assert_eq!(print(&mut interp, "(user3 2 3 4)"), "24");
 }
+
+/// The `head` calls in `code` and whether each is a tail call.
+#[cfg(feature = "jit")]
+fn tail_flags_of(code: &[Inst], head: &str) -> Vec<bool> {
+    let sym = crate::core::value::intern(head);
+    code.iter()
+        .filter_map(|inst| match inst {
+            Inst::Call {
+                head: Some(h),
+                tail,
+                ..
+            } if *h == sym => Some(*tail),
+            _ => None,
+        })
+        .collect()
+}
+
+/// KI-418: a leaf-spliced arm keeps its own tail calls. The splicer copied the caller's body
+/// with the slot shifter that demotes every call it copies (right for a body spliced into an
+/// operand position, wrong for the caller itself), so a tail call became a nested native
+/// call — a `receive` down it (`%require-await` → `%require-await-loop`) blocked the worker.
+#[cfg(feature = "jit")]
+#[test]
+fn a_leaf_spliced_arm_keeps_its_tail_calls() {
+    let mut interp = crate::Interp::new();
+    interp
+        .eval_str(
+            "(defn leaf-sq (x) (* x x))
+             (defn onward (n acc) (+ n acc))
+             (defn hop (n acc) (if (= n 0) acc (onward n (+ acc (leaf-sq n)))))",
+        )
+        .expect("define");
+    assert_eq!(
+        interp.eval_str("(hop 3 0)").expect("call").as_int(),
+        Some(12)
+    );
+    let id = match interp.eval_str("hop").expect("read hop").unpack() {
+        ValueRef::Fn(id) => id,
+        _ => panic!("`hop` should be a closure"),
+    };
+    let arm = compiled_arm_for(&interp.heap, id, 2).expect("hop/2 compiles");
+    let small = arm.chunk.as_ref().expect("hop has a chunk");
+    assert_eq!(
+        tail_flags_of(&small.code, "onward"),
+        [true],
+        "the small body's call is a tail call"
+    );
+    let leaf = arm
+        .leaf
+        .as_ref()
+        .expect("`hop` should carry a leaf derivation splicing `leaf-sq`, or this checks nothing");
+    let spliced = leaf
+        .resume
+        .chunk
+        .as_ref()
+        .expect("the derivation has a chunk");
+    assert_eq!(
+        tail_flags_of(&spliced.code, "leaf-sq"),
+        Vec::<bool>::new(),
+        "`leaf-sq` was spliced in, not called"
+    );
+    assert_eq!(
+        tail_flags_of(&spliced.code, "onward"),
+        [true],
+        "the spliced body demoted `hop`'s own tail call"
+    );
+}
+
+/// KI-418, the self-inliner's half: the body that carries the inlined recursion keeps the
+/// arm's own tail calls; only the spliced copies of the body lose theirs.
+#[cfg(feature = "jit")]
+#[test]
+fn a_self_inlined_body_keeps_its_own_tail_calls() {
+    let mut interp = crate::Interp::new();
+    interp
+        .eval_str(
+            "(defn onward (n) (* n 10))
+             (defn tree (n) (if (< n 2) (onward n) (+ (tree (- n 1)) (tree (- n 2)))))",
+        )
+        .expect("define");
+    assert_eq!(
+        interp.eval_str("(tree 5)").expect("call").as_int(),
+        Some(50)
+    );
+    let id = match interp.eval_str("tree").expect("read tree").unpack() {
+        ValueRef::Fn(id) => id,
+        _ => panic!("`tree` should be a closure"),
+    };
+    let arm = compiled_arm_for(&interp.heap, id, 1).expect("tree/1 compiles");
+    let name = crate::core::value::intern("tree");
+    let (inlined, _) = crate::eval::compile::inline::build_inlined_body(
+        &arm.body,
+        name,
+        1,
+        arm.inline_stride.max(1),
+    )
+    .expect("`tree` self-inlines, or this checks nothing");
+    let chunk = crate::eval::compile::compile_chunk(&inlined).expect("the inlined body compiles");
+    let flags = tail_flags_of(&chunk.code, "onward");
+    assert!(
+        flags.contains(&true),
+        "the inlined body lost `tree`'s own tail call to `onward` (flags {flags:?})"
+    );
+}
