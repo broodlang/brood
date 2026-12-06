@@ -15,6 +15,8 @@ pub(super) struct CallbackIds {
     note_deopt: FuncId,
     note_error_site: FuncId,
     trace_push: FuncId,
+    try_mark: FuncId,
+    try_catch: FuncId,
     tick_n: FuncId,
     car: FuncId,
     cdr: FuncId,
@@ -73,6 +75,8 @@ pub(super) struct CallbackRefs {
     pub(super) note_deopt: FuncRef,
     pub(super) note_error_site: FuncRef,
     pub(super) trace_push: FuncRef,
+    pub(super) try_mark: FuncRef,
+    pub(super) try_catch: FuncRef,
     pub(super) tick_n: FuncRef,
     pub(super) car: FuncRef,
     pub(super) cdr: FuncRef,
@@ -168,6 +172,18 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         module,
         "brood_rt_trace_push",
         &signature(module, &[pointer, i64], &[]),
+    )?;
+    // brood_rt_try_mark(heap, mark) and brood_rt_try_catch(heap, arm, mark, bind) -> i64: a
+    // native `try`'s entry and catch (ADR-891).
+    let try_mark = import(
+        module,
+        "brood_rt_try_mark",
+        &signature(module, &[pointer, pointer], &[]),
+    )?;
+    let try_catch = import(
+        module,
+        "brood_rt_try_catch",
+        &signature(module, &[pointer, i64, pointer, i64], &[i64]),
     )?;
     // brood_rt_tick_n(heap, n, ctx) -> u8: the batched back-edge poll (burns n reductions);
     // the activation context says whether a spent budget may preempt (ADR-401).
@@ -406,6 +422,8 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         note_deopt,
         note_error_site,
         trace_push,
+        try_mark,
+        try_catch,
         tick_n,
         car,
         cdr,
@@ -502,6 +520,8 @@ pub(super) fn import_callbacks(
     let note_deopt = declare(ids.note_deopt, b.func);
     let note_error_site = declare(ids.note_error_site, b.func);
     let trace_push = declare(ids.trace_push, b.func);
+    let try_mark = declare(ids.try_mark, b.func);
+    let try_catch = declare(ids.try_catch, b.func);
     let vector_ref = declare(ids.vector_ref, b.func);
     let table_has = declare(ids.table_has, b.func);
     let table_get = declare(ids.table_get, b.func);
@@ -523,6 +543,8 @@ pub(super) fn import_callbacks(
         note_deopt,
         note_error_site,
         trace_push,
+        try_mark,
+        try_catch,
         tick_n,
         car,
         cdr,

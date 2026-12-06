@@ -255,6 +255,13 @@ const NATIVE_CHAIN: &str = r#"
     (defn n-spin (k j acc) (if (>= j k) acc (n-spin k (+ j 1) (+ acc j))))
     (defn n-caller (n i acc) (if (= i 0) acc (n-caller n (- i 1) (+ acc (n-spin n 0 0)))))
     (defn n-outer (n i acc) (if (= i 0) acc (n-outer n (- i 1) (+ acc (n-caller n 1 0)))))
+    ;; A native `try` around the native loop (ADR-891). A preempt of `n-spin` unwinds through
+    ;; it mid-region, and the VM resumes it there: the throw after the loop is then caught by
+    ;; the handler record the rebuild made, or by nothing.
+    (defn n-guarded (n i acc)
+      (if (= i 0)
+        acc
+        (n-guarded n (- i 1) (+ acc (try (+ (n-spin n 0 0) (if (> n 1000) (throw :big) 0)) (catch :big 1))))))
     :ok
 "#;
 
@@ -275,8 +282,13 @@ fn native_shape_is_preemptible(name: &str, hog: &str) {
     interp.eval_str(NATIVE_CHAIN).expect("prelude errored");
     settle_native(
         &mut interp,
-        "(doseq (i (range 200)) (n-outer 40 2 0))",
-        &[("n-spin", 3), ("n-caller", 3), ("n-outer", 3)],
+        "(doseq (i (range 200)) (n-outer 40 2 0) (n-guarded 40 2 0))",
+        &[
+            ("n-spin", 3),
+            ("n-caller", 3),
+            ("n-outer", 3),
+            ("n-guarded", 3),
+        ],
     );
     let first = first_message(&mut interp, hog);
     process::set_test_no_workers(false);
@@ -308,6 +320,42 @@ fn a_native_chain_inside_try_is_preemptible() {
         "a native chain inside try",
         "(try (n-outer 200000 1 0) (catch e nil))",
     );
+}
+
+#[test]
+fn a_native_try_over_a_native_loop_is_preemptible() {
+    native_shape_is_preemptible("a native try over a native loop", "(n-guarded 200000 1 0)");
+}
+
+/// A native `try` unwound mid-region by a preempt resumes on the VM with its handler record
+/// (ADR-891): the throw after the loop is caught there, so each round adds 1, not the loop's
+/// sum, and nothing escapes.
+#[test]
+fn an_unwound_native_try_still_catches() {
+    process::set_max_parallel(1);
+    process::set_test_no_workers(true);
+    let mut interp = Interp::new();
+    interp.eval_str(NATIVE_CHAIN).expect("prelude errored");
+    settle_native(
+        &mut interp,
+        "(doseq (i (range 200)) (n-guarded 40 2 0))",
+        &[("n-spin", 3), ("n-guarded", 3)],
+    );
+    spawn_beside_companion(&mut interp, "(+ 7 (n-guarded 200000 3 0))");
+    let ran = std::thread::spawn(|| process::test_drive_quanta(100_000))
+        .join()
+        .unwrap();
+    let got = interp
+        .eval_str("(receive (v v) (after 0 :nothing))")
+        .expect("poll errored");
+    let got = interp.print(got);
+    process::set_test_no_workers(false);
+    assert!(
+        ran > 3,
+        "the loop should have taken many quanta, took {ran}"
+    );
+    // Three rounds, each caught: 3 × 1 + 7.
+    assert_eq!(got, "10", "the unwound native try answered differently");
 }
 
 /// The chain's value survives the round trip through interpreter frames: every caller the

@@ -491,6 +491,12 @@ fn jit_lower_arm_inner(
     if !chunk_in_jit_subset(code) {
         return bail("chunk-outside-jit-subset");
     }
+    // The `try`s of this chunk (ADR-891). A spliced lowering refuses them: its ips match no
+    // chunk the VM holds, so a frame of it could not be handed to the VM mid-region.
+    let regions = crate::eval::compile::jit_plan::try_regions(code).or_bail("try-region-layout")?;
+    if !regions.is_empty() && inline.is_some() {
+        return bail("try-in-spliced-lowering");
+    }
 
     // KI-64 backstop, checked AFTER the subset pre-bail so it only judges arms that can
     // actually lower. The spill area must FIT under the checkpoint — or under the frame
@@ -792,7 +798,7 @@ fn jit_lower_arm_inner(
         error,
         tailcall,
     };
-    let global_reads = load::GlobalReadContext {
+    let arm_reads = load::GlobalReadContext {
         hoisted: &hoisted,
         float_globals,
         global: callbacks.global,
@@ -803,7 +809,7 @@ fn jit_lower_arm_inner(
         pointer_type: ptr_ty,
         error,
     };
-    let funcs = emit::Funcs {
+    let arm_funcs = emit::Funcs {
         ptr_ty,
         heap,
         out_slot,
@@ -860,11 +866,49 @@ fn jit_lower_arm_inner(
     // unifies the typings and fills the edge blocks (`control::resolve_edges`).
     let mut pending: Vec<Vec<PendingEdge>> = (0..=len).map(|_| Vec::new()).collect();
 
+    // Native `try` (ADR-891). Each region has a catch block its body's errors branch to, in
+    // place of the arm's error exit; a region inside another's body catches first, and what
+    // it does not catch goes on to the enclosing one's. The catch is filled just before the
+    // handler's leader, once the body has been emitted and the stack `TryEnter` kept for the
+    // handler is known (`try_entries`).
+    let catch_blocks: Vec<cranelift_codegen::ir::Block> =
+        regions.iter().map(|_| b.create_block()).collect();
+    let innermost_region = |ip: usize| {
+        regions
+            .iter()
+            .enumerate()
+            .filter(|(_, region)| region.holds(ip))
+            .max_by_key(|(_, region)| region.enter)
+            .map(|(index, _)| index)
+    };
+    let error_target = |ip: usize| innermost_region(ip).map_or(error, |index| catch_blocks[index]);
+    let mut try_entries: Vec<Option<(Vec<Op>, cranelift_codegen::ir::StackSlot)>> =
+        vec![None; regions.len()];
+
     // Translate each leader block in ip order.
     for ip in 0..len {
         let Some(blk) = leader_block[ip] else {
             continue;
         };
+        if let Some(index) = regions.iter().position(|region| region.handler == ip) {
+            emit_try_catch(
+                &mut b,
+                &regions[index],
+                catch_blocks[index],
+                error_target(regions[index].enter),
+                try_entries[index].take(),
+                &mut pending,
+                &TryCatchContext {
+                    arm,
+                    heap,
+                    base,
+                    deopt,
+                    try_catch: callbacks.try_catch,
+                    pointer_type: ptr_ty,
+                    frame,
+                },
+            )?;
+        }
         // A leader the prepass never reached is DEAD: the bytecode compiler emits a
         // jump-past-the-`else` after a then-branch that ends in a tail `SelfCall`, and
         // nothing falls through a SelfCall. Emitting it anyway gave it an empty operand
@@ -905,6 +949,15 @@ fn jit_lower_arm_inner(
         let mut stack = control::leader_entry_stack(&mut b, blk, reprs.as_deref());
         let mut j = ip;
         loop {
+            // A fallible instruction in a `try` body leaves through its region's catch block.
+            let funcs = emit::Funcs {
+                error: error_target(j),
+                ..arm_funcs
+            };
+            let global_reads = load::GlobalReadContext {
+                error: error_target(j),
+                ..arm_reads
+            };
             // A decoded vector storage pointer survives only instructions that provably
             // neither allocate nor call: anything else may move a small vector's slab slot.
             if !prepass::keeps_vector_storage(&code[j]) {
@@ -1173,6 +1226,56 @@ fn jit_lower_arm_inner(
                     control::emit_jump_if_false(&mut b, &mut stack, *t, j, &mut pending, frame)?;
                     break;
                 }
+                Inst::TryEnter { .. } => {
+                    let index = regions
+                        .iter()
+                        .position(|region| region.enter == j)
+                        .or_bail("try-region-layout")?;
+                    let region = regions[index];
+                    if frame
+                        .carry_vars
+                        .get(region.bind_slot)
+                        .is_some_and(Option::is_some)
+                    {
+                        return bail("try-bind-in-carry-slot");
+                    }
+                    // What sits beneath the `try` is the handler's starting stack, across every
+                    // safepoint of the body: a handle is spilled to a slot as a call spills it,
+                    // and so is a slot the body writes, whose value now is the one the handler
+                    // must see. Unboxed scalars are SSA values the catch block is dominated by.
+                    let rewritten = |slot: usize| {
+                        code[region.enter + 1..region.exit]
+                            .iter()
+                            .any(|inst| matches!(inst, Inst::SetLocal(k) if *k == slot))
+                    };
+                    for entry in 0..stack.len() {
+                        let kept = match stack[entry] {
+                            Op::Handle(..) => stack[entry],
+                            Op::Slot(slot) if rewritten(slot) => {
+                                let words = emit::read_words(&mut b, Op::Slot(slot), frame);
+                                Op::Handle(words[0], words[1], words[2])
+                            }
+                            _ => continue,
+                        };
+                        if spill_next >= call_spill_capacity {
+                            return bail("try-spill-exhausted");
+                        }
+                        let spill = spill_base + spill_next;
+                        spill_next += 1;
+                        emit::store_op(&mut b, spill as i64, kept, frame);
+                        stack[entry] = Op::Slot(spill);
+                    }
+                    let mark = b.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        std::mem::size_of::<crate::jit::rt::TryMark>() as u32,
+                        3,
+                    ));
+                    let mark_address = b.ins().stack_addr(ptr_ty, mark, 0);
+                    b.ins().call(callbacks.try_mark, &[heap, mark_address]);
+                    try_entries[index] = Some((stack.clone(), mark));
+                }
+                // Closing a region emits nothing: native code made no handler record to pop.
+                Inst::TryExit => {}
                 other => {
                     // The subset rule admits an opcode class and emit refused this shape of
                     // it: name the opcode, or the disagreement is invisible.
@@ -1234,4 +1337,70 @@ fn jit_lower_arm_inner(
 
     finish::dump_ir(&ctx, code, arm, ckpt_slot);
     finish::define_and_finalize(m, id, &mut ctx, arm, code, inline.is_some())
+}
+
+/// What [`emit_try_catch`] needs from the arm's lowering.
+struct TryCatchContext<'a> {
+    arm: &'a CompiledArm,
+    heap: cranelift_codegen::ir::Value,
+    base: cranelift_codegen::ir::Value,
+    deopt: cranelift_codegen::ir::Block,
+    try_catch: cranelift_codegen::ir::FuncRef,
+    pointer_type: cranelift_codegen::ir::Type,
+    frame: emit::Frame<'a>,
+}
+
+/// Fill a native `try`'s catch block (ADR-891): `brood_rt_try_catch` takes the parked error,
+/// and either it is caught — bound in the region's slot, the heights back at the mark — and
+/// the block enters the handler with the stack its `TryEnter` kept, or it is not this
+/// region's (a control signal) and the block goes on to `outer`: the enclosing region's catch
+/// block, or the arm's error exit.
+fn emit_try_catch(
+    b: &mut cranelift_frontend::FunctionBuilder,
+    region: &crate::eval::compile::jit_plan::TryRegion,
+    catch: cranelift_codegen::ir::Block,
+    outer: cranelift_codegen::ir::Block,
+    entry: Option<(Vec<Op>, cranelift_codegen::ir::StackSlot)>,
+    pending: &mut [Vec<control::PendingEdge>],
+    context: &TryCatchContext,
+) -> Option<()> {
+    use cranelift_codegen::ir::{BlockArg, InstBuilder, types};
+    let frame = context.frame;
+    b.switch_to_block(catch);
+    b.set_cold_block(catch);
+    let Some((kept, mark)) = entry else {
+        // Its `TryEnter` was never reached, so neither is this block.
+        let reason = emit::deopt_code(b, DeoptReason::UnreachableLeader);
+        b.ins().jump(context.deopt, &[BlockArg::Value(reason)]);
+        return Some(());
+    };
+    let mark_address = b.ins().stack_addr(context.pointer_type, mark, 0);
+    let arm_pointer = b
+        .ins()
+        .iconst(types::I64, context.arm as *const CompiledArm as i64);
+    let bind = b.ins().iadd_imm_s(context.base, region.bind_slot as i64);
+    let call = b.ins().call(
+        context.try_catch,
+        &[context.heap, arm_pointer, mark_address, bind],
+    );
+    let status = b.inst_results(call)[0];
+    // The catch truncated `roots`, which may not move it; re-read the base as after a call.
+    let roots_base = emit::load_roots_base(b, context.heap);
+    b.def_var(frame.rb_var, roots_base);
+    // The bound value is whatever was raised: no store before this one decides its kind.
+    frame.slot_float.borrow_mut()[region.bind_slot] = false;
+    frame.slot_bool.borrow_mut()[region.bind_slot] = false;
+    for cache in [frame.slot_i64_cache, frame.slot_f64_cache] {
+        cache.borrow_mut().fill(None);
+    }
+    frame.slot_num_cache.borrow_mut().fill(None);
+    frame.slot_vec_cache.borrow_mut().fill(None);
+    let caught = b.create_block();
+    b.ins().brif(status, outer, &[], caught, &[]);
+    b.switch_to_block(caught);
+    b.set_cold_block(caught);
+    let edge = control::defer_edge(b, &kept, region.handler, region.exit, pending, frame)
+        .or_bail("backward-jump")?;
+    b.ins().jump(edge, &[]);
+    Some(())
 }

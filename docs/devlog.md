@@ -3831,3 +3831,24 @@ What is left of `errors-deep` is the loop around the `try`: `loop` is refused by
 (`[jit-bail] arm=loop reason=chunk-outside-jit-subset`, the `TryEnter`), so every iteration's
 `try`, call and add run on the VM (`exec_chunk` ~14% of instructions). ADR-400 kept arms holding
 `try` off the JIT; lowering it is the next lever, for every hot function with a `try` in it.
+
+2026-12-07. **Native code runs `try` (ADR-891).** An arm holding a `try` lowers: each region's
+fallible instructions branch to a catch block of its own (`brood_rt_try_catch`, the VM's
+own-frame catch: the arm's file, `caught_value`, `note_caught`, the heights a `brood_rt_try_mark`
+noted at `TryEnter`), the stack beneath the `try` is kept for the handler with its handles and
+body-rewritten slots spilled, and a frame handed to the VM mid-region gets the handler records
+the VM's `TryEnter` would have made (`push_native_try_handlers`, at the deopt resume, the preempt
+rebuild and the nested deopt). `BROOD_NO_JIT_TRY=1` opts out. Against `f3c080507`, live images:
+`errors` −39% instructions (75 → 51 ms), `errors-deep` −6.8%, the rest within noise re-run
+alone; a `(try (error …) …)` loop +6.8%, the native↔VM crossing of a variadic callee.
+
+Two things the gates found. `preemption_shapes`' first-message harness never preempts a native
+chain whose arms have not settled — a try-free native caller starved there too — so the native
+`try` shapes live in the settled-chain harness (`a_native_try_over_a_native_loop_is_preemptible`,
+`an_unwound_native_try_still_catches`). And `lazy_load_wait_parks` failed 38/40 under load:
+`%lazy-require`'s `try` body reaches `%require-await-loop`'s `receive`, which nobody had compiled
+when `%lazy-require` tiered, so `arm_hosts_receive` read it as receive-free and the waiters
+blocked their workers until the suspend latch fired. A `try` body is where a receive must park,
+so its walk is strict (`try_bodies_may_receive`): what it cannot see through keeps the arm on the
+VM. 0/40 after. Also listed `LAST_ENVIRONMENT` (ADR-892's texel cache) in `process_wide_statics`,
+which reddened the suite from `0fad6598d`.

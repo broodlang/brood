@@ -590,11 +590,61 @@ fn settle_native_frame(
     // class of "is preemption safe here?".
     let (ra, rip, depth) = resume?;
     let cb = cur_base + ra.ckpt_slot as usize + 1;
+    let operand_base = heap.roots_len();
     for k in 0..depth {
         let v = heap.root_at(cb + k);
         heap.push_root(v);
     }
+    push_native_try_handlers(heap, &ra, cur_base, rip, operand_base);
     Some((ra, rip))
+}
+
+/// A frame native code was running continues on the VM at `ip` (ADR-891): give it the
+/// handler record of every `try` whose body `ip` is in, outermost first, as the VM's own
+/// `TryEnter` would have made them in this frame — its base, the operand height the handler
+/// starts at (`operand_base`, where this frame's operands begin, plus the depth at the
+/// `TryEnter`), the frame's env-root and live-arm heights and the dynamic stack (a native body
+/// opens no `binding`, so these are what they were at the `TryEnter`), the handler and the
+/// bind slot. Native code catches without a record; the VM's `TryExit` and catch need one.
+/// Called where the frame's env root and arm are already registered and its operands pushed.
+#[cfg(feature = "jit")]
+pub(crate) fn push_native_try_handlers(
+    heap: &mut Heap,
+    arm: &CompiledArm,
+    base: usize,
+    ip: usize,
+    operand_base: usize,
+) {
+    let Some(chunk) = arm.chunk.as_ref() else {
+        return;
+    };
+    let code = &chunk.code;
+    if !code
+        .iter()
+        .any(|inst| matches!(inst, Inst::TryEnter { .. }))
+    {
+        return;
+    }
+    let Some(regions) = crate::eval::compile::jit_plan::try_regions(code) else {
+        return;
+    };
+    let (_, depth) = crate::eval::compile::jit_lower::prepass::block_analysis(code, code.len());
+    for region in regions.iter().filter(|region| region.holds(ip)) {
+        let Some(entries) = depth[region.enter] else {
+            continue;
+        };
+        heap.vm_handlers.push(crate::core::heap::VmHandler {
+            kind: crate::core::heap::HandlerKind::Try,
+            base,
+            sp: operand_base + entries.max(0) as usize,
+            env_len: heap.env_roots_len(),
+            arms_len: heap.live_arm_len(),
+            ip: region.handler,
+            bind: base + region.bind_slot,
+            dyn_len: heap.dynamics_len(),
+            caller: 0,
+        });
+    }
 }
 
 /// Where a caught error resumes the driver ([`catch_in_driver`]).
@@ -744,7 +794,7 @@ fn catch_in_driver(
 /// error none of them caught, or a kill. The REGIONS among them close their interrupt
 /// windows (ADR-491): a window must not outlive the call that opened it. Closing the
 /// outermost of them closes every window inside it (ADR-493).
-fn truncate_handlers(heap: &mut Heap, floor: usize) {
+pub(crate) fn truncate_handlers(heap: &mut Heap, floor: usize) {
     use crate::core::heap::HandlerKind;
     let outermost = heap.vm_handlers.get(floor..).and_then(|dropped| {
         dropped.iter().find_map(|handler| match handler.kind {
@@ -800,6 +850,7 @@ fn rebuild_unwound_frames(heap: &mut Heap, frames: &mut Vec<BcFrame>) -> BcFrame
             );
             // The operands it held beneath the call, from where its error path left them.
             let ops = journal.at - first;
+            let operand_base = heap.roots_len();
             for &v in &region[ops..ops + journal.depth] {
                 heap.push_root(v);
             }
@@ -810,6 +861,7 @@ fn rebuild_unwound_frames(heap: &mut Heap, frames: &mut Vec<BcFrame>) -> BcFrame
             } else {
                 usize::MAX
             };
+            push_native_try_handlers(heap, &arm, base, ip, operand_base);
             frames.push(BcFrame {
                 arm,
                 ip,
