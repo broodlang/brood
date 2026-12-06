@@ -677,6 +677,13 @@ afterwards wins. Needs --features gui. Returns nil.
     (gui/write-png (gui/capture (first (gui/windows))) \"/tmp/editor.png\")   ;~> \"/tmp/editor.png\""
   (%gui-capture id))
 
+(defn path-trace (scene assets &optional opts)
+  "Path trace `scene` — a [:scene x y w h spec] op, as a gui/draw frame holds it — offline to ground truth (ADR-886), and return the picture as the GPU painter would tone it: `{:width :height :rgba :samples}`, straight-alpha RGBA bytes like gui/render-frame's. The scene is the painters' own — the same meshes posed by the same skinning, morphs and contacts, the same camera, lights, ambient and materials — and the light is carried by a path tracer: GGX over an energy-conserving diffuse, skin under its surface by the painters' diffusion profile, hair as fibres by a Marschner BSDF of the same melanin, eyes through the same cornea. It exists to tune the real-time painter against, and to make stills. No window is asked, so `assets` gives what the scene names by handle: `{:meshes {handle spec} :textures {handle image}}`, each spec as gui/mesh takes it and each image a `{:width :height :rgba}` map as gui/texture takes it (keep them beside the handles gui/mesh and gui/texture answered). `opts`, every key optional: `:samples` a pixel (16), `:seed` (0), `:bounces` (16), `:threads` (0: one a core), `:hdr` a path the linear light is written to (OpenEXR when it ends `.exr`, PFM otherwise; before exposure, premultiplied by coverage) and `:png` a path for the toned picture. The picture's size is the op's w and h. It draws on every core until it is done, so keep a test's scene tiny; a render of n samples is the first n of a longer one with the same seed. Errors on a malformed scene, mesh or texture, or a path that cannot be written.
+
+    (gui/path-trace [:scene 0 0 640 480 spec] {:meshes {1 head-spec} :textures {2 skin-image}} {:samples 256 :hdr \"/tmp/head.exr\" :png \"/tmp/head.png\"})   ;~> {:width 640 :height 480 :rgba … :samples 256}
+    (try (gui/path-trace [:scene 0 0 8 8 {}] nil) (catch e :refused))   ;=> :refused   ; no :camera, no scene"
+  (%gui-path-trace scene assets opts))
+
 (defn windows ()
   "The ids of the windows open in this runtime, oldest first — how a driver finds the window an app's loop opened, to gui/capture it. Empty without --features gui.
 

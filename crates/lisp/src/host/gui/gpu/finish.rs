@@ -303,23 +303,10 @@ pub(super) fn finish_source() -> String {
 }
 
 /// ADR-830's curve, as `FINISH_BODY`'s `tone`: light already exposed to linear display light.
+/// The CPU's one copy is `mesh::display_tone`, which the path tracer tones by (ADR-886).
 #[cfg(test)]
 pub(super) fn tone(exposed: [f32; 3]) -> [f32; 3] {
-    let exposed = exposed.map(|channel| channel.max(0.0));
-    let luminance = luminance(exposed);
-    let mapped_luminance = aces_fit(luminance);
-    let mut mapped = exposed.map(|channel| channel * (mapped_luminance / luminance.max(1e-6)));
-    let peak = mapped[0].max(mapped[1]).max(mapped[2]);
-    if peak > 1.0 {
-        let toward = ((peak - 1.0) / (peak - mapped_luminance).max(1e-6)).clamp(0.0, 1.0);
-        mapped = mapped.map(|channel| channel + (mapped_luminance - channel) * toward);
-    }
-    mapped.map(|channel| channel.clamp(0.0, 1.0))
-}
-
-#[cfg(test)]
-fn aces_fit(x: f32) -> f32 {
-    (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+    crate::host::gui::mesh::display_tone(exposed)
 }
 
 fn luminance(color: [f32; 3]) -> f32 {
