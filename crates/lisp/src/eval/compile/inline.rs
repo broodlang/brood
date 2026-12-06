@@ -800,8 +800,32 @@ pub(crate) fn is_inlinable_self_call(node: &Node, defn_name: Symbol, nrequired: 
 /// compaction). The copy's own `Call`/`GlobalIc` keep their `site` ids (all copies share
 /// the same correct IC entry); `pos` is shared (diagnostics only). A missed slot shift is
 /// a silent wrong result — every slot-bearing variant is enumerated.
+/// What [`relocate`] does with the tail calls it copies.
+#[cfg(feature = "jit")]
+#[derive(Clone, Copy)]
+enum Tails {
+    /// A body spliced into an operand position: none of its calls is in tail position.
+    Demote,
+    /// A copy of the arm's own body: its tail calls stay tail calls.
+    Keep,
+}
+
+/// Deep-copy `node` for splicing into a non-tail position, its slots shifted by `delta`
+/// and every call in it demoted to non-tail (see [`relocate`]).
 #[cfg(feature = "jit")]
 pub(crate) fn shift_slots(node: &Node, delta: usize) -> Node {
+    relocate(node, delta, Tails::Demote)
+}
+
+/// Deep-copy an arm's own body, slots and tail calls unchanged — the leaf splicer's working
+/// copy of the caller (KI-418).
+#[cfg(feature = "jit")]
+pub(crate) fn copy_keeping_tails(node: &Node) -> Node {
+    relocate(node, 0, Tails::Keep)
+}
+
+#[cfg(feature = "jit")]
+fn relocate(node: &Node, delta: usize, tails: Tails) -> Node {
     match node {
         Node::Const(cv) => Node::Const(ConstVal::new(cv.load())),
         Node::Local(i) => Node::Local(i + delta),
@@ -811,53 +835,56 @@ pub(crate) fn shift_slots(node: &Node, delta: usize) -> Node {
             site: *site,
         },
         Node::If(a, b, c) => Node::If(
-            Box::new(shift_slots(a, delta)),
-            Box::new(shift_slots(b, delta)),
-            Box::new(shift_slots(c, delta)),
+            Box::new(relocate(a, delta, tails)),
+            Box::new(relocate(b, delta, tails)),
+            Box::new(relocate(c, delta, tails)),
         ),
-        Node::Do(xs) => Node::Do(xs.iter().map(|n| shift_slots(n, delta)).collect()),
-        Node::Vector(xs) => Node::Vector(xs.iter().map(|n| shift_slots(n, delta)).collect()),
+        Node::Do(xs) => Node::Do(xs.iter().map(|n| relocate(n, delta, tails)).collect()),
+        Node::Vector(xs) => Node::Vector(xs.iter().map(|n| relocate(n, delta, tails)).collect()),
         Node::Map(kvs) => Node::Map(
             kvs.iter()
-                .map(|(k, v)| (shift_slots(k, delta), shift_slots(v, delta)))
+                .map(|(k, v)| (relocate(k, delta, tails), relocate(v, delta, tails)))
                 .collect(),
         ),
         Node::Call {
             staged,
             callee,
             args,
-            tail: _,
+            tail,
             pos,
             file,
             site,
         } => Node::Call {
             staged: *staged,
-            callee: Box::new(shift_slots(callee, delta)),
-            args: args.iter().map(|n| shift_slots(n, delta)).collect(),
-            // **Demote to non-tail.** A spliced body always lands in the *operand*
-            // (non-tail) position the inlined self-call occupied (the inliner only
-            // inlines `tail: false` self-calls), so NOTHING in the copy is in the arm's
-            // tail position any more. A call that was tail-of-the-original-fn (e.g. the
-            // `else (helper …)` clause of a `cond` body) must NOT stay `tail: true`: a
-            // tail call returns from the whole frame, which would discard the expression
-            // wrapping the inlined block (`(/ 1 <block>)` would return `<block>`). Leaf
-            // self-calls are already `tail: false`; forcing false is a no-op for them. (`shift_slots` is used only by the inliner, and
-            // only to splice into non-tail position, so the demotion is always correct.)
-            tail: false,
+            callee: Box::new(relocate(callee, delta, tails)),
+            args: args.iter().map(|n| relocate(n, delta, tails)).collect(),
+            // **Demoted to non-tail when spliced** (`Tails::Demote`). A spliced body always
+            // lands in the *operand* (non-tail) position the inlined call occupied (the
+            // inliners only inline `tail: false` calls), so NOTHING in the copy is in the
+            // arm's tail position any more. A call that was tail-of-the-original-fn (e.g. the
+            // `else (helper …)` clause of a `cond` body) must NOT stay `tail: true`: a tail
+            // call returns from the whole frame, which would discard the expression wrapping
+            // the inlined block (`(/ 1 <block>)` would return `<block>`). A copy of a CALLER's
+            // body (`Tails::Keep`) keeps them: demoted there, every tail call of a leaf-spliced
+            // arm became a nested call — a `receive` down it blocked the worker (KI-418).
+            tail: match tails {
+                Tails::Demote => false,
+                Tails::Keep => *tail,
+            },
             pos: *pos,
             file: file.clone(),
             site: *site,
         },
         Node::SelfCall { args, pos } => Node::SelfCall {
-            args: args.iter().map(|n| shift_slots(n, delta)).collect(),
+            args: args.iter().map(|n| relocate(n, delta, tails)).collect(),
             pos: *pos,
         },
         Node::LetBind { binds, body } => Node::LetBind {
             binds: binds
                 .iter()
-                .map(|(slot, n)| (slot + delta, shift_slots(n, delta)))
+                .map(|(slot, n)| (slot + delta, relocate(n, delta, tails)))
                 .collect(),
-            body: Box::new(shift_slots(body, delta)),
+            body: Box::new(relocate(body, delta, tails)),
         },
         Node::MakeClosure {
             fn_rest,
@@ -868,7 +895,7 @@ pub(crate) fn shift_slots(node: &Node, delta: usize) -> Node {
             fn_rest: ConstVal::new(fn_rest.load()),
             captures: captures
                 .iter()
-                .map(|(sym, n)| (*sym, shift_slots(n, delta)))
+                .map(|(sym, n)| (*sym, relocate(n, delta, tails)))
                 .collect(),
             self_name: *self_name,
             module: *module,
@@ -884,8 +911,8 @@ pub(crate) fn shift_slots(node: &Node, delta: usize) -> Node {
             broot,
         } => Node::Prim2 {
             op: *op,
-            a: Box::new(shift_slots(a, delta)),
-            b: Box::new(shift_slots(b, delta)),
+            a: Box::new(relocate(a, delta, tails)),
+            b: Box::new(relocate(b, delta, tails)),
             map: *map,
             head: *head,
             guard: AtomicU64::new(guard.load(Ordering::Relaxed)),
@@ -902,9 +929,9 @@ pub(crate) fn shift_slots(node: &Node, delta: usize) -> Node {
             pos,
         } => Node::Prim3 {
             op: *op,
-            a: Box::new(shift_slots(a, delta)),
-            b: Box::new(shift_slots(b, delta)),
-            c: Box::new(shift_slots(c, delta)),
+            a: Box::new(relocate(a, delta, tails)),
+            b: Box::new(relocate(b, delta, tails)),
+            c: Box::new(relocate(c, delta, tails)),
             head: *head,
             guard: AtomicU64::new(guard.load(Ordering::Relaxed)),
             pos: *pos,
@@ -917,7 +944,7 @@ pub(crate) fn shift_slots(node: &Node, delta: usize) -> Node {
             pos,
         } => Node::Prim1 {
             op: *op,
-            a: Box::new(shift_slots(a, delta)),
+            a: Box::new(relocate(a, delta, tails)),
             head: *head,
             guard: AtomicU64::new(guard.load(Ordering::Relaxed)),
             pos: *pos,
@@ -927,14 +954,14 @@ pub(crate) fn shift_slots(node: &Node, delta: usize) -> Node {
             bind_slot,
             handler,
         } => Node::TryCatch {
-            body: Box::new(shift_slots(body, delta)),
+            body: Box::new(relocate(body, delta, tails)),
             bind_slot: bind_slot + delta,
-            handler: Box::new(shift_slots(handler, delta)),
+            handler: Box::new(relocate(handler, delta, tails)),
         },
         Node::Binding { names, vals, body } => Node::Binding {
             names: names.clone(),
-            vals: Box::new(shift_slots(vals, delta)),
-            body: Box::new(shift_slots(body, delta)),
+            vals: Box::new(relocate(vals, delta, tails)),
+            body: Box::new(relocate(body, delta, tails)),
         },
     }
 }
@@ -1094,7 +1121,9 @@ pub(crate) fn build_inlined_body(
     nrequired: usize,
     m: usize,
 ) -> Option<(Node, usize)> {
-    let mut spliced = shift_slots(body, 0);
+    // The arm's own body keeps its tail calls (KI-418); `orig` is only the template each
+    // inlined block is shifted from, into a non-tail position, so demoting it is right.
+    let mut spliced = copy_keeping_tails(body);
     let orig = shift_slots(body, 0);
     let mut next_block = 1usize;
     // Pass 1 (depth-1): the top-level self-calls become inlined blocks whose bodies still
@@ -1656,7 +1685,7 @@ pub(crate) fn leaf_inline_probe(
     }
     // Splice once from the tight base to find out whether a journal is needed at all.
     let splice = |base: usize| -> Option<(Node, Chunk, usize, usize, Vec<ir::LeafCallee>)> {
-        let mut spliced = shift_slots(body, 0);
+        let mut spliced = copy_keeping_tails(body);
         let mut next_base = base;
         let mut blocks = 0usize;
         let mut callees = Vec::new();

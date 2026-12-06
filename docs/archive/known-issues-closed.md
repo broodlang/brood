@@ -5,6 +5,43 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-418 — a leaf- or self-inlined arm made its own tail calls as nested calls ✅ fixed 2026-12-06
+
+**Symptom.** `cli::lazy_load_wait_parks processes_racing_a_first_use_load_park_while_it_finishes`
+failed in `make test` on the tree with KI-417's `Value` layout change: `4 processes blocked their
+OS worker waiting for another process's load of http`, each `[jit-bail] dirty-receive-block
+gateway-token=… pid=…` right after `[jit-ir] arm=%require-await inline-swap-installed nslots=8
+inline_nslots=12`. 9 of 80 runs at 8 in parallel; 0 of 40 alone. `origin/main` (without the layout
+change) passed 80 of 80 under the same load with its stdlib image — and failed 40 of 80 booted from
+source, so the bug predates the change, which only made the first await fast enough to meet it.
+
+**Cause.** A Rust backtrace at the dirty block read native code → `brood_rt_call_slow` →
+`jit_dispatch_call` → a nested `vm_apply` → `%receive`, and the slow call's head was
+`%require-await-loop` at site 10 — `%require-await`'s TAIL call (`tail=true` in the small arm's IR).
+The leaf splicer (`leaf_inline_probe`) and the self-inliner (`build_inlined_body`) took their
+working copy of the caller's body with `shift_slots(body, 0)`, whose job is to copy a body for
+splicing into an operand position and which therefore demotes every call to non-tail. On the
+caller's own body that turned each tail call into a nested call: the upgrade ran
+`%require-await-loop` under `%require-await`'s native frame, where its `receive` cannot be
+captured, so it blocked the worker until the load finished. (`arm_hosts_receive` passed the arm
+correctly: it looks at non-tail calls, and in the arm as written that call is a tail call.)
+
+**Why it survived.** The upgrade is installed only for a hot arm whose leaf or self splice
+qualifies, and the race needs the upgrade in place while a load is held: a timing window. The
+answers were right either way — a nested call computes the same value — so only the dirty-block
+count, and stack depth, could see it. An aside: the first fix tried (DEOPT from
+`brood_rt_call_slow` on a head whose module loads elsewhere) changed nothing, because the head was
+already bound; it was reverted.
+
+**Fix.** `copy_keeping_tails` copies the caller with its tail calls; `shift_slots` keeps the
+demotion for spliced bodies. Under load, 80 runs: 50 dirty → 0, the upgrade still installed in
+65.
+
+**Guard.** `eval::compile::tests::a_leaf_spliced_arm_keeps_its_tail_calls` (the derivation's
+chunk keeps `hop`'s tail call; red with the leaf half reverted: "the spliced body demoted `hop`'s
+own tail call") and `a_self_inlined_body_keeps_its_own_tail_calls` (red with the self half
+reverted: every flag false). `lazy_load_wait_parks` is the end-to-end check, under load.
+
 ## KI-417 — every native global read stalled on store forwarding ✅ fixed 2026-12-06
 
 **Symptom.** The 2026-12-06 Brood column refresh read `wordcount` 55.7 → 67.9 ms (+21.9%) and

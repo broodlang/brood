@@ -3727,3 +3727,13 @@ in `exec_chunk`, not the change: instructions −0.8% and store-forward blocks �
 rose, and the `make perf-symbols` builds of the same two trees read the new one 11% FASTER
 (1.617G against 1.813G cycles). `ab-bench --counters` now prints instructions, cycles and
 store-forward blocks per row and flags `stall?` (cycles up, instructions flat).
+
+2026-12-06. **KI-418: leaf- and self-inlined arms kept their own tail calls as tail calls.**
+`lazy_load_wait_parks` failed on the merged tree (9/80 under load): waiters for another process's
+`http` load blocked their workers right after `%require-await`'s leaf-spliced upgrade installed.
+A backtrace at the dirty block and the last slow-call head named `%require-await-loop` at
+`%require-await`'s tail site: both inliners copied the caller's body with `shift_slots`, which
+demotes every call (it exists to splice bodies into operand positions), so the upgrade made the
+tail call nested and its `receive` could not park. `copy_keeping_tails` keeps them; 50/80 dirty → 0.
+Pre-existing (`origin/main` booted from source: 40/80); the layout change only moved the timing.
+Two structural guards, each sabotage-verified.
