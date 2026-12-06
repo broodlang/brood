@@ -4555,8 +4555,16 @@ impl MeshGpu {
                             clear: wgpu::Color,
                             motion_view: Option<&wgpu::TextureView>,
                             pipelines: &[wgpu::RenderPipeline; 2],
-                            end: Option<u32>| {
-                let mut attachments = vec![colour_attachment(view, wgpu::LoadOp::Clear(clear))];
+                            end: Option<u32>,
+                            part: Option<bool>| {
+                // (`part`: the whole of each mesh's strands; or, ADR-889, its leading quarter
+                // (false), then the rest (true), which adds to what the quarter left)
+                let load = if part == Some(true) {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(clear)
+                };
+                let mut attachments = vec![colour_attachment(view, load)];
                 if let Some(motion_view) = motion_view {
                     attachments.push(colour_attachment(
                         motion_view,
@@ -4586,9 +4594,60 @@ impl MeshGpu {
                     } else {
                         mesh.index_count
                     };
-                    pass.draw_indexed(0..drawn.min(mesh.index_count), 0, 0..1);
+                    let drawn = drawn.min(mesh.index_count);
+                    let quarter = drawn / 4 / 3 * 3;
+                    let range = match part {
+                        None => 0..drawn,
+                        Some(false) => 0..quarter,
+                        Some(true) => quarter..drawn,
+                    };
+                    if !range.is_empty() {
+                        pass.draw_indexed(range, 0, 0..1);
+                    }
                 }
             };
+            // (ADR-889: a leading quarter of the strands, ordered at random; where it alone
+            // hides most of what is behind it, the third of its depths; its transmittance
+            // carried into the pixel's; then the rest against that depth)
+            geometry(
+                encoder,
+                "fibre layers, a quarter",
+                &fibre_target.transmit_part,
+                wgpu::Color::WHITE,
+                None,
+                &self.fibre_layers_pipelines,
+                None,
+                Some(false),
+            );
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("fibre opaque depth"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: depth_attachment(wgpu::LoadOp::Load),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&full.opaque);
+                pass.set_bind_group(0, &full_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("fibre transmittance carried"),
+                    color_attachments: &[colour_attachment(
+                        &fibre_target.transmit,
+                        wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    )],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&full.carry);
+                pass.set_bind_group(0, &full_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
             geometry(
                 encoder,
                 "fibre layers",
@@ -4597,6 +4656,7 @@ impl MeshGpu {
                 None,
                 &self.fibre_layers_pipelines,
                 None,
+                Some(true),
             );
             // 3. the third nearest depth, where a pixel has three
             {
@@ -4624,6 +4684,7 @@ impl MeshGpu {
                 fibre_motion.map(|(view, _)| view),
                 fibre_motion.map_or(&self.fibre_front_pipelines, |(_, pipelines)| pipelines),
                 fibre_stamps.map(|(_, end)| end),
+                None,
             );
         }
         // each scene's picture finished from its light (ADR-859), its fibres over it; and, with
