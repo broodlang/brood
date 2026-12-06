@@ -482,7 +482,7 @@ fn declared_language(lang: &str) -> Result<Option<tree_sitter::Language>, LispEr
             Err(error) => {
                 let message = format!(
                     "the :{lang} grammar declared at {path} did not load: {}",
-                    error.message
+                    error.message()
                 );
                 declared.insert(
                     lang.to_string(),

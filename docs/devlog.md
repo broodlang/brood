@@ -3737,3 +3737,21 @@ demotes every call (it exists to splice bodies into operand positions), so the u
 tail call nested and its `receive` could not park. `copy_keeping_tails` keeps them; 50/80 dirty → 0.
 Pre-existing (`origin/main` booted from source: 40/80); the layout change only moved the timing.
 Two structural guards, each sabotage-verified.
+
+2026-12-06. **A `throw` of a value that prints without a heap defers its error's message.**
+`LispError::thrown` printed every payload into the error's `message` when it was raised, and a
+`throw` that a `catch` takes never reads it: the `errors` row spent its time formatting ints into
+strings nobody saw. The 2026-09-16 attempt stopped at "a lazy message needs a heap at read time,
+and `LispError` is heap-independent". It need not, for the values that print without one: nil, a
+boolean, a fixnum, a float, a symbol and a keyword (`printer::display_immediate`, which
+`write_value` now goes through for those kinds, so the two cannot print them differently). Such a
+throw keeps the value in the message (`ErrorMessage`, a `OnceLock` filled on first read), and
+every other throw prints as before. The message is a private field now: `message()` reads it and
+`set_message` writes it. Whether a payload defers is a tag test (`prints_without_heap`): the first
+cut asked `display_immediate(v).is_none()`, which formatted the int anyway, and measured +1.2%
+instructions. `scripts/ab-bench.sh -n 15 --floor --counters` against `6c2ba60df`: `errors` 69 → 61
+ms (−11.6%, floor 0.0%, instructions −12.4%), `errors-deep` −3.4% (instructions −3.5%). Guards: the
+unit test `a_thrown_immediate_reads_as_printed_after_its_heap_is_gone` (each kind deferred, read
+the same as the eager print before and after the heap is dropped, the tag test agreeing with the
+printer) and `crates/cli/tests/thrown_immediate_rendering.rs` (an uncaught int, keyword and float
+throw, and a monitor's `:down` reason), all three red with the deferred render emptied.

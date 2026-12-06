@@ -788,7 +788,7 @@ fn expand_and_load(
                 out.push(Finding::new(
                     Lint::CompileError,
                     pos,
-                    format!("does not compile: {location}{}", err.message),
+                    format!("does not compile: {location}{}", err.message()),
                 ));
                 // `compile` infers `(require …)` from qualified references, and that load
                 // can collect, so `form` above is stale here.

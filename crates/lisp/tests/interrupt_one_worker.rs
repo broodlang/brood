@@ -30,7 +30,7 @@ fn run(src: &str) -> String {
     let mut interp = Interp::new();
     match interp.eval_str(src) {
         Ok(value) => interp.print(value),
-        Err(error) => format!("error: {}", error.message),
+        Err(error) => format!("error: {}", error.message()),
     }
 }
 

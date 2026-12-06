@@ -625,7 +625,7 @@ fn ensure_required(heap: &mut Heap, env: EnvId, module: Symbol) -> LispResult {
         // module the checker knows without loading, or a genuine typo that surfaces as an
         // ordinary `unbound symbol: mod/name`. A real error *inside* a found module still
         // propagates, so a broken module is never silently hidden behind "unbound".
-        Err(error) if error.message.contains("cannot find module") => {
+        Err(error) if error.message().contains("cannot find module") => {
             note_module_absent(heap, module);
             Ok(Value::nil())
         }
@@ -634,7 +634,7 @@ fn ensure_required(heap: &mut Heap, env: EnvId, module: Symbol) -> LispResult {
         // load itself, so inferring a re-require here must not become a hard error —
         // best-effort, same as an absent module. (The common self-reference case is
         // already filtered upstream in `record_qualified`.)
-        Err(error) if error.message.contains("still loading") => Ok(Value::nil()),
+        Err(error) if error.message().contains("still loading") => Ok(Value::nil()),
         Err(error) => Err(error),
     }
 }

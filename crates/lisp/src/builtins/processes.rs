@@ -839,8 +839,9 @@ pub(super) fn monitor(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
             // `read_name_address` in `process/mailbox.rs`, passed "send"/"monitor" by
             // its two call sites; this retag is the caller-side equivalent.)
             let (name, node) = crate::process::read_name_address(heap, mid).map_err(|mut e| {
-                if let Some(rest) = e.message.strip_prefix("send: ") {
-                    e.message = format!("monitor: {rest}");
+                if let Some(rest) = e.message().strip_prefix("send: ") {
+                    let message = format!("monitor: {rest}");
+                    e.set_message(message);
                 }
                 e
             })?;

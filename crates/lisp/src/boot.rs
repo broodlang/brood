@@ -767,7 +767,7 @@ mod prelude_hygiene {
         let mut eval = |src: &str| -> String {
             let v = interp
                 .eval_str(src)
-                .unwrap_or_else(|e| panic!("{src}: {}", e.message));
+                .unwrap_or_else(|e| panic!("{src}: {}", e.message()));
             interp.print(v)
         };
         // The ability has taken over the name by now; this is the post-upgrade tier.
@@ -840,7 +840,7 @@ mod prelude_hygiene {
         for op in ["num/add", "num/sub", "num/mul", "num/div"] {
             let v = interp
                 .eval_str(&format!("(bound? '{op})"))
-                .unwrap_or_else(|e| panic!("{op}: {}", e.message));
+                .unwrap_or_else(|e| panic!("{op}: {}", e.message()));
             assert_eq!(
                 interp.print(v),
                 "true",

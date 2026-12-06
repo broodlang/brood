@@ -212,10 +212,53 @@ pub struct TraceFrame {
 /// interesting end: the recursion cycle), appended first as the error unwinds.
 pub const MAX_TRACE_FRAMES: usize = 32;
 
+/// An error's message: text, or the heap-free value a `(throw v)` carried, printed the first
+/// time something reads it ([`LispErrorData::message`]). A program that throws and catches
+/// never reads it, so a throw of an int or a keyword formats and allocates nothing for it;
+/// and since a deferred value needs no heap to print ([`display_immediate`]), the error stays
+/// readable after the heap it was raised in is gone. A throw of any other value is printed
+/// when it is raised, as before.
+///
+/// [`display_immediate`]: crate::syntax::printer::display_immediate
+#[derive(Debug, Clone)]
+pub struct ErrorMessage {
+    text: std::sync::OnceLock<String>,
+    deferred: Option<Value>,
+}
+
+impl ErrorMessage {
+    fn text(text: String) -> Self {
+        ErrorMessage {
+            text: std::sync::OnceLock::from(text),
+            deferred: None,
+        }
+    }
+
+    /// The message `value` prints as, deferred when it needs no heap to print.
+    fn thrown(value: Value, heap: &crate::core::heap::Heap) -> Self {
+        if !crate::syntax::printer::prints_without_heap(value) {
+            return ErrorMessage::text(crate::syntax::printer::display(heap, value));
+        }
+        ErrorMessage {
+            text: std::sync::OnceLock::new(),
+            deferred: Some(value),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        self.text.get_or_init(|| {
+            self.deferred
+                .and_then(crate::syntax::printer::display_immediate)
+                .unwrap_or_default()
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LispErrorData {
     pub kind: ErrorKind,
-    pub message: String,
+    /// Read with [`message`](Self::message), written with [`set_message`](Self::set_message).
+    message: ErrorMessage,
     /// Call trace captured as the raise unwinds the live frame stacks — VM
     /// `BcFrame`s and/or tree-walker eval frames — innermost first, capped at
     /// [`MAX_TRACE_FRAMES`]. Empty until the first frame boundary the error
@@ -269,13 +312,24 @@ pub struct LispErrorData {
     pub pos_pinned: bool,
 }
 
+impl LispErrorData {
+    /// The human-readable message, without the kind's label.
+    pub fn message(&self) -> &str {
+        self.message.as_str()
+    }
+
+    pub fn set_message(&mut self, message: impl Into<String>) {
+        self.message = ErrorMessage::text(message.into());
+    }
+}
+
 /// `LispError` is a thin newtype over a **boxed** [`LispErrorData`]. It's returned
 /// in every [`LispResult`], so keeping it one pointer wide (8 bytes) keeps the
 /// happy-path `Result<Value, LispError>` small (~24 B vs the ~144 B it would be
 /// inline) — the error payload heap-allocates only on the cold error path.
 /// `Deref`/`DerefMut` expose the fields transparently, so every `e.kind` /
-/// `e.message` / … access and the `with_*` / `or_*` builders read exactly as if the
-/// fields were inline; constructors are the only sites that box.
+/// `e.pos` / … access and the `with_*` / `or_*` builders read exactly as if the fields were
+/// inline (the message through `e.message()`); constructors are the only sites that box.
 #[derive(Debug, Clone)]
 pub struct LispError(Box<LispErrorData>);
 
@@ -431,7 +485,7 @@ impl LispError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         LispError(Box::new(LispErrorData {
             kind,
-            message: message.into(),
+            message: ErrorMessage::text(message.into()),
             trace: Vec::new(),
             control: None,
             payload: None,
@@ -450,7 +504,7 @@ impl LispError {
     pub fn control(c: Control) -> Self {
         LispError(Box::new(LispErrorData {
             kind: ErrorKind::Runtime,
-            message: String::new(),
+            message: ErrorMessage::text(String::new()),
             trace: Vec::new(),
             control: Some(c),
             payload: None,
@@ -486,10 +540,10 @@ impl LispError {
     /// `:noproc`) — also what a root program killed by an exit signal publishes (KI-225).
     pub fn killed_by(reason_phrase: Option<String>) -> Self {
         let mut e = LispError::control(Control::Kill);
-        e.message = match reason_phrase {
+        e.set_message(match reason_phrase {
             Some(reason) => format!("killed by an exit signal: {reason}"),
             None => "killed by an exit signal".to_string(),
-        };
+        });
         e
     }
 
@@ -667,9 +721,10 @@ impl LispError {
         self.pos = user_site.flatten().or(form_pos);
         self.file = program_file.map(str::to_string);
         if let Some(entry) = entry
-            && !self.message.starts_with(&format!("{entry}:"))
+            && !self.message().starts_with(&format!("{entry}:"))
         {
-            self.message = format!("{entry}: {}", self.message);
+            let message = format!("{entry}: {}", self.message());
+            self.set_message(message);
         }
         // The raise site, on the innermost frame — the library function it is in — when that
         // frame has no call site of its own (a tail call), else as a frame of its own.
@@ -750,8 +805,10 @@ impl LispError {
         }
         LispError(Box::new(LispErrorData {
             kind: ErrorKind::User,
-            message: Self::thrown_headline(value, heap)
-                .unwrap_or_else(|| crate::syntax::printer::display(heap, value)),
+            message: match Self::thrown_headline(value, heap) {
+                Some(headline) => ErrorMessage::text(headline),
+                None => ErrorMessage::thrown(value, heap),
+            },
             trace: Vec::new(),
             control: None,
             payload: Some(value),
@@ -855,7 +912,7 @@ impl LispError {
         };
         Some(LispError(Box::new(LispErrorData {
             kind,
-            message: heap.string(message_id).to_string(),
+            message: ErrorMessage::text(heap.string(message_id).to_string()),
             trace,
             control: None,
             payload: Some(value),
@@ -929,7 +986,7 @@ impl LispError {
             _ => None,
         };
         let kind_kw = raised_kind.unwrap_or_else(|| Value::keyword(intern(self.kind.tag_name())));
-        let msg_str = heap.alloc_string(&self.message);
+        let msg_str = heap.alloc_string(self.message());
         let mut entries: Vec<(Value, Value)> = Vec::with_capacity(8);
         entries.push((Value::keyword(intern("kind")), kind_kw));
         entries.push((Value::keyword(intern("message")), msg_str));
@@ -984,7 +1041,7 @@ impl LispError {
 
 impl fmt::Display for LispError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.kind.label(), self.message)
+        write!(f, "{} {}", self.kind.label(), self.message())
     }
 }
 
@@ -1011,6 +1068,55 @@ mod tests {
         assert!(!LispError::new(ErrorKind::Runtime, "boom").is_control());
         assert!(!LispError::type_err("nope").is_control());
         assert!(!LispError::unbound("x").is_control());
+    }
+
+    /// A throw of a value that needs no heap to print defers its message, and the message
+    /// reads as the eager rendering did — while the heap lives, and after it is gone, which
+    /// is where an uncaught error is reported from. A heap value is still printed when thrown.
+    #[test]
+    fn a_thrown_immediate_reads_as_printed_after_its_heap_is_gone() {
+        use crate::core::value::{intern, sym};
+        let mut heap = crate::core::heap::Heap::new();
+        let thrown = [
+            (Value::int(42), "42"),
+            (Value::int(-7), "-7"),
+            (Value::float(1.5), "1.5"),
+            (Value::keyword(intern("not-found")), ":not-found"),
+            (sym("oops"), "oops"),
+            (Value::boolean(false), "false"),
+            (Value::nil(), "nil"),
+        ];
+        let mut errors: Vec<(LispError, &str)> = thrown
+            .iter()
+            .map(|(value, printed)| (LispError::thrown(*value, &heap), *printed))
+            .collect();
+        for (error, printed) in &errors {
+            assert!(
+                error.message.deferred.is_some(),
+                "{printed} was printed eagerly"
+            );
+            assert_eq!(error.message(), *printed);
+            assert_eq!(
+                error.message(),
+                crate::syntax::printer::display(&heap, error.payload.unwrap())
+            );
+        }
+        let text = heap.alloc_string("boom");
+        // The tag test that decides deferral names the kinds the heap-free printer prints.
+        for value in thrown.iter().map(|(value, _)| *value).chain([text]) {
+            assert_eq!(
+                crate::syntax::printer::prints_without_heap(value),
+                crate::syntax::printer::display_immediate(value).is_some(),
+                "{value:?}"
+            );
+        }
+        errors.push((LispError::thrown(text, &heap), "boom"));
+        drop(heap);
+        for (error, printed) in &errors {
+            assert_eq!(error.message(), *printed);
+            assert_eq!(error.to_string(), format!("error: {printed}"));
+            assert_eq!(error.clone().message(), *printed);
+        }
     }
 
     /// A std file's own text that does not parse stays at that text; a runtime error raised in

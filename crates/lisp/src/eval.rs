@@ -415,7 +415,7 @@ pub(crate) fn name_local_callee(heap: &Heap, mut err: LispError, head: Symbol) -
     // A renamed binder (hygiene, an escape-capture rename) reads as written.
     let name = value::source_symbol(head);
     let spelled = value::symbol_name_ref(name);
-    err.message = format!("cannot call non-function: `{spelled}` is {shown}");
+    err.set_message(format!("cannot call non-function: `{spelled}` is {shown}"));
     let shadows_function = matches!(
         heap.env_get(EnvId::GLOBAL, name).map(|v| v.unpack()),
         Some(ValueRef::Fn(_) | ValueRef::Native(_))
@@ -782,8 +782,9 @@ pub(crate) fn call_native(heap: &mut Heap, id: NativeId, argv: &[Value], env: En
 /// Name `who` in a type error a shared reader raised without one (`expected a list, …`).
 /// Any other error passes through.
 pub(crate) fn named_by(who: &str, mut error: LispError) -> LispError {
-    if error.kind == crate::error::ErrorKind::Type && error.message.starts_with("expected ") {
-        error.message = format!("{who}: {}", error.message);
+    if error.kind == crate::error::ErrorKind::Type && error.message().starts_with("expected ") {
+        let message = format!("{who}: {}", error.message());
+        error.set_message(message);
     }
     error
 }
@@ -807,7 +808,7 @@ fn name_rejected_argument(native: &value::NativeFn, argv: &[Value], error: &mut 
     }
     let prefix_length = native.name.len() + 2;
     if !error
-        .message
+        .message()
         .strip_prefix(native.name.as_str())
         .is_some_and(|rest| rest.starts_with(": "))
     {
@@ -827,7 +828,9 @@ fn name_rejected_argument(native: &value::NativeFn, argv: &[Value], error: &mut 
         Some(name) => format!("{name} (argument {}) ", position + 1),
         None => format!("argument {} ", position + 1),
     };
-    error.message.insert_str(prefix_length, &label);
+    let mut message = error.message().to_string();
+    message.insert_str(prefix_length, &label);
+    error.set_message(message);
 }
 
 /// The name of the parameter at argument `position` in a primitive's arglist, which spells

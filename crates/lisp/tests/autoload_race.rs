@@ -188,7 +188,7 @@ fn run_fan(interp: &mut Interp, module: &str, call: &str, expected: &str) {
     let v = interp.eval_str(&prog).unwrap_or_else(|e| {
         panic!(
             "racing the first call into `{module}` errored: {}",
-            e.message
+            e.message()
         )
     });
     assert_eq!(

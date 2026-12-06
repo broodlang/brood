@@ -313,7 +313,7 @@ fn note_load_failure(
             pos,
             format!(
                 "({clause} {written}): {written} does not load — {at}{}",
-                error.message
+                error.message()
             ),
         ));
     }

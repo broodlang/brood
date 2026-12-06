@@ -34,7 +34,7 @@ fn an_error_leaving_a_contract_shim_names_the_users_call_on_every_tier() {
         let got = interp
             .eval_str(PROGRAM)
             .map(|v| interp.print(v))
-            .unwrap_or_else(|e| panic!("{tier:?}: the program raised: {}", e.message));
+            .unwrap_or_else(|e| panic!("{tier:?}: the program raised: {}", e.message()));
         set_forced_ceiling(None);
         assert!(
             !got.contains("contract.blsp"),

@@ -12,7 +12,7 @@ fn eval(src: &str) -> Result<String, String> {
     interp
         .eval_str(src)
         .map(|v| interp.print(v))
-        .map_err(|e| e.message.clone())
+        .map_err(|e| e.message().to_string())
 }
 
 #[test]

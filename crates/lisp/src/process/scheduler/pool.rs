@@ -1082,7 +1082,7 @@ fn handle_capture_outcome(
             Ok(Ok(VmOutcome::Suspended(_))) => "suspended".to_string(),
             Ok(Ok(VmOutcome::Preempted(_))) => "preempted".to_string(),
             Ok(Ok(VmOutcome::Killed)) => "killed".to_string(),
-            Ok(Err(e)) => format!("err:{}", e.message),
+            Ok(Err(e)) => format!("err:{}", e.message()),
             Err(_) => "panic".to_string(),
         };
         eprintln!("[sched] end pid={} outcome={o}", proc.pid);

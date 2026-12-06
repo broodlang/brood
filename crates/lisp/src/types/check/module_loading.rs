@@ -96,9 +96,9 @@ pub(super) fn ensure_loaded(heap: &mut Heap, mod_sym: Symbol) -> Option<crate::e
         // "cannot find module" about THIS module: absent, not broken. One about a module it uses
         // is this module failing to load, and reported
         Err(error)
-            if !(error.message.contains("cannot find module")
+            if !(error.message().contains("cannot find module")
                 && error
-                    .message
+                    .message()
                     .contains(&format!("'{}'", value::symbol_name(mod_sym)))) =>
         {
             Some(error)

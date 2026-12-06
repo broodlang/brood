@@ -541,7 +541,7 @@ pub fn error_reason(e: &crate::error::LispError) -> Message {
     let kw = |s: &str| Message::Keyword(crate::core::value::intern(s));
     let mut m: Vec<(Message, Message)> = Vec::with_capacity(8);
     m.push((kw("kind"), kw(e.kind.tag_name())));
-    m.push((kw("message"), Message::Str(e.message.clone())));
+    m.push((kw("message"), Message::Str(e.message().to_string())));
     if let Some(code) = e.code {
         m.push((kw("code"), Message::Str(code.to_string())));
     }
@@ -2858,9 +2858,9 @@ mod decline_tests {
         declines_as_a_kind_gap(&src, range);
         let error = refusal(&src, range);
         assert!(
-            error.message.contains("range too large"),
+            error.message().contains("range too large"),
             "{}",
-            error.message
+            error.message()
         );
     }
 
