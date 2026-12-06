@@ -21,8 +21,9 @@
 //!   clip toward the box's centre as INSIDE's), so a colour the neighbourhood cannot show (a ghost
 //!   of what moved away, light that changed) is pulled back to one it can.
 //! - **How much.** The clipped history keeps `HISTORY_WEIGHT` (0.9) of the result, the frame's
-//!   own light the rest, the light first reconstructed at the pixel's centre from the 3 × 3 by
-//!   a Gaussian fit of Blackman-Harris round where each jittered sample lies. All of this in
+//!   own light the rest: the pixel's own jittered sample, unfiltered, so a still subject settles
+//!   on the picture an accumulated still of the same steps gives (a Gaussian rebuilt from the
+//!   3 × 3, σ ≈ 0.47 px, softened her against it). All of this in
 //!   Karis's reversible tone (`c / (1 + luminance)`), so one bright sample cannot flicker.
 //!
 //! The pass runs on linear light before the curve: after the skin's scattering (ADR-870, a
@@ -53,6 +54,12 @@ const CLIP_GAMMA: f32 = 1.0;
 /// How far, as a share of itself, a surface's distance last frame may lie from the nearest and
 /// farthest the history kept round where it was and still count as having been there.
 const DEPTH_SLACK: f32 = 0.03;
+
+/// The least motion, in pixels, the resolve follows: under it a pixel is taken as still. About
+/// two and a half times the rasterizer's subpixel snapping (1/256 px), so its noise never moves a
+/// still picture's history; a surface moving this slowly (0.6 px a second at 60 frames) lags its
+/// history by under a tenth of a pixel, the history's weight keeping about nine frames of it.
+const MOTION_FLOOR: f32 = 0.01;
 
 /// The resolve's uniform: the picture's size and the jitter, then whether the history holds a
 /// frame and its weight.
@@ -176,16 +183,16 @@ struct Resolved {
 fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
     let pixel = vec2<i32>(floor(at.xy));
     let size = vec2<i32>(temporal.size_jitter.xy);
-    let jitter = temporal.size_jitter.zw;
-    // the 3 × 3: its moments and extremes in YCoCg (with coverage), the frame's light rebuilt at
-    // this pixel's centre (each neighbour's sample lies the jitter off its own centre), and the
-    // nearest surface's motion
+    // the 3 × 3: its moments and extremes in YCoCg (with coverage), and the nearest surface's
+    // motion. The frame's own light is this pixel's sample alone, the jitter off its centre: the
+    // history averages the jitter's phases into the same box an accumulated still's rounds give
+    // (ADR-869, the same Halton steps), so a still subject settles on that still's picture. A
+    // Gaussian rebuilt from the 3 × 3 (Karis 2014's, σ ≈ 0.47 px) added its own blur on top: her
+    // pores and lashes drew softer than the accumulated still.
     var first = vec4<f32>(0.0);
     var second = vec4<f32>(0.0);
     var lowest = vec4<f32>(FAR);
     var highest = vec4<f32>(-FAR);
-    var rebuilt = vec4<f32>(0.0);
-    var rebuilt_weight = 0.0;
     var nearest = FAR;
     var moved = vec4<f32>(0.0);
     for (var row = -1; row <= 1; row = row + 1) {
@@ -197,10 +204,6 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
             second = second + colour * colour;
             lowest = min(lowest, colour);
             highest = max(highest, colour);
-            let offset = vec2<f32>(f32(column), f32(row)) - jitter;
-            let weight = exp(-2.29 * dot(offset, offset));
-            rebuilt = rebuilt + light * weight;
-            rebuilt_weight = rebuilt_weight + weight;
             let motion = textureLoad(velocity, there, 0);
             if (motion.w > 0.0 && motion.w < nearest) {
                 nearest = motion.w;
@@ -209,7 +212,7 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
         }
     }
     let own = textureLoad(velocity, pixel, 0);
-    let now = rebuilt / rebuilt_weight;
+    let now = compress(textureLoad(current, pixel, 0));
     let now_colour = vec4<f32>(to_ycocg(now.rgb), now.a);
     // where it was: the nearest surface's motion, or the hair's where hair covers most of it
     var motion = moved.xy;
@@ -221,6 +224,13 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
     if (1.0 - textureLoad(fibre_transmit, transmit_at, 0).r > 0.5 && fibre_motion.z > 1e-5) {
         motion = fibre_motion.xy / fibre_motion.z;
         test_depth = false;
+    }
+    // (motion under `MOTION_FLOOR` is the rasterizer's own: the jittered triangles are snapped
+    // to its subpixel grid, about 1/256 px, and the motion read through them carries a few
+    // thousandths of a pixel of it where nothing moved: measured on half her face's pixels, 0.001
+    // … 0.01 px, standing still. A still picture's history is not resampled by that noise)
+    if (dot(motion, motion) < MOTION_FLOOR * MOTION_FLOOR) {
+        motion = vec2<f32>(0.0);
     }
     let previous_at = at.xy - motion;
     let uv = previous_at / temporal.size_jitter.xy;
@@ -273,7 +283,7 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
 /// The resolve's WGSL: its constants, then `TEMPORAL_BODY`.
 pub(super) fn temporal_source() -> String {
     format!(
-        "const CLIP_GAMMA: f32 = {CLIP_GAMMA:?};\nconst DEPTH_SLACK: f32 = {DEPTH_SLACK:?};\n{TEMPORAL_BODY}"
+        "const CLIP_GAMMA: f32 = {CLIP_GAMMA:?};\nconst DEPTH_SLACK: f32 = {DEPTH_SLACK:?};\nconst MOTION_FLOOR: f32 = {MOTION_FLOOR:?};\n{TEMPORAL_BODY}"
     )
 }
 
