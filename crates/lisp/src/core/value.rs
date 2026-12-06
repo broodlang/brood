@@ -640,16 +640,23 @@ impl EnvId {
 
 /// A Brood value. `Copy`: primitives inline, heap objects as handles.
 ///
-/// `#[repr(C, u8)]` is **load-bearing for the JIT** (ADR-101 / `docs/jit-stage1.md` §2):
-/// it pins a stable tagged-union layout — a `u8` discriminant at offset 0 (in
-/// *declaration order*: `Nil`=0, `Bool`=1, `Int`=2, …) and the payload 8-aligned at
-/// offset 8 — so JIT'd code can read a `Value` out of a `Heap::roots` slot, tag-check
-/// it, and extract the `i64`/`f64` without a runtime callback. It grows `Value` to 24
-/// bytes, which `docs/value-repr.md` measured perf-neutral for the operand stack. The
-/// layout is pinned by `value_layout_is_stable_for_the_jit` — treat a change as an ABI
+/// `#[repr(C, u64)]` is **load-bearing for the JIT** (ADR-101 / `docs/jit-stage1.md` §2):
+/// it pins a stable tagged-union layout — a `u64` discriminant at offset 0 (in
+/// *declaration order*: `Nil`=0, `Bool`=1, `Int`=2, …; native code reads its low byte)
+/// and the payload at offset 8 — so JIT'd code can read a `Value` out of a `Heap::roots`
+/// slot, tag-check it, and extract the `i64`/`f64` without a runtime callback. It makes
+/// `Value` 24 bytes, which `docs/value-repr.md` measured perf-neutral for the operand stack.
+/// The layout is pinned by `value_layout_is_stable_for_the_jit` — treat a change as an ABI
 /// break the JIT codegen must follow.
+///
+/// The discriminant is a whole word, not a `u8`, so a `Value` has **no padding**: under
+/// `repr(C, u8)` bytes 1–7 were padding, which LLVM moved as overlapping 4-byte pieces when
+/// it took a `Value` apart, and a load that spans two such stores cannot be forwarded from
+/// them — every move of a `Value` through a temporary stalled on it (KI-417). It also means
+/// all 24 bytes are initialised, so reading a `Value` as three words is sound. Native code
+/// writes the tag as a whole word (`iconst(I64, TAG_…)`), never one byte.
 #[derive(Clone, Copy, Debug)]
-#[repr(C, u8)]
+#[repr(C, u64)]
 pub enum Value {
     Nil,
     Bool(bool),
@@ -1642,29 +1649,30 @@ pub fn gensym_floor(n: u64) {
 }
 
 impl Value {
-    /// The discriminant byte at offset 0 — the tag JIT code checks, and what the debug
+    /// The discriminant's low byte at offset 0 — the tag JIT code checks, and what the debug
     /// tripwires compare against `MAX_VALUE_DISCRIMINANT`. Only those tripwires and the
     /// layout test read it, so it exists where they do.
     #[cfg(any(debug_assertions, test))]
     pub(crate) fn raw_tag(&self) -> u8 {
-        // SAFETY: `Value` is `repr(C, u8)` (pinned by `value_layout_is_stable_for_the_jit`):
-        // its first byte is the initialised `u8` discriminant. Only that byte is read — the
-        // bytes after it are padding, which an integer read of the whole word would touch.
+        // SAFETY: `Value` is `repr(C, u64)` (pinned by `value_layout_is_stable_for_the_jit`):
+        // its first word is the initialised discriminant, whose first byte (little-endian, as
+        // every target native code runs on) is the tag.
         unsafe { *(self as *const Value as *const u8) }
     }
 
-    /// The value as the three machine words native code moves it as (`repr(C, u8)`, 24
+    /// The value as the three machine words native code moves it as (`repr(C, u64)`, 24
     /// bytes, pinned by `value_layout_is_stable_for_the_jit`).
     ///
     /// # Safety
-    /// The words include the padding after the discriminant byte, which is not guaranteed
-    /// initialised; reading it as an integer is only for what native code does anyway and
-    /// for diagnostics (the debug dumps print these words). Never branch on the padding.
+    /// A variant whose payload is narrower than the two payload words (`Bool`, `Sym`, a
+    /// one-word handle) leaves the rest of them uninitialised; the words are only for what
+    /// native code does anyway and for diagnostics. Never branch on a payload word the tag
+    /// does not use.
     #[cfg(feature = "jit")]
     pub(crate) unsafe fn raw_words(self) -> [i64; 3] {
-        // SAFETY: `Value` is 24 bytes (`repr(C, u8)`, pinned by the layout test), so the
-        // sizes match. The padding bytes may be uninitialised; the caller accepts that per
-        // this function's `# Safety` contract and never branches on them.
+        // SAFETY: `Value` is 24 bytes (`repr(C, u64)`, pinned by the layout test), so the
+        // sizes match; the discriminant word is always initialised. Unused payload bytes may
+        // not be; the caller accepts that per this function's `# Safety` contract.
         unsafe { std::mem::transmute::<Value, [i64; 3]>(self) }
     }
 
@@ -1676,20 +1684,22 @@ impl Value {
     #[cfg(feature = "jit")]
     pub(crate) unsafe fn from_raw_words(words: [i64; 3]) -> Value {
         // SAFETY: the sizes match (24 bytes, pinned by the layout test), and the caller
-        // guarantees `words` are the bytes of a real `Value`, so the discriminant and payload
-        // form a valid variant.
+        // guarantees `words` are the bytes of a real `Value` — the whole first word a valid
+        // discriminant (native code writes it whole) — so the discriminant and payload form
+        // a valid variant.
         unsafe { std::mem::transmute::<[i64; 3], Value>(words) }
     }
 }
 
-/// JIT layout constants for [`Value`] (`#[repr(C, u8)]`). JIT codegen hardcodes these
-/// to read a `Value` out of a `Heap::roots` slot — the discriminant byte at offset 0,
+/// JIT layout constants for [`Value`] (`#[repr(C, u64)]`). JIT codegen hardcodes these
+/// to read a `Value` out of a `Heap::roots` slot — the discriminant at offset 0 (its low
+/// byte is the tag native code compares; it writes the whole word),
 /// the payload at [`jit_layout::PAYLOAD_OFFSET`]. Pinned by the layout test below; a
 /// reorder of `Value`'s variants breaks both, intentionally (an ABI break the JIT
 /// codegen must follow — see `docs/jit-stage1.md` §2).
 #[cfg(any(test, feature = "jit"))]
 pub(crate) mod jit_layout {
-    /// The 8-aligned payload sits after the `u8` discriminant under `repr(C, u8)`.
+    /// The payload sits after the `u64` discriminant under `repr(C, u64)`.
     pub const PAYLOAD_OFFSET: usize = 8;
     /// `Value::Bool`'s discriminant (declaration order: `Nil`=0, `Bool`=1, `Int`=2). The
     /// JIT boxes a comparison result (`<`/`<=`/`=`, an `i8` 0/1) as a `Value::Bool` with
@@ -1745,8 +1755,8 @@ pub(crate) mod jit_layout {
         static T: LazyLock<[u32; 256]> = LazyLock::new(|| {
             let mut out = [0u32; 256];
             for v in exemplars() {
-                // SAFETY: `Value` is `repr(C, u8)`, so its first byte is the initialised
-                // discriminant; `v` is a live local and only that one byte is read.
+                // SAFETY: `Value` is `repr(C, u64)`, so its first byte is the initialised
+                // discriminant's low byte; `v` is a live local and only that byte is read.
                 let d = unsafe { *(&v as *const Value as *const u8) };
                 out[d as usize] = tag(v).keyword();
             }
@@ -1989,6 +1999,14 @@ mod jit_layout_tests {
             pbytes[0],
             jit_layout::TAG_PAIR,
             "Value::Pair discriminant drifted"
+        );
+        // The discriminant is a whole word (`repr(C, u64)`, KI-417): bytes 1–7 are its zero
+        // high bytes, not padding, so native code may compare or copy the first word whole and
+        // no move of a `Value` copies padding piecewise.
+        assert_eq!(
+            std::mem::size_of::<std::mem::Discriminant<Value>>(),
+            8,
+            "Value's discriminant is no longer a whole word"
         );
         // `Value::Vector`'s discriminant must match `TAG_VECTOR` (the JIT's inline
         // small-vector element read tag-check); a variant reorder breaks it.

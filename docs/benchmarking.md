@@ -311,6 +311,14 @@ cross-language numbers come from `bench/harness.py` in `brood-benchmarks`.
 **`--floor` for any row that moves a few percent.** It runs the baseline twice and reports the
 row's own base-vs-base spread; the verdict calls a regression only past `max(5%, 2 × floor)`.
 
+**`--counters` when wall moves and the code says it should not.** It adds each side's
+instructions, cycles and `ld_blocks.store_forward` blocks (`perf stat`, pinned, min of 3) and
+prints `stall?` for a row whose cycles rose 5% or more while its instructions stayed within
+1.5% — KI-417's signature, which every instruction-only sweep missed for eleven days. A `stall?`
+on a row the change does not touch is usually code placement (VM-tier `primes` read +7% in one
+build of KI-417's layout change and −11% in another); on a row it does touch, profile the
+stalls (§7).
+
 **Gate at the tier the change runs on — `make ab-vm` (ceiling 1) for anything on the VM's call
 path.** At the default ceiling a hot arm is native and `exec_chunk`/`dispatch`/`vm_run_bc` never
 execute, so a cost added there reads flat: KI-40 was a 3.19× regression `make ab` reported as
@@ -389,8 +397,9 @@ tasks are all answered). Each of these has cost a wrong verdict in this repo.
   `wordcount` at an unchanged instruction count, for eleven days, because every sweep judged by
   instructions. When cycles move and instructions do not, count `ld_blocks.store_forward:u` and
   `cycle_activity.stalls_mem_any:u`, then `perf record -e ld_blocks.store_forward:u` on a
-  `make perf-symbols` build to find the load. A `Value` (24 bytes, small payloads in bytes 1–7)
-  moved by value through an `Option`/`Result` is the usual shape.
+  `make perf-symbols` build to find the load. A one-byte store read back by a wider load (a tag
+  byte under a word read), or padding copied in pieces, is the usual shape; `Value` has had no
+  padding since KI-417 (`#[repr(C, u64)]`).
 
 **What a busy box CAN answer.** This is for a loaded test machine or a CI runner; the development
 desktop runs none of it. Deferring to a quiet benchmark box is right for a *magnitude* claim and
