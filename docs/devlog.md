@@ -3755,3 +3755,15 @@ unit test `a_thrown_immediate_reads_as_printed_after_its_heap_is_gone` (each kin
 the same as the eager print before and after the heap is dropped, the tag test agreeing with the
 printer) and `crates/cli/tests/thrown_immediate_rendering.rs` (an uncaught int, keyword and float
 throw, and a monitor's `:down` reason), all three red with the deferred render emptied.
+
+2026-12-06. **A caught `(error …)` builds only the fields it adds; an error map's keys are
+interned once.** `caught_value` of a raised map (`error`, `assert`, a failed `match`, a contract)
+called `to_value_map`, which allocated the message, kind and hint and built a whole map, then
+looked five fields up in it and dropped the rest. `push_located_fields` now builds just
+`:code :file :line :col :trace` onto the payload's entries, and `to_value_map` goes through it.
+The keys a raise and its catch name (`:kind :message :code :file :line :col :hint :trace :fn
+:at`) are interned once (`error::error_keys`) instead of per use in `%raise`, the rebuild and the
+catch. A loop of `(try (error "bad " (math/rem i 100)) (catch e …))`, 200 000 raises, `perf stat
+-r 5 -e instructions:u` with `BROOD_NO_CHECK=1`: 5.17G → 3.64G, 24.2k → 16.5k instructions a
+raise (−32%). No benchmark row raises with `error`; the `errors` rows throw ints. `make test`
+2811/2811.

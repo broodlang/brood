@@ -134,11 +134,11 @@ pub(super) fn make_macro(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResul
 /// enriched with position and trace (`LispError::caught_value`). A code outside
 /// [`error_codes::raised_map_code`] is a type error: a program's own error map is `throw`n.
 pub(super) fn raise(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
-    use crate::core::value::intern;
     use crate::error::error_codes;
+    let keys = crate::error::error_keys();
     let error = arg(args, 0);
     let code = match error {
-        Value::Map(map) => match heap.map_get(map, Value::keyword(intern("code"))) {
+        Value::Map(map) => match heap.map_get(map, keys.code) {
             Some(Value::Str(id)) => error_codes::raised_map_code(heap.string(id)),
             _ => None,
         },
@@ -147,7 +147,7 @@ pub(super) fn raise(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     // `:at form` locates the error at `form`'s source position rather than the call that
     // raised it — how a macro points at the sub-form it is complaining about. The form is
     // taken out of the map: it is a place, not part of what a handler is handed.
-    let at_key = Value::keyword(intern("at"));
+    let at_key = keys.at;
     let (error, at) = match (code, error) {
         (Some(_), Value::Map(map)) => match heap.map_get(map, at_key) {
             Some(form) => (heap.map_dissoc(map, at_key), heap.form_pos(form)),

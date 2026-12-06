@@ -212,6 +212,41 @@ pub struct TraceFrame {
 /// interesting end: the recursion cycle), appended first as the error unwinds.
 pub const MAX_TRACE_FRAMES: usize = 32;
 
+/// The keywords an error map is read and built by, interned once. A raise and its catch name
+/// them on every throw (`%raise` reads `:code`, the rebuild reads `:kind` and `:message`, the
+/// catch writes the location fields), and `intern` hashes the spelling each time.
+pub(crate) struct ErrorKeys {
+    pub kind: Value,
+    pub message: Value,
+    pub code: Value,
+    pub file: Value,
+    pub line: Value,
+    pub col: Value,
+    pub hint: Value,
+    pub trace: Value,
+    pub function: Value,
+    pub at: Value,
+}
+
+pub(crate) fn error_keys() -> &'static ErrorKeys {
+    static KEYS: std::sync::LazyLock<ErrorKeys> = std::sync::LazyLock::new(|| {
+        let key = |name| Value::keyword(crate::core::value::intern(name));
+        ErrorKeys {
+            kind: key("kind"),
+            message: key("message"),
+            code: key("code"),
+            file: key("file"),
+            line: key("line"),
+            col: key("col"),
+            hint: key("hint"),
+            trace: key("trace"),
+            function: key("fn"),
+            at: key("at"),
+        }
+    });
+    &KEYS
+}
+
 /// An error's message: text, or the heap-free value a `(throw v)` carried, printed the first
 /// time something reads it ([`LispErrorData::message`]). A program that throws and catches
 /// never reads it, so a throw of an int or a keyword formats and allocates nothing for it;
@@ -835,13 +870,14 @@ impl LispError {
     /// `:blame`/`:expected`/`:got`. Only the rendering changes — the map stays the
     /// payload, so a `catch` still binds exactly what was thrown.
     fn thrown_headline(value: Value, heap: &crate::core::heap::Heap) -> Option<String> {
-        use crate::core::value::{intern, symbol_name_ref};
+        use crate::core::value::symbol_name_ref;
         let Value::Map(map) = value else { return None };
-        let key = |name: &str| heap.map_get(map, Value::keyword(intern(name)));
-        let Value::Keyword(kind) = key("kind")? else {
+        let keys = error_keys();
+        let key = |field: Value| heap.map_get(map, field);
+        let Value::Keyword(kind) = key(keys.kind)? else {
             return None;
         };
-        let Value::Str(message) = key("message")? else {
+        let Value::Str(message) = key(keys.message)? else {
             return None;
         };
         Some(format!(
@@ -865,8 +901,9 @@ impl LispError {
     fn from_error_map(value: Value, heap: &crate::core::heap::Heap) -> Option<Self> {
         use crate::core::value::{intern, symbol_name_ref};
         let Value::Map(map) = value else { return None };
-        let key = |name: &str| heap.map_get(map, Value::keyword(intern(name)));
-        let Value::Keyword(kind_sym) = key("kind")? else {
+        let keys = error_keys();
+        let key = |field: Value| heap.map_get(map, field);
+        let Value::Keyword(kind_sym) = key(keys.kind)? else {
             return None;
         };
         let kind = match symbol_name_ref(kind_sym) {
@@ -881,7 +918,7 @@ impl LispError {
             "interrupted" => ErrorKind::Interrupted,
             _ => return None,
         };
-        let Value::Str(message_id) = key("message")? else {
+        let Value::Str(message_id) = key(keys.message)? else {
             return None;
         };
         let string_of = |v: Option<Value>| match v {
@@ -898,7 +935,7 @@ impl LispError {
                 col: int_of(col).unwrap_or(0),
             })
         };
-        let trace = match key("trace") {
+        let trace = match key(keys.trace) {
             Some(list) => heap
                 .list_to_vec(list)
                 .unwrap_or_default()
@@ -907,11 +944,11 @@ impl LispError {
                     let Value::Map(frame) = frame else {
                         return None;
                     };
-                    let field = |name: &str| heap.map_get(frame, Value::keyword(intern(name)));
+                    let field = |field: Value| heap.map_get(frame, field);
                     Some(TraceFrame {
-                        name: string_of(field("fn")).map(|n| symbol_name_ref(intern(&n))),
-                        file: string_of(field("file")).map(std::sync::Arc::from),
-                        pos: pos_of(field("line"), field("col")),
+                        name: string_of(field(keys.function)).map(|n| symbol_name_ref(intern(&n))),
+                        file: string_of(field(keys.file)).map(std::sync::Arc::from),
+                        pos: pos_of(field(keys.line), field(keys.col)),
                     })
                 })
                 .collect(),
@@ -923,10 +960,10 @@ impl LispError {
             trace,
             control: None,
             payload: Some(value),
-            pos: pos_of(key("line"), key("col")),
-            file: string_of(key("file")),
+            pos: pos_of(key(keys.line), key(keys.col)),
+            file: string_of(key(keys.file)),
             code: None,
-            hint: string_of(key("hint")),
+            hint: string_of(key(keys.hint)),
             rejected_tag: None,
             uncalled: None,
             pos_pinned: false,
@@ -944,25 +981,21 @@ impl LispError {
     ///   `throw` never carries one, so a map a program throws itself — even one of kind
     ///   `:contract` — still comes back exactly as thrown.
     pub fn caught_value(&self, heap: &mut crate::core::heap::Heap) -> Value {
-        use crate::core::value::{Value, intern};
         match self.payload {
             Some(Value::Map(map))
                 if self
                     .code
                     .is_some_and(|code| error_codes::raised_map_code(code).is_some()) =>
             {
+                let mut located = Vec::with_capacity(5);
+                self.push_located_fields(heap, &mut located);
                 let mut entries = heap.map_entries(map);
-                if let Value::Map(extra) = self.to_value_map(heap) {
-                    for name in ["code", "file", "line", "col", "trace"] {
-                        let symbol = intern(name);
-                        let key = Value::keyword(symbol);
-                        if let Some(value) = heap.map_get(extra, key) {
-                            entries
-                                .retain(|(k, _)| !matches!(k, Value::Keyword(s) if *s == symbol));
-                            entries.push((key, value));
-                        }
-                    }
-                }
+                entries.retain(|(key, _)| {
+                    !located.iter().any(|(field, _)| {
+                        matches!((field, key), (Value::Keyword(field), Value::Keyword(key)) if field == key)
+                    })
+                });
+                entries.extend(located);
                 heap.map_from_pairs(entries)
             }
             Some(value) => value,
@@ -977,7 +1010,7 @@ impl LispError {
     /// stays simple. Used by `try_catch` when the error carries no user
     /// payload (i.e. it's a built-in error). See `docs/archive/llm-native.md` §4.
     pub fn to_value_map(&self, heap: &mut crate::core::heap::Heap) -> Value {
-        use crate::core::value::{Value, intern};
+        let keys = error_keys();
         // A map the language raised (`%raise`, `%contract-raise`) names its own kind — `:error`,
         // `:assert`, `:match`, `:contract` — so a description (a death reason, `%try-described`)
         // says what the `catch` of the same raise binds, not the rendering kind behind it.
@@ -987,31 +1020,46 @@ impl LispError {
                     .code
                     .is_some_and(|code| error_codes::raised_map_code(code).is_some()) =>
             {
-                heap.map_get(map, Value::keyword(intern("kind")))
+                heap.map_get(map, keys.kind)
                     .filter(|kind| matches!(kind, Value::Keyword(_)))
             }
             _ => None,
         };
-        let kind_kw = raised_kind.unwrap_or_else(|| Value::keyword(intern(self.kind.tag_name())));
+        let kind_kw = raised_kind
+            .unwrap_or_else(|| Value::keyword(crate::core::value::intern(self.kind.tag_name())));
         let msg_str = heap.alloc_string(self.message());
         let mut entries: Vec<(Value, Value)> = Vec::with_capacity(8);
-        entries.push((Value::keyword(intern("kind")), kind_kw));
-        entries.push((Value::keyword(intern("message")), msg_str));
+        entries.push((keys.kind, kind_kw));
+        entries.push((keys.message, msg_str));
+        if let Some(hint) = &self.hint {
+            let hint_str = heap.alloc_string(hint);
+            entries.push((keys.hint, hint_str));
+        }
+        self.push_located_fields(heap, &mut entries);
+        heap.map_from_pairs(entries)
+    }
+
+    /// The fields that say where an error came from — `:code`, `:file`, `:line`, `:col` and
+    /// `:trace`, each omitted when absent — onto `entries`: the part of
+    /// [`to_value_map`](Self::to_value_map) a [`caught_value`](Self::caught_value) of a raised
+    /// map adds to it, built without the rest of the map.
+    fn push_located_fields(
+        &self,
+        heap: &mut crate::core::heap::Heap,
+        entries: &mut Vec<(Value, Value)>,
+    ) {
+        let keys = error_keys();
         if let Some(code) = self.code {
             let code_str = heap.alloc_string(code);
-            entries.push((Value::keyword(intern("code")), code_str));
+            entries.push((keys.code, code_str));
         }
         if let Some(file) = &self.file {
             let file_str = heap.alloc_string(file);
-            entries.push((Value::keyword(intern("file")), file_str));
+            entries.push((keys.file, file_str));
         }
         if let Some(pos) = self.pos {
-            entries.push((Value::keyword(intern("line")), Value::int(pos.line as i64)));
-            entries.push((Value::keyword(intern("col")), Value::int(pos.col as i64)));
-        }
-        if let Some(hint) = &self.hint {
-            let hint_str = heap.alloc_string(hint);
-            entries.push((Value::keyword(intern("hint")), hint_str));
+            entries.push((keys.line, Value::int(pos.line as i64)));
+            entries.push((keys.col, Value::int(pos.col as i64)));
         }
         if !self.trace.is_empty() {
             // Each entry is a small map `{[:fn <string>] [:file <string>]
@@ -1022,27 +1070,26 @@ impl LispError {
             let items: Vec<Value> = self
                 .trace
                 .iter()
-                .map(|f| {
+                .map(|frame| {
                     let mut fields: Vec<(Value, Value)> = Vec::with_capacity(4);
-                    if let Some(name) = f.name {
+                    if let Some(name) = frame.name {
                         let name_str = heap.alloc_string(name);
-                        fields.push((Value::keyword(intern("fn")), name_str));
+                        fields.push((keys.function, name_str));
                     }
-                    if let Some(file) = &f.file {
+                    if let Some(file) = &frame.file {
                         let file_str = heap.alloc_string(file);
-                        fields.push((Value::keyword(intern("file")), file_str));
+                        fields.push((keys.file, file_str));
                     }
-                    if let Some(pos) = f.pos {
-                        fields.push((Value::keyword(intern("line")), Value::int(pos.line as i64)));
-                        fields.push((Value::keyword(intern("col")), Value::int(pos.col as i64)));
+                    if let Some(pos) = frame.pos {
+                        fields.push((keys.line, Value::int(pos.line as i64)));
+                        fields.push((keys.col, Value::int(pos.col as i64)));
                     }
                     heap.map_from_pairs(fields)
                 })
                 .collect();
             let trace_list = heap.list(items);
-            entries.push((Value::keyword(intern("trace")), trace_list));
+            entries.push((keys.trace, trace_list));
         }
-        heap.map_from_pairs(entries)
     }
 }
 
