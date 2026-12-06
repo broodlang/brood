@@ -1311,7 +1311,10 @@ pub unsafe extern "C" fn brood_rt_i64_throw(heap: *mut Heap, bits: i64, is_float
     // SAFETY: contract heap; the parked payload is an immediate scalar, never a heap handle.
     unsafe {
         let h = &mut *heap;
-        let sym = crate::core::value::intern("throw");
+        // Interned once: this runs on every throw a scalar worker makes.
+        static THROW: std::sync::LazyLock<crate::core::value::Symbol> =
+            std::sync::LazyLock::new(|| crate::core::value::intern("throw"));
+        let sym = *THROW;
         let is_builtin = matches!(
             h.env_get(h.global(), sym).map(|v| v.unpack()),
             Some(crate::core::value::ValueRef::Native(id)) if h.native(id).name == "throw"
@@ -1686,7 +1689,7 @@ pub unsafe extern "C" fn brood_rt_trace_push(
         }
         let arm = &*arm;
         e.push_trace(crate::error::TraceFrame {
-            name: arm.fn_name.map(crate::core::value::symbol_name_ref),
+            name: arm.fn_name_text,
             file: if tail_native { None } else { arm.src_file },
             pos: None,
         });
