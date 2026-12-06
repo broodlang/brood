@@ -1685,19 +1685,11 @@ pub(crate) fn exec_chunk(
                 // closure is collection-free; `env` stays valid until `make_closure`
                 // consumes it. With no captures *and* no self-name the closure is
                 // global-capturing; a self-name needs a frame to late-bind into.
-                let ncap = names.len();
-                let n = heap.roots_len();
-                let env = if ncap == 0 && self_name.is_none() {
+                let env = if names.is_empty() && self_name.is_none() {
                     heap.global()
                 } else {
-                    let frame = heap.new_env(Some(heap.global()));
-                    for i in 0..ncap {
-                        let v = heap.root_at(n - ncap + i);
-                        heap.env_define(frame, names[i], v);
-                    }
-                    frame
+                    heap.capture_env(names) // pops the capture values
                 };
-                heap.truncate_roots(n - ncap); // drop the capture values
                 let closure = crate::eval::make_closure_cached(heap, fn_rest.load(), env, *module)?;
                 // Direct `letrec` self-recursion: bind the binder name to the closure
                 // in its own captured env (the env↔closure cycle the tracing GC owns).

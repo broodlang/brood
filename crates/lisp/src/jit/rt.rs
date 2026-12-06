@@ -307,19 +307,11 @@ pub unsafe extern "C" fn brood_rt_make_closure(
                 crate::error::LispError::type_err("brood_rt_make_closure: inst is not MakeClosure");
             return answer_or_park(h, out, Err(error));
         };
-        let ncap = names.len();
-        let top = h.roots_len();
-        let env = if ncap == 0 && self_name.is_none() {
+        let env = if names.is_empty() && self_name.is_none() {
             h.global()
         } else {
-            let frame = h.new_env(Some(h.global()));
-            for (index, name) in names.iter().enumerate() {
-                let capture = h.root_at(top - ncap + index);
-                h.env_define(frame, *name, capture);
-            }
-            frame
+            h.capture_env(names) // pops the staged captures
         };
-        h.truncate_roots(top - ncap);
         let closure = crate::eval::make_closure_cached(h, fn_rest.load(), env, *module);
         if let (Ok(closure), Some(name)) = (&closure, self_name) {
             h.env_define(env, *name, *closure);
