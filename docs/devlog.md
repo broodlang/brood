@@ -3691,3 +3691,19 @@ eyes through `eye_seen`. Linear light out as OpenEXR or PFM, the picture through
 (now `mesh::display_tone`) as PNG; deterministic by seed and progressive. Meshes and textures are
 passed in, so it needs no window. On the desktop only the build, clippy (default and `gui-gpu`), the
 new `host::gui::pathtrace` tests and a 16×16 run of the builtin ran; the rest are CI's.
+
+2026-12-06. **KI-417: every native global read stalled on store forwarding; the inline-cache hit
+is copied straight into its slot.** A Brood column refresh (min of 3 brood-only invocations at
+`fee8c6db6`) read `wordcount` +21.9% and `persistent-map` +5.1% against the 2026-11-24 column.
+`ab-bench -a` of the 2026-11-24 binary confirmed +22.4% / +9.4% (floors 0.0%); a `git bisect run`
+over 317 commits, each built with its own Makefile and stdlib image and timed pinned best-of-11,
+named `b03617718` (ADR-803's flip). Instructions unchanged, cycles +23%, `ld_blocks.store_forward`
++53%, 40% of them in `brood_rt_global_ic`: the commit's `Result<Value, i64>` return moved a
+`Value`'s bytes 1–7 through a stack temporary as overlapping 4-byte stores that the copy into
+`*out` could not forward from. `Heap::vm_global_ic_probe_into` copies the entry from the cache
+table into the caller's slot. `ab-bench -b origin/main -n 11 --floor`, pinned cpu2: `wordcount`
+−16.9%, `reduce` −8.7%, `persistent-map` −7.2%, `nbody` −5.4% (floors 0.0%), `sort` −4.3%, no row
+worse (`strings` +3.8% re-ran +0.0% at N=21). Two tries that did not help and were reverted:
+returning the status with `out` alone (the probe still built the temporary), and copying
+`answer_or_park`'s answer in place. `docs/benchmarking.md` §7 has the trap: instruction counts
+cannot see this.

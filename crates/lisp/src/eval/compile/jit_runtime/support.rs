@@ -70,14 +70,18 @@ pub(crate) fn jit_take_error(heap: &mut Heap) -> Option<LispError> {
 /// Resolve free global `sym` in the executing JIT'd arm's env — the callee-loading
 /// `Inst::Global`/`GlobalIc` lowering (and a global read in value position). Reads the *live*
 /// env each call, so a `def` rebind is seen immediately (the same late binding as
-/// `Inst::Global`). The value, or the [`miss_status`] of the miss.
+/// `Inst::Global`). [`status::DONE`](crate::jit::rt::status::DONE) with the value written to
+/// `out`, or the [`miss_status`] of the miss.
 #[cfg(feature = "jit")]
 #[inline]
-pub(crate) fn jit_resolve_global(heap: &mut Heap, sym: Symbol) -> Result<Value, i64> {
+pub(crate) fn jit_resolve_global(heap: &mut Heap, sym: Symbol, out: &mut Value) -> i64 {
     let env = heap.read_root_env(heap.jit_call_env);
     match heap.env_get(env, sym) {
-        Some(v) => Ok(v),
-        None => Err(miss_status(heap, sym, None)),
+        Some(value) => {
+            *out = value;
+            crate::jit::rt::status::DONE
+        }
+        None => miss_status(heap, sym, None),
     }
 }
 
@@ -90,38 +94,39 @@ pub(crate) fn jit_resolve_global(heap: &mut Heap, sym: Symbol) -> Result<Value, 
 /// native-linked recursion regress `spawn` (millions of redundant `env_get`s). Late
 /// binding holds via the epoch stamp (a `def` bumps the epoch → miss → re-resolve;
 /// the JIT'd arm is invalidated by the same epoch). Dynamic vars are never cached.
-/// The value, or the [`miss_status`] of the miss.
+/// [`status::DONE`](crate::jit::rt::status::DONE) with the value written to `out`, or the
+/// [`miss_status`] of the miss. A hit is copied from the cache entry straight into `out`
+/// ([`Heap::vm_global_ic_probe_into`], which says why it must not come back by value).
 #[cfg(feature = "jit")]
 #[inline]
-pub(crate) fn jit_resolve_global_ic(heap: &mut Heap, sym: Symbol, site: u32) -> Result<Value, i64> {
+pub(crate) fn jit_resolve_global_ic(
+    heap: &mut Heap,
+    sym: Symbol,
+    site: u32,
+    out: &mut Value,
+) -> i64 {
     let env = heap.read_root_env(heap.jit_call_env);
-    if heap.reads_global(env, sym) {
-        let epoch = heap.global_epoch();
-        if let Some(v) = heap.vm_global_ic_probe(site, sym, epoch) {
-            crate::perf_bump!(global_ic_hit);
-            return Ok(v);
-        }
+    let global = heap.reads_global(env, sym);
+    let epoch = heap.global_epoch();
+    if global && heap.vm_global_ic_probe_into(site, sym, epoch, out) {
+        crate::perf_bump!(global_ic_hit);
+        return crate::jit::rt::status::DONE;
+    }
+    if global {
         crate::perf_bump!(global_ic_miss);
-        match heap
-            .env_get(env, sym)
-            .or_else(|| crate::eval::derive::root_escape_value(heap, sym))
-        {
-            Some(v) => {
-                if !heap.is_dynamic(sym) {
-                    heap.vm_global_ic_put(site, sym, epoch, v);
-                }
-                Ok(v)
+    }
+    match heap
+        .env_get(env, sym)
+        .or_else(|| crate::eval::derive::root_escape_value(heap, sym))
+    {
+        Some(value) => {
+            if global && !heap.is_dynamic(sym) {
+                heap.vm_global_ic_put(site, sym, epoch, value);
             }
-            None => Err(miss_status(heap, sym, Some(site))),
+            *out = value;
+            crate::jit::rt::status::DONE
         }
-    } else {
-        match heap
-            .env_get(env, sym)
-            .or_else(|| crate::eval::derive::root_escape_value(heap, sym))
-        {
-            Some(v) => Ok(v),
-            None => Err(miss_status(heap, sym, Some(site))),
-        }
+        None => miss_status(heap, sym, Some(site)),
     }
 }
 
