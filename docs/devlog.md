@@ -3798,3 +3798,11 @@ Not done: a `(throw "string")` copies the string into the message, ~410 instruct
 A heap string cannot be read after its heap is gone and may move under the GC, so deferring it
 needs the error to hold a refcounted handle to the bytes, which is the atomic traffic just taken
 out of traces.
+
+2026-12-06. **`push_trace` is inlined into its callers.** With the frames plain data, what was
+left of `brood_rt_trace_push` was a store-forwarding stall: the callback built a `TraceFrame` on
+the stack and passed it by value to an out-of-line `push_trace`, which re-read it with wider loads
+(28% of `push_trace` on one `movups`). `#[inline]` lets the frame be written straight into the
+vector. `ab-bench -n 15 --floor --counters` against `05bb8242a`: `errors-deep` 75 → 70 ms (−6.7%,
+floor 1.3%; instructions −6.1%, store-forward blocks −73%), `errors` and an `(error …)` loop flat.
+Over the day's five changes `errors-deep` went 89 → 70 ms and `errors` 69 → 61 ms.
