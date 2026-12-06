@@ -230,8 +230,6 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
     ("host/treesit/vet.rs", "LIBRARY_HASHES", PureCache),
     ("host/treesit.rs", "PARSER_POOL", PureCache),
     ("host/gui.rs", "NAMES", PureCache),
-    // The last `:environment` map's texels, keyed by the bytes' digest and size (ADR-892).
-    ("builtins/gui/native.rs", "LAST_ENVIRONMENT", PureCache),
     // Diagnostics.
     ("diagnostics/coverage.rs", "B", Diagnostic),
     ("diagnostics/coverage.rs", "HITS", Diagnostic),
