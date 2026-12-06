@@ -668,6 +668,7 @@ impl LispError {
     /// empty entry (no name, file, or position — e.g. the top-level program
     /// thunk, or an anonymous callback at a native boundary): it carries no
     /// information, and the engines don't agree on which synthetic frames exist.
+    #[inline]
     pub fn push_trace(&mut self, frame: TraceFrame) {
         if frame.name.is_none() && frame.file.is_none() && frame.pos.is_none() {
             return;
