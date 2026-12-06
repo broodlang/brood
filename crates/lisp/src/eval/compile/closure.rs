@@ -320,6 +320,7 @@ pub(crate) fn compile_arm(
                                     // to the cross-process cache, as this arm is reachable
                                     // only through its caller's derivation.
                                     fn_name: trace_name,
+                                    fn_name_text: trace_name.map(value::symbol_name_ref),
                                     src_file,
                                     module: scope.module,
                                     capture_names: capture_names.clone(),
@@ -387,6 +388,7 @@ pub(crate) fn compile_arm(
         deopt_watch,
         ckpt_slot,
         fn_name: trace_name,
+        fn_name_text: trace_name.map(value::symbol_name_ref),
         // The file the body was read from — trace entries name it as the call
         // site's file (a fn's calls are in its own source). Cold: once per arm
         // compile.
