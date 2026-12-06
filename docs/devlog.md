@@ -3681,3 +3681,13 @@ layout, not this change, and is not claimed. Found while profiling and left for 
 prints its payload into the error's `message` eagerly (`LispError::thrown`), ~6% of `errors` in
 integer formatting, and the error box, message and trace are ~15% in the allocator; a lazy message
 needs care where an error outlives its heap.
+2026-12-06. **An offline path-traced reference for a scene (ADR-886).** `gui/path-trace scene
+assets opts` renders a `[:scene …]` op — posed by the CPU painter's own skinning, morphs and
+contacts, under the same camera, lights, ambient and materials — with a unidirectional path tracer
+on every core: a binned-SAH BVH over triangles and strand segments, next-event estimation with
+MIS, GGX over an energy-conserving diffuse with coat and sheen, skin by the painters' d'Eon profile
+as a probe-ray BSSRDF, hair and `:hair` cards by pbrt's Marschner fibre BSDF of the same melanin,
+eyes through `eye_seen`. Linear light out as OpenEXR or PFM, the picture through ADR-830's curve
+(now `mesh::display_tone`) as PNG; deterministic by seed and progressive. Meshes and textures are
+passed in, so it needs no window. On the desktop only the build, clippy (default and `gui-gpu`), the
+new `host::gui::pathtrace` tests and a 16×16 run of the builtin ran; the rest are CI's.

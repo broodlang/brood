@@ -3747,6 +3747,29 @@ pub fn tone(color: [f32; 3], exposure: f32) -> [f32; 3] {
     color.map(|channel| linear_to_srgb(displayed(channel * exposure)))
 }
 
+/// Exposed light as linear display light, 0 … 1 a channel, by the GPU painter's curve (ADR-830):
+/// Narkowicz's ACES fit on the luminance alone (Rec. 709 weights), the colour scaled with it so
+/// its hue and chroma are the scene's, moved toward white only past the display's top. The
+/// finish pass's `tone` (`gpu/finish.rs`) is the same; the path tracer tones its stills by it
+/// (ADR-886). The CPU painter (frozen, ADR-818) still tones each channel apart ([`tone`]).
+pub fn display_tone(exposed: [f32; 3]) -> [f32; 3] {
+    const LUMINANCE_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
+    let fit =
+        |amount: f32| (amount * (2.51 * amount + 0.03)) / (amount * (2.43 * amount + 0.59) + 0.14);
+    let exposed = exposed.map(|channel| channel.max(0.0));
+    let luminance = exposed[0] * LUMINANCE_WEIGHTS[0]
+        + exposed[1] * LUMINANCE_WEIGHTS[1]
+        + exposed[2] * LUMINANCE_WEIGHTS[2];
+    let mapped_luminance = fit(luminance);
+    let mut mapped = exposed.map(|channel| channel * (mapped_luminance / luminance.max(1e-6)));
+    let peak = mapped[0].max(mapped[1]).max(mapped[2]);
+    if peak > 1.0 {
+        let toward = ((peak - 1.0) / (peak - mapped_luminance).max(1e-6)).clamp(0.0, 1.0);
+        mapped = mapped.map(|channel| channel + (mapped_luminance - channel) * toward);
+    }
+    mapped.map(|channel| channel.clamp(0.0, 1.0))
+}
+
 /// One channel of exposed light as displayed light (linear, 0 … 1): the curve of [`tone`].
 fn displayed(exposed: f32) -> f32 {
     let exposed = exposed.max(0.0);
@@ -4927,7 +4950,7 @@ fn mip_levels(
 /// `texture` at `u, v` as numbers (ADR-817, a `:data` texture: wrinkle maps, zone masks): bilinear
 /// at its own size, every channel raw (its alpha a fourth number, nothing premultiplied), as the
 /// GPU's linear sampler reads a `:data` texture stored as given.
-fn sample_raw(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
+pub(crate) fn sample_raw(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
     if texture.w == 0 || texture.h == 0 || texture.rgba.len() < (texture.w * texture.h * 4) as usize
     {
         return [1.0; 4];
@@ -4953,7 +4976,7 @@ fn sample_raw(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
         upper + (lower - upper) * fraction_y
     })
 }
-fn sample(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
+pub(crate) fn sample(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
     if texture.w == 0 || texture.h == 0 || texture.rgba.len() < (texture.w * texture.h * 4) as usize
     {
         return [1.0; 4];
@@ -6033,9 +6056,20 @@ pub fn strand_vertex(
     (vertex, normal, coverage)
 }
 
+/// How a `:strands` draw's vertices are posed ([`pose_vertices`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StrandPose {
+    /// As ribbons turned to face the camera, never under a pixel wide: what a rasteriser draws.
+    FacingCamera,
+    /// At the strand's own point (laid against its `:clamp-planes`), both of a point's vertices
+    /// on it, the normal and the tangent its direction: what a renderer that intersects the
+    /// strands as curves reads (the path tracer, ADR-886).
+    Centre,
+}
+
 /// The vertices of `mesh` drawn by `draw`: morphed, skinned, moved by the model matrix and seen
 /// through the scene's camera.
-fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw) -> Vec<ClipVertex> {
+fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw, strands: StrandPose) -> Vec<ClipVertex> {
     let palette = scene.palette_of(draw);
     // morphed only where its targets move it (sparse: a face target is a few thousand vertices
     // of a body's seventy thousand)
@@ -6093,6 +6127,18 @@ fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw) -> Vec<ClipVertex> {
                     [world[0], world[1], world[2]],
                     direction,
                 );
+                if strands == StrandPose::Centre {
+                    return ClipVertex {
+                        clip: transform(&scene.view_proj, centre, 1.0),
+                        world: centre,
+                        normal: direction,
+                        tangent: [direction[0], direction[1], direction[2], 1.0],
+                        uv,
+                        uv2: uv,
+                        curvature: mesh.curvature[index],
+                        eye: EyeFrame::default(),
+                    };
+                }
                 let (vertex, ribbon_normal, coverage) =
                     strand_vertex(scene, centre, direction, uv[0].signum(), width);
                 return ClipVertex {
@@ -6403,7 +6449,7 @@ pub fn rasterize<'t>(
         .draw_order()
         .filter_map(|draw| {
             let mesh = meshes(draw.mesh)?;
-            let vertices = pose_vertices(scene, &mesh, draw);
+            let vertices = pose_vertices(scene, &mesh, draw, StrandPose::FacingCamera);
             Some(Posed {
                 draw,
                 mesh,
@@ -6500,6 +6546,84 @@ pub fn rasterize<'t>(
         }
     }
     (out_width, out_height, rgba)
+}
+
+/// One draw of a scene posed in the world, for a renderer that does not rasterise it (the path
+/// tracer, ADR-886): its index in the scene's `:draws`, its mesh and its vertices.
+pub struct WorldDraw {
+    pub draw_index: usize,
+    pub mesh: Arc<Mesh>,
+    pub vertices: Vec<WorldVertex>,
+}
+
+/// A vertex posed in the world ([`pose_in_world`]): what the CPU painter's rasteriser
+/// interpolates over a triangle, without the camera's clip position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldVertex {
+    pub world: [f32; 3],
+    /// Unit length; a `:strands` vertex's is its strand's direction.
+    pub normal: [f32; 3],
+    /// Unit length, the bitangent's sign in `w` (a `:strands` vertex's: its direction, then 1).
+    pub tangent: [f32; 4],
+    pub uv: [f32; 2],
+    pub uv2: [f32; 2],
+    /// How sharply the mesh curves here ([`Mesh::curvature`]); a strand mesh's own value
+    /// (`_STRAND`, ADR-813), which it carries in that slot.
+    pub curvature: f32,
+    /// Its eye's frame, on an `:eye` surface ([`eye_frame`]).
+    pub eye: EyeFrame,
+}
+
+/// Every draw of `scene` whose mesh `meshes` holds, posed exactly as the CPU painter poses it
+/// before it rasterises ([`rasterize`]): morphed, skinned (its centres turned by its joints'
+/// blended rotations, ADR-814), its soft flesh lagging (ADR-812), moved by its model matrix,
+/// and its skin pressed by the scene's contacts (ADR-805). A `:strands` draw's vertices stay
+/// on their strands' points (laid against its clamp planes) rather than turned into ribbons
+/// facing the camera, so a renderer can intersect them as curves. In the scene's draw order.
+pub fn pose_in_world(scene: &Scene, meshes: &dyn Fn(u32) -> Option<Arc<Mesh>>) -> Vec<WorldDraw> {
+    // (`draw_order`'s order, by index: the solid draws, then the blended)
+    let blended = |index: &usize| scene.draws[*index].material.surface == Surface::Blend;
+    let order: Vec<usize> = (0..scene.draws.len())
+        .filter(|index| !blended(index))
+        .chain((0..scene.draws.len()).filter(blended))
+        .collect();
+    let mut indices = Vec::new();
+    let mut posed: Vec<Posed> = order
+        .into_iter()
+        .filter_map(|draw_index| {
+            let draw = &scene.draws[draw_index];
+            let mesh = meshes(draw.mesh)?;
+            let vertices = pose_vertices(scene, &mesh, draw, StrandPose::Centre);
+            indices.push(draw_index);
+            Some(Posed {
+                draw,
+                mesh,
+                vertices,
+            })
+        })
+        .collect();
+    press_posed(scene, &mut posed);
+    posed
+        .into_iter()
+        .zip(indices)
+        .map(|(item, draw_index)| WorldDraw {
+            draw_index,
+            vertices: item
+                .vertices
+                .iter()
+                .map(|vertex| WorldVertex {
+                    world: vertex.world,
+                    normal: vertex.normal,
+                    tangent: vertex.tangent,
+                    uv: vertex.uv,
+                    uv2: vertex.uv2,
+                    curvature: vertex.curvature,
+                    eye: vertex.eye,
+                })
+                .collect(),
+            mesh: item.mesh,
+        })
+        .collect()
 }
 
 /// The meshes a window keeps, by handle — shared by both painters (the CPU one rasterises
@@ -8285,7 +8409,7 @@ mod tests {
         });
         posed.palettes = vec![Arc::from([identity(), turned].concat().as_slice())];
         let bounds = draw_bounds(&posed, &posed.draws[0], &mesh.bounds).unwrap();
-        for vertex in pose_vertices(&posed, &mesh, &posed.draws[0]) {
+        for vertex in pose_vertices(&posed, &mesh, &posed.draws[0], StrandPose::FacingCamera) {
             for axis in 0..3 {
                 assert!(
                     vertex.world[axis] >= bounds[0][axis] - 1e-5
@@ -8341,7 +8465,7 @@ mod tests {
             morphs: (0..count).map(|target| (target, 1.0)).collect(),
             ..draw()
         });
-        let vertices = pose_vertices(&morphed, &mesh, &morphed.draws[0]);
+        let vertices = pose_vertices(&morphed, &mesh, &morphed.draws[0], StrandPose::FacingCamera);
         assert!(
             (vertices[2].world[1] - (1.0 + 0.01 * count as f32)).abs() < 1e-5,
             "every target moved it: {:?}",
@@ -9360,7 +9484,12 @@ mod tests {
             let morphed = scene(Draw { morphs, ..draw() });
             let start = std::time::Instant::now();
             for _ in 0..rounds {
-                std::hint::black_box(pose_vertices(&morphed, &mesh, &morphed.draws[0]));
+                std::hint::black_box(pose_vertices(
+                    &morphed,
+                    &mesh,
+                    &morphed.draws[0],
+                    StrandPose::FacingCamera,
+                ));
             }
             eprintln!(
                 "MORPH COST {count} targets: BLEND {blend:.3} ms, POSE {:.2} ms",
