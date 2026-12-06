@@ -1603,8 +1603,25 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         .find(|member| member.name.as_deref() == Some("temporal"))
         .map(|member| member.offset)
         .expect("SceneU::temporal");
-    assert_eq!(temporal_at + 16, *span, "SceneU::temporal is its last vec4");
-    // a temporal scene's words end in last frame's camera, its eye and the jitter in pixels down
+    // only the `:keep-off` capsules (ADR-890) follow it, to the struct's end
+    let keep_off_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("keep_off_count"))
+        .map(|member| member.offset)
+        .expect("SceneU::keep_off_count");
+    assert_eq!(
+        temporal_at + 16,
+        keep_off_at,
+        "SceneU::keep_off follows temporal"
+    );
+    assert_eq!(
+        keep_off_at as usize + 16 + scenes::KEEP_OFF_MOST * 32,
+        *span as usize,
+        "SceneU ends in its keep-off capsules"
+    );
+    // a temporal scene's words, up to its capsules, end in last frame's camera, its eye and
+    // the jitter in pixels down
+    let temporal_end = (temporal_at as usize + 16) / 4;
     let mut scene = scenes::bare_scene();
     scene.w = 64.0;
     scene.h = 64.0;
@@ -1616,7 +1633,7 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         occlusion_turns: [0.0, 0.0],
     };
     let words = scenes::scene_words_for_tests(&scene, Some(&motion));
-    let last: Vec<f32> = words[words.len() - 24..]
+    let last: Vec<f32> = words[temporal_end - 24..temporal_end]
         .iter()
         .map(|word| f32::from_bits(*word))
         .collect();
@@ -1624,5 +1641,9 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
     assert_eq!(last[16..20], [1.0, 2.0, 3.0, 1.0]);
     assert_eq!(last[20..24], [0.25, -0.125, 1.0, 0.0]);
     let still = scenes::scene_words_for_tests(&scene, None);
-    assert!(still[still.len() - 24..].iter().all(|word| *word == 0));
+    assert!(
+        still[temporal_end - 24..temporal_end]
+            .iter()
+            .all(|word| *word == 0)
+    );
 }
