@@ -1754,6 +1754,54 @@ pub struct AmbientOcclusion {
     pub strength: f32,
 }
 
+/// A scene's ground-truth ambient occlusion (`:gtao`, ADR-885; Jimenez, Wu, Pesce and Jarabo,
+/// "Practical Real-Time Strategies for Accurate Indirect Occlusion", SIGGRAPH 2016): how much of
+/// the ambient and probe light reaches each point past what stands round it, integrated over the
+/// horizons a pass finds in the camera's depth view (`gpu/gtao.rs`), rather than read from a few
+/// fixed taps at the fragment ([`AmbientOcclusion`]). `radius` is how far round a point it looks,
+/// in metres (under the chin, between an arm and the body: a fifth of a metre by default);
+/// `strength` how much of the occlusion found is kept, 0 … 1. What it leaves is given back by the
+/// surface's own colour, GTAO's multi-bounce fit, and lights are not touched: they have their
+/// shadows and contact shadows. The GPU painter's alone (the CPU painter is frozen, ADR-818).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gtao {
+    pub radius: f32,
+    pub strength: f32,
+}
+
+impl Default for Gtao {
+    fn default() -> Gtao {
+        Gtao {
+            radius: 0.2,
+            strength: 1.0,
+        }
+    }
+}
+
+/// A scene's contact shadows (`:contact-shadows`, ADR-885): every light's march through the
+/// camera's depth view toward it (ADR-818), `reach` metres long, made whether or not the scene
+/// has `:ambient-occlusion` (which turned them on with it, at [`CONTACT_REACH`]). With
+/// `:subsurface` as well, a skin's march reads the whole of that view, so a hand on a thigh or a
+/// chin over a neck shades the skin under it; the scattering softens the line ADR-818's
+/// amendment saw drawn sharp. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactShadows {
+    pub reach: f32,
+}
+
+impl Default for ContactShadows {
+    fn default() -> ContactShadows {
+        ContactShadows {
+            reach: CONTACT_REACH,
+        }
+    }
+}
+
+/// How far toward a light a contact shadow's march looks, in metres, when `:contact-shadows`
+/// names no reach, and the reach `:ambient-occlusion` gives its marches (ADR-818: 3 cm since her
+/// mouth). The shader's `CONTACT_REACH`.
+pub const CONTACT_REACH: f32 = 0.03;
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2074,6 +2122,12 @@ pub struct Scene {
     pub probes: Option<Probes>,
     /// The ambient occlusion, if any (`:ambient-occlusion`).
     pub ambient_occlusion: Option<AmbientOcclusion>,
+    /// The ground-truth ambient occlusion, if any (`:gtao`, ADR-885): where given it stands in
+    /// for `ambient_occlusion`'s taps. The GPU painter's alone.
+    pub gtao: Option<Gtao>,
+    /// The contact shadows' march, if asked for on its own (`:contact-shadows`, ADR-885). The GPU
+    /// painter's alone.
+    pub contact_shadows: Option<ContactShadows>,
     /// Shapes seen only in reflections (`:emitters`, ADR-795).
     pub emitters: Vec<Emitter>,
     /// Scales the light before tone mapping.
@@ -4193,7 +4247,12 @@ pub fn shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
     }
     // the ambient occlusion's view: the camera's own, square (its depth is read by where a
     // point falls in the picture, not texel for pixel), as fine as the picture up to a limit
-    if scene.ambient_occlusion.is_some() && plan.views.len() < MAX_SHADOW_VIEWS {
+    // (also for the ground-truth occlusion's pass and the contact shadows' march, ADR-885,
+    // which read the same view)
+    let camera_depth = scene.ambient_occlusion.is_some()
+        || scene.gtao.is_some()
+        || scene.contact_shadows.is_some();
+    if camera_depth && plan.views.len() < MAX_SHADOW_VIEWS {
         let (width, height) = scene.pixel_size();
         let side = width.max(height).clamp(MIN_SHADOW_SIDE, MAX_OCCLUSION_SIDE);
         if texels_with(&plan.views, &[side]) <= MAX_SHADOW_TEXELS {
@@ -6562,6 +6621,8 @@ mod tests {
             subsurface: false,
             temporal: false,
             ambient_occlusion: None,
+            gtao: None,
+            contact_shadows: None,
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],
             palettes: vec![],

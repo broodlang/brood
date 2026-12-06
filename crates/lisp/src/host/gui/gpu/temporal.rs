@@ -287,6 +287,24 @@ pub(super) fn jitter(frame: u32) -> ([f32; 2], f32) {
     (step, turn)
 }
 
+/// How far the ground-truth occlusion's pattern is turned in frame `frame` of a scene resolved
+/// over time (ADR-885's `gtao::uniform`): its slices by that share of a sixteenth of the angle
+/// between two, and its steps' offset by the second, each 0 … 1. Roberts's R2 sequence (the
+/// plastic number's, 2018), not the pixel jitter's Halton points, so where a pixel's samples fall
+/// and which way its horizons are looked for do not keep step; it fills 0 … 1² evenly whatever
+/// the frame it starts from. The occlusion view is the camera's unjittered (`mesh::shadow_plan`)
+/// and the colour pass reads the grid at each fragment's world point through it (`gtao_here`),
+/// so the jitter never moves the occlusion off the surface it was found on.
+pub(super) fn occlusion_turns(frame: u32) -> [f32; 2] {
+    // (1 / g and 1 / g², g the plastic number 1.3247…; reduced modulo 1 in f64 before it is
+    // narrowed, so a long-running scene's turn keeps its precision)
+    let index = f64::from(frame % (1 << 20));
+    [
+        (0.5 + index * 0.754_877_666_246_692_7).fract() as f32,
+        (0.5 + index * 0.569_840_290_998_053_3).fract() as f32,
+    ]
+}
+
 /// What a scene's camera did, for its uniform (`SceneU::previous_view_proj`, `previous_eye`,
 /// `temporal`): last frame's camera (this frame's on its first), and this frame's jitter and
 /// turn (`jitter`).
@@ -295,6 +313,8 @@ pub(super) struct SceneMotion {
     pub(super) previous_eye: [f32; 3],
     pub(super) step: [f32; 2],
     pub(super) turn: f32,
+    /// The ground-truth occlusion's pattern's turns this frame (`occlusion_turns`).
+    pub(super) occlusion_turns: [f32; 2],
 }
 
 impl SceneMotion {
@@ -693,10 +713,38 @@ mod tests {
             previous_eye: [0.0; 3],
             step: [0.25, -0.125],
             turn: 0.0,
+            occlusion_turns: [0.0, 0.0],
         };
         assert_eq!(motion.shift(), [0.25, 0.125]);
         let bytes = draw_motion_bytes(&[1.0; 16], [1, 2, 3, 4]);
         assert_eq!(bytes.len(), 80);
         assert_eq!(&bytes[64..68], &1u32.to_le_bytes());
+    }
+
+    #[test]
+    fn the_occlusions_turns_fill_their_square_evenly_and_keep_no_step_with_the_jitter() {
+        // ADR-884/885: sixteen frames' turns of the ground-truth occlusion's pattern put one in
+        // each quarter of each axis four times over, and none of them is the pixel jitter's own
+        // point of its frame (a pixel's samples and its horizons' directions do not move together)
+        let turns: Vec<[f32; 2]> = (0..16).map(super::occlusion_turns).collect();
+        for axis in 0..2 {
+            let mut quarters = [0; 4];
+            for turn in &turns {
+                assert!((0.0..1.0).contains(&turn[axis]), "{turn:?}");
+                quarters[(turn[axis] * 4.0) as usize] += 1;
+            }
+            assert!(
+                quarters.iter().all(|count| (3..=5).contains(count)),
+                "axis {axis}: {quarters:?}"
+            );
+        }
+        for (frame, turn) in turns.iter().enumerate() {
+            let (step, _) = super::jitter(frame as u32);
+            assert!(
+                (turn[0] - (step[0] + 0.5)).abs() > 1e-3
+                    || (turn[1] - (step[1] + 0.5)).abs() > 1e-3,
+                "frame {frame}: {turn:?} against {step:?}"
+            );
+        }
     }
 }
