@@ -4880,6 +4880,7 @@ fn fibre_coverage(fragment: VertexOut) -> f32 {
     return covered * draw.color.a;
 }
 
+
 // the fibres' layer pass: the fragment's depth among its pixel's three nearest, and its
 // coverage multiplied out of the pixel's transmittance
 @fragment
@@ -4894,6 +4895,11 @@ fn fs_fibre_layers(fragment: VertexOut) -> @location(0) vec4<f32> {
     // pass composites the three nearest by, front to back)
     let coverage_byte = u32(clamp(coverage, 0.0, 1.0) * 255.0 + 0.5);
     var kept = ((0xFFFFFFFFu - bitcast<u32>(fragment.clip.z)) & 0xFFFFFF00u) | max(coverage_byte, 1u);
+    // (behind the pixel's third nearest already: it can never be among them, a slot only ever
+    // comes nearer, so it writes none. Most of a head's fragments are: ADR-889)
+    if (kept <= atomicLoad(&fibre_layers[base + 2u])) {
+        return vec4<f32>(1.0 - coverage);
+    }
     for (var slot = 0u; slot < 3u; slot = slot + 1u) {
         let before = atomicMax(&fibre_layers[base + slot], kept);
         if (before == 0u) {
