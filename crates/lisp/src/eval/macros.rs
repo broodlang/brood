@@ -969,7 +969,7 @@ pub(crate) fn stamp_synthetic(
     heap: &mut Heap,
     form: Value,
     pos: crate::error::Pos,
-    file: Option<std::sync::Arc<str>>,
+    file: Option<crate::error::SourceFile>,
 ) {
     use std::collections::HashMap;
     // Pass 1 — every unpositioned pair reachable from `form`, parents before children, not
@@ -1002,7 +1002,7 @@ pub(crate) fn stamp_synthetic(
     // its spine that is a form the user wrote (positioned, not synthetic) or a generated
     // form that itself derived one. So a `match` clause's `(if (%eq m :a) (do body) …)`
     // derives the clause's line through the `(do …)` its body sits in.
-    type PosFile = (crate::error::Pos, Option<std::sync::Arc<str>>);
+    type PosFile = (crate::error::Pos, Option<crate::error::SourceFile>);
     let mut derived: HashMap<u64, PosFile> = HashMap::new();
     for &v in order.iter().rev() {
         let mut cur = v;
@@ -1039,18 +1039,18 @@ pub(crate) fn stamp_synthetic(
             .get(&key)
             .cloned()
             .or_else(|| inherited.get(&key).cloned())
-            .unwrap_or_else(|| (pos, file.clone()));
-        heap.set_form_pos_in_file(v, own.0, own.1.clone());
+            .unwrap_or((pos, file));
+        heap.set_form_pos_in_file(v, own.0, own.1);
         heap.mark_synthetic(v);
         // hand `own` down the spine and to the head, so descendants inherit it
         let mut cur = v;
         while let ValueRef::Pair(p) = cur.unpack() {
             let (head, tail) = heap.pair(p);
             if let Some(h) = head.as_pair() {
-                inherited.entry(pair_key(h)).or_insert_with(|| own.clone());
+                inherited.entry(pair_key(h)).or_insert_with(|| own);
             }
             if let Some(t) = tail.as_pair() {
-                inherited.entry(pair_key(t)).or_insert_with(|| own.clone());
+                inherited.entry(pair_key(t)).or_insert_with(|| own);
             }
             cur = tail;
         }

@@ -17,11 +17,10 @@ impl Heap {
         if let Some(id) = v.as_pair()
             && id.region() == crate::core::value::LOCAL
         {
-            // Clone the pre-shared `Arc` (a refcount bump), never `Arc::from(&str)` —
-            // that allocated and copied the path on every single form. See
-            // `ColdHeap::current_file_arc`.
+            // The path interned once per load, never built here: building it allocated and
+            // copied the path on every single form. See `ColdHeap::current_source_file`.
             let cold = self.cold_mut();
-            let file = cold.current_file_arc.clone();
+            let file = cold.current_source_file;
             cold.form_pos.insert(
                 form_pos_key(id),
                 FormPos {
@@ -41,7 +40,7 @@ impl Heap {
     }
 
     /// Set a LOCAL list form's position **with an explicit file**, bypassing
-    /// `current_file_arc`. The expander's synthetic stamp needs this: it runs not only at
+    /// `current_source_file`. The expander's synthetic stamp needs this: it runs not only at
     /// load time but at LAZY expansion — an arm compiled at first call, a
     /// `%coverage-precompile`, a hot reload — where the file *currently being loaded* is a
     /// different file, or none. The file must travel WITH the position it was derived
@@ -50,7 +49,7 @@ impl Heap {
         &mut self,
         v: Value,
         pos: crate::error::Pos,
-        file: Option<Arc<str>>,
+        file: Option<crate::error::SourceFile>,
     ) {
         if let Some(id) = v.as_pair()
             && id.region() == crate::core::value::LOCAL
@@ -133,14 +132,17 @@ impl Heap {
     /// forms carry none.
     ///
     /// Use [`form_pos_only`](Self::form_pos_only) when only the line/col is needed.
-    pub fn form_pos(&self, v: Value) -> Option<(crate::error::Pos, Option<Arc<str>>)> {
+    pub fn form_pos(
+        &self,
+        v: Value,
+    ) -> Option<(crate::error::Pos, Option<crate::error::SourceFile>)> {
         if let Some(id) = v.as_pair() {
             match id.region() {
                 crate::core::value::LOCAL => {
                     return self
                         .cold()
                         .and_then(|c| c.form_pos.get(&form_pos_key(id)))
-                        .map(|e| (e.pos, e.file.clone()));
+                        .map(|e| (e.pos, e.file));
                 }
                 // Read with the handle's OWN generation: the two RUNTIME generations
                 // share an index space, so an index-only lookup answers with whichever
@@ -166,10 +168,10 @@ impl Heap {
     /// Set the file currently being loaded, returning the previous value so the
     /// caller can restore it (loads nest).
     pub fn set_current_file(&mut self, file: Option<String>) -> Option<String> {
-        // Re-share the path once per `load`, not once per form — see `current_file_arc`.
-        let shared: Option<Arc<str>> = file.as_deref().map(Arc::from);
+        // Intern the path once per `load`, not once per form — see `current_source_file`.
+        let shared = file.as_deref().map(crate::error::source_file);
         let cold = self.cold_mut();
-        cold.current_file_arc = shared;
+        cold.current_source_file = shared;
         std::mem::replace(&mut cold.current_file, file)
     }
 

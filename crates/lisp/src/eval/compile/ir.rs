@@ -426,7 +426,7 @@ pub enum Node {
         args: Box<[Node]>,
         tail: bool,
         pos: Option<Pos>,
-        file: Option<std::sync::Arc<str>>,
+        file: Option<crate::error::SourceFile>,
         site: u32,
         /// The callee is staged ahead of the args — see [`Inst::Call::staged`] (KI-19).
         staged: bool,
@@ -606,7 +606,7 @@ pub struct CompiledArm {
     /// compile time. `Heap::vm_arm_block` copies these into the process's absolute
     /// `dbg_site_pos` table (debug builds) so the JIT stale-operand diagnostics can
     /// name a site's `.blsp` file:line. Empty for synthetic/test arms.
-    pub site_pos: Box<[Option<(crate::error::Pos, Option<std::sync::Arc<str>>)>]>,
+    pub site_pos: Box<[Option<(crate::error::Pos, Option<crate::error::SourceFile>)>]>,
     /// Where each global read is written, keyed by its global-read site: a `GlobalIc`
     /// carries no position, so an unbound name reports from here — a STAGED head (KI-19) its
     /// call's position, any other read the innermost positioned form around it (an unbound
@@ -836,7 +836,7 @@ pub struct CompiledArm {
     pub fn_name: Option<Symbol>,
     /// The source file this arm's body was read from (via `Heap::form_pos` at
     /// compile time), for error stack traces. `None` for REPL/eval'd code.
-    pub src_file: Option<std::sync::Arc<str>>,
+    pub src_file: Option<crate::error::SourceFile>,
     /// The module whose code this arm compiles — the closure's authoring module (ADR-383),
     /// carried here so the error-position rule can tell generated code from a user's
     /// without touching the heap (KI-184: a contract shim's positions are never reported).

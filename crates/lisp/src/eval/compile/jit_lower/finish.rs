@@ -148,7 +148,7 @@ pub(super) fn note_perf_map(entry: *const u8, size: usize, arm: &CompiledArm, in
         return;
     }
     use std::io::Write;
-    let name = match (arm.dbg_name.or(arm.fn_name), arm.src_file.as_deref()) {
+    let name = match (arm.dbg_name.or(arm.fn_name), arm.src_file) {
         (Some(name), _) => crate::core::value::symbol_name(name),
         (None, Some(file)) => format!("<fn in {file}>"),
         (None, None) => "<fn>".to_string(),

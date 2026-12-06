@@ -513,7 +513,7 @@ pub fn spawn_root_program(
     child.set_package_context(package_prefix, package_modules);
     // The program's file must be CURRENT before the read, not merely recorded in
     // `ProgramState` for error rendering: the reader stamps every form's position record
-    // with `current_file_arc` at read time, and without this every form of a
+    // with `current_source_file` at read time, and without this every form of a
     // `brood script.blsp` program is born `file=None` — which, since rebuilds copy the
     // original record (ADR-297), breaks coverage/attribution for directly-run programs.
     child.set_current_file(file.clone());

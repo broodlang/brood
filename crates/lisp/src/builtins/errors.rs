@@ -201,7 +201,7 @@ fn with_caught_origin(mut error: LispError, v: Value, heap: &mut Heap) -> LispEr
         error.pos = origin.pos.or_else(|| site.and_then(|f| f.pos));
         error.file = match (&origin.file, origin.pos) {
             (Some(file), _) => Some(file.clone()),
-            (None, None) => site.and_then(|f| f.file.as_deref().map(str::to_string)),
+            (None, None) => site.and_then(|f| f.file.map(str::to_string)),
             (None, Some(_)) => None,
         };
         error.trace = origin.trace;

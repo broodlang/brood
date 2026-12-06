@@ -441,11 +441,11 @@ pub(crate) struct ColdHeap {
     pub(crate) form_pos: crate::core::hashing::FastMap<u64, FormPos>,
     /// The file currently being `load`ed, exposed via `(current-file)`.
     pub(crate) current_file: Option<String>,
-    /// `current_file` pre-shared as an `Arc<str>`, kept in step by
+    /// `current_file` interned as a [`crate::error::SourceFile`], kept in step by
     /// [`Heap::set_current_file`]. Every recorded form position stores the file it came
-    /// from; cloning this is a refcount bump, where `Arc::from(&str)` would allocate and
-    /// copy the path once per list form read.
-    pub(crate) current_file_arc: Option<Arc<str>>,
+    /// from; copying this is a pointer copy, where building the name would allocate and copy
+    /// the path once per list form read.
+    pub(crate) current_source_file: Option<crate::error::SourceFile>,
     /// The namespace being compiled (`defmodule`).
     pub(crate) compile_ns: Option<Symbol>,
     /// The file a `reflect/load` is reading when that file declares no module — its
@@ -1248,7 +1248,7 @@ pub struct Heap {
     /// stale-operand bug — see `dbg_site_pos` / `dbg_set_site_pos`. Filled only under
     /// `BROOD_JIT_VERIFY`, so a process pays for it only when someone is looking.
     #[cfg(debug_assertions)]
-    dbg_site_pos: RefCell<Vec<Option<(crate::error::Pos, Option<Arc<str>>)>>>,
+    dbg_site_pos: RefCell<Vec<Option<(crate::error::Pos, Option<crate::error::SourceFile>)>>>,
     /// Global-read inline caches (ADR-096) — the value-position counterpart of
     /// [`Self::vm_call_ics`], indexed by a compiled `Node::GlobalIc`'s site id.
     /// Same lifecycle: allocated at compile time, validated by (sym, epoch),
@@ -1454,7 +1454,7 @@ fn form_pos_key(id: PairId) -> u64 {
 #[derive(Clone, Debug)]
 pub(crate) struct FormPos {
     pub(crate) pos: crate::error::Pos,
-    pub(crate) file: Option<Arc<str>>,
+    pub(crate) file: Option<crate::error::SourceFile>,
     pub(crate) synthetic: bool,
 }
 
@@ -1790,12 +1790,14 @@ impl Heap {
     /// Bytes the two position tables' *own* storage occupies, derived from live
     /// capacity rather than guessed: hashbrown lays out `(K, V)` slots in one flat
     /// array with a control byte each, so a table costs `capacity * (size_of::<(K,V)>() + 1)`.
-    /// Excludes the `Arc<str>` filenames the values point at (shared, counted once).
+    /// Excludes the interned filenames the values point at (one copy a path per process).
     #[cfg(feature = "dev-tools")]
     pub(crate) fn pos_table_bytes(&self) -> (usize, usize) {
         let (_, local_cap, _, rt_cap) = self.pos_table_stats();
-        let local_slot = std::mem::size_of::<(u64, (crate::error::Pos, Option<Arc<str>>))>() + 1;
-        let rt_slot = std::mem::size_of::<(u64, (crate::error::Pos, Option<Arc<str>>))>() + 1;
+        let local_slot =
+            std::mem::size_of::<(u64, (crate::error::Pos, Option<crate::error::SourceFile>))>() + 1;
+        let rt_slot =
+            std::mem::size_of::<(u64, (crate::error::Pos, Option<crate::error::SourceFile>))>() + 1;
         (local_cap * local_slot, rt_cap * rt_slot)
     }
 

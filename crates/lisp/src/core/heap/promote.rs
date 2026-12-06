@@ -524,7 +524,7 @@ impl Heap {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         let mut build = SharedBuild {
-            file: self.cold().and_then(|cold| cold.current_file_arc.clone()),
+            file: self.cold().and_then(|cold| cold.current_source_file),
             positions: Vec::new(),
             forward: PromoteForward {
                 pin_tables: true,
@@ -563,7 +563,7 @@ impl Heap {
                         rt_pos_key(index, code_gen),
                         FormPos {
                             pos: *pos,
-                            file: build.file.clone(),
+                            file: build.file,
                             synthetic: false,
                         },
                     ));
@@ -735,7 +735,7 @@ impl Heap {
 /// are stamped with, the positions to install under one lock at the end, and the forwarding
 /// tables for the parts that go through `promote_in`.
 struct SharedBuild {
-    file: Option<Arc<str>>,
+    file: Option<crate::error::SourceFile>,
     positions: Vec<(u64, FormPos)>,
     forward: PromoteForward,
 }

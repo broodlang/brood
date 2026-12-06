@@ -667,7 +667,7 @@ impl Heap {
             dbg.resize(base as usize + arm.nsites as usize, None);
             for (i, p) in arm.site_pos.iter().enumerate() {
                 if i < arm.nsites as usize {
-                    dbg[base as usize + i] = p.clone();
+                    dbg[base as usize + i] = *p;
                 }
             }
         }
@@ -766,9 +766,9 @@ impl Heap {
             .dbg_site_pos
             .borrow()
             .get((self.cur_ic_base.get() + site) as usize)
-            .and_then(|o| o.clone())
+            .and_then(|o| *o)
         {
-            Some((p, file)) => format!("{}:{}:{}", file.as_deref().unwrap_or("?"), p.line, p.col),
+            Some((p, file)) => format!("{}:{}:{}", file.unwrap_or("?"), p.line, p.col),
             None => format!("<site {site}: no recorded pos; BROOD_JIT_VERIFY=1 records them>"),
         }
     }

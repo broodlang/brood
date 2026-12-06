@@ -53,6 +53,9 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
     ("core/value.rs", "IDS", OneMachine),
     ("core/value.rs", "NAMES", OneMachine),
     ("core/value.rs", "NAME_HASHES", OneMachine),
+    // The source-file interner: a path is the same pointer in every runtime, as a symbol is
+    // the same id, so a trace frame or a position crosses between them as it is.
+    ("error.rs", "FILES", OneMachine),
     // Process tables keyed by pid; pids are unique across the OS process.
     ("process/mailbox.rs", "REGISTRY", ProcessUniqueKeys),
     ("process/monitor.rs", "MONITORS", ProcessUniqueKeys),
