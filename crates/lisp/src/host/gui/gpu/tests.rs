@@ -1066,8 +1066,9 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
             .map(|word| f32::from_le_bytes(*word))
             .collect()
     };
-    // (60 floats from the end: a skin's flush, ADR-876, took eight, a hair's dye, ADR-880, four)
-    let slot = |all: Vec<f32>| -> Vec<f32> { all[all.len() - 60..all.len() - 56].to_vec() };
+    // (64 floats from the end: a skin's flush, ADR-876, took eight, a hair's dye, ADR-880, four,
+    // a hair's back-scatter, ADR-882, four)
+    let slot = |all: Vec<f32>| -> Vec<f32> { all[all.len() - 64..all.len() - 60].to_vec() };
     // teeth: their surroundings, given
     let teeth = floats(Material {
         surroundings: Some([0.39, 0.14, 0.12]),
