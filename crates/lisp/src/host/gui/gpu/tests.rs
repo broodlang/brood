@@ -227,10 +227,33 @@ fn the_casters_pyramid_texels_read_cover_the_whole_reach() {
 fn the_mesh_shader_without_the_flush_slot_validates() {
     assert_eq!(MESH_SRC.matches(FLUSH_BINDING).count(), 1);
     assert_eq!(MESH_SRC.matches(FLUSH_READ).count(), 1);
-    let without = mesh_source(false);
+    let without = mesh_source(false, false);
     assert!(!without.contains("flush_map"));
     validate_wgsl(&without, wgpu::naga::valid::Capabilities::default());
-    assert_eq!(mesh_source(true), MESH_SRC);
+    assert_eq!(mesh_source(true, false), MESH_SRC);
+}
+
+/// ADR-888: with early depth tests, each fibre entry of `FIBRE_EARLY_ENTRIES` is tagged once and
+/// the source still validates (with the capability); nothing else changes.
+#[test]
+fn the_mesh_shader_tests_the_fibres_depth_first_where_the_device_can() {
+    let early = mesh_source(true, true);
+    assert_eq!(
+        early.matches("@early_depth_test(force)").count(),
+        FIBRE_EARLY_ENTRIES.len()
+    );
+    for entry in FIBRE_EARLY_ENTRIES {
+        assert!(
+            early.contains(&format!("@fragment @early_depth_test(force)\nfn {entry}(")),
+            "{entry}"
+        );
+    }
+    validate_wgsl(
+        &early,
+        wgpu::naga::valid::Capabilities::default()
+            | wgpu::naga::valid::Capabilities::EARLY_DEPTH_TEST,
+    );
+    assert_eq!(early.replace(" @early_depth_test(force)", ""), MESH_SRC);
 }
 
 #[test]

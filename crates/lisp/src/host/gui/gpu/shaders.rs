@@ -882,17 +882,37 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 /// The mesh shader as a device takes it (ADR-876): `MESH_SRC` whole where the device has the
 /// seventeenth sampled texture a stage that a skin's flush map is (`flush_slot`,
 /// `scenes::MESH_SAMPLED_TEXTURES`), else without that binding, its map read as no flush anywhere:
-/// such a device (wgpu's baseline of 16) draws everything else as before.
-pub(super) fn mesh_source(flush_slot: bool) -> std::borrow::Cow<'static, str> {
-    if flush_slot {
-        MESH_SRC.into()
-    } else {
-        MESH_SRC
-            .replace(FLUSH_BINDING, "")
-            .replace(FLUSH_READ, "vec4<f32>(0.0)")
-            .into()
+/// such a device (wgpu's baseline of 16) draws everything else as before. Where the device has
+/// `SHADER_EARLY_DEPTH_TEST` (`early_depth`), the fibres' layer and front passes test depth before
+/// their fragments run (ADR-888).
+pub(super) fn mesh_source(flush_slot: bool, early_depth: bool) -> std::borrow::Cow<'static, str> {
+    if flush_slot && !early_depth {
+        return MESH_SRC.into();
     }
+    let mut source = MESH_SRC.to_string();
+    if !flush_slot {
+        source = source
+            .replace(FLUSH_BINDING, "")
+            .replace(FLUSH_READ, "vec4<f32>(0.0)");
+    }
+    if early_depth {
+        for entry in FIBRE_EARLY_ENTRIES {
+            source = source.replace(
+                &format!("@fragment\nfn {entry}("),
+                &format!("@fragment @early_depth_test(force)\nfn {entry}("),
+            );
+        }
+    }
+    source.into()
 }
+
+/// The fibres' fragment entries `mesh_source` has test depth first (ADR-888): the layer pass
+/// writes the pixels' nearest depths with atomics, and the front pass reads them from a
+/// read-write buffer, either of which kept the card from testing depth before the fragment ran:
+/// every strand behind her head was run, and every shaded one past the third nearest was lit,
+/// only for the depth test to drop it after.
+pub(super) const FIBRE_EARLY_ENTRIES: [&str; 3] =
+    ["fs_fibre_layers", "fs_fibre_front", "fs_fibre_front_moving"];
 /// The flush map's binding and its one read in `MESH_SRC`: what `mesh_source` leaves out.
 pub(super) const FLUSH_BINDING: &str = "@group(3) @binding(17) var flush_map: texture_2d<f32>;\n";
 pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampler, at, 0.0)";

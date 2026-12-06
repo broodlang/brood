@@ -568,6 +568,9 @@ pub(super) fn request_device(
             // and timestamp queries where it has them: what times a scene's passes on the card
             // (ADR-801, `scene_timer`)
             | (adapter.features() & wgpu::Features::TIMESTAMP_QUERY)
+            // and the depth test before a fragment runs where it has it: the fibres' passes,
+            // whose atomics otherwise ran every hidden strand fragment (ADR-888)
+            | (adapter.features() & wgpu::Features::SHADER_EARLY_DEPTH_TEST)
             // and inside passes, only when each draw is to be timed: BROOD_GUI_GPU_TIMES=draws
             | (if std::env::var("BROOD_GUI_GPU_TIMES").as_deref() == Ok("draws") {
                 adapter.features() & wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
