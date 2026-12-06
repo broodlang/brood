@@ -2289,7 +2289,8 @@ pub struct Scene {
     pub contact_shadows: Option<ContactShadows>,
     /// Capsules its strands are kept out of (`:keep-off`, ADR-890), each `[from to radius]` in the
     /// world, at most [`KEEP_OFF_MOST`]: a `:strands` or `:fibres` point inside one is drawn on its
-    /// surface. The GPU painter's alone.
+    /// surface. The GPU painter's and the path tracer's ([`kept_off_strand`]); not the frozen CPU
+    /// painter's (ADR-818).
     pub keep_off: Vec<[f32; 7]>,
     /// Shapes seen only in reflections (`:emitters`, ADR-795).
     pub emitters: Vec<Emitter>,
@@ -2408,6 +2409,44 @@ pub const MAX_CLAMP_PLANES: usize = 4;
 /// face they are held at the most (ADR-813).
 pub const CLAMP_BAND: f32 = 0.008;
 pub const CLAMP_HOLD: f32 = 0.0005;
+
+/// A strand's point `centre` and unit `direction` kept out of the scene's `:keep-off` capsules
+/// (ADR-890, `[from to radius]` each, the first [`KEEP_OFF_MOST`]): a point inside one is moved
+/// out to its surface along the way from its axis, its direction laid along the surface there. The
+/// GPU's `clamped_strand` does it first; of the CPU's poses only the path tracer's does
+/// ([`StrandPose::Centre`]: the CPU painter is frozen, ADR-818).
+pub fn kept_off_strand(
+    capsules: &[[f32; 7]],
+    centre: [f32; 3],
+    direction: [f32; 3],
+) -> ([f32; 3], [f32; 3]) {
+    capsules
+        .iter()
+        .take(KEEP_OFF_MOST)
+        .fold((centre, direction), |(centre, direction), capsule| {
+            let start = [capsule[0], capsule[1], capsule[2]];
+            let along = [0, 1, 2].map(|axis| capsule[3 + axis] - start[axis]);
+            let offset = [0, 1, 2].map(|axis| centre[axis] - start[axis]);
+            let share = (dot(offset, along) / dot(along, along).max(1e-12)).clamp(0.0, 1.0);
+            let away = [0, 1, 2].map(|axis| offset[axis] - along[axis] * share);
+            let apart = dot(away, away);
+            let radius = capsule[6];
+            if apart >= radius * radius || apart <= 1e-12 {
+                return (centre, direction);
+            }
+            let distance = apart.sqrt();
+            let outward = away.map(|value| value / distance);
+            let moved = [0, 1, 2].map(|axis| centre[axis] + outward[axis] * (radius - distance));
+            let across = dot(direction, outward);
+            let laid = [0, 1, 2].map(|axis| direction[axis] - outward[axis] * across);
+            let direction = if dot(laid, laid) >= 1e-8 {
+                normalize(laid)
+            } else {
+                direction
+            };
+            (moved, direction)
+        })
+}
 
 /// A strand's point `centre` and unit `direction` laid against `planes` (ADR-813): a point
 /// within [`CLAMP_BAND`] of a plane (or past it) is eased toward its face, to
@@ -6224,7 +6263,8 @@ pub fn strand_vertex(
 enum StrandPose {
     /// As ribbons turned to face the camera, never under a pixel wide: what a rasteriser draws.
     FacingCamera,
-    /// At the strand's own point (laid against its `:clamp-planes`), both of a point's vertices
+    /// At the strand's own point (kept out of the scene's `:keep-off` capsules, ADR-890, and laid
+    /// against its `:clamp-planes`), both of a point's vertices
     /// on it, the normal and the tangent its direction: what a renderer that intersects the
     /// strands as curves reads (the path tracer, ADR-886).
     Centre,
@@ -6284,12 +6324,16 @@ fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw, strands: StrandPose) -
                 let [root, tip] = draw.material.strand_width;
                 let uv = mesh.uvs[index];
                 let width = tip + (root - tip) * uv[1].clamp(0.0, 1.0);
+                // (kept out of the scene's `:keep-off` capsules for the path tracer, as the GPU
+                // painter keeps them, ADR-890; not the frozen CPU painter's ribbons, ADR-818)
+                let (point, direction) = if strands == StrandPose::Centre {
+                    kept_off_strand(&scene.keep_off, [world[0], world[1], world[2]], direction)
+                } else {
+                    ([world[0], world[1], world[2]], direction)
+                };
                 // (laid against its `:clamp-planes`, ADR-813: hair on glass)
-                let (centre, direction) = clamped_strand(
-                    &draw.material.clamp_planes,
-                    [world[0], world[1], world[2]],
-                    direction,
-                );
+                let (centre, direction) =
+                    clamped_strand(&draw.material.clamp_planes, point, direction);
                 if strands == StrandPose::Centre {
                     return ClipVertex {
                         clip: transform(&scene.view_proj, centre, 1.0),
@@ -11167,6 +11211,41 @@ mod tests {
         })
         .expect("a triangle");
         assert!(plain.tangents.is_none());
+    }
+
+    #[test]
+    fn a_strand_point_inside_a_keep_off_capsule_goes_to_its_surface() {
+        // ADR-890: a capsule along y from the origin to (0, 1, 0), 0.1 thick
+        let arm = [[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.1]];
+        let length = |point: [f32; 3]| dot(point, point).sqrt();
+        let along = [0.0, 0.0, 1.0];
+        // inside: out to the surface along the way from the axis, its direction laid along it
+        let (out, laid) = kept_off_strand(&arm, [0.05, 0.5, 0.0], [0.6, 0.0, 0.8]);
+        assert!(
+            length([out[0] - 0.1, out[1] - 0.5, out[2]]) < 1e-6,
+            "{out:?}"
+        );
+        assert!(length([laid[0], laid[1], laid[2] - 1.0]) < 1e-6, "{laid:?}");
+        // past an end: kept off it as off a ball
+        let (capped, _) = kept_off_strand(&arm, [0.0, 1.05, 0.0], along);
+        assert!(
+            length([capped[0], capped[1] - 1.1, capped[2]]) < 1e-6,
+            "{capped:?}"
+        );
+        // outside, or on the axis (no way out to choose): unchanged
+        assert_eq!(
+            kept_off_strand(&arm, [0.2, 0.5, 0.0], along),
+            ([0.2, 0.5, 0.0], along)
+        );
+        assert_eq!(
+            kept_off_strand(&arm, [0.0, 0.5, 0.0], along),
+            ([0.0, 0.5, 0.0], along)
+        );
+        // and no capsules, nothing kept off
+        assert_eq!(
+            kept_off_strand(&[], [0.05, 0.5, 0.0], along),
+            ([0.05, 0.5, 0.0], along)
+        );
     }
 
     #[test]
