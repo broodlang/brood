@@ -650,6 +650,11 @@ impl LispError {
             return;
         }
         if self.control.is_none() && self.trace.len() < MAX_TRACE_FRAMES {
+            // Room for the whole cap at the first frame: an error unwinding a deep stack grew
+            // the vector four times on its way to the cap, copying its frames each time.
+            if self.trace.capacity() == 0 {
+                self.trace.reserve_exact(MAX_TRACE_FRAMES);
+            }
             self.trace.push(frame);
         }
     }

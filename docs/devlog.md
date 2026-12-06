@@ -3767,3 +3767,10 @@ catch. A loop of `(try (error "bad " (math/rem i 100)) (catch e …))`, 200 000 
 -r 5 -e instructions:u` with `BROOD_NO_CHECK=1`: 5.17G → 3.64G, 24.2k → 16.5k instructions a
 raise (−32%). No benchmark row raises with `error`; the `errors` rows throw ints. `make test`
 2811/2811.
+
+2026-12-06. **An error's trace has room for its cap at its first frame.** `push_trace` grew the
+vector from empty, four times on the way to `MAX_TRACE_FRAMES` (32) for an error unwinding a deep
+stack, copying the frames each time. It now reserves the cap when the first frame arrives.
+`ab-bench -n 15 --floor --counters` against `49a3675eb`: `errors-deep` 86 → 83 ms (instructions
+−5.1%, store-forward blocks −44%), `errors` 62 → 61 ms (instructions +0.5%: its errors carry a
+frame or two and now allocate room for 32).
