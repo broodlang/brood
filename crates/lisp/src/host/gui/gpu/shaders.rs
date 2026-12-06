@@ -941,6 +941,11 @@ struct SceneU {
     // offset the soft shadows' per-pixel noise is read at, 0 at k 0; z 1 when its skin's light
     // scatters across the screen (`:subsurface`, ADR-870)
     still: vec4<u32>,
+    // the ground-truth occlusion and the contact shadows (ADR-885): x how much of the occlusion
+    // `gtao.rs` finds is kept (`:gtao`'s strength; 0: none, the taps of `:ambient-occlusion` if
+    // any); y how far the contact marches look toward a light (metres; 0: no marches); z 1 when a
+    // skin's march reads the whole camera view (`:contact-shadows` with `:subsurface`)
+    screen_shade: vec4<f32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -1003,6 +1008,12 @@ struct DrawU {
 // when it has one (ADR-862); one zero probe without a grid.
 // A storage buffer, read by index: the stage's sixteen sampled textures are all taken
 @group(0) @binding(11) var<storage, read> probe_sh: array<vec4<f32>>;
+// the ground-truth occlusion's grid (ADR-885, `gtao.rs`): the visibility of each grid texel over
+// the camera's depth view (`scene.occlusion.z`), row by row, blurred; one open texel without
+// `:gtao`. A storage buffer, as the probes are, for the same reason
+@group(0) @binding(12) var<storage, read> gtao_visibility: array<f32>;
+// the view's side past which the grid is half its size (`gtao::HALF_FROM`)
+const GTAO_HALF_FROM: i32 = 1024;
 const HAIR_OPACITY_SIDE: f32 = 1024.0;
 const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);
 // ADR-879: the pyramid's levels, and the metres behind the nearest hair its three shares are at
@@ -3142,7 +3153,49 @@ fn knit_through(fragment: VertexOut, surface_normal: vec3<f32>) -> f32 {
     return (1.0 - knit_alpha(fragment)) * contact;
 }
 
+// the ground-truth occlusion at `world` (ADR-885): the grid's 2×2 texels round where it falls in
+// the camera's depth view, each weighed by its bilinear share and by how near the depth its texel
+// stands for lies to this point's, so a fragment beside a silhouette takes its own side's
+fn gtao_here(world: vec3<f32>) -> f32 {
+    let at = u32(scene.occlusion.z);
+    if (at == 0u) {
+        return 1.0;
+    }
+    let view = scene.shadows[at - 1u];
+    let clip = view.view_proj * vec4<f32>(world, 1.0);
+    if (clip.w <= 1e-6) {
+        return 1.0;
+    }
+    let side = i32(view.info.y);
+    let scale = select(1, 2, side > GTAO_HALF_FROM);
+    let grid_side = (side + scale - 1) / scale;
+    let place = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5) * f32(side);
+    let own = camera_distance(view.view_proj, clip.z / clip.w);
+    // (a grid texel stands for its view texel's centre)
+    let grid_place = (place - vec2<f32>(0.5)) / f32(scale);
+    let corner = floor(grid_place);
+    let share = grid_place - corner;
+    let tolerance = 0.02 * abs(own) + 0.002;
+    var total = 0.0;
+    var weights = 0.0;
+    for (var tap = 0; tap < 4; tap = tap + 1) {
+        let offset = vec2<i32>(tap % 2, tap / 2);
+        let grid = clamp(vec2<i32>(corner) + offset, vec2<i32>(0), vec2<i32>(grid_side - 1));
+        let stored = camera_distance(view.view_proj, map_load(view.map, grid * scale));
+        let bilinear = select(1.0 - share.x, share.x, offset.x == 1) * select(1.0 - share.y, share.y, offset.y == 1);
+        let apart = abs(stored - own) / tolerance;
+        let weight = bilinear * (1.0 / (1.0 + apart * apart * apart * apart) + 1e-4);
+        total = total + weight * gtao_visibility[u32(grid.y * grid_side + grid.x)];
+        weights = weights + weight;
+    }
+    return select(1.0, total / weights, weights > 0.0);
+}
+
 fn ambient_occlusion(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    // (the ground-truth occlusion in place of the taps where the scene has it, ADR-885)
+    if (scene.screen_shade.x > 0.0) {
+        return 1.0 - scene.screen_shade.x * (1.0 - gtao_here(world));
+    }
     let radius = scene.occlusion.x;
     let at = u32(scene.occlusion.z);
     if (at == 0u || radius <= 0.0) {
@@ -3186,7 +3239,8 @@ fn ambient_occlusion(world: vec3<f32>, normal: vec3<f32>) -> f32 {
 }
 
 // contact shadows (ADR-818, the GPU painter only): how much of a shadowed light reaches `world` past what lies
-// within `CONTACT_REACH` of it toward the light, as the camera's depth view holds it
+// within the contact reach of it toward the light (`scene.screen_shade.y`, ADR-885: `CONTACT_REACH`
+// with `:ambient-occlusion`, `:contact-shadows`' own, 0 for none), as the camera's depth view holds it
 const CONTACT_REACH: f32 = 0.03;
 const CONTACT_STEPS: u32 = 12u;
 const CONTACT_THICKNESS: f32 = 0.03;
@@ -3195,29 +3249,49 @@ const CONTACT_THICKNESS: f32 = 0.03;
 // light that passes behind a hem seen edge-on, not through it, is not blocked (with the 3 cm the
 // camera's view assumes, every edge seen side-on drew a near-black line on the skin beside it)
 const CASTER_THICKNESS: f32 = 0.008;
+// how deep anything in the whole camera view is taken to be behind its front surface when a
+// skin's march reads that view (ADR-885: `:contact-shadows` with `:subsurface`): a finger's
+// thickness, so a finger on a thigh or the chin over the neck shades the skin under it, and a hem
+// seen edge-on behind which the ray passes blocks it less than the 3 cm the view assumes elsewhere
+const SKIN_CONTACT_THICKNESS: f32 = 0.012;
 // how far along its reflected direction a surface looks for what hides the room from it
 const REFLECTION_REACH: f32 = 0.04;
 fn contact_shadow(light: Light, world: vec3<f32>, to_light: vec3<f32>, surface_normal: vec3<f32>, to_eye: vec3<f32>) -> f32 {
-    return screen_blocked_in(u32(scene.occlusion.z), world, to_light, CONTACT_REACH, surface_normal, to_eye, light_spread(light, world), CONTACT_THICKNESS);
-}
-// on skin (ADR-837): the same march, through the depth of the `:contact-caster` draws alone
-// (cloth), so what lies on her shades her and her own creases, never in that view, do not
-fn contact_shadow_on_skin(light: Light, world: vec3<f32>, to_light: vec3<f32>, surface_normal: vec3<f32>, to_eye: vec3<f32>) -> f32 {
-    // (most of her skin has no cloth near it: the march, 12 steps toward each light, only where
-    // the casters' pyramid holds a caster within reach, else she paid 2.5 ms at her bust for nothing)
-    if (!caster_within_reach(u32(scene.occlusion.w), world)) {
+    let reach = scene.screen_shade.y;
+    if (reach <= 0.0) {
         return 1.0;
     }
-    return screen_blocked_in(u32(scene.occlusion.w), world, to_light, CONTACT_REACH, surface_normal, to_eye, light_spread(light, world), CASTER_THICKNESS);
+    return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, light_spread(light, world), CONTACT_THICKNESS, 0.0);
 }
-// whether any caster lies within `CONTACT_REACH` of `world` as the casters' view (one before `at`)
+// on skin (ADR-837): the same march, through the depth of the `:contact-caster` draws alone
+// (cloth), so what lies on her shades her and her own creases, never in that view, do not.
+// With `:contact-shadows` and `:subsurface` (ADR-885, `scene.screen_shade.z`) it reads the whole
+// camera view instead, its steps moved by the pixel's `noise` (0 … 1): what it shades goes into
+// the light the scattering spreads, which softens the line and averages the noise, so a hand on
+// a thigh shades the thigh where ADR-818's amendment drew hard lines in every crease
+fn contact_shadow_on_skin(light: Light, world: vec3<f32>, to_light: vec3<f32>, surface_normal: vec3<f32>, to_eye: vec3<f32>, noise: f32) -> f32 {
+    let reach = scene.screen_shade.y;
+    if (reach <= 0.0) {
+        return 1.0;
+    }
+    if (scene.screen_shade.z > 0.5 && screen_scattered()) {
+        return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, light_spread(light, world), SKIN_CONTACT_THICKNESS, noise);
+    }
+    // (most of her skin has no cloth near it: the march, 12 steps toward each light, only where
+    // the casters' pyramid holds a caster within reach, else she paid 2.5 ms at her bust for nothing)
+    if (!caster_within_reach(u32(scene.occlusion.w), world, reach)) {
+        return 1.0;
+    }
+    return screen_blocked_in(u32(scene.occlusion.w), world, to_light, reach, surface_normal, to_eye, light_spread(light, world), CASTER_THICKNESS, 0.0);
+}
+// whether any caster lies within `reach` of `world` as the casters' view (one before `at`)
 // sees it, in any direction, so for every light at once: the casters' pyramid at the level whose
 // texel spans the reach in that view's pixels there, the 3×3 texels round the point's (a disc of
 // the reach then lies inside them), any nearer than the far plane (ADR-837). It cannot
 // miss: what blocks a light from `world` within the reach lies inside that disc. (Probes along
 // each light's way missed up to 94 % of the shade: a hem is crossed in the march's first
 // millimetres.) Where the view cannot say, it answers yes, and the march decides.
-fn caster_within_reach(at: u32, world: vec3<f32>) -> bool {
+fn caster_within_reach(at: u32, world: vec3<f32>, reach_given: f32) -> bool {
     if (at == 0u) {
         return false;
     }
@@ -3231,7 +3305,7 @@ fn caster_within_reach(at: u32, world: vec3<f32>) -> bool {
     // the reach in the view's pixels at this depth, a quarter more for a point of the march
     // nearer the camera than `world`, and a pixel for the texel the march rounds to
     let row_scale = length(vec3<f32>(view.view_proj[0].x, view.view_proj[1].x, view.view_proj[2].x));
-    let reach = 1.25 * CONTACT_REACH * side * max(row_scale, 1e-6) / (2.0 * clip.w) + 1.0;
+    let reach = 1.25 * reach_given * side * max(row_scale, 1e-6) / (2.0 * clip.w) + 1.0;
     let levels = i32(textureNumLevels(caster_pyramid));
     let level = clamp(i32(ceil(log2(reach))), 0, levels - 1);
     let size = vec2<i32>(textureDimensions(caster_pyramid, level));
@@ -3328,14 +3402,16 @@ fn light_spread(light: Light, world: vec3<f32>) -> f32 {
 // stands in the way (the contact shadow toward a light; toward the reflected direction, the
 // room's reflection hidden by her own cheeks and lips in her mouth)
 fn screen_blocked(world: vec3<f32>, to_light: vec3<f32>, reach: f32, surface_normal: vec3<f32>, to_eye: vec3<f32>) -> f32 {
-    return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, 0.0, CONTACT_THICKNESS);
+    return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, 0.0, CONTACT_THICKNESS, 0.0);
 }
 // (through the view one before `at`: the camera's depth, or its casters' alone, ADR-837)
 // `spread`: the light's width seen from `world` (`light_spread`); 0 marches one hard ray. Wider,
 // what stands in the way blocks only part of the light: a blocker `h` metres in front of the ray
 // `d` metres along it covers h / (d · spread) of the light's disc (its penumbra), so skin under a
-// strap standing off her is shaded only where the strap hides most of her softbox
-fn screen_blocked_in(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32, surface_normal: vec3<f32>, to_eye: vec3<f32>, spread: f32, thickness: f32) -> f32 {
+// strap standing off her is shaded only where the strap hides most of her softbox.
+// `offset` (0 … 1) moves every step back toward `world` by that share of a step (ADR-885: a
+// pixel's noise, on skin whose light the scattering spreads; 0 elsewhere, the steps as before)
+fn screen_blocked_in(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32, surface_normal: vec3<f32>, to_eye: vec3<f32>, spread: f32, thickness: f32, offset: f32) -> f32 {
     if (at == 0u) {
         return 1.0;
     }
@@ -3351,7 +3427,7 @@ fn screen_blocked_in(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32,
     let gap = 0.001 + 2.0 * pixel_world * sqrt(1.0 - facing * facing) / facing;
     var shade = 0.0;
     for (var step = 0u; step < CONTACT_STEPS; step = step + 1u) {
-        let share = (f32(step) + 1.0) / f32(CONTACT_STEPS);
+        let share = (f32(step) + 1.0 - offset) / f32(CONTACT_STEPS);
         let point = world + to_light * reach * share;
         let clip = view.view_proj * vec4<f32>(point, 1.0);
         if (clip.w <= 1e-6) {
@@ -3859,7 +3935,21 @@ fn fibre_sky(here: AmbientLight, base: vec3<f32>, tangent: vec3<f32>, view: vec3
 fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>, unshadowed: f32) -> vec3<f32> {
     // the ambient light where it stands: the scene's, or its probes' (ADR-861)
     let here = ambient_here(world, surface_normal);
-    var out = base * diffuse_ambient(here, diffuse_normal) * occlusion;
+    // what of the ambient the occlusion leaves: given back in part by the colour of what surrounds
+    // the surface where its material names it (ADR-831: inside her mouth the gums' red, so a
+    // shadowed tooth goes dim and warm, not grey), else by its own colour where the scene has the
+    // ground-truth occlusion (ADR-885: GTAO's multi-bounce fit, the light its walls throw back,
+    // so a fold in pale skin is not grey). Before the skin's scattered light is taken from it
+    // (ADR-870): the occlusion takes light where it enters the skin, and the scattering spreads
+    // what is left
+    var ambient_left = vec3<f32>(occlusion);
+    let not_hair = draw.flags.x != 4u && draw.flags.x != 5u;
+    if (not_hair && draw.sheen.w > 0.5) {
+        ambient_left = bounced_occlusion(occlusion, draw.sheen.rgb);
+    } else if (not_hair && scene.screen_shade.x > 0.0) {
+        ambient_left = bounced_occlusion(occlusion, base);
+    }
+    var out = base * diffuse_ambient(here, diffuse_normal) * ambient_left;
     let scatters = screen_scattered();
     scattering = vec3<f32>(0.0);
     scattering_reach = 0.0;
@@ -3870,11 +3960,6 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     if (shown >= 5u) {
         // (a specular term alone: no ambient diffuse under it)
         out = vec3<f32>(0.0);
-    }
-    // what the occlusion took away given back in part by the surroundings' colour (ADR-831):
-    // inside her mouth the gums' red, so a shadowed tooth goes dim and warm, not grey
-    if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 0.5) {
-        out = base * diffuse_ambient(here, diffuse_normal) * bounced_occlusion(occlusion, draw.sheen.rgb);
     }
     // a cloth's sheen (ADR-836): the base layer under it scaled down by what the sheen takes, and
     // the ambient's share of the sheen itself
@@ -3971,14 +4056,14 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                         contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
                     }
                 } else if (marched_on_skin) {
-                    contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view);
+                    contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);
                 }
                 seen = shadow_visibility(light, world, surface_normal, arrival.to_light, turn) * contact * hair_through;
             }
         } else if (draw.flags.x == 0u) {
             // skin under an unshadowed light: only what the casters' view holds (ADR-837)
             if (marched_on_skin) {
-                contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view);
+                contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);
             }
             seen = contact;
         } else if (draw.flags.x != 4u && draw.flags.x != 5u) {
@@ -4150,7 +4235,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // along the reflected direction, as the depth view holds it: deep in her mouth her cheeks and
     // lips hide the room from her side teeth, which shone grey as chrome, ADR-818)
     var reflection_open = 1.0;
-    if (draw.flags.x != 0u && marches) {
+    if (draw.flags.x != 0u && marches && scene.screen_shade.y > 0.0) {
         reflection_open = screen_blocked(world, reflected, REFLECTION_REACH, surface_normal, view);
     }
     for (var layer = 0u; layer < 3u; layer = layer + 1u) {

@@ -526,6 +526,9 @@ struct ShadowTarget {
     hair_pyramid: HairPyramid,
     /// The casters' pyramid (ADR-837), while the scene has a `:contact-caster` view.
     caster_pyramid: Option<CasterPyramid>,
+    /// The ground-truth occlusion's grid (ADR-885), while the scene has `:gtao` and the camera's
+    /// depth view.
+    gtao: Option<super::gtao::GtaoTarget>,
     /// What the maps were last drawn from (ADR-883): while the next frame's is the same, its
     /// shadow passes are skipped and these maps read as they are.
     drawn_from: std::cell::RefCell<Option<ShadowInputs>>,
@@ -795,6 +798,10 @@ pub(super) struct MeshGpu {
     no_behind: wgpu::TextureView,
     /// What `probe_sh` reads in a scene without probes (ADR-861): one probe of zeros.
     no_probes: wgpu::Buffer,
+    /// The ground-truth occlusion's passes (ADR-885), made the first frame a scene has `:gtao`,
+    /// and what `gtao_visibility` reads in a scene without it: one texel.
+    gtao_pipelines: Option<super::gtao::GtaoPipelines>,
+    no_gtao: wgpu::Buffer,
     /// `mesh::skin_table` as the colour passes read it (ADR-794): `Rgba32Float`, the CPU
     /// painter's own numbers.
     skin_table: wgpu::TextureView,
@@ -1301,6 +1308,17 @@ impl MeshGpu {
             // fragment stage's sixteen sampled textures are all taken
             wgpu::BindGroupLayoutEntry {
                 binding: 11,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            // the ground-truth occlusion's grid (ADR-885), read by index, for the same reason
+            wgpu::BindGroupLayoutEntry {
+                binding: 12,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -1957,6 +1975,13 @@ impl MeshGpu {
             hair_pyramid_next_layout,
             no_behind,
             no_probes: buffer(device, "no probes", 9 * 16, wgpu::BufferUsages::STORAGE),
+            gtao_pipelines: None,
+            no_gtao: buffer(
+                device,
+                "no ground-truth occlusion",
+                16,
+                wgpu::BufferUsages::STORAGE,
+            ),
             skin_table: skin_table_texture(device, queue),
             scene_buffer: buffer(device, "mesh scenes", SCENE_BYTES, uniforms),
             scene_capacity: SCENE_BYTES,
@@ -2390,6 +2415,7 @@ impl MeshGpu {
             opacity_front,
             hair_pyramid,
             caster_pyramid: None,
+            gtao: None,
         });
     }
 
@@ -2915,6 +2941,23 @@ impl MeshGpu {
                             .is_some_and(|pyramid| pyramid.side == side) => {}
                     Some(side) => shadow.caster_pyramid = Some(CasterPyramid::new(device, side)),
                     None => shadow.caster_pyramid = None,
+                }
+            }
+            // the ground-truth occlusion's grid (ADR-885), at the camera's depth view's size while
+            // the scene has `:gtao`; its passes made the first time any scene has it
+            let gtao_side = shadows
+                .occlusion
+                .filter(|_| scene.gtao.is_some())
+                .and_then(|view| shadows.views.get(view as usize))
+                .map(|view| view.resolution);
+            if gtao_side.is_some() && self.gtao_pipelines.is_none() {
+                self.gtao_pipelines = Some(super::gtao::GtaoPipelines::new(device));
+            }
+            if let Some(shadow) = self.targets[index].shadow.as_mut() {
+                match gtao_side {
+                    Some(side) if shadow.gtao.as_ref().is_some_and(|grid| grid.side == side) => {}
+                    Some(side) => shadow.gtao = Some(super::gtao::GtaoTarget::new(device, side)),
+                    None => shadow.gtao = None,
                 }
             }
             // its contact buffers (ADR-805): only while it presses any skin, so a scene without
@@ -3833,6 +3876,31 @@ impl MeshGpu {
                     }
                 }
             }
+            // the ground-truth occlusion (ADR-885): the horizons round each texel of the camera's
+            // depth view, then their blur, before the colour pass reads them. Every frame, kept
+            // maps or not: the radius may change while the depth does not, and the passes are a
+            // small share of the frame beside the shadow passes ADR-883 keeps
+            if let (Some(shadow), Some(settings), Some(pipelines)) =
+                (&target.shadow, scene.gtao, &self.gtao_pipelines)
+                && let Some(grid) = &shadow.gtao
+                && let Some(camera_view) = shadow_plans[index]
+                    .occlusion
+                    .and_then(|view| shadow_plans[index].views.get(view as usize))
+                && let Some(depth) = shadow
+                    .layers
+                    .get(camera_view.map.array as usize)
+                    .and_then(|layers| layers.get(camera_view.map.layer as usize))
+            {
+                grid.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    depth,
+                    &camera_view.view_proj,
+                    settings.radius,
+                );
+            }
             // array 0 at binding 2, array 1 at binding 5; the cleared layer for one not kept
             let shadow_array = |array: usize| {
                 target
@@ -3859,6 +3927,12 @@ impl MeshGpu {
                 .probes
                 .as_ref()
                 .map_or(&self.no_probes, |probes| &probes.buffer);
+            // the ground-truth occlusion's grid (ADR-885), or the one open texel
+            let gtao_buffer = target
+                .shadow
+                .as_ref()
+                .and_then(|shadow| shadow.gtao.as_ref())
+                .map_or(&self.no_gtao, |grid| &grid.visibility);
             // (the pipelines that also write the skin's scattering light, with `:subsurface`)
             let scattering = target.subsurface.as_ref().filter(|_| scene.subsurface);
             let colour = match (scattering, &self.scattered_colour) {
@@ -3909,6 +3983,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 11,
                             resource: probe_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 12,
+                            resource: gtao_buffer.as_entire_binding(),
                         },
                     ],
                 })
@@ -4146,6 +4224,10 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 11,
                         resource: probe_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: gtao_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -4752,6 +4834,8 @@ pub(super) fn bare_scene() -> Scene {
         accumulate: 1,
         subsurface: false,
         ambient_occlusion: None,
+        gtao: None,
+        contact_shadows: None,
         emitters: Vec::new(),
         background: [0.0; 4],
         palettes: Vec::new(),
@@ -5001,6 +5085,26 @@ fn scene_words(
     // a still's round (ADR-869): k, and the turn it gives the soft shadows' taps
     // (and whether its skin's light scatters across the screen, ADR-870)
     words.extend_from_slice(&[round, turn.to_bits(), u32::from(scene.subsurface), 0]);
+    // the ground-truth occlusion and the contact shadows (ADR-885), each only with the camera's
+    // depth view they read: `:gtao`'s strength (0: none); how far the contact marches look
+    // (`:contact-shadows`' reach, else `:ambient-occlusion`'s 3 cm as before, else 0: none); and
+    // whether a skin's march reads the whole of that view (`:contact-shadows` with `:subsurface`)
+    let camera_depth = shadows.occlusion.is_some();
+    let strength = scene
+        .gtao
+        .filter(|_| camera_depth)
+        .map_or(0.0, |gtao| gtao.strength);
+    let reach = match (camera_depth, scene.contact_shadows, scene.ambient_occlusion) {
+        (false, _, _) => 0.0,
+        (true, Some(contact), _) => contact.reach,
+        (true, None, Some(_)) => crate::host::gui::mesh::CONTACT_REACH,
+        (true, None, None) => 0.0,
+    };
+    let skin_whole_view = camera_depth && scene.contact_shadows.is_some() && scene.subsurface;
+    floats(
+        &mut words,
+        &[strength, reach, f32::from(u8::from(skin_whole_view)), 0.0],
+    );
     words
 }
 

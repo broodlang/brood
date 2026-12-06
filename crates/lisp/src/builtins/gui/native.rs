@@ -1862,9 +1862,9 @@ fn scene_spec(
     num: &dyn Fn(Value) -> f32,
 ) -> Result<Option<crate::host::gui::mesh::Scene>, String> {
     use crate::host::gui::mesh::{
-        AmbientOcclusion, Bloom, DEFAULT_OCCLUSION_RADIUS, Draw, LocalExposure, Loose,
-        MAX_DETAIL_SCALE, MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER, Material, SPECULAR_TO_F0,
-        Scene, Surface,
+        AmbientOcclusion, Bloom, ContactShadows, DEFAULT_OCCLUSION_RADIUS, Draw, Gtao,
+        LocalExposure, Loose, MAX_DETAIL_SCALE, MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER,
+        Material, SPECULAR_TO_F0, Scene, Surface,
     };
     let Value::Map(map) = spec else {
         return Ok(None);
@@ -2663,6 +2663,36 @@ fn scene_spec(
         }
         _ => None,
     };
+    // `:gtao {:radius metres :strength 0 … 1}` (or `true` for the defaults): the ambient and probe
+    // light darkened by the horizons round each point in the camera's depth (ADR-885,
+    // `mesh::Gtao`); none without it. Refused when malformed, as `:local-exposure` is
+    let gtao = settings_map(
+        heap,
+        num,
+        get(map, "gtao"),
+        "gtao",
+        // a centimetre … two metres round a point; the share of what it finds that is kept
+        &[("radius", 0.01, 2.0), ("strength", 0.0, 1.0)],
+        {
+            let defaults = Gtao::default();
+            [defaults.radius, defaults.strength]
+        },
+        "{:radius metres :strength s}",
+    )?
+    .map(|[radius, strength]| Gtao { radius, strength });
+    // `:contact-shadows {:reach metres}` (or `true` for the defaults): every light's march through
+    // the camera's depth toward it, on its own (ADR-885, `mesh::ContactShadows`); with
+    // `:ambient-occlusion` alone the marches run at its 3 cm, as before
+    let contact_shadows = settings_map(
+        heap,
+        num,
+        get(map, "contact-shadows"),
+        "contact-shadows",
+        &[("reach", 0.005, 0.2)],
+        [ContactShadows::default().reach],
+        "{:reach metres}",
+    )?
+    .map(|[reach]| ContactShadows { reach });
     // `:local-exposure {:highlights c :shadows c :detail d :blur b}` (or `true` for the defaults):
     // each pixel's exposure moved by the light round it (ADR-857, `mesh::LocalExposure`); off
     // without it. Refused when malformed: a mistake would tone the whole picture wrongly unseen
@@ -2854,6 +2884,8 @@ fn scene_spec(
         accumulate,
         subsurface,
         ambient_occlusion,
+        gtao,
+        contact_shadows,
         emitters,
         background,
         palettes,
@@ -6520,6 +6552,64 @@ mod gui_scene_light_tests {
             (":bloom {:intensity 5}", ":intensity is a number 0 … 4"),
             (":bloom {:radius \"wide\"}", ":radius is a number 0 … 1"),
             (":bloom 0.5", ":bloom is {:threshold stops"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn gtao_and_contact_shadows_are_read_with_their_defaults_and_refused_when_malformed() {
+        // ADR-885: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range; anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::{ContactShadows, Gtao};
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let plain = keyed("").expect("a scene");
+        assert_eq!((plain.gtao, plain.contact_shadows), (None, None));
+        assert_eq!(keyed(":gtao false").expect("a scene").gtao, None);
+        assert_eq!(
+            keyed(":gtao true").expect("a scene").gtao,
+            Some(Gtao {
+                radius: 0.2,
+                strength: 1.0
+            })
+        );
+        assert_eq!(
+            keyed(":gtao {:radius 0.5}").expect("a scene").gtao,
+            Some(Gtao {
+                radius: 0.5,
+                strength: 1.0
+            })
+        );
+        assert_eq!(
+            keyed(":contact-shadows true")
+                .expect("a scene")
+                .contact_shadows,
+            Some(ContactShadows { reach: 0.03 })
+        );
+        assert_eq!(
+            keyed(":contact-shadows {:reach 0.05}")
+                .expect("a scene")
+                .contact_shadows,
+            Some(ContactShadows { reach: 0.05 })
+        );
+        for (malformed, says) in [
+            (
+                ":gtao {:reach 0.2}",
+                "has no :reach; it takes :radius :strength",
+            ),
+            (":gtao {:radius 0}", ":radius is a number 0.01 … 2"),
+            (":gtao {:strength 2}", ":strength is a number 0 … 1"),
+            (":gtao 0.2", ":gtao is {:radius metres"),
+            (
+                ":contact-shadows {:reach 1}",
+                ":reach is a number 0.005 … 0.2",
+            ),
+            (
+                ":contact-shadows {:radius 0.03}",
+                "has no :radius; it takes :reach",
+            ),
+            (":contact-shadows 3", ":contact-shadows is {:reach metres}"),
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");
