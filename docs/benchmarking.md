@@ -385,6 +385,13 @@ tasks are all answered). Each of these has cost a wrong verdict in this repo.
   data-first reorder made 12 of 31 rows unrunnable against any pre-2026-09-02 commit, and
   brood-benchmarks' CI (built from `main`) cannot notice.
 
+- **Instruction counts cannot see a store-forwarding stall.** KI-417 was +22% wall on
+  `wordcount` at an unchanged instruction count, for eleven days, because every sweep judged by
+  instructions. When cycles move and instructions do not, count `ld_blocks.store_forward:u` and
+  `cycle_activity.stalls_mem_any:u`, then `perf record -e ld_blocks.store_forward:u` on a
+  `make perf-symbols` build to find the load. A `Value` (24 bytes, small payloads in bytes 1–7)
+  moved by value through an `Option`/`Result` is the usual shape.
+
 **What a busy box CAN answer.** This is for a loaded test machine or a CI runner; the development
 desktop runs none of it. Deferring to a quiet benchmark box is right for a *magnitude* claim and
 wrong for a *mechanism* one. In order: turn it into a structural question first (did the arm
