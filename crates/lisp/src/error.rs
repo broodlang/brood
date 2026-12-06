@@ -220,10 +220,17 @@ pub const MAX_TRACE_FRAMES: usize = 32;
 /// when it is raised, as before.
 ///
 /// [`display_immediate`]: crate::syntax::printer::display_immediate
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ErrorMessage {
     text: std::sync::OnceLock<String>,
     deferred: Option<Value>,
+}
+
+/// The text, as the field read when it was a `String`: a deferred message is printed for it.
+impl fmt::Debug for ErrorMessage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), formatter)
+    }
 }
 
 impl ErrorMessage {
@@ -1101,6 +1108,12 @@ mod tests {
                 crate::syntax::printer::display(&heap, error.payload.unwrap())
             );
         }
+        // Debug prints the text, read or not: tests match on it (`format!("{error:?}")`).
+        let unread = LispError::thrown(Value::keyword(intern("unread")), &heap);
+        assert!(
+            format!("{unread:?}").contains(r#"message: ":unread""#),
+            "{unread:?}"
+        );
         let text = heap.alloc_string("boom");
         // The tag test that decides deferral names the kinds the heap-free printer prints.
         for value in thrown.iter().map(|(value, _)| *value).chain([text]) {
@@ -1116,6 +1129,10 @@ mod tests {
             assert_eq!(error.message(), *printed);
             assert_eq!(error.to_string(), format!("error: {printed}"));
             assert_eq!(error.clone().message(), *printed);
+            assert!(
+                format!("{error:?}").contains(&format!("message: {printed:?}")),
+                "{error:?}"
+            );
         }
     }
 
