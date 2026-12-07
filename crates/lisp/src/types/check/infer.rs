@@ -10,7 +10,6 @@ use crate::core::keywords as kw;
 use crate::core::value::{self, Symbol, Tag, Value};
 use crate::types::{Range, Sig, Ty};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 
 /// The type of an *undeclared* global's current heap value — the cross-file half
 /// of Gap A (`docs/type-gating.md`). Same current-image observation same-file
@@ -81,14 +80,18 @@ thread_local! {
     /// declared-sig path typing the same operand again — which is 2^depth on
     /// `(first (first … x))`: 40 deep hung `nest check`, and only the depth cap ended
     /// it. One answer per (form, scope) per walk instead.
-    static EXPR_MEMO: RefCell<HashMap<(crate::core::value::PairId, u64), Option<Ty>>> =
-        RefCell::new(HashMap::new());
+    static EXPR_MEMO: RefCell<crate::core::hashing::FastMap<(crate::core::value::PairId, u64), Option<Ty>>> =
+        RefCell::new(crate::core::hashing::FastMap::default());
     /// Whether some `expr_ty` frame on this thread owns [`EXPR_MEMO`] right now.
     static EXPR_MEMO_OWNED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// [`EXPR_MEMO`]'s size cap per walk — past it, answers are still computed, not kept.
 const MAX_EXPR_MEMO: usize = 1 << 20;
+
+/// The capacity [`EXPR_MEMO`] keeps between walks; a memo grown past it is dropped, not
+/// swept, when its walk ends.
+const EXPR_MEMO_KEPT_CAPACITY: usize = 4096;
 
 /// Depth cap for [`expr_ty`]. Comfortably below the ~1900-level overflow observed,
 /// small enough for the green-process coroutine stack the parallel checker runs
@@ -156,7 +159,17 @@ pub(super) fn expr_ty(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
     // with call-site specialization. Grow the stack here too, so the cap is the only limit.
     let out = crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || expr_ty_inner(heap, form, ctx));
     if owner {
-        EXPR_MEMO.with(|m| m.borrow_mut().clear());
+        // `clear` costs the table's CAPACITY, not its entries: one large walk grew it, and
+        // every small walk after paid to sweep it (1.4% of checking b3d). An empty memo is
+        // left as it is, and a grown one is dropped rather than swept.
+        EXPR_MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.capacity() > EXPR_MEMO_KEPT_CAPACITY {
+                *m = crate::core::hashing::FastMap::default();
+            } else if !m.is_empty() {
+                m.clear();
+            }
+        });
         EXPR_MEMO_OWNED.with(|o| o.set(false));
     } else if let Some(k) = key {
         EXPR_MEMO.with(|m| {
