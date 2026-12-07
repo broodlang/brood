@@ -5,6 +5,68 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-420 — `gc_byte_trigger_test` "a str build already running native collects too" failed under GC stress ✅ fixed 2026-12-07
+
+**Symptom.** `full.yml` run 47642933480 (2026-12-06, `f487e4670`), job "GC stress + verify":
+`gcstress-all: 1 of 389 files FAILED`, `tests/gc_byte_trigger_test.blsp:52: test failed: a
+collection is due on the bytes a process makes, not only its object count › a str build already
+running native collects too`, `assert failed: (>= (- after before) 2)`. It passed alone here;
+24 copies at a time under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1`, 4 of 120 runs failed. Counting
+the case's collections over 120 such runs: 115 saw 13 to 99, 5 saw exactly 1.
+
+**Cause.** A pinned floor — `BROOD_GC_STRESS`, or `BROOD_GC_FLOOR` — takes the byte trigger out
+of play by design (`pinned_gc_floor`; `nursery_byte_floor` returns `usize::MAX`), so
+`Heap::collect_if_bytes_spent` never fires. Under stress the VM collects at every safepoint, so a
+build the VM runs collects about a hundred times; native code has no VM safepoint, and with the
+byte trigger off a loop native from its first step collects once. The warm-up makes the loop
+native only once the JIT has compiled it, which it had by then in a loaded run, and not otherwise:
+the counts in between are runs where native code took over part way.
+
+**Why it survived.** The per-push gates run the file without stress, where the byte trigger is
+live; `gcstress-all` is nightly and `full.yml` only, and alone the case nearly always runs on the
+VM.
+
+**Fix.** The case is `:skip-unless (not (gc-floor-pinned?))`: what it checks is the byte trigger,
+which a pinned floor switches off. The file's other cases still run under stress. Not changed:
+the stress configuration itself. Under it, collections in native code come only from what the
+native code calls through the VM, so `gcstress` never collects inside a loop running natively —
+recorded in `handoff.md` as a decision for the owner.
+
+**Guard.** The case is reported skipped under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1` and passes
+without it, armed and unarmed (`BROOD_CONTRACTS=0`). The failure itself, under the 24-way loop
+above, is what stress can no longer reach.
+
+## KI-419 — `treesit_module_test` "a read-only grammar directory falls back to the cache" failed under load ✅ fixed 2026-12-07
+
+**Symptom.** `tests/treesit_module_test.blsp`, describe "a grammar replaced at the same path and
+loaded again", test "a read-only grammar directory falls back to the cache" failed in 2 of 5
+many-file local runs on 2026-11-27 and passed alone. Reproduced 2026-12-07 with the describe's two
+tests alone in a file, 36 runs at a time: 4 of 360 runs failed, either test —
+`(assert= (:loaded-via info) :cache)` read `:beside` (3), and the other test's
+`(assert= (:loaded-via first-info) :beside)` read `:cache` (1).
+
+**Cause.** Both tests load a library under `:tsswap` (`%tree-sitter-load-grammar library
+:tsswap`) and read it back with `grammar-info :tsswap`; the grammar registry (`DYNAMIC`,
+`LOADED_FROM` in `host/treesit/grammar.rs`) is the OS process's, and a describe's tests run in
+parallel by default. When the two land in one wave of the runner's `test/*parallel-batch*` (4
+units, started together), a load by one between the other's load and its `grammar-info` hands it
+the other's entry. Sleeping 900 ms between the read-only test's load and its read, with the two
+tests alone in a file, failed every run with `actual: :beside`.
+
+**Why it survived.** The describe runs only where `$BROOD_TEST_GRAMMARS` (else
+`~/.config/bedit/grammars`) holds the JSON and TOML grammars: CI sets neither, so CI never ran
+these two tests, and "not seen in CI since" was no evidence. Where it does run, whether the two
+share a wave depends on how many units come before them; in the whole file as it stood on
+2026-12-07 they sat in adjacent waves (one started as the other ended), so 540 loaded runs of the
+file passed.
+
+**Fix.** The describe is `:serial`: its two tests run in one process, in sequence.
+
+**Guard.** The two tests themselves, where the grammars are installed. Sabotage-verified with the
+900 ms probe above: with `:serial` 3 of 3 runs passed, with it removed the run failed
+(`actual: :beside`). Without the probe, 720 loaded runs of the two-test file passed with `:serial`
+against 4 failures in 360 without it. CI still does not run them (no grammars installed there).
+
 ## KI-418 — a leaf- or self-inlined arm made its own tail calls as nested calls ✅ fixed 2026-12-06
 
 **Symptom.** `cli::lazy_load_wait_parks processes_racing_a_first_use_load_park_while_it_finishes`
