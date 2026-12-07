@@ -115,23 +115,23 @@ pub(super) fn lint_allow_mask(category: Option<Value>) -> u16 {
     let Some(Value::Keyword(k)) = category else {
         return 0;
     };
-    if value::symbol_is(k, "unreachable-clause") {
+    if crate::symbol_is!(k, "unreachable-clause") {
         crate::types::check::ctx::SUPPRESS_UNREACHABLE
-    } else if value::symbol_is(k, "type-mismatch") {
+    } else if crate::symbol_is!(k, "type-mismatch") {
         crate::types::check::ctx::SUPPRESS_TYPE_MISMATCH
-    } else if value::symbol_is(k, "unbound") {
+    } else if crate::symbol_is!(k, "unbound") {
         crate::types::check::ctx::SUPPRESS_UNBOUND
-    } else if value::symbol_is(k, "deprecated") {
+    } else if crate::symbol_is!(k, "deprecated") {
         crate::types::check::ctx::SUPPRESS_DEPRECATED
-    } else if value::symbol_is(k, "total") {
+    } else if crate::symbol_is!(k, "total") {
         crate::types::check::ctx::SUPPRESS_TOTAL
-    } else if value::symbol_is(k, "pure") {
+    } else if crate::symbol_is!(k, "pure") {
         crate::types::check::ctx::SUPPRESS_PURE
-    } else if value::symbol_is(k, "trusted") {
+    } else if crate::symbol_is!(k, "trusted") {
         crate::types::check::ctx::SUPPRESS_TRUSTED
-    } else if value::symbol_is(k, "constant-condition") {
+    } else if crate::symbol_is!(k, "constant-condition") {
         crate::types::check::ctx::SUPPRESS_CONSTANT_COND
-    } else if value::symbol_is(k, "list-truthiness") {
+    } else if crate::symbol_is!(k, "list-truthiness") {
         crate::types::check::ctx::SUPPRESS_LIST_TRUTHINESS
     } else {
         0
@@ -237,17 +237,17 @@ pub(super) fn collect_def_names_inner(heap: &Heap, form: Value, ctx: &mut Ctx) {
     };
     // Lock-free `symbol_is` instead of allocating the head's spelling — the
     // walk visits every nested form, and only four comparisons are needed.
-    if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+    if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
         return;
     }
-    if value::symbol_is(head, kw::DEF) || value::symbol_is(head, kw::DEFMACRO) {
+    if crate::symbol_is!(head, kw::DEF) || crate::symbol_is!(head, kw::DEFMACRO) {
         if let Some(&Value::Sym(name)) = items.get(1) {
             // Tag a macro definition (so the walk treats its calls' arguments as
             // opaque syntax); a plain `def` is just a global. `defmacro` lowers to
             // `(def name (%make-macro …))` in the *expanded* tree, so detect the
             // value shape too — the bare `defmacro` head only survives on the
             // un-expanded fragment path.
-            let is_macro_def = value::symbol_is(head, kw::DEFMACRO)
+            let is_macro_def = crate::symbol_is!(head, kw::DEFMACRO)
                 || items.get(2).is_some_and(|&v| is_make_macro_form(heap, v));
             if is_macro_def {
                 ctx.add_file_macro(name);
@@ -275,7 +275,7 @@ pub(super) fn collect_def_names_inner(heap: &Heap, form: Value, ctx: &mut Ctx) {
                 ctx.add_file_arity(name, arity);
             }
         }
-    } else if value::symbol_is(head, "reflect/load") {
+    } else if crate::symbol_is!(head, "reflect/load") {
         // A script that loads another (`(reflect/load "tools/kit.blsp")`) calls what that
         // file defines: with a literal path, those names are bound here too.
         if let Some(&Value::Str(id)) = items.get(1) {
@@ -324,7 +324,7 @@ fn collect_loaded_names(heap: &Heap, path: &str, ctx: &mut Ctx, seen: &mut Vec<S
     let is_module = forms.iter().any(|&form| {
         list_items(&reader_heap, form)
             .and_then(|items| items.first().copied())
-            .is_some_and(|head| matches!(head, Value::Sym(s) if value::symbol_is(s, "defmodule")))
+            .is_some_and(|head| matches!(head, Value::Sym(s) if crate::symbol_is!(s, "defmodule")))
     });
     if is_module {
         return;
@@ -349,7 +349,7 @@ fn loaded_def_names(
     let Some(&Value::Sym(head)) = items.first() else {
         return;
     };
-    if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+    if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
         return;
     }
     let defines = [
@@ -360,20 +360,20 @@ fn loaded_def_names(
         kw::DEFDYN,
     ]
     .iter()
-    .any(|spelling| value::symbol_is(head, spelling));
+    .any(|spelling| crate::core::value::symbol_is(head, spelling));
     if defines {
         if let Some(&Value::Sym(name)) = items.get(1) {
             ctx.add_file_global(name);
         }
         return;
     }
-    if value::symbol_is(head, kw::DEFMACRO) {
+    if crate::symbol_is!(head, kw::DEFMACRO) {
         if let Some(&Value::Sym(name)) = items.get(1) {
             ctx.add_file_macro(name);
         }
         return;
     }
-    if value::symbol_is(head, "reflect/load") {
+    if crate::symbol_is!(head, "reflect/load") {
         if let Some(&Value::Str(id)) = items.get(1) {
             let path = reader_heap.string(id).to_string();
             collect_loaded_names(heap, &path, ctx, seen);

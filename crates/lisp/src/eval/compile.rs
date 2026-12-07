@@ -288,7 +288,7 @@ fn resolve_prim3(heap: &Heap, h: Symbol) -> Option<PrimOp3> {
     // redefinition. `get`'s 3-arity is `%map-get` then, on a miss, `%lookup-miss` with the
     // default as its fallback, which `Heap::map_get3_inline` mirrors; `assoc`'s single-pair arm is `%map-assoc` for a map
     // and `%vector-assoc` for a vector, and only the map half is inlined.
-    if crate::core::value::symbol_is(h, "get") {
+    if crate::symbol_is!(h, "get") {
         // `BROOD_NO_MAPGET` opts out.
         if !crate::diagnostics::debug_flags::map_get_lowering() {
             return None;
@@ -302,7 +302,7 @@ fn resolve_prim3(heap: &Heap, h: Symbol) -> Option<PrimOp3> {
     }
     // `(nth v i default)`: the canonical prelude `nth`, the 3-ary twin of
     // `resolve_prim`'s `nth` → `VectorRef` rule.
-    if crate::core::value::symbol_is(h, "nth") {
+    if crate::symbol_is!(h, "nth") {
         return match v.unpack() {
             ValueRef::Fn(id) if id.region() == crate::core::value::PRELUDE => {
                 Some(PrimOp3::VectorRefOr)
@@ -310,7 +310,7 @@ fn resolve_prim3(heap: &Heap, h: Symbol) -> Option<PrimOp3> {
             _ => None,
         };
     }
-    if crate::core::value::symbol_is(h, "assoc") {
+    if crate::symbol_is!(h, "assoc") {
         // `BROOD_NO_MAPASSOC` opts out — its own lever, apart from `BROOD_NO_MAPGET`, because
         // this one ALLOCATES from native code where the reads do not.
         if !crate::diagnostics::debug_flags::map_assoc_lowering() {
@@ -354,7 +354,7 @@ fn def_rhs(heap: &Heap, form: Value) -> Option<(Value, Value)> {
     }
     let parts = heap.list_to_vec(form).ok()?;
     if parts.len() == 3
-        && matches!(parts[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::DEF))
+        && matches!(parts[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::DEF))
         && matches!(parts[1].unpack(), ValueRef::Sym(_))
     {
         Some((parts[1], parts[2]))

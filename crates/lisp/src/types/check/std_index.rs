@@ -232,7 +232,7 @@ fn collect(
             let Some(fn_items) = list_items(heap, rhs) else {
                 return;
             };
-            if !matches!(fn_items.first(), Some(Value::Sym(s)) if value::symbol_is(*s, "fn")) {
+            if !matches!(fn_items.first(), Some(Value::Sym(s)) if crate::symbol_is!(*s, "fn")) {
                 return;
             }
             if let Some(arity) = fn_arity(heap, &fn_items[1..]) {
@@ -303,18 +303,18 @@ fn count_params(params: &[Value]) -> (u32, u32) {
             continue;
         }
         if let Value::Sym(s) = p {
-            if value::symbol_is(s, crate::syntax::typed::ARROW) {
+            if crate::symbol_is!(s, crate::syntax::typed::ARROW) {
                 break;
             }
             skip_type_form = matches!(
                 crate::syntax::typed::split(value::symbol_name_ref(s)),
                 Some(crate::syntax::typed::TypedName::Next(_))
             );
-            if value::symbol_is(s, kw::AMP_OPTIONAL) {
+            if crate::symbol_is!(s, kw::AMP_OPTIONAL) {
                 in_optional = true;
                 continue;
             }
-            if value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_REST) {
+            if crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_REST) {
                 return (required, NO_MAX);
             }
         }

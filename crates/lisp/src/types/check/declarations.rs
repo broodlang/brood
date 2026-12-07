@@ -185,15 +185,13 @@ fn collect_register_sig_forms_inner(heap: &mut Heap, form: Value, out: &mut Vec<
     };
     // `(do …)` and `(%lint-allow :category …)` — what `check-allow` expands to — both wrap
     // definitions; a `(sig …)` inside a `check-allow` block must still declare its `defn`.
-    if crate::core::value::symbol_is(head, kw::DO)
-        || crate::core::value::symbol_is(head, "%lint-allow")
-    {
+    if crate::symbol_is!(head, kw::DO) || crate::symbol_is!(head, "%lint-allow") {
         for &it in &items[1..] {
             collect_register_sig_forms(heap, it, out);
         }
         return;
     }
-    if crate::core::value::symbol_is(head, "%register-sig") && items.len() == 3 {
+    if crate::symbol_is!(head, "%register-sig") && items.len() == 3 {
         // items[1] = (quote name), items[2] = (quote type)
         if let (Some(name), Some(ty)) =
             (walk::unquote(heap, items[1]), walk::unquote(heap, items[2]))
@@ -242,7 +240,7 @@ pub(super) fn install_type_vocabulary(
             };
             let declares_shape = list_items(heap, ty_form)
                     .and_then(|items| items.first().copied())
-                    .is_some_and(|h| matches!(h, Value::Sym(s) if value::symbol_is(s, "record") || value::symbol_is(s, "tuple")));
+                    .is_some_and(|h| matches!(h, Value::Sym(s) if crate::symbol_is!(s, "record") || crate::symbol_is!(s, "tuple")));
             if declares_shape && ty.record_fields().is_none() && ty.positional_elems().is_none() {
                 out.push(Finding::new(
                         Lint::Declaration,

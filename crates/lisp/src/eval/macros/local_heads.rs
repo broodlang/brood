@@ -105,8 +105,8 @@ pub(super) fn bind_params(heap: &Heap, params: Value) -> Result<(), LispError> {
     let mut optional = false;
     for item in items {
         match item.unpack() {
-            ValueRef::Sym(name) if value::symbol_is(name, kw::AMP_OPTIONAL) => optional = true,
-            ValueRef::Sym(name) if value::symbol_is(name, kw::AMP) => {}
+            ValueRef::Sym(name) if crate::symbol_is!(name, kw::AMP_OPTIONAL) => optional = true,
+            ValueRef::Sym(name) if crate::symbol_is!(name, kw::AMP) => {}
             ValueRef::Sym(name) => bind(name)?,
             // Only an `&optional` parameter is a list that names a binder, `(name default)`;
             // a list anywhere else is a pattern the lowering has not taken apart (`'x` is

@@ -4161,3 +4161,13 @@ forced the CPU painter for scenes (womanblend's `b2d-shots`/face-shot, its film'
 Ran: the changed GPU scene tests, `mesh`'s, the path tracer's, the scene parse tests, shader
 validation, clippy, `make check-desktop`. Not run on this desktop: the full suites, CI's renderer
 step, any cost measurement.
+2026-12-07. **`symbol_is!`: a fixed spelling compared as an integer; the checker 41% cheaper than
+this morning.** `value::symbol_is(sym, "let")` looked the symbol's spelling up and compared strings;
+nearly every call compares against a constant word. The `symbol_is!` macro interns that word once
+per call site into a process-wide id (ids are never recycled, as `RECORD_ID_SYMBOL` relies on) and
+compares integers; `symbol_in!` does the same for a constant list (the checker's `is_one_of` and
+`DETERMINISTIC_UNARY` scans). Converted across the kernel (some 500 sites, the compiler and
+evaluator's form walks included); the function stays for a spelling known only at run time. The
+checker's `list_items` returns a `SmallVec` of eight inline elements, so reading a short form no
+longer allocates. b3d `nest check`: 135.9 G → 123.4 G instructions (−9%), and since this morning
+208.8 G → 123.4 G (−41%), cycles 95.5 G → 63.2 G (−34%). Output identical on brood, b3d and bedit.

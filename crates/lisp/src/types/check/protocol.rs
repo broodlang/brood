@@ -255,7 +255,7 @@ fn spec_has_body(heap: &Heap, spec: Value) -> bool {
         return false;
     };
     let body_start = match items.get(2) {
-        Some(&Value::Keyword(k)) if value::symbol_is(k, "->") => 4,
+        Some(&Value::Keyword(k)) if crate::symbol_is!(k, "->") => 4,
         _ => 2,
     };
     items.len() > body_start
@@ -263,7 +263,7 @@ fn spec_has_body(heap: &Heap, spec: Value) -> bool {
 
 /// True when `items`' head is the symbol `name`.
 fn head_is(items: &[Value], name: &str) -> bool {
-    matches!(items.first(), Some(&Value::Sym(s)) if value::symbol_is(s, name))
+    matches!(items.first(), Some(&Value::Sym(s)) if crate::core::value::symbol_is(s, name))
 }
 
 /// The name of a symbol `Value` (and of a keyword, whose inner is a symbol), or
@@ -276,7 +276,7 @@ fn sym_name(v: Value) -> Option<String> {
 }
 
 fn is_rest_marker(v: Value) -> bool {
-    matches!(v, Value::Sym(s) if value::symbol_is(s, "&") || value::symbol_is(s, "&rest"))
+    matches!(v, Value::Sym(s) if crate::symbol_is!(s, "&") || crate::symbol_is!(s, "&rest"))
 }
 
 // ---- ability missing-impl at call sites (Slice 3) ---------------------------
@@ -310,9 +310,9 @@ fn find_op_key(heap: &Heap, form: Value) -> Option<(String, String)> {
     crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
         let items = list_items(heap, form)?;
         if let Some(&Value::Sym(h)) = items.first() {
-            let opkey_idx = if value::symbol_is(h, "%dispatch") {
+            let opkey_idx = if crate::symbol_is!(h, "%dispatch") {
                 Some(2)
-            } else if value::symbol_is(h, kw::IMPL_FOR) {
+            } else if crate::symbol_is!(h, kw::IMPL_FOR) {
                 Some(1)
             } else {
                 None
@@ -354,7 +354,7 @@ fn collect_register_impls(
             return;
         };
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, kw::REGISTER_IMPL)
+            && crate::symbol_is!(h, kw::REGISTER_IMPL)
         {
             let a = items
                 .get(1)
@@ -390,7 +390,7 @@ fn collect_derive_into(heap: &Heap, form: Value, out: &mut Vec<(String, String)>
             return;
         };
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, kw::DERIVE_INTO)
+            && crate::symbol_is!(h, kw::DERIVE_INTO)
         {
             let a = items
                 .get(1)
@@ -773,7 +773,7 @@ fn spec_ret_form(heap: &Heap, spec: Value) -> Option<Value> {
     let items = list_items(heap, spec)?;
     let arrow = items
         .iter()
-        .position(|&v| matches!(v, Value::Keyword(k) if value::symbol_is(k, "->")))?;
+        .position(|&v| matches!(v, Value::Keyword(k) if crate::symbol_is!(k, "->")))?;
     items.get(arrow + 1).copied()
 }
 
@@ -823,7 +823,7 @@ fn collect_register_ability(
             return;
         };
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, kw::REGISTER_ABILITY)
+            && crate::symbol_is!(h, kw::REGISTER_ABILITY)
             && let (Some(a), Some(ops_form)) = (
                 items
                     .get(1)
@@ -866,7 +866,7 @@ fn collect_register_sealed(heap: &Heap, form: Value, out: &mut HashMap<String, V
             return;
         };
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, kw::REGISTER_SEALED)
+            && crate::symbol_is!(h, kw::REGISTER_SEALED)
             && let (Some(a), Some(&list_form)) = (
                 items
                     .get(1)
@@ -904,7 +904,7 @@ fn collect_register_ability_requires(
             return;
         };
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, kw::REGISTER_ABILITY_REQUIRES)
+            && crate::symbol_is!(h, kw::REGISTER_ABILITY_REQUIRES)
             && let (Some(a), Some(&list_form)) = (
                 items
                     .get(1)
@@ -1050,7 +1050,7 @@ fn unwrap_type_alias(heap: &Heap, form: Value) -> Option<Value> {
     let items = list_items(heap, form)?;
     match items.as_slice() {
         [Value::Sym(h), inner]
-            if value::symbol_is(*h, crate::builtins::modules::TYPE_ALIAS_MARKER) =>
+            if crate::symbol_is!(*h, crate::builtins::modules::TYPE_ALIAS_MARKER) =>
         {
             Some(*inner)
         }
@@ -1084,13 +1084,13 @@ fn collect_register_types(
         let Some(&Value::Sym(h)) = items.first() else {
             return;
         };
-        if value::symbol_is(h, "do") {
+        if crate::symbol_is!(h, "do") {
             for &it in &items[1..] {
                 collect_register_types(heap, it, file_ns, out);
             }
             return;
         }
-        if !value::symbol_is(h, "%register-type") || items.len() != 3 {
+        if !crate::symbol_is!(h, "%register-type") || items.len() != 3 {
             return;
         }
         let (Some(Value::Sym(name)), Some(ty)) = (unquote(heap, items[1]), unquote(heap, items[2]))
@@ -1115,7 +1115,7 @@ fn collect_record_registers(heap: &Heap, form: Value, out: &mut std::collections
             return;
         };
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, "%record-register")
+            && crate::symbol_is!(h, "%record-register")
             && let Some(name) = items.get(1).copied().and_then(sym_name)
         {
             out.insert(name);
@@ -1301,7 +1301,7 @@ impl DispatchFacts<'_> {
                 return;
             };
             if let Some(&Value::Sym(head)) = items.first() {
-                if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+                if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
                     return;
                 }
                 if super::walk::is_fn_head(head) {
@@ -1312,11 +1312,11 @@ impl DispatchFacts<'_> {
                     }
                     return;
                 }
-                if value::symbol_is(head, kw::LET) || value::symbol_is(head, kw::LETREC) {
+                if crate::symbol_is!(head, kw::LET) || crate::symbol_is!(head, kw::LETREC) {
                     self.walk_let(
                         heap,
                         &items,
-                        value::symbol_is(head, kw::LETREC),
+                        crate::symbol_is!(head, kw::LETREC),
                         locals,
                         out,
                     );
@@ -1453,10 +1453,10 @@ impl DispatchDefs {
                 return;
             };
             if let Some(&Value::Sym(head)) = items.first() {
-                if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+                if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
                     return;
                 }
-                if value::symbol_is(head, kw::DEF)
+                if crate::symbol_is!(head, kw::DEF)
                     && let (Some(&Value::Sym(name)), Some(&rhs)) = (items.get(1), items.get(2))
                 {
                     self.record_def(heap, form, name, rhs);
@@ -1652,15 +1652,15 @@ fn scan_single_dispatch(heap: &Heap, form: Value, info: &MultiInfo, out: &mut Ve
         let Some(&Value::Sym(head)) = items.first() else {
             return;
         };
-        if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+        if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
             return;
         }
-        if value::symbol_is(head, "%lint-allow")
-            && matches!(items.get(1), Some(&Value::Keyword(k)) if value::symbol_is(k, "single-dispatch"))
+        if crate::symbol_is!(head, "%lint-allow")
+            && matches!(items.get(1), Some(&Value::Keyword(k)) if crate::symbol_is!(k, "single-dispatch"))
         {
             return;
         }
-        if value::symbol_is(head, kw::DEF)
+        if crate::symbol_is!(head, kw::DEF)
             && let Some(&Value::Sym(name)) = items.get(1)
             && let Some(mname) = info.generic_of(name)
         {
@@ -1707,7 +1707,7 @@ fn find_multi_name(heap: &Heap, form: Value) -> Option<String> {
     crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
         let items = list_items(heap, form)?;
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, kw::MULTI_RESOLVE)
+            && crate::symbol_is!(h, kw::MULTI_RESOLVE)
             && let Some(name) = items
                 .get(1)
                 .and_then(|&v| unquote(heap, v))
@@ -1732,14 +1732,14 @@ fn collect_register_methods(
             return;
         };
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, kw::REGISTER_METHOD)
+            && crate::symbol_is!(h, kw::REGISTER_METHOD)
             && let Some(mname) = items
                 .get(1)
                 .and_then(|&v| unquote(heap, v))
                 .and_then(sym_name)
         {
             match items.get(2).copied() {
-                Some(Value::Keyword(k)) if value::symbol_is(k, "default") => {
+                Some(Value::Keyword(k)) if crate::symbol_is!(k, "default") => {
                     defaults.insert(mname);
                 }
                 Some(key) => {
@@ -1838,7 +1838,7 @@ fn read_methods_registry(
         };
         for (key, _fn) in heap.map_entries(inner_id) {
             match key {
-                Value::Keyword(k) if value::symbol_is(k, "default") => {
+                Value::Keyword(k) if crate::symbol_is!(k, "default") => {
                     defaults.insert(mname.clone());
                 }
                 Value::Vector(vid) => {
@@ -1873,7 +1873,7 @@ fn collect_register_multi(
             return;
         };
         if let Some(&Value::Sym(h)) = items.first()
-            && value::symbol_is(h, kw::REGISTER_MULTI)
+            && crate::symbol_is!(h, kw::REGISTER_MULTI)
             && let Some(mname) = items
                 .get(1)
                 .and_then(|&v| unquote(heap, v))
@@ -2004,18 +2004,18 @@ fn read_record_ids_registry(heap: &Heap, out: &mut HashSet<String>) {
 /// `+`/`-`/`*`/`/` → `num-*`, and `<`/`<=`/`>`/`>=` → `compare-to` (the antisymmetric mirror
 /// makes the direction irrelevant). `None` for a non-operator head.
 fn operator_multimethod(head: value::Symbol) -> Option<&'static str> {
-    Some(if value::symbol_is(head, "+") {
+    Some(if crate::symbol_is!(head, "+") {
         "num/add"
-    } else if value::symbol_is(head, "-") {
+    } else if crate::symbol_is!(head, "-") {
         "num/sub"
-    } else if value::symbol_is(head, "*") {
+    } else if crate::symbol_is!(head, "*") {
         "num/mul"
-    } else if value::symbol_is(head, "/") {
+    } else if crate::symbol_is!(head, "/") {
         "num/div"
-    } else if value::symbol_is(head, "<")
-        || value::symbol_is(head, "<=")
-        || value::symbol_is(head, ">")
-        || value::symbol_is(head, ">=")
+    } else if crate::symbol_is!(head, "<")
+        || crate::symbol_is!(head, "<=")
+        || crate::symbol_is!(head, ">")
+        || crate::symbol_is!(head, ">=")
     {
         "compare-to"
     } else {

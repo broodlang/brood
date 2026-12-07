@@ -335,7 +335,7 @@ fn form_mentions_rec(heap: &Heap, form: Value) -> bool {
     match form {
         Value::Pair(_) => match list_items(heap, form) {
             Some(items) => {
-                matches!(items.first(), Some(&Value::Sym(h)) if value::symbol_is(h, "rec"))
+                matches!(items.first(), Some(&Value::Sym(h)) if crate::symbol_is!(h, "rec"))
                     || items.iter().any(|&it| form_mentions_rec(heap, it))
             }
             None => false,
@@ -648,7 +648,7 @@ pub(super) fn base_ty(name: &str) -> Option<Ty> {
 fn parse_range(lo: Value, hi: Value) -> Option<crate::types::Range> {
     let end = |v: Value| match v {
         Value::Int(n) => Some(Some(n)),
-        Value::Sym(s) if value::symbol_is(s, "_") => Some(None),
+        Value::Sym(s) if crate::symbol_is!(s, "_") => Some(None),
         _ => None,
     };
     let r = crate::types::Range::new(end(lo)?, end(hi)?);
@@ -739,23 +739,23 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // (ADR-350): it is `nil | list<E>`, which is what the runtime contract has
             // always accepted (`list?` holds of `nil`) — so a declared `(list
             // string)` parameter narrowed by `(empty? xs)` is not a dead clause.
-            if value::symbol_is(head, "list") && items.len() == 2 {
+            if crate::symbol_is!(head, "list") && items.len() == 2 {
                 return Some(Ty::list_of(parse_type(heap, items[1])?).union(Ty::of(Tag::Nil)));
             }
             // (list T U …) — two or more positions: a fixed-arity positional LIST shape,
             // the list sibling of `(tuple …)`. One type is the uniform list
             // above; a shape of one position has no spelling, and needs none.
-            if value::symbol_is(head, "list") && items.len() > 2 {
+            if crate::symbol_is!(head, "list") && items.len() > 2 {
                 let mut elems = Vec::with_capacity(items.len() - 1);
                 for &it in &items[1..] {
                     elems.push(parse_type(heap, it)?);
                 }
                 return Some(Ty::list_shape_of(elems));
             }
-            if value::symbol_is(head, "vector") && items.len() == 2 {
+            if crate::symbol_is!(head, "vector") && items.len() == 2 {
                 return Some(Ty::vector_of(parse_type(heap, items[1])?));
             }
-            if value::symbol_is(head, "set") && items.len() == 2 {
+            if crate::symbol_is!(head, "set") && items.len() == 2 {
                 return Some(Ty::set_of(parse_type(heap, items[1])?));
             }
             // (seqable E) — a SEQUENCE of `E`, whichever shape it is built as: `nil |
@@ -765,11 +765,11 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // are in bare `seqable` and NOT here: their element types are fixed by the
             // kind (`[k v]` entries, octets), so neither is a collection of an arbitrary
             // `E`. See `Ty::seqable_of`.
-            if value::symbol_is(head, "seqable") && items.len() == 2 {
+            if crate::symbol_is!(head, "seqable") && items.len() == 2 {
                 return Some(Ty::seqable_of(parse_type(heap, items[1])?));
             }
             // (or A B …) — a union.
-            if value::symbol_is(head, "or") && items.len() >= 2 {
+            if crate::symbol_is!(head, "or") && items.len() >= 2 {
                 let mut acc: Option<Ty> = None;
                 for &it in &items[1..] {
                     let t = parse_type(heap, it)?;
@@ -783,7 +783,7 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // (and A B …) — an intersection.  Ty::intersect is already
             // well-tested set intersection; no new Ty variant needed.
             // A bare (and) with no args is Ty::ANY (vacuously true).
-            if value::symbol_is(head, "and") {
+            if crate::symbol_is!(head, "and") {
                 if items.len() == 1 {
                     return Some(Ty::ANY);
                 }
@@ -806,12 +806,12 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // Exact on the flat tag lattice; a complement of a *refined* type widens
             // to that tag (see `Ty::negate`), which over-approximates — sound, and it
             // can only ever suppress a warning.
-            if value::symbol_is(head, "not") && items.len() == 2 {
+            if crate::symbol_is!(head, "not") && items.len() == 2 {
                 return Some(parse_type(heap, items[1])?.negate());
             }
             // (map K V) — key/value typed map.  Full refinement: produce Ty::map_of
             // so the checker can derive `get`/`keys`/`vals`/`assoc` result types.
-            if value::symbol_is(head, "map") && items.len() == 3 {
+            if crate::symbol_is!(head, "map") && items.len() == 3 {
                 let k = parse_type(heap, items[1])?;
                 let v = parse_type(heap, items[2])?;
                 return Some(Ty::map_of(k, v));
@@ -821,7 +821,7 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // tuple, so no minimum-length check — unlike `(list E)`/
             // `(vector E)`, which take exactly one element type, every
             // remaining item here is its own position's type.
-            if value::symbol_is(head, "tuple") {
+            if crate::symbol_is!(head, "tuple") {
                 let mut elems = Vec::with_capacity(items.len() - 1);
                 for &it in &items[1..] {
                     elems.push(parse_type(heap, it)?);
@@ -830,18 +830,18 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             }
             // `(int lo hi)` — an int within an interval, `_` for an unbounded end;
             // `(len T lo hi)` — `T` with its countable members' length within one (ADR-350).
-            if value::symbol_is(head, "int") && items.len() == 3 {
+            if crate::symbol_is!(head, "int") && items.len() == 3 {
                 let range = parse_range(items[1], items[2])?;
                 return Some(Ty::int_in(range));
             }
-            if value::symbol_is(head, "len") && items.len() == 4 {
+            if crate::symbol_is!(head, "len") && items.len() == 4 {
                 let inner = parse_type(heap, items[1])?;
                 let range = parse_range(items[2], items[3])?;
                 return Some(inner.with_len(range));
             }
             // `(rec X body)` — a recursive type (ADR-349): `X` inside `body` is the whole.
             // `(rec json (or nil bool number string (vector json) (map string json)))`.
-            if value::symbol_is(head, "rec") && items.len() == 3 {
+            if crate::symbol_is!(head, "rec") && items.len() == 3 {
                 let Value::Sym(name) = items[1] else {
                     return None;
                 };
@@ -861,13 +861,13 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // `Ty::record_of` carries the full field map so the checker can
             // derive `get`'s exact per-field result type (see
             // docs/type-records.md).
-            if value::symbol_is(head, "record") {
+            if crate::symbol_is!(head, "record") {
                 let mut rest = &items[1..];
                 // `(record &open :a int)` — the leading marker makes the shape OPEN: a
                 // value may carry keys it does not declare. Without it a record is
                 // **closed** (ADR-264), which is what makes it say what a value is *not*.
                 let open = matches!(rest.first(), Some(&Value::Sym(m))
-                    if value::symbol_is(m, "&open"));
+                    if crate::symbol_is!(m, "&open"));
                 if open {
                     rest = &rest[1..];
                 }
@@ -1048,7 +1048,7 @@ pub(super) fn type_expr_problem(heap: &Heap, form: Value) -> Option<String> {
                 // `(record [&open] :k T …)` — the keys are keywords, only the values
                 // are types.
                 let body = match items.get(1) {
-                    Some(&Value::Sym(m)) if value::symbol_is(m, "&open") => &items[2..],
+                    Some(&Value::Sym(m)) if crate::symbol_is!(m, "&open") => &items[2..],
                     _ => &items[1..],
                 };
                 if body.len() % 2 != 0 {
@@ -1102,7 +1102,7 @@ pub(super) fn type_expr_problem(heap: &Heap, form: Value) -> Option<String> {
 /// type, and not an error either.
 fn is_param_marker(v: Value) -> bool {
     matches!(v, Value::Sym(s)
-        if value::symbol_is(s, "&") || value::symbol_is(s, "&optional"))
+        if crate::symbol_is!(s, "&") || crate::symbol_is!(s, "&optional"))
 }
 
 /// If a field type is wrapped `(optional T)`, peel it to `Some(T)`; anything
@@ -1111,7 +1111,7 @@ fn is_param_marker(v: Value) -> bool {
 fn unwrap_optional(heap: &Heap, form: Value) -> Option<Value> {
     let items = list_items(heap, form)?;
     if let [Value::Sym(h), inner] = items[..]
-        && value::symbol_is(h, "optional")
+        && crate::symbol_is!(h, "optional")
     {
         return Some(inner);
     }
@@ -1119,7 +1119,7 @@ fn unwrap_optional(heap: &Heap, form: Value) -> Option<Value> {
 }
 
 fn is_arrow_marker(v: Value) -> bool {
-    matches!(v, Value::Sym(s) if value::symbol_is(s, "->"))
+    matches!(v, Value::Sym(s) if crate::symbol_is!(s, "->"))
 }
 
 /// Parse the items of an arrow type-expr (the `->` at index `pos`) to a [`Sig`]:
@@ -1148,10 +1148,10 @@ fn parse_arrow(heap: &Heap, items: &[Value], pos: usize) -> Option<Sig> {
     let params_region = &items[..pos];
     let amp = params_region
         .iter()
-        .position(|v| matches!(v, Value::Sym(s) if value::symbol_is(*s, "&")));
+        .position(|v| matches!(v, Value::Sym(s) if crate::symbol_is!(*s, "&")));
     let amp_opt = params_region
         .iter()
-        .position(|v| matches!(v, Value::Sym(s) if value::symbol_is(*s, "&optional")));
+        .position(|v| matches!(v, Value::Sym(s) if crate::symbol_is!(*s, "&optional")));
 
     // `&` before `&optional` is a malformed order (rest must trail everything).
     if let (Some(a), Some(o)) = (amp, amp_opt)
@@ -1203,7 +1203,7 @@ fn parse_arrow(heap: &Heap, items: &[Value], pos: usize) -> Option<Sig> {
 fn guard_ret(heap: &Heap, form: Value) -> Option<Ty> {
     let items = list_items(heap, form)?;
     match items.as_slice() {
-        [Value::Sym(h), inner] if value::symbol_is(*h, "is") => parse_type(heap, *inner),
+        [Value::Sym(h), inner] if crate::symbol_is!(*h, "is") => parse_type(heap, *inner),
         _ => None,
     }
 }
@@ -1248,29 +1248,29 @@ fn parse_type_term(heap: &Heap, form: Value, vars: &mut HashMap<String, u32>) ->
             let Value::Sym(head) = *items.first()? else {
                 return None;
             };
-            if value::symbol_is(head, "list") && items.len() == 2 {
+            if crate::symbol_is!(head, "list") && items.len() == 2 {
                 let inner = parse_type_term(heap, items[1], vars)?;
                 return Some(SigTerm::ListOf(Box::new(inner)));
             }
-            if value::symbol_is(head, "vector") && items.len() == 2 {
+            if crate::symbol_is!(head, "vector") && items.len() == 2 {
                 let inner = parse_type_term(heap, items[1], vars)?;
                 return Some(SigTerm::VectorOf(Box::new(inner)));
             }
-            if value::symbol_is(head, "set") && items.len() == 2 {
+            if crate::symbol_is!(head, "set") && items.len() == 2 {
                 let inner = parse_type_term(heap, items[1], vars)?;
                 return Some(SigTerm::SetOf(Box::new(inner)));
             }
-            if value::symbol_is(head, "seqable") && items.len() == 2 {
+            if crate::symbol_is!(head, "seqable") && items.len() == 2 {
                 let inner = parse_type_term(heap, items[1], vars)?;
                 return Some(SigTerm::SeqableOf(Box::new(inner)));
             }
             // `(record [&open] :k T …)` with a `?var` in some field: the same grammar
             // `parse_type` accepts, each field parsed as a term. With no variable anywhere
             // it is the concrete shape, exactly as before.
-            if value::symbol_is(head, "record") {
+            if crate::symbol_is!(head, "record") {
                 let mut rest = &items[1..];
                 let open = matches!(rest.first(), Some(&Value::Sym(m))
-                    if value::symbol_is(m, "&open"));
+                    if crate::symbol_is!(m, "&open"));
                 if open {
                     rest = &rest[1..];
                 }
@@ -1298,7 +1298,7 @@ fn parse_type_term(heap: &Heap, form: Value, vars: &mut HashMap<String, u32>) ->
             }
             // `(or …)` / `(and …)` with a variable inside: each alternative a term. Without
             // one, the concrete type as before.
-            if value::symbol_is(head, "or") || value::symbol_is(head, "and") {
+            if crate::symbol_is!(head, "or") || crate::symbol_is!(head, "and") {
                 let mut parts = Vec::with_capacity(items.len() - 1);
                 let mut any_var = false;
                 for &it in &items[1..] {
@@ -1307,7 +1307,7 @@ fn parse_type_term(heap: &Heap, form: Value, vars: &mut HashMap<String, u32>) ->
                     parts.push(t);
                 }
                 if any_var {
-                    return Some(if value::symbol_is(head, "or") {
+                    return Some(if crate::symbol_is!(head, "or") {
                         SigTerm::Or(parts)
                     } else {
                         SigTerm::And(parts)
@@ -1337,7 +1337,7 @@ fn parse_arrow_with_vars(
     let ret = parse_type_term(heap, items[pos + 1], vars)?;
     let amp = items[..pos]
         .iter()
-        .position(|v| matches!(v, Value::Sym(s) if value::symbol_is(*s, "&")));
+        .position(|v| matches!(v, Value::Sym(s) if crate::symbol_is!(*s, "&")));
     let (params, rest) = if let Some(apos) = amp {
         if apos + 2 != pos {
             return None;
@@ -1397,7 +1397,7 @@ pub(super) fn arrow_ret_is_open(heap: &Heap, form: Value) -> bool {
         return false;
     };
     matches!(items.as_slice(), [.., Value::Sym(arrow), Value::Sym(ret)]
-        if value::symbol_is(*arrow, "->") && value::symbol_is(*ret, "_"))
+        if crate::symbol_is!(*arrow, "->") && crate::symbol_is!(*ret, "_"))
 }
 
 pub(super) fn sig_decl_head(
@@ -1408,7 +1408,7 @@ pub(super) fn sig_decl_head(
     let Some(&Value::Sym(head)) = items.first() else {
         return None;
     };
-    if !value::symbol_is(head, "sig") && !value::symbol_is(head, "sig!") {
+    if !crate::symbol_is!(head, "sig") && !crate::symbol_is!(head, "sig!") {
         return None;
     }
     let Some(&Value::Sym(name)) = items.get(1) else {

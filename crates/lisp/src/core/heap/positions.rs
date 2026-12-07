@@ -637,7 +637,7 @@ impl Heap {
         let ValueRef::Sym(head) = self.car(p).unpack() else {
             return;
         };
-        if !crate::core::value::symbol_is(head, kw::DO) {
+        if !crate::symbol_is!(head, kw::DO) {
             return;
         }
         let mut rest = self.cdr(p);
@@ -657,11 +657,11 @@ impl Heap {
         let ValueRef::Sym(head) = self.car(p).unpack() else {
             return None;
         };
-        if !(crate::core::value::symbol_is(head, kw::DEF)
-            || crate::core::value::symbol_is(head, kw::DEF_PRIVATE)
-            || crate::core::value::symbol_is(head, kw::DEFN)
-            || crate::core::value::symbol_is(head, kw::DEFN_PRIVATE)
-            || crate::core::value::symbol_is(head, kw::DEFMACRO))
+        if !(crate::symbol_is!(head, kw::DEF)
+            || crate::symbol_is!(head, kw::DEF_PRIVATE)
+            || crate::symbol_is!(head, kw::DEFN)
+            || crate::symbol_is!(head, kw::DEFN_PRIVATE)
+            || crate::symbol_is!(head, kw::DEFMACRO))
         {
             return None;
         }

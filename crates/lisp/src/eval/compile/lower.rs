@@ -432,7 +432,7 @@ pub(crate) fn compile_binding(heap: &Heap, items: &[Value], scope: &mut Scope) -
     // binding runs (a `defdyn` may come later), exactly as the native checks it.
     let quoted = heap.list_to_vec(items[1]).ok()?;
     if quoted.len() != 2
-        || !matches!(quoted[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::QUOTE))
+        || !matches!(quoted[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::QUOTE))
     {
         return None;
     }
@@ -447,7 +447,7 @@ pub(crate) fn compile_binding(heap: &Heap, items: &[Value], scope: &mut Scope) -
         .collect::<Option<_>>()?;
     let thunk_items = heap.list_to_vec(items[3]).ok()?;
     if thunk_items.len() < 2
-        || !matches!(thunk_items[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::FN))
+        || !matches!(thunk_items[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::FN))
         || !heap.list_to_vec(thunk_items[1]).ok()?.is_empty()
     {
         return None;
@@ -470,10 +470,10 @@ pub(crate) fn compile_try_catch(heap: &Heap, items: &[Value], scope: &mut Scope)
     if thunk_items.len() < 2 || handler_items.len() < 2 {
         return None;
     }
-    if !matches!(thunk_items[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::FN)) {
+    if !matches!(thunk_items[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::FN)) {
         return None;
     }
-    if !matches!(handler_items[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::FN)) {
+    if !matches!(handler_items[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::FN)) {
         return None;
     }
     let thunk_params = heap.list_to_vec(thunk_items[1]).ok()?;
@@ -593,7 +593,7 @@ pub(crate) fn is_fn_form(heap: &Heap, form: Value) -> bool {
     if let ValueRef::Pair(p) = form.unpack()
         && let ValueRef::Sym(h) = heap.pair(p).0.unpack()
     {
-        return value::symbol_is(h, kw::FN)
+        return crate::symbol_is!(h, kw::FN)
             || crate::eval::macros::typed_fn_lambda(heap, form).is_some();
     }
     false
@@ -696,7 +696,7 @@ pub(crate) fn resolve_prim(heap: &Heap, h: Symbol) -> Option<(PrimOp, [usize; 2]
     // The op inlines only a present, non-nil value; everything else defers to the real
     // `get`, which keeps the set / string / integer-index branches and `%lookup-miss` in
     // Brood. See [`PrimOp::MapGet`].
-    if value::symbol_is(h, "get") {
+    if crate::symbol_is!(h, "get") {
         // `BROOD_NO_MAPGET` opts out.
         if !crate::diagnostics::debug_flags::map_get_lowering() {
             return None;
@@ -710,7 +710,7 @@ pub(crate) fn resolve_prim(heap: &Heap, h: Symbol) -> Option<(PrimOp, [usize; 2]
     }
     // A compiled keyword call `(:k m)` (see `compile_keyword_call`): the same probe as `get`,
     // with the keyword's own fallback. Accepted while `%keyword-get` is the kernel native.
-    if value::symbol_is(h, "%keyword-get") {
+    if crate::symbol_is!(h, "%keyword-get") {
         if !crate::diagnostics::debug_flags::map_get_lowering() {
             return None;
         }
@@ -719,7 +719,7 @@ pub(crate) fn resolve_prim(heap: &Heap, h: Symbol) -> Option<(PrimOp, [usize; 2]
             _ => None,
         };
     }
-    if value::symbol_is(h, "nth") {
+    if crate::symbol_is!(h, "nth") {
         return match v.unpack() {
             ValueRef::Fn(id) if id.region() == crate::core::value::PRELUDE => {
                 Some((PrimOp::VectorRef, [0, 1]))
@@ -874,7 +874,7 @@ pub(crate) fn resolve_prim1(heap: &Heap, h: Symbol) -> Option<PrimOp1> {
     // The canonical prelude `count`, by head and region exactly as `nth` is in
     // `resolve_prim`: a user `(def count …)` is not the PRELUDE closure, so the inline
     // drops, and the epoch guard on `Inst::Prim1` re-validates after any redefinition.
-    if value::symbol_is(h, "count") {
+    if crate::symbol_is!(h, "count") {
         return match heap.env_get(heap.global(), h)?.unpack() {
             ValueRef::Fn(id) if id.region() == crate::core::value::PRELUDE => Some(PrimOp1::Count),
             _ => None,
@@ -945,7 +945,7 @@ fn head_is_native(heap: &Heap, h: Symbol, name: &str) -> bool {
 /// A head whose name is `sqrt` or ends in `/sqrt` — the only heads for which the structural
 /// sqrt-wrapper probe below is worth running. Keeps the probe off every other 1-ary call.
 pub(crate) fn symbol_is_sqrt(h: Symbol) -> bool {
-    value::symbol_is(h, "sqrt") || value::symbol_name_ref(h).ends_with("/sqrt")
+    crate::symbol_is!(h, "sqrt") || value::symbol_name_ref(h).ends_with("/sqrt")
 }
 
 /// Destructure a call form `(head a b …)` into `(head-symbol, [a b …])`, or `None` if it is not
@@ -981,7 +981,7 @@ pub(crate) fn is_zero_guard(heap: &Heap, form: Value, p: Symbol, op: &str) -> bo
     let Some((h, args)) = call_parts(heap, form) else {
         return false;
     };
-    if !value::symbol_is(h, op) || args.len() != 2 {
+    if !crate::core::value::symbol_is(h, op) || args.len() != 2 {
         return false;
     }
     let canonical = matches!(
@@ -999,7 +999,7 @@ pub(crate) fn is_f64_sqrt_call(heap: &Heap, form: Value, p: Symbol) -> bool {
     let Some((h, args)) = call_parts(heap, form) else {
         return false;
     };
-    if !value::symbol_is(h, "%f64-sqrt") || args.len() != 1 {
+    if !crate::symbol_is!(h, "%f64-sqrt") || args.len() != 1 {
         return false;
     }
     let is_native = matches!(
@@ -1032,7 +1032,7 @@ pub(crate) fn is_canonical_sqrt_wrapper(heap: &Heap, id: ClosureId) -> bool {
     let Some((h_outer, outer)) = call_parts(heap, arm.body[0]) else {
         return false;
     };
-    if !value::symbol_is(h_outer, "if")
+    if !crate::symbol_is!(h_outer, "if")
         || outer.len() != 3
         || !is_zero_guard(heap, outer[0], p, "<")
     {
@@ -1045,7 +1045,7 @@ pub(crate) fn is_canonical_sqrt_wrapper(heap: &Heap, id: ClosureId) -> bool {
     // The zero branch must be the literal `0.0`: the inline answers a float zero itself
     // (`+0.0` for either sign of zero), so a function's hot path that roots an exact zero
     // does not deopt, and that is only the wrapper's answer if the wrapper says `0.0` there.
-    value::symbol_is(h_inner, "if")
+    crate::symbol_is!(h_inner, "if")
         && inner.len() == 3
         && is_zero_guard(heap, inner[0], p, "<=")
         && matches!(inner[1].unpack(), ValueRef::Float(zero) if zero.to_bits() == 0)
@@ -1155,7 +1155,7 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                 }
             }
             if let ValueRef::Sym(h) = head.unpack() {
-                if value::symbol_is(h, kw::IF) {
+                if crate::symbol_is!(h, kw::IF) {
                     // (if cond then) or (if cond then else)
                     if items.len() != 3 && items.len() != 4 {
                         return None;
@@ -1182,10 +1182,10 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                     }
                     return Some(Node::If(Box::new(cond), Box::new(then), Box::new(els)));
                 }
-                if value::symbol_is(h, kw::DO) {
+                if crate::symbol_is!(h, kw::DO) {
                     return compile_body(heap, &items[1..], scope, tail);
                 }
-                if value::symbol_is(h, kw::QUOTE) {
+                if crate::symbol_is!(h, kw::QUOTE) {
                     // Quoted data → one immovable `Const` (`const_node` promotes the
                     // datum into the shared RUNTIME region). Unblocks any body that
                     // quotes data — notably %match's no-match arm,
@@ -1202,15 +1202,15 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                     return Some(const_node(heap, items[1]));
                 }
                 // `let` is sequential; `letrec` pre-allocates all slots.
-                if value::symbol_is(h, kw::LET) {
+                if crate::symbol_is!(h, kw::LET) {
                     return compile_let(heap, &items, scope, tail, false);
                 }
-                if value::symbol_is(h, kw::LETREC) {
+                if crate::symbol_is!(h, kw::LETREC) {
                     return compile_let(heap, &items, scope, tail, true);
                 }
                 // `(fn …)` inside a compiled body (Stage 2c): build a closure
                 // capturing a flat snapshot of the enclosing lexicals.
-                if value::symbol_is(h, kw::FN) {
+                if crate::symbol_is!(h, kw::FN) {
                     return compile_make_closure(heap, form, scope);
                 }
                 // `(%typed-fn 'SIG (fn …))` — an anonymous `fn` with typed parameters. The
@@ -1223,7 +1223,7 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                 }
                 // `(%try (fn () body…) (fn (e) handler…))` — inline try/catch:
                 // run body and handler in the current frame without closure allocation.
-                if value::symbol_is(h, kw::TRY_PRIM)
+                if crate::symbol_is!(h, kw::TRY_PRIM)
                     && let Some(node) = compile_try_catch(heap, &items, scope)
                 {
                     return Some(node);
@@ -1245,7 +1245,8 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                 // intrinsic; anything else falls through to the builtin (tree-walker path).
                 #[cfg(feature = "dev-tools")]
                 if items.len() == 1
-                    && (value::symbol_is(h, kw::SCOPE_PRIM) || value::symbol_is(h, kw::LOCALS_PRIM))
+                    && (crate::symbol_is!(h, kw::SCOPE_PRIM)
+                        || crate::symbol_is!(h, kw::LOCALS_PRIM))
                 {
                     return Some(compile_scope_map(heap, scope));
                 }
@@ -1292,7 +1293,7 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                 // one it names for good, and a module that defines its own `vector` has every
                 // bare use qualified to it (`m/vector`), which this does not match. Capped at
                 // the JIT's `MakeVector` limit, past which a call keeps the arm admissible.
-                if value::symbol_is(h, "vector")
+                if crate::symbol_is!(h, "vector")
                     && (2..=33).contains(&items.len())
                     && scope.lookup(h).is_none()
                     && head_is_native(heap, h, "vector")

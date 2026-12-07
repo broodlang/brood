@@ -17,8 +17,8 @@ fn defn_clauses(heap: &Heap, form: Value) -> Option<(Symbol, Vec<Value>)> {
     let Some(&Value::Sym(head)) = items.first() else {
         return None;
     };
-    if !value::symbol_is(head, crate::core::keywords::DEFN)
-        && !value::symbol_is(head, crate::core::keywords::DEFN_PRIVATE)
+    if !crate::symbol_is!(head, crate::core::keywords::DEFN)
+        && !crate::symbol_is!(head, crate::core::keywords::DEFN_PRIVATE)
     {
         return None;
     }
@@ -57,9 +57,9 @@ fn record_fn_literal_clauses(heap: &Heap, form: Value, ctx: &mut Ctx) {
                     continue;
                 };
                 if let Some(&Value::Sym(head)) = items.first() {
-                    if value::symbol_is(head, kw::QUOTE)
-                        || value::symbol_is(head, kw::QUASIQUOTE)
-                        || value::symbol_is(head, kw::COMMENT)
+                    if crate::symbol_is!(head, kw::QUOTE)
+                        || crate::symbol_is!(head, kw::QUASIQUOTE)
+                        || crate::symbol_is!(head, kw::COMMENT)
                     {
                         continue;
                     }
@@ -126,7 +126,11 @@ fn pattern_fn_literal(
     // Plain single-clause style with a destructuring parameter: `(fn ([k v]) body…)`.
     let plist = *forms.first()?;
     let heads = match plist {
-        Value::Vector(id) => heap.vector(id).to_vec(),
+        Value::Vector(id) => heap
+            .vector(id)
+            .iter()
+            .copied()
+            .collect::<crate::types::check::walk::ListItems>(),
         Value::Nil | Value::Pair(_) => list_items(heap, plist)?,
         _ => return None,
     };
@@ -136,7 +140,7 @@ fn pattern_fn_literal(
     let tail = *forms.get(1..)?.last()?;
     let key = format!("({})", print(plist));
     let printed = format!("{} {}", print(plist), print(tail));
-    Some((key, vec![(heads, tail)], printed))
+    Some((key, vec![(heads.into_vec(), tail)], printed))
 }
 
 /// The most rounds the joint fixpoint of caller-derived parameters and returns runs

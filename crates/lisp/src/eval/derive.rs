@@ -610,7 +610,7 @@ fn ensure_required(heap: &mut Heap, env: EnvId, module: Symbol) -> LispResult {
     match loaded {
         // The claim went to another process and this load was armed to hand off
         // (`parkable_miss`): nothing loaded, and the caller makes the wait a frame.
-        Ok(Value::Keyword(k)) if value::symbol_is(k, "%hand-off") => {
+        Ok(Value::Keyword(k)) if crate::symbol_is!(k, "%hand-off") => {
             HANDED_OFF.with(|handed| handed.set(true));
             Ok(Value::nil())
         }

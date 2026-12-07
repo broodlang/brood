@@ -1453,7 +1453,7 @@ fn sig_wrapper_items(heap: &Heap, entry: Value) -> Option<Vec<Value>> {
     }
     let items = heap.list_to_vec(entry).ok()?;
     match items.first() {
-        Some(Value::Sym(s)) if value::symbol_is(*s, SIG_PROPS_MARKER) => Some(items),
+        Some(Value::Sym(s)) if crate::symbol_is!(*s, SIG_PROPS_MARKER) => Some(items),
         _ => None,
     }
 }
