@@ -1824,8 +1824,10 @@ impl Default for Gtao {
     }
 }
 
-/// The most `:keep-off` capsules a scene takes (ADR-890).
-pub const KEEP_OFF_MOST: usize = 48;
+/// The most `:keep-off` capsules a scene takes (ADR-890): 128 since a face's guards joined a
+/// hair rig's body (41 capsules), some 20 small balls a side that hug a laughing cheek within a
+/// few millimetres; at 48 there was room for three a side, too big to follow it.
+pub const KEEP_OFF_MOST: usize = 128;
 
 /// A scene's contact shadows (`:contact-shadows`, ADR-885): every light's march through the
 /// camera's depth view toward it (ADR-818), `reach` metres long, made whether or not the scene
@@ -2093,6 +2095,118 @@ impl PhysicalCamera {
     /// frame rate.
     pub fn shutter_share(&self) -> f32 {
         self.shutter * self.frame_rate
+    }
+}
+
+/// A scene's auto exposure (`:auto-exposure`, ADR-905): the eye's adaptation to the light it sees,
+/// as Unreal's and HDRP's histogram metering gives it. Each frame the picture's levels (log₂ of
+/// each pixel's luminance) are counted into a histogram, the darkest `low` and brightest `1 −
+/// high` shares of it left out, and the rest averaged; the exposure that shows that average at
+/// middle grey (0.18), `compensation` stops brighter, held to `min` … `max` EV100, is what the
+/// picture adapts toward: by 1 − e^(−rate × time step) a frame, `brighter` the rate when the scene
+/// got brighter and `darker` when it got darker (both a second). The first frame snaps to it, as
+/// does an accumulated still. It multiplies the light after `exposure` and the physical camera's
+/// (which stay its pre-exposure, keeping bright light in the light target's range), before the
+/// local exposure and the curve. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoExposure {
+    pub compensation: f32,
+    pub min: f32,
+    pub max: f32,
+    pub low: f32,
+    pub high: f32,
+    pub brighter: f32,
+    pub darker: f32,
+}
+
+impl Default for AutoExposure {
+    /// `:auto-exposure true`: metered to middle grey over the middle 80 % of the picture's light,
+    /// EV100 −10 … 20 (no limit a room or a sunny street reaches), adapting to brighter light at 3
+    /// a second and to darker at 1, as Unreal's defaults
+    fn default() -> AutoExposure {
+        AutoExposure {
+            compensation: 0.0,
+            min: -10.0,
+            max: 20.0,
+            low: 0.1,
+            high: 0.9,
+            brighter: 3.0,
+            darker: 1.0,
+        }
+    }
+}
+
+/// A scene's film grain (`:film-grain`, ADR-906): the displayed light moved by a noise of mean 0
+/// whose standard deviation is `intensity` of it (0 … 1), less in the highlights by `response` ×
+/// its luminance (0 … 1: 1 none in white), one noise a cell of `size` pixels (1 … 8), new every
+/// frame. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilmGrain {
+    pub intensity: f32,
+    pub response: f32,
+    pub size: f32,
+}
+
+impl Default for FilmGrain {
+    /// `:film-grain true`: a fine grain, 5 % of the light, fading by four fifths toward white
+    fn default() -> FilmGrain {
+        FilmGrain {
+            intensity: 0.05,
+            response: 0.8,
+            size: 1.0,
+        }
+    }
+}
+
+/// A scene's chromatic aberration (`:chromatic-aberration`, ADR-906): a lens's lateral colour,
+/// red drawn larger and blue smaller about the picture's middle, each moved `intensity` pixels at
+/// a corner (0 … 32), in proportion to the distance from the middle. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChromaticAberration {
+    pub intensity: f32,
+}
+
+impl Default for ChromaticAberration {
+    /// `:chromatic-aberration true`: 2 pixels at a corner
+    fn default() -> ChromaticAberration {
+        ChromaticAberration { intensity: 2.0 }
+    }
+}
+
+/// A scene's vignette (`:vignette`, ADR-906): the light falling off toward the picture's edge
+/// as a lens's natural vignetting does, by cos⁴ of the angle whose tangent is `intensity` (0 … 4)
+/// times the distance from the middle over half the diagonal. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vignette {
+    pub intensity: f32,
+}
+
+impl Default for Vignette {
+    /// `:vignette true`: the corners at 1 / 1.36², about 0.54 of the middle
+    fn default() -> Vignette {
+        Vignette { intensity: 0.6 }
+    }
+}
+
+/// A scene's lens flare (`:lens-flare`, ADR-906): the bloom's glow (`:bloom`'s, or a chain made
+/// at its defaults and not itself added) reflected through the picture's middle as `ghosts`
+/// (0 … 8) tinted ghosts and read round a ring as a halo by `halo` (0 … 4), the whole added to
+/// the light by `intensity` (0 … 4) before it is toned. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensFlare {
+    pub intensity: f32,
+    pub ghosts: u32,
+    pub halo: f32,
+}
+
+impl Default for LensFlare {
+    /// `:lens-flare true`: four ghosts and a halo at half their strength, a fifth of the glow
+    fn default() -> LensFlare {
+        LensFlare {
+            intensity: 0.2,
+            ghosts: 4,
+            halo: 0.5,
+        }
     }
 }
 
@@ -2598,6 +2712,16 @@ pub struct Scene {
     /// Its physical camera, if any (`:physical-camera`, ADR-904): its exposure multiplies
     /// `exposure` ([`Scene::light_exposure`]). The GPU painter's and the path tracer's.
     pub physical_camera: Option<PhysicalCamera>,
+    /// The picture's exposure adapted to the light it shows, if any (`:auto-exposure`, ADR-905),
+    /// after `exposure` and the physical camera's. The GPU painter's alone.
+    pub auto_exposure: Option<AutoExposure>,
+    /// The film's grain, the lens's chromatic aberration, vignette and flare, each if any
+    /// (`:film-grain`, `:chromatic-aberration`, `:vignette`, `:lens-flare`, ADR-906). The GPU
+    /// painter's alone.
+    pub film_grain: Option<FilmGrain>,
+    pub chromatic_aberration: Option<ChromaticAberration>,
+    pub vignette: Option<Vignette>,
+    pub lens_flare: Option<LensFlare>,
     /// Each pixel's exposure moved by the light round it (`:local-exposure`, ADR-857), or none:
     /// every pixel at `exposure`. The GPU painter's alone.
     pub local_exposure: Option<LocalExposure>,
@@ -2611,6 +2735,11 @@ pub struct Scene {
     /// the soft shadows' taps and moves the picture by a part of a pixel, so the grain and the
     /// edges settle; 1 draws it once, as before. The GPU painter's alone.
     pub accumulate: u32,
+    /// The picture's first after a cut (`:cut`, ADR-907): what its target kept from the frames
+    /// before (the temporal history, the light the screen-space reflections and global
+    /// illumination read, the auto exposure's adapted state) is not used, as on a scene's first
+    /// frame. The GPU painter's alone; false by default.
+    pub cut: bool,
     /// Its skin's diffuse light scattered across the screen by the skin profile (`:subsurface`,
     /// ADR-870), in place of the table by curvature (ADR-794) and the diffuse normals by colour
     /// (ADR-863): what those leave sharp, a shadow's edge on skin, softened and reddened. The GPU
@@ -7576,10 +7705,16 @@ mod tests {
             environment: None,
             exposure: 1.0,
             physical_camera: None,
+            auto_exposure: None,
+            film_grain: None,
+            chromatic_aberration: None,
+            vignette: None,
+            lens_flare: None,
             local_exposure: None,
             bloom: None,
             show: 0,
             accumulate: 1,
+            cut: false,
             subsurface: false,
             temporal: false,
             temporal_scale: 1.0,

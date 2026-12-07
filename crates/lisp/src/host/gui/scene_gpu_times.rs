@@ -33,6 +33,8 @@ pub struct SceneGpuSample {
     pub depth_of_field_us: f64,
     /// The motion blur's passes (ADR-903), over every scene timed.
     pub motion_blur_us: f64,
+    /// The auto exposure's histogram and adaptation (ADR-905), over every scene timed.
+    pub auto_exposure_us: f64,
     /// How many scenes were timed (at most `gpu::scene_timer::TIMED_SCENES`).
     pub scenes: u32,
 }
@@ -70,6 +72,7 @@ mod tests {
                 environment_us: 0.0,
                 depth_of_field_us: 0.0,
                 motion_blur_us: 0.0,
+                auto_exposure_us: 0.0,
                 scenes: 1,
             });
         }

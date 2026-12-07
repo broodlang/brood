@@ -40,8 +40,9 @@ const HAIR_PYRAMID_SIDE: u32 = HAIR_OPACITY_SIDE / 2;
 const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The `SceneU` uniform (each shadow view says where its map is kept, ADR-800, and where its hair
 /// can be, ADR-827; its `:keep-off` capsules last, ADR-890), padded to
-/// the dynamic-offset alignment (6400 since the fog's grid, ADR-900).
-pub(super) const SCENE_BYTES: u64 = 6400;
+/// the dynamic-offset alignment (6400 since the fog's grid, ADR-900; 8960 since a scene takes
+/// 128 capsules, `KEEP_OFF_MOST`).
+pub(super) const SCENE_BYTES: u64 = 8960;
 /// The most `:keep-off` capsules a scene's strands are kept out of (ADR-890; `SceneU::keep_off`).
 pub(super) const KEEP_OFF_MOST: usize = crate::host::gui::mesh::KEEP_OFF_MOST;
 /// The `DrawU` uniform (560 bytes since a `:fibres` surface's dye, ADR-880; past the 512 it had
@@ -440,6 +441,9 @@ pub(super) struct SceneTarget {
     /// Its motion blur's streaks and picture (ADR-903), while it has `:motion-blur` and its motion
     /// is drawn, at its picture's size.
     motion_blur: Option<super::motion_blur::MotionBlurTarget>,
+    /// Its auto exposure's histogram and adapted state (ADR-905), while it has `:auto-exposure`,
+    /// at its picture's size.
+    auto_exposure: Option<super::auto_exposure::AutoExposureTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -802,6 +806,14 @@ pub(super) struct MeshGpu {
     depth_of_field_pipelines: Option<super::depth_of_field::DepthOfFieldPipelines>,
     /// The motion blur's passes (ADR-903), made the first frame a scene has the key.
     motion_blur_pipelines: Option<super::motion_blur::MotionBlurPipelines>,
+    /// The auto exposure's passes (ADR-905), made the first frame a scene has the key.
+    auto_exposure_passes: Option<super::auto_exposure::AutoExposurePasses>,
+    /// Whether the frames are drawn offscreen (a headless window, a test): there the auto
+    /// exposure's time step is a frame of the physical camera's frame rate, not the clock's
+    /// (ADR-905).
+    pub(super) offscreen: bool,
+    /// Frames (and an accumulated still's rounds) drawn: the film grain's seed (ADR-906).
+    frame: u32,
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
@@ -2137,6 +2149,9 @@ impl MeshGpu {
             bloom_passes: None,
             depth_of_field_pipelines: None,
             motion_blur_pipelines: None,
+            auto_exposure_passes: None,
+            offscreen: false,
+            frame: 0,
             fibre_scene_layout,
             fibre_layers_pipelines,
             fibre_front_pipelines,
@@ -2503,6 +2518,7 @@ impl MeshGpu {
             fog: None,
             depth_of_field: None,
             motion_blur: None,
+            auto_exposure: None,
             local: None,
             bloom: None,
             probes: None,
@@ -2677,6 +2693,25 @@ impl MeshGpu {
         // the colour pass, the fibres, the skin's scattering, the fog's froxels) runs at that size
         // and the resolve rebuilds the picture's own (`temporal::TemporalPasses::encode`)
         let outputs: Vec<(u32, u32)> = scenes.iter().map(|scene| scene.pixel_size()).collect();
+        // (a new grain every frame and every round, ADR-906)
+        self.frame = self.frame.wrapping_add(1);
+        // a scene's picture's first after a cut (`:cut`, ADR-907): what its target kept from the
+        // frames before dropped, as on its first frame: the temporal history and what it drew (its
+        // resolve then starts over and its motion is none), and the light its screen-space
+        // reflections and global illumination read; its auto exposure snaps below
+        for (index, scene) in scenes.iter().enumerate() {
+            if scene.cut
+                && let Some(target) = self.targets.get_mut(index)
+            {
+                if let Some(temporal) = target.temporal.as_mut() {
+                    temporal.frame = 0;
+                    temporal.drawn = None;
+                }
+                if let Some(ssr) = target.ssr.as_ref() {
+                    ssr.held.set(None);
+                }
+            }
+        }
         let drawn_scenes: Vec<std::sync::Arc<Scene>> = scenes
             .iter()
             .map(|scene| drawn_smaller(scene, round))
@@ -3469,8 +3504,11 @@ impl MeshGpu {
             // (and with `:depth-of-field`, whose passes blur it in place, ADR-902)
             let depth_of_field =
                 scene.depth_of_field.is_some() && shadow_plans[index].occlusion.is_some();
+            // (and with `:auto-exposure`, which meters it, ADR-905)
             if scene.local_exposure.is_some()
                 || scene.bloom.is_some()
+                || scene.auto_exposure.is_some()
+                || scene.lens_flare.is_some()
                 || motions[index].is_some()
                 || scene.ssr.is_some()
                 || scene.ssgi.is_some()
@@ -3691,7 +3729,7 @@ impl MeshGpu {
                 }
                 _ => target.local = None,
             }
-            match (&target.seen, scene.bloom) {
+            match (&target.seen, made_bloom(scene)) {
                 (Some(seen), Some(_)) => {
                     if target
                         .bloom
@@ -3706,6 +3744,23 @@ impl MeshGpu {
                     }
                 }
                 _ => target.bloom = None,
+            }
+            match (&target.seen, scene.auto_exposure) {
+                (Some(seen), Some(_)) => {
+                    if target
+                        .auto_exposure
+                        .as_ref()
+                        .is_none_or(|auto_exposure| auto_exposure.size != output)
+                    {
+                        let passes = self.auto_exposure_passes.get_or_insert_with(|| {
+                            super::auto_exposure::AutoExposurePasses::new(device)
+                        });
+                        target.auto_exposure = Some(super::auto_exposure::AutoExposureTarget::new(
+                            device, passes, output, seen,
+                        ));
+                    }
+                }
+                _ => target.auto_exposure = None,
             }
             // its bounced light's probes (ADR-861): written when they change, kept while they do not
             match &scene.probes {
@@ -5247,6 +5302,7 @@ impl MeshGpu {
                             if temporal.upscaled() { 1.0 } else { 0.0 },
                             if scattered.is_some() { 1.0 } else { 0.0 },
                         ],
+                        [0.0; 12],
                     ),
                 );
                 self.finish.encode_seen(
@@ -5362,11 +5418,51 @@ impl MeshGpu {
                 );
                 resolved = Some(seen);
             }
+            // its auto exposure (ADR-905): the light it shows metered and its exposure adapted
+            // toward it, after the depth of field and the motion blur (what the finish pass tones)
+            // and before the finish pass multiplies the light by it; a window's time step the
+            // clock's since its last frame (at most a quarter second), an offscreen frame a frame
+            // of the physical camera's rate; an accumulated still's rounds each snap
+            if let (Some(auto_exposure), Some(passes), Some(settings)) = (
+                &target.auto_exposure,
+                &self.auto_exposure_passes,
+                &scene.auto_exposure,
+            ) {
+                let now = std::time::Instant::now();
+                let step = if self.offscreen {
+                    1.0 / scene.physical_camera.unwrap_or_default().frame_rate
+                } else {
+                    auto_exposure
+                        .last
+                        .get()
+                        .map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.25))
+                };
+                auto_exposure.last.set(Some(now));
+                queue.write_buffer(
+                    &auto_exposure.uniform,
+                    0,
+                    &super::auto_exposure::uniform_bytes(
+                        settings,
+                        scene.light_exposure(),
+                        step,
+                        scene.accumulate > 1 || scene.cut,
+                    ),
+                );
+                let stamps = self
+                    .timer
+                    .as_mut()
+                    .and_then(|timer| timer.auto_exposure_stamps(index));
+                passes.encode(
+                    encoder,
+                    auto_exposure,
+                    stamps.and_then(|pair| Some(self.timer.as_ref()?.compute_writes(pair))),
+                );
+            }
             if let (Some(local), Some(passes)) = (&target.local, &self.local_passes) {
                 passes.encode(encoder, local);
             }
             if let (Some(bloom), Some(passes), Some(settings)) =
-                (&target.bloom, &self.bloom_passes, &scene.bloom)
+                (&target.bloom, &self.bloom_passes, &made_bloom(scene))
             {
                 queue.write_buffer(
                     &bloom.settings,
@@ -5399,11 +5495,16 @@ impl MeshGpu {
                     light: resolved.unwrap_or(&target.color),
                     fibres: fibres.filter(|_| resolved.is_none()),
                     local: target.local.as_ref().zip(scene.local_exposure),
-                    bloom: target.bloom.as_ref().zip(scene.bloom),
+                    bloom: target.bloom.as_ref().zip(made_bloom(scene)),
                     uniform: &target.finish_uniform,
                     adding,
                     scattered: scattered.filter(|_| resolved.is_none()),
                     resolved: resolved.is_some(),
+                    adapted: target
+                        .auto_exposure
+                        .as_ref()
+                        .map(|auto_exposure| &auto_exposure.state),
+                    lens: super::finish::lens_words(scene, self.frame),
                 },
                 into,
             );
@@ -5419,6 +5520,18 @@ impl MeshGpu {
         }
         self.push_outs.end_frame();
     }
+}
+
+/// The bloom chain a scene's finish reads (ADR-860): its `:bloom`, or with `:lens-flare` alone a
+/// chain at the bloom's defaults whose glow is not itself added (intensity 0), for the flare's
+/// ghosts and halo (ADR-906).
+fn made_bloom(scene: &Scene) -> Option<crate::host::gui::mesh::Bloom> {
+    scene.bloom.or_else(|| {
+        scene.lens_flare.map(|_| crate::host::gui::mesh::Bloom {
+            intensity: 0.0,
+            ..crate::host::gui::mesh::Bloom::default()
+        })
+    })
 }
 
 /// A draw's texture bits (`DrawU::flags.y`): for its base, normal, occlusion and detail
@@ -5838,10 +5951,16 @@ pub(super) fn bare_scene() -> Scene {
         environment: None,
         exposure: 1.0,
         physical_camera: None,
+        auto_exposure: None,
+        film_grain: None,
+        chromatic_aberration: None,
+        vignette: None,
+        lens_flare: None,
         local_exposure: None,
         bloom: None,
         show: 0,
         accumulate: 1,
+        cut: false,
         subsurface: false,
         temporal: false,
         temporal_scale: 1.0,
