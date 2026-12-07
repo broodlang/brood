@@ -50,6 +50,8 @@
 //! (lights, post-processing and particles), `scenes` (the 3D meshes and the `[:scene …]`
 //! op, ADR-786) and `frame_dump` (the readback).
 
+// the fit the shaped lights are lit and reflected by (ADR-896)
+mod area_lights;
 mod atlas;
 mod bloom;
 mod effects;

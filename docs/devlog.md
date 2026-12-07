@@ -3874,3 +3874,15 @@ blocked their workers until the suspend latch fired. A `try` body is where a rec
 so its walk is strict (`try_bodies_may_receive`): what it cannot see through keeps the arm on the
 VM. 0/40 after. Also listed `LAST_ENVIRONMENT` (ADR-892's texel cache) in `process_wide_statics`,
 which reddened the suite from `0fad6598d`.
+
+2026-12-07. **Shaped lights by linearly transformed cosines (ADR-896).** The GPU lights a shaped
+light's diffuse by its polygon's clipped form factor (Lambert's), and reflects every shaped light
+and emitter by Heitz et al.'s GGX fit, its two 64 × 64 tables the authors' numbers
+(`assets/ltc_ggx.bin`, BSD, a storage buffer at group 0 binding 14), in place of ADR-795's box lobe
+and the centre's Lambert: a rect 4 corners, a disc a 12-gon of its area, a sphere the disc of its
+outline. Skin, an iris and a sheen take the light's vector form factor's way; hair keeps its
+centre. The path tracer's spots shaped `:rect`/`:disc` are now those faces (they were spheres or
+points). Against the path tracer, a matte floor under a 0.8 × 0.5 m softbox within 1 % (the old
+way 36 % bright under it), rough and glossy floors within the fit's own error (the old way up to
+5×); womanblend's lights move a skin 3 levels on the mean. Ran: the new GPU tests on Intel and
+NVIDIA, the shader validation, the path tracer's rect test; clippy on the lib with `gui-gpu`.

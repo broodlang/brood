@@ -6342,3 +6342,277 @@ fn environment_cost_on_the_gpu() {
         eprintln!("ENVIRONMENT COST {name}: {}", report.join("; "));
     }
 }
+
+/// ADR-896: a floor a metre under a camera looking along −z (`looking_along_minus_z`), lit by a
+/// spot shaped `:rect` 0.8 × 0.5 m, 0.6 m over the floor 2.5 m ahead, facing down, of `colour`,
+/// its cone wide, no ambient: the floor of `material`.
+fn floor_under_a_rect_light(side: u32, material: &Material, colour: f32) -> Scene {
+    let mut scene = from_above(side);
+    scene.view_proj = looking_along_minus_z();
+    scene.eye = [0.0, 0.0, 0.0];
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    let mut light = Light::spot(
+        [0.0, -0.4, -2.5],
+        [0.0, -1.0, 0.0],
+        [colour; 3],
+        0.0,
+        [80.0f32.to_radians(), 89.0f32.to_radians()],
+    );
+    light.shape = Some(crate::host::gui::mesh::LightShape {
+        shape: crate::host::gui::mesh::EmitterShape::Rect,
+        extent: [0.8, 0.5],
+        up: [0.0, 0.0, -1.0],
+    });
+    scene.lights = vec![light];
+    scene.draws = vec![flat_draw(1, material.clone(), 0.0)];
+    scene
+}
+
+/// The exposed light a grey byte of the finish pass stands for: `shown_grey` undone.
+fn grey_light(byte: i32) -> f32 {
+    let (mut low, mut high) = (0.0f32, 16.0f32);
+    let wanted = crate::host::gui::mesh::srgb_to_linear(byte as f32 / 255.0);
+    for _ in 0..40 {
+        let middle = 0.5 * (low + high);
+        let mapped = (middle * (2.51 * middle + 0.03)) / (middle * (2.43 * middle + 0.59) + 0.14);
+        if mapped < wanted {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    0.5 * (low + high)
+}
+
+#[test]
+fn a_rough_and_a_glossy_floor_under_a_rect_light_match_the_path_tracer_on_the_gpu() {
+    // ADR-896: the GPU lights a shaped light's diffuse and reflects its image by linearly
+    // transformed cosines; the path tracer (ADR-886) samples the same rectangle. A matte floor, a
+    // rough black one and a glossy black one (F0 ½, so the fit's Fresnel share counts) under
+    // `floor_under_a_rect_light`, at points under the light, toward its highlight, in it, past it
+    // and beside it: each pixel's light within `SHARE` of the path tracer's (2048 samples a pixel)
+    // and `ROOM` of the brightest it traced on that floor, the published fit's own error (it is
+    // ten per cent bright near the rough lobe's peak, and short in its tail, which the dim points
+    // are: Intel RPL-S and RTX 5060 alike, the matte within 1 %, the worst 0.351 against 0.319).
+    // ADR-795's box lobe and the centre's Lambert missed by up to five times (the rough floor
+    // past the highlight 0.333 against 0.061; the matte under the light 1.23 against 0.90). The
+    // path tracer's pixel is the mean over its area, so the GPU draws the scene four times as fine
+    // and its 4 × 4 pixels' light is averaged
+    const SHARE: f32 = 0.10;
+    const ROOM: f32 = 0.05;
+    let side = 32u32;
+    let fine = 4u32;
+    let floor = Arc::new(square(-1.0, 10.0));
+    let materials = [
+        (
+            "matte",
+            Material {
+                color: [0.8, 0.8, 0.8, 1.0],
+                specular: 0.0,
+                roughness: 1.0,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+        (
+            "rough",
+            Material {
+                color: [0.0, 0.0, 0.0, 1.0],
+                specular: 0.5 / crate::host::gui::mesh::SPECULAR_TO_F0,
+                roughness: 0.7,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+        (
+            "glossy",
+            Material {
+                color: [0.0, 0.0, 0.0, 1.0],
+                specular: 0.5 / crate::host::gui::mesh::SPECULAR_TO_F0,
+                roughness: 0.3,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+    ];
+    // (the floor under the light's middle is row 22 of 32, its mirror image row 26)
+    let points: [(u32, u32); 6] = [(16, 20), (16, 22), (16, 24), (16, 26), (16, 29), (9, 23)];
+    let traced: Vec<Vec<[f32; 3]>> = materials
+        .iter()
+        .map(|(_, material)| {
+            let settings = crate::host::gui::pathtrace::Settings {
+                seed: 3,
+                max_bounces: 1,
+                threads: 4,
+            };
+            crate::host::gui::pathtrace::render(
+                &floor_under_a_rect_light(side, material, 0.6),
+                &|_| Some(floor.clone()),
+                &|_| None,
+                2048,
+                settings,
+            )
+            .expect("an invertible camera")
+            .0
+            .light
+        })
+        .collect();
+    let scenes: Vec<Scene> = materials
+        .iter()
+        .map(|(_, material)| floor_under_a_rect_light(side * fine, material, 0.6))
+        .collect();
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side * fine, &[(1, &floor)], &scenes) {
+        for (((material, _), pixels), reference) in materials.iter().zip(&pictures).zip(&traced) {
+            let brightest = points
+                .iter()
+                .map(|(column, row)| reference[(row * side + column) as usize][0])
+                .fold(0.0f32, f32::max);
+            let mut shown = Vec::new();
+            for (column, row) in points {
+                let mut drawn = 0.0f32;
+                for down in 0..fine {
+                    for across in 0..fine {
+                        drawn += grey_light(grey_at(
+                            pixels,
+                            side * fine,
+                            column * fine + across,
+                            row * fine + down,
+                        ));
+                    }
+                }
+                drawn /= (fine * fine) as f32;
+                let wanted = reference[(row * side + column) as usize][0];
+                shown.push(format!("({column}, {row}) {drawn:.4} / {wanted:.4}"));
+                if (drawn - wanted).abs() > SHARE * wanted + ROOM * brightest {
+                    failures.push(format!(
+                        "{name}: {material} at ({column}, {row}): drawn {drawn}, traced {wanted}"
+                    ));
+                }
+            }
+            eprintln!("{name}: {material}: drawn / traced {}", shown.join(", "));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_small_far_shaped_light_lights_every_surface_as_its_point_does_on_the_gpu() {
+    // ADR-896: a shaped light's diffuse is its polygon's (Lambert's clipped integral on a plain
+    // surface; on skin and under a cloth's sheen the way its light comes from on the whole and as
+    // much as it gives), and a shape a few centimetres across, 2.5 m off, is its point: a matte
+    // floor, a skin and a sheened cloth seen from above under a spot from aside are drawn as under
+    // the same spot unshaped, `:rect` or `:disc`, to two levels (and lit: not black), and a
+    // `:sphere` point light as the point light it is
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let materials = [
+        (
+            "standard",
+            Material {
+                color: [0.6, 0.6, 0.6, 1.0],
+                specular: 0.0,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+        (
+            "skin",
+            Material {
+                surface: Surface::Skin,
+                color: [0.6, 0.45, 0.4, 1.0],
+                specular: 0.0,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+        (
+            "cloth",
+            Material {
+                color: [0.3, 0.2, 0.5, 1.0],
+                specular: 0.0,
+                sheen_cloth: Some([0.6, 0.6, 0.6, 0.5]),
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+    ];
+    let place = [1.5f32, 2.0, 0.0];
+    let toward = {
+        let length = (place[0] * place[0] + place[1] * place[1]).sqrt();
+        [-place[0] / length, -place[1] / length, 0.0]
+    };
+    let shape_of = |shape: crate::host::gui::mesh::EmitterShape, extent: [f32; 2]| {
+        Some(crate::host::gui::mesh::LightShape {
+            shape,
+            extent,
+            up: [0.0, 0.0, 1.0],
+        })
+    };
+    let spot = |shape: Option<crate::host::gui::mesh::LightShape>| {
+        let mut light = Light::spot(place, toward, [1.5; 3], 0.0, [0.6, 1.2]);
+        light.size = 0.03;
+        light.shape = shape;
+        light
+    };
+    let mut point_shaped = Light::point(place, [1.5; 3], 0.0);
+    point_shaped.size = 0.03;
+    point_shaped.shape = shape_of(crate::host::gui::mesh::EmitterShape::Sphere, [0.0, 0.0]);
+    let lights = [
+        ("the spot", spot(None)),
+        (
+            "a :rect",
+            spot(shape_of(
+                crate::host::gui::mesh::EmitterShape::Rect,
+                [0.03, 0.03],
+            )),
+        ),
+        (
+            "a :disc",
+            spot(shape_of(
+                crate::host::gui::mesh::EmitterShape::Disc,
+                [0.0, 0.0],
+            )),
+        ),
+        ("the point", Light::point(place, [1.5; 3], 0.0)),
+        ("a :sphere", point_shaped),
+    ];
+    let mut scenes = Vec::new();
+    for (_, material) in &materials {
+        for (_, light) in &lights {
+            let mut scene = from_above(side);
+            scene.sky = [0.0; 3];
+            scene.ground = [0.0; 3];
+            scene.lights = vec![light.clone()];
+            scene.draws = vec![flat_draw(1, material.clone(), 0.0)];
+            scenes.push(scene);
+        }
+    }
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor)], &scenes) {
+        for (index, (material, _)) in materials.iter().enumerate() {
+            let middle = |which: usize| {
+                let pixels = &pictures[index * lights.len() + which];
+                let at = ((side / 2) * side + side / 2) as usize * 3;
+                [0, 1, 2].map(|channel| i32::from(pixels[at + channel]))
+            };
+            let shown: Vec<[i32; 3]> = (0..lights.len()).map(middle).collect();
+            eprintln!("{name}: {material}: {shown:?}");
+            for (which, (light, _)) in lights.iter().enumerate() {
+                let point = if which < 3 { shown[0] } else { shown[3] };
+                let near = shown[which]
+                    .iter()
+                    .zip(point.iter())
+                    .all(|(one, other)| (one - other).abs() <= 2);
+                if !near || shown[which][0] < 40 {
+                    failures.push(format!(
+                        "{name}: {material} under {light}: {:?}, its point {point:?}",
+                        shown[which]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

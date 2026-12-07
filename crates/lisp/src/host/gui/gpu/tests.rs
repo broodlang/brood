@@ -146,6 +146,34 @@ fn the_gtao_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
 }
 
 #[test]
+fn the_area_lights_fit_is_the_papers_and_the_mesh_shader_reads_it_as_it_is_laid_out() {
+    // ADR-896: the colour pass reads the fit at binding 14, 64 entries a side, the two tables one
+    // after the other, the roughness across; every emitter it reflects and every shaped light's
+    // diffuse go through the fit's polygon integral, and ADR-795's box lobe is gone from the GPU
+    use super::area_lights::{SIDE, TABLE, TABLE_BYTES, entry};
+    assert!(
+        MESH_SRC.contains("@group(0) @binding(14) var<storage, read> ltc_table: array<vec4<f32>>;")
+    );
+    assert!(MESH_SRC.contains(&format!("const LTC_SIDE: u32 = {SIDE}u;")));
+    assert_eq!(TABLE.len() as u64, TABLE_BYTES);
+    // (the authors' numbers, as `fit/results/ltc.js` prints them: the smoothest lobe head on is a
+    // cosine squashed flat; the roughest head on the cosine itself, scaled; the magnitude of the
+    // roughest lobe head on and its Fresnel share at roughness ½ grazing)
+    assert_eq!(entry(0, 0, 0), [1.0, 0.0, 0.0, 2e-05]);
+    assert_eq!(entry(0, SIDE - 1, 0)[..3], [1.0, 0.0, 0.0]);
+    assert_eq!(entry(1, SIDE - 1, 0)[0], 0.306974);
+    assert_eq!(entry(1, 32, SIDE - 1)[..2], [0.932982, 0.186807]);
+    assert_eq!(entry(0, 32, 40), [0.463726, -0.216704, 0.553422, 0.241616]);
+    assert!(!MESH_SRC.contains("emitter_coverage("));
+    assert!(MESH_SRC.contains(
+        "var covered = ltc_integral(emitter_polygon(emitter, world), world, across, beside, normal, inverse);"
+    ));
+    assert!(MESH_SRC.contains(
+        "area = area_light(slot, to_light, world, diffuse_normal, needs_way, spread_out);"
+    ));
+}
+
+#[test]
 fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_is_built() {
     // ADR-892: the chain, prefilter and projection passes, apart from the mesh shader's group 0;
     // the colour pass reads the buffer at binding 13 with the passes' level count, header and
@@ -832,8 +860,9 @@ fn the_mesh_shader_validates() {
     assert!(MESH_SRC.contains(
         "seen.iris_normal = safe_normalize(axis - slope * (right * across + up * above));"
     ));
+    // (`light_way`: the light's direction, a shaped light's on the whole, ADR-896)
     assert!(MESH_SRC.contains(
-        "falling = ratio * to_light + (sqrt(inside) - ratio * cosine) * under_cornea.xyz;"
+        "falling = ratio * light_way + (sqrt(inside) - ratio * cosine) * under_cornea.xyz;"
     ));
     assert!(MESH_SRC.contains("let_in = 1.0 - fresnel(head_on * head_on, cosine);"));
     // its clear shell is cut out of the picture and of the shadow maps, as a cutout's is

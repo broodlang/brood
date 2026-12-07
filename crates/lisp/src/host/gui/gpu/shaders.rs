@@ -646,8 +646,10 @@ fn fs_particle(in: ParticleOut) -> @location(0) vec4<f32> {
 /// `stored_depth`, `pixel_noise`, `disc_tap`, `skin_diffuse`, `detail_tilt`, `detail_normal`,
 /// `detail_specular`, and ADR-795's `lobe_exponent`, `highlight_exponent`, `lobe_spread`,
 /// `pixel_span`, `sh_radiance`, `ambient_radiance`, `environment_brdf`, `specular_occlusion`,
-/// `horizon`, `overlap`, `emitter_coverage`, and ADR-796's `eye_frame` (in `vs_mesh`) and
-/// `eye_seen`) — keep the two in step. Writes
+/// `horizon`, and ADR-796's `eye_frame` (in `vs_mesh`) and
+/// `eye_seen`) — keep the two in step, but for the shaped lights and the emitters, lit and
+/// reflected here by linearly transformed cosines (ADR-896) where the frozen CPU painter keeps
+/// ADR-795's box lobe (`overlap`, `emitter_coverage`). Writes
 /// premultiplied linear light after `:exposure` (ADR-859), which the scene's finish pass moves by
 /// the local exposure (ADR-860), adds its bloom to, tones and encodes (`finish.rs`).
 /// `vs_shadow` / `fs_shadow` render a shadow map: the same posing, seen through the shadow
@@ -1065,6 +1067,9 @@ const GTAO_HALF_FROM: i32 = 1024;
 // before down to `ENVIRONMENT_NARROWEST` (or the map's own width), row by row, rgb a texel; the
 // header alone without `:environment`. A storage buffer, as the probes are, for the same reason
 @group(0) @binding(13) var<storage, read> environment_map: array<f32>;
+// the area lights' fit (ADR-896, `area_lights.rs`): two tables of 64 × 64 vec4s, one after the
+// other, written once. A storage buffer, as the probes are, for the same reason
+@group(0) @binding(14) var<storage, read> ltc_table: array<vec4<f32>>;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
@@ -3268,37 +3273,248 @@ fn horizon(reflected: vec3<f32>, surface_normal: vec3<f32>) -> f32 {
     return above * above;
 }
 
-// `mesh::overlap`
-fn overlap(offset: f32, half: f32, reach: f32) -> f32 {
-    return clamp((min(offset + reach, half) - max(offset - reach, -half)) / (2.0 * reach), 0.0, 1.0);
+// ADR-896: the area lights by linearly transformed cosines (Heitz, Dupuy, Hill and Neubelt 2016,
+// `area_lights.rs`): the fit's two tables, entry `x + 64 y` at the roughness across and
+// √(1 − cos θ) down, the first table's four vec4s the inverse matrix's varying terms, the second's
+// the lobe's magnitude, its Fresnel share, 0 and the clipped sphere's form factor
+const LTC_SIDE: u32 = 64u;
+
+// table `which` read between its four entries round `roughness` and `normal_dot_view`
+fn ltc_entry(which: u32, roughness: f32, normal_dot_view: f32) -> vec4<f32> {
+    let last = f32(LTC_SIDE - 1u);
+    let along = vec2<f32>(clamp(roughness, 0.0, 1.0), sqrt(1.0 - clamp(normal_dot_view, 0.0, 1.0))) * last;
+    let low = min(vec2<u32>(floor(along)), vec2<u32>(LTC_SIDE - 2u));
+    let between = along - vec2<f32>(low);
+    let first = which * LTC_SIDE * LTC_SIDE + low.x + low.y * LTC_SIDE;
+    let upper = mix(ltc_table[first], ltc_table[first + 1u], between.x);
+    let lower = mix(ltc_table[first + LTC_SIDE], ltc_table[first + LTC_SIDE + 1u], between.x);
+    return mix(upper, lower, between.y);
 }
 
-// `mesh::emitter_coverage`: how much of a lobe leaving `world` along `reflected` lands on it
-fn emitter_coverage(emitter: Emitter, world: vec3<f32>, reflected: vec3<f32>, spread: f32) -> f32 {
+// the cosine's integral along the arc between two unit directions, its z: the edge's share of the
+// polygon's form factor (the fit's own rational stand-in for θ / sin θ, 1 / 2π folded in)
+fn ltc_edge(start: vec3<f32>, end: vec3<f32>) -> f32 {
+    let cosine = dot(start, end);
+    let magnitude = abs(cosine);
+    let fitted = (0.8543985 + (0.4965155 + 0.0145206 * magnitude) * magnitude)
+        / (3.4175940 + (4.1616724 + magnitude) * magnitude);
+    let over_sine = select(0.5 * inverseSqrt(max(1.0 - cosine * cosine, 1e-7)) - fitted, fitted, cosine > 0.0);
+    return cross(start, end).z * over_sine;
+}
+
+// the same edge's whole vector (the light's vector form factor, summed over the edges)
+fn ltc_edge_vector(start: vec3<f32>, end: vec3<f32>) -> vec3<f32> {
+    let cosine = dot(start, end);
+    let magnitude = abs(cosine);
+    let fitted = (0.8543985 + (0.4965155 + 0.0145206 * magnitude) * magnitude)
+        / (3.4175940 + (4.1616724 + magnitude) * magnitude);
+    let over_sine = select(0.5 * inverseSqrt(max(1.0 - cosine * cosine, 1e-7)) - fitted, fitted, cosine > 0.0);
+    return cross(start, end) * over_sine;
+}
+
+// an emitter as the polygon `world` sees: its centre and the two half axes its corners lie on
+// at the angles `start + k 2π / sides` (a rectangle four corners on axes √2 its half sides from
+// 225°; a disc `DISC_SIDES` on a circle as large in area as the disc; a sphere the disc its
+// outline is from here, where it touches the cone round it; a directional light's disc a metre
+// toward it); `sides` 0 where `world` is behind it or inside it
+struct Polygon {
+    centre: vec3<f32>,
+    first_axis: vec3<f32>,
+    second_axis: vec3<f32>,
+    start: f32,
+    sides: u32,
+};
+const DISC_SIDES: u32 = 12u;
+// (a regular 12-gon of circumradius 1.0233 has the area of the unit disc: √(2π / (12 sin 30°)))
+const DISC_RADIUS_SCALE: f32 = 1.0233267;
+
+fn emitter_polygon(emitter: Emitter, world: vec3<f32>) -> Polygon {
     let shape = u32(emitter.centre.w);
     var centre = emitter.centre.xyz;
     var facing = emitter.facing.xyz;
+    var radius = emitter.right.w;
     if (shape == 3u) {
-        facing = safe_normalize(world - centre);
+        let offset = world - centre;
+        let distance = length(offset);
+        if (distance <= radius * 1.001) {
+            return Polygon(centre, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0u);
+        }
+        facing = offset / distance;
+        centre = centre + facing * (radius * radius / distance);
+        radius = radius * sqrt(distance * distance - radius * radius) / distance;
     } else if (shape == 4u) {
         centre = world - facing;
     }
-    let toward = -dot(reflected, facing);
-    let height = dot(world - centre, facing);
-    if (!(toward > 1e-4 && height > 0.0)) {
+    if (dot(world - centre, facing) <= 0.0) {
+        return Polygon(centre, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0u);
+    }
+    if (shape == 2u) {
+        let right = emitter.right.xyz;
+        let up = cross(facing, right);
+        return Polygon(centre, right * (emitter.right.w * 1.41421356), up * (emitter.radiance.w * 1.41421356), 3.92699082, 4u);
+    }
+    let right = right_of(facing);
+    let up = cross(facing, right);
+    let drawn = radius * DISC_RADIUS_SCALE;
+    return Polygon(centre, right * drawn, up * drawn, 0.0, DISC_SIDES);
+}
+
+// the radiance an emitter's light colour stands for, per unit of that colour: π / area (a
+// directional light's disc a metre off: 1 / tan²), as `mesh::emitter_plan` makes its radiance
+fn emitter_radiance_per_colour(emitter: Emitter) -> f32 {
+    if (u32(emitter.centre.w) == 2u) {
+        return 3.14159265 / max(4.0 * emitter.right.w * emitter.radiance.w, 1e-12);
+    }
+    return 1.0 / max(emitter.right.w * emitter.right.w, 1e-12);
+}
+
+// one corner of the polygon clipped to the horizon (z > 0), put on the sphere and joined to the
+// one before
+fn ltc_corner(point: vec3<f32>, previous: ptr<function, vec3<f32>>, first: ptr<function, vec3<f32>>, started: ptr<function, bool>) -> f32 {
+    let direction = safe_normalize(point);
+    var share = 0.0;
+    if (*started) {
+        share = ltc_edge(*previous, direction);
+    } else {
+        *first = direction;
+        *started = true;
+    }
+    *previous = direction;
+    return share;
+}
+
+// a point or offset in the lobe's frame `across`, `beside`, `normal`, moved by the inverse matrix
+// `inverse` (its four varying terms, its middle 1)
+fn ltc_moved(offset: vec3<f32>, across: vec3<f32>, beside: vec3<f32>, normal: vec3<f32>, inverse: vec4<f32>) -> vec3<f32> {
+    let local = vec3<f32>(dot(offset, across), dot(offset, beside), dot(offset, normal));
+    return vec3<f32>(inverse.x * local.x + inverse.z * local.z, local.y, inverse.y * local.x + inverse.w * local.z);
+}
+
+// the integral over `polygon`, seen from `world`, of the clamped cosine moved by the inverse
+// matrix `inverse` (`ltc_entry(0, …)`; (1, 0, 0, 1): the cosine itself, Lambert's) in the frame
+// `across`, `beside`, `normal`: the polygon clipped to the horizon corner by corner as it is walked
+// (Sutherland and Hodgman's, so no corner is kept), one-sided (`emitter_polygon` gives none
+// behind it, so the sign is only the winding's). The move is linear, so the polygon's centre and
+// axes are moved once and its corners made from them (few registers: a fragment stage that holds
+// too many is run narrower on some cards, the whole shader slower for it)
+fn ltc_integral(polygon: Polygon, world: vec3<f32>, across: vec3<f32>, beside: vec3<f32>, normal: vec3<f32>, inverse: vec4<f32>) -> f32 {
+    if (polygon.sides == 0u) {
         return 0.0;
     }
-    let distance = height / toward;
-    let reach = max(distance * spread / sqrt(toward), 1e-9);
-    let hit = world + reflected * distance - centre;
-    if (shape == 2u) {
-        let up = cross(facing, emitter.right.xyz);
-        return overlap(dot(hit, emitter.right.xyz), emitter.right.w, reach)
-            * overlap(dot(hit, up), emitter.radiance.w, reach);
+    let centre = ltc_moved(polygon.centre - world, across, beside, normal, inverse);
+    let first_axis = ltc_moved(polygon.first_axis, across, beside, normal, inverse);
+    let second_axis = ltc_moved(polygon.second_axis, across, beside, normal, inverse);
+    let step = 6.28318531 / f32(polygon.sides);
+    let turn = vec2<f32>(cos(step), sin(step));
+    var angle = vec2<f32>(cos(polygon.start), sin(polygon.start));
+    var sum = 0.0;
+    var previous = vec3<f32>(0.0);
+    var first = vec3<f32>(0.0);
+    var started = false;
+    var current = centre + first_axis * angle.x + second_axis * angle.y;
+    for (var corner = 1u; corner <= polygon.sides; corner = corner + 1u) {
+        angle = vec2<f32>(angle.x * turn.x - angle.y * turn.y, angle.x * turn.y + angle.y * turn.x);
+        let moved = centre + first_axis * angle.x + second_axis * angle.y;
+        if (current.z > 0.0) {
+            sum = sum + ltc_corner(current, &previous, &first, &started);
+        }
+        if ((current.z > 0.0) != (moved.z > 0.0)) {
+            let crossing = current + (moved - current) * (current.z / (current.z - moved.z));
+            sum = sum + ltc_corner(vec3<f32>(crossing.xy, 0.0), &previous, &first, &started);
+        }
+        current = moved;
     }
-    let radius = emitter.right.w;
-    let edge = clamp((radius + reach - length(hit)) / (2.0 * min(radius, reach)), 0.0, 1.0);
-    return edge * min(3.14159265 * radius * radius / (4.0 * reach * reach), 1.0);
+    if (started) {
+        sum = sum + ltc_edge(previous, first);
+    }
+    return abs(sum);
+}
+
+// the light's own vector form factor at `world`: the polygon unclipped, put on the sphere about
+// it; its direction the way the light comes from on the whole, its length the form factor of a
+// surface square to that way
+fn ltc_vector(polygon: Polygon, world: vec3<f32>) -> vec3<f32> {
+    if (polygon.sides == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let step = 6.28318531 / f32(polygon.sides);
+    let turn = vec2<f32>(cos(step), sin(step));
+    var angle = vec2<f32>(cos(polygon.start), sin(polygon.start));
+    var sum = vec3<f32>(0.0);
+    var previous = vec3<f32>(0.0);
+    for (var corner = 0u; corner <= polygon.sides; corner = corner + 1u) {
+        let direction = safe_normalize(polygon.centre + polygon.first_axis * angle.x + polygon.second_axis * angle.y - world);
+        angle = vec2<f32>(angle.x * turn.x - angle.y * turn.y, angle.x * turn.y + angle.y * turn.x);
+        if (corner > 0u) {
+            sum = sum + ltc_edge_vector(previous, direction);
+        }
+        previous = direction;
+    }
+    // (the polygon's winding either way: toward the light)
+    if (dot(sum, polygon.centre - world) < 0.0) {
+        sum = -sum;
+    }
+    return sum;
+}
+
+// the frame a lobe about `normal` seen from `view` is fitted in: across toward the view, beside it
+fn ltc_across(normal: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    let along = view - normal * dot(view, normal);
+    if (dot(along, along) < 1e-8) {
+        return right_of(normal);
+    }
+    return normalize(along);
+}
+
+// the emitter a shaped light is the shape of (`facing.w`, one past its light's index), or the
+// emitter count when none
+fn shaped_emitter(slot: u32) -> u32 {
+    let count = u32(scene.picture.z);
+    for (var index = 0u; index < count; index = index + 1u) {
+        if (u32(scene.emitters[index].facing.w) == slot + 1u) {
+            return index;
+        }
+    }
+    return count;
+}
+
+// how a shaped light's light falls on a surface, as a point light's terms take it: `way` the
+// direction it comes from on the whole, `amount` what its light square to that way is of the
+// light its centre would give (1 for a small or far one), `lambert` the cosine-weighted share of
+// it the surface's horizon leaves (Lambert's term in a point light's place; −1: not a shaped light)
+struct AreaLight {
+    way: vec3<f32>,
+    amount: f32,
+    lambert: f32,
+};
+
+// ADR-896: a shaped light's diffuse. Its radiance (π colour / area, as its image's) over the
+// polygon its shape is from `world`, clipped to the horizon of `diffuse_normal`, Lambert's
+// integral exactly; and, where the surface's diffuse is not Lambert's (`needs_way`: a skin's
+// scattering, an iris under its cornea, a cloth's sheen), its vector form factor's way and size,
+// which those terms take in place of the centre's. The inverse square is the polygon's own, so
+// only the shadow, cone and range window of `arriving` are kept (`spread_out`, the centre's
+// distance squared, takes the inverse square back out)
+fn area_light(slot: u32, to_light: vec3<f32>, world: vec3<f32>, diffuse_normal: vec3<f32>, needs_way: bool, spread_out: f32) -> AreaLight {
+    let index = shaped_emitter(slot);
+    if (index >= u32(scene.picture.z)) {
+        return AreaLight(to_light, 1.0, -1.0);
+    }
+    let emitter = scene.emitters[index];
+    let polygon = emitter_polygon(emitter, world);
+    let scale = emitter_radiance_per_colour(emitter) * spread_out;
+    let across = right_of(diffuse_normal);
+    let beside = cross(diffuse_normal, across);
+    let lambert = ltc_integral(polygon, world, across, beside, diffuse_normal, vec4<f32>(1.0, 0.0, 0.0, 1.0)) * scale;
+    if (!needs_way) {
+        return AreaLight(to_light, 1.0, lambert);
+    }
+    let vector = ltc_vector(polygon, world);
+    let size = length(vector);
+    if (size <= 1e-12) {
+        return AreaLight(to_light, 0.0, lambert);
+    }
+    return AreaLight(vector / size, size * scale, lambert);
 }
 
 // `mesh::view_distance` (the CPU's name): how far along the camera's view a clip depth lies
@@ -4296,29 +4512,49 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             seen = seen * unshadowed;
         }
         let to_light = arrival.to_light;
+        // a shaped light's inverse square is its shape's own (ADR-795): the centre's distance
+        // squared takes it back out of `arriving`
+        var spread_out = 1.0;
+        if (light.shadow.w != 0u && light.shadow.x != 0u) {
+            let toward = light.position.xyz - world;
+            spread_out = max(dot(toward, toward), 1e-4);
+        }
+        // … and its light falls from its whole shape (ADR-896): Lambert's term its polygon's
+        // integral clipped to the horizon, and where the diffuse is not Lambert's (skin, an iris
+        // under its cornea, a cloth's sheen) the way its light comes from on the whole and how
+        // much of it, in the centre's place. Hair and fibres keep their own light (its centre)
+        var area = AreaLight(to_light, 1.0, -1.0);
+        if (light.shadow.w != 0u && draw.flags.x != 4u && draw.flags.x != 5u && (draw.flags.y & 512u) == 0u) {
+            let needs_way = draw.flags.x == 0u || draw.flags.x == 6u || has_sheen();
+            area = area_light(slot, to_light, world, diffuse_normal, needs_way, spread_out);
+        }
+        let light_way = area.way;
         // `mesh::light_under_cornea`: under a cornea the light is bent toward the eye's axis on
         // its way in, and only what the eye's front does not reflect gets in
-        var falling = to_light;
+        var falling = light_way;
         var let_in = 1.0;
         if (under_cornea.w > 0.0) {
-            let cosine = dot(under_cornea.xyz, to_light);
+            let cosine = dot(under_cornea.xyz, light_way);
             if (cosine <= 0.0) {
                 let_in = 0.0;
             } else {
                 let ratio = under_cornea.w;
                 let inside = max(1.0 - ratio * ratio * (1.0 - cosine * cosine), 0.0);
-                falling = ratio * to_light + (sqrt(inside) - ratio * cosine) * under_cornea.xyz;
+                falling = ratio * light_way + (sqrt(inside) - ratio * cosine) * under_cornea.xyz;
                 let head_on = (1.0 - ratio) / (1.0 + ratio);
                 let_in = 1.0 - fresnel(head_on * head_on, cosine);
             }
         }
         let facing = dot(diffuse_normal, falling);
-        var lambert = max(facing, 0.0);
+        var lambert = max(facing, 0.0) * area.amount;
+        if (area.lambert >= 0.0 && under_cornea.w == 0.0 && draw.flags.x != 0u) {
+            lambert = area.lambert;
+        }
         if (under_cornea.w > 0.0) {
             lambert = lambert * let_in;
         }
-        let mirror_lambert = max(dot(normal, to_light), 0.0);
-        let half_vector = safe_normalize(to_light + view);
+        let mirror_lambert = max(dot(normal, light_way), 0.0);
+        let half_vector = safe_normalize(light_way + view);
         // a `:fibres` strand (ADR-813): Karis's three paths and his scattered light, all of it
         // under the hair's own shadow
         if ((draw.flags.y & 512u) != 0u) {
@@ -4358,11 +4594,6 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         // image's size, so only its cone and range window are kept
         var specular = 0.0;
         if (light.shadow.w != 0u) {
-            var spread_out = 1.0;
-            if (light.shadow.x != 0u) {
-                let toward = light.position.xyz - world;
-                spread_out = max(dot(toward, toward), 1e-4);
-            }
             shaping[slot] = seen * arriving * spread_out;
         } else {
             specular = fresnel(f0, dot(view, half_vector)) * specular_lobes(dot(normal, half_vector), reflection_turn) * mirror_lambert * specular_kept;
@@ -4375,26 +4606,27 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         var scattered_here = vec3<f32>(0.0);
         if (scatters) {
             scattered_here = diffuse;
-            diffuse = diffuse + skin_through(light, world, surface_normal, to_light, hair_through);
+            diffuse = diffuse + skin_through(light, world, surface_normal, light_way, hair_through) * area.amount;
         } else if (draw.flags.x == 0u || (draw.flags.x == 6u && under_cornea.w == 0.0)) {
             // the CPU's: the light under the skin in place of Lambert's; toward the terminator
             // what the scattering moved takes the light's shadow looked up just off the skin
             // (`mesh::SCATTER_LIFT`), clear of the body's own shadow there but not of a hand's or
             // an arm's (ADR-815: unshadowed, the red wrap shone in a cast shadow). Each colour at
             // its own normal's facing where a skin's diffuse is split by colour (ADR-863)
+            // (a shaped light's from the way it comes from on the whole, as much as it gives, ADR-896)
             let facings = channel_facings(diffuse_normal, falling);
-            let lamberts = max(facings, vec3<f32>(0.0));
+            let lamberts = max(facings, vec3<f32>(0.0)) * area.amount;
             diffuse = lamberts * seen;
             var lifted = seen;
             if (light.shadow.z > 0u && facing < 0.3) {
                 lifted = contact * shadow_visibility(light, world + surface_normal * (SCATTER_LIFT * 1000.0 * draw.skin.x * region.y), surface_normal, arrival.to_light, turn);
             }
             let scattered_seen = mix(lifted, seen, smoothstep(0.0, 0.3, facing));
-            let scattered = skin_diffuse_by_channel(facings, curvature * draw.skin.x * region.y);
+            let scattered = skin_diffuse_by_channel(facings, curvature * draw.skin.x * region.y) * area.amount;
             diffuse = diffuse + (scattered - lamberts) * scattered_seen;
             // (and what comes through it from behind, ADR-864: its own shadow is the light's way in)
             if (draw.flags.x == 0u) {
-                diffuse = diffuse + skin_through(light, world, surface_normal, to_light, hair_through);
+                diffuse = diffuse + skin_through(light, world, surface_normal, light_way, hair_through) * area.amount;
             }
         }
         var lit = base * diffuse + vec3<f32>(specular * seen);
@@ -4415,7 +4647,9 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // renderer folds the BRDF's 1/π into the light (a matte surface is base · light · cos,
             // `specular_lobe` normalised (n + 8) / 8), so a radiometric BRDF is π times its own
             let looking = clamp(dot(normal, view), 1e-4, 1.0);
-            let sheen = sheen_distribution(draw.strand.w, dot(normal, half_vector)) * sheen_visibility(mirror_lambert, looking) * mirror_lambert;
+            // (a shaped light's from the way it comes from on the whole, as much as it gives: no
+            // fit of Charlie's lobe is used, ADR-896)
+            let sheen = sheen_distribution(draw.strand.w, dot(normal, half_vector)) * sheen_visibility(mirror_lambert, looking) * mirror_lambert * area.amount;
             lit = lit * sheen_kept + draw.strand.rgb * (3.14159265 * sheen * seen);
         }
         out = out + light.color.rgb * arriving * lit;
@@ -4470,15 +4704,29 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let fit = environment_brdf(roughness, normal_dot_view);
         let surrounding = open * (reflectance * fit.x + min(50.0 * reflectance, 1.0) * fit.y);
         out = out + ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * surrounding;
-        let mirrored = open * fresnel(reflectance, normal_dot_view);
-        let spread = lobe_spread(lobe, reflection_turn);
+        // the shaped lights and emitters (ADR-896): the GGX lobe of this layer's roughness, widened
+        // by the pixel's footprint as the environment's reflection is (ADR-894), integrated over
+        // each one's polygon by the fit, clipped to the horizon; its magnitude and Fresnel share
+        // the fit's second table's, Schlick's F90 the lights' own `min(50 F0, 1)`
+        // (read only where there is a shape to reflect: the fit's eight reads a layer are not free)
+        if (emitter_count == 0u) {
+            continue;
+        }
+        let fitted = footprint_roughness(max(roughness, 0.04), reflection_turn);
+        let inverse = ltc_entry(0u, fitted, normal_dot_view);
+        let amounts = ltc_entry(1u, fitted, normal_dot_view);
+        let mirrored = open * (reflectance * amounts.x + (min(50.0 * reflectance, 1.0) - reflectance) * amounts.y);
+        let across = ltc_across(normal, view);
+        let beside = cross(normal, across);
         for (var index = 0u; index < emitter_count; index = index + 1u) {
             let emitter = scene.emitters[index];
             if (shown >= 11u && index == 0u) {
-                // (the first emitter in the first lobe, as numbers: `mesh_lit` draws `shown_shadow`)
+                // (the first emitter in the first lobe, as numbers: `mesh_lit` draws `shown_shadow`;
+                // the share of the lobe on it, the lobe's spread and its reach as ADR-795's box)
+                let spread = lobe_spread(lobe, reflection_turn);
                 let toward_it = max(-dot(reflected, emitter.facing.xyz), 1e-4);
                 let height_over = dot(world - emitter.centre.xyz, emitter.facing.xyz);
-                shown_shadow = emitter_coverage(emitter, world, reflected, spread);
+                shown_shadow = ltc_integral(emitter_polygon(emitter, world), world, across, beside, normal, inverse);
                 if (shown == 12u) {
                     shown_shadow = spread;
                 } else if (shown == 13u) {
@@ -4497,7 +4745,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             if (left <= 0.0) {
                 continue;
             }
-            var covered = emitter_coverage(emitter, world, reflected, spread);
+            var covered = ltc_integral(emitter_polygon(emitter, world), world, across, beside, normal, inverse);
             if (shown == 15u) {
                 // (… and with every emitter filling the lobe: its coverage left out)
                 covered = 1.0;

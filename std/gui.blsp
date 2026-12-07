@@ -1035,6 +1035,13 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; and range window. A mirror shows the shape sharply; a rougher lobe shows it blurred over the
 ;; lobe's width, and a shape far smaller than the lobe is the Blinn-Phong highlight exactly, so
 ;; giving a light a shape changes how its highlight is drawn, never how bright it is.
+;; The GPU painter lights and reflects a shape by its polygon (ADR-896, linearly transformed
+;; cosines): a shaped light's diffuse is its radiance over the shape as the surface sees it, cut
+;; at the surface's horizon (a softbox near a wall lights it as a softbox does, not as a point at
+;; its middle), and every shape's image is the GGX lobe of the layer's roughness integrated over
+;; it, Fresnel by the fit's own table; a sphere is the disc of its outline, a disc a 12-gon of
+;; its area. Skin, an iris and a cloth's sheen take its light from the way it comes on the
+;; whole; hair and fibres from its middle, as before. The CPU painter keeps ADR-795's box lobe.
 ;; `:emitters [{:shape :rect :position [x y z] :direction [x y z] :up [x y z] :extent [w h]
 ;; :radiance [r g b]} …]` are shapes seen ONLY in reflections (a window, a bounce card): they
 ;; light nothing and cast nothing. `:disc` and `:sphere` take `:size` (a diameter) for `:up`

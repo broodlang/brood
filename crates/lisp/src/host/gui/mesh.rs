@@ -3932,7 +3932,8 @@ pub const SHOWN_TERMS: [(&str, u32); 15] = [
     ("occlusion", 9),
     ("shadow", 10),
     // the first emitter in the first lobe, as plain numbers (not tone mapped): how much of the
-    // lobe lands on it (0 … 1), the lobe's spread (radians), its reach on the emitter (metres)
+    // lobe lands on it (0 … 1; on the GPU the fit's integral of the lobe over its polygon,
+    // ADR-896), the lobe's spread (radians), its reach on the emitter (metres) as ADR-795's box
     ("coverage", 11),
     ("spread", 12),
     ("reach", 13),
