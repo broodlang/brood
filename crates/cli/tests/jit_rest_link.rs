@@ -11,7 +11,7 @@
 //! taken: read the arguments as a fixed-arity frame's and its answer changes.
 //!
 //! Two runs of the same program, the VM (`BROOD_TIER=1`) and the default; the answers must match
-//! line for line, and every caller and callee must settle `:native`.
+//! line for line, and the native caller and every rest callee must settle `:native`.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -86,17 +86,25 @@ const PROGRAM: &str = r#"
 (defn state-of (f argc)
   (settle f argc 500)
   (get (dev/jit-state f argc) :state))
-(io/puts (str "state none " (pr-str (state-of none 1))))
-(io/puts (str "state many " (pr-str (state-of many 1))))
-(io/puts (str "state omitted " (pr-str (state-of omitted 1))))
-(io/puts (str "state given " (pr-str (state-of given 1))))
-(io/puts (str "state closed " (pr-str (state-of closed 1))))
-(io/puts (str "state caught " (pr-str (state-of caught 1))))
+(io/puts (str "state round " (pr-str (state-of round 1))))
 (io/puts (str "state tally " (pr-str (state-of tally 1))))
+(io/puts (str "state tally-11 " (pr-str (state-of tally 11))))
+(io/puts (str "state opt-rest " (pr-str (state-of opt-rest 1))))
+(io/puts (str "state opt-rest-4 " (pr-str (state-of opt-rest 4))))
+(io/puts (str "state fails " (pr-str (state-of fails 3))))
 "#;
 
-const ARMS: [&str; 7] = [
-    "none", "many", "omitted", "given", "closed", "caught", "tally",
+// The native caller and each rest callee, at the arity it is called with. Not the one-call
+// wrappers (`none`, `many`, …): `round` tiers and splices them in, after which a wrapper never
+// runs as itself, so whether its own arm reached the tier-up count is a matter of timing.
+// Either way the call to the rest callee is made from native code, `round`'s or the wrapper's.
+const ARMS: [&str; 6] = [
+    "round",
+    "tally",
+    "tally-11",
+    "opt-rest",
+    "opt-rest-4",
+    "fails",
 ];
 
 fn lines_with<'a>(output: &'a str, prefix: &str) -> Vec<&'a str> {
@@ -130,7 +138,7 @@ fn a_rest_callee_linked_from_native_code_answers_as_the_vm_does() {
         assert_eq!(
             lines_with(&native, &format!("state {arm} ")),
             [format!("state {arm} :native").as_str()],
-            "`{arm}` did not settle native, so its calls were not native to native\n{native}"
+            "`{arm}` did not settle native\n{native}"
         );
     }
 }

@@ -7609,7 +7609,9 @@ mod gui_scene_light_tests {
             None
         );
         assert_eq!(
-            keyed(":depth-of-field true").expect("a scene").depth_of_field,
+            keyed(":depth-of-field true")
+                .expect("a scene")
+                .depth_of_field,
             Some(DepthOfField::default())
         );
         assert_eq!(
