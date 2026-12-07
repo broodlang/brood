@@ -4047,3 +4047,12 @@ keeps the pause before typing into a restarted loop, because without it the key 
 of the document in 81 of 192 runs: a real race, `handoff.md` item 3. The smoke (`nest check`, the
 headless boot, the full suite) passed at `47585e90`; 15 full bedit runs at the old pin passed too,
 so the flake needs load to show.
+
+2026-12-07. **GC stress collects in native code; ADR-836/837 marked implemented.** Under
+`BROOD_GC_STRESS` the byte trigger was off (a pinned floor), and native code has no VM safepoint,
+so stress never collected inside a loop running natively: KI-420's red was that gap. Stress now
+keeps a byte floor of one `BUDGET_UNIT` that survivors do not grow, so every fresh buffer makes the
+next `collect_if_bytes_spent` collect. KI-420's case runs under stress again (120 of 120 loaded,
+3000 collections each); `make gcstress-all` clean over 389 files; the Rust tests that set the flag
+pass. `BROOD_GC_FLOOR` still turns the byte trigger off. ADR-836 and ADR-837 said "proposed" though
+both shipped on 2026-11-27.
