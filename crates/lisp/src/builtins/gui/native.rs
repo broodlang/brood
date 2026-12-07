@@ -2043,7 +2043,7 @@ fn scene_spec(
     use crate::host::gui::mesh::{
         AmbientOcclusion, Bloom, ContactShadows, DEFAULT_OCCLUSION_RADIUS, Draw, Gtao,
         LocalExposure, Loose, MAX_DETAIL_SCALE, MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER,
-        Material, SPECULAR_TO_F0, Scene, Surface,
+        Material, SPECULAR_TO_F0, Scene, Ssr, Surface,
     };
     let Value::Map(map) = spec else {
         return Ok(None);
@@ -2896,6 +2896,44 @@ fn scene_spec(
         "{:reach metres}",
     )?
     .map(|[reach]| ContactShadows { reach });
+    // `:ssr {:roughness-cutoff r :reach metres :steps n}` (or `true` for the defaults): what a
+    // glossy surface reflects of the scene itself, marched through the camera's depth and read
+    // from the last frame's light (ADR-897, `mesh::Ssr`); none without it. Refused when malformed
+    let ssr = settings_map(
+        heap,
+        num,
+        get(map, "ssr"),
+        "ssr",
+        // a lobe this rough or rougher reflects none of the screen; ten centimetres … twenty
+        // metres along the ray; four … 128 steps along it
+        &[
+            ("roughness-cutoff", 0.05, 1.0),
+            ("reach", 0.1, 20.0),
+            ("steps", 4.0, 128.0),
+        ],
+        {
+            let defaults = Ssr::default();
+            [
+                defaults.roughness_cutoff,
+                defaults.reach,
+                defaults.steps as f32,
+            ]
+        },
+        "{:roughness-cutoff r :reach metres :steps n}",
+    )?
+    .map(|[roughness_cutoff, reach, steps]| {
+        if steps.fract() != 0.0 {
+            return Err(format!(
+                ":ssr's :steps is a whole number 4 … 128, not {steps}"
+            ));
+        }
+        Ok(Ssr {
+            roughness_cutoff,
+            reach,
+            steps: steps as u32,
+        })
+    })
+    .transpose()?;
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3138,6 +3176,7 @@ fn scene_spec(
         ambient_occlusion,
         gtao,
         contact_shadows,
+        ssr,
         keep_off,
         emitters,
         background,
@@ -7083,6 +7122,53 @@ mod gui_scene_light_tests {
                 "has no :radius; it takes :reach",
             ),
             (":contact-shadows 3", ":contact-shadows is {:reach metres}"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn ssr_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-897: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range, the steps whole; anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::Ssr;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").ssr, None);
+        assert_eq!(keyed(":ssr false").expect("a scene").ssr, None);
+        let defaults = Ssr {
+            roughness_cutoff: 0.4,
+            reach: 4.0,
+            steps: 32,
+        };
+        assert_eq!(keyed(":ssr true").expect("a scene").ssr, Some(defaults));
+        assert_eq!(keyed(":ssr {}").expect("a scene").ssr, Some(defaults));
+        assert_eq!(
+            keyed(":ssr {:roughness-cutoff 0.3 :reach 2 :steps 48}")
+                .expect("a scene")
+                .ssr,
+            Some(Ssr {
+                roughness_cutoff: 0.3,
+                reach: 2.0,
+                steps: 48,
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":ssr {:radius 2}",
+                "has no :radius; it takes :roughness-cutoff :reach :steps",
+            ),
+            (
+                ":ssr {:roughness-cutoff 0}",
+                ":roughness-cutoff is a number 0.05 … 1",
+            ),
+            (":ssr {:reach 50}", ":reach is a number 0.1 … 20"),
+            (":ssr {:steps 2}", ":steps is a number 4 … 128"),
+            (":ssr {:steps 10.5}", ":steps is a whole number 4 … 128"),
+            (
+                ":ssr 4",
+                ":ssr is {:roughness-cutoff r :reach metres :steps n} or true",
+            ),
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");

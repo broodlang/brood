@@ -988,6 +988,13 @@ struct SceneU {
     // nothing is, y 1 when it is drawn. Zeros when it is not
     environment_unproject: mat4x4<f32>,
     environment_backdrop: vec4<f32>,
+    // ADR-897 (`:ssr`, `ssr.rs`): the camera the last frame's seen light (`ssr_light`) was drawn
+    // through; x the roughness past which a lobe reflects none of the screen, y how far a
+    // reflected ray looks (metres; 0: no screen reflections), z its steps, w 1 when last frame's
+    // light is held; that light's width, height and levels. Zeros without the key
+    ssr_previous: mat4x4<f32>,
+    ssr: vec4<f32>,
+    ssr_size: vec4<u32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -1070,6 +1077,11 @@ const GTAO_HALF_FROM: i32 = 1024;
 // the area lights' fit (ADR-896, `area_lights.rs`): two tables of 64 × 64 vec4s, one after the
 // other, written once. A storage buffer, as the probes are, for the same reason
 @group(0) @binding(14) var<storage, read> ltc_table: array<vec4<f32>>;
+// the screen-space reflections' light (ADR-897, `ssr.rs`): the last frame's seen light over its
+// exposure, premultiplied, its levels each half the one before (`ssr_size`), row by row, a texel
+// two words of two halves (rg, ba); one texel without `:ssr`. A storage buffer, as the probes
+// are, for the same reason
+@group(0) @binding(15) var<storage, read> ssr_light: array<vec2<u32>>;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
@@ -3889,6 +3901,165 @@ fn screen_blocked_in(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32,
     return 1.0 - shade;
 }
 
+// ADR-897 (`:ssr`): how deep a surface in the camera's depth view is taken to be behind its front
+// when a reflected ray passes it (a forearm, a chair's leg; a ray passing farther behind goes on,
+// as it would behind a head), and the halvings that pin a hit between two steps
+const SSR_THICKNESS: f32 = 0.1;
+const SSR_REFINES: u32 = 6u;
+// the share of the picture's side over which a reflection fades out toward its edge
+const SSR_EDGE: f32 = 0.06;
+
+// what a reflected ray found in the camera's depth view: where (`place`), how far along it
+// (`travelled`, metres), and how sure (`found`: 0 nothing, toward 1 away from the view's edge)
+struct ScreenHit {
+    place: vec3<f32>,
+    travelled: f32,
+    found: f32,
+};
+
+// 1 well inside the unit square, easing to 0 over `SSR_EDGE` at its edge, 0 outside
+fn ssr_edge(unit: vec2<f32>) -> f32 {
+    let inside = min(unit, vec2<f32>(1.0) - unit);
+    return smoothstep(0.0, SSR_EDGE, min(inside.x, inside.y));
+}
+
+// where `point` lies in the view's unit square, and how far ahead of what the view holds there it
+// is along the view's axis (metres; negative in front; -1e30 where the view holds nothing, and
+// x below zero when it is off the view or behind its eye)
+fn ssr_probe(view: ShadowView, point: vec3<f32>) -> vec3<f32> {
+    let clip = view.view_proj * vec4<f32>(point, 1.0);
+    if (clip.w <= 1e-6) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let unit = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    if (any(unit < vec2<f32>(0.0)) || any(unit >= vec2<f32>(1.0))) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let side = u32(view.info.y);
+    let texel = min(vec2<u32>(unit * f32(side)), vec2<u32>(side - 1u));
+    let stored_depth = map_load(view.map, vec2<i32>(texel));
+    if (stored_depth >= 1.0) {
+        return vec3<f32>(unit, -1e30);
+    }
+    let stored = camera_distance(view.view_proj, stored_depth);
+    let reached = camera_distance(view.view_proj, clip.z / clip.w);
+    return vec3<f32>(unit, reached - stored);
+}
+
+// ADR-897: the reflected ray from `world` along the unit `direction` marched through the camera's
+// depth view (`scene.occlusion.z`), `scene.ssr.z` steps out to `scene.ssr.y` metres, closer
+// together near the surface (the k-th at (k / n)² of the reach: a foot's reflection on the floor
+// it stands on is the finest), each moved back toward the surface by `offset` of a step (0, or
+// the pixel's noise under `:temporal`, whose history averages it). The first step that lies
+// behind what the view holds, by more than the gap a grazing surface's own texels make (as the
+// contact march's) and by less than `SSR_THICKNESS` and its own step's depth, is a hit, pinned
+// by halving between it and the step before. A ray that leaves the view, or goes behind the
+// camera, has found nothing, and so has one that reaches its end
+fn ssr_trace(world: vec3<f32>, direction: vec3<f32>, surface_normal: vec3<f32>, to_eye: vec3<f32>, offset: f32) -> ScreenHit {
+    let none = ScreenHit(vec3<f32>(0.0), 0.0, 0.0);
+    let at = u32(scene.occlusion.z);
+    let reach = scene.ssr.y;
+    if (at == 0u || reach <= 0.0) {
+        return none;
+    }
+    let view = scene.shadows[at - 1u];
+    let side = f32(view.info.y);
+    let own = view.view_proj * vec4<f32>(world, 1.0);
+    let row_scale = length(vec3<f32>(view.view_proj[0].x, view.view_proj[1].x, view.view_proj[2].x));
+    let pixel_world = 2.0 * max(own.w, 1e-4) / (side * max(row_scale, 1e-6));
+    let facing = clamp(abs(dot(surface_normal, to_eye)), 0.05, 1.0);
+    let gap = 0.001 + 2.0 * pixel_world * sqrt(1.0 - facing * facing) / facing;
+    // (from just off the surface, so its own texels are not what it finds)
+    let start = world + surface_normal * gap;
+    let steps = max(u32(scene.ssr.z), 1u);
+    var before = 0.0;
+    var before_ahead = -1e30;
+    for (var step = 0u; step < steps; step = step + 1u) {
+        let linear = (f32(step) + 1.0 - offset) / f32(steps);
+        let share = linear * linear;
+        let probed = ssr_probe(view, start + direction * (reach * share));
+        if (probed.x < 0.0) {
+            return none;
+        }
+        let ahead = probed.z;
+        // (how far the ray moved along the view's axis over this step: a surface it crossed
+        // between two steps lies within that of the step's end)
+        let moved = select(0.0, abs(ahead - before_ahead), before_ahead > -1e29 && ahead > -1e29);
+        if (ahead > gap && ahead < SSR_THICKNESS + moved) {
+            var low = before;
+            var high = share;
+            for (var halving = 0u; halving < SSR_REFINES; halving = halving + 1u) {
+                let middle = 0.5 * (low + high);
+                let refined = ssr_probe(view, start + direction * (reach * middle));
+                if (refined.x >= 0.0 && refined.z > gap) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            let place = start + direction * (reach * high);
+            let last = ssr_probe(view, place);
+            if (last.x < 0.0) {
+                return none;
+            }
+            return ScreenHit(place, reach * high, ssr_edge(last.xy));
+        }
+        before = share;
+        before_ahead = ahead;
+    }
+    return none;
+}
+
+// the last frame's light (`ssr_light`) at texel `texel` of level `level` whose width and height
+// are `size`, from the level's first texel `level_start`: premultiplied rgba, over the exposure it was drawn at
+fn ssr_texel(level_start: u32, size: vec2<u32>, texel: vec2<i32>) -> vec4<f32> {
+    let clamped = vec2<u32>(clamp(texel, vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1)));
+    let packed = ssr_light[level_start + clamped.y * size.x + clamped.x];
+    return vec4<f32>(
+        ssr_half(packed.x & 65535u), ssr_half(packed.x >> 16u),
+        ssr_half(packed.y & 65535u), ssr_half(packed.y >> 16u)
+    );
+}
+// a non-negative half float's bits as the float (`ssr.rs` packs them by hand: the halves'
+// built-ins want a capability not every device grants)
+fn ssr_half(bits: u32) -> f32 {
+    let exponent = (bits >> 10u) & 31u;
+    let mantissa = bits & 1023u;
+    if (exponent == 0u) {
+        return f32(mantissa) * 5.9604645e-8;
+    }
+    return bitcast<f32>(((exponent + 112u) << 23u) | (mantissa << 13u));
+}
+
+// … read at `unit` (the picture's unit square) between its four nearest texels
+fn ssr_level(level: u32, unit: vec2<f32>) -> vec4<f32> {
+    var level_start = 0u;
+    var size = scene.ssr_size.xy;
+    for (var lower = 0u; lower < level; lower = lower + 1u) {
+        level_start = level_start + size.x * size.y;
+        size = max(size / 2u, vec2<u32>(1u));
+    }
+    let place = unit * vec2<f32>(size) - vec2<f32>(0.5);
+    let corner = vec2<i32>(floor(place));
+    let blend = place - floor(place);
+    let top = mix(ssr_texel(level_start, size, corner), ssr_texel(level_start, size, corner + vec2<i32>(1, 0)), blend.x);
+    let bottom = mix(ssr_texel(level_start, size, corner + vec2<i32>(0, 1)), ssr_texel(level_start, size, corner + vec2<i32>(1, 1)), blend.x);
+    return mix(top, bottom, blend.y);
+}
+
+// … at the continuous level `level`, between the two levels round it
+fn ssr_light_at(unit: vec2<f32>, level: f32) -> vec4<f32> {
+    let last = f32(max(scene.ssr_size.z, 1u) - 1u);
+    let clamped = clamp(level, 0.0, last);
+    let lower = u32(floor(clamped));
+    let share = clamped - floor(clamped);
+    let below = ssr_level(lower, unit);
+    if (share <= 0.0) {
+        return below;
+    }
+    return mix(below, ssr_level(min(lower + 1u, u32(last)), unit), share);
+}
+
 // a `:hair` highlight (`mesh::shade`): across the strand shifted along the normal, sharpened
 fn hair_highlight(strand: vec3<f32>, normal: vec3<f32>, half_vector: vec3<f32>, shift: f32, sharpness: f32) -> f32 {
     let along = dot(safe_normalize(strand + normal * shift), half_vector);
@@ -4688,6 +4859,32 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     if (draw.flags.x != 0u && marches && scene.screen_shade.y > 0.0) {
         reflection_open = screen_blocked(world, reflected, REFLECTION_REACH, surface_normal, view);
     }
+    // what the scene itself shows along the reflection (`:ssr`, ADR-897): the ray marched once
+    // through the camera's depth, for every layer smooth enough to take it, and where it lands
+    // read from the last frame's light seen through the last frame's camera. How sure it is falls
+    // off toward the view's edge and the last picture's, toward the reach's end, and as the ray
+    // turns back toward the eye (what the camera sees of a surface faces it, and a ray coming back
+    // meets the backs of things, which no depth view holds)
+    var screen_sure = 0.0;
+    var screen_unit = vec2<f32>(0.0);
+    var screen_travelled = 0.0;
+    var screen_span = 0.0;
+    let screen_cutoff = scene.ssr.x;
+    if (scene.ssr.w > 0.5 && min(roughnesses.x, min(roughnesses.y, select(9.0, roughnesses.z, coat.x > 0.0))) < screen_cutoff) {
+        let noise = select(0.0, turn / 6.28318531, scene.temporal.z > 0.5);
+        let hit = ssr_trace(world, reflected, surface_normal, view, noise);
+        if (hit.found > 0.0) {
+            let previous = scene.ssr_previous * vec4<f32>(hit.place, 1.0);
+            if (previous.w > 1e-6) {
+                screen_unit = vec2<f32>(previous.x / previous.w * 0.5 + 0.5, 0.5 - previous.y / previous.w * 0.5);
+                let toward_eye = 1.0 - smoothstep(0.25, 0.75, dot(reflected, view));
+                let within_reach = 1.0 - smoothstep(0.8, 1.0, hit.travelled / max(scene.ssr.y, 1e-6));
+                screen_sure = hit.found * ssr_edge(screen_unit) * toward_eye * within_reach;
+                screen_travelled = hit.travelled;
+                screen_span = pixel_span(hit.place, safe_normalize(scene.eye.xyz - hit.place));
+            }
+        }
+    }
     for (var layer = 0u; layer < 3u; layer = layer + 1u) {
         let weight = weights[layer];
         if (weight <= 0.0) {
@@ -4700,10 +4897,27 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let roughness = roughnesses[layer];
         let reflectance = reflectances[layer];
         let lobe = lobe_exponent(roughness);
-        let open = weight * kept * reflection_open * specular_occlusion(normal_dot_view, occlusion, roughness);
+        let lobe_open = weight * kept * specular_occlusion(normal_dot_view, occlusion, roughness);
+        let open = lobe_open * reflection_open;
         let fit = environment_brdf(roughness, normal_dot_view);
-        let surrounding = open * (reflectance * fit.x + min(50.0 * reflectance, 1.0) * fit.y);
-        out = out + ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * surrounding;
+        var reflected_light = ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * reflection_open;
+        // (the scene's own light where the ray found it, ADR-897, in the environment's place by how
+        // sure it is and how far under the cutoff this layer's roughness lies; read as wide as the
+        // lobe's cone is where it lands, from the level whose texel spans it. The same Fresnel, fit
+        // and occlusion as the environment's, so nothing is reflected twice)
+        if (screen_sure > 0.0) {
+            let smooth_enough = 1.0 - smoothstep(0.5 * screen_cutoff, screen_cutoff, roughness);
+            if (smooth_enough > 0.0) {
+                let cone = screen_travelled * lobe_spread(lobe, 0.0);
+                let level = log2(max(2.0 * cone / max(screen_span, 1e-6), 1.0));
+                let seen_there = ssr_light_at(screen_unit, level);
+                let covered = clamp(seen_there.a, 0.0, 1.0);
+                let colour = seen_there.rgb / max(seen_there.a, 1e-4);
+                reflected_light = mix(reflected_light, colour, screen_sure * smooth_enough * covered);
+            }
+        }
+        let surrounding = lobe_open * (reflectance * fit.x + min(50.0 * reflectance, 1.0) * fit.y);
+        out = out + reflected_light * surrounding;
         // the shaped lights and emitters (ADR-896): the GGX lobe of this layer's roughness, widened
         // by the pixel's footprint as the environment's reflection is (ADR-894), integrated over
         // each one's polygon by the fit, clipped to the horizon; its magnitude and Fresnel share

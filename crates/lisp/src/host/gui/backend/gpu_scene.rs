@@ -73,6 +73,7 @@ fn scene() -> Scene {
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
+        ssr: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
@@ -6615,4 +6616,257 @@ fn a_small_far_shaped_light_lights_every_surface_as_its_point_does_on_the_gpu() 
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-897: a card standing upright, `half_width` metres each way across x, from `bottom` to
+/// `top` in y, at `depth` along z, facing +z.
+fn upright_card(half_width: f32, bottom: f32, top: f32, depth: f32) -> Mesh {
+    let positions = [
+        -half_width,
+        bottom,
+        depth,
+        half_width,
+        bottom,
+        depth,
+        half_width,
+        top,
+        depth,
+        -half_width,
+        top,
+        depth,
+    ];
+    let normals: Vec<f32> = (0..4).flat_map(|_| [0.0, 0.0, 1.0]).collect();
+    let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+        .iter()
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&normals),
+        indices,
+        ..MeshParts::default()
+    })
+    .expect("a whole card")
+}
+
+/// `looking_along_minus_z`'s camera at the origin turned down by `pitch` radians.
+fn looking_down(pitch: f32) -> [f32; 16] {
+    let projection = looking_along_minus_z();
+    let (sine, cosine) = pitch.sin_cos();
+    // (column-major: the camera's up is cos·y − sin·z, its depth sin·y + cos·z)
+    let view = [
+        1.0, 0.0, 0.0, 0.0, 0.0, cosine, sine, 0.0, 0.0, -sine, cosine, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    std::array::from_fn(|index| {
+        let (column, row) = (index / 4, index % 4);
+        (0..4)
+            .map(|inner| projection[inner * 4 + row] * view[column * 4 + inner])
+            .sum()
+    })
+}
+
+/// Where `point` falls in a `side`-pixel picture seen through `view_proj`: (column, row).
+fn pixel_of(view_proj: &[f32; 16], side: u32, point: [f32; 3]) -> (u32, u32) {
+    let row_of = |row: usize| {
+        view_proj[row] * point[0]
+            + view_proj[4 + row] * point[1]
+            + view_proj[8 + row] * point[2]
+            + view_proj[12 + row]
+    };
+    let (x, y, w) = (row_of(0), row_of(1), row_of(3));
+    let column = ((x / w * 0.5 + 0.5) * side as f32) as u32;
+    let row = ((0.5 - y / w * 0.5) * side as f32) as u32;
+    (column, row)
+}
+
+/// ADR-897's scene: a floor a metre under a camera turned 30° down, black and of `roughness`
+/// (F0 1), and a red unlit card 1.2 m wide standing on it 2.5 m ahead, three metres tall so its
+/// top is above the picture, under a grey environment of 0.25, no other light; `:ssr` given.
+fn floor_before_a_card(
+    side: u32,
+    roughness: f32,
+    ssr: Option<crate::host::gui::mesh::Ssr>,
+) -> Scene {
+    let mut scene = from_above(side);
+    scene.view_proj = looking_down(30.0f32.to_radians());
+    scene.eye = [0.0, 0.0, 0.0];
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    scene.environment = Some(environment_of(64, 0.0, |_| [0.25; 3]));
+    scene.ssr = ssr;
+    let floor = Material {
+        color: [0.0, 0.0, 0.0, 1.0],
+        roughness,
+        specular: 1.0 / crate::host::gui::mesh::SPECULAR_TO_F0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let card = Material {
+        unlit: true,
+        double_sided: true,
+        color: [1.0, 0.0, 0.0, 1.0],
+        ..Material::default()
+    };
+    scene.draws = vec![flat_draw(1, floor, 0.0), flat_draw(2, card, 0.0)];
+    scene
+}
+
+#[test]
+fn a_mirror_floor_reflects_the_card_on_it_and_falls_back_to_the_environment_off_screen_on_the_gpu()
+{
+    // ADR-897: a mirror floor before a red card standing on it, seen from a metre up turned 30°
+    // down. Where the floor's reflection meets the card's part in the picture (the floor 1.25 m
+    // ahead reflects the card 1 m up) it shows the card's own red, read from the last frame; where
+    // it meets the card above the picture's top (the floor 0.78 m ahead, the card 2.2 m up), and
+    // where it meets nothing (beside the card), it shows the environment, as without the key; the
+    // first frame, holding no last frame, is the picture without it. A floor of roughness 0.3 (the
+    // cutoff 0.4) takes half the card's light into its reflection, and one past the cutoff none
+    let side = 128u32;
+    let floor = Arc::new(square(-1.0, 8.0));
+    let card = Arc::new(upright_card(0.6, -1.0, 2.0, -2.5));
+    let view_proj = looking_down(30.0f32.to_radians());
+    let mirrored = pixel_of(&view_proj, side, [0.0, -1.0, -1.25]);
+    let off_screen = pixel_of(&view_proj, side, [0.0, -1.0, -0.78]);
+    let beside = pixel_of(&view_proj, side, [1.6, -1.0, -1.25]);
+    let card_itself = pixel_of(&view_proj, side, [0.0, 0.0, -2.5]);
+    let ssr = Some(crate::host::gui::mesh::Ssr::default());
+    // (each scene drawn twice running: the second reads what the first left)
+    let twice = |roughness: f32, ssr| {
+        let scene = floor_before_a_card(side, roughness, ssr);
+        [scene.clone(), scene]
+    };
+    let scenes: Vec<Scene> = [
+        twice(0.0, None),
+        twice(0.0, ssr),
+        twice(0.3, None),
+        twice(0.3, ssr),
+        twice(0.45, None),
+        twice(0.45, ssr),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let rgb = |pixels: &[u8], (column, row): (u32, u32)| {
+        let at = (row * side + column) as usize * 3;
+        [
+            i32::from(pixels[at]),
+            i32::from(pixels[at + 1]),
+            i32::from(pixels[at + 2]),
+        ]
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor), (2, &card)], &scenes) {
+        let at = |picture: usize, place| rgb(&pictures[picture], place);
+        let red = at(3, card_itself);
+        eprintln!(
+            "{name}: the card {red:?}; mirrored without {:?}, first frame {:?}, with {:?}; off \
+             the screen without {:?} with {:?}; beside without {:?} with {:?}; rough 0.3 without \
+             {:?} with {:?}; rough 0.45 without {:?} with {:?}",
+            at(1, mirrored),
+            at(2, mirrored),
+            at(3, mirrored),
+            at(1, off_screen),
+            at(3, off_screen),
+            at(1, beside),
+            at(3, beside),
+            at(5, mirrored),
+            at(7, mirrored),
+            at(9, mirrored),
+            at(11, mirrored),
+        );
+        let near = |left: [i32; 3], right: [i32; 3], room: i32| {
+            left.iter()
+                .zip(&right)
+                .all(|(one, other)| (one - other).abs() <= room)
+        };
+        let grey = at(1, mirrored);
+        if !(grey[0] == grey[1] && grey[1] == grey[2] && grey[0] > 40) {
+            failures.push(format!(
+                "{name}: without :ssr the mirror is not the grey environment {grey:?}"
+            ));
+        }
+        if !near(at(2, mirrored), grey, 1) {
+            failures.push(format!(
+                "{name}: the first frame moved {grey:?} → {:?}",
+                at(2, mirrored)
+            ));
+        }
+        let reflected = at(3, mirrored);
+        // (the card's own pixel and its reflection alike: Intel RPL-S and RTX 5060 [255 103 103],
+        // the finish pass's curve desaturating a red of 1; the environment's grey 164 or 165)
+        if !(near(reflected, red, 3) && reflected[1] + 40 < grey[1]) {
+            failures.push(format!(
+                "{name}: the mirror shows {reflected:?}, not the card's {red:?} (the grey {grey:?})"
+            ));
+        }
+        for (label, place) in [("off the screen", off_screen), ("beside", beside)] {
+            if !near(at(3, place), at(1, place), 2) {
+                failures.push(format!(
+                    "{name}: {label} moved {:?} → {:?}",
+                    at(1, place),
+                    at(3, place)
+                ));
+            }
+        }
+        let (rough_without, rough_with) = (at(5, mirrored), at(7, mirrored));
+        if !(rough_with[0] > rough_without[0] + 20
+            && rough_with[0] < reflected[0] - 10
+            && rough_with[1] < rough_without[1] - 10)
+        {
+            failures.push(format!(
+                "{name}: roughness 0.3 does not take part of the card {rough_without:?} → {rough_with:?}"
+            ));
+        }
+        if !near(at(11, mirrored), at(9, mirrored), 1) {
+            failures.push(format!(
+                "{name}: past the cutoff the reflection moved {:?} → {:?}",
+                at(9, mirrored),
+                at(11, mirrored)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-897: what `:ssr` costs a frame: `floor_before_a_card` at 1024², its floor a mirror, with
+/// `:contact-shadows` in both so the camera's depth view is drawn either way and the difference is
+/// the march, its reads and the kept light's passes alone.
+/// `cargo test -p brood --features gui-gpu --lib -- --ignored ssr_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn ssr_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let side = 1024u32;
+    let floor = Arc::new(square(-1.0, 8.0));
+    let card = Arc::new(upright_card(0.6, -1.0, 2.0, -2.5));
+    let mut without = floor_before_a_card(side, 0.0, None);
+    without.contact_shadows = Some(crate::host::gui::mesh::ContactShadows::default());
+    let mut with = without.clone();
+    with.ssr = Some(crate::host::gui::mesh::Ssr::default());
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &card);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, scene) in [("without :ssr", &without), (":ssr", &with)] {
+            // (each read-back waits for the card, so a frame a few later finds its stamps)
+            for _ in 0..6 {
+                gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!("{label}: scene {:.0} us", newest.scene_us));
+        }
+        eprintln!("SSR COST {name}: {}", report.join("; "));
+    }
 }

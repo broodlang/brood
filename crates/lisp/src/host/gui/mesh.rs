@@ -1819,6 +1819,32 @@ impl Default for ContactShadows {
 /// mouth). The shader's `CONTACT_REACH`.
 pub const CONTACT_REACH: f32 = 0.03;
 
+/// A scene's screen-space reflections (`:ssr`, ADR-897): what a glossy surface reflects of the
+/// scene's own geometry, found by marching the reflected ray through the camera's depth view (the
+/// shadow plan's `occlusion` view) and read from the last frame's seen light where it lands, seen
+/// through last frame's camera. Where the ray leaves the view, hits nothing within `reach`, or the
+/// last frame did not see where it hit, the reflection is the environment's (or the probes', or
+/// the ambient's) as without it. `roughness_cutoff` is the roughness past which a lobe reflects
+/// nothing of the screen (it fades in over the cutoff's lower half); `reach` how far the ray
+/// looks, in metres; `steps` how many steps it marches before refining a hit by halving. The GPU
+/// painter's alone (the CPU painter is frozen, ADR-818; the path tracer traces every reflection).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ssr {
+    pub roughness_cutoff: f32,
+    pub reach: f32,
+    pub steps: u32,
+}
+
+impl Default for Ssr {
+    fn default() -> Ssr {
+        Ssr {
+            roughness_cutoff: 0.4,
+            reach: 4.0,
+            steps: 32,
+        }
+    }
+}
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2293,6 +2319,8 @@ pub struct Scene {
     /// The contact shadows' march, if asked for on its own (`:contact-shadows`, ADR-885). The GPU
     /// painter's alone.
     pub contact_shadows: Option<ContactShadows>,
+    /// The screen-space reflections, if any (`:ssr`, ADR-897). The GPU painter's alone.
+    pub ssr: Option<Ssr>,
     /// Capsules its strands are kept out of (`:keep-off`, ADR-890), each `[from to radius]` in the
     /// world, at most [`KEEP_OFF_MOST`]: a `:strands` or `:fibres` point inside one is drawn on its
     /// surface. The GPU painter's and the path tracer's ([`kept_off_strand`]); not the frozen CPU
@@ -4479,11 +4507,12 @@ pub fn shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
     }
     // the ambient occlusion's view: the camera's own, square (its depth is read by where a
     // point falls in the picture, not texel for pixel), as fine as the picture up to a limit
-    // (also for the ground-truth occlusion's pass and the contact shadows' march, ADR-885,
-    // which read the same view)
+    // (also for the ground-truth occlusion's pass and the contact shadows' march, ADR-885, and
+    // the screen-space reflections' march, ADR-897, which read the same view)
     let camera_depth = scene.ambient_occlusion.is_some()
         || scene.gtao.is_some()
-        || scene.contact_shadows.is_some();
+        || scene.contact_shadows.is_some()
+        || scene.ssr.is_some();
     if camera_depth && plan.views.len() < MAX_SHADOW_VIEWS {
         let (width, height) = scene.pixel_size();
         let side = width.max(height).clamp(MIN_SHADOW_SIDE, MAX_OCCLUSION_SIDE);
@@ -6962,6 +6991,7 @@ mod tests {
             ambient_occlusion: None,
             gtao: None,
             contact_shadows: None,
+            ssr: None,
             keep_off: Vec::new(),
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],

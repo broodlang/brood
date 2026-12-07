@@ -426,6 +426,9 @@ pub(super) struct SceneTarget {
     subsurface: Option<super::subsurface::SubsurfaceTarget>,
     /// Its motion, histories and what it drew last frame (ADR-884), while it has `:temporal`.
     temporal: Option<super::temporal::TemporalTarget>,
+    /// Its last frame's light kept for its screen-space reflections (ADR-897), while it has
+    /// `:ssr` and the camera's depth view.
+    ssr: Option<super::ssr::SsrTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -817,6 +820,10 @@ pub(super) struct MeshGpu {
     /// and what `gtao_visibility` reads in a scene without it: one texel.
     gtao_pipelines: Option<super::gtao::GtaoPipelines>,
     no_gtao: wgpu::Buffer,
+    /// The screen-space reflections' passes (ADR-897), made the first frame a scene has `:ssr`,
+    /// and what `ssr_light` reads in a scene without it: one texel.
+    ssr_pipelines: Option<super::ssr::SsrPipelines>,
+    no_ssr: wgpu::Buffer,
     /// The scenes' environments on the card (ADR-892), each prefiltered once, and what
     /// `environment_map` reads in a scene without one.
     environments: super::environment::EnvironmentMaps,
@@ -1451,6 +1458,18 @@ impl MeshGpu {
                 },
                 count: None,
             },
+            // the last frame's light the screen-space reflections read (ADR-897), by index, for
+            // the same reason
+            wgpu::BindGroupLayoutEntry {
+                binding: 15,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         // the hair opacity pass's (ADR-827): the shadow passes' scene group, and the hair's
         // nearest depth it measures each fragment from
@@ -2067,6 +2086,13 @@ impl MeshGpu {
             no_behind,
             no_probes: buffer(device, "no probes", 9 * 16, wgpu::BufferUsages::STORAGE),
             gtao_pipelines: None,
+            ssr_pipelines: None,
+            no_ssr: buffer(
+                device,
+                "no screen-space reflections",
+                16,
+                wgpu::BufferUsages::STORAGE,
+            ),
             environments: super::environment::EnvironmentMaps::new(device),
             no_gtao: buffer(
                 device,
@@ -2373,6 +2399,7 @@ impl MeshGpu {
             summed: None,
             subsurface: None,
             temporal: None,
+            ssr: None,
             local: None,
             bloom: None,
             probes: None,
@@ -2631,6 +2658,14 @@ impl MeshGpu {
                         .and_then(|mesh| draw_bounds(scene, draw, &mesh.bounds));
                     union(bounds, more)
                 });
+            // what its last frame left for its screen-space reflections (ADR-897): kept while its
+            // picture's size stays
+            let reflected = self
+                .targets
+                .get(scene_index)
+                .filter(|target| target.size == scene.pixel_size())
+                .and_then(|target| target.ssr.as_ref())
+                .and_then(|ssr| ssr.held.get());
             scene_bytes.extend(scene_uniform(
                 scene,
                 &shadows,
@@ -2638,6 +2673,7 @@ impl MeshGpu {
                 hair,
                 round,
                 motion.as_ref(),
+                reflected,
             ));
             shadow_plans.push(shadows);
             let mut pressed_vertices = 0u32;
@@ -3249,7 +3285,12 @@ impl MeshGpu {
             // reads them, so a scene without costs nothing for them (and their passes are made the
             // first time any scene has one)
             // (and with `:temporal`, which resolves into it, ADR-884)
-            if scene.local_exposure.is_some() || scene.bloom.is_some() || motions[index].is_some() {
+            // (and with `:ssr`, whose next frame reflects it, ADR-897)
+            if scene.local_exposure.is_some()
+                || scene.bloom.is_some()
+                || motions[index].is_some()
+                || scene.ssr.is_some()
+            {
                 if target.seen.is_none() {
                     target.seen = Some(super::finish::light_texture(
                         device,
@@ -3303,6 +3344,19 @@ impl MeshGpu {
                 }
             } else {
                 target.subsurface = None;
+            }
+            // its last frame's light kept for its screen-space reflections (ADR-897), at its
+            // picture's size while it has `:ssr` and the camera's depth view the march reads; the
+            // passes made the first time any scene has it
+            if scene.ssr.is_some() && shadow_plans[index].occlusion.is_some() {
+                if target.ssr.as_ref().is_none_or(|ssr| ssr.size != size) {
+                    target.ssr = Some(super::ssr::SsrTarget::new(device, size));
+                }
+                if self.ssr_pipelines.is_none() {
+                    self.ssr_pipelines = Some(super::ssr::SsrPipelines::new(device));
+                }
+            } else {
+                target.ssr = None;
             }
             // its motion and histories (ADR-884), and the pipelines and the pass that write and
             // resolve them, made the first frame any scene has `:temporal`
@@ -4219,6 +4273,8 @@ impl MeshGpu {
                 .map_or(&self.no_gtao, |grid| &grid.visibility);
             // the scene's environment, prefiltered (ADR-892), or its empty header
             let environment_buffer = self.environments.buffer(scene.environment.as_ref());
+            // the last frame's light its screen-space reflections read (ADR-897), or one texel
+            let ssr_buffer = target.ssr.as_ref().map_or(&self.no_ssr, |ssr| &ssr.light);
             // (the pipelines that also write the skin's scattering light, with `:subsurface`)
             let scattering = target.subsurface.as_ref().filter(|_| scene.subsurface);
             // (and that write each fragment's motion, with `:temporal`, ADR-884)
@@ -4289,6 +4345,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 14,
                             resource: self.area_light_table.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 15,
+                            resource: ssr_buffer.as_entire_binding(),
                         },
                     ],
                 })
@@ -4590,6 +4650,10 @@ impl MeshGpu {
                         resource: self.area_light_table.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: ssr_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
                         binding: 6,
                         resource: fibre_target.layers.as_entire_binding(),
                     },
@@ -4846,6 +4910,21 @@ impl MeshGpu {
                 );
             }
             let resolved = temporal.map(|(_, seen)| seen);
+            // its seen light (resolved, with `:temporal`) kept for the next frame's screen-space
+            // reflections (ADR-897), over its exposure, seen through its unjittered camera
+            if let (Some(ssr), Some(seen), Some(pipelines)) =
+                (&target.ssr, &target.seen, &self.ssr_pipelines)
+            {
+                ssr.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    seen,
+                    scene.exposure,
+                    &scene.view_proj,
+                );
+            }
             if let (Some(local), Some(passes)) = (&target.local, &self.local_passes) {
                 passes.encode(encoder, local);
             }
@@ -5290,8 +5369,11 @@ fn scene_uniform(
     hair: Option<Bounds>,
     round: u32,
     motion: Option<&super::temporal::SceneMotion>,
+    reflected: Option<super::ssr::History>,
 ) -> Vec<u8> {
-    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair, round, motion));
+    let mut bytes = words_bytes(&scene_words(
+        scene, shadows, emitters, hair, round, motion, reflected,
+    ));
     bytes.resize(SCENE_BYTES as usize, 0);
     bytes
 }
@@ -5322,6 +5404,7 @@ pub(super) fn bare_scene() -> Scene {
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
+        ssr: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0; 4],
@@ -5347,6 +5430,7 @@ pub(super) fn scene_uniform_len() -> usize {
         None,
         0,
         None,
+        None,
     )
     .len()
         * 4
@@ -5365,6 +5449,7 @@ pub(super) fn scene_words_for_tests(
         None,
         0,
         motion,
+        None,
     )
 }
 
@@ -5392,7 +5477,8 @@ fn contact_skips() -> ContactSkips {
 
 /// The words of `scene`'s `SceneU`: its camera, its lights, its ambient and exposure, and the
 /// shadow views `shadows` plans; with `motion` (`:temporal`, ADR-884) the picture moved and the
-/// soft shadows' taps turned by its frame, not by a still's round, and last frame's camera.
+/// soft shadows' taps turned by its frame, not by a still's round, and last frame's camera; with
+/// `reflected` (`:ssr`, ADR-897) what its last frame's kept light holds.
 fn scene_words(
     scene: &Scene,
     shadows: &ShadowPlan,
@@ -5400,6 +5486,7 @@ fn scene_words(
     hair: Option<Bounds>,
     round: u32,
     motion: Option<&super::temporal::SceneMotion>,
+    reflected: Option<super::ssr::History>,
 ) -> Vec<u32> {
     let mut words: Vec<u32> = Vec::with_capacity(SCENE_BYTES as usize / 4);
     let floats = |words: &mut Vec<u32>, values: &[f32]| {
@@ -5664,6 +5751,14 @@ fn scene_words(
         }
         None => words.extend_from_slice(&[0; 20]),
     }
+    // `SceneU::ssr_previous`, `ssr` and `ssr_size` (ADR-897): the camera the kept light was drawn
+    // through, the cutoff, reach and steps and whether it holds a frame, its size and levels;
+    // only with the camera's depth view the march reads. Zeros without `:ssr`
+    words.extend(super::ssr::scene_words(
+        scene.ssr,
+        shadows.occlusion.is_some(),
+        reflected,
+    ));
     words
 }
 

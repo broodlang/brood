@@ -851,7 +851,12 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; of its taps, what it takes given back by the surface's own colour, never a light's; and every
 ;; light's contact shadow on its own with `:contact-shadows {:reach m}`, or `true` for 3 cm, which
 ;; with `:subsurface` also shades skin by whatever lies on it, a hand on a thigh, the chin over the
-;; neck; both off by default, refused when malformed, the GPU painter's alone, ADR-885), an
+;; neck; both off by default, refused when malformed, the GPU painter's alone, ADR-885), glossy
+;; surfaces reflecting the scene itself with `:ssr {:roughness-cutoff r :reach m :steps n}`, or
+;; `true` for `{:roughness-cutoff 0.4 :reach 4 :steps 32}`: each reflection marched through the
+;; camera's depth and read from the last frame's picture where it lands, the environment's where
+;; it leaves the picture or finds nothing, a lobe fading out toward the cutoff (off by default,
+;; refused when malformed, the GPU painter's alone, ADR-897), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
