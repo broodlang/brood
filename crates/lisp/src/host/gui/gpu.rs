@@ -59,6 +59,7 @@ mod environment;
 mod expand;
 mod fibres;
 mod finish;
+mod fog;
 mod fragment_cache;
 mod frame_builder;
 mod frame_dump;

@@ -3927,3 +3927,19 @@ the camera's depth views. Long floor at 2048: a near pole's edge 3.5 cm against 
 seam at the three boundaries; shadow passes 39 → 123 µs on the RTX 5060. GPU painter only; not in the
 path tracer. Ran: the new GPU test (sabotaged twice), the plan, parse, keeping and shader tests, CI's
 renderer step (`--lib gui`), clippy on the lib with `gui-gpu`. Not run: the full suites (CI).
+
+2026-12-07. **Fog and light shafts (ADR-900).** `:fog {:density d :albedo [r g b] :anisotropy g
+:height m :falloff f :emission [r g b]}` (or `true`, a light haze; off by default): a participating
+medium drawn by a froxel grid (`gpu/fog.rs`: a column every 8 pixels up to 192, 64 slices of one ratio
+out to the farthest draw). A light pass, an entry point of the mesh shader's own module so it lights
+a froxel with the surfaces' code, scatters every light through its shadow maps (cascades, cube faces,
+spot maps) by Henyey-Greenstein, plus the ambient's mean and the glow; an integration marches each
+column front to back (Hillaire's exact slice integral); the colour pass reads it trilinearly at
+binding 17 (the fibres' group's last storage slot) at every fragment's own point (surfaces, hair,
+fibres, panes, unlit, a skin's scattered light) and the environment's backdrop through the whole grid.
+`:temporal` jitters each froxel and keeps a reprojected history. SceneU grows by three vec4, its slot
+to 6400 bytes. Not in the path tracer. A wall 6 m off through 0.15/m lets through 0.406 against
+exp(−σd) 0.405 (0.308 against 0.310 off-centre); a spot's cone in a dark room grey 117, its blocker's
+shadow 0, beside 0; +51 µs on the RTX 5060 at 1024². Ran: the new GPU test (sabotaged four ways), the shader and layout tests,
+the parse, CI's renderer step (`--lib gui`), clippy on the lib with `gui-gpu`. Not run: the full
+suites (CI).

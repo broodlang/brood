@@ -1898,6 +1898,41 @@ impl Default for Ssgi {
     }
 }
 
+/// A scene's participating medium (`:fog`, ADR-900): air that scatters and absorbs light, so a
+/// lamp's beam shows as a lit cone, a window's light falls in shafts and a far wall fades. A
+/// uniform medium `density` per metre (its extinction), of which `albedo` (each channel 0 … 1) is
+/// scattered and the rest absorbed, by Henyey and Greenstein's phase with `anisotropy` (−1 back …
+/// 1 forward); above `height` metres its density falls off by `exp(−falloff × metres above)`
+/// (`falloff` 0: the same everywhere), and it glows by `emission` (radiance a metre where it is at
+/// its full density). The GPU painter draws it by a froxel grid (`gpu/fog.rs`): every scene light
+/// through its shadow maps, and the ambient light, scattered into each froxel, integrated front to
+/// back, and read by every surface, hair, fibre and the environment's backdrop at its depth. The
+/// GPU painter's alone (the CPU painter is frozen, ADR-818; the path tracer has no medium).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fog {
+    pub density: f32,
+    pub albedo: [f32; 3],
+    pub anisotropy: f32,
+    pub height: f32,
+    pub falloff: f32,
+    pub emission: [f32; 3],
+}
+
+impl Default for Fog {
+    /// `:fog true`: a light haze, a twentieth of the light lost every metre, scattered whole and
+    /// a little forward, the same at every height
+    fn default() -> Fog {
+        Fog {
+            density: 0.05,
+            albedo: [1.0; 3],
+            anisotropy: 0.2,
+            height: 0.0,
+            falloff: 0.0,
+            emission: [0.0; 3],
+        }
+    }
+}
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2380,6 +2415,8 @@ pub struct Scene {
     pub ssr: Option<Ssr>,
     /// The screen-space global illumination, if any (`:ssgi`, ADR-898). The GPU painter's alone.
     pub ssgi: Option<Ssgi>,
+    /// The participating medium, if any (`:fog`, ADR-900). The GPU painter's alone.
+    pub fog: Option<Fog>,
     /// Capsules its strands are kept out of (`:keep-off`, ADR-890), each `[from to radius]` in the
     /// world, at most [`KEEP_OFF_MOST`]: a `:strands` or `:fibres` point inside one is drawn on its
     /// surface. The GPU painter's and the path tracer's ([`kept_off_strand`]); not the frozen CPU
@@ -7365,6 +7402,7 @@ mod tests {
             contact_shadows: None,
             ssr: None,
             ssgi: None,
+            fog: None,
             keep_off: Vec::new(),
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],
