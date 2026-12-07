@@ -335,8 +335,9 @@ impl<'t> Prepared<'t> {
             emitters: scene.emitters.iter().map(SceneEmitter::new).collect(),
             environment: Environment::of(scene),
             background: [shown(0), shown(1), shown(2), opacity],
-            exposure: if scene.exposure.is_finite() {
-                scene.exposure.max(0.0)
+            // (its camera's exposure as well, ADR-904)
+            exposure: if scene.light_exposure().is_finite() {
+                scene.light_exposure().max(0.0)
             } else {
                 1.0
             },

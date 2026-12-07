@@ -5292,7 +5292,7 @@ impl MeshGpu {
                     encoder,
                     pipelines,
                     seen,
-                    scene.exposure,
+                    scene.light_exposure(),
                     &scene.view_proj,
                 );
             }
@@ -5837,6 +5837,7 @@ pub(super) fn bare_scene() -> Scene {
         probes: None,
         environment: None,
         exposure: 1.0,
+        physical_camera: None,
         local_exposure: None,
         bloom: None,
         show: 0,
@@ -6002,7 +6003,7 @@ fn scene_words(
     floats(
         &mut words,
         &[
-            scene.exposure,
+            scene.light_exposure(),
             scene.lights.len().min(MAX_LIGHTS) as f32,
             // the camera's view beneath the cloth (ADR-842), one past its index, 0 none (spare
             // from ADR-800 until then)

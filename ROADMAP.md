@@ -3293,6 +3293,9 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
   - ✅ **Motion blur** (ADR-903, 2026-12-07) — `:motion-blur {:shutter s}`, what moves smeared
     along its motion over s of the frame: a tile-based gather over each surface's and the
     camera's motion (drawn for the key without `:temporal` too), after the depth of field.
+  - ✅ **Physical exposure** (ADR-904, 2026-12-07) — `:physical-camera {:iso :shutter :aperture
+    :frame-rate}` exposes by EV100 (Lagarde and de Rousiers' 1 / (1.2 × 2^EV100)) times
+    `:exposure`; its aperture is `:depth-of-field`'s and its shutter `:motion-blur`'s.
 - ✅ **Rounded quads and pixel-sized text** (ADR-832, ADR-833, 2026-11-27) — `:quad` takes an
   optional radius (anti-aliased, a pill or disc) and outline; a text-px face's `:px` draws a run
   at that pixel size, laid out by the font. GPU painter only.
