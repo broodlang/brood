@@ -2700,9 +2700,12 @@ impl MeshGpu {
         // resolve then starts over and its motion is none), and the light its screen-space
         // reflections and global illumination read; its auto exposure snaps below. On its first
         // round alone: an accumulated still's later rounds each gather the light the round before
-        // kept, as they do in a still drawn without the key
+        // kept. And every ACCUMULATED still starts so, cut or not: a still is the same picture
+        // however it was reached, so its first round never reads light kept from a frame drawn
+        // before it (a film drawn every update and the same film drawn only at its moments kept
+        // other light, and their stills differed, womanblend's film server)
         for (index, scene) in scenes.iter().enumerate() {
-            if scene.cut
+            if (scene.cut || scene.accumulate > 1)
                 && round == 0
                 && let Some(target) = self.targets.get_mut(index)
             {
