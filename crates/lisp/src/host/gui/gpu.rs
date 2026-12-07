@@ -53,6 +53,7 @@
 // the fit the shaped lights are lit and reflected by (ADR-896)
 mod area_lights;
 mod atlas;
+mod auto_exposure;
 mod bloom;
 mod depth_of_field;
 mod effects;
@@ -789,6 +790,8 @@ impl GpuWindow {
             let scenes = self
                 .scenes
                 .get_or_insert_with(|| MeshGpu::new(device, queue, samples));
+            // (offscreen, the auto exposure steps by the frame rate, ADR-905)
+            scenes.offscreen = matches!(self.target, Target::Offscreen { .. });
             for round in 0..rounds - 1 {
                 let mut round_encoder =
                     device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -986,7 +989,7 @@ impl GpuWindow {
                 && let Some(sample) = crate::host::gui::scene_gpu_times::scene_gpu_times().last()
             {
                 eprintln!(
-                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us depth-of-field={:.0}us motion-blur={:.0}us scenes={}",
+                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us depth-of-field={:.0}us motion-blur={:.0}us auto-exposure={:.0}us scenes={}",
                     sample.shadow_us,
                     sample.scene_us,
                     sample.contacts_us,
@@ -994,6 +997,7 @@ impl GpuWindow {
                     sample.environment_us,
                     sample.depth_of_field_us,
                     sample.motion_blur_us,
+                    sample.auto_exposure_us,
                     sample.scenes
                 );
             }

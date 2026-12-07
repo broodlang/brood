@@ -1805,6 +1805,69 @@ fn physical_camera_spec(
     Ok((Some(camera), depth_of_field, motion_blur))
 }
 
+/// A scene's `:auto-exposure {:compensation stops :min ev100 :max ev100 :low share :high share
+/// :brighter rate :darker rate}` read (ADR-905, `mesh::AutoExposure`): absent, nil or false is
+/// none; `true` and `{}` the defaults; `:compensation` −10 … 10 stops, `:min` and `:max` EV100
+/// −20 … 30 with `:min` at most `:max`, `:low` and `:high` shares 0 … 1 with `:low` below `:high`,
+/// `:brighter` and `:darker` rates 0.01 … 100 a second. Anything else is refused (`Err` naming the
+/// key and what it takes): a meter read wrongly would expose every frame wrongly without a word.
+fn auto_exposure_spec(
+    heap: &Heap,
+    num: &dyn Fn(Value) -> f32,
+    given: Option<Value>,
+) -> Result<Option<crate::host::gui::mesh::AutoExposure>, String> {
+    use crate::host::gui::mesh::AutoExposure;
+    let defaults = AutoExposure::default();
+    let Some([compensation, min, max, low, high, brighter, darker]) = settings_map(
+        heap,
+        num,
+        given,
+        "auto-exposure",
+        &[
+            ("compensation", -10.0, 10.0),
+            ("min", -20.0, 30.0),
+            ("max", -20.0, 30.0),
+            ("low", 0.0, 1.0),
+            ("high", 0.0, 1.0),
+            ("brighter", 0.01, 100.0),
+            ("darker", 0.01, 100.0),
+        ],
+        [
+            defaults.compensation,
+            defaults.min,
+            defaults.max,
+            defaults.low,
+            defaults.high,
+            defaults.brighter,
+            defaults.darker,
+        ],
+        "{:compensation stops :min ev100 :max ev100 :low share :high share :brighter rate \
+         :darker rate}",
+    )?
+    else {
+        return Ok(None);
+    };
+    if min > max {
+        return Err(format!(
+            ":auto-exposure's :min {min} is above its :max {max}"
+        ));
+    }
+    if low >= high {
+        return Err(format!(
+            ":auto-exposure's :low {low} is not below its :high {high}"
+        ));
+    }
+    Ok(Some(AutoExposure {
+        compensation,
+        min,
+        max,
+        low,
+        high,
+        brighter,
+        darker,
+    }))
+}
+
 /// A scene's `:fog {:density d :albedo [r g b] :anisotropy g :height metres :falloff f
 /// :emission [r g b]}` read (ADR-900, `mesh::Fog`): absent, nil or false is none; `true` and `{}`
 /// the light haze of `Fog::default`; each key in its range, the colours three numbers each.
@@ -2329,7 +2392,9 @@ const MAX_ACCUMULATE: i64 = 256;
 /// :knee k :intensity i :radius r}` (or `true`: the light above the threshold scattered round it
 /// before it is toned, ADR-860 — off by default; refused when malformed), `:accumulate n` (a
 /// still drawn n times, its shadows' taps turned and the picture moved by part of a pixel each time,
-/// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:subsurface true` (a skin's
+/// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:cut true` (the picture's first
+/// after a cut: its temporal history, kept light and adapted exposure from the frames before are not
+/// used, ADR-907 — off by default; refused unless true or false), `:subsurface true` (a skin's
 /// diffuse light scattered across the screen by the skin profile, ADR-870 — off by default;
 /// refused unless true or false), `:temporal true` (the picture resolved over time by each
 /// surface's motion, ADR-884 — off by default) or `:temporal {:scale s}` (drawn at s of its size,
@@ -3106,6 +3171,17 @@ fn scene_spec(
             ));
         }
     };
+    // `:cut true`: the picture's first after a cut, nothing kept from the frames before used (ADR-907)
+    let cut = match get(map, "cut") {
+        None | Some(Value::Nil) => false,
+        Some(Value::Bool(on)) => on,
+        Some(given) => {
+            return Err(format!(
+                ":cut is true or false, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
     // `:subsurface true`: the skin's diffuse light scattered across the screen (ADR-870)
     let subsurface = match get(map, "subsurface") {
         None | Some(Value::Nil) => false,
@@ -3310,6 +3386,85 @@ fn scene_spec(
         (depth_of_field, get(map, "depth-of-field")),
         (motion_blur, get(map, "motion-blur")),
     )?;
+    // `:auto-exposure {:compensation stops :min ev100 :max ev100 :low share :high share :brighter
+    // rate :darker rate}` (or `true` for the defaults): the picture's exposure adapted to the light
+    // it shows (ADR-905, `mesh::AutoExposure`); none without it. Refused when malformed
+    let auto_exposure = auto_exposure_spec(heap, num, get(map, "auto-exposure"))?;
+    // the film's and the lens's (ADR-906): `:film-grain {:intensity i :response r :size px}`,
+    // `:chromatic-aberration {:intensity px}`, `:vignette {:intensity k}` and `:lens-flare
+    // {:intensity i :ghosts n :halo h}`, each `true` for its defaults; none without them. Refused
+    // when malformed
+    let film_grain = settings_map(
+        heap,
+        num,
+        get(map, "film-grain"),
+        "film-grain",
+        &[
+            ("intensity", 0.0, 1.0),
+            ("response", 0.0, 1.0),
+            ("size", 1.0, 8.0),
+        ],
+        {
+            let defaults = crate::host::gui::mesh::FilmGrain::default();
+            [defaults.intensity, defaults.response, defaults.size]
+        },
+        "{:intensity i :response r :size px}",
+    )?
+    .map(
+        |[intensity, response, size]| crate::host::gui::mesh::FilmGrain {
+            intensity,
+            response,
+            size,
+        },
+    );
+    let chromatic_aberration = settings_map(
+        heap,
+        num,
+        get(map, "chromatic-aberration"),
+        "chromatic-aberration",
+        &[("intensity", 0.0, 32.0)],
+        [crate::host::gui::mesh::ChromaticAberration::default().intensity],
+        "{:intensity px}",
+    )?
+    .map(|[intensity]| crate::host::gui::mesh::ChromaticAberration { intensity });
+    let vignette = settings_map(
+        heap,
+        num,
+        get(map, "vignette"),
+        "vignette",
+        &[("intensity", 0.0, 4.0)],
+        [crate::host::gui::mesh::Vignette::default().intensity],
+        "{:intensity k}",
+    )?
+    .map(|[intensity]| crate::host::gui::mesh::Vignette { intensity });
+    let lens_flare = match settings_map(
+        heap,
+        num,
+        get(map, "lens-flare"),
+        "lens-flare",
+        &[
+            ("intensity", 0.0, 4.0),
+            ("ghosts", 0.0, 8.0),
+            ("halo", 0.0, 4.0),
+        ],
+        {
+            let defaults = crate::host::gui::mesh::LensFlare::default();
+            [defaults.intensity, defaults.ghosts as f32, defaults.halo]
+        },
+        "{:intensity i :ghosts n :halo h}",
+    )? {
+        Some([_, ghosts, _]) if ghosts.fract() != 0.0 => {
+            return Err(format!(
+                ":lens-flare's :ghosts is a whole number 0 … 8, not {ghosts}"
+            ));
+        }
+        Some([intensity, ghosts, halo]) => Some(crate::host::gui::mesh::LensFlare {
+            intensity,
+            ghosts: ghosts as u32,
+            halo,
+        }),
+        None => None,
+    };
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3544,10 +3699,16 @@ fn scene_spec(
         environment,
         exposure,
         physical_camera,
+        auto_exposure,
+        film_grain,
+        chromatic_aberration,
+        vignette,
+        lens_flare,
         local_exposure,
         bloom,
         show,
         accumulate,
+        cut,
         subsurface,
         temporal,
         temporal_scale,
@@ -5057,8 +5218,8 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
 /// `(%gui-windows)` — the ids of the open windows, oldest first.
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
 /// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887),
-/// `:environment` (ADR-895), `:depth-of-field` (ADR-902), `:motion-blur` (ADR-903), and `:scenes`
-/// timed.
+/// `:environment` (ADR-895), `:depth-of-field` (ADR-902), `:motion-blur` (ADR-903),
+/// `:auto-exposure` (ADR-905), and `:scenes` timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -5086,6 +5247,10 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
             (
                 value::kw("motion-blur"),
                 Value::float(sample.motion_blur_us / 1000.0),
+            ),
+            (
+                value::kw("auto-exposure"),
+                Value::float(sample.auto_exposure_us / 1000.0),
             ),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
@@ -6363,6 +6528,17 @@ mod gui_scene_light_tests {
         }
         let error = scene_keyed("[]", "{}", ":temporal {:size 0.5}").expect_err("refused");
         assert!(error.contains(":temporal has no :size"), "{error}");
+    }
+
+    // ADR-907: `:cut true` marks the picture's first after a cut; false without it; refused unless
+    // true or false
+    #[test]
+    fn a_scenes_cut_is_read_and_a_wrong_one_is_refused() {
+        assert!(!scene_keyed("[]", "{}", "").expect("a scene").cut);
+        assert!(scene_keyed("[]", "{}", ":cut true").expect("a scene").cut);
+        assert!(!scene_keyed("[]", "{}", ":cut false").expect("a scene").cut);
+        let error = scene_keyed("[]", "{}", ":cut 1").expect_err(":cut 1");
+        assert!(error.contains(":cut is true or false"), "{error}");
     }
 
     // ADR-869: `:accumulate n` draws a still n times; 1 without it; refused unless 1 … 256
@@ -7972,6 +8148,177 @@ mod gui_scene_light_tests {
         }
         // a long shutter is a still's exposure, refused only where it is to be drawn as a blur
         assert!(keyed(":physical-camera {:shutter 2}").is_ok());
+    }
+
+    #[test]
+    fn auto_exposure_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-905: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range, `:min` at most `:max` and `:low` below `:high`; anything else refused, naming
+        // the key and what it takes
+        use crate::host::gui::mesh::AutoExposure;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").auto_exposure, None);
+        assert_eq!(
+            keyed(":auto-exposure nil").expect("a scene").auto_exposure,
+            None
+        );
+        assert_eq!(
+            keyed(":auto-exposure false")
+                .expect("a scene")
+                .auto_exposure,
+            None
+        );
+        assert_eq!(
+            keyed(":auto-exposure true").expect("a scene").auto_exposure,
+            Some(AutoExposure::default())
+        );
+        assert_eq!(
+            keyed(":auto-exposure {}").expect("a scene").auto_exposure,
+            Some(AutoExposure::default())
+        );
+        assert_eq!(
+            keyed(
+                ":auto-exposure {:compensation -1 :min 2 :max 12 :low 0.05 :high 0.95 \
+                 :brighter 6 :darker 0.5}"
+            )
+            .expect("a scene")
+            .auto_exposure,
+            Some(AutoExposure {
+                compensation: -1.0,
+                min: 2.0,
+                max: 12.0,
+                low: 0.05,
+                high: 0.95,
+                brighter: 6.0,
+                darker: 0.5,
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":auto-exposure {:speed 2}",
+                "has no :speed; it takes :compensation",
+            ),
+            (
+                ":auto-exposure {:compensation 11}",
+                ":compensation is a number -10 … 10",
+            ),
+            (":auto-exposure {:min -21}", ":min is a number -20 … 30"),
+            (":auto-exposure {:high 1.5}", ":high is a number 0 … 1"),
+            (
+                ":auto-exposure {:brighter 0}",
+                ":brighter is a number 0.01 … 100",
+            ),
+            (":auto-exposure {:darker :slow}", ":darker is a number"),
+            (
+                ":auto-exposure {:min 10 :max 5}",
+                ":min 10 is above its :max 5",
+            ),
+            (
+                ":auto-exposure {:low 0.6 :high 0.4}",
+                ":low 0.6 is not below its :high 0.4",
+            ),
+            (":auto-exposure 1", ":auto-exposure is {:compensation"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_lens_and_film_keys_are_read_with_their_defaults_and_refused_when_malformed() {
+        // ADR-906: each absent, nil or false is none; `true` and `{}` its defaults; each key in
+        // its range, `:ghosts` a whole number; anything else refused, naming the key and what it
+        // takes
+        use crate::host::gui::mesh::{ChromaticAberration, FilmGrain, LensFlare, Vignette};
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let bare = keyed("").expect("a scene");
+        assert_eq!(
+            (
+                bare.film_grain,
+                bare.chromatic_aberration,
+                bare.vignette,
+                bare.lens_flare
+            ),
+            (None, None, None, None)
+        );
+        let off =
+            keyed(":film-grain false :chromatic-aberration nil :vignette false :lens-flare nil")
+                .expect("a scene");
+        assert_eq!(
+            (
+                off.film_grain,
+                off.chromatic_aberration,
+                off.vignette,
+                off.lens_flare
+            ),
+            (None, None, None, None)
+        );
+        let on = keyed(":film-grain true :chromatic-aberration {} :vignette true :lens-flare true")
+            .expect("a scene");
+        assert_eq!(on.film_grain, Some(FilmGrain::default()));
+        assert_eq!(
+            on.chromatic_aberration,
+            Some(ChromaticAberration::default())
+        );
+        assert_eq!(on.vignette, Some(Vignette::default()));
+        assert_eq!(on.lens_flare, Some(LensFlare::default()));
+        let given = keyed(
+            ":film-grain {:intensity 0.2 :response 0 :size 2} :chromatic-aberration {:intensity 6} \
+             :vignette {:intensity 1.5} :lens-flare {:intensity 1 :ghosts 8 :halo 0}",
+        )
+        .expect("a scene");
+        assert_eq!(
+            given.film_grain,
+            Some(FilmGrain {
+                intensity: 0.2,
+                response: 0.0,
+                size: 2.0
+            })
+        );
+        assert_eq!(
+            given.chromatic_aberration,
+            Some(ChromaticAberration { intensity: 6.0 })
+        );
+        assert_eq!(given.vignette, Some(Vignette { intensity: 1.5 }));
+        assert_eq!(
+            given.lens_flare,
+            Some(LensFlare {
+                intensity: 1.0,
+                ghosts: 8,
+                halo: 0.0
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":film-grain {:amount 1}",
+                "has no :amount; it takes :intensity :response :size",
+            ),
+            (":film-grain {:intensity 2}", ":intensity is a number 0 … 1"),
+            (":film-grain {:size 0}", ":size is a number 1 … 8"),
+            (":film-grain 0.1", ":film-grain is {:intensity i"),
+            (
+                ":chromatic-aberration {:intensity 40}",
+                ":intensity is a number 0 … 32",
+            ),
+            (
+                ":chromatic-aberration 3",
+                ":chromatic-aberration is {:intensity px}",
+            ),
+            (":vignette {:intensity -1}", ":intensity is a number 0 … 4"),
+            (
+                ":vignette {:roundness 1}",
+                "has no :roundness; it takes :intensity",
+            ),
+            (":lens-flare {:ghosts 9}", ":ghosts is a number 0 … 8"),
+            (
+                ":lens-flare {:ghosts 2.5}",
+                ":ghosts is a whole number 0 … 8",
+            ),
+            (":lens-flare {:halo :wide}", ":halo is a number 0 … 4"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
     }
 
     #[test]

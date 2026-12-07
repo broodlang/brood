@@ -4090,6 +4090,36 @@ std+tests 15 where 22; `nest check` instructions unchanged on both (208.8 G, 418
 `check/tests/caps.rs`, each red with its half removed. Profiled on the way: union building is under
 1% of a check; the checker's time is allocation, `Ty` clone and drop, and memory copies.
 
+2026-12-07. **Auto exposure (ADR-905).** `:auto-exposure {:compensation :min :max :low :high
+:brighter :darker}` (`true`: 0, EV100 −10 … 20, the middle 80 %, 3 and 1 a second) meters the seen
+light each frame by a 128-bin histogram of log₂ luminance (`gpu/auto_exposure.rs`: workgroup sums,
+then one invocation averaging the levels between the two shares), aims that at middle grey, holds it
+to the EV100 range and adapts the kept EV100 toward it by 1 − e^(−rate × step), `:brighter` when
+the scene got brighter and `:darker` when darker. The first frame and an `:accumulate` still snap;
+a window steps by its clock (at most ¼ s), an offscreen target by a frame of the physical camera's
+rate (30 without), so tests and recorded sequences are the same every time. The finish pass
+multiplies by the gain (a storage buffer at its new binding 9) before the local exposure, whose grid
+is read at the level before the gain. The local exposure's grid was not reused: per-cell, blurred in
+place and only with its key. A dark and a bright card snap to within 0.003 stops of grey; a 3-stop
+change adapts along e^(−3 t) and e^(−t) within 0.03 stops; a bright sixteenth of the picture is left
+out by `:high 0.9` and pulls the card 0.69 stops with `:high 1`. Not in the path tracer. Ran: the GPU
+test, the shader and parse tests, the local exposure's and bloom's tests, the timer's, three guards
+sabotaged. Not run on this desktop: the cost test (written, unrun), CI's renderer step, the full
+suites.
+
+2026-12-07. **Film grain, chromatic aberration, vignette, lens flare (ADR-906).** Four keys, each off
+by default, all in the finish pass (its uniform 32 → 80 bytes, no new binding): `:vignette
+{:intensity k}` cos⁴ of atan(k × distance from the middle) on the light; `:chromatic-aberration
+{:intensity px}` red read nearer the middle and blue farther out by px × distance at each sample
+(bilinear, the same sample, so the multisampled finish keeps working); `:lens-flare {:intensity
+:ghosts :halo}` Chapman's ghosts and halo from the bloom's glow (a glow made but not added without
+`:bloom`); `:film-grain {:intensity :response :size}` a mean-0 unit-variance noise from a PCG hash of
+the cell and the frame on the displayed light, less in the highlights. Measured: grain's mean within
+0.3 % and its deviation 0.099 of 0.1, uncorrelated frame to frame; the aberration's edges within
+0.35 px of the reads' geometry, at ½ under `:temporal` too; the vignette within 1.1 % of cos⁴; a
+ghost at the point reflection and a halo beyond the source. Four guards sabotaged, each red. Not in
+the path tracer. Ran: the four GPU tests, the shader and parse tests, the local exposure's and
+bloom's tests. Not run on this desktop: any cost measurement, CI's renderer step, the full suites.
 2026-12-07. **The checker is 24% cheaper.** Profiled on b3d (`nest check`, sequential, no
 result cache) and cut where the time went, each step measured by instruction counts on a warm
 binary: the scope maps on `Ctx` (`types`, `path_types`, `guards`, the alias maps, …) hash with
