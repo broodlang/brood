@@ -4586,8 +4586,8 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
 
 /// `(%gui-windows)` — the ids of the open windows, oldest first.
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
-/// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887), and
-/// `:scenes` timed.
+/// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887),
+/// `:environment` (ADR-895), and `:scenes` timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -4604,6 +4604,10 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
                 Value::float(sample.contacts_us / 1000.0),
             ),
             (value::kw("fibres"), Value::float(sample.fibres_us / 1000.0)),
+            (
+                value::kw("environment"),
+                Value::float(sample.environment_us / 1000.0),
+            ),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
     }

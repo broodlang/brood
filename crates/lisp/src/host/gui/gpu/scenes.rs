@@ -3438,9 +3438,6 @@ impl MeshGpu {
         }
         // a scene the frame no longer draws gives its target back
         self.targets.truncate(scenes.len());
-        // the environments the scenes draw (ADR-892): each prefiltered and projected the first
-        // frame it is drawn, ahead of every pass that reads it, and kept while it is drawn
-        self.environments.prepare(device, queue, encoder, scenes);
         let scene_uniform_entry = || wgpu::BindGroupEntry {
             binding: 0,
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -3499,6 +3496,11 @@ impl MeshGpu {
         if let Some(timer) = &mut self.timer {
             timer.begin_frame(device);
         }
+        // the environments the scenes draw (ADR-892): each prefiltered and projected the first
+        // frame it is drawn, ahead of every pass that reads it, and kept while it is drawn; timed
+        // when the frame is (ADR-895)
+        self.environments
+            .prepare(device, queue, encoder, scenes, self.timer.as_mut());
         self.push_outs.begin_frame(device);
         self.posed_reader.begin_frame(device);
         self.displacement_reader.begin_frame(device);

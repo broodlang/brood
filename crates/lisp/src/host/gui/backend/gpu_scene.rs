@@ -6247,3 +6247,98 @@ fn a_far_curved_mirror_reads_the_environment_no_finer_than_its_pixels_and_a_near
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// ADR-895: what `:environment` costs on the card, one short measurement of each, by the scene
+/// timer: the passes that make a 2048 × 1024 map (`:environment` in `gui/scene-gpu-times`, the
+/// frame that makes it), and the colour pass (`:scene`) of a 1024-square picture of 25 glossy
+/// balls over a floor lit by the map, by its `:ambient-sh` projection (the same light read as nine
+/// coefficients: the reads' difference), and by the map drawn where nothing is too (the backdrop's
+/// pass, which the colour pass's stamps begin at).
+/// `cargo test --release -p brood --features gui-gpu --lib -- --ignored environment_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn environment_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let side = 1024u32;
+    let sphere = Arc::new(unit_sphere(48, 96));
+    let floor = Arc::new(square(-1.2, 40.0));
+    let map = environment_of(2048, 0.3, |way| {
+        let sun = (way[0] * 0.5 + way[1] * 0.7 - way[2] * 0.5)
+            .max(0.0)
+            .powi(64)
+            * 40.0;
+        [
+            0.2 + 0.5 * way[1].max(0.0) + sun,
+            0.25 + 0.4 * way[1].max(0.0) + sun,
+            0.3 + 0.6 * way[1].max(0.0) + sun,
+        ]
+    });
+    let glossy = Material {
+        color: [0.6, 0.5, 0.4, 1.0],
+        roughness: 0.15,
+        double_sided: true,
+        ..Material::default()
+    };
+    let mut lit = from_above(side);
+    lit.view_proj = looking_along_minus_z();
+    lit.eye = [0.0, 0.0, 0.0];
+    lit.sky = [0.0; 3];
+    lit.ground = [0.0; 3];
+    lit.draws = (0..25)
+        .map(|index| {
+            let mut draw = flat_draw(1, glossy.clone(), 0.0);
+            draw.model[12] = (index % 5) as f32 * 2.4 - 4.8;
+            draw.model[13] = (index / 5) as f32 * 2.4 - 3.6;
+            draw.model[14] = -7.0;
+            draw
+        })
+        .chain(std::iter::once(flat_draw(2, glossy.clone(), 0.0)))
+        .collect();
+    let mut harmonic = lit.clone();
+    harmonic.ambient_sh = Some(environment_sh(&map));
+    let mut mapped = lit.clone();
+    mapped.environment = Some(map.clone());
+    let mut backdrop = mapped.clone();
+    let mut shown = map.clone();
+    shown.background = Some(0.0);
+    backdrop.environment = Some(shown);
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &sphere);
+        gpu.upload_mesh(2, &floor);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, scene) in [
+            (":ambient-sh", &harmonic),
+            (":environment", &mapped),
+            (":environment :background 0", &backdrop),
+        ] {
+            let before = scene_gpu_times().len();
+            // (each read-back waits for the card, so a frame a few later finds its stamps)
+            for _ in 0..6 {
+                gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let times = scene_gpu_times();
+            let newest = times.last().copied().expect("timed");
+            let made = times[before.min(times.len())..]
+                .iter()
+                .map(|sample| sample.environment_us)
+                .fold(0.0f64, f64::max);
+            report.push(format!(
+                "{label}: scene {:.0} us, environment made in {made:.0} us",
+                newest.scene_us
+            ));
+        }
+        eprintln!("ENVIRONMENT COST {name}: {}", report.join("; "));
+    }
+}
