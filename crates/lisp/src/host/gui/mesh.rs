@@ -1569,6 +1569,9 @@ pub struct Material {
     /// hair seen at a bench's distance, where its strands are about a pixel and a half); 0 (or
     /// false): every strand at its own width.
     pub strand_lod: f32,
+    /// Whether its strands are kept out of the scene's `:keep-off` capsules (`:keep-off true`,
+    /// ADR-890 as amended): a head's hair is, her lashes and brows are not.
+    pub keep_off: bool,
     /// A `:fibres` surface's melanin map (`:melanin-map`, ADR-880): a `:data` texture handle, read
     /// at (the strand's own value `_STRAND` across, its place from the root down), each texel
     /// `[melanin redness dye roughness]` changing the material's pigment there
@@ -1659,6 +1662,7 @@ impl Default for Material {
             fibre_cut: [0.035, 0.3, 40.0, 0.0],
             back_scatter: 0.0,
             strand_lod: 0.0,
+            keep_off: false,
             melanin_map: None,
             dye_color: None,
             wrinkles: None,
@@ -1930,6 +1934,94 @@ impl Default for Fog {
             falloff: 0.0,
             emission: [0.0; 3],
         }
+    }
+}
+
+/// Where a scene's depth of field is focused (`:depth-of-field`'s `:focus`, ADR-902).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Focus {
+    /// This many metres from the camera, along its axis.
+    Distance(f32),
+    /// At this point in the world: its distance along the camera's axis, each frame.
+    Point([f32; 3]),
+    /// At what the middle of the picture shows, each frame (its depth there).
+    Auto,
+}
+
+/// A scene's depth of field (`:depth-of-field`, ADR-902): a thin lens's blur of what lies off its
+/// focus. A lens of `aperture` (its f-number) and of the focal length the camera's field of view
+/// gives on a sensor `sensor` millimetres wide (36: full frame) is focused at `focus`; a point `d`
+/// metres along the axis is drawn as a disc ([`DepthOfField::blur_radius`]) by the thin lens with
+/// the picture's own magnification, shaped by `blades` (0: round, 3 … 16: that polygon). The GPU
+/// painter draws it by a gather over the picture's light and the camera's depth view
+/// (`gpu/depth_of_field.rs`); the path tracer by sampling the lens itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DepthOfField {
+    pub focus: Focus,
+    pub aperture: f32,
+    pub sensor: f32,
+    pub blades: u32,
+}
+
+impl Default for DepthOfField {
+    /// `:depth-of-field true`: focused on the middle of the picture at f/2.8 on a full-frame sensor,
+    /// round
+    fn default() -> DepthOfField {
+        DepthOfField {
+            focus: Focus::Auto,
+            aperture: 2.8,
+            sensor: 36.0,
+            blades: 0,
+        }
+    }
+}
+
+impl DepthOfField {
+    /// The projection's scale across the picture: one over the tangent of half the horizontal
+    /// field of view, the length of the first row of `view_proj` (a rigid view times a
+    /// perspective's, its jitter's share negligible).
+    pub fn focal_scale(view_proj: &[f32; 16]) -> f32 {
+        (view_proj[0] * view_proj[0] + view_proj[4] * view_proj[4] + view_proj[8] * view_proj[8])
+            .sqrt()
+    }
+
+    /// The lens's focal length in metres: the sensor's half width times `focal_scale`.
+    pub fn focal_length(&self, view_proj: &[f32; 16]) -> f32 {
+        self.sensor / 1000.0 * 0.5 * Self::focal_scale(view_proj)
+    }
+
+    /// The aperture's diameter in metres: the focal length over the f-number.
+    pub fn aperture_diameter(&self, view_proj: &[f32; 16]) -> f32 {
+        self.focal_length(view_proj) / self.aperture
+    }
+
+    /// How far `point` lies along the camera's axis (`view_proj`'s w).
+    pub fn axial_distance(view_proj: &[f32; 16], point: [f32; 3]) -> f32 {
+        view_proj[3] * point[0] + view_proj[7] * point[1] + view_proj[11] * point[2] + view_proj[15]
+    }
+
+    /// The focus distance in metres, or none for `Focus::Auto` (read from the picture's middle).
+    pub fn focus_distance(&self, view_proj: &[f32; 16]) -> Option<f32> {
+        match self.focus {
+            Focus::Distance(metres) => Some(metres),
+            Focus::Point(point) => Some(Self::axial_distance(view_proj, point).max(1e-3)),
+            Focus::Auto => None,
+        }
+    }
+
+    /// Pixels a metre: a point at `distance` metres along the axis blurs to a disc of radius
+    /// `blur_scale × (1 / focus − 1 / distance)` pixels in a picture `width` pixels wide. The thin
+    /// lens's disc on the focus plane, the aperture times `|d − s| / d`, seen at the picture's scale
+    /// there, `focal_scale × width / (2 s)` pixels a metre: its radius
+    /// `A × focal_scale × width / 4 × (1 / s − 1 / d)`, positive behind the focus, negative before.
+    pub fn blur_scale(&self, view_proj: &[f32; 16], width: u32) -> f32 {
+        self.aperture_diameter(view_proj) * Self::focal_scale(view_proj) * width as f32 / 4.0
+    }
+
+    /// The signed radius in pixels a point `distance` metres along the axis blurs to, focused at
+    /// `focus` metres ([`DepthOfField::blur_scale`]).
+    pub fn blur_radius(&self, view_proj: &[f32; 16], width: u32, focus: f32, distance: f32) -> f32 {
+        self.blur_scale(view_proj, width) * (1.0 / focus - 1.0 / distance)
     }
 }
 
@@ -2417,6 +2509,9 @@ pub struct Scene {
     pub ssgi: Option<Ssgi>,
     /// The participating medium, if any (`:fog`, ADR-900). The GPU painter's alone.
     pub fog: Option<Fog>,
+    /// The thin lens's blur of what lies off its focus, if any (`:depth-of-field`, ADR-902). The
+    /// GPU painter's and the path tracer's.
+    pub depth_of_field: Option<DepthOfField>,
     /// Capsules its strands are kept out of (`:keep-off`, ADR-890), each `[from to radius]` in the
     /// world, at most [`KEEP_OFF_MOST`]: a `:strands` or `:fibres` point inside one is drawn on its
     /// surface. The GPU painter's and the path tracer's ([`kept_off_strand`]); not the frozen CPU
@@ -4845,12 +4940,13 @@ fn plan_shadows(scene: &Scene, world: Option<Bounds>, cascaded: bool) -> ShadowP
     // point falls in the picture, not texel for pixel), as fine as the picture up to a limit
     // (also for the ground-truth occlusion's pass and the contact shadows' march, ADR-885, and
     // the screen-space reflections' march, ADR-897, and the screen-space global illumination's
-    // gather, ADR-898, which read the same view)
+    // gather, ADR-898, and the depth of field's blur, ADR-902, which read the same view)
     let camera_depth = scene.ambient_occlusion.is_some()
         || scene.gtao.is_some()
         || scene.contact_shadows.is_some()
         || scene.ssr.is_some()
-        || scene.ssgi.is_some();
+        || scene.ssgi.is_some()
+        || scene.depth_of_field.is_some();
     if camera_depth && plan.views.len() < MAX_SHADOW_VIEWS {
         let (width, height) = scene.pixel_size();
         let side = width.max(height).clamp(MIN_SHADOW_SIDE, MAX_OCCLUSION_SIDE);
@@ -6775,7 +6871,8 @@ fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw, strands: StrandPose) -
                 let width = tip + (root - tip) * uv[1].clamp(0.0, 1.0);
                 // (kept out of the scene's `:keep-off` capsules for the path tracer, as the GPU
                 // painter keeps them, ADR-890; not the frozen CPU painter's ribbons, ADR-818)
-                let (point, direction) = if strands == StrandPose::Centre {
+                let (point, direction) = if strands == StrandPose::Centre && draw.material.keep_off
+                {
                     kept_off_strand(&scene.keep_off, [world[0], world[1], world[2]], direction)
                 } else {
                     ([world[0], world[1], world[2]], direction)
@@ -7408,6 +7505,7 @@ mod tests {
             ssr: None,
             ssgi: None,
             fog: None,
+            depth_of_field: None,
             keep_off: Vec::new(),
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],
