@@ -2662,6 +2662,14 @@ Runtime housekeeping (both items landed):
 - ✅ **Hair and cord solvers natively** (ADR-821, ADR-843, 2026-11-26) — `%hair-moved` runs every
   hair lock's sub-steps in one call, sum for sum as the Brood step; `%cords-packed` /
   `%cords-solved` solve a garment's cords taut over the skin. Their settings stay in Brood.
+- ✅ **A native kernel's input and answer cross by a layout; the hair's kernels live in b3d**
+  (ADR-910, 2026-12-07) — `{:layout l :value v}` in and `[:layout n l]` out (`:number` `:int`
+  `:bool` `:flat` `[:list l]` `[:maybe l]` `[:tuple …]` `[:fixed n l]` `[:keys …]`), read natively
+  both ways; a plain input flattens to any depth. b3d-hair's four steps moved into b3d's kernels
+  on it, its frame within noise of the in-kernel version, the same to the bit.
+- ✅ **A spawned closure's large captured value is shared** (ADR-908, 2026-12-07) — past 1024
+  nodes it is promoted once into the RUNTIME region and read in place, not copied into every
+  child; a 24-worker pmap over a 20 000-point state 27× faster, the spawn rows unchanged.
 - ✅ **A minor collection ages its survivors** (ADR-872, 2026-12-02) — under pressure a minor
   tenures only what survived the one before; what was made since stays young in a fresh nursery.
 - ✅ **Native code runs `try`** (ADR-891, 2026-12-07) — an arm holding `try` lowers, catching with

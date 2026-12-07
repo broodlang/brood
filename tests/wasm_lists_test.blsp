@@ -119,16 +119,17 @@
       (assert= [] (call inst "twice" []))
       (close inst)))
 
-  (test "a vector of number vectors flattens one level, in order"
+  (test "nested vectors flatten depth first, in order, to any depth (ADR-910)"
     (let (inst (instantiate *kernels-wat*))
       ;; b3d's pose: matrices as they are, no flat list built in Brood
       (assert= [2.0 4.0 6.0 8.0 10.0] (call inst "twice" [[1.0 2.0] [3.0] (list 4 5.0)]))
       (assert= [2.0 4.0 6.0] (call inst "twice" [1.0 [2.0 3.0]]))
       (assert= [] (call inst "twice" [[] []]))
       (assert= [30.0 10.0] (call inst "gather" [[10.0 20.0] [30.0]] [[2] [0]]))
-      ;; one level only, and still numbers
-      (assert-error (call inst "twice" [[[1.0]]]))
+      ;; to any depth, and still numbers
+      (assert= [2.0 4.0 6.0] (call inst "twice" [[[1.0]] [2.0 [[3.0]]]]))
       (assert-error (call inst "twice" [[1.0 :x]]))
+      (assert-error (call inst "twice" [[[1.0 :x]]]))
       (close inst)))
 
   (test "records read by named keys, and a result in rows"
