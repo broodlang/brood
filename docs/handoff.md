@@ -39,6 +39,15 @@ to 2026-11-06 moved, unedited, to the end of
   budget (`crates/cli/tests/thread_exhaustion.rs`); `systemd-run --user --scope -p MemoryMax=…`
   gives a real container cap locally.
 
+## The checker's speed (2026-12-07)
+
+`nest check` on b3d went 208.8 G → 123.4 G instructions in a day (devlog 2026-12-07): copy-on-write
+scope maps with an overlay for `types`, foldhash on the scope and memo maps, `symbol_is!`, shape
+tests that read only what they need, `list_items` inline. What is left is `Ty` itself: 176 bytes,
+moved by value everywhere (memory copies ~10% of a check) and cloned and dropped through thirteen
+optional `Arc`s (~9%). NEXT: group its rarely-set parts behind one pointer — a refactor of ~460
+field accesses in `types/`, checked by the identical-output comparison and the checker tests.
+
 ## Next todo: open from the 2026-11-26 b3d session
 
 A day of b3d performance and the bugs it surfaced; what shipped is in `devlog.md` (2026-11-26)
@@ -58,9 +67,8 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    own std+tests 15 notes where they were 22; instruction counts of `nest check` unchanged (b3d
    208.8 G both, brood 418 G both). Raising the cap stays refuted (eight: the match compiler's own
    file 0.6 s → past five minutes). KI-416 fixed the OTHER give-up (a cycling return).
-2. **The model test that fails right after an install, then passes** (reported from womanblend,
-   b8). Not reproduced here: needs womanblend and its GLB. Suspect a project image stale across an
-   install (the image is keyed by build id: `nest::image_slots`).
+2. ~~The model test that fails right after an install~~ — owner, 2026-12-07: it does not run on
+   this machine; not ours to chase here.
 3. ~~A key typed into a restarted served loop at once lands at the wrong place~~ — fixed
    2026-12-07 in bedit `b4b1a511`: `ed-served-fill-slot` dropped the version `buffer-sync` paired
    with the text, so the first key was rebased over the dead loop's edits to the end of the
@@ -75,14 +83,11 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
 5. **A closure handed to `spawn`/`seq/pmap` copies everything it names.** b3d-hair's worker named
    `state` and copied the whole hair state into 24 workers a frame (2.3× the frame). Fixed there
    by hoisting; the trap itself wants a design answer, not a lint.
-6. **3D in the runtime.** The owner asked that brood not carry 3D-specific code where b3d can
-   hold it without a speed cost. Investigated: the painter runs in the VIEWER's binary
-   (`nest attach --gui`), so shading cannot leave the stock binary without every viewer needing a
-   custom build, and hosting the character features from outside needs ~11 kinds of hook (a
-   render-graph API). The workable step is an in-repo split behind a `gui-character` feature.
-   `gui/skin-centres` (`host/gui/centres.rs`) is program-side and can move to b3d's kernels as it
-   is. ADR-821 since added `host/hair.rs` (b3d-hair's sub-steps in Rust), the opposite direction:
-   confirm that is wanted.
+6. **3D in the runtime — decided 2026-12-07 by the owner:** 3D code belongs to b3d, written in
+   Rust (b3d's native kernels), not in brood's runtime; it moves into Brood only where that is
+   measurably faster. So `host/hair.rs` (ADR-821) and `gui/skin-centres` (`host/gui/centres.rs`)
+   are to move to b3d's kernels. What has to stay in the stock binary is the painter the VIEWER
+   runs (`nest attach --gui`): shading cannot leave it without every viewer needing a custom build.
 7. **Coverage gaps.** b3d has no CI and brood's CI does not build it (a downstream smoke like
    bedit's would); the GPU painter is tested on no machine but the owner's (CI has no adapter, and
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a

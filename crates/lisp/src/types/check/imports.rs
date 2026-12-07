@@ -13,7 +13,7 @@ pub(super) fn is_ns_header(heap: &Heap, form: Value) -> bool {
     if let Value::Pair(p) = form {
         let (head, _) = heap.pair(p);
         if let Value::Sym(s) = head {
-            return crate::core::value::symbol_is(s, kw::DEFMODULE);
+            return crate::symbol_is!(s, kw::DEFMODULE);
         }
     }
     false
@@ -55,9 +55,11 @@ fn extract_clause_modules(heap: &Heap, forms: &[Value], keywords: &[&str]) -> Ve
             // Each (:use mod …) / (:use-internals mod …) clause starts with its keyword.
             if let Some(items) = list_items(heap, clause)
                 && let Some(Value::Keyword(kw_sym)) = items.first()
-                && keywords.iter().any(|k| value::symbol_is(*kw_sym, k))
+                && keywords
+                    .iter()
+                    .any(|k| crate::core::value::symbol_is(*kw_sym, k))
             {
-                if value::symbol_is(*kw_sym, "load") {
+                if crate::symbol_is!(*kw_sym, "load") {
                     // `(:load a b …)` names several modules (ADR-335); every symbol
                     // after the keyword is one. The other clauses take one module
                     // and may carry a symbol that is NOT a module (`:alias m :as short`).
@@ -83,7 +85,7 @@ fn extract_clause_modules(heap: &Heap, forms: &[Value], keywords: &[&str]) -> Ve
 fn require_target(heap: &Heap, form: Value) -> Option<String> {
     let items = list_items(heap, form)?;
     match items.first() {
-        Some(&Value::Sym(h)) if value::symbol_is(h, "require-one") => {}
+        Some(&Value::Sym(h)) if crate::symbol_is!(h, "require-one") => {}
         _ => return None,
     }
     match *items.get(1)? {
@@ -91,7 +93,7 @@ fn require_target(heap: &Heap, form: Value) -> Option<String> {
         arg @ Value::Pair(_) => {
             let inner = list_items(heap, arg)?;
             match (inner.first(), inner.get(1)) {
-                (Some(&Value::Sym(q)), Some(&Value::Sym(m))) if value::symbol_is(q, "quote") => {
+                (Some(&Value::Sym(q)), Some(&Value::Sym(m))) if crate::symbol_is!(q, "quote") => {
                     Some(value::symbol_name(m))
                 }
                 _ => None,
@@ -349,7 +351,7 @@ pub(super) fn setup_check_imports(heap: &mut Heap, header: Value) -> ImportScope
             let Some(Value::Keyword(kw_sym)) = citems.first() else {
                 continue;
             };
-            if value::symbol_is(*kw_sym, "use") {
+            if crate::symbol_is!(*kw_sym, "use") {
                 let Some(&Value::Sym(mod_sym)) = citems.get(1) else {
                     continue;
                 };
@@ -359,9 +361,9 @@ pub(super) fn setup_check_imports(heap: &mut Heap, header: Value) -> ImportScope
                 // the checker's compile pass surfaces that as a "does not compile" diagnostic).
                 let marker = citems.get(2);
                 let is_only =
-                    matches!(marker, Some(Value::Keyword(m)) if value::symbol_is(*m, "only"));
+                    matches!(marker, Some(Value::Keyword(m)) if crate::symbol_is!(*m, "only"));
                 let is_exclude =
-                    matches!(marker, Some(Value::Keyword(m)) if value::symbol_is(*m, "exclude"));
+                    matches!(marker, Some(Value::Keyword(m)) if crate::symbol_is!(*m, "exclude"));
                 if is_only || is_exclude {
                     // `:only`/`:exclude [a b]` uses a VECTOR literal (also accepts a list), so
                     // read it with `seq_items` (vector + list) — NOT `list_items` (cons-only),
@@ -392,7 +394,7 @@ pub(super) fn setup_check_imports(heap: &mut Heap, header: Value) -> ImportScope
                 } else {
                     clauses.push(Clause::Use(mod_sym, None, heap.form_pos_only(*clause)));
                 }
-            } else if value::symbol_is(*kw_sym, "use-internals") {
+            } else if crate::symbol_is!(*kw_sym, "use-internals") {
                 let Some(&Value::Sym(mod_sym)) = citems.get(1) else {
                     continue;
                 };
@@ -402,7 +404,7 @@ pub(super) fn setup_check_imports(heap: &mut Heap, header: Value) -> ImportScope
                 // the refer: the `:only` arm of `Clause::Use` skips a private it sees no grant
                 // for. Without `:only`, the module's publics refer bare, as `(:use mod)`.
                 let is_only = matches!(citems.get(2),
-                    Some(Value::Keyword(m)) if value::symbol_is(*m, "only"));
+                    Some(Value::Keyword(m)) if crate::symbol_is!(*m, "only"));
                 clauses.push(Clause::UseInternals(mod_sym));
                 if is_only {
                     // Read-only, no alloc → no GC (as in the `:use` arm above).
@@ -426,14 +428,14 @@ pub(super) fn setup_check_imports(heap: &mut Heap, header: Value) -> ImportScope
                 } else {
                     clauses.push(Clause::Use(mod_sym, None, heap.form_pos_only(*clause)));
                 }
-            } else if value::symbol_is(*kw_sym, "alias") {
+            } else if crate::symbol_is!(*kw_sym, "alias") {
                 let Some(&Value::Sym(mod_sym)) = citems.get(1) else {
                     continue;
                 };
                 // `(:alias mod [:as short])`; `short` defaults to mod's last `/`-segment.
                 let short = match (citems.get(2), citems.get(3)) {
                     (Some(Value::Keyword(m)), Some(Value::Sym(s)))
-                        if value::symbol_is(*m, "as") =>
+                        if crate::symbol_is!(*m, "as") =>
                     {
                         *s
                     }

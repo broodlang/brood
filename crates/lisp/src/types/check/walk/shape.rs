@@ -30,7 +30,7 @@ pub(in crate::types::check) fn is_gensym_sym(s: Symbol) -> bool {
 /// `lambda` was retired (ADR-162). Every reader of a `fn` shape (here,
 /// [`guards::lambda_ret`], and `protocol`'s arity reader) asks this one predicate.
 pub(in crate::types::check) fn is_fn_head(head: Symbol) -> bool {
-    value::symbol_is(head, kw::FN)
+    crate::symbol_is!(head, kw::FN)
 }
 
 /// Conservative reachability scan: does `sym` appear as a `Value::Sym`
@@ -200,7 +200,7 @@ pub(in crate::types::check) static SPECIAL_HEAD: LazyLock<SymbolMap<SpecialHead>
 /// (where the `defmacro` head is gone, replaced by `(def name (%make-macro …))`).
 pub(super) fn is_make_macro_form(heap: &Heap, form: Value) -> bool {
     matches!(list_items(heap, form).as_deref(),
-        Some([Value::Sym(h), ..]) if value::symbol_is(*h, "%make-macro"))
+        Some([Value::Sym(h), ..]) if crate::symbol_is!(*h, "%make-macro"))
 }
 
 /// Does the value form of a `def` resolve to a **variadic** `fn`/`lambda` — one
@@ -285,9 +285,13 @@ pub(in crate::types::check) fn fn_form_arity(heap: &Heap, value_form: Value) -> 
 /// rather than guessing).
 pub(super) fn params_arity(heap: &Heap, params: Value) -> Option<Arity> {
     let items = match params {
-        Value::Vector(id) => heap.vector(id).to_vec(),
+        Value::Vector(id) => heap
+            .vector(id)
+            .iter()
+            .copied()
+            .collect::<crate::types::check::walk::ListItems>(),
         // `()` reads as `nil` — a real, empty parameter list.
-        Value::Nil => Vec::new(),
+        Value::Nil => crate::types::check::walk::ListItems::new(),
         Value::Pair(_) => list_items(heap, params)?,
         _ => return None,
     };
@@ -296,11 +300,11 @@ pub(super) fn params_arity(heap: &Heap, params: Value) -> Option<Arity> {
     let mut seen_optional = false;
     for item in items {
         if let Value::Sym(s) = item {
-            if value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_REST) {
+            if crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_REST) {
                 // Everything from here on is collected into one rest binder.
                 return Some(Arity::at_least(required));
             }
-            if value::symbol_is(s, kw::AMP_OPTIONAL) {
+            if crate::symbol_is!(s, kw::AMP_OPTIONAL) {
                 seen_optional = true;
                 continue;
             }
@@ -321,7 +325,7 @@ pub(super) fn params_arity(heap: &Heap, params: Value) -> Option<Arity> {
 /// `(quote X)` → `Some(X)`; `None` for anything else.
 pub(in crate::types::check) fn unquote(heap: &Heap, v: Value) -> Option<Value> {
     match list_items(heap, v)?.as_slice() {
-        &[Value::Sym(head), inner] if value::symbol_is(head, kw::QUOTE) => Some(inner),
+        &[Value::Sym(head), inner] if crate::symbol_is!(head, kw::QUOTE) => Some(inner),
         _ => None,
     }
 }
@@ -350,7 +354,7 @@ pub(in crate::types::check) fn is_fn_value_form(heap: &Heap, form: Value) -> boo
     fn_form_items(heap, form).is_some()
 }
 
-pub(in crate::types::check) fn fn_form_items(heap: &Heap, form: Value) -> Option<Vec<Value>> {
+pub(in crate::types::check) fn fn_form_items(heap: &Heap, form: Value) -> Option<ListItems> {
     let items = list_items(heap, form)?;
     match items.first()? {
         &Value::Sym(s) if is_fn_head(s) => Some(items),
@@ -375,7 +379,7 @@ pub(in crate::types::check) fn fn_form_items(heap: &Heap, form: Value) -> Option
 pub(in crate::types::check) fn params_form_has_rest(heap: &Heap, form: Value) -> bool {
     let items = heap.list_or_vector_items(form).unwrap_or_default();
     items.iter().any(|&it| {
-        matches!(it, Value::Sym(s) if value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_REST))
+        matches!(it, Value::Sym(s) if crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_REST))
     })
 }
 
@@ -387,9 +391,9 @@ pub(in crate::types::check) fn fn_param_defaults(heap: &Heap, form: Value) -> Ve
     for item in items {
         match item {
             Value::Sym(s) => {
-                if value::symbol_is(s, kw::AMP)
-                    || value::symbol_is(s, kw::AMP_OPTIONAL)
-                    || value::symbol_is(s, kw::AMP_REST)
+                if crate::symbol_is!(s, kw::AMP)
+                    || crate::symbol_is!(s, kw::AMP_OPTIONAL)
+                    || crate::symbol_is!(s, kw::AMP_REST)
                 {
                     continue;
                 }
@@ -397,7 +401,11 @@ pub(in crate::types::check) fn fn_param_defaults(heap: &Heap, form: Value) -> Ve
             }
             Value::Pair(_) | Value::Vector(_) => {
                 let inner = match item {
-                    Value::Vector(id) => heap.vector(id).to_vec(),
+                    Value::Vector(id) => heap
+                        .vector(id)
+                        .iter()
+                        .copied()
+                        .collect::<crate::types::check::walk::ListItems>(),
                     _ => list_items(heap, item).unwrap_or_default(),
                 };
                 if let Some(Value::Sym(_)) = inner.first() {
@@ -425,13 +433,13 @@ pub(in crate::types::check) fn fn_params(heap: &Heap, form: Value) -> Vec<Symbol
             Value::Sym(s) => {
                 // Lock-free `symbol_is` to filter the parameter-list markers
                 // — three name compares without ever allocating the spelling.
-                if value::symbol_is(s, kw::AMP)
-                    || value::symbol_is(s, kw::AMP_OPTIONAL)
-                    || value::symbol_is(s, kw::AMP_REST)
+                if crate::symbol_is!(s, kw::AMP)
+                    || crate::symbol_is!(s, kw::AMP_OPTIONAL)
+                    || crate::symbol_is!(s, kw::AMP_REST)
                 {
                     continue;
                 }
-                if value::symbol_is(s, typed::ARROW) {
+                if crate::symbol_is!(s, typed::ARROW) {
                     break;
                 }
                 match typed::split(value::symbol_name_ref(s)) {
@@ -446,7 +454,11 @@ pub(in crate::types::check) fn fn_params(heap: &Heap, form: Value) -> Vec<Symbol
             // `&optional` defaults: `(name default)` — the binder is at [0].
             Value::Pair(_) | Value::Vector(_) => {
                 let inner = match item {
-                    Value::Vector(id) => heap.vector(id).to_vec(),
+                    Value::Vector(id) => heap
+                        .vector(id)
+                        .iter()
+                        .copied()
+                        .collect::<crate::types::check::walk::ListItems>(),
                     _ => list_items(heap, item).unwrap_or_default(),
                 };
                 if let Some(&Value::Sym(s)) = inner.first() {
@@ -602,15 +614,17 @@ pub(in crate::types::check) fn bindings(heap: &Heap, form: Value) -> Option<Vec<
 pub(in crate::types::check) fn do_body(heap: &Heap, form: Value) -> Option<Vec<Value>> {
     let items = list_items(heap, form)?;
     let head = items.first()?;
-    if !matches!(head, Value::Sym(s) if value::symbol_is(*s, "do")) {
+    if !matches!(head, Value::Sym(s) if crate::symbol_is!(*s, "do")) {
         return None;
     }
     Some(items[1..].to_vec())
 }
 
-/// The elements of a proper list, or `None` for an improper list / non-list.
-pub(in crate::types::check) fn list_items(heap: &Heap, mut v: Value) -> Option<Vec<Value>> {
-    let mut out = Vec::new();
+/// The elements of a proper list, or `None` for an improper list / non-list. Inline up to
+/// [`LIST_ITEMS_INLINE`] elements: the checker collects every form it reads, nearly all of
+/// them short, and a heap `Vec` each was the commonest allocation of a check.
+pub(in crate::types::check) fn list_items(heap: &Heap, mut v: Value) -> Option<ListItems> {
+    let mut out = ListItems::new();
     loop {
         match v {
             Value::Nil => return Some(out),
@@ -623,6 +637,12 @@ pub(in crate::types::check) fn list_items(heap: &Heap, mut v: Value) -> Option<V
         }
     }
 }
+
+/// How many elements [`list_items`] holds without allocating.
+pub(in crate::types::check) const LIST_ITEMS_INLINE: usize = 8;
+
+/// A form's elements, as [`list_items`] returns them.
+pub(in crate::types::check) type ListItems = smallvec::SmallVec<[Value; LIST_ITEMS_INLINE]>;
 
 /// The elements of a proper list of at most `max` elements, without allocating; `None` for a
 /// longer list, an improper list or a non-list. For the shape tests that ask of every form
@@ -689,9 +709,9 @@ pub(in crate::types::check) fn required_param_count(heap: &Heap, form: Value) ->
         .iter()
         .take_while(|item| {
             !matches!(item, Value::Sym(s)
-                if value::symbol_is(*s, kw::AMP)
-                    || value::symbol_is(*s, kw::AMP_OPTIONAL)
-                    || value::symbol_is(*s, kw::AMP_REST))
+                if crate::symbol_is!(*s, kw::AMP)
+                    || crate::symbol_is!(*s, kw::AMP_OPTIONAL)
+                    || crate::symbol_is!(*s, kw::AMP_REST))
         })
         .count()
 }

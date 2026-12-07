@@ -94,13 +94,14 @@ fn check_unquoted(heap: &Heap, form: Value, level: u32, ctx: &Ctx, out: &mut Vec
                     return;
                 };
                 if let Some(&Value::Sym(h)) = items.first() {
-                    if value::symbol_is(h, kw::QUASIQUOTE) {
+                    if crate::symbol_is!(h, kw::QUASIQUOTE) {
                         for &it in &items[1..] {
                             check_unquoted(heap, it, level + 1, ctx, out);
                         }
                         return;
                     }
-                    if value::symbol_is(h, kw::UNQUOTE) || value::symbol_is(h, kw::UNQUOTE_SPLICING)
+                    if crate::symbol_is!(h, kw::UNQUOTE)
+                        || crate::symbol_is!(h, kw::UNQUOTE_SPLICING)
                     {
                         for &it in &items[1..] {
                             if level <= 1 {
@@ -315,14 +316,14 @@ fn indexed_collection(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Symbol>
     let [Value::Sym(head), bound] = range[..] else {
         return None;
     };
-    if !value::symbol_is(head, "range") || ctx.is_lexical_local(head) {
+    if !crate::symbol_is!(head, "range") || ctx.is_lexical_local(head) {
         return None;
     }
     match bound {
         Value::Sym(n) => ctx.count_alias(n),
         _ => match list_items(heap, bound)?[..] {
             [Value::Sym(count), Value::Sym(xs)]
-                if value::symbol_is(count, "count") && !ctx.is_lexical_local(count) =>
+                if crate::symbol_is!(count, "count") && !ctx.is_lexical_local(count) =>
             {
                 Some(xs)
             }
@@ -370,14 +371,14 @@ fn check_into_inner(heap: &Heap, form: Value, ctx: &Ctx, out: &mut Vec<Finding>)
     // a comment (the reader strips those before the checker runs). We still walk
     // the body for every *other* lint.
     if let Value::Sym(s) = head
-        && value::symbol_is(s, "%lint-allow")
+        && crate::symbol_is!(s, "%lint-allow")
     {
         // `:generated` — the compiler's own copy of code it checks elsewhere (the
         // linear-map rewrite keeps the loop as written behind its seed check, ADR-360).
         // Not walked at all: every diagnostic it could raise is raised by the copy the
         // author's positions belong to, and the pre-run check of `brood file` pays
         // ~12M instructions per definition it walks (KI-150's class).
-        if matches!(items.get(1), Some(&Value::Keyword(k)) if value::symbol_is(k, "generated")) {
+        if matches!(items.get(1), Some(&Value::Keyword(k)) if crate::symbol_is!(k, "generated")) {
             return;
         }
         // A category the checker does not know suppresses nothing, so a misspelt
@@ -428,7 +429,7 @@ fn check_into_inner(heap: &Heap, form: Value, ctx: &Ctx, out: &mut Vec<Finding>)
         }
         Value::Sym(s) => {
             check_dispatch_hooks(heap, form, s, &items, ctx, out);
-            if value::symbol_is(s, "get") {
+            if crate::symbol_is!(s, "get") {
                 check_keyword_get(heap, form, &items, ctx, out);
             }
         }
@@ -458,7 +459,7 @@ fn check_into_inner(heap: &Heap, form: Value, ctx: &Ctx, out: &mut Vec<Finding>)
                 // provoke the failure — keep the suppression below. Falls through to the
                 // generic call path, which walks the thunk and the handler as `fn`s.
                 SpecialHead::ErrorTesting
-                    if value::symbol_is(s, kw::TRY_PRIM)
+                    if crate::symbol_is!(s, kw::TRY_PRIM)
                         && !provokes_failure_on_purpose(heap, &items) => {}
                 SpecialHead::ErrorTesting => {
                     // Walk the body into a scratch buffer and keep ONLY the
@@ -859,7 +860,7 @@ fn check_named_call(
     // misfire" rule. Only zero-arity is flagged: a fn that takes args is a
     // plausible intentional callback value.
     // A `(comp f g)` stage handed what it cannot take (`comp_stage_mismatch`).
-    if value::symbol_is(s, "comp")
+    if crate::symbol_is!(s, "comp")
         && !ctx.is_local(s)
         && !ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH)
     {
@@ -872,7 +873,7 @@ fn check_named_call(
         }
     }
     // …and `(apply f … xs)` handing `f` what it cannot take (`apply_spread_mismatch`).
-    if value::symbol_is(s, "apply")
+    if crate::symbol_is!(s, "apply")
         && !ctx.is_local(s)
         && !ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH)
     {
@@ -1245,7 +1246,7 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
     // A `do`'s non-final forms are a body sequence, so a bare symbol among them is
     // evaluated and discarded — see `lint_discarded_symbols`, which also recognises the
     // `f(x)` shape that lands there.
-    if matches!(items.first(), Some(&Value::Sym(s)) if value::symbol_is(s, kw::DO)) {
+    if matches!(items.first(), Some(&Value::Sym(s)) if crate::symbol_is!(s, kw::DO)) {
         lint_discarded_symbols(heap, &items[1..], form, ctx, out);
     }
     if !head_is_macro {
@@ -1276,8 +1277,8 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
             let named_fits = |arg: Value, _wanted: usize| {
                 !matches!(arg, Value::Pair(_))
                     || list_items(heap, arg).is_some_and(|f| {
-                        matches!(f.first(), Some(&Value::Sym(h)) if value::symbol_is(h, "comp")
-                        || value::symbol_is(h, crate::eval::macros::TYPED_FN))
+                        matches!(f.first(), Some(&Value::Sym(h)) if crate::symbol_is!(h, "comp")
+                        || crate::symbol_is!(h, crate::eval::macros::TYPED_FN))
                     })
             };
             if let Some((index, seed)) = callback_seed(heap, form, items, ctx, &named_fits) {
@@ -1321,7 +1322,7 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
         // A body sequence threads its scope: a **guard that diverges** narrows every form
         // after it (see [`diverging_guard_scope`]). Only for a `do` — in any other form
         // the items are arguments, evaluated in one scope, and there is no "after".
-        let is_body = matches!(items.first(), Some(&Value::Sym(s)) if value::symbol_is(s, kw::DO));
+        let is_body = matches!(items.first(), Some(&Value::Sym(s)) if crate::symbol_is!(s, kw::DO));
         let mut seq_ctx = ctx.clone();
         for (i, &item) in items.iter().enumerate() {
             let item_ctx = if is_body { &seq_ctx } else { ctx };
@@ -1377,7 +1378,7 @@ fn judged_predicate_call(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<(Sym
         return None;
     }
     let argument = items[1];
-    let judged = value::symbol_is(predicate, "failure?")
+    let judged = crate::symbol_is!(predicate, "failure?")
         || matches!(argument, Value::Sym(_) | Value::Pair(_));
     let author_wrote_it = judged && !matches!(argument, Value::Sym(a) if is_gensym_sym(a));
     if !author_wrote_it || ctx.is_local(predicate) {
@@ -1516,7 +1517,7 @@ fn provokes_failure_on_purpose(heap: &Heap, items: &[Value]) -> bool {
     let single_body = |lambda: Value| -> Option<Value> {
         let parts = list_items(heap, lambda)?;
         match parts.as_slice() {
-            [Value::Sym(head), _, body] if value::symbol_is(*head, kw::FN) => Some(*body),
+            [Value::Sym(head), _, body] if crate::symbol_is!(*head, kw::FN) => Some(*body),
             _ => None,
         }
     };
@@ -1528,7 +1529,7 @@ fn provokes_failure_on_purpose(heap: &Heap, items: &[Value]) -> bool {
         return false;
     };
     let last = match thunk_items.as_slice() {
-        [Value::Sym(head), .., last] if value::symbol_is(*head, kw::DO) => *last,
+        [Value::Sym(head), .., last] if crate::symbol_is!(*head, kw::DO) => *last,
         _ => return false,
     };
     match last {

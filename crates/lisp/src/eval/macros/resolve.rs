@@ -442,10 +442,10 @@ fn expand_qq_rec(heap: &mut Heap, form: Value, depth: u32) -> (Value, bool) {
         return (form, false);
     }
     if let ValueRef::Sym(h) = items[0].unpack() {
-        if value::symbol_is(h, kw::QUOTE) {
+        if crate::symbol_is!(h, kw::QUOTE) {
             return (form, false); // pure data — never touch
         }
-        if value::symbol_is(h, kw::QUASIQUOTE) {
+        if crate::symbol_is!(h, kw::QUASIQUOTE) {
             // `(quasiquote a b)` is malformed — the evaluator rejects it with an
             // arity error. Leave the form alone so it gets there: expanding only
             // `a` here would silently drop the tail (the same reasoning as the
@@ -519,7 +519,7 @@ pub fn file_modules(heap: &Heap, forms: &[Value]) -> Vec<Symbol> {
 pub(crate) fn defmodule_form_name(heap: &Heap, form: Value) -> Option<Symbol> {
     let items = heap.list_items(form)?;
     match (items.first()?.unpack(), items.get(1).map(|v| v.unpack())) {
-        (ValueRef::Sym(h), Some(ValueRef::Sym(name))) if value::symbol_is(h, kw::DEFMODULE) => {
+        (ValueRef::Sym(h), Some(ValueRef::Sym(name))) if crate::symbol_is!(h, kw::DEFMODULE) => {
             Some(name)
         }
         _ => None,
@@ -568,7 +568,7 @@ fn scan_def_form(heap: &Heap, form: Value, names: &mut HashSet<Symbol>) {
     let Some(ValueRef::Sym(h)) = items.first().map(|v| v.unpack()) else {
         return;
     };
-    if value::symbol_is(h, kw::QUOTE) || value::symbol_is(h, kw::QUASIQUOTE) {
+    if crate::symbol_is!(h, kw::QUOTE) || crate::symbol_is!(h, kw::QUASIQUOTE) {
         return;
     }
     let hn = value::symbol_name_ref(h);
@@ -755,7 +755,7 @@ fn is_syntax_keyword(s: value::Symbol) -> bool {
 /// every unbound bare symbol, which would turn `(unquote x)` into `(mod/unquote x)` and
 /// leave a `defmacro` through `eval` unable to use `~`.
 fn is_template_marker(s: value::Symbol) -> bool {
-    if value::symbol_is(s, kw::UNQUOTE) || value::symbol_is(s, kw::UNQUOTE_SPLICING) {
+    if crate::symbol_is!(s, kw::UNQUOTE) || crate::symbol_is!(s, kw::UNQUOTE_SPLICING) {
         return true;
     }
     let name = value::symbol_name_ref(s);
@@ -1099,9 +1099,9 @@ fn resolve_quoted_holes(
                 return form;
             };
             if let Some(ValueRef::Sym(h)) = items.first().map(|v| v.unpack())
-                && (value::symbol_is(h, kw::UNQUOTE)
-                    || value::symbol_is(h, kw::UNQUOTE_SPLICING)
-                    || value::symbol_is(h, kw::QUASIQUOTE))
+                && (crate::symbol_is!(h, kw::UNQUOTE)
+                    || crate::symbol_is!(h, kw::UNQUOTE_SPLICING)
+                    || crate::symbol_is!(h, kw::QUASIQUOTE))
             {
                 return resolve_list(heap, form, ns_name, locals);
             }
@@ -1224,7 +1224,7 @@ fn resolve_list(heap: &mut Heap, form: Value, ns_name: &str, locals: &[value::Sy
         None => return form, // improper list — leave verbatim
     };
     if let Some(ValueRef::Sym(h)) = items.first().map(|v| v.unpack()) {
-        if value::symbol_is(h, kw::QUOTE) {
+        if crate::symbol_is!(h, kw::QUOTE) {
             if TemplateDepth::inside() {
                 // In a template a quote is data too, but its `~` holes still are holes:
                 // `'~(helper x)` calls `helper`, and `~'~tag` reads `tag` (ADR-503).
@@ -1232,7 +1232,7 @@ fn resolve_list(heap: &mut Heap, form: Value, ns_name: &str, locals: &[value::Sy
             }
             return form; // pure data — never descend (ADR-034)
         }
-        if value::symbol_is(h, kw::QUASIQUOTE) {
+        if crate::symbol_is!(h, kw::QUASIQUOTE) {
             let _template = TemplateDepth::enter();
             // α (ADR-065 §7): descend the template so a macro's *free* references
             // qualify to the **defining** namespace — frozen here at macro-def time,
@@ -1248,7 +1248,7 @@ fn resolve_list(heap: &mut Heap, form: Value, ns_name: &str, locals: &[value::Sy
             }
             return reuse_or_rebuild(heap, form, &items, out);
         }
-        if (value::symbol_is(h, kw::UNQUOTE) || value::symbol_is(h, kw::UNQUOTE_SPLICING))
+        if (crate::symbol_is!(h, kw::UNQUOTE) || crate::symbol_is!(h, kw::UNQUOTE_SPLICING))
             && TemplateDepth::inside()
         {
             let _hole = TemplateDepth::hole();
@@ -1258,17 +1258,17 @@ fn resolve_list(heap: &mut Heap, form: Value, ns_name: &str, locals: &[value::Sy
             }
             return reuse_or_rebuild(heap, form, &items, out);
         }
-        if value::symbol_is(h, kw::DEF) || value::symbol_is(h, kw::DEFMACRO) {
+        if crate::symbol_is!(h, kw::DEF) || crate::symbol_is!(h, kw::DEFMACRO) {
             return resolve_def(heap, form, &items, ns_name, locals);
         }
-        if value::symbol_is(h, kw::FN) {
+        if crate::symbol_is!(h, kw::FN) {
             return resolve_fn(heap, form, &items, ns_name, locals);
         }
-        if value::symbol_is(h, kw::LET) || value::symbol_is(h, kw::LETREC) {
+        if crate::symbol_is!(h, kw::LET) || crate::symbol_is!(h, kw::LETREC) {
             return resolve_let(heap, form, &items, ns_name, locals);
         }
         // `/%match` is the form the pattern lowerings emit (ADR-638, ADR-674)
-        if value::symbol_is(h, kw::MATCH_ENGINE) || value::symbol_is(h, "/%match") {
+        if crate::symbol_is!(h, kw::MATCH_ENGINE) || crate::symbol_is!(h, "/%match") {
             return resolve_match(heap, form, &items, ns_name, locals);
         }
     }
@@ -1312,7 +1312,7 @@ fn resolve_def(
     ns_name: &str,
     locals: &[value::Symbol],
 ) -> Value {
-    let is_defmacro = matches!(items.first().map(|v| v.unpack()), Some(ValueRef::Sym(h)) if value::symbol_is(h, kw::DEFMACRO));
+    let is_defmacro = matches!(items.first().map(|v| v.unpack()), Some(ValueRef::Sym(h)) if crate::symbol_is!(h, kw::DEFMACRO));
     let mut out = Vec::with_capacity(items.len());
     out.push(items[0]); // def / defmacro head, verbatim
     match items.get(1).map(|v| v.unpack()) {
@@ -1438,7 +1438,7 @@ fn resolve_let(
     ns_name: &str,
     locals: &[value::Symbol],
 ) -> Value {
-    let letrec = matches!(items.first().map(|v| v.unpack()), Some(ValueRef::Sym(h)) if value::symbol_is(h, kw::LETREC));
+    let letrec = matches!(items.first().map(|v| v.unpack()), Some(ValueRef::Sym(h)) if crate::symbol_is!(h, kw::LETREC));
     let binds = match items.get(1).and_then(|&b| heap.list_or_vector_items(b)) {
         Some(b) if b.len() % 2 == 0 => b,
         _ => return generic_resolve(heap, form, items, ns_name, locals),
@@ -1529,8 +1529,8 @@ fn resolve_pattern_defaults(
     let mut out = Vec::with_capacity(items.len());
     for &it in &items {
         match it.unpack() {
-            ValueRef::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL) => optional = true,
-            ValueRef::Sym(s) if value::symbol_is(s, kw::AMP) => optional = false,
+            ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL) => optional = true,
+            ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP) => optional = false,
             _ => {}
         }
         let slot = heap.list_items(it);
@@ -1604,9 +1604,9 @@ fn resolve_param_defaults(
                 }
             }
             ValueRef::Sym(s) => {
-                if !value::symbol_is(s, kw::AMP)
-                    && !value::symbol_is(s, kw::AMP_OPTIONAL)
-                    && !value::symbol_is(s, kw::AMP_REST)
+                if !crate::symbol_is!(s, kw::AMP)
+                    && !crate::symbol_is!(s, kw::AMP_OPTIONAL)
+                    && !crate::symbol_is!(s, kw::AMP_REST)
                 {
                     inner.push(s);
                 }
@@ -1651,9 +1651,9 @@ fn collect_param_syms(heap: &Heap, params: Value, out: &mut Vec<value::Symbol>) 
     for item in items {
         match item.unpack() {
             ValueRef::Sym(s) => {
-                if value::symbol_is(s, kw::AMP)
-                    || value::symbol_is(s, kw::AMP_OPTIONAL)
-                    || value::symbol_is(s, kw::AMP_REST)
+                if crate::symbol_is!(s, kw::AMP)
+                    || crate::symbol_is!(s, kw::AMP_OPTIONAL)
+                    || crate::symbol_is!(s, kw::AMP_REST)
                 {
                     continue;
                 }
@@ -1685,10 +1685,10 @@ pub(super) fn collect_all_syms(heap: &Heap, v: Value, out: &mut Vec<value::Symbo
                 let mut optional = false;
                 for it in items {
                     match it.unpack() {
-                        ValueRef::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL) => {
+                        ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL) => {
                             optional = true
                         }
-                        ValueRef::Sym(s) if value::symbol_is(s, kw::AMP) => optional = false,
+                        ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP) => optional = false,
                         _ => {}
                     }
                     match heap.list_items(it).as_deref() {

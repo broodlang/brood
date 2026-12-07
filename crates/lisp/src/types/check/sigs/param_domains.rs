@@ -62,7 +62,7 @@ pub(super) struct Thunk {
 fn nullary_fn_body(heap: &Heap, form: Value) -> Option<Vec<Value>> {
     let items = list_items(heap, form)?;
     match items.as_slice() {
-        [Value::Sym(head), params, ..] if value::symbol_is(*head, kw::FN) => {
+        [Value::Sym(head), params, ..] if crate::symbol_is!(*head, kw::FN) => {
             let empty = matches!(params, Value::Nil)
                 || list_items(heap, *params).is_some_and(|p| p.is_empty());
             empty.then(|| items[2..].to_vec())
@@ -241,15 +241,15 @@ fn domain_of_inner(
     // Nothing here runs against the parameters now: quoted data, a closure body
     // (deferred), a definer, or a `try` — whose failure is caught, so what its body
     // demands is not a requirement on the caller.
-    if value::symbol_is(h, kw::QUOTE)
-        || value::symbol_is(h, kw::QUASIQUOTE)
-        || value::symbol_is(h, kw::FN)
-        || value::symbol_is(h, kw::TRY)
-        || value::symbol_is(h, kw::TRY_PRIM)
-        || value::symbol_is(h, kw::DEF)
-        || value::symbol_is(h, kw::DEFN)
-        || value::symbol_is(h, kw::DEFMACRO)
-        || value::symbol_is(h, kw::DEFDYN)
+    if crate::symbol_is!(h, kw::QUOTE)
+        || crate::symbol_is!(h, kw::QUASIQUOTE)
+        || crate::symbol_is!(h, kw::FN)
+        || crate::symbol_is!(h, kw::TRY)
+        || crate::symbol_is!(h, kw::TRY_PRIM)
+        || crate::symbol_is!(h, kw::DEF)
+        || crate::symbol_is!(h, kw::DEFN)
+        || crate::symbol_is!(h, kw::DEFMACRO)
+        || crate::symbol_is!(h, kw::DEFDYN)
     {
         return any_domain(n);
     }
@@ -265,7 +265,7 @@ fn domain_of_inner(
         return vec![Ty::NEVER; n];
     }
     // `if` — the rule this whole function exists for.
-    if value::symbol_is(h, kw::IF) {
+    if crate::symbol_is!(h, kw::IF) {
         let Some(&test) = items.get(1) else {
             return any_domain(n);
         };
@@ -289,10 +289,10 @@ fn domain_of_inner(
     // reads `(cond …)` verbatim there. (Reading it as an ordinary call is what made
     // `type-matches?` demand a `seqable` first argument: every clause body, including
     // `(first t)`, looked unconditional.)
-    if value::symbol_is(h, kw::COND) {
+    if crate::symbol_is!(h, kw::COND) {
         return cond_domain(heap, &items[1..], params, scope, ctx);
     }
-    if value::symbol_is(h, kw::WHEN) {
+    if crate::symbol_is!(h, kw::WHEN) {
         let Some(&test) = items.get(1) else {
             return any_domain(n);
         };
@@ -307,7 +307,7 @@ fn domain_of_inner(
     // `case` / `match`: only the scrutinee is guaranteed to run. Their clause bodies
     // are guarded by patterns this walk doesn't read (the *expanded* form is where a
     // pattern becomes a guard chain it can read — and does).
-    if value::symbol_is(h, kw::CASE) || value::symbol_is(h, kw::MATCH) {
+    if crate::symbol_is!(h, kw::CASE) || crate::symbol_is!(h, kw::MATCH) {
         return items
             .get(1)
             .map(|&scrutinee| domain_of(heap, scrutinee, params, scope, ctx))
@@ -317,11 +317,11 @@ fn domain_of_inner(
     // `(or a b)` only when it doesn't. Running them through the same rule keeps a
     // narrowing conjunct (`(and (int? x) (> x 0))`) working on the un-expanded path,
     // where they survive as themselves.
-    if value::symbol_is(h, kw::AND) || value::symbol_is(h, kw::OR) {
+    if crate::symbol_is!(h, kw::AND) || crate::symbol_is!(h, kw::OR) {
         return short_circuit_domain(
             heap,
             &items[1..],
-            value::symbol_is(h, kw::AND),
+            crate::symbol_is!(h, kw::AND),
             params,
             scope,
             ctx,
@@ -329,7 +329,7 @@ fn domain_of_inner(
     }
     // `let` / `letrec`: every binding RHS runs, then the body. A binder shadows a
     // same-named parameter; a binder whose RHS *is* a parameter aliases it.
-    if value::symbol_is(h, kw::LET) || value::symbol_is(h, kw::LETREC) {
+    if crate::symbol_is!(h, kw::LET) || crate::symbol_is!(h, kw::LETREC) {
         let Some(&binds_form) = items.get(1) else {
             return any_domain(n);
         };
@@ -378,7 +378,7 @@ fn domain_of_inner(
         return acc;
     }
     // `do`: every form runs.
-    if value::symbol_is(h, kw::DO) {
+    if crate::symbol_is!(h, kw::DO) {
         return items[1..].iter().fold(any_domain(n), |acc, &f| {
             meet(acc, domain_of(heap, f, params, scope, ctx))
         });
@@ -453,7 +453,7 @@ fn domain_of_inner(
     // `countable` (and the keyword receiver set would be `nil | map | set | record`), so a
     // function returning that parameter had a positive type no `assoc` takes, and strict
     // reported every update of its result; `(:k m)` in the same place reported nothing.
-    let callee_sig = if value::symbol_is(h, "get")
+    let callee_sig = if crate::symbol_is!(h, "get")
         && !scope.shadowed.contains(&h)
         && matches!(items.get(2), Some(Value::Keyword(_)))
     {
@@ -495,7 +495,7 @@ fn domain_of_inner(
     // of numerics. This is the callback demand the suggested signatures were missing most.
     // Positions from `combinator_args` — the single statement of the data-first
     // convention (ADR-308), so this cannot drift against the signatures above.
-    if (value::symbol_is(h, "fold") || value::symbol_is(h, "reduce")) && items.len() == 4 {
+    if (crate::symbol_is!(h, "fold") || crate::symbol_is!(h, "reduce")) && items.len() == 4 {
         let (coll_arg, f_arg) = match combinator_args(&items) {
             Some(pair) => pair,
             None => (items[1], items[3]),

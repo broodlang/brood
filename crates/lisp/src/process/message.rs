@@ -1406,8 +1406,8 @@ fn collect_qualified_syms(heap: &Heap, form: Value, out: &mut Vec<Symbol>) {
             // `(quote x)` / `(quasiquote x)` is data — skip the whole subtree.
             if let Value::Pair(id) = form
                 && let Value::Sym(h) = heap.pair(id).0
-                && (value::symbol_is(h, crate::core::keywords::QUOTE)
-                    || value::symbol_is(h, crate::core::keywords::QUASIQUOTE))
+                && (crate::symbol_is!(h, crate::core::keywords::QUOTE)
+                    || crate::symbol_is!(h, crate::core::keywords::QUASIQUOTE))
             {
                 return;
             }

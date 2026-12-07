@@ -740,7 +740,7 @@ fn image_file(heap: &Heap, path: &str) -> Option<std::sync::Arc<ImageFile>> {
 fn copy_spec(heap: &Heap, v: Value) -> Option<(u64, u32)> {
     let items = heap.list_or_vector_items(v)?;
     match items.as_slice() {
-        [Value::Keyword(k), off, len] if value::symbol_is(*k, "copy") => {
+        [Value::Keyword(k), off, len] if crate::symbol_is!(*k, "copy") => {
             Some((off.as_int()? as u64, len.as_int()? as u32))
         }
         _ => None,

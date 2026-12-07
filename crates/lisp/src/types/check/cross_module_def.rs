@@ -67,20 +67,20 @@ fn walk_inner(heap: &Heap, form: Value, top: Value, own: &[String], out: &mut Ve
     };
     if let Some(&Value::Sym(head)) = items.first() {
         // Data, and code that runs later: a quoted form, a function body, a macro.
-        if value::symbol_is(head, kw::QUOTE)
-            || value::symbol_is(head, kw::QUASIQUOTE)
-            || value::symbol_is(head, kw::FN)
-            || value::symbol_is(head, kw::DEFMACRO)
+        if crate::symbol_is!(head, kw::QUOTE)
+            || crate::symbol_is!(head, kw::QUASIQUOTE)
+            || crate::symbol_is!(head, kw::FN)
+            || crate::symbol_is!(head, kw::DEFMACRO)
         {
             return;
         }
-        if (value::symbol_is(head, "check-allow") || value::symbol_is(head, "%lint-allow"))
+        if (crate::symbol_is!(head, "check-allow") || crate::symbol_is!(head, "%lint-allow"))
             && matches!(items.get(1), Some(&Value::Keyword(category))
-                if value::symbol_is(category, "cross-module-def"))
+                if crate::symbol_is!(category, "cross-module-def"))
         {
             return;
         }
-        if value::symbol_is(head, kw::DEF)
+        if crate::symbol_is!(head, kw::DEF)
             && let Some(&Value::Sym(target)) = items.get(1)
             && let name = value::symbol_name(target)
             && let Some(owner) = foreign_owner(&name, own)

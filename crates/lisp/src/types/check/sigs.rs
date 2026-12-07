@@ -669,9 +669,9 @@ pub(super) fn infer_overload_from_clauses(
         // A variadic/optional arity head has no positional signature.
         if arm.heads.iter().any(|&h| {
             matches!(h, Value::Sym(s)
-                if value::symbol_is(s, kw::AMP)
-                    || value::symbol_is(s, kw::AMP_OPTIONAL)
-                    || value::symbol_is(s, kw::AMP_REST))
+                if crate::symbol_is!(s, kw::AMP)
+                    || crate::symbol_is!(s, kw::AMP_OPTIONAL)
+                    || crate::symbol_is!(s, kw::AMP_REST))
         }) {
             return None;
         }
@@ -741,8 +741,12 @@ pub(super) fn clause_arm(heap: &Heap, clause: Value) -> Option<ClauseArm> {
     let parts = list_items(heap, clause)?;
     let plist = *parts.first()?;
     let heads = match plist {
-        Value::Vector(id) => heap.vector(id).to_vec(),
-        Value::Nil => Vec::new(),
+        Value::Vector(id) => heap
+            .vector(id)
+            .iter()
+            .copied()
+            .collect::<crate::types::check::walk::ListItems>(),
+        Value::Nil => crate::types::check::walk::ListItems::new(),
         _ => list_items(heap, plist)?,
     };
     let guarded = matches!(parts.get(1), Some(&Value::Keyword(k))
@@ -755,7 +759,11 @@ pub(super) fn clause_arm(heap: &Heap, clause: Value) -> Option<ClauseArm> {
     if body.is_empty() {
         return None;
     }
-    Some(ClauseArm { heads, guard, body })
+    Some(ClauseArm {
+        heads: heads.into_vec(),
+        guard,
+        body,
+    })
 }
 
 /// What one clause-head PATTERN admits — the runtime test the `match` lowering emits for
@@ -1258,15 +1266,19 @@ pub(super) fn infer_params_from_form(
     // widened by the default's type (`nil` with none): the body runs over that value too,
     // so it is in the domain by construction.
     let raw = match plist {
-        Value::Vector(id) => heap.vector(id).to_vec(),
+        Value::Vector(id) => heap
+            .vector(id)
+            .iter()
+            .copied()
+            .collect::<crate::types::check::walk::ListItems>(),
         _ => super::walk::list_items(heap, plist).unwrap_or_default(),
     };
     let optional_at = raw
         .iter()
-        .position(|&it| matches!(it, Value::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL)));
+        .position(|&it| matches!(it, Value::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL)));
     let rest_marker_at = raw.iter().position(|&it| {
         matches!(it, Value::Sym(s)
-            if value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_REST))
+            if crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_REST))
     });
     // The optional binders' defaults, in order: `(name default)`, or a bare `name`.
     let optional_defaults: Vec<Option<Value>> = match optional_at {
@@ -1276,7 +1288,11 @@ pub(super) fn infer_params_from_form(
                 Value::Sym(_) => Some(None),
                 Value::Pair(_) | Value::Vector(_) => {
                     let inner = match item {
-                        Value::Vector(id) => heap.vector(id).to_vec(),
+                        Value::Vector(id) => heap
+                            .vector(id)
+                            .iter()
+                            .copied()
+                            .collect::<crate::types::check::walk::ListItems>(),
                         _ => super::walk::list_items(heap, item).unwrap_or_default(),
                     };
                     match inner.as_slice() {
@@ -1331,9 +1347,9 @@ pub(super) fn infer_params_from_form(
     // name — not a rest list (`(& xs)`), an `&optional` marker, or a destructuring pattern.
     let first_is_positional = matches!(raw.first(), Some(&Value::Sym(first))
         if params.first() == Some(&first)
-            && !value::symbol_is(first, kw::AMP)
-            && !value::symbol_is(first, kw::AMP_REST)
-            && !value::symbol_is(first, kw::AMP_OPTIONAL));
+            && !crate::symbol_is!(first, kw::AMP)
+            && !crate::symbol_is!(first, kw::AMP_REST)
+            && !crate::symbol_is!(first, kw::AMP_OPTIONAL));
     if first_is_positional && let Some(&tail) = body.last() {
         out.guard = inferred_guard(heap, tail, &params, ctx);
     }
@@ -1430,7 +1446,11 @@ pub(super) fn empty_param_domains(heap: &Heap, fn_form: Value, ctx: &Ctx) -> Vec
         return Vec::new();
     };
     let raw = match plist {
-        Value::Vector(id) => heap.vector(id).to_vec(),
+        Value::Vector(id) => heap
+            .vector(id)
+            .iter()
+            .copied()
+            .collect::<crate::types::check::walk::ListItems>(),
         _ => super::walk::list_items(heap, plist).unwrap_or_default(),
     };
     // Only plain symbols before any `&optional`/`&` marker: a pattern head binds names the
@@ -1439,9 +1459,9 @@ pub(super) fn empty_param_domains(heap: &Heap, fn_form: Value, ctx: &Ctx) -> Vec
     for item in raw {
         match item {
             Value::Sym(marker)
-                if value::symbol_is(marker, kw::AMP_OPTIONAL)
-                    || value::symbol_is(marker, kw::AMP)
-                    || value::symbol_is(marker, kw::AMP_REST) =>
+                if crate::symbol_is!(marker, kw::AMP_OPTIONAL)
+                    || crate::symbol_is!(marker, kw::AMP)
+                    || crate::symbol_is!(marker, kw::AMP_REST) =>
             {
                 break;
             }

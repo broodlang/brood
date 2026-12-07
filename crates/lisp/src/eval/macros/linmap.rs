@@ -30,7 +30,7 @@ pub(super) fn linmap_split_def(heap: &mut Heap, items: &[Value]) -> Option<Value
     if items.len() != 3 {
         return None;
     }
-    if !matches!(items[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::DEF)) {
+    if !matches!(items[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::DEF)) {
         return None;
     }
     let name_sym = match items[1].unpack() {
@@ -39,7 +39,7 @@ pub(super) fn linmap_split_def(heap: &mut Heap, items: &[Value]) -> Option<Value
     };
     let fn_items = heap.list_items(items[2])?;
     if fn_items.len() < 3
-        || !matches!(fn_items[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::FN))
+        || !matches!(fn_items[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::FN))
     {
         return None;
     }
@@ -49,7 +49,7 @@ pub(super) fn linmap_split_def(heap: &mut Heap, items: &[Value]) -> Option<Value
     for &pv in &param_vals {
         match pv.unpack() {
             ValueRef::Sym(s)
-                if !value::symbol_is(s, kw::AMP) && !value::symbol_is(s, kw::AMP_OPTIONAL) =>
+                if !crate::symbol_is!(s, kw::AMP) && !crate::symbol_is!(s, kw::AMP_OPTIONAL) =>
             {
                 params.push(s)
             }
@@ -181,16 +181,16 @@ pub(super) fn form_binds_any(
     };
     let binds = |v: Value| matches!(v.unpack(), ValueRef::Sym(s) if names.contains(&s));
     if let ValueRef::Sym(h) = head.unpack() {
-        if value::symbol_is(h, kw::QUOTE) || value::symbol_is(h, kw::QUASIQUOTE) {
+        if crate::symbol_is!(h, kw::QUOTE) || crate::symbol_is!(h, kw::QUASIQUOTE) {
             return false;
         }
-        if value::symbol_is(h, kw::LET) || value::symbol_is(h, kw::LETREC) {
+        if crate::symbol_is!(h, kw::LET) || crate::symbol_is!(h, kw::LETREC) {
             if let Some(bs) = items.get(1).and_then(|&b| heap.list_or_vector_items(b))
                 && bs.iter().step_by(2).any(|&b| binds(b))
             {
                 return true;
             }
-        } else if value::symbol_is(h, kw::FN) {
+        } else if crate::symbol_is!(h, kw::FN) {
             // `(fn (params) …)`, or `(fn ((params) …) ((params) …))`.
             let clauses: Vec<Value> = if fn_is_arity_multi_clause(heap, &items) {
                 items[1..]
@@ -249,7 +249,7 @@ fn form_has_fold_literal(heap: &Heap, form: Value) -> bool {
         is_fold_head(head)
             && items.len() == 4
             && matches!(heap.list_items(items[3]).and_then(|f| f.first().map(|v| v.unpack())),
-                Some(ValueRef::Sym(f)) if value::symbol_is(f, kw::FN))
+                Some(ValueRef::Sym(f)) if crate::symbol_is!(f, kw::FN))
     })
 }
 
@@ -264,7 +264,7 @@ fn linmap_fold_call(heap: &mut Heap, form: Value, items: &[Value]) -> Option<Val
     }
     let fn_items = heap.list_items(items[3])?;
     if fn_items.len() < 3
-        || !matches!(fn_items[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::FN))
+        || !matches!(fn_items[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::FN))
         || fn_is_arity_multi_clause(heap, &fn_items)
     {
         return None;
@@ -275,7 +275,7 @@ fn linmap_fold_call(heap: &mut Heap, form: Value, items: &[Value]) -> Option<Val
     for &pv in &param_vals {
         match pv.unpack() {
             ValueRef::Sym(s)
-                if !value::symbol_is(s, kw::AMP) && !value::symbol_is(s, kw::AMP_OPTIONAL) =>
+                if !crate::symbol_is!(s, kw::AMP) && !crate::symbol_is!(s, kw::AMP_OPTIONAL) =>
             {
                 params.push(s)
             }
@@ -354,7 +354,7 @@ fn linmap_rename_self(heap: &mut Heap, form: Value, name: value::Symbol, slow: V
         _ => return copy_form(heap, form),
     };
     if let ValueRef::Sym(h) = items[0].unpack() {
-        if value::symbol_is(h, kw::QUOTE) {
+        if crate::symbol_is!(h, kw::QUOTE) {
             return copy_form(heap, form);
         }
         if h == name {
@@ -390,7 +390,7 @@ fn linmap_fused_addend(
             return false;
         };
         g.len() == 4
-            && matches!(g[0].unpack(), ValueRef::Sym(h) if value::symbol_is(h, "get"))
+            && matches!(g[0].unpack(), ValueRef::Sym(h) if crate::symbol_is!(h, "get"))
             && matches!(g[1].unpack(), ValueRef::Sym(a) if a == acc)
             && same_key(g[2])
             && matches!(g[3].unpack(), ValueRef::Int(0))
@@ -401,10 +401,10 @@ fn linmap_fused_addend(
     };
     // `(inc (get acc K 0))` / `(dec …)`: the addend is 1.
     if items.len() == 2 && is_get_key_0(items[1]) {
-        if value::symbol_is(h, "inc") {
+        if crate::symbol_is!(h, "inc") {
             return Some((Value::int(1), false));
         }
-        if value::symbol_is(h, "dec") {
+        if crate::symbol_is!(h, "dec") {
             return Some((Value::int(1), true));
         }
         return None;
@@ -412,14 +412,14 @@ fn linmap_fused_addend(
     if items.len() != 3 {
         return None;
     }
-    if value::symbol_is(h, "+") {
+    if crate::symbol_is!(h, "+") {
         if is_get_key_0(items[1]) {
             return Some((items[2], false));
         }
         if is_get_key_0(items[2]) {
             return Some((items[1], false));
         }
-    } else if value::symbol_is(h, "-") && is_get_key_0(items[1]) {
+    } else if crate::symbol_is!(h, "-") && is_get_key_0(items[1]) {
         return Some((items[2], true));
     }
     None
@@ -434,7 +434,7 @@ pub(super) fn form_has_quasiquote(heap: &Heap, form: Value, depth: usize) -> boo
     match heap.list_items(form) {
         Some(items) => items.iter().enumerate().any(|(i, &it)| {
             (i == 0
-                && matches!(it.unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::QUASIQUOTE)))
+                && matches!(it.unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::QUASIQUOTE)))
                 || form_has_quasiquote(heap, it, depth + 1)
         }),
         None => literal_items(heap, form)
@@ -507,7 +507,7 @@ fn linmap_rewrite_form(
             // `(assoc acc K (+ (get acc K 0) E))` — either operand order — is the fused
             // `(%table-add acc K E)`. `%table-add` adds exactly as `+` does, so the
             // float/bignum/error behaviour of the source is kept, not just the int case.
-            if value::symbol_is(h, "get") && (items.len() == 3 || items.len() == 4) {
+            if crate::symbol_is!(h, "get") && (items.len() == 3 || items.len() == 4) {
                 let key = linmap_rewrite_form(heap, items[2], name, inner, acc);
                 let default = match items.get(3) {
                     Some(&d) => linmap_rewrite_form(heap, d, name, inner, acc),
@@ -519,7 +519,7 @@ fn linmap_rewrite_form(
                     vec![value::sym(kw::TABLE_GET), items[1], key, default],
                 );
             }
-            if value::symbol_is(h, "assoc")
+            if crate::symbol_is!(h, "assoc")
                 && items.len() == 4
                 && let Some((addend, sub)) = linmap_fused_addend(heap, acc, items[2], items[3])
             {
@@ -544,7 +544,7 @@ fn linmap_rewrite_form(
         // single `Node::Const`, so the linearity analysis sees no `acc` use at all and
         // passes, while the source rewrite walks straight through the quote.
         // Copied, not returned: the unrewritten copy holds this very form (`copy_form`).
-        if value::symbol_is(h, kw::QUOTE) {
+        if crate::symbol_is!(h, kw::QUOTE) {
             return copy_form(heap, form);
         }
     }

@@ -138,7 +138,7 @@ pub(super) fn check_properties(heap: &Heap, expanded: &[Value], ctx: &Ctx, out: 
 /// to, and what survives expansion — or `None` for any other form.
 fn lint_allow_category(items: &[Value]) -> Option<String> {
     match items {
-        [Value::Sym(h), Value::Keyword(category), ..] if value::symbol_is(*h, "%lint-allow") => {
+        [Value::Sym(h), Value::Keyword(category), ..] if crate::symbol_is!(*h, "%lint-allow") => {
             Some(value::symbol_name(*category))
         }
         _ => None,
@@ -150,10 +150,10 @@ fn lint_allow_category(items: &[Value]) -> Option<String> {
 pub(super) fn has_prop(heap: &Heap, ctx: &Ctx, name: Symbol, prop: &str) -> bool {
     ctx.declared_props(name)
         .iter()
-        .any(|k| value::symbol_is(*k, prop))
+        .any(|k| crate::core::value::symbol_is(*k, prop))
         || super::deps::obs_declared_sig_props(heap, name)
             .iter()
-            .any(|k| value::symbol_is(*k, prop))
+            .any(|k| crate::core::value::symbol_is(*k, prop))
 }
 
 /// Every `(def name (fn …))` in `form`, at the top or under a `do` — with the
@@ -192,13 +192,13 @@ fn collect_fn_defs_inner(
         }
         return;
     }
-    if value::symbol_is(head, kw::DO) {
+    if crate::symbol_is!(head, kw::DO) {
         for &it in &items[1..] {
             collect_fn_defs(heap, it, under, out, allowed);
         }
         return;
     }
-    if value::symbol_is(head, kw::DEF)
+    if crate::symbol_is!(head, kw::DEF)
         && let (Some(&Value::Sym(name)), Some(&value)) = (items.get(1), items.get(2))
         && matches!(list_items(heap, value).as_deref(), Some([Value::Sym(h), ..]) if is_fn_head(*h))
     {
@@ -378,10 +378,10 @@ impl Purity<'_> {
             return None;
         }
         // A binding form extends the locals; a global-defining form IS an effect.
-        if value::symbol_is(head, kw::DEF) || value::symbol_is(head, kw::DEFMACRO) {
+        if crate::symbol_is!(head, kw::DEF) || crate::symbol_is!(head, kw::DEFMACRO) {
             return Some(format!("({head_name} …)"));
         }
-        if value::symbol_is(head, kw::LET) || value::symbol_is(head, kw::LETREC) {
+        if crate::symbol_is!(head, kw::LET) || crate::symbol_is!(head, kw::LETREC) {
             let mut inner = locals.clone();
             if let Some(binds) = items.get(1).and_then(|&b| super::walk::bindings(heap, b)) {
                 for pair in binds.chunks(2) {

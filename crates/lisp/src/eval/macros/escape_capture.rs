@@ -94,12 +94,12 @@ fn binds_any(heap: &Heap, v: Value, names: &[value::Symbol], level: u32) -> bool
             if level == 0
                 && let Some(ValueRef::Sym(head)) = items.first().map(|h| h.unpack())
             {
-                let binder_lists: &[Value] = if value::symbol_is(head, kw::LET)
-                    || value::symbol_is(head, kw::LETREC)
-                    || value::symbol_is(head, kw::FN)
+                let binder_lists: &[Value] = if crate::symbol_is!(head, kw::LET)
+                    || crate::symbol_is!(head, kw::LETREC)
+                    || crate::symbol_is!(head, kw::FN)
                 {
                     items.get(1..2).unwrap_or(&[])
-                } else if value::symbol_is(head, kw::DEFMACRO) {
+                } else if crate::symbol_is!(head, kw::DEFMACRO) {
                     items.get(2..3).unwrap_or(&[])
                 } else {
                     &[]
@@ -111,7 +111,7 @@ fn binds_any(heap: &Heap, v: Value, names: &[value::Symbol], level: u32) -> bool
                 // A multi-clause fn's clauses are `(params body…)`: their params are in its
                 // items, which the recursion below reaches as ordinary lists — so read each
                 // clause's head list here too.
-                if value::symbol_is(head, kw::FN) && fn_is_arity_multi_clause(heap, &items) {
+                if crate::symbol_is!(head, kw::FN) && fn_is_arity_multi_clause(heap, &items) {
                     for &clause in &items[1..] {
                         if let Some(first) =
                             heap.list_items(clause).and_then(|c| c.first().copied())
@@ -158,13 +158,13 @@ pub(super) fn nesting(items: &[Value], level: u32) -> Nesting {
     let Some(ValueRef::Sym(head)) = items.first().map(|v| v.unpack()) else {
         return Nesting::Same;
     };
-    if level == 0 && value::symbol_is(head, kw::QUOTE) {
+    if level == 0 && crate::symbol_is!(head, kw::QUOTE) {
         Nesting::Data
-    } else if items.len() == 2 && value::symbol_is(head, kw::QUASIQUOTE) {
+    } else if items.len() == 2 && crate::symbol_is!(head, kw::QUASIQUOTE) {
         Nesting::Enter(level + 1)
     } else if level > 0
         && items.len() == 2
-        && (value::symbol_is(head, kw::UNQUOTE) || value::symbol_is(head, kw::UNQUOTE_SPLICING))
+        && (crate::symbol_is!(head, kw::UNQUOTE) || crate::symbol_is!(head, kw::UNQUOTE_SPLICING))
     {
         Nesting::Enter(level - 1)
     } else {
@@ -284,7 +284,7 @@ impl Renamer {
             Some(ValueRef::Sym(head)) => Some(head),
             _ => None,
         };
-        let is = |name: &str| head.is_some_and(|head| value::symbol_is(head, name));
+        let is = |name: &str| head.is_some_and(|head| crate::core::value::symbol_is(head, name));
         if is(kw::QUOTE) {
             return form;
         }

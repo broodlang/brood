@@ -165,15 +165,15 @@ fn qq_elem(heap: &mut Heap, v: Value, depth: u32, level: u32, autogen: &mut Auto
             // is data, quoted like any other.
             let inner_level = match items.first().map(|h| h.unpack()) {
                 Some(ValueRef::Sym(h))
-                    if items.len() == 2 && value::symbol_is(h, kw::QUASIQUOTE) =>
+                    if items.len() == 2 && crate::symbol_is!(h, kw::QUASIQUOTE) =>
                 {
                     level + 1
                 }
                 Some(ValueRef::Sym(h))
                     if level > 1
                         && items.len() == 2
-                        && (value::symbol_is(h, kw::UNQUOTE)
-                            || value::symbol_is(h, kw::UNQUOTE_SPLICING)) =>
+                        && (crate::symbol_is!(h, kw::UNQUOTE)
+                            || crate::symbol_is!(h, kw::UNQUOTE_SPLICING)) =>
                 {
                     level - 1
                 }
@@ -255,7 +255,7 @@ fn qq_seq(
     if !is_vector && items.len() >= 3 {
         let marker = items[items.len() - 2];
         if matches!(marker.unpack(), ValueRef::Sym(s)
-            if value::symbol_is(s, kw::UNQUOTE) || value::symbol_is(s, kw::UNQUOTE_SPLICING))
+            if crate::symbol_is!(s, kw::UNQUOTE) || crate::symbol_is!(s, kw::UNQUOTE_SPLICING))
         {
             let prefix = &items[..items.len() - 2];
             let tail = items[items.len() - 1];
@@ -326,7 +326,7 @@ fn tagged(heap: &Heap, v: Value, name: &str) -> Option<Value> {
     if let ValueRef::Pair(p) = v.unpack() {
         let (head, tail) = heap.pair(p);
         if let ValueRef::Sym(s) = head.unpack()
-            && value::symbol_is(s, name)
+            && crate::core::value::symbol_is(s, name)
             && let ValueRef::Pair(p2) = tail.unpack()
         {
             return Some(heap.car(p2));
@@ -420,7 +420,7 @@ pub fn macroexpand_1(heap: &mut Heap, form: Value, env: EnvId) -> Result<(Value,
     // sealed and the reserved check refuses the rebind whatever was loaded before
     // (`derive::require_def_target`). `form` is rooted across the load for the reason given
     // below; `env` is not read after it.
-    if value::symbol_is(s, kw::DEF)
+    if crate::symbol_is!(s, kw::DEF)
         && let Some(ValueRef::Sym(target)) = heap
             .list_items(form)
             .and_then(|items| items.get(1).map(|v| v.unpack()))
@@ -752,7 +752,7 @@ fn macroexpand_all_depth_step_inner(
                 // gets cells of its own, as every list this walk returns does: a macro that
                 // splices one quoted argument into two `fn` bodies would otherwise hand
                 // both the same first body form (`copy_form`).
-                if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+                if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
                     return Ok(copy_form(heap, form));
                 }
                 // (`fn` is the only spelling — no `lambda` alias, ADR-162.)
@@ -763,7 +763,7 @@ fn macroexpand_all_depth_step_inner(
                 // A NAMED fn (ADR-785): `(fn name (params) body…)` is a function that can call
                 // itself by `name` — `(letrec (name (fn (params) body…)) name)`. A symbol where
                 // the parameter list goes was an error before, so nothing else is read so.
-                if value::symbol_is(s, kw::FN)
+                if crate::symbol_is!(s, kw::FN)
                     && items.len() >= 3
                     && let Some(ValueRef::Sym(name)) = items.get(1).map(|v| v.unpack())
                     && !value::symbol_name_ref(name).starts_with('&')
@@ -777,10 +777,10 @@ fn macroexpand_all_depth_step_inner(
                     heap.copy_form_pos(original, anonymous);
                     return macroexpand_all_depth(heap, rewritten, env, depth + 1);
                 }
-                if value::symbol_is(s, kw::DEF) {
+                if crate::symbol_is!(s, kw::DEF) {
                     refuse_typed_def_name(heap, &items)?;
                 }
-                if value::symbol_is(s, kw::DEF)
+                if crate::symbol_is!(s, kw::DEF)
                     && let Some(rewritten) = typed_def(heap, &items)?
                 {
                     return macroexpand_all_depth(heap, rewritten, env, depth + 1);
@@ -788,10 +788,10 @@ fn macroexpand_all_depth_step_inner(
                 // Desugar pattern binders into the Brood `%match` engine so they
                 // expand once here (fast) rather than per call. eval's `let`/`fn`
                 // then only ever see plain symbol binds.
-                if value::symbol_is(s, kw::LET) || value::symbol_is(s, kw::LETREC) {
+                if crate::symbol_is!(s, kw::LET) || crate::symbol_is!(s, kw::LETREC) {
                     refuse_typed_let(
                         heap,
-                        if value::symbol_is(s, kw::LET) {
+                        if crate::symbol_is!(s, kw::LET) {
                             "let"
                         } else {
                             "letrec"
@@ -804,7 +804,7 @@ fn macroexpand_all_depth_step_inner(
                     // `unbound symbol: b`. Lists for code (ADR-010): reject it here,
                     // in the pass both engines share.
                     if matches!(items.get(1).map(|v| v.unpack()), Some(ValueRef::Vector(_))) {
-                        let who = if value::symbol_is(s, kw::LET) {
+                        let who = if crate::symbol_is!(s, kw::LET) {
                             "let"
                         } else {
                             "letrec"
@@ -812,7 +812,7 @@ fn macroexpand_all_depth_step_inner(
                         return Err(crate::eval::vector_binding_container_error(who));
                     }
                 }
-                if value::symbol_is(s, kw::LET) {
+                if crate::symbol_is!(s, kw::LET) {
                     // A nested-Scheme binding form with literal values —
                     // `(let ((a 1) (b 2)) …)` — would otherwise lower into a
                     // refutable pattern match on `(b 2)` and die with a confusing
@@ -831,12 +831,12 @@ fn macroexpand_all_depth_step_inner(
                     // Ordinary let: expand binding *values* and the body, but not the
                     // binding *targets* — a bound name must not be expanded as a call.
                     return expand_let(heap, original, &items, env, depth + 1, false);
-                } else if value::symbol_is(s, kw::LETREC) {
+                } else if crate::symbol_is!(s, kw::LETREC) {
                     // Same shape as let: even-indexed binding entries are targets
                     // (opaque), odd-indexed are values (expand). letrec disallows
                     // pattern targets in eval, so there's no `lower_let` branch.
                     return expand_let(heap, original, &items, env, depth + 1, true);
-                } else if value::symbol_is(s, kw::FN) {
+                } else if crate::symbol_is!(s, kw::FN) {
                     if let Some(plain) = strip_fn(heap, &items)? {
                         return macroexpand_all_depth(heap, plain, env, depth + 1);
                     }
@@ -860,7 +860,7 @@ fn macroexpand_all_depth_step_inner(
                     let out = expand_tail(heap, original, &items, 2, env, depth + 1);
                     local_heads::release(scope);
                     return out;
-                } else if value::symbol_is(s, kw::DEFMACRO) {
+                } else if crate::symbol_is!(s, kw::DEFMACRO) {
                     if let Some(plain) = strip_defmacro(heap, &items)? {
                         return macroexpand_all_depth(heap, plain, env, depth + 1);
                     }
@@ -880,9 +880,9 @@ fn macroexpand_all_depth_step_inner(
                 (Some(&head), Some(&name), Some(&value)) if items.len() == 3 => {
                     match (head.unpack(), name.unpack(), heap.list_items(value)) {
                         (ValueRef::Sym(h), ValueRef::Sym(name), Some(value_items))
-                            if value::symbol_is(h, kw::DEF)
+                            if crate::symbol_is!(h, kw::DEF)
                                 && value_items.first().is_some_and(|v| {
-                                    matches!(v.unpack(), ValueRef::Sym(f) if value::symbol_is(f, kw::FN))
+                                    matches!(v.unpack(), ValueRef::Sym(f) if crate::symbol_is!(f, kw::FN))
                                 }) =>
                         {
                             Some(name)
@@ -913,10 +913,10 @@ fn macroexpand_all_depth_step_inner(
             // that gives one of them its own meaning.
             // (the shape test first: it is cheap, and the namespace check is not)
             let defines_fn = out.len() == 3
-                && matches!(out[0].unpack(), ValueRef::Sym(d) if value::symbol_is(d, kw::DEF))
+                && matches!(out[0].unpack(), ValueRef::Sym(d) if crate::symbol_is!(d, kw::DEF))
                 && heap.list_items(out[2]).is_some_and(|value| {
                     matches!(value.first().map(|v| v.unpack()),
-                        Some(ValueRef::Sym(f)) if value::symbol_is(f, kw::FN))
+                        Some(ValueRef::Sym(f)) if crate::symbol_is!(f, kw::FN))
                 });
             if defines_fn
                 && !namespace_rebinds_rewrite_names(heap)
@@ -1103,7 +1103,7 @@ fn copy_form_grown(heap: &mut Heap, form: Value) -> Value {
                 cursor = tail;
             }
             let quoted = matches!(items.first().map(|v| v.unpack()),
-                Some(ValueRef::Sym(s)) if value::symbol_is(s, kw::QUOTE));
+                Some(ValueRef::Sym(s)) if crate::symbol_is!(s, kw::QUOTE));
             if !quoted {
                 for item in items.iter_mut() {
                     *item = copy_form(heap, *item);

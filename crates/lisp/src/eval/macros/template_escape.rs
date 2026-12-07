@@ -148,8 +148,8 @@ fn escapes(heap: &Heap, s: Symbol, binders: &HashSet<Symbol>) -> bool {
         || name.starts_with('%')
         || name.starts_with('&')
         || (name.len() > 1 && name.ends_with('#'))
-        || value::symbol_is(s, kw::UNQUOTE)
-        || value::symbol_is(s, kw::UNQUOTE_SPLICING)
+        || crate::symbol_is!(s, kw::UNQUOTE)
+        || crate::symbol_is!(s, kw::UNQUOTE_SPLICING)
         || binders.contains(&s))
         && heap.env_get(heap.global(), s).is_some()
 }
@@ -163,12 +163,13 @@ fn escape_template(heap: &mut Heap, form: Value, level: u32, binders: &HashSet<S
                 return form; // improper (dotted) list: leave verbatim
             };
             if let Some(ValueRef::Sym(h)) = items.first().map(|v| v.unpack()) {
-                if value::symbol_is(h, kw::QUOTE) {
+                if crate::symbol_is!(h, kw::QUOTE) {
                     return form;
                 }
                 let is_hole =
-                    value::symbol_is(h, kw::UNQUOTE) || value::symbol_is(h, kw::UNQUOTE_SPLICING);
-                if items.len() == 2 && (value::symbol_is(h, kw::QUASIQUOTE) || is_hole && level > 1)
+                    crate::symbol_is!(h, kw::UNQUOTE) || crate::symbol_is!(h, kw::UNQUOTE_SPLICING);
+                if items.len() == 2
+                    && (crate::symbol_is!(h, kw::QUASIQUOTE) || is_hole && level > 1)
                 {
                     let inner_level = if is_hole { level - 1 } else { level + 1 };
                     let held = escape_template(heap, items[1], inner_level, binders);
@@ -246,10 +247,10 @@ pub(super) fn escape_macro_code(heap: &mut Heap, form: Value) -> Value {
                 return form;
             };
             if let Some(ValueRef::Sym(h)) = items.first().map(|v| v.unpack()) {
-                if value::symbol_is(h, kw::QUOTE) {
+                if crate::symbol_is!(h, kw::QUOTE) {
                     return form;
                 }
-                if value::symbol_is(h, kw::QUASIQUOTE) {
+                if crate::symbol_is!(h, kw::QUASIQUOTE) {
                     let mut binders = HashSet::new();
                     for &t in &items[1..] {
                         collect_template_binders(heap, t, 1, &mut binders);
@@ -306,7 +307,7 @@ fn mentions_make_macro(heap: &Heap, form: Value) -> bool {
         match items.first().map(|v| v.unpack()) {
             Some(ValueRef::Sym(h)) if is_make_macro(h) => true,
             Some(ValueRef::Sym(h))
-                if value::symbol_is(h, kw::QUOTE) || value::symbol_is(h, kw::QUASIQUOTE) =>
+                if crate::symbol_is!(h, kw::QUOTE) || crate::symbol_is!(h, kw::QUASIQUOTE) =>
             {
                 false
             }
@@ -333,7 +334,7 @@ fn escape_definitions_in(heap: &mut Heap, form: Value) -> Value {
                 rebuild_list(heap, form, out)
             }
             Some(ValueRef::Sym(h))
-                if value::symbol_is(h, kw::QUOTE) || value::symbol_is(h, kw::QUASIQUOTE) =>
+                if crate::symbol_is!(h, kw::QUOTE) || crate::symbol_is!(h, kw::QUASIQUOTE) =>
             {
                 form
             }

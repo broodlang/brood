@@ -115,7 +115,7 @@ done
 [ -n "$unlisted" ] && fail "a new process-wide table static is not listed with its reason:$unlisted
   if it records anything about ONE runtime make it a RuntimeCode field; otherwise add it to
   PROCESS_WIDE in $statics_list (CI's every_process_wide_table_says_why)"
-rule_heads=$(added_rs crates/lisp/src/types/ | grep -oE 'symbol_is\([^,]*, "[^"]+"\)' | sed -E 's/.*"([^"]+)"\)/\1/' | sort -u)
+rule_heads=$(added_rs crates/lisp/src/types/ | grep -oE 'symbol_is!?\([^,]*, "[^"]+"\)' | sed -E 's/.*"([^"]+)"\)/\1/' | sort -u)
 
 [ "$blsp_touched" -eq 0 ] && [ "$types_touched" -eq 0 ] && [ -z "$rule_heads" ] && exit 0
 

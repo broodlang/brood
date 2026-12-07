@@ -390,10 +390,9 @@ pub(crate) fn declares_arrow(heap: &Heap, name: Symbol, shape: &[&str]) -> bool 
         return false;
     };
     items.len() == shape.len()
-        && items
-            .iter()
-            .zip(shape)
-            .all(|(item, want)| matches!(item, Value::Sym(s) if value::symbol_is(*s, want)))
+        && items.iter().zip(shape).all(
+            |(item, want)| matches!(item, Value::Sym(s) if crate::core::value::symbol_is(*s, want)),
+        )
 }
 
 /// Give a name's binding to the policy hook and bind what comes back; `true` when a shim
