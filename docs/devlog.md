@@ -4075,3 +4075,16 @@ counted; the note counts distinct unions by a hash of their alternatives. b3d re
 std+tests 15 where 22; `nest check` instructions unchanged on both (208.8 G, 418 G). Guards in
 `check/tests/caps.rs`, each red with its half removed. Profiled on the way: union building is under
 1% of a check; the checker's time is allocation, `Ty` clone and drop, and memory copies.
+
+2026-12-07. **The checker is 24% cheaper.** Profiled on b3d (`nest check`, sequential, no
+result cache) and cut where the time went, each step measured by instruction counts on a warm
+binary: the scope maps on `Ctx` (`types`, `path_types`, `guards`, the alias maps, …) hash with
+foldhash, not SipHash (−7%); they are copy-on-write `Arc`s, so a child scope shares its parent's
+maps until it changes one, and `bind`'s clean-up of a name from a dozen maps copies only the maps
+that hold it (−4%, then −11%); the shape tests that ask of every form "is this `(let (g c) (if
+…))`, `(get m :k)`, `(not x)`?" read at most as many elements as the shape has, without allocating,
+instead of collecting the whole form (−4%); `expr_ty`'s per-walk memo is swept only when it holds
+something and dropped when it has grown. b3d 208.8 G → 159.3 G instructions (cycles −19%); brood's
+std+tests check likewise. Output identical on brood (both gates), b3d and bedit. Left: `Ty` is 176
+bytes and moved by value everywhere (memory copies are still 10% of a check), and its drop and
+clone visit thirteen optional `Arc`s.

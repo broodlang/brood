@@ -17,7 +17,7 @@ use crate::types::{Range, Ty};
 
 use super::ctx::{Ctx, PathKey};
 use super::infer::expr_ty;
-use super::walk::{form_mentions_any, list_items, unquote};
+use super::walk::{form_mentions_any, list_items, list_upto, unquote};
 
 /// Names that have *syntactic* meaning but aren't bound values — never flag
 /// these as unbound. Mirrors `eval::SPECIAL_NAMES` plus the macros that the
@@ -167,7 +167,7 @@ pub(in crate::types::check) fn path_of(heap: &Heap, expr: Value) -> Option<(Symb
         if keys_outer_first.len() >= MAX_PATH_KEYS {
             return None;
         }
-        let items = list_items(heap, expr)?;
+        let items = list_upto(heap, expr, 3)?;
         // The keyword-call read `(:k m)` is `(get m :k)` spelled the other way round — the
         // spelling every `(when (:proc state) (os/close (:proc state)))` uses.
         if let (Some(&Value::Keyword(k)), 2) = (items.first(), items.len()) {
@@ -641,19 +641,19 @@ fn and_first_conjunct_guard(heap: &Heap, binding: Value, body: Value, ctx: &Ctx)
 /// shape: `true` for `and` — `(if g rest g)` (then is the remainder, else is `g`); `false`
 /// for `or` — `(if g g rest)` (then is `g`, else is the remainder). Returns `(cond, rest)`.
 pub(super) fn chain_shape(heap: &Heap, test: Value, want_then_g: bool) -> Option<(Value, Value)> {
-    let items = list_items(heap, test)?;
+    let items = list_upto(heap, test, 3)?;
     if items.len() != 3
         || !matches!(items.first(), Some(&Value::Sym(h)) if value::symbol_is(h, kw::LET))
     {
         return None;
     }
-    let bs = list_items(heap, items[1])?;
+    let bs = list_upto(heap, items[1], 2)?;
     if bs.len() != 2 {
         return None;
     }
     let Value::Sym(g) = bs[0] else { return None };
     let cond = bs[1];
-    let body = list_items(heap, items[2])?;
+    let body = list_upto(heap, items[2], 4)?;
     let is_if = matches!(body.first(), Some(&Value::Sym(s)) if value::symbol_is(s, kw::IF));
     if body.len() != 4 || !is_if {
         return None;
@@ -930,7 +930,7 @@ fn absent_key_read(heap: &Heap, test: Value, ctx: &Ctx) -> Option<(Symbol, Symbo
 
 /// `X` when `test` is `(not X)` and `not` is the prelude's, not a local of that name.
 fn negated_operand(heap: &Heap, test: Value, ctx: &Ctx) -> Option<Value> {
-    let items = list_items(heap, test)?;
+    let items = list_upto(heap, test, 2)?;
     match items.as_slice() {
         [Value::Sym(head), inner]
             if value::symbol_is(*head, kw::NOT) && !ctx.is_lexical_local(*head) =>
