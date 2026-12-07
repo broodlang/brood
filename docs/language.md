@@ -2581,7 +2581,7 @@ child's own pid** — to hand the parent's pid in, bind it in an enclosing `let`
 
 | Form | Meaning |
 |---|---|
-| `(spawn expr)` | Run `expr` (unevaluated) in a new green process; returns its pid. Free locals are captured — copied into the child's own heap as a message would copy them, while the code itself stays shared (ADR-405) — and `(self)` inside is the *child's* pid. |
+| `(spawn expr)` | Run `expr` (unevaluated) in a new green process; returns its pid. Free locals are captured — copied into the child's own heap as a message would copy them, while the code itself stays shared (ADR-405); a LARGE captured value (past 1024 nodes) is shared instead, promoted once into the runtime's shared region and read in place, however many children capture it (ADR-908) — and `(self)` inside is the *child's* pid. |
 | `(spawn-link expr)` | As `spawn`, but the child is **linked to the caller atomically** — before it can run, so even an instant exit reports its *true* reason. What supervised children use. See *Links* below. |
 | `(spawn-monitor expr)` | As `spawn`, but the caller **monitors** the child atomically — returns `[pid ref]`, and the `[:down …]` carries the *true* reason even for an instant exit. One-shot, never kills. See *Links* below. |
 | `(send target msg)` | Copy `msg` into `target`'s mailbox (non-blocking; a dead/unknown target is a no-op). `target` is a pid (local **or remote** — see [Distributed nodes](#distributed-nodes)) or a `{:name :node}` address. |
