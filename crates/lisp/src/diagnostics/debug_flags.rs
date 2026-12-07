@@ -275,7 +275,7 @@ pub const FLAGS: &[DebugFlag] = &[
     f(
         "BROOD_GC_STRESS",
         GC,
-        "collect at every safepoint — turns a rare GC race into a deterministic one",
+        "collect at every safepoint, and after every builtin that makes a fresh buffer (so native code collects too) — turns a rare GC race into a deterministic one",
     ),
     f(
         "BROOD_GC_VERIFY",

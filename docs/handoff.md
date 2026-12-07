@@ -96,11 +96,9 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
    shared session shows no scenes, and a viewer lacking a feature draws nothing without a word
    (the attach identity's `:can` is where a `:scene` capability would go).
-8. **GC stress never collects inside a loop running natively** (found by KI-420). A pinned floor
-   (`BROOD_GC_STRESS`) turns the byte trigger off by design, and native code has no VM
-   safepoint, so `collect_if_bytes_spent`'s collection after a builtin is never stress-tested.
-   Decide whether stress keeps a small byte floor (every buffer allocation collecting), which
-   would stress that path and may surface real bugs in it.
+8. ~~GC stress never collects inside a loop running natively~~ — done 2026-12-07: stress keeps
+   the byte trigger at one `BUDGET_UNIT`, so native code collects after every fresh buffer;
+   `gcstress-all` clean (KI-420).
 
 **b3d** (`~/src/broodlang/b3d`; no tracker of its own, so listed here)
 

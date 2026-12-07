@@ -26,15 +26,19 @@ the counts in between are runs where native code took over part way.
 live; `gcstress-all` is nightly and `full.yml` only, and alone the case nearly always runs on the
 VM.
 
-**Fix.** The case is `:skip-unless (not (gc-floor-pinned?))`: what it checks is the byte trigger,
-which a pinned floor switches off. The file's other cases still run under stress. Not changed:
-the stress configuration itself. Under it, collections in native code come only from what the
-native code calls through the VM, so `gcstress` never collects inside a loop running natively —
-recorded in `handoff.md` as a decision for the owner.
+**Fix.** First (`997898cd1`) the case skipped under a pinned floor. Then the stress
+configuration itself was changed, the better fix: under `BROOD_GC_STRESS` the byte floor is one
+`BUDGET_UNIT` and a collection does not grow it by what survived (`nursery_byte_floor`,
+`Heap::collect`), so every fresh buffer spends the budget and a builtin that makes one collects
+after it (`collect_if_bytes_spent`) even in native code. Before, stress never collected inside a
+loop running natively. `BROOD_GC_FLOOR` still turns the byte trigger off, and the case skips
+under it alone.
 
-**Guard.** The case is reported skipped under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1` and passes
-without it, armed and unarmed (`BROOD_CONTRACTS=0`). The failure itself, under the 24-way loop
-above, is what stress can no longer reach.
+**Guard.** The case itself, under stress: 24 copies at a time, 120 of 120 runs passed and each
+counted exactly 3000 collections in the build (one per `str`), where before 5 of 120 counted 1.
+`make gcstress-all` stayed clean over all 389 files with native code now collecting (2 m 22 s
+here), and the Rust tests that set the flag (`gc`, `live_migration`, `concurrency_race`,
+`runtime_collector`, `rehome_keeps_positions`, `passthrough_lazy_head`) pass.
 
 ## KI-419 — `treesit_module_test` "a read-only grammar directory falls back to the cache" failed under load ✅ fixed 2026-12-07
 
