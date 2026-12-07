@@ -207,8 +207,12 @@ pub(crate) struct NestedFrame {
     /// The callee's frame, and the size it was built to.
     pub(crate) base: usize,
     pub(crate) nslots: usize,
-    /// The callee's arguments sit in its first `argc` slots — a re-run reads them there.
+    /// The callee's arguments sit in its first `argc` slots — a re-run reads them there —
+    /// unless `rest` is set.
     pub(crate) argc: usize,
+    /// A rest arm's frame: its fixed arguments are the first `rest` slots and the others are
+    /// the list in slot `rest`, which a re-run unfolds.
+    pub(crate) rest: Option<usize>,
     /// The depth the CALLER runs at: a re-entry from here runs one deeper (KI-11).
     pub(crate) native_depth: u32,
     /// Was the callee entered with `JitCallCtx::unwind` set?
@@ -354,9 +358,21 @@ pub(crate) fn finish_nested(
         // decides whether there is a checkpoint (KI-18).
         _ => {
             crate::perf_bump!(jit_link_rerun);
-            let argv: SmallVec<[Value; 4]> = (0..frame.argc)
-                .map(|k| heap.root_at(frame.base + k))
-                .collect();
+            let argv: SmallVec<[Value; 4]> = match frame.rest {
+                None => (0..frame.argc)
+                    .map(|k| heap.root_at(frame.base + k))
+                    .collect(),
+                Some(fixed) => {
+                    let mut argv: SmallVec<[Value; 4]> =
+                        (0..fixed).map(|k| heap.root_at(frame.base + k)).collect();
+                    let mut cell = heap.root_at(frame.base + fixed);
+                    while let ValueRef::Pair(pair) = cell.unpack() {
+                        argv.push(heap.car(pair));
+                        cell = heap.cdr(pair);
+                    }
+                    argv
+                }
+            };
             let callee = match resolve.take() {
                 Some(r) => r(heap),
                 None => callee,

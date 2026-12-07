@@ -1157,6 +1157,7 @@ pub(crate) fn hof_apply_native(
         base,
         nslots,
         argc,
+        rest: None,
         native_depth,
         unwind: false,
     };

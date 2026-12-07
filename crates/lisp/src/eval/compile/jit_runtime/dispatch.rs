@@ -117,7 +117,7 @@ pub(crate) fn jit_dispatch_call(
     }
 
     // The callee's arm when the resolve below found one it could not link (not native yet,
-    // an optional or rest parameter, over the cap): the slow path runs it as it is.
+    // an omitted optional with a real default, over the cap): the slow path runs it as it is.
     let mut vm_arm: Option<(ArmRef, EnvId)> = None;
     // The contract shim whose result the call still owes a check, once the resolve below
     // entered one (ADR-773).
@@ -319,15 +319,16 @@ pub(crate) fn jit_dispatch_call(
             let installed =
                 !code.is_null() && code != crate::jit::BAILED && code != crate::jit::QUEUED;
             // `nslots > 0` mirrors `jit_lower_arm`'s return-via-`roots[base]` requirement;
-            // a frame that is the args then nil (`frame_is_args_then_nil`: no rest, no omitted
-            // optional with a real default) keeps the inline frame setup trivial and infallible. The
+            // a frame that is the args then nil, with a rest arm's extra args folded into its list
+            // (`frame_links_from_args`: no omitted optional with a real default), keeps the frame
+            // setup below infallible. The
             // epoch guard mirrors `jit_tier`. Over the recursion cap → skip (the slow path
             // drains on the VM via `jit_force_vm`).
             // Not a receive loop: its native code is the driver's alone (ADR-410).
             if installed
                 && arm.nslots > 0
                 && !arm.receive_at_head
-                && arm.frame_is_args_then_nil(argc)
+                && arm.frame_links_from_args(argc)
                 && !link_over_cap
                 && arm.compile_epoch.load(Acquire) == epoch
                 // Tier work only an entry does goes the slow way below, through the driver.
@@ -347,13 +348,30 @@ pub(crate) fn jit_dispatch_call(
                         heap.set_root_at(stage_base + k, a);
                     }
                 }
-                heap.truncate_roots(stage_base + argc);
+                // A rest arm's arguments past its fixed ones become the list in its rest
+                // slot, as `push_frame` builds it (an allocation, which never collects, so
+                // the arguments still read live here).
+                let rest = arm.rest_slot.map(|slot| {
+                    let fixed = (arm.nrequired + arm.noptional).min(argc);
+                    debug_assert_eq!(slot, arm.nrequired + arm.noptional);
+                    let tail: SmallVec<[Value; 4]> = (stage_base + fixed..stage_base + argc)
+                        .map(|k| heap.root_at(k))
+                        .collect();
+                    (slot, fixed, heap.list_from_slice(&tail))
+                });
+                match rest {
+                    None => heap.truncate_roots(stage_base + argc),
+                    Some((_, fixed, _)) => heap.truncate_roots(stage_base + fixed),
+                }
                 // Size the callee frame to the native version we are about to CALL — keyed on
                 // the `code` pointer loaded above, NOT on `inline_installed`, a second,
                 // independently-racing read of the same fact (a peer swapping the upgrade in
                 // between would have the frame and the code disagree; KI-48).
                 let frame_nslots = frame_size_for_code(&arm, code);
                 heap.extend_roots_to_nil(stage_base + frame_nslots);
+                if let Some((slot, _, list)) = rest {
+                    heap.set_root_at(stage_base + slot, list);
+                }
                 fill_captures(heap, &arm, stage_base, callee_env);
                 let native_depth = heap.jit_native_depth;
                 let mut ret = Value::Nil;
@@ -383,6 +401,7 @@ pub(crate) fn jit_dispatch_call(
                     base: stage_base,
                     nslots: frame_nslots,
                     argc,
+                    rest: rest.map(|(slot, _, _)| slot),
                     native_depth,
                     unwind,
                 };
@@ -398,7 +417,7 @@ pub(crate) fn jit_dispatch_call(
         }
     }
 
-    // ---- Slow path ---- (not linkable: not yet native, an optional or rest parameter, over
+    // ---- Slow path ---- (not linkable: not yet native, an optional with a real default, over
     // the cap, or a non-closure / unbound callee). Run it on the VM. The args are the top
     // `argc` operands either way.
     //
