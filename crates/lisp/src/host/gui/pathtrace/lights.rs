@@ -8,8 +8,12 @@
 //!
 //! A light with a `size` is an area light, as its soft shadow says it is (ADR-793): a point or
 //! spot light a sphere of that diameter, whose radiance gives the same light at a distance; a
-//! directional light a disc of that apparent diameter in the sky (the sun is 0.0093 rad).
-//! Without one it is a point, sampled exactly. Lights are not seen by the camera (the painters
+//! directional light a disc of that apparent diameter in the sky (the sun is 0.0093 rad). A spot
+//! light shaped `:disc` or `:rect` (ADR-795) is that disc or rectangle, facing its direction and
+//! lit on that face alone, of the radiance `π·C/area` the painters give its image (ADR-896: the
+//! GPU painter lights and reflects it by its polygon), times its cone and range window at its
+//! centre; it is drawn toward a point of its face at a time. Without a size it is a point,
+//! sampled exactly. Lights are not seen by the camera (the painters
 //! draw no light), only by what reflects them.
 //!
 //! The scene's ambient is the environment, seen wherever a ray leaves the scene: with
@@ -22,9 +26,12 @@
 //! camera). `:probes` are the GPU painter's stand-in for bounced light, which a path tracer has
 //! of its own: they are not read. A scene's `:environment` (ADR-892) is the map itself, read
 //! bilinearly as the GPU's level 0 is, and drawn toward by its light: a texel by its luminance
-//! times the solid angle it stands for, then a point within it.
+//! times the solid angle it stands for, then a point within it. With `:background` (ADR-893) the
+//! camera sees it too where its rays leave the scene, blurred by that roughness's lobe.
 
-use super::sampling::{UNIFORM_SPHERE_PDF, uniform_cone, uniform_cone_pdf, uniform_sphere};
+use super::sampling::{
+    UNIFORM_SPHERE_PDF, concentric_disc, uniform_cone, uniform_cone_pdf, uniform_sphere,
+};
 use super::vector::{Frame, Vector};
 use crate::host::gui::mesh::{
     EmitterShape, Light, LightKind, Scene, cone_falloff, distance_falloff,
@@ -53,8 +60,59 @@ pub struct SceneLight {
     /// for a point.
     sphere_radius: Option<f32>,
     cone_cosine: Option<f32>,
+    /// A spot light's disc or rectangle (ADR-795, ADR-896); none for any other.
+    face: Option<Face>,
     /// The way a directional light comes from (unit).
     toward: Vector,
+}
+
+/// A flat light's face: a disc or rectangle about `centre`, its light leaving along `facing`.
+#[derive(Clone, Copy, Debug)]
+struct Face {
+    rect: bool,
+    centre: Vector,
+    facing: Vector,
+    right: Vector,
+    up: Vector,
+    /// A rectangle's half width and half height; a disc's radius in the first.
+    half: [f32; 2],
+    area: f32,
+}
+
+impl Face {
+    /// The face's point for two numbers, uniform over its area.
+    fn point(&self, numbers: [f32; 2]) -> Vector {
+        let [across, along] = if self.rect {
+            [
+                (2.0 * numbers[0] - 1.0) * self.half[0],
+                (2.0 * numbers[1] - 1.0) * self.half[1],
+            ]
+        } else {
+            concentric_disc(numbers).map(|offset| offset * self.half[0])
+        };
+        self.centre + self.right * across + self.up * along
+    }
+
+    /// Where a ray from `origin` along unit `direction` meets the face from its lit side, and the
+    /// cosine it meets it at.
+    fn hit(&self, origin: Vector, direction: Vector) -> Option<(f32, f32)> {
+        let cosine = -direction.dot(self.facing);
+        if cosine <= 0.0 {
+            return None;
+        }
+        let distance = (origin - self.centre).dot(self.facing) / cosine;
+        if distance <= 0.0 {
+            return None;
+        }
+        let offset = origin + direction * distance - self.centre;
+        let inside = if self.rect {
+            offset.dot(self.right).abs() <= self.half[0]
+                && offset.dot(self.up).abs() <= self.half[1]
+        } else {
+            offset.length_squared() <= self.half[0] * self.half[0]
+        };
+        inside.then_some((distance, cosine))
+    }
 }
 
 impl SceneLight {
@@ -65,17 +123,61 @@ impl SceneLight {
             0.0
         };
         let toward = (-Vector::from_array(light.direction)).normalized();
+        let face = light.shape.and_then(|shape| {
+            let rect = match (light.kind, shape.shape) {
+                (LightKind::Directional, _) | (_, EmitterShape::Sphere) => return None,
+                (_, EmitterShape::Rect) => true,
+                (_, EmitterShape::Disc) => false,
+            };
+            let half = if rect {
+                [shape.extent[0] * 0.5, shape.extent[1] * 0.5]
+            } else {
+                [size * 0.5, 0.0]
+            };
+            let area = if rect {
+                4.0 * half[0] * half[1]
+            } else {
+                PI * half[0] * half[0]
+            };
+            // (as the painters' plan: a face of no area leaves the light a point)
+            if area.is_nan() || area <= 0.0 || !area.is_finite() {
+                return None;
+            }
+            let facing = Vector::from_array(light.direction).normalized();
+            let frame = Frame::about_toward(facing, Vector::from_array(shape.up));
+            Some(Face {
+                rect,
+                centre: Vector::from_array(light.position),
+                facing,
+                // (the frame's tangent is the up made square to the facing)
+                up: frame.tangent,
+                right: frame.bitangent,
+                half,
+                area,
+            })
+        });
         let (sphere_radius, cone_cosine) = match light.kind {
             LightKind::Directional if size > 0.0 => (None, Some((size * 0.5).min(PI / 2.0).cos())),
-            LightKind::Point | LightKind::Spot if size > 0.0 => (Some(size * 0.5), None),
+            LightKind::Point | LightKind::Spot if size > 0.0 && face.is_none() => {
+                (Some(size * 0.5), None)
+            }
             _ => (None, None),
         };
         SceneLight {
             light: light.clone(),
             sphere_radius,
             cone_cosine,
+            face,
             toward,
         }
+    }
+
+    /// The radiance of a spot light's face seen from `point`: `π·C/area` times its cone and
+    /// range window at its centre (its own shape is its inverse square), as the painters dim its
+    /// image.
+    fn face_radiance(&self, point: Vector, face: &Face) -> Vector {
+        let distance_squared = (face.centre - point).length_squared().max(1e-4);
+        self.colour() * (PI * self.shaping(point) * distance_squared / face.area)
     }
 
     fn colour(&self) -> Vector {
@@ -128,6 +230,32 @@ impl SceneLight {
                     })
                 }
             },
+            LightKind::Point | LightKind::Spot if self.face.is_some() => {
+                let face = self.face.as_ref()?;
+                let target = face.point(numbers);
+                let toward = target - point;
+                let distance = toward.length();
+                if distance <= 0.0 {
+                    return None;
+                }
+                let direction = toward / distance;
+                let cosine = -direction.dot(face.facing);
+                if cosine <= 1e-6 {
+                    return None;
+                }
+                let radiance = self.face_radiance(point, face);
+                if radiance.is_black() {
+                    return None;
+                }
+                // (uniform over the face: its density in solid angle d² / (A cos))
+                let pdf = distance * distance / (face.area * cosine);
+                Some(LightSample {
+                    direction,
+                    distance,
+                    weighted: radiance / pdf,
+                    pdf,
+                })
+            }
             LightKind::Point | LightKind::Spot => {
                 let centre = Vector::from_array(self.light.position);
                 let toward = centre - point;
@@ -182,6 +310,17 @@ impl SceneLight {
             }
             let pdf = uniform_cone_pdf(cos_max);
             return Some((f32::INFINITY, self.colour() * (PI * pdf), pdf));
+        }
+        if let Some(face) = &self.face {
+            let (distance, cosine) = face.hit(origin, direction)?;
+            if distance >= far {
+                return None;
+            }
+            return Some((
+                distance,
+                self.face_radiance(origin, face),
+                distance * distance / (face.area * cosine),
+            ));
         }
         let radius = self.sphere_radius?;
         let centre = Vector::from_array(self.light.position);
@@ -398,6 +537,27 @@ impl Environment {
                 out.max(Vector::ZERO)
             }
         }
+    }
+
+    /// What a camera ray that leaves the scene along the unit `direction` sees (ADR-893): a map
+    /// with `:background` the radiance along a way drawn from a GGX lobe of that roughness about
+    /// `direction` (its visible normals with the normal and the eye both along it, as the GPU's
+    /// prefiltered levels gather, each way unweighed by its cosine), the map itself at 0; `None`
+    /// for any other ambient, or a map without one: the scene's `:background` shows there.
+    pub fn backdrop(&self, direction: Vector, numbers: [f32; 2]) -> Option<Vector> {
+        let Environment::Map(map) = self else {
+            return None;
+        };
+        let roughness = map.map.background?;
+        let way = if roughness <= 0.0 {
+            direction
+        } else {
+            let alpha = roughness.clamp(0.0, 1.0).powi(2);
+            let frame = Frame::about(direction);
+            super::microfacet::sample_ggx(alpha, Vector::new(0.0, 0.0, 1.0), numbers)
+                .map_or(direction, |local| frame.to_world(local))
+        };
+        Some(Vector::from_array(map.map.radiance_from(way.to_array())))
     }
 
     /// A direction drawn toward it (uniformly over the sphere; a map by its light) and its

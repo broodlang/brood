@@ -3832,6 +3832,28 @@ What is left of `errors-deep` is the loop around the `try`: `loop` is refused by
 `try`, call and add run on the VM (`exec_chunk` ~14% of instructions). ADR-400 kept arms holding
 `try` off the JIT; lowering it is the next lever, for every hot function with a `try` in it.
 
+2026-12-07. **The environment drawn where nothing is (ADR-893).** `:environment`'s `:background r`
+(0 … 1, off by default) draws the map where nothing of the scene is, prefiltered to roughness r,
+by a pass of its own ahead of the colour pass (one triangle; the colour pass loads its light in
+place of the clear), its rays from the inverse of the jittered camera, exposed as surfaces are; with
+`:temporal` it writes the motion of a point at infinity and the resolve takes a pixel's own motion
+where no surface is in its 3 × 3. The path tracer's camera rays see it too. On the desktop the
+parse, shader-validation, path-tracer and environment GPU tests ran (each pixel to the byte on
+Intel and NVIDIA); the rest are CI's.
+
+2026-12-07. **A reflection of the environment read no finer than its pixel (ADR-894).**
+`ambient_radiance` takes ADR-795's `reflection_turn` and reads the environment's levels at the
+lobe's roughness widened by the pixel's (their α² added, the pixel's the lobe `highlight_exponent`
+resolves), so a far mirror ball over a banded map shows neighbours at most 6 levels apart where
+level 0 left them up to 35; a flat mirror (curvature 0) is the same to the byte. Ran: the shader
+validation and the environment GPU tests on Intel and NVIDIA.
+
+2026-12-07. **The environment's passes timed (ADR-895).** `gui/scene-gpu-times` gains
+`:environment`: two stamps round one compute pass holding every new map's dispatches, 0 on frames
+that make none; the backdrop pass takes the colour pass's start stamp. One measurement by hand
+(`environment_cost_on_the_gpu`, 1024², 25 glossy balls, a 2048 map): on the RTX 5060 the map is made
+in 3.5 ms once, the colour pass is 1.87 ms under it against 1.07 ms under its `:ambient-sh`, 1.92 ms
+with the backdrop; on Intel RPL-S 64 ms once, 124 against 106 ms.
 2026-12-07. **Native code runs `try` (ADR-891).** An arm holding a `try` lowers: each region's
 fallible instructions branch to a catch block of its own (`brood_rt_try_catch`, the VM's
 own-frame catch: the arm's file, `caught_value`, `note_caught`, the heights a `brood_rt_try_mark`
@@ -3866,3 +3888,91 @@ the crossing. `crates/cli/tests/jit_rest_link.rs` compares the VM and native ans
 shapes (empty rest, many, an omitted optional beside the rest, captures, a raise, a deopt before
 any checkpoint) and from sixteen processes; reading the re-run's arguments as a fixed frame's,
 or leaving the rest slot unwritten, reddens it.
+2026-12-07. **Shaped lights by linearly transformed cosines (ADR-896).** The GPU lights a shaped
+light's diffuse by its polygon's clipped form factor (Lambert's), and reflects every shaped light
+and emitter by Heitz et al.'s GGX fit, its two 64 × 64 tables the authors' numbers
+(`assets/ltc_ggx.bin`, BSD, a storage buffer at group 0 binding 14), in place of ADR-795's box lobe
+and the centre's Lambert: a rect 4 corners, a disc a 12-gon of its area, a sphere the disc of its
+outline. Skin, an iris and a sheen take the light's vector form factor's way; hair keeps its
+centre. The path tracer's spots shaped `:rect`/`:disc` are now those faces (they were spheres or
+points). Against the path tracer, a matte floor under a 0.8 × 0.5 m softbox within 1 % (the old
+way 36 % bright under it), rough and glossy floors within the fit's own error (the old way up to
+5×); womanblend's lights move a skin 3 levels on the mean. Ran: the new GPU tests on Intel and
+NVIDIA, the shader validation, the path tracer's rect test; clippy on the lib with `gui-gpu`.
+
+2026-12-07. **Screen-space reflections (ADR-897).** `:ssr {:roughness-cutoff r :reach m :steps n}`
+(or `true`; off by default): a glossy surface's reflected ray is marched through this frame's
+camera depth view (quadratic steps, then six halvings, a 10 cm thickness) and where it lands read
+from the last frame's seen light, kept over its exposure in a seven-level storage buffer
+(`gpu/ssr.rs`, group 0 binding 15, half floats packed by hand) and seen through last frame's camera.
+It is mixed into the environment's read in its place, under the same Fresnel, fit and occlusion,
+fading by the cutoff, the edges, the reach and rays turning back to the eye; a lobe's cone picks the
+level. No stochastic rays, so it looks the same without `:temporal`. A mirror floor shows a red
+card's own pixel ([255 103 103] for the grey 164) and the environment where the card is above the
+picture or nothing is hit, on Intel and NVIDIA. +0.67 ms on the RTX 5060 at 1024² all mirror. Ran:
+the new GPU test (sabotaged twice), the shader validation, the parse; clippy on the lib with
+`gui-gpu`. Not run: the full suites (CI).
+
+2026-12-07. **Screen-space global illumination (ADR-898).** `:ssgi {:radius m :strength s}` (or
+`true`: 1 m, 1; off by default): the light the scene's surfaces on screen throw onto each other.
+`gpu/ssgi.rs` walks the camera's depth view at half resolution with GTAO's slices and a 32-sector
+visibility bitmask (Therrien et al. 2023, sectors cut by the sine so each holds the same share of
+the cosine), gathering the last frame's kept light (ADR-897's) from every surface that faces the
+point and is not hidden by a nearer one, then blurs 5 × 5. The colour pass replaces the ambient's
+and probes' light over the covered share with the found light, times the albedo, before the skin's
+scattering; its occlusion stands in for GTAO's (and its multi-bounce fit) in the diffuse ambient.
+Not on hair; the first frame is drawn as without it; nothing off screen bounces. A white floor
+before a red unlit card: red less green 40 45 35 4 0 at 5, 15, 40, 80 and 160 cm, a red card
+behind the camera nothing, the same on Intel and NVIDIA; +0.12 ms on the RTX 5060 at 1024².
+Ran: the new GPU test (sabotaged: without the found light the floor only darkens, 144 to 120),
+the shader validation, the parse, CI's renderer step (`--lib gui`, 521 passed), clippy on the lib
+with `gui-gpu`. Not run: the full suites (CI).
+
+2026-12-07. **Cascaded shadow maps for directional lights (ADR-899).** A directional light's
+`:shadow {:cascades n}` (1 … 4, default 1: the one map as before) cuts its shadow into n maps along
+the camera's view (Zhang's practical split, `:split` 0.75 by default, out to `:distance` or the
+scene's farthest corner), each over the bounding sphere of its slice and snapped to its texels, so a
+turn or a small move keeps every edge still. The shader reads the first cascade that holds the
+fragment 34 texels inside its edge and blends into the next over a tenth of the map; biases and soft
+filters are per cascade's texel already. Hair opacity maps, thin skin and the lifted skin look-up
+read the same cascade. ADR-883's keeping is now per view: a camera move redraws only the cascades and
+the camera's depth views. Long floor at 2048: a near pole's edge 3.5 cm against 11 cm in one map, no
+seam at the three boundaries; shadow passes 39 → 123 µs on the RTX 5060. GPU painter only; not in the
+path tracer. Ran: the new GPU test (sabotaged twice), the plan, parse, keeping and shader tests, CI's
+renderer step (`--lib gui`), clippy on the lib with `gui-gpu`. Not run: the full suites (CI).
+
+2026-12-07. **Fog and light shafts (ADR-900).** `:fog {:density d :albedo [r g b] :anisotropy g
+:height m :falloff f :emission [r g b]}` (or `true`, a light haze; off by default): a participating
+medium drawn by a froxel grid (`gpu/fog.rs`: a column every 8 pixels up to 192, 64 slices of one ratio
+out to the farthest draw). A light pass, an entry point of the mesh shader's own module so it lights
+a froxel with the surfaces' code, scatters every light through its shadow maps (cascades, cube faces,
+spot maps) by Henyey-Greenstein, plus the ambient's mean and the glow; an integration marches each
+column front to back (Hillaire's exact slice integral); the colour pass reads it trilinearly at
+binding 17 (the fibres' group's last storage slot) at every fragment's own point (surfaces, hair,
+fibres, panes, unlit, a skin's scattered light) and the environment's backdrop through the whole grid.
+`:temporal` jitters each froxel and keeps a reprojected history. SceneU grows by three vec4, its slot
+to 6400 bytes. Not in the path tracer. A wall 6 m off through 0.15/m lets through 0.406 against
+exp(−σd) 0.405 (0.308 against 0.310 off-centre); a spot's cone in a dark room grey 117, its blocker's
+shadow 0, beside 0; +51 µs on the RTX 5060 at 1024². Ran: the new GPU test (sabotaged four ways), the shader and layout tests,
+the parse, CI's renderer step (`--lib gui`), clippy on the lib with `gui-gpu`. Not run: the full
+suites (CI).
+
+2026-12-07. **Temporal upscaling (ADR-901).** `:temporal {:scale s}` (0.5 … 1; `true` is 1) draws
+the scene at s of its picture's width and height (the colour pass, the depth view, GTAO, SSR's
+march, SSGI, fibres, skin scattering, fog) and rebuilds the picture's own pixels over time in
+`fs_upscale` (`gpu/temporal.rs`), as TSR and FSR 2 do; the bloom, local exposure and finish run at
+the picture's size after it. The jitter takes 8 / s² Halton points; the drawn picture's seen light
+keeps each quarter of a pixel as a sample at its place; the guess weighs the 3 × 3's 36 quarters by
+a narrow Gaussian of their distance in picture pixels, the sureness by Lanczos 2's main lobe; the
+history (dilated motion over every sample, Catmull-Rom at the picture's size) is clipped by that
+sureness and mixed by sureness gathered (at most 10); a disocclusion empties it; where no surface is
+drawn round a pixel it is held within the 3 × 3's extremes. Textures read log2 s mips finer.
+Finished from an interrupted session: its moving-card test at ½ was red (a ghost of 192 behind the
+card, no surface to test on the background and the motion read from one sample); fixed by the
+background's clamp, the motion searched in every sample and the history's distance the nearest
+sample's. At ½ a still settles 0.87 levels / 31.9 dB from full size (stretched 26.0 dB), a line one
+picture pixel wide keeps 0.86 of its peak at least; colour pass 2692 → 1245 → 726 µs at 1 / ⅔ / ½ on
+the RTX 5060 at 900 × 1000 with GTAO and SSR. Not in the path tracer. Ran: the three upscale GPU
+tests and the ghost test at ½ (sabotaged five ways), the parse and jitter tests, CI's renderer step
+(`--lib gui`), clippy on the lib with `gui-gpu`, the statics test, `make check-desktop`. Not run:
+the full suites (CI).

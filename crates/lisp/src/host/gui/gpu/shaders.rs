@@ -646,8 +646,10 @@ fn fs_particle(in: ParticleOut) -> @location(0) vec4<f32> {
 /// `stored_depth`, `pixel_noise`, `disc_tap`, `skin_diffuse`, `detail_tilt`, `detail_normal`,
 /// `detail_specular`, and ADR-795's `lobe_exponent`, `highlight_exponent`, `lobe_spread`,
 /// `pixel_span`, `sh_radiance`, `ambient_radiance`, `environment_brdf`, `specular_occlusion`,
-/// `horizon`, `overlap`, `emitter_coverage`, and ADR-796's `eye_frame` (in `vs_mesh`) and
-/// `eye_seen`) — keep the two in step. Writes
+/// `horizon`, and ADR-796's `eye_frame` (in `vs_mesh`) and
+/// `eye_seen`) — keep the two in step, but for the shaped lights and the emitters, lit and
+/// reflected here by linearly transformed cosines (ADR-896) where the frozen CPU painter keeps
+/// ADR-795's box lobe (`overlap`, `emitter_coverage`). Writes
 /// premultiplied linear light after `:exposure` (ADR-859), which the scene's finish pass moves by
 /// the local exposure (ADR-860), adds its bloom to, tones and encodes (`finish.rs`).
 /// `vs_shadow` / `fs_shadow` render a shadow map: the same posing, seen through the shadow
@@ -917,6 +919,117 @@ pub(super) const FIBRE_EARLY_ENTRIES: [&str; 3] =
 pub(super) const FLUSH_BINDING: &str = "@group(3) @binding(17) var flush_map: texture_2d<f32>;\n";
 pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampler, at, 0.0)";
 
+/// ADR-900 (`fog.rs`): the froxel passes' settings and the grid's geometry, the same in the
+/// light pass (`cs_fog_light`, in `MESH_SRC`, which lights each froxel as a surface is lit) and
+/// the integration (`FOG_SRC`). Each module declares its own `fog` uniform.
+macro_rules! fog_wgsl {
+    () => {
+        r#"
+// ADR-900 (`fog::uniform`): the froxel passes' settings
+struct FogU {
+    unproject: mat4x4<f32>,     // the inverse of the camera the grid is laid through
+    forward: vec4<f32>,         // xyz the unit way it looks; w less its eye's along it (a point's depth is `dot(forward.xyz, world) + forward.w`)
+    grid: vec4<u32>,            // columns, rows, slices; w 1 when the history holds last frame's grid
+    depths: vec4<f32>,          // the first slice's far depth, the near depth the slices grow from, the far depth, ln(far / near)
+    medium: vec4<f32>,          // density (extinction a metre), anisotropy, height (metres), falloff (a metre above it)
+    albedo: vec4<f32>,          // rgb: the share of the density that scatters
+    emission: vec4<f32>,        // rgb: the radiance it glows by a metre at its full density
+    jitter: vec4<f32>,          // xyz where in its froxel each is lit this frame (0 … 1 each way); w the share of this frame's light kept over the history's
+    previous_view_proj: mat4x4<f32>,    // last frame's grid's camera, its way and its depths
+    previous_forward: vec4<f32>,
+    previous_depths: vec4<f32>,
+};
+
+// the depth (metres ahead of the eye) at `place` along the slices, 0 … the slice count: the first
+// slice from the eye to its far depth, each after it the same ratio deeper, to the far depth
+fn fog_depth_of(place: f32) -> f32 {
+    if (place <= 1.0) {
+        return place * fog.depths.x;
+    }
+    return fog.depths.y * exp(place / f32(fog.grid.z) * fog.depths.w);
+}
+
+// the place along `slices` slices laid by `depths` (`FogU::depths`) of a point `depth` ahead
+fn fog_place_of(depth: f32, depths: vec4<f32>, slices: f32) -> f32 {
+    if (depth <= depths.x) {
+        return max(depth, 0.0) / depths.x;
+    }
+    return slices * log(depth / depths.y) / depths.w;
+}
+
+// the camera's ray at `unit` across the picture (0 … 1, y down): a point on it, its way (not
+// unit), that point's depth and how much deeper a step of the way goes
+struct FogRay {
+    start: vec3<f32>,
+    way: vec3<f32>,
+    start_depth: f32,
+    along: f32,
+};
+
+fn fog_ray(unit: vec2<f32>) -> FogRay {
+    let ndc = vec2<f32>(unit.x * 2.0 - 1.0, 1.0 - unit.y * 2.0);
+    let near = fog.unproject * vec4<f32>(ndc, 0.0, 1.0);
+    let far = fog.unproject * vec4<f32>(ndc, 0.5, 1.0);
+    let start = near.xyz / near.w;
+    let way = far.xyz / far.w - start;
+    return FogRay(start, way, dot(fog.forward.xyz, start) + fog.forward.w, dot(fog.forward.xyz, way));
+}
+
+// the world point at `unit` across the picture and `depth` ahead
+fn fog_world(unit: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ray = fog_ray(unit);
+    return ray.start + ray.way * ((depth - ray.start_depth) / ray.along);
+}
+
+// the medium's density at `world`: its own below its height, falling off above it
+fn fog_density(world: vec3<f32>) -> f32 {
+    return fog.medium.x * exp(-fog.medium.w * max(world.y - fog.medium.z, 0.0));
+}
+"#
+    };
+}
+
+/// ADR-900 (`fog.rs`): the fog's integration, after the light pass (`cs_fog_light` in
+/// `MESH_SRC`): each column of froxels marched front to back, each slice's scattered light and
+/// extinction integrated over its length along the column's ray (Hillaire's energy-conserving
+/// form, exact for a medium even through the slice), into the light scattered toward the eye
+/// before each slice's far depth and the share let through to it: what the colour pass reads
+/// (`fog_volume`).
+pub(super) const FOG_SRC: &str = concat!(
+    fog_wgsl!(),
+    r#"
+@group(0) @binding(0) var<uniform> fog: FogU;
+@group(0) @binding(1) var<storage, read> fog_scattering: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> fog_volume: array<vec4<f32>>;
+
+@compute @workgroup_size(8, 8)
+fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = fog.grid.xyz;
+    if (id.x >= size.x || id.y >= size.y) {
+        return;
+    }
+    let ray = fog_ray((vec2<f32>(id.xy) + vec2<f32>(0.5)) / vec2<f32>(size.xy));
+    // (metres along the column's ray a metre deeper: more than one off the picture's middle)
+    let stretch = length(ray.way) / max(abs(ray.along), 1e-12);
+    var light = vec3<f32>(0.0);
+    var through = 1.0;
+    var near_depth = 0.0;
+    for (var slice = 0u; slice < size.z; slice = slice + 1u) {
+        let far_depth = fog_depth_of(f32(slice + 1u));
+        let index = (slice * size.y + id.y) * size.x + id.x;
+        let froxel = fog_scattering[index];
+        // (held off zero, where (1 − e^(−σ l)) / σ is the length itself)
+        let extinction = max(froxel.a, 1e-7);
+        let passed = exp(-extinction * (far_depth - near_depth) * stretch);
+        light = light + through * froxel.rgb * ((1.0 - passed) / extinction);
+        through = through * passed;
+        fog_volume[index] = vec4<f32>(light, through);
+        near_depth = far_depth;
+    }
+}
+"#
+);
+
 pub(super) const MESH_SRC: &str = concat!(
     r#"
 struct Light {
@@ -969,7 +1082,9 @@ struct SceneU {
     // ADR-884 (`:temporal`, `temporal.rs`): last frame's camera, unjittered, and its eye, where
     // its draws were (`previous_clip_of`); this frame's jitter in pixels, x right and y down (how
     // far the picture was moved: a fragment's unjittered place is its own less this), z 1 when the
-    // scene keeps its motion; zeros without the key
+    // scene keeps its motion, w the mip levels its textures are read finer by (`log2 s` drawn at
+    // s of its picture's size, `:temporal {:scale s}`, ADR-901; 0 at full size); zeros without
+    // the key
     previous_view_proj: mat4x4<f32>,
     previous_eye: vec4<f32>,
     temporal: vec4<f32>,
@@ -981,6 +1096,31 @@ struct SceneU {
     // turn about the vertical, w 1 when the scene has one (0: none); its map's width and height
     environment: vec4<f32>,
     environment_size: vec4<u32>,
+    // ADR-893 (`:environment`'s `:background`, `fs_backdrop`): the inverse of this frame's
+    // camera, jittered as `view_proj` is; x the roughness the environment is drawn at where
+    // nothing is, y 1 when it is drawn. Zeros when it is not
+    environment_unproject: mat4x4<f32>,
+    environment_backdrop: vec4<f32>,
+    // ADR-897 (`:ssr`, `ssr.rs`): the camera the last frame's seen light (`ssr_light`) was drawn
+    // through; x the roughness past which a lobe reflects none of the screen, y how far a
+    // reflected ray looks (metres; 0: no screen reflections), z its steps, w 1 when last frame's
+    // light is held; that light's width, height and levels. Zeros without the key
+    ssr_previous: mat4x4<f32>,
+    ssr: vec4<f32>,
+    ssr_size: vec4<u32>,
+    // ADR-898 (`:ssgi`, `ssgi.rs`): x how much of the ambient's and probes' light over what the
+    // gather found covered is replaced by the light it found there (`:ssgi`'s strength), y 1 when
+    // the grid (`ssgi_light`) was gathered this frame. Zeros without the key, and in its first
+    // frame, which holds no last frame's light
+    ssgi: vec4<f32>,
+    // ADR-900 (`:fog`, `fog.rs`): the froxel grid the colour pass reads its fog from
+    // (`fog_volume`): the unit way the camera looks, w less its eye's along it (a point's depth
+    // is `dot(fog_forward.xyz, world) + fog_forward.w`); its columns across, rows down and
+    // slices, w 1 when the scene has fog; its slices' depths as `FogU::depths`. Zeros without
+    // the key
+    fog_forward: vec4<f32>,
+    fog_grid: vec4<u32>,
+    fog_depths: vec4<f32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -1002,7 +1142,7 @@ struct DrawU {
     sheen: vec4<f32>,           // a hair surface's second highlight's colour (`:sheen`, ADR-799); any other surface's `:surroundings` (ADR-831); w 1 when given
     deform: vec4<u32>,          // pressed by the scene's contacts (ADR-805), its first posed vertex, whether it has a softness, its vertex count
     loose: vec4<f32>,           // its flesh lagging its bones (ADR-812): the amount (0 none), its lagging palette's offset, its joint count
-    clamp_info: vec4<f32>,      // x: how many `:clamp-planes` its strands keep to (ADR-813); y: the UV set its `:wrinkles` read by (ADR-817); z: the strands a `:fibres` shadow stands for (ADR-813)
+    clamp_info: vec4<f32>,      // x: how many `:clamp-planes` its strands keep to (ADR-813), and 8 more when they are kept out of the scene's `:keep-off` capsules (ADR-890); y: the UV set its `:wrinkles` read by (ADR-817); z: the strands a `:fibres` shadow stands for (ADR-813)
     clamps: array<vec4<f32>, 4>,  // each plane: its unit normal toward the strands' side, `normal · point`; on an `:eye` its pupils (ADR-835: [0] [1] each eye's scale, offset across and up, ruff width; [2] [3] its two waves, turns + phase's share of a turn, depth)
     wrinkles: array<vec4<f32>, 2>,  // a skin's eight wrinkle zones' weights (ADR-817; zero: none)
     fibre_look: vec4<f32>,      // a `:fibres` surface's scatter strength, scatter depth, colour spread, tip lighten (ADR-825)
@@ -1060,6 +1200,26 @@ const GTAO_HALF_FROM: i32 = 1024;
 // before down to `ENVIRONMENT_NARROWEST` (or the map's own width), row by row, rgb a texel; the
 // header alone without `:environment`. A storage buffer, as the probes are, for the same reason
 @group(0) @binding(13) var<storage, read> environment_map: array<f32>;
+// the area lights' fit (ADR-896, `area_lights.rs`): two tables of 64 × 64 vec4s, one after the
+// other, written once. A storage buffer, as the probes are, for the same reason
+@group(0) @binding(14) var<storage, read> ltc_table: array<vec4<f32>>;
+// the screen-space reflections' light (ADR-897, `ssr.rs`): the last frame's seen light over its
+// exposure, premultiplied, its levels each half the one before (`ssr_size`), row by row, a texel
+// two words of two halves (rg, ba); one texel without `:ssr`. A storage buffer, as the probes
+// are, for the same reason
+@group(0) @binding(15) var<storage, read> ssr_light: array<vec2<u32>>;
+// the screen-space global illumination's grid (ADR-898, `ssgi.rs`): over every second texel of
+// the camera's depth view (`scene.occlusion.z`), row by row, blurred, a texel two words of two
+// halves: the light found round it (cosine-weighted, over π), and the share of its sky nothing
+// covered; one texel without `:ssgi`. A storage buffer, as the probes are, for the same reason
+@group(0) @binding(16) var<storage, read> ssgi_light: array<vec2<u32>>;
+// how many of the view's texels a grid texel of it stands for along each side (`ssgi::GRID_SCALE`)
+const SSGI_GRID_SCALE: i32 = 2;
+// the fog's froxel grid (ADR-900, `fog.rs`): at each slice's far depth, the light the fog before
+// it scatters toward the eye (rgb, unexposed) and the share of the light from there it lets
+// through (a), columns across, then rows, then slices; one texel without `:fog`. A storage
+// buffer, as the probes are, for the same reason (the fibres' group's eighth and last)
+@group(0) @binding(17) var<storage, read> fog_volume: array<vec4<f32>>;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
@@ -1901,7 +2061,14 @@ var<private> diffuse_channels: array<vec3<f32>, 3>;
 // it spreads, world units a millimetre of the skin profile (`draw.skin.x` times the region's
 // thickness); none on any other surface. `fs_mesh_scattered` writes both for the scattering passes
 var<private> scattering: vec3<f32> = vec3<f32>(0.0);
+// the ambient's occlusion by the surface's own map alone (and a fold of its expression, ADR-874),
+// without the scene's screen-space occlusion: what the screen-space global illumination's own
+// occlusion stands beside (ADR-898)
+var<private> occlusion_of_map: f32 = 1.0;
 var<private> scattering_reach: f32 = 0.0;
+// ADR-900: the share of this fragment's light the fog before it lets through (1 without `:fog`),
+// for its skin's scattering light (`scattered_fragment`), which is spread and added after
+var<private> fog_through: f32 = 1.0;
 // `mesh::skin_spread_mm`: how far each colour spreads under human skin, one deviation (mm), the
 // skin profile's six Gaussians' variances weighted by that channel's weights (ADR-863)
 const SKIN_SPREAD_MM: vec3<f32> = vec3<f32>(1.1759542, 0.2610161, 0.1573919);
@@ -2388,7 +2555,11 @@ fn clamped_strand(centre_given: vec3<f32>, direction_given: vec3<f32>) -> Clampe
     var direction = direction_given;
     // the scene's `:keep-off` capsules (ADR-890): a point inside one is moved out to its surface
     // along the way from its axis, its direction laid along the surface there
-    let capsules = min(scene.keep_off_count.x, 48u);
+    // (only a draw whose material says `:keep-off true`: `clamp_info.x` is 8 more than its
+    // planes then. A head's hair is kept off her body; her lashes, on her lids inside a capsule,
+    // were pushed off them)
+    let clamp_word = u32(draw.clamp_info.x + 0.5);
+    let capsules = select(0u, min(scene.keep_off_count.x, 48u), (clamp_word & 8u) != 0u);
     for (var index = 0u; index < capsules; index = index + 1u) {
         let capsule_start = scene.keep_off[index * 2u];
         let along = scene.keep_off[index * 2u + 1u].xyz - capsule_start.xyz;
@@ -2405,7 +2576,7 @@ fn clamped_strand(centre_given: vec3<f32>, direction_given: vec3<f32>) -> Clampe
         }
     }
     let reach = CLAMP_BAND - CLAMP_HOLD;
-    let count = min(u32(draw.clamp_info.x + 0.5), 4u);
+    let count = min(clamp_word & 7u, 4u);
     for (var index = 0u; index < count; index = index + 1u) {
         let plane = draw.clamps[index];
         let distance = dot(plane.xyz, centre) - plane.w;
@@ -2784,13 +2955,56 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
     return lit / 32.0;
 }
 
-// the CPU's `shadow_visibility`: the receiver moved toward the light and along its surface's
-// normal by the light's biases, in texels where it stands, then filtered 3×3 or soft
-fn shadow_visibility(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
-    var at = light.shadow.y;
-    if (light.shadow.z == 6u) {
-        at = at + cube_face(world - light.position.xyz);
+// ADR-899: a directional light's cascades. A point is read from the first whose map holds it
+// CASCADE_MARGIN texels inside its edge (the widest soft filter stays on the map), and blended
+// toward the next over the band CASCADE_BAND of the map's half-width inside that, so the boundary
+// leaves no seam; past the last cascade's band its shadow fades to lit
+// (`mesh::CASCADE_MARGIN_TEXELS`, `mesh::CASCADE_BAND`)
+const CASCADE_MARGIN: f32 = 34.0;
+const CASCADE_BAND: f32 = 0.1;
+struct CascadePick {
+    view: u32,
+    // how far into its band the point lies: 0 inside, 1 at the edge, where the next (or none) has it
+    onward: f32,
+};
+
+fn cascade_pick(light: Light, world: vec3<f32>) -> CascadePick {
+    let count = light.shadow.z;
+    for (var cascade = 0u; cascade < count; cascade = cascade + 1u) {
+        let view = scene.shadows[light.shadow.y + cascade];
+        let clip = view.view_proj * vec4<f32>(world, 1.0);
+        let edge = max(abs(clip.x), abs(clip.y));
+        let inside = 1.0 - 2.0 * CASCADE_MARGIN / view.info.y;
+        if (edge < inside) {
+            return CascadePick(light.shadow.y + cascade, smoothstep(inside - CASCADE_BAND, inside, edge));
+        }
     }
+    return CascadePick(light.shadow.y + count - 1u, 1.0);
+}
+
+// the CPU's `shadow_visibility`: the receiver moved toward the light and along its surface's
+// normal by the light's biases, in texels where it stands, then filtered 3×3 or soft; a
+// directional light with cascades (ADR-899) read from the one that holds the point, blended
+// toward the next in its band, each with its own texel's biases and filter widths, so a soft
+// penumbra keeps its width in the world across the boundary
+fn shadow_visibility(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
+    if (light.shadow.x == 0u && light.shadow.z > 1u) {
+        let pick = cascade_pick(light, world);
+        let here = shadow_visibility_in(light, pick.view, world, surface_normal, to_light, turn);
+        if (pick.onward <= 0.0) {
+            return here;
+        }
+        var onward = 1.0;
+        if (pick.view + 1u < light.shadow.y + light.shadow.z) {
+            onward = shadow_visibility_in(light, pick.view + 1u, world, surface_normal, to_light, turn);
+        }
+        return mix(here, onward, pick.onward);
+    }
+    return shadow_visibility_in(light, light_view(light, world), world, surface_normal, to_light, turn);
+}
+
+// `shadow_visibility` read from shadow view `at` of the light
+fn shadow_visibility_in(light: Light, at: u32, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
     let view = scene.shadows[at];
     let texel = view.info.x * max((view.view_proj * vec4<f32>(world, 1.0)).w, 0.0);
     let facing = clamp(abs(dot(surface_normal, to_light)), 1e-3, 1.0);
@@ -2820,10 +3034,7 @@ fn hair_shadow(light: Light, world: vec3<f32>, turn: f32) -> f32 {
     if (HAIR_TRIAL == 2u) {
         return 1.0;
     }
-    var at = light.shadow.y;
-    if (light.shadow.z == 6u) {
-        at = at + cube_face(world - light.position.xyz);
-    }
+    let at = light_view(light, world);
     let view = scene.shadows[at];
     let projected = project_into(view, world);
     if (!projected.inside) {
@@ -2840,10 +3051,14 @@ fn hair_shadow(light: Light, world: vec3<f32>, turn: f32) -> f32 {
     return exp(-draw.fibre_cut.z * way / 16.0);
 }
 
-// the shadow view of `light` that `world` is in: its own, or a cube's face
+// the shadow view of `light` that `world` is in: its own, a cube's face, or the cascade that
+// holds it (ADR-899; unblended: what reads it here is soft already)
 fn light_view(light: Light, world: vec3<f32>) -> u32 {
     if (light.shadow.z == 6u) {
         return light.shadow.y + cube_face(world - light.position.xyz);
+    }
+    if (light.shadow.x == 0u && light.shadow.z > 1u) {
+        return cascade_pick(light, world).view;
     }
     return light.shadow.y;
 }
@@ -3019,6 +3234,21 @@ fn environment_bilinear(level: u32, way: vec3<f32>) -> vec3<f32> {
         corners[corner] = vec3<f32>(environment_map[at], environment_map[at + 1u], environment_map[at + 2u]);
     }
     return mix(mix(corners[0], corners[1], across), mix(corners[2], corners[3], across), down);
+}
+
+// ADR-894: the roughness a reflection of the environment is read at where the reflection turns
+// `turn` radians across half a pixel (`reflection_turn`): the lobe's own and the pixel's, their
+// α² added (Kaplanyan and Tokuyoshi's normal-variance filtering), the pixel's the lobe
+// `highlight_exponent` resolves on a curved surface (n = 2π / turn² − 8, α² = 2 / (n + 2)). A flat
+// surface's turn is 0 and its roughness its own: a mirror floor stays a mirror
+fn footprint_roughness(roughness: f32, turn: f32) -> f32 {
+    if (turn <= 0.0) {
+        return roughness;
+    }
+    let resolved = max(2.0 * 3.14159265 / (turn * turn) - 8.0, 0.0);
+    let own = clamp(roughness, 0.0, 1.0);
+    let widened = own * own * own * own + 2.0 / (resolved + 2.0);
+    return min(sqrt(sqrt(widened)), 1.0);
 }
 
 // ADR-892: the radiance the environment sends along the world's unit `direction`, gathered by a
@@ -3212,10 +3442,13 @@ fn sh_radiance(sh: array<vec4<f32>, 9>, direction: vec3<f32>, exponent: f32) -> 
 
 // `mesh::ambient_radiance`, from the light the fragment stands in (`ambient_here`): where its
 // probes light it, the rough reflections show the room round it too; under the scene's
-// `:environment` the environment itself, prefiltered by the lobe's roughness (ADR-892)
-fn ambient_radiance(here: AmbientLight, direction: vec3<f32>, exponent: f32, roughness: f32) -> vec3<f32> {
+// `:environment` the environment itself, prefiltered by the lobe's roughness (ADR-892) widened by
+// the pixel's footprint, the reflection turning `turn` across half of one (ADR-894): a sharp
+// map's mirror levels on a curved surface far off read no finer than a pixel resolves, and do
+// not sparkle
+fn ambient_radiance(here: AmbientLight, direction: vec3<f32>, exponent: f32, roughness: f32, turn: f32) -> vec3<f32> {
     if (here.environment) {
-        return environment_radiance(direction, roughness);
+        return environment_radiance(direction, footprint_roughness(roughness, turn));
     }
     if (here.harmonic) {
         return sh_radiance(here.sh, direction, exponent);
@@ -3245,37 +3478,248 @@ fn horizon(reflected: vec3<f32>, surface_normal: vec3<f32>) -> f32 {
     return above * above;
 }
 
-// `mesh::overlap`
-fn overlap(offset: f32, half: f32, reach: f32) -> f32 {
-    return clamp((min(offset + reach, half) - max(offset - reach, -half)) / (2.0 * reach), 0.0, 1.0);
+// ADR-896: the area lights by linearly transformed cosines (Heitz, Dupuy, Hill and Neubelt 2016,
+// `area_lights.rs`): the fit's two tables, entry `x + 64 y` at the roughness across and
+// √(1 − cos θ) down, the first table's four vec4s the inverse matrix's varying terms, the second's
+// the lobe's magnitude, its Fresnel share, 0 and the clipped sphere's form factor
+const LTC_SIDE: u32 = 64u;
+
+// table `which` read between its four entries round `roughness` and `normal_dot_view`
+fn ltc_entry(which: u32, roughness: f32, normal_dot_view: f32) -> vec4<f32> {
+    let last = f32(LTC_SIDE - 1u);
+    let along = vec2<f32>(clamp(roughness, 0.0, 1.0), sqrt(1.0 - clamp(normal_dot_view, 0.0, 1.0))) * last;
+    let low = min(vec2<u32>(floor(along)), vec2<u32>(LTC_SIDE - 2u));
+    let between = along - vec2<f32>(low);
+    let first = which * LTC_SIDE * LTC_SIDE + low.x + low.y * LTC_SIDE;
+    let upper = mix(ltc_table[first], ltc_table[first + 1u], between.x);
+    let lower = mix(ltc_table[first + LTC_SIDE], ltc_table[first + LTC_SIDE + 1u], between.x);
+    return mix(upper, lower, between.y);
 }
 
-// `mesh::emitter_coverage`: how much of a lobe leaving `world` along `reflected` lands on it
-fn emitter_coverage(emitter: Emitter, world: vec3<f32>, reflected: vec3<f32>, spread: f32) -> f32 {
+// the cosine's integral along the arc between two unit directions, its z: the edge's share of the
+// polygon's form factor (the fit's own rational stand-in for θ / sin θ, 1 / 2π folded in)
+fn ltc_edge(start: vec3<f32>, end: vec3<f32>) -> f32 {
+    let cosine = dot(start, end);
+    let magnitude = abs(cosine);
+    let fitted = (0.8543985 + (0.4965155 + 0.0145206 * magnitude) * magnitude)
+        / (3.4175940 + (4.1616724 + magnitude) * magnitude);
+    let over_sine = select(0.5 * inverseSqrt(max(1.0 - cosine * cosine, 1e-7)) - fitted, fitted, cosine > 0.0);
+    return cross(start, end).z * over_sine;
+}
+
+// the same edge's whole vector (the light's vector form factor, summed over the edges)
+fn ltc_edge_vector(start: vec3<f32>, end: vec3<f32>) -> vec3<f32> {
+    let cosine = dot(start, end);
+    let magnitude = abs(cosine);
+    let fitted = (0.8543985 + (0.4965155 + 0.0145206 * magnitude) * magnitude)
+        / (3.4175940 + (4.1616724 + magnitude) * magnitude);
+    let over_sine = select(0.5 * inverseSqrt(max(1.0 - cosine * cosine, 1e-7)) - fitted, fitted, cosine > 0.0);
+    return cross(start, end) * over_sine;
+}
+
+// an emitter as the polygon `world` sees: its centre and the two half axes its corners lie on
+// at the angles `start + k 2π / sides` (a rectangle four corners on axes √2 its half sides from
+// 225°; a disc `DISC_SIDES` on a circle as large in area as the disc; a sphere the disc its
+// outline is from here, where it touches the cone round it; a directional light's disc a metre
+// toward it); `sides` 0 where `world` is behind it or inside it
+struct Polygon {
+    centre: vec3<f32>,
+    first_axis: vec3<f32>,
+    second_axis: vec3<f32>,
+    start: f32,
+    sides: u32,
+};
+const DISC_SIDES: u32 = 12u;
+// (a regular 12-gon of circumradius 1.0233 has the area of the unit disc: √(2π / (12 sin 30°)))
+const DISC_RADIUS_SCALE: f32 = 1.0233267;
+
+fn emitter_polygon(emitter: Emitter, world: vec3<f32>) -> Polygon {
     let shape = u32(emitter.centre.w);
     var centre = emitter.centre.xyz;
     var facing = emitter.facing.xyz;
+    var radius = emitter.right.w;
     if (shape == 3u) {
-        facing = safe_normalize(world - centre);
+        let offset = world - centre;
+        let distance = length(offset);
+        if (distance <= radius * 1.001) {
+            return Polygon(centre, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0u);
+        }
+        facing = offset / distance;
+        centre = centre + facing * (radius * radius / distance);
+        radius = radius * sqrt(distance * distance - radius * radius) / distance;
     } else if (shape == 4u) {
         centre = world - facing;
     }
-    let toward = -dot(reflected, facing);
-    let height = dot(world - centre, facing);
-    if (!(toward > 1e-4 && height > 0.0)) {
+    if (dot(world - centre, facing) <= 0.0) {
+        return Polygon(centre, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0u);
+    }
+    if (shape == 2u) {
+        let right = emitter.right.xyz;
+        let up = cross(facing, right);
+        return Polygon(centre, right * (emitter.right.w * 1.41421356), up * (emitter.radiance.w * 1.41421356), 3.92699082, 4u);
+    }
+    let right = right_of(facing);
+    let up = cross(facing, right);
+    let drawn = radius * DISC_RADIUS_SCALE;
+    return Polygon(centre, right * drawn, up * drawn, 0.0, DISC_SIDES);
+}
+
+// the radiance an emitter's light colour stands for, per unit of that colour: π / area (a
+// directional light's disc a metre off: 1 / tan²), as `mesh::emitter_plan` makes its radiance
+fn emitter_radiance_per_colour(emitter: Emitter) -> f32 {
+    if (u32(emitter.centre.w) == 2u) {
+        return 3.14159265 / max(4.0 * emitter.right.w * emitter.radiance.w, 1e-12);
+    }
+    return 1.0 / max(emitter.right.w * emitter.right.w, 1e-12);
+}
+
+// one corner of the polygon clipped to the horizon (z > 0), put on the sphere and joined to the
+// one before
+fn ltc_corner(point: vec3<f32>, previous: ptr<function, vec3<f32>>, first: ptr<function, vec3<f32>>, started: ptr<function, bool>) -> f32 {
+    let direction = safe_normalize(point);
+    var share = 0.0;
+    if (*started) {
+        share = ltc_edge(*previous, direction);
+    } else {
+        *first = direction;
+        *started = true;
+    }
+    *previous = direction;
+    return share;
+}
+
+// a point or offset in the lobe's frame `across`, `beside`, `normal`, moved by the inverse matrix
+// `inverse` (its four varying terms, its middle 1)
+fn ltc_moved(offset: vec3<f32>, across: vec3<f32>, beside: vec3<f32>, normal: vec3<f32>, inverse: vec4<f32>) -> vec3<f32> {
+    let local = vec3<f32>(dot(offset, across), dot(offset, beside), dot(offset, normal));
+    return vec3<f32>(inverse.x * local.x + inverse.z * local.z, local.y, inverse.y * local.x + inverse.w * local.z);
+}
+
+// the integral over `polygon`, seen from `world`, of the clamped cosine moved by the inverse
+// matrix `inverse` (`ltc_entry(0, …)`; (1, 0, 0, 1): the cosine itself, Lambert's) in the frame
+// `across`, `beside`, `normal`: the polygon clipped to the horizon corner by corner as it is walked
+// (Sutherland and Hodgman's, so no corner is kept), one-sided (`emitter_polygon` gives none
+// behind it, so the sign is only the winding's). The move is linear, so the polygon's centre and
+// axes are moved once and its corners made from them (few registers: a fragment stage that holds
+// too many is run narrower on some cards, the whole shader slower for it)
+fn ltc_integral(polygon: Polygon, world: vec3<f32>, across: vec3<f32>, beside: vec3<f32>, normal: vec3<f32>, inverse: vec4<f32>) -> f32 {
+    if (polygon.sides == 0u) {
         return 0.0;
     }
-    let distance = height / toward;
-    let reach = max(distance * spread / sqrt(toward), 1e-9);
-    let hit = world + reflected * distance - centre;
-    if (shape == 2u) {
-        let up = cross(facing, emitter.right.xyz);
-        return overlap(dot(hit, emitter.right.xyz), emitter.right.w, reach)
-            * overlap(dot(hit, up), emitter.radiance.w, reach);
+    let centre = ltc_moved(polygon.centre - world, across, beside, normal, inverse);
+    let first_axis = ltc_moved(polygon.first_axis, across, beside, normal, inverse);
+    let second_axis = ltc_moved(polygon.second_axis, across, beside, normal, inverse);
+    let step = 6.28318531 / f32(polygon.sides);
+    let turn = vec2<f32>(cos(step), sin(step));
+    var angle = vec2<f32>(cos(polygon.start), sin(polygon.start));
+    var sum = 0.0;
+    var previous = vec3<f32>(0.0);
+    var first = vec3<f32>(0.0);
+    var started = false;
+    var current = centre + first_axis * angle.x + second_axis * angle.y;
+    for (var corner = 1u; corner <= polygon.sides; corner = corner + 1u) {
+        angle = vec2<f32>(angle.x * turn.x - angle.y * turn.y, angle.x * turn.y + angle.y * turn.x);
+        let moved = centre + first_axis * angle.x + second_axis * angle.y;
+        if (current.z > 0.0) {
+            sum = sum + ltc_corner(current, &previous, &first, &started);
+        }
+        if ((current.z > 0.0) != (moved.z > 0.0)) {
+            let crossing = current + (moved - current) * (current.z / (current.z - moved.z));
+            sum = sum + ltc_corner(vec3<f32>(crossing.xy, 0.0), &previous, &first, &started);
+        }
+        current = moved;
     }
-    let radius = emitter.right.w;
-    let edge = clamp((radius + reach - length(hit)) / (2.0 * min(radius, reach)), 0.0, 1.0);
-    return edge * min(3.14159265 * radius * radius / (4.0 * reach * reach), 1.0);
+    if (started) {
+        sum = sum + ltc_edge(previous, first);
+    }
+    return abs(sum);
+}
+
+// the light's own vector form factor at `world`: the polygon unclipped, put on the sphere about
+// it; its direction the way the light comes from on the whole, its length the form factor of a
+// surface square to that way
+fn ltc_vector(polygon: Polygon, world: vec3<f32>) -> vec3<f32> {
+    if (polygon.sides == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let step = 6.28318531 / f32(polygon.sides);
+    let turn = vec2<f32>(cos(step), sin(step));
+    var angle = vec2<f32>(cos(polygon.start), sin(polygon.start));
+    var sum = vec3<f32>(0.0);
+    var previous = vec3<f32>(0.0);
+    for (var corner = 0u; corner <= polygon.sides; corner = corner + 1u) {
+        let direction = safe_normalize(polygon.centre + polygon.first_axis * angle.x + polygon.second_axis * angle.y - world);
+        angle = vec2<f32>(angle.x * turn.x - angle.y * turn.y, angle.x * turn.y + angle.y * turn.x);
+        if (corner > 0u) {
+            sum = sum + ltc_edge_vector(previous, direction);
+        }
+        previous = direction;
+    }
+    // (the polygon's winding either way: toward the light)
+    if (dot(sum, polygon.centre - world) < 0.0) {
+        sum = -sum;
+    }
+    return sum;
+}
+
+// the frame a lobe about `normal` seen from `view` is fitted in: across toward the view, beside it
+fn ltc_across(normal: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    let along = view - normal * dot(view, normal);
+    if (dot(along, along) < 1e-8) {
+        return right_of(normal);
+    }
+    return normalize(along);
+}
+
+// the emitter a shaped light is the shape of (`facing.w`, one past its light's index), or the
+// emitter count when none
+fn shaped_emitter(slot: u32) -> u32 {
+    let count = u32(scene.picture.z);
+    for (var index = 0u; index < count; index = index + 1u) {
+        if (u32(scene.emitters[index].facing.w) == slot + 1u) {
+            return index;
+        }
+    }
+    return count;
+}
+
+// how a shaped light's light falls on a surface, as a point light's terms take it: `way` the
+// direction it comes from on the whole, `amount` what its light square to that way is of the
+// light its centre would give (1 for a small or far one), `lambert` the cosine-weighted share of
+// it the surface's horizon leaves (Lambert's term in a point light's place; −1: not a shaped light)
+struct AreaLight {
+    way: vec3<f32>,
+    amount: f32,
+    lambert: f32,
+};
+
+// ADR-896: a shaped light's diffuse. Its radiance (π colour / area, as its image's) over the
+// polygon its shape is from `world`, clipped to the horizon of `diffuse_normal`, Lambert's
+// integral exactly; and, where the surface's diffuse is not Lambert's (`needs_way`: a skin's
+// scattering, an iris under its cornea, a cloth's sheen), its vector form factor's way and size,
+// which those terms take in place of the centre's. The inverse square is the polygon's own, so
+// only the shadow, cone and range window of `arriving` are kept (`spread_out`, the centre's
+// distance squared, takes the inverse square back out)
+fn area_light(slot: u32, to_light: vec3<f32>, world: vec3<f32>, diffuse_normal: vec3<f32>, needs_way: bool, spread_out: f32) -> AreaLight {
+    let index = shaped_emitter(slot);
+    if (index >= u32(scene.picture.z)) {
+        return AreaLight(to_light, 1.0, -1.0);
+    }
+    let emitter = scene.emitters[index];
+    let polygon = emitter_polygon(emitter, world);
+    let scale = emitter_radiance_per_colour(emitter) * spread_out;
+    let across = right_of(diffuse_normal);
+    let beside = cross(diffuse_normal, across);
+    let lambert = ltc_integral(polygon, world, across, beside, diffuse_normal, vec4<f32>(1.0, 0.0, 0.0, 1.0)) * scale;
+    if (!needs_way) {
+        return AreaLight(to_light, 1.0, lambert);
+    }
+    let vector = ltc_vector(polygon, world);
+    let size = length(vector);
+    if (size <= 1e-12) {
+        return AreaLight(to_light, 0.0, lambert);
+    }
+    return AreaLight(vector / size, size * scale, lambert);
 }
 
 // `mesh::view_distance` (the CPU's name): how far along the camera's view a clip depth lies
@@ -3382,6 +3826,49 @@ fn gtao_here(world: vec3<f32>) -> f32 {
         weights = weights + weight;
     }
     return select(1.0, total / weights, weights > 0.0);
+}
+
+// the screen-space global illumination at `world` (ADR-898): the grid's 2×2 texels round where
+// it falls in the camera's depth view, each weighed by its bilinear share and by how near the
+// depth its texel stands for lies to this point's (as `gtao_here`): rgb the light found, a the
+// share of the sky nothing covered
+fn ssgi_here(world: vec3<f32>) -> vec4<f32> {
+    let open = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    let at = u32(scene.occlusion.z);
+    if (at == 0u) {
+        return open;
+    }
+    let view = scene.shadows[at - 1u];
+    let clip = view.view_proj * vec4<f32>(world, 1.0);
+    if (clip.w <= 1e-6) {
+        return open;
+    }
+    let side = i32(view.info.y);
+    let grid_side = (side + SSGI_GRID_SCALE - 1) / SSGI_GRID_SCALE;
+    let place = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5) * f32(side);
+    let own = camera_distance(view.view_proj, clip.z / clip.w);
+    let grid_place = (place - vec2<f32>(0.5)) / f32(SSGI_GRID_SCALE);
+    let corner = floor(grid_place);
+    let share = grid_place - corner;
+    let tolerance = 0.02 * abs(own) + 0.002;
+    var total = vec4<f32>(0.0);
+    var weights = 0.0;
+    for (var tap = 0; tap < 4; tap = tap + 1) {
+        let offset = vec2<i32>(tap % 2, tap / 2);
+        let grid = clamp(vec2<i32>(corner) + offset, vec2<i32>(0), vec2<i32>(grid_side - 1));
+        let stored = camera_distance(view.view_proj, map_load(view.map, grid * SSGI_GRID_SCALE));
+        let bilinear = select(1.0 - share.x, share.x, offset.x == 1) * select(1.0 - share.y, share.y, offset.y == 1);
+        let apart = abs(stored - own) / tolerance;
+        let weight = bilinear * (1.0 / (1.0 + apart * apart * apart * apart) + 1e-4);
+        let packed = ssgi_light[u32(grid.y * grid_side + grid.x)];
+        let texel = vec4<f32>(
+            ssr_half(packed.x & 65535u), ssr_half(packed.x >> 16u),
+            ssr_half(packed.y & 65535u), ssr_half(packed.y >> 16u)
+        );
+        total = total + weight * texel;
+        weights = weights + weight;
+    }
+    return select(open, total / weights, weights > 0.0);
 }
 
 fn ambient_occlusion(world: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -3648,6 +4135,165 @@ fn screen_blocked_in(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32,
         }
     }
     return 1.0 - shade;
+}
+
+// ADR-897 (`:ssr`): how deep a surface in the camera's depth view is taken to be behind its front
+// when a reflected ray passes it (a forearm, a chair's leg; a ray passing farther behind goes on,
+// as it would behind a head), and the halvings that pin a hit between two steps
+const SSR_THICKNESS: f32 = 0.1;
+const SSR_REFINES: u32 = 6u;
+// the share of the picture's side over which a reflection fades out toward its edge
+const SSR_EDGE: f32 = 0.06;
+
+// what a reflected ray found in the camera's depth view: where (`place`), how far along it
+// (`travelled`, metres), and how sure (`found`: 0 nothing, toward 1 away from the view's edge)
+struct ScreenHit {
+    place: vec3<f32>,
+    travelled: f32,
+    found: f32,
+};
+
+// 1 well inside the unit square, easing to 0 over `SSR_EDGE` at its edge, 0 outside
+fn ssr_edge(unit: vec2<f32>) -> f32 {
+    let inside = min(unit, vec2<f32>(1.0) - unit);
+    return smoothstep(0.0, SSR_EDGE, min(inside.x, inside.y));
+}
+
+// where `point` lies in the view's unit square, and how far ahead of what the view holds there it
+// is along the view's axis (metres; negative in front; -1e30 where the view holds nothing, and
+// x below zero when it is off the view or behind its eye)
+fn ssr_probe(view: ShadowView, point: vec3<f32>) -> vec3<f32> {
+    let clip = view.view_proj * vec4<f32>(point, 1.0);
+    if (clip.w <= 1e-6) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let unit = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    if (any(unit < vec2<f32>(0.0)) || any(unit >= vec2<f32>(1.0))) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let side = u32(view.info.y);
+    let texel = min(vec2<u32>(unit * f32(side)), vec2<u32>(side - 1u));
+    let stored_depth = map_load(view.map, vec2<i32>(texel));
+    if (stored_depth >= 1.0) {
+        return vec3<f32>(unit, -1e30);
+    }
+    let stored = camera_distance(view.view_proj, stored_depth);
+    let reached = camera_distance(view.view_proj, clip.z / clip.w);
+    return vec3<f32>(unit, reached - stored);
+}
+
+// ADR-897: the reflected ray from `world` along the unit `direction` marched through the camera's
+// depth view (`scene.occlusion.z`), `scene.ssr.z` steps out to `scene.ssr.y` metres, closer
+// together near the surface (the k-th at (k / n)² of the reach: a foot's reflection on the floor
+// it stands on is the finest), each moved back toward the surface by `offset` of a step (0, or
+// the pixel's noise under `:temporal`, whose history averages it). The first step that lies
+// behind what the view holds, by more than the gap a grazing surface's own texels make (as the
+// contact march's) and by less than `SSR_THICKNESS` and its own step's depth, is a hit, pinned
+// by halving between it and the step before. A ray that leaves the view, or goes behind the
+// camera, has found nothing, and so has one that reaches its end
+fn ssr_trace(world: vec3<f32>, direction: vec3<f32>, surface_normal: vec3<f32>, to_eye: vec3<f32>, offset: f32) -> ScreenHit {
+    let none = ScreenHit(vec3<f32>(0.0), 0.0, 0.0);
+    let at = u32(scene.occlusion.z);
+    let reach = scene.ssr.y;
+    if (at == 0u || reach <= 0.0) {
+        return none;
+    }
+    let view = scene.shadows[at - 1u];
+    let side = f32(view.info.y);
+    let own = view.view_proj * vec4<f32>(world, 1.0);
+    let row_scale = length(vec3<f32>(view.view_proj[0].x, view.view_proj[1].x, view.view_proj[2].x));
+    let pixel_world = 2.0 * max(own.w, 1e-4) / (side * max(row_scale, 1e-6));
+    let facing = clamp(abs(dot(surface_normal, to_eye)), 0.05, 1.0);
+    let gap = 0.001 + 2.0 * pixel_world * sqrt(1.0 - facing * facing) / facing;
+    // (from just off the surface, so its own texels are not what it finds)
+    let start = world + surface_normal * gap;
+    let steps = max(u32(scene.ssr.z), 1u);
+    var before = 0.0;
+    var before_ahead = -1e30;
+    for (var step = 0u; step < steps; step = step + 1u) {
+        let linear = (f32(step) + 1.0 - offset) / f32(steps);
+        let share = linear * linear;
+        let probed = ssr_probe(view, start + direction * (reach * share));
+        if (probed.x < 0.0) {
+            return none;
+        }
+        let ahead = probed.z;
+        // (how far the ray moved along the view's axis over this step: a surface it crossed
+        // between two steps lies within that of the step's end)
+        let moved = select(0.0, abs(ahead - before_ahead), before_ahead > -1e29 && ahead > -1e29);
+        if (ahead > gap && ahead < SSR_THICKNESS + moved) {
+            var low = before;
+            var high = share;
+            for (var halving = 0u; halving < SSR_REFINES; halving = halving + 1u) {
+                let middle = 0.5 * (low + high);
+                let refined = ssr_probe(view, start + direction * (reach * middle));
+                if (refined.x >= 0.0 && refined.z > gap) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            let place = start + direction * (reach * high);
+            let last = ssr_probe(view, place);
+            if (last.x < 0.0) {
+                return none;
+            }
+            return ScreenHit(place, reach * high, ssr_edge(last.xy));
+        }
+        before = share;
+        before_ahead = ahead;
+    }
+    return none;
+}
+
+// the last frame's light (`ssr_light`) at texel `texel` of level `level` whose width and height
+// are `size`, from the level's first texel `level_start`: premultiplied rgba, over the exposure it was drawn at
+fn ssr_texel(level_start: u32, size: vec2<u32>, texel: vec2<i32>) -> vec4<f32> {
+    let clamped = vec2<u32>(clamp(texel, vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1)));
+    let packed = ssr_light[level_start + clamped.y * size.x + clamped.x];
+    return vec4<f32>(
+        ssr_half(packed.x & 65535u), ssr_half(packed.x >> 16u),
+        ssr_half(packed.y & 65535u), ssr_half(packed.y >> 16u)
+    );
+}
+// a non-negative half float's bits as the float (`ssr.rs` packs them by hand: the halves'
+// built-ins want a capability not every device grants)
+fn ssr_half(bits: u32) -> f32 {
+    let exponent = (bits >> 10u) & 31u;
+    let mantissa = bits & 1023u;
+    if (exponent == 0u) {
+        return f32(mantissa) * 5.9604645e-8;
+    }
+    return bitcast<f32>(((exponent + 112u) << 23u) | (mantissa << 13u));
+}
+
+// … read at `unit` (the picture's unit square) between its four nearest texels
+fn ssr_level(level: u32, unit: vec2<f32>) -> vec4<f32> {
+    var level_start = 0u;
+    var size = scene.ssr_size.xy;
+    for (var lower = 0u; lower < level; lower = lower + 1u) {
+        level_start = level_start + size.x * size.y;
+        size = max(size / 2u, vec2<u32>(1u));
+    }
+    let place = unit * vec2<f32>(size) - vec2<f32>(0.5);
+    let corner = vec2<i32>(floor(place));
+    let blend = place - floor(place);
+    let top = mix(ssr_texel(level_start, size, corner), ssr_texel(level_start, size, corner + vec2<i32>(1, 0)), blend.x);
+    let bottom = mix(ssr_texel(level_start, size, corner + vec2<i32>(0, 1)), ssr_texel(level_start, size, corner + vec2<i32>(1, 1)), blend.x);
+    return mix(top, bottom, blend.y);
+}
+
+// … at the continuous level `level`, between the two levels round it
+fn ssr_light_at(unit: vec2<f32>, level: f32) -> vec4<f32> {
+    let last = f32(max(scene.ssr_size.z, 1u) - 1u);
+    let clamped = clamp(level, 0.0, last);
+    let lower = u32(floor(clamped));
+    let share = clamped - floor(clamped);
+    let below = ssr_level(lower, unit);
+    if (share <= 0.0) {
+        return below;
+    }
+    return mix(below, ssr_level(min(lower + 1u, u32(last)), unit), share);
 }
 
 // a `:hair` highlight (`mesh::shade`): across the strand shifted along the normal, sharpened
@@ -4137,12 +4783,28 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // what is left
     var ambient_left = vec3<f32>(occlusion);
     let not_hair = draw.flags.x != 4u && draw.flags.x != 5u;
-    if (not_hair && draw.sheen.w > 0.5) {
+    // the light the scene's own surfaces on screen throw here (`:ssgi`, ADR-898): over the share
+    // of the sky its gather found covered, the light it found there in the ambient's and probes'
+    // place, by the strength. Its occlusion stands in for the screen-space one (`:gtao`'s or the
+    // taps', which found the same surfaces) and for GTAO's multi-bounce fit (the bounce it
+    // approximates is now the light found); the map's occlusion, given back by the material's
+    // `:surroundings` where it names them, still takes from both. Not on hair
+    var screen_bounce = vec3<f32>(0.0);
+    if (not_hair && scene.ssgi.y > 0.5) {
+        let found = ssgi_here(world);
+        let open = 1.0 - scene.ssgi.x * (1.0 - found.a);
+        var mapped = vec3<f32>(occlusion_of_map);
+        if (draw.sheen.w > 0.5) {
+            mapped = bounced_occlusion(occlusion_of_map, draw.sheen.rgb);
+        }
+        ambient_left = mapped * open;
+        screen_bounce = found.rgb * (scene.ssgi.x * occlusion_of_map);
+    } else if (not_hair && draw.sheen.w > 0.5) {
         ambient_left = bounced_occlusion(occlusion, draw.sheen.rgb);
     } else if (not_hair && scene.screen_shade.x > 0.0) {
         ambient_left = bounced_occlusion(occlusion, base);
     }
-    var out = base * diffuse_ambient(here, diffuse_normal) * ambient_left;
+    var out = base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);
     let scatters = screen_scattered();
     scattering = vec3<f32>(0.0);
     scattering_reach = 0.0;
@@ -4273,29 +4935,49 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             seen = seen * unshadowed;
         }
         let to_light = arrival.to_light;
+        // a shaped light's inverse square is its shape's own (ADR-795): the centre's distance
+        // squared takes it back out of `arriving`
+        var spread_out = 1.0;
+        if (light.shadow.w != 0u && light.shadow.x != 0u) {
+            let toward = light.position.xyz - world;
+            spread_out = max(dot(toward, toward), 1e-4);
+        }
+        // … and its light falls from its whole shape (ADR-896): Lambert's term its polygon's
+        // integral clipped to the horizon, and where the diffuse is not Lambert's (skin, an iris
+        // under its cornea, a cloth's sheen) the way its light comes from on the whole and how
+        // much of it, in the centre's place. Hair and fibres keep their own light (its centre)
+        var area = AreaLight(to_light, 1.0, -1.0);
+        if (light.shadow.w != 0u && draw.flags.x != 4u && draw.flags.x != 5u && (draw.flags.y & 512u) == 0u) {
+            let needs_way = draw.flags.x == 0u || draw.flags.x == 6u || has_sheen();
+            area = area_light(slot, to_light, world, diffuse_normal, needs_way, spread_out);
+        }
+        let light_way = area.way;
         // `mesh::light_under_cornea`: under a cornea the light is bent toward the eye's axis on
         // its way in, and only what the eye's front does not reflect gets in
-        var falling = to_light;
+        var falling = light_way;
         var let_in = 1.0;
         if (under_cornea.w > 0.0) {
-            let cosine = dot(under_cornea.xyz, to_light);
+            let cosine = dot(under_cornea.xyz, light_way);
             if (cosine <= 0.0) {
                 let_in = 0.0;
             } else {
                 let ratio = under_cornea.w;
                 let inside = max(1.0 - ratio * ratio * (1.0 - cosine * cosine), 0.0);
-                falling = ratio * to_light + (sqrt(inside) - ratio * cosine) * under_cornea.xyz;
+                falling = ratio * light_way + (sqrt(inside) - ratio * cosine) * under_cornea.xyz;
                 let head_on = (1.0 - ratio) / (1.0 + ratio);
                 let_in = 1.0 - fresnel(head_on * head_on, cosine);
             }
         }
         let facing = dot(diffuse_normal, falling);
-        var lambert = max(facing, 0.0);
+        var lambert = max(facing, 0.0) * area.amount;
+        if (area.lambert >= 0.0 && under_cornea.w == 0.0 && draw.flags.x != 0u) {
+            lambert = area.lambert;
+        }
         if (under_cornea.w > 0.0) {
             lambert = lambert * let_in;
         }
-        let mirror_lambert = max(dot(normal, to_light), 0.0);
-        let half_vector = safe_normalize(to_light + view);
+        let mirror_lambert = max(dot(normal, light_way), 0.0);
+        let half_vector = safe_normalize(light_way + view);
         // a `:fibres` strand (ADR-813): Karis's three paths and his scattered light, all of it
         // under the hair's own shadow
         if ((draw.flags.y & 512u) != 0u) {
@@ -4335,11 +5017,6 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         // image's size, so only its cone and range window are kept
         var specular = 0.0;
         if (light.shadow.w != 0u) {
-            var spread_out = 1.0;
-            if (light.shadow.x != 0u) {
-                let toward = light.position.xyz - world;
-                spread_out = max(dot(toward, toward), 1e-4);
-            }
             shaping[slot] = seen * arriving * spread_out;
         } else {
             specular = fresnel(f0, dot(view, half_vector)) * specular_lobes(dot(normal, half_vector), reflection_turn) * mirror_lambert * specular_kept;
@@ -4352,26 +5029,27 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         var scattered_here = vec3<f32>(0.0);
         if (scatters) {
             scattered_here = diffuse;
-            diffuse = diffuse + skin_through(light, world, surface_normal, to_light, hair_through);
+            diffuse = diffuse + skin_through(light, world, surface_normal, light_way, hair_through) * area.amount;
         } else if (draw.flags.x == 0u || (draw.flags.x == 6u && under_cornea.w == 0.0)) {
             // the CPU's: the light under the skin in place of Lambert's; toward the terminator
             // what the scattering moved takes the light's shadow looked up just off the skin
             // (`mesh::SCATTER_LIFT`), clear of the body's own shadow there but not of a hand's or
             // an arm's (ADR-815: unshadowed, the red wrap shone in a cast shadow). Each colour at
             // its own normal's facing where a skin's diffuse is split by colour (ADR-863)
+            // (a shaped light's from the way it comes from on the whole, as much as it gives, ADR-896)
             let facings = channel_facings(diffuse_normal, falling);
-            let lamberts = max(facings, vec3<f32>(0.0));
+            let lamberts = max(facings, vec3<f32>(0.0)) * area.amount;
             diffuse = lamberts * seen;
             var lifted = seen;
             if (light.shadow.z > 0u && facing < 0.3) {
                 lifted = contact * shadow_visibility(light, world + surface_normal * (SCATTER_LIFT * 1000.0 * draw.skin.x * region.y), surface_normal, arrival.to_light, turn);
             }
             let scattered_seen = mix(lifted, seen, smoothstep(0.0, 0.3, facing));
-            let scattered = skin_diffuse_by_channel(facings, curvature * draw.skin.x * region.y);
+            let scattered = skin_diffuse_by_channel(facings, curvature * draw.skin.x * region.y) * area.amount;
             diffuse = diffuse + (scattered - lamberts) * scattered_seen;
             // (and what comes through it from behind, ADR-864: its own shadow is the light's way in)
             if (draw.flags.x == 0u) {
-                diffuse = diffuse + skin_through(light, world, surface_normal, to_light, hair_through);
+                diffuse = diffuse + skin_through(light, world, surface_normal, light_way, hair_through) * area.amount;
             }
         }
         var lit = base * diffuse + vec3<f32>(specular * seen);
@@ -4392,7 +5070,9 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // renderer folds the BRDF's 1/π into the light (a matte surface is base · light · cos,
             // `specular_lobe` normalised (n + 8) / 8), so a radiometric BRDF is π times its own
             let looking = clamp(dot(normal, view), 1e-4, 1.0);
-            let sheen = sheen_distribution(draw.strand.w, dot(normal, half_vector)) * sheen_visibility(mirror_lambert, looking) * mirror_lambert;
+            // (a shaped light's from the way it comes from on the whole, as much as it gives: no
+            // fit of Charlie's lobe is used, ADR-896)
+            let sheen = sheen_distribution(draw.strand.w, dot(normal, half_vector)) * sheen_visibility(mirror_lambert, looking) * mirror_lambert * area.amount;
             lit = lit * sheen_kept + draw.strand.rgb * (3.14159265 * sheen * seen);
         }
         out = out + light.color.rgb * arriving * lit;
@@ -4431,6 +5111,32 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     if (draw.flags.x != 0u && marches && scene.screen_shade.y > 0.0) {
         reflection_open = screen_blocked(world, reflected, REFLECTION_REACH, surface_normal, view);
     }
+    // what the scene itself shows along the reflection (`:ssr`, ADR-897): the ray marched once
+    // through the camera's depth, for every layer smooth enough to take it, and where it lands
+    // read from the last frame's light seen through the last frame's camera. How sure it is falls
+    // off toward the view's edge and the last picture's, toward the reach's end, and as the ray
+    // turns back toward the eye (what the camera sees of a surface faces it, and a ray coming back
+    // meets the backs of things, which no depth view holds)
+    var screen_sure = 0.0;
+    var screen_unit = vec2<f32>(0.0);
+    var screen_travelled = 0.0;
+    var screen_span = 0.0;
+    let screen_cutoff = scene.ssr.x;
+    if (scene.ssr.w > 0.5 && min(roughnesses.x, min(roughnesses.y, select(9.0, roughnesses.z, coat.x > 0.0))) < screen_cutoff) {
+        let noise = select(0.0, turn / 6.28318531, scene.temporal.z > 0.5);
+        let hit = ssr_trace(world, reflected, surface_normal, view, noise);
+        if (hit.found > 0.0) {
+            let previous = scene.ssr_previous * vec4<f32>(hit.place, 1.0);
+            if (previous.w > 1e-6) {
+                screen_unit = vec2<f32>(previous.x / previous.w * 0.5 + 0.5, 0.5 - previous.y / previous.w * 0.5);
+                let toward_eye = 1.0 - smoothstep(0.25, 0.75, dot(reflected, view));
+                let within_reach = 1.0 - smoothstep(0.8, 1.0, hit.travelled / max(scene.ssr.y, 1e-6));
+                screen_sure = hit.found * ssr_edge(screen_unit) * toward_eye * within_reach;
+                screen_travelled = hit.travelled;
+                screen_span = pixel_span(hit.place, safe_normalize(scene.eye.xyz - hit.place));
+            }
+        }
+    }
     for (var layer = 0u; layer < 3u; layer = layer + 1u) {
         let weight = weights[layer];
         if (weight <= 0.0) {
@@ -4443,19 +5149,50 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let roughness = roughnesses[layer];
         let reflectance = reflectances[layer];
         let lobe = lobe_exponent(roughness);
-        let open = weight * kept * reflection_open * specular_occlusion(normal_dot_view, occlusion, roughness);
+        let lobe_open = weight * kept * specular_occlusion(normal_dot_view, occlusion, roughness);
+        let open = lobe_open * reflection_open;
         let fit = environment_brdf(roughness, normal_dot_view);
-        let surrounding = open * (reflectance * fit.x + min(50.0 * reflectance, 1.0) * fit.y);
-        out = out + ambient_radiance(here, reflected, lobe, roughness) * surrounding;
-        let mirrored = open * fresnel(reflectance, normal_dot_view);
-        let spread = lobe_spread(lobe, reflection_turn);
+        var reflected_light = ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * reflection_open;
+        // (the scene's own light where the ray found it, ADR-897, in the environment's place by how
+        // sure it is and how far under the cutoff this layer's roughness lies; read as wide as the
+        // lobe's cone is where it lands, from the level whose texel spans it. The same Fresnel, fit
+        // and occlusion as the environment's, so nothing is reflected twice)
+        if (screen_sure > 0.0) {
+            let smooth_enough = 1.0 - smoothstep(0.5 * screen_cutoff, screen_cutoff, roughness);
+            if (smooth_enough > 0.0) {
+                let cone = screen_travelled * lobe_spread(lobe, 0.0);
+                let level = log2(max(2.0 * cone / max(screen_span, 1e-6), 1.0));
+                let seen_there = ssr_light_at(screen_unit, level);
+                let covered = clamp(seen_there.a, 0.0, 1.0);
+                let colour = seen_there.rgb / max(seen_there.a, 1e-4);
+                reflected_light = mix(reflected_light, colour, screen_sure * smooth_enough * covered);
+            }
+        }
+        let surrounding = lobe_open * (reflectance * fit.x + min(50.0 * reflectance, 1.0) * fit.y);
+        out = out + reflected_light * surrounding;
+        // the shaped lights and emitters (ADR-896): the GGX lobe of this layer's roughness, widened
+        // by the pixel's footprint as the environment's reflection is (ADR-894), integrated over
+        // each one's polygon by the fit, clipped to the horizon; its magnitude and Fresnel share
+        // the fit's second table's, Schlick's F90 the lights' own `min(50 F0, 1)`
+        // (read only where there is a shape to reflect: the fit's eight reads a layer are not free)
+        if (emitter_count == 0u) {
+            continue;
+        }
+        let fitted = footprint_roughness(max(roughness, 0.04), reflection_turn);
+        let inverse = ltc_entry(0u, fitted, normal_dot_view);
+        let amounts = ltc_entry(1u, fitted, normal_dot_view);
+        let mirrored = open * (reflectance * amounts.x + (min(50.0 * reflectance, 1.0) - reflectance) * amounts.y);
+        let across = ltc_across(normal, view);
+        let beside = cross(normal, across);
         for (var index = 0u; index < emitter_count; index = index + 1u) {
             let emitter = scene.emitters[index];
             if (shown >= 11u && index == 0u) {
-                // (the first emitter in the first lobe, as numbers: `mesh_lit` draws `shown_shadow`)
+                // (the first emitter in the first lobe, as numbers: `mesh_lit` draws `shown_shadow`;
+                // the share of the lobe on it, the lobe's spread and its reach as ADR-795's box)
+                let spread = lobe_spread(lobe, reflection_turn);
                 let toward_it = max(-dot(reflected, emitter.facing.xyz), 1e-4);
                 let height_over = dot(world - emitter.centre.xyz, emitter.facing.xyz);
-                shown_shadow = emitter_coverage(emitter, world, reflected, spread);
+                shown_shadow = ltc_integral(emitter_polygon(emitter, world), world, across, beside, normal, inverse);
                 if (shown == 12u) {
                     shown_shadow = spread;
                 } else if (shown == 13u) {
@@ -4474,7 +5211,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             if (left <= 0.0) {
                 continue;
             }
-            var covered = emitter_coverage(emitter, world, reflected, spread);
+            var covered = ltc_integral(emitter_polygon(emitter, world), world, across, beside, normal, inverse);
             if (shown == 15u) {
                 // (… and with every emitter filling the lobe: its coverage left out)
                 covered = 1.0;
@@ -4544,6 +5281,165 @@ fn hair_mask(texel: vec4<f32>, fragment: VertexOut) -> u32 {
     return mask;
 }
 
+"#,
+    fog_wgsl!(),
+    r#"
+// ADR-900 (`fog.rs`): the light pass's settings, last frame's scattered light (its history) and
+// this frame's, which the integration (`FOG_SRC`) reads. Only `cs_fog_light` reads them; the
+// colour pass reads the integrated grid (`fog_volume`)
+@group(1) @binding(1) var<uniform> fog: FogU;
+@group(1) @binding(2) var<storage, read> fog_history: array<vec4<f32>>;
+@group(1) @binding(3) var<storage, read_write> fog_scattering: array<vec4<f32>>;
+
+// Henyey and Greenstein's phase: the share of a light's scattered light a steradian sends off at
+// `cosine` to the way it travelled, for anisotropy `anisotropy` (0 even, toward 1 forward)
+fn fog_phase(cosine: f32, anisotropy: f32) -> f32 {
+    let squared = anisotropy * anisotropy;
+    let denominator = max(1.0 + squared - 2.0 * anisotropy * cosine, 1e-4);
+    return (1.0 - squared) / (4.0 * 3.14159265 * denominator * sqrt(denominator));
+}
+
+// a froxel of last frame's scattered light, clamped into the grid
+fn fog_history_texel(at: vec3<i32>) -> vec4<f32> {
+    let size = vec3<i32>(fog.grid.xyz);
+    let clamped = clamp(at, vec3<i32>(0), size - vec3<i32>(1));
+    return fog_history[u32((clamped.z * size.y + clamped.y) * size.x + clamped.x)];
+}
+
+// last frame's scattered light at `world`, trilinear between its froxels' middles, through last
+// frame's grid; w below 0 where that grid did not hold the point
+fn fog_history_at(world: vec3<f32>) -> vec4<f32> {
+    let clip = fog.previous_view_proj * vec4<f32>(world, 1.0);
+    if (!(clip.w > 1e-6)) {
+        return vec4<f32>(-1.0);
+    }
+    let unit = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    let slices = f32(fog.grid.z);
+    let slice = fog_place_of(dot(fog.previous_forward.xyz, world) + fog.previous_forward.w, fog.previous_depths, slices);
+    if (any(unit < vec2<f32>(0.0)) || any(unit > vec2<f32>(1.0)) || slice > slices) {
+        return vec4<f32>(-1.0);
+    }
+    let place = vec3<f32>(unit * vec2<f32>(fog.grid.xy), slice) - vec3<f32>(0.5);
+    let corner = floor(place);
+    let blend = place - corner;
+    let base = vec3<i32>(corner);
+    var result = vec4<f32>(0.0);
+    for (var corner_index = 0u; corner_index < 8u; corner_index = corner_index + 1u) {
+        let offset = vec3<u32>(corner_index & 1u, (corner_index >> 1u) & 1u, (corner_index >> 2u) & 1u);
+        let shares = select(vec3<f32>(1.0) - blend, blend, offset == vec3<u32>(1u));
+        result = result + fog_history_texel(base + vec3<i32>(offset)) * (shares.x * shares.y * shares.z);
+    }
+    return result;
+}
+
+// ADR-900: the fog's light pass, before the colour pass: each froxel's light scattered toward the
+// eye a metre, from every scene light by the phase through its shadow maps (a cascade, a cube's
+// face or a spot's map, 3 × 3 filtered, as a surface reads them: what draws the shafts), and from
+// the ambient light where it stands (its mean radiance, the phase taken as even for light from
+// everywhere), times the density's scattering share, plus the medium's glow; and its density,
+// the extinction. With a history (`:temporal`), each lit at a point moved through its froxel
+// frame by frame, blended into last frame's at the same place in the world
+@compute @workgroup_size(4, 4, 4)
+fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = fog.grid.xyz;
+    if (any(id >= size)) {
+        return;
+    }
+    let unit = (vec2<f32>(id.xy) + fog.jitter.xy) / vec2<f32>(size.xy);
+    let world = fog_world(unit, fog_depth_of(f32(id.z) + fog.jitter.z));
+    let density = fog_density(world);
+    // (from the eye toward the point)
+    let way = safe_normalize(fog_ray(unit).way);
+    var arriving = vec3<f32>(0.0);
+    let count = u32(scene.params.y);
+    for (var slot = 0u; slot < count; slot = slot + 1u) {
+        let light = scene.lights[slot];
+        let arrival = light_arrival(light, world);
+        if (arrival.amount <= 0.0) {
+            continue;
+        }
+        var visibility = 1.0;
+        if (light.shadow.z > 0u) {
+            visibility = shadow_sample(light_view(light, world), world);
+        }
+        // (the light travels along −to_light and leaves toward the eye along −way)
+        arriving = arriving + light.color.rgb * (arrival.amount * visibility * fog_phase(dot(arrival.to_light, way), fog.medium.y));
+    }
+    // the ambient light's mean radiance: its SH's first coefficient (the probes' or the
+    // environment's where they light the point), else the sky's and the ground's halves
+    let here = ambient_here(world, vec3<f32>(0.0, 1.0, 0.0));
+    var ambient_mean = (scene.sky.rgb + scene.ground.rgb) * 0.5;
+    if (here.harmonic) {
+        ambient_mean = max(here.sh[0].rgb * 0.28209479, vec3<f32>(0.0));
+    }
+    let glow = fog.emission.rgb * (density / max(fog.medium.x, 1e-9));
+    var froxel = vec4<f32>(density * fog.albedo.rgb * (arriving + ambient_mean) + glow, density);
+    if (fog.grid.w == 1u) {
+        let before = fog_history_at(world);
+        if (before.w >= 0.0) {
+            froxel = mix(before, froxel, fog.jitter.w);
+        }
+    }
+    fog_scattering[(id.z * size.y + id.y) * size.x + id.x] = froxel;
+}
+
+// ADR-900: a texel of the fog's grid at slice boundary `boundary` (each slice's far depth one
+// past its index; 0, the eye, where nothing lies in front), its column and row held to the grid
+fn fog_texel(column: i32, row: i32, boundary: i32) -> vec4<f32> {
+    if (boundary <= 0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let size = vec3<i32>(scene.fog_grid.xyz);
+    let at = vec3<i32>(clamp(column, 0, size.x - 1), clamp(row, 0, size.y - 1), min(boundary, size.z) - 1);
+    return fog_volume[u32((at.z * size.y + at.y) * size.x + at.x)];
+}
+
+// the fog before a point at `unit` across the picture (0 … 1, y down) and `depth` metres ahead
+// of the eye: the light it scatters toward the eye (rgb, unexposed) and the share of the point's
+// light it lets through (a), trilinear between the grid's columns, rows and slice boundaries, so
+// neither a slice nor a froxel shows as a step; past the grid's far depth, the whole grid's.
+// Without `:fog`: nothing scattered, all let through
+fn fog_before(unit: vec2<f32>, depth: f32) -> vec4<f32> {
+    if (scene.fog_grid.w == 0u) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let place = unit * vec2<f32>(scene.fog_grid.xy) - vec2<f32>(0.5);
+    let corner = floor(place);
+    let across = place - corner;
+    let base = vec2<i32>(corner);
+    let slices = f32(scene.fog_grid.z);
+    let slice = clamp(fog_place_of(depth, scene.fog_depths, slices), 0.0, slices);
+    let nearer = floor(slice);
+    let deeper = slice - nearer;
+    var result = vec4<f32>(0.0);
+    for (var step = 0; step < 2; step = step + 1) {
+        let boundary = i32(nearer) + step;
+        let top = mix(fog_texel(base.x, base.y, boundary), fog_texel(base.x + 1, base.y, boundary), across.x);
+        let bottom = mix(fog_texel(base.x, base.y + 1, boundary), fog_texel(base.x + 1, base.y + 1, boundary), across.x);
+        result = result + mix(top, bottom, across.y) * select(1.0 - deeper, deeper, step == 1);
+    }
+    return result;
+}
+
+// … before the world point `world`, where the camera sees it
+fn fog_before_point(world: vec3<f32>) -> vec4<f32> {
+    if (scene.fog_grid.w == 0u) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let clip = scene.view_proj * vec4<f32>(world, 1.0);
+    if (!(clip.w > 1e-6)) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let unit = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    return fog_before(unit, dot(scene.fog_forward.xyz, world) + scene.fog_forward.w);
+}
+
+// light `lit` (exposed) seen through `air` (`fog_before`): dimmed by the share let through, and
+// the light the fog scatters toward the eye added, exposed as every light is
+fn fogged(lit: vec3<f32>, air: vec4<f32>) -> vec3<f32> {
+    return lit * air.a + exposed(air.rgb);
+}
+
 struct MeshFragment {
     @location(0) color: vec4<f32>,
     // the samples it covers: all of them, but a `:hair` surface's coverage of its `SAMPLES`
@@ -4560,11 +5456,11 @@ fn fs_mesh(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragm
 fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     // every texture sampled before any branch (uniform control flow); a missing one is a
     // white or flat-normal pixel bound in its place
-    let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
-    let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
-    let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);
+    let base_texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
+    let normal_texel = straight(textureSampleBias(normal_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 8u) != 0u);
+    let occlusion_texel = straight(textureSampleBias(occlusion_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 32u) != 0u);
     // the detail tile at its own repeats, so its mip level follows them (the CPU's `detail_lod`)
-    let detail_texel = straight(textureSample(detail_texture, texture_sampler, detail_uv(fragment)), (draw.flags.y & 128u) != 0u);
+    let detail_texel = straight(textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w), (draw.flags.y & 128u) != 0u);
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     // a skin's regions (ADR-826, texture bit 2048): its roughness; its thickness, which scales the
     // scatter (thin skin, ears and nostrils, glows; the body's 0.7 is the material's own); the detail
@@ -4572,7 +5468,7 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     // body's 0.3 is the material's)
     if ((draw.flags.y & 2048u) != 0u) {
         // (un-premultiplied: its alpha is the oil, bit 4096)
-        let regions = straight(textureSample(regions_texture, texture_sampler, fragment.uv), (draw.flags.y & 4096u) != 0u);
+        let regions = straight(textureSampleBias(regions_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 4096u) != 0u);
         region = vec4<f32>(regions.x, max(1.0 + (0.7 - regions.y) * 1.5, 0.0), regions.z * 2.0, regions.w / 0.3);
     }
     // the texture's footprint at this pixel, for an eye's second read (taken before any branch)
@@ -4610,7 +5506,12 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     // everything is; no light, shadow, occlusion or reflection
     if ((draw.flags.y & 65536u) != 0u) {
         var unlit: MeshFragment;
-        unlit.color = vec4<f32>(exposed(srgb_to_linear(texel.rgb) * draw.color.rgb) * alpha, alpha);
+        // (seen through the fog before it, ADR-900, unless a term is drawn alone)
+        var air = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        if (u32(scene.picture.w) == 0u) {
+            air = fog_before_point(fragment.world);
+        }
+        unlit.color = vec4<f32>(fogged(exposed(srgb_to_linear(texel.rgb) * draw.color.rgb), air) * alpha, alpha);
         unlit.mask = mask;
         return unlit;
     }
@@ -4636,7 +5537,8 @@ fn fs_mesh_scattered(fragment: VertexOut, @builtin(front_facing) front: bool) ->
 fn scattered_fragment(fragment: VertexOut, front: bool) -> ScatteredFragment {
     let drawn = mesh_fragment(fragment, front);
     let coverage = drawn.color.a;
-    return ScatteredFragment(drawn.color, vec4<f32>(exposed(scattering), scattering_reach) * coverage, drawn.mask);
+    // (dimmed by the fog before it as its light is, ADR-900: the fog's own light is in that)
+    return ScatteredFragment(drawn.color, vec4<f32>(exposed(scattering) * fog_through, scattering_reach) * coverage, drawn.mask);
 }
 
 // ADR-884: how far this fragment moved on the picture since last frame, in pixels (x right, y
@@ -4680,6 +5582,68 @@ struct ScatteredMovingFragment {
 fn fs_mesh_scattered_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> ScatteredMovingFragment {
     let drawn = scattered_fragment(fragment, front);
     return ScatteredMovingFragment(drawn.color, drawn.scattering, motion(fragment), drawn.mask);
+}
+
+// ADR-893: the scene's `:environment` drawn where nothing of the scene is (its `:background`), by
+// a pass of its own before the colour pass, in place of that pass's clear: one triangle over the
+// picture, each corner the points the camera, jittered as `view_proj` is, sees there at two depths
+// (the inverse is affine across the picture, so they interpolate exactly). Every draw after it
+// covers it as it covered the clear
+struct BackdropOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) near: vec4<f32>,
+    @location(1) far: vec4<f32>,
+};
+
+@vertex
+fn vs_backdrop(@builtin(vertex_index) index: u32) -> BackdropOut {
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - vec2<f32>(1.0);
+    var out: BackdropOut;
+    out.clip = vec4<f32>(corner, 0.0, 1.0);
+    out.near = scene.environment_unproject * vec4<f32>(corner, 0.0, 1.0);
+    out.far = scene.environment_unproject * vec4<f32>(corner, 0.5, 1.0);
+    return out;
+}
+
+// the world's unit way the pixel looks along (from the eye for a perspective camera, along the
+// view for an orthographic one)
+fn backdrop_way(fragment: BackdropOut) -> vec3<f32> {
+    return safe_normalize(fragment.far.xyz / fragment.far.w - fragment.near.xyz / fragment.near.w);
+}
+
+// the light it shows: the environment along that way, prefiltered to `:background`'s roughness,
+// exposed as every surface's light is (the finish pass tones both alike), opaque; seen at
+// `pixel` through the whole of the fog's grid (ADR-900)
+fn backdrop_light(way: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
+    let light = exposed(environment_radiance(way, scene.environment_backdrop.x));
+    return vec4<f32>(fogged(light, fog_before(pixel / scene.picture.xy, 1e30)), 1.0);
+}
+
+@fragment
+fn fs_backdrop(fragment: BackdropOut) -> @location(0) vec4<f32> {
+    return backdrop_light(backdrop_way(fragment), fragment.clip.xy);
+}
+
+// in a scene with `:temporal` (ADR-884), beside its light its motion: a point infinitely far
+// along the way moves with the camera's turn alone (last frame's camera takes the way as a
+// direction, w 0). Its distances are 0, nothing drawn: the resolve takes this motion where no
+// surface is in a pixel's 3 × 3 and tests no depth for it
+struct BackdropMoving {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec4<f32>,
+};
+
+@fragment
+fn fs_backdrop_moving(fragment: BackdropOut) -> BackdropMoving {
+    let way = backdrop_way(fragment);
+    let before = scene.previous_view_proj * vec4<f32>(way, 0.0);
+    var moved = vec2<f32>(0.0);
+    if (before.w > 1e-6) {
+        let size = scene.picture.xy;
+        let was = vec2<f32>((before.x / before.w * 0.5 + 0.5) * size.x, (0.5 - before.y / before.w * 0.5) * size.y);
+        moved = fragment.clip.xy - scene.temporal.xy - was;
+    }
+    return BackdropMoving(backdrop_light(way, fragment.clip.xy), vec4<f32>(moved, 0.0, 0.0));
 }
 
 // `fs_mesh`'s colour from its textures, its coverage decided: no `discard` anywhere in it, so
@@ -4832,7 +5796,9 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     if (draw.flags.x == 6u && draw.eye_centres[0].w > 0.0) {
         let seen = eye_seen(fragment.eye_centre, fragment.eye_axis, fragment.eye_up, fragment.world, view, fragment.uv, normal, curvature, max(length(world_dx), length(world_dy)));
         if (seen.through) {
-            let under = straight(textureSampleGrad(base_texture, texture_sampler, seen.uv, uv_dx, uv_dy), (draw.flags.y & 2u) != 0u);
+            // (its footprint as fine as the picture's pixel, drawn smaller, ADR-901)
+            let finer = exp2(scene.temporal.w);
+            let under = straight(textureSampleGrad(base_texture, texture_sampler, seen.uv, uv_dx * finer, uv_dy * finer), (draw.flags.y & 2u) != 0u);
             let under_texel = select(vec4<f32>(1.0), under, (draw.flags.y & 1u) != 0u);
             base = srgb_to_linear(under_texel.rgb) * draw.color.rgb * (1.0 - seen.pupil) * (1.0 - 0.85 * seen.ruff) * seen.limbus;
             normal = seen.normal;
@@ -4853,6 +5819,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // (a fold of its expression closes it as its map's occlusion does, ADR-874)
     let occlusion_mapped = select(1.0, occlusion_texel.r, (draw.flags.y & 16u) != 0u) * fold_open;
     let occlusion = occlusion_mapped * ambient_occlusion(fragment.world, surface_normal);
+    occlusion_of_map = occlusion_mapped;
     // the map alone, as the shadow of the lights with no shadow map (ADR-871, bit 262144)
     let unshadowed = select(1.0, occlusion_mapped, (draw.flags.y & 262144u) != 0u);
     // a soft shadow's taps turned by the pixel's noise, the CPU painter's at the same pixel
@@ -4881,6 +5848,14 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     } else if (shown >= 10u && shown <= 13u) {
         lit = untone(srgb_to_linear(vec3<f32>(shown_shadow)));
     }
+    // ADR-900: seen through the fog before it (a hair's and a fibre's alike, each at its own
+    // point), unless a term is drawn alone
+    var air = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if (shown == 0u) {
+        air = fog_before_point(fragment.world);
+    }
+    fog_through = air.a;
+    lit = fogged(lit, air);
     // a see-through draw (ADR-842: `:see-through`, `DrawU::material.z` on any surface but
     // `:fibres`): opaque, its colour mixed by the share toward what was drawn behind it at this
     // pixel before the see-through draws (never another of them: the colour pass is split), both
@@ -4902,7 +5877,8 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     if (draw.flags.x == 3u && shown == 0u && see_through <= 0.0) {
         let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea, unshadowed);
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
-        return vec4<f32>(exposed(diffuse_alone * alpha + reflected), alpha);
+        // (through the fog as the rest: its light let through whole, the fog's over its coverage)
+        return vec4<f32>(exposed(diffuse_alone * alpha + reflected) * air.a + exposed(air.rgb) * alpha, alpha);
     }
     return vec4<f32>(lit * alpha, alpha);
 }
@@ -4915,7 +5891,7 @@ struct HairDepth {
 // `fs_mesh` decides them, written to depth alone, before the colour pass
 @fragment
 fn fs_hair_depth(fragment: VertexOut) -> HairDepth {
-    let texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
+    let texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
     let mask = hair_mask(select(vec4<f32>(1.0), texel, (draw.flags.y & 1u) != 0u), fragment);
     if (mask == 0u) {
         discard;
@@ -4933,10 +5909,10 @@ fn fs_hair_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @lo
 
 // `fs_hair_front`'s work, for it and `fs_hair_front_scattered`
 fn hair_front(fragment: VertexOut, front: bool) -> vec4<f32> {
-    let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
-    let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
-    let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);
-    let detail_texel = straight(textureSample(detail_texture, texture_sampler, detail_uv(fragment)), (draw.flags.y & 128u) != 0u);
+    let base_texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
+    let normal_texel = straight(textureSampleBias(normal_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 8u) != 0u);
+    let occlusion_texel = straight(textureSampleBias(occlusion_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 32u) != 0u);
+    let detail_texel = straight(textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w), (draw.flags.y & 128u) != 0u);
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);
@@ -5047,10 +6023,10 @@ fn fs_fibre_front_moving(fragment: VertexOut, @builtin(front_facing) front: bool
 
 // `fs_fibre_front`'s work, for it and `fs_fibre_front_moving`
 fn fibre_front(fragment: VertexOut, front: bool) -> vec4<f32> {
-    let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
-    let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
-    let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);
-    let detail_texel = straight(textureSample(detail_texture, texture_sampler, detail_uv(fragment)), (draw.flags.y & 128u) != 0u);
+    let base_texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
+    let normal_texel = straight(textureSampleBias(normal_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 8u) != 0u);
+    let occlusion_texel = straight(textureSampleBias(occlusion_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 32u) != 0u);
+    let detail_texel = straight(textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w), (draw.flags.y & 128u) != 0u);
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);

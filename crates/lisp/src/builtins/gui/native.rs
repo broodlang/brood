@@ -1587,6 +1587,200 @@ fn settings_map<const COUNT: usize>(
     Ok(Some(read))
 }
 
+/// A scene's `:depth-of-field {:focus f :aperture n :sensor mm :blades n}` read (ADR-902,
+/// `mesh::DepthOfField`): absent, nil or false is none; `true` and `{}` the defaults. `:focus` is a
+/// distance in metres along the camera's axis, a point `[x y z]` in the world or `:auto` (what the
+/// middle of the picture shows); `:aperture` an f-number 0.7 … 64; `:sensor` the sensor's width in
+/// millimetres 1 … 100; `:blades` 0 (a round aperture) or a whole number 3 … 16. Anything else is
+/// refused (`Err` naming the key and what it takes): a lens read wrongly would blur the picture
+/// wrongly without a word.
+fn depth_of_field_spec(
+    heap: &Heap,
+    num: &dyn Fn(Value) -> f32,
+    given: Option<Value>,
+) -> Result<Option<crate::host::gui::mesh::DepthOfField>, String> {
+    use crate::host::gui::mesh::{DepthOfField, Focus};
+    const SHAPE: &str = "{:focus metres|[x y z]|:auto :aperture f-number :sensor mm :blades n}";
+    let settings = match given {
+        None | Some(Value::Nil) | Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => return Ok(Some(DepthOfField::default())),
+        Some(Value::Map(settings)) => settings,
+        Some(other) => {
+            return Err(format!(
+                ":depth-of-field is {SHAPE} or true, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
+    let is_number = |candidate: &Value| {
+        matches!(
+            candidate,
+            Value::Int(_) | Value::Float(_) | Value::Ratio(_) | Value::Decimal(_)
+        )
+    };
+    // (a number in `low … top`, or why not)
+    let number = |key: &str, item: Value, low: f32, top: f32| -> Result<f32, String> {
+        if is_number(&item) && num(item).is_finite() && (low..=top).contains(&num(item)) {
+            return Ok(num(item));
+        }
+        Err(format!(
+            ":depth-of-field's :{key} is a number {low} … {top}, not {}",
+            crate::syntax::printer::print(heap, item)
+        ))
+    };
+    let mut lens = DepthOfField::default();
+    for (item_key, item) in heap.map_entries(settings) {
+        let name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        match name {
+            "focus" => {
+                let wrong = || {
+                    format!(
+                        ":depth-of-field's :focus is metres 0.01 … 100000, a point [x y z] or \
+                         :auto, not {}",
+                        crate::syntax::printer::print(heap, item)
+                    )
+                };
+                lens.focus = match item {
+                    Value::Keyword(symbol) if value::symbol_name_ref(symbol) == "auto" => {
+                        Focus::Auto
+                    }
+                    Value::Vector(id) => {
+                        let items = heap.vector(id);
+                        if items.len() != 3
+                            || !items
+                                .iter()
+                                .all(|item| is_number(item) && num(*item).is_finite())
+                        {
+                            return Err(wrong());
+                        }
+                        Focus::Point([num(items[0]), num(items[1]), num(items[2])])
+                    }
+                    _ if is_number(&item)
+                        && num(item).is_finite()
+                        && (0.01..=100000.0).contains(&num(item)) =>
+                    {
+                        Focus::Distance(num(item))
+                    }
+                    _ => return Err(wrong()),
+                };
+            }
+            // (f/0.7, the fastest lens made, to f/64)
+            "aperture" => lens.aperture = number(name, item, 0.7, 64.0)?,
+            "sensor" => lens.sensor = number(name, item, 1.0, 100.0)?,
+            "blades" => {
+                let blades = number(name, item, 0.0, 16.0)?;
+                if blades.fract() != 0.0 || (1.0..3.0).contains(&blades) {
+                    return Err(format!(
+                        ":depth-of-field's :blades is 0 (round) or a whole number 3 … 16, not {}",
+                        crate::syntax::printer::print(heap, item)
+                    ));
+                }
+                lens.blades = blades as u32;
+            }
+            _ => {
+                return Err(format!(
+                    ":depth-of-field has no {}; it takes :focus :aperture :sensor :blades",
+                    crate::syntax::printer::print(heap, item_key)
+                ));
+            }
+        }
+    }
+    Ok(Some(lens))
+}
+
+/// A scene's `:fog {:density d :albedo [r g b] :anisotropy g :height metres :falloff f
+/// :emission [r g b]}` read (ADR-900, `mesh::Fog`): absent, nil or false is none; `true` and `{}`
+/// the light haze of `Fog::default`; each key in its range, the colours three numbers each.
+/// Anything else is refused (`Err` naming the key and what it takes): a medium read wrongly would
+/// fog a room wrongly without a word.
+fn fog_spec(
+    heap: &Heap,
+    num: &dyn Fn(Value) -> f32,
+    given: Option<Value>,
+) -> Result<Option<crate::host::gui::mesh::Fog>, String> {
+    use crate::host::gui::mesh::Fog;
+    const SHAPE: &str = "{:density d :albedo [r g b] :anisotropy g :height metres :falloff f \
+                         :emission [r g b]}";
+    let settings = match given {
+        None | Some(Value::Nil) | Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => return Ok(Some(Fog::default())),
+        Some(Value::Map(settings)) => settings,
+        Some(other) => {
+            return Err(format!(
+                ":fog is {SHAPE} or true, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
+    let is_number = |candidate: &Value| {
+        matches!(
+            candidate,
+            Value::Int(_) | Value::Float(_) | Value::Ratio(_) | Value::Decimal(_)
+        )
+    };
+    // (a number in `low … top`, or why not)
+    let number = |key: &str, item: Value, low: f32, top: f32| -> Result<f32, String> {
+        if is_number(&item) && num(item).is_finite() && (low..=top).contains(&num(item)) {
+            return Ok(num(item));
+        }
+        Err(format!(
+            ":fog's :{key} is a number {low} … {top}, not {}",
+            crate::syntax::printer::print(heap, item)
+        ))
+    };
+    // (three numbers each in `low … top`, or why not)
+    let colour = |key: &str, item: Value, low: f32, top: f32| -> Result<[f32; 3], String> {
+        let wrong = || {
+            format!(
+                ":fog's :{key} is [r g b], each a number {low} … {top}, not {}",
+                crate::syntax::printer::print(heap, item)
+            )
+        };
+        let Value::Vector(id) = item else {
+            return Err(wrong());
+        };
+        let items = heap.vector(id);
+        if items.len() != 3
+            || !items.iter().all(|channel| {
+                is_number(channel)
+                    && num(*channel).is_finite()
+                    && (low..=top).contains(&num(*channel))
+            })
+        {
+            return Err(wrong());
+        }
+        Ok([num(items[0]), num(items[1]), num(items[2])])
+    };
+    let mut fog = Fog::default();
+    for (item_key, item) in heap.map_entries(settings) {
+        let name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        match name {
+            // (up to ten per metre: a tenth of a metre's sight)
+            "density" => fog.density = number(name, item, 0.0, 10.0)?,
+            "albedo" => fog.albedo = colour(name, item, 0.0, 1.0)?,
+            // (short of ±1, where the phase is a single direction)
+            "anisotropy" => fog.anisotropy = number(name, item, -0.95, 0.95)?,
+            "height" => fog.height = number(name, item, -10000.0, 10000.0)?,
+            "falloff" => fog.falloff = number(name, item, 0.0, 100.0)?,
+            "emission" => fog.emission = colour(name, item, 0.0, 1000.0)?,
+            _ => {
+                return Err(format!(
+                    ":fog has no {}; it takes :density :albedo :anisotropy :height :falloff \
+                     :emission",
+                    crate::syntax::printer::print(heap, item_key)
+                ));
+            }
+        }
+    }
+    Ok(Some(fog))
+}
+
 /// A scene's `:probes {:origin [x y z] :spacing [sx sy sz] :counts [nx ny nz] :sh numbers :bias m
 /// :reach [x0 y0 z0 x1 y1 z1]}` read (ADR-861): `:sh` is nx·ny·nz × 27 numbers (each probe's
 /// nine coefficients in `:ambient-sh`'s order, `r g b` each), a vector or little-endian f32
@@ -1833,11 +2027,12 @@ fn probes_spec(
 type EnvironmentTexels = ([u8; 32], u32, u32, std::sync::Arc<[f32]>);
 static LAST_ENVIRONMENT: std::sync::Mutex<Option<EnvironmentTexels>> = std::sync::Mutex::new(None);
 
-/// A scene's `:environment {:width w :height h :rgb bytes :intensity i :rotation radians}` read
-/// (ADR-892): an equirectangular map `width` a power of two 16 … 2048 wide and half as high,
-/// `:rgb` its texels as little-endian f32 bytes, three a texel, row by row from straight up,
-/// each finite and 0 or more; `:intensity` (1) scales it and `:rotation` (0) turns it about the
-/// vertical. Absent or nil: none. Anything malformed is refused, naming the key and what it
+/// A scene's `:environment {:width w :height h :rgb bytes :intensity i :rotation radians
+/// :background roughness}` read (ADR-892): an equirectangular map `width` a power of two 16 …
+/// 2048 wide and half as high, `:rgb` its texels as little-endian f32 bytes, three a texel, row
+/// by row from straight up, each finite and 0 or more; `:intensity` (1) scales it and `:rotation`
+/// (0) turns it about the vertical; `:background` (ADR-893; absent or nil: not drawn) draws it
+/// where nothing is, prefiltered to that roughness 0 … 1. Absent or nil: none. Anything malformed is refused, naming the key and what it
 /// takes: a map read wrongly would light the whole scene wrongly without a word.
 fn environment_spec(
     heap: &Heap,
@@ -1845,7 +2040,8 @@ fn environment_spec(
     num: &dyn Fn(Value) -> f32,
 ) -> Result<Option<crate::host::gui::mesh::Environment>, String> {
     use crate::host::gui::mesh::{Environment, MAX_ENVIRONMENT_WIDTH, MIN_ENVIRONMENT_WIDTH};
-    const SHAPE: &str = "{:width w :height h :rgb f32-bytes :intensity i :rotation radians}";
+    const SHAPE: &str =
+        "{:width w :height h :rgb f32-bytes :intensity i :rotation radians :background roughness}";
     let settings = match given {
         None | Some(Value::Nil) => return Ok(None),
         Some(Value::Map(settings)) => settings,
@@ -1861,9 +2057,19 @@ fn environment_spec(
             Value::Keyword(symbol) => value::symbol_name_ref(symbol),
             _ => "",
         };
-        if !["width", "height", "rgb", "intensity", "rotation"].contains(&name) {
+        if ![
+            "width",
+            "height",
+            "rgb",
+            "intensity",
+            "rotation",
+            "background",
+        ]
+        .contains(&name)
+        {
             return Err(format!(
-                ":environment has no {}; it takes :width :height :rgb :intensity :rotation",
+                ":environment has no {}; it takes :width :height :rgb :intensity :rotation \
+                 :background",
                 crate::syntax::printer::print(heap, item_key)
             ));
         }
@@ -1937,6 +2143,17 @@ fn environment_spec(
     };
     let intensity = number("intensity", 1.0, 0.0, 1.0e6, "a number 0 … 1000000")?;
     let rotation = number("rotation", 0.0, -1.0e3, 1.0e3, "an angle in radians")?;
+    // (drawn where nothing is, ADR-893: the roughness it is prefiltered to; nil as absent)
+    let background = match get("background") {
+        None | Some(Value::Nil) => None,
+        Some(_) => Some(number(
+            "background",
+            0.0,
+            0.0,
+            1.0,
+            "a roughness 0 … 1 it is drawn at where nothing is (0 the map itself)",
+        )?),
+    };
     let digest = blob.digest();
     let mut last = LAST_ENVIRONMENT
         .lock()
@@ -1976,6 +2193,7 @@ fn environment_spec(
         digest,
         intensity,
         rotation,
+        background,
     }))
 }
 
@@ -2000,7 +2218,8 @@ const MAX_ACCUMULATE: i64 = 256;
 /// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:subsurface true` (a skin's
 /// diffuse light scattered across the screen by the skin profile, ADR-870 — off by default;
 /// refused unless true or false), `:temporal true` (the picture resolved over time by each
-/// surface's motion, ADR-884 — off by default; refused unless true or false), `:palettes`
+/// surface's motion, ADR-884 — off by default) or `:temporal {:scale s}` (drawn at s of its size,
+/// 0.5 … 1, and rebuilt whole over time, ADR-901; refused when malformed), `:palettes`
 /// (joint matrices, 16 numbers each: a vector of numbers or f32 bytes per skeleton) and `:draws [{:mesh h :model [16] :palette i
 /// :morphs [[target weight] …] :material {…} :loose {:palette j :amount a}} …]` (`:loose`: a `:deform`
 /// draw's soft skin drawn toward palette j by its softness × a, ADR-812). Colours and light are linear. A key of the
@@ -2019,7 +2238,7 @@ fn scene_spec(
     use crate::host::gui::mesh::{
         AmbientOcclusion, Bloom, ContactShadows, DEFAULT_OCCLUSION_RADIUS, Draw, Gtao,
         LocalExposure, Loose, MAX_DETAIL_SCALE, MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER,
-        Material, SPECULAR_TO_F0, Scene, Surface,
+        Material, SPECULAR_TO_F0, Scene, Ssgi, Ssr, Surface,
     };
     let Value::Map(map) = spec else {
         return Ok(None);
@@ -2530,6 +2749,18 @@ fn scene_spec(
                 ));
             }
         };
+        // whether its strands are kept out of the scene's `:keep-off` capsules (ADR-890 as
+        // amended): only a draw that says so, so a head's hair is and her lashes are not
+        material.keep_off = match get(material_map, "keep-off") {
+            None | Some(Value::Nil) | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(other) => {
+                return Err(format!(
+                    "a material's :keep-off is true or false, not {}",
+                    crate::syntax::printer::print(heap, other)
+                ));
+            }
+        };
         material.fibre_shadow_keep = match get(material_map, "shadow-keep") {
             None => crate::host::gui::mesh::DEFAULT_FIBRE_SHADOW_KEEP,
             Some(item) if is_number(item) && (0.0..=1.0).contains(&num(item)) => num(item),
@@ -2772,17 +3003,21 @@ fn scene_spec(
             ));
         }
     };
-    // `:temporal true`: the picture resolved over time by each surface's motion (ADR-884)
-    let temporal = match get(map, "temporal") {
-        None | Some(Value::Nil) => false,
-        Some(Value::Bool(on)) => on,
-        Some(given) => {
-            return Err(format!(
-                ":temporal is true or false, not {}",
-                crate::syntax::printer::print(heap, given)
-            ));
-        }
-    };
+    // `:temporal true`: the picture resolved over time by each surface's motion (ADR-884); or
+    // `:temporal {:scale s}`, drawn at s of its width and height and rebuilt whole over time
+    // (ADR-901: 0.5 … 1, 1 for `true` and `{}`). Refused when malformed
+    let temporal_scale = settings_map(
+        heap,
+        num,
+        get(map, "temporal"),
+        "temporal",
+        &[("scale", 0.5, 1.0)],
+        [1.0],
+        "{:scale s}",
+    )?
+    .map(|[scale]| scale);
+    let temporal = temporal_scale.is_some();
+    let temporal_scale = temporal_scale.unwrap_or(1.0);
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
     let ambient_sh = match get(map, "ambient-sh") {
@@ -2872,6 +3107,71 @@ fn scene_spec(
         "{:reach metres}",
     )?
     .map(|[reach]| ContactShadows { reach });
+    // `:ssr {:roughness-cutoff r :reach metres :steps n}` (or `true` for the defaults): what a
+    // glossy surface reflects of the scene itself, marched through the camera's depth and read
+    // from the last frame's light (ADR-897, `mesh::Ssr`); none without it. Refused when malformed
+    let ssr = settings_map(
+        heap,
+        num,
+        get(map, "ssr"),
+        "ssr",
+        // a lobe this rough or rougher reflects none of the screen; ten centimetres … twenty
+        // metres along the ray; four … 128 steps along it
+        &[
+            ("roughness-cutoff", 0.05, 1.0),
+            ("reach", 0.1, 20.0),
+            ("steps", 4.0, 128.0),
+        ],
+        {
+            let defaults = Ssr::default();
+            [
+                defaults.roughness_cutoff,
+                defaults.reach,
+                defaults.steps as f32,
+            ]
+        },
+        "{:roughness-cutoff r :reach metres :steps n}",
+    )?
+    .map(|[roughness_cutoff, reach, steps]| {
+        if steps.fract() != 0.0 {
+            return Err(format!(
+                ":ssr's :steps is a whole number 4 … 128, not {steps}"
+            ));
+        }
+        Ok(Ssr {
+            roughness_cutoff,
+            reach,
+            steps: steps as u32,
+        })
+    })
+    .transpose()?;
+    // `:ssgi {:radius metres :strength 0 … 1}` (or `true` for the defaults): the light the
+    // scene's surfaces on screen throw onto each other, gathered round each point through the
+    // camera's depth from the last frame's light (ADR-898, `mesh::Ssgi`); none without it.
+    // Refused when malformed
+    let ssgi = settings_map(
+        heap,
+        num,
+        get(map, "ssgi"),
+        "ssgi",
+        // five centimetres … five metres round a point; the share of the replacement made
+        &[("radius", 0.05, 5.0), ("strength", 0.0, 1.0)],
+        {
+            let defaults = Ssgi::default();
+            [defaults.radius, defaults.strength]
+        },
+        "{:radius metres :strength s}",
+    )?
+    .map(|[radius, strength]| Ssgi { radius, strength });
+    // `:fog {:density d :albedo [r g b] :anisotropy g :height m :falloff f :emission [r g b]}`
+    // (or `true` for a light haze): the air's participating medium, lit by every light through
+    // its shadows and read by every surface at its depth (ADR-900, `mesh::Fog`); none without it.
+    // Refused when malformed
+    let fog = fog_spec(heap, num, get(map, "fog"))?;
+    // `:depth-of-field {:focus metres|[x y z]|:auto :aperture f-number :sensor mm :blades n}` (or
+    // `true` for the defaults): a thin lens's blur of what lies off its focus (ADR-902,
+    // `mesh::DepthOfField`); none without it. Refused when malformed
+    let depth_of_field = depth_of_field_spec(heap, num, get(map, "depth-of-field"))?;
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3111,9 +3411,14 @@ fn scene_spec(
         accumulate,
         subsurface,
         temporal,
+        temporal_scale,
         ambient_occlusion,
         gtao,
         contact_shadows,
+        ssr,
+        ssgi,
+        fog,
+        depth_of_field,
         keep_off,
         emitters,
         background,
@@ -3728,15 +4033,18 @@ fn lights_spec(
 /// map of `:resolution` (texels, 16 … 4096), `:bias` and `:normal-bias` (texels, 0 or more),
 /// `:softness` (metres, 0 or more: the radius its edge is filtered over at the receiver; with
 /// a `:size` or `:angle`, the most its penumbra grows to),
-/// for a directional light `:extent` (metres, above 0) and `:center [x y z]`, for a spot or
-/// point light `:near` (metres, above 0).
+/// for a directional light `:extent` (metres, above 0) and `:center [x y z]`, or (ADR-899)
+/// `:cascades` (1 … `MAX_CASCADES` maps along the camera's view, not with `:extent` or
+/// `:center`), `:split` (0 … 1, where they are cut, with cascades) and `:distance` (metres, above
+/// 0: how far from the camera they reach), for a spot or point light `:near` (metres, above 0).
 fn light_spec(
     heap: &Heap,
     given: Value,
     num: &dyn Fn(Value) -> f32,
 ) -> Result<crate::host::gui::mesh::Light, String> {
     use crate::host::gui::mesh::{
-        EmitterShape, Light, LightKind, LightShape, MAX_SHADOW_SIDE, MIN_SHADOW_SIDE, Shadow,
+        EmitterShape, Light, LightKind, LightShape, MAX_CASCADES, MAX_SHADOW_SIDE, MIN_SHADOW_SIDE,
+        Shadow,
     };
     let shown = |value: Value| crate::syntax::printer::print(heap, value);
     let Value::Map(map) = given else {
@@ -3947,6 +4255,34 @@ fn light_spec(
                                     shadow.center = Some(triple("center", setting)?)
                                 }
                                 ("near", false) => shadow.near = positive("near", setting)?,
+                                ("cascades", true) => {
+                                    shadow.cascades = match setting {
+                                        Value::Int(count)
+                                            if (1..=i64::from(MAX_CASCADES)).contains(&count) =>
+                                        {
+                                            count as u32
+                                        }
+                                        _ => {
+                                            return Err(format!(
+                                                ":shadow :cascades is a whole number, 1 … {MAX_CASCADES}, not {}",
+                                                shown(setting)
+                                            ));
+                                        }
+                                    }
+                                }
+                                ("split", true) => {
+                                    shadow.split = number(setting)
+                                        .filter(|split| (0.0..=1.0).contains(split))
+                                        .ok_or_else(|| {
+                                            format!(
+                                                ":shadow :split is 0 (even slices) … 1 (logarithmic), not {}",
+                                                shown(setting)
+                                            )
+                                        })?
+                                }
+                                ("distance", true) => {
+                                    shadow.distance = Some(positive("distance", setting)?)
+                                }
                                 ("softness", _) => {
                                     shadow.softness = number(setting)
                                         .filter(|amount| *amount >= 0.0 && amount.is_finite())
@@ -3962,13 +4298,31 @@ fn light_spec(
                                         "{name}'s :shadow has no {}; it takes :resolution :bias :normal-bias :softness {}",
                                         shown(option),
                                         if directional {
-                                            ":extent :center"
+                                            ":extent :center :cascades :split :distance"
                                         } else {
                                             ":near"
                                         }
                                     ));
                                 }
                             }
+                        }
+                        // (ADR-899: cascades follow the camera, a fixed box does not; one map
+                        // takes no slices)
+                        if shadow.cascades > 1
+                            && (shadow.extent.is_some() || shadow.center.is_some())
+                        {
+                            return Err(
+                                ":shadow :cascades follow the camera and take no :extent or :center (a fixed box): drop one"
+                                    .to_string(),
+                            );
+                        }
+                        let sliced = heap.map_get(options, value::kw("split")).is_some()
+                            || heap.map_get(options, value::kw("distance")).is_some();
+                        if shadow.cascades == 1 && sliced {
+                            return Err(
+                                ":shadow :split and :distance cut :cascades; give :cascades 2 … 4"
+                                    .to_string(),
+                            );
                         }
                         Some(shadow)
                     }
@@ -4562,8 +4916,8 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
 
 /// `(%gui-windows)` — the ids of the open windows, oldest first.
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
-/// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887), and
-/// `:scenes` timed.
+/// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887),
+/// `:environment` (ADR-895), and `:scenes` timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -4580,6 +4934,10 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
                 Value::float(sample.contacts_us / 1000.0),
             ),
             (value::kw("fibres"), Value::float(sample.fibres_us / 1000.0)),
+            (
+                value::kw("environment"),
+                Value::float(sample.environment_us / 1000.0),
+            ),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
     }
@@ -5820,22 +6178,42 @@ mod gui_scene_light_tests {
         assert!(error.contains(":subsurface is true or false"), "{error}");
     }
 
-    // ADR-884: `:temporal true` resolves the picture over time; off without it
+    // ADR-884: `:temporal true` resolves the picture over time; off without it. ADR-901:
+    // `:temporal {:scale s}` draws it at s of its size (0.5 … 1), 1 by default
     #[test]
-    fn a_scenes_temporal_is_true_or_false_and_anything_else_is_refused() {
-        assert!(!scene_keyed("[]", "{}", "").expect("a scene").temporal);
-        assert!(
-            scene_keyed("[]", "{}", ":temporal true")
-                .expect("a scene")
-                .temporal
-        );
+    fn a_scenes_temporal_is_true_false_or_its_scale_and_anything_else_is_refused() {
+        let plain = scene_keyed("[]", "{}", "").expect("a scene");
+        assert!(!plain.temporal);
+        assert_eq!(plain.temporal_scale, 1.0);
+        let on = scene_keyed("[]", "{}", ":temporal true").expect("a scene");
+        assert!(on.temporal);
+        assert_eq!(on.temporal_scale, 1.0);
         assert!(
             !scene_keyed("[]", "{}", ":temporal false")
                 .expect("a scene")
                 .temporal
         );
+        let scaled = scene_keyed("[]", "{}", ":temporal {:scale 0.5}").expect("a scene");
+        assert!(scaled.temporal);
+        assert_eq!(scaled.temporal_scale, 0.5);
+        let defaults = scene_keyed("[]", "{}", ":temporal {}").expect("a scene");
+        assert!(defaults.temporal);
+        assert_eq!(defaults.temporal_scale, 1.0);
         let error = scene_keyed("[]", "{}", ":temporal 0.9").expect_err("refused");
-        assert!(error.contains(":temporal is true or false"), "{error}");
+        assert!(error.contains(":temporal is {:scale s} or true"), "{error}");
+        for wrong in [
+            ":temporal {:scale 0.4}",
+            ":temporal {:scale 1.5}",
+            ":temporal {:scale :half}",
+        ] {
+            let error = scene_keyed("[]", "{}", wrong).expect_err("refused");
+            assert!(
+                error.contains(":temporal's :scale is a number 0.5 … 1"),
+                "{wrong}: {error}"
+            );
+        }
+        let error = scene_keyed("[]", "{}", ":temporal {:size 0.5}").expect_err("refused");
+        assert!(error.contains(":temporal has no :size"), "{error}");
     }
 
     // ADR-869: `:accumulate n` draws a still n times; 1 without it; refused unless 1 … 256
@@ -5976,6 +6354,16 @@ mod gui_scene_light_tests {
         assert!((given.draws[0].material.fibre_cut[3] - 0.6).abs() < 1e-6);
         let plain = scene_with("[]", "{:surface :fibres}").expect("a scene");
         assert_eq!(plain.draws[0].material.strand_lod, 0.0);
+        // `:keep-off` (ADR-890 as amended): a draw's own word, off unless given
+        assert!(!plain.draws[0].material.keep_off);
+        assert!(
+            scene_with("[]", "{:surface :fibres :keep-off true}")
+                .expect("a scene")
+                .draws[0]
+                .material
+                .keep_off
+        );
+        assert!(scene_with("[]", "{:surface :fibres :keep-off 3}").is_err());
         let pixels =
             scene_with("[]", "{:surface :fibres :strand-lod 2.5}").expect("a width in pixels");
         assert_eq!(pixels.draws[0].material.strand_lod, 2.5);
@@ -6176,6 +6564,67 @@ mod gui_scene_light_tests {
         assert_eq!(
             skin.draws[0].material.lobes(),
             crate::host::gui::mesh::SKIN_LOBES
+        );
+    }
+
+    #[test]
+    fn a_suns_cascades_are_read_and_malformed_ones_refused_with_why() {
+        // ADR-899
+        let scene = lights(
+            "[{:direction [-1 -1 0] :shadow {:cascades 4 :split 0.5 :distance 60 :resolution 2048}}
+              {:direction [0 -1 0] :shadow true}]",
+        )
+        .expect("a scene");
+        let cut = scene.lights[0].shadow.as_ref().unwrap();
+        assert_eq!(
+            (cut.cascades, cut.split, cut.distance),
+            (4, 0.5, Some(60.0))
+        );
+        assert_eq!(scene.lights[0].shadow_views(), 4);
+        let plain = scene.lights[1].shadow.as_ref().unwrap();
+        assert_eq!(
+            (plain.cascades, plain.split, plain.distance),
+            (1, crate::host::gui::mesh::DEFAULT_CASCADE_SPLIT, None)
+        );
+        let refused = |result: Result<Scene, String>, why: &str| {
+            let error = result.expect_err(why);
+            assert!(
+                error.contains("%gui-draw") && error.contains(why),
+                "{error:?} does not say {why:?}"
+            );
+        };
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 5}}]"),
+            ":shadow :cascades is a whole number, 1 … 4, not 5",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 2.0}}]"),
+            ":shadow :cascades is a whole number",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 3 :split 1.5}}]"),
+            ":shadow :split is 0 (even slices) … 1 (logarithmic), not 1.5",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 3 :distance 0}}]"),
+            ":distance",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 3 :extent 4}}]"),
+            ":shadow :cascades follow the camera and take no :extent or :center",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:split 0.5}}]"),
+            ":shadow :split and :distance cut :cascades",
+        );
+        refused(
+            lights("[{:position [0 1 0] :shadow {:cascades 2}}]"),
+            "has no :cascades",
+        );
+        // a sun's four cascades of 4096 are counted as four maps against the limit
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 4 :resolution 4096}}]"),
+            "the shadow maps need 67108864 texels together (4 maps of 4096²)",
         );
     }
 
@@ -7062,6 +7511,221 @@ mod gui_scene_light_tests {
     }
 
     #[test]
+    fn ssr_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-897: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range, the steps whole; anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::Ssr;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").ssr, None);
+        assert_eq!(keyed(":ssr false").expect("a scene").ssr, None);
+        let defaults = Ssr {
+            roughness_cutoff: 0.4,
+            reach: 4.0,
+            steps: 32,
+        };
+        assert_eq!(keyed(":ssr true").expect("a scene").ssr, Some(defaults));
+        assert_eq!(keyed(":ssr {}").expect("a scene").ssr, Some(defaults));
+        assert_eq!(
+            keyed(":ssr {:roughness-cutoff 0.3 :reach 2 :steps 48}")
+                .expect("a scene")
+                .ssr,
+            Some(Ssr {
+                roughness_cutoff: 0.3,
+                reach: 2.0,
+                steps: 48,
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":ssr {:radius 2}",
+                "has no :radius; it takes :roughness-cutoff :reach :steps",
+            ),
+            (
+                ":ssr {:roughness-cutoff 0}",
+                ":roughness-cutoff is a number 0.05 … 1",
+            ),
+            (":ssr {:reach 50}", ":reach is a number 0.1 … 20"),
+            (":ssr {:steps 2}", ":steps is a number 4 … 128"),
+            (":ssr {:steps 10.5}", ":steps is a whole number 4 … 128"),
+            (
+                ":ssr 4",
+                ":ssr is {:roughness-cutoff r :reach metres :steps n} or true",
+            ),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn ssgi_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-898: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range; anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::Ssgi;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").ssgi, None);
+        assert_eq!(keyed(":ssgi false").expect("a scene").ssgi, None);
+        let defaults = Ssgi {
+            radius: 1.0,
+            strength: 1.0,
+        };
+        assert_eq!(keyed(":ssgi true").expect("a scene").ssgi, Some(defaults));
+        assert_eq!(keyed(":ssgi {}").expect("a scene").ssgi, Some(defaults));
+        assert_eq!(
+            keyed(":ssgi {:radius 0.5 :strength 0.7}")
+                .expect("a scene")
+                .ssgi,
+            Some(Ssgi {
+                radius: 0.5,
+                strength: 0.7,
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":ssgi {:reach 2}",
+                "has no :reach; it takes :radius :strength",
+            ),
+            (":ssgi {:radius 0}", ":radius is a number 0.05 … 5"),
+            (":ssgi {:strength 1.5}", ":strength is a number 0 … 1"),
+            (":ssgi 4", ":ssgi is {:radius metres :strength s} or true"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn depth_of_field_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-902: absent, nil or false is none; `true` and `{}` the defaults; the focus a
+        // distance, a point or :auto; each number in its range, the blades 0 or whole 3 … 16;
+        // anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::{DepthOfField, Focus};
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").depth_of_field, None);
+        assert_eq!(
+            keyed(":depth-of-field false")
+                .expect("a scene")
+                .depth_of_field,
+            None
+        );
+        assert_eq!(
+            keyed(":depth-of-field true").expect("a scene").depth_of_field,
+            Some(DepthOfField::default())
+        );
+        assert_eq!(
+            keyed(":depth-of-field {}").expect("a scene").depth_of_field,
+            Some(DepthOfField::default())
+        );
+        assert_eq!(
+            keyed(":depth-of-field {:focus 2.5 :aperture 1.4 :sensor 24 :blades 6}")
+                .expect("a scene")
+                .depth_of_field,
+            Some(DepthOfField {
+                focus: Focus::Distance(2.5),
+                aperture: 1.4,
+                sensor: 24.0,
+                blades: 6,
+            })
+        );
+        assert_eq!(
+            keyed(":depth-of-field {:focus [0 1.6 -2]}")
+                .expect("a scene")
+                .depth_of_field
+                .map(|lens| lens.focus),
+            Some(Focus::Point([0.0, 1.6, -2.0]))
+        );
+        assert_eq!(
+            keyed(":depth-of-field {:focus :auto :blades 0}")
+                .expect("a scene")
+                .depth_of_field
+                .map(|lens| (lens.focus, lens.blades)),
+            Some((Focus::Auto, 0))
+        );
+        for (malformed, says) in [
+            (
+                ":depth-of-field {:iso 100}",
+                "has no :iso; it takes :focus :aperture :sensor :blades",
+            ),
+            (":depth-of-field {:focus 0}", ":focus is metres"),
+            (":depth-of-field {:focus [0 1]}", ":focus is metres"),
+            (":depth-of-field {:focus :near}", ":focus is metres"),
+            (
+                ":depth-of-field {:aperture 0.5}",
+                ":aperture is a number 0.7 … 64",
+            ),
+            (":depth-of-field {:sensor 0}", ":sensor is a number 1 … 100"),
+            (":depth-of-field {:blades 2}", ":blades is 0 (round)"),
+            (":depth-of-field {:blades 5.5}", ":blades is 0 (round)"),
+            (":depth-of-field {:blades 17}", ":blades is a number 0 … 16"),
+            (":depth-of-field 2", ":depth-of-field is {:focus"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn fog_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-900: absent, nil or false is none; `true` and `{}` the light haze; each key in its
+        // range, the colours three numbers; anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::Fog;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").fog, None);
+        assert_eq!(keyed(":fog nil").expect("a scene").fog, None);
+        assert_eq!(keyed(":fog false").expect("a scene").fog, None);
+        assert_eq!(
+            keyed(":fog true").expect("a scene").fog,
+            Some(Fog::default())
+        );
+        assert_eq!(keyed(":fog {}").expect("a scene").fog, Some(Fog::default()));
+        assert_eq!(
+            keyed(
+                ":fog {:density 0.3 :albedo [0.9 0.8 0.7] :anisotropy -0.4 :height 1.5 \
+                 :falloff 2 :emission [0 0.5 1]}"
+            )
+            .expect("a scene")
+            .fog,
+            Some(Fog {
+                density: 0.3,
+                albedo: [0.9, 0.8, 0.7],
+                anisotropy: -0.4,
+                height: 1.5,
+                falloff: 2.0,
+                emission: [0.0, 0.5, 1.0],
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":fog {:thickness 2}",
+                "has no :thickness; it takes :density :albedo :anisotropy :height :falloff :emission",
+            ),
+            (":fog {:density -1}", ":density is a number 0 … 10"),
+            (":fog {:density 11}", ":density is a number 0 … 10"),
+            (
+                ":fog {:anisotropy 1}",
+                ":anisotropy is a number -0.95 … 0.95",
+            ),
+            (":fog {:falloff -0.5}", ":falloff is a number 0 … 100"),
+            (
+                ":fog {:albedo [1 1]}",
+                ":albedo is [r g b], each a number 0 … 1",
+            ),
+            (
+                ":fog {:albedo [1 1 2]}",
+                ":albedo is [r g b], each a number 0 … 1",
+            ),
+            (
+                ":fog {:emission 3}",
+                ":emission is [r g b], each a number 0 … 1000",
+            ),
+            (":fog 4", ":fog is {:density d :albedo [r g b]"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
     fn local_exposure_is_read_with_its_defaults_and_refused_when_malformed() {
         // ADR-857: absent, nil or false is none; `true` and `{}` the defaults; each key in its
         // range; a key it does not take, a number out of range or not a number, or another shape,
@@ -7219,6 +7883,17 @@ mod gui_scene_light_tests {
             std::sync::Arc::ptr_eq(&read.radiance, &turned.radiance),
             "the same bytes are read once"
         );
+        // ADR-893: drawn where nothing is only when asked, at the roughness given
+        assert_eq!((read.background, turned.background), (None, None));
+        for (given, wanted) in [("0", Some(0.0)), ("0.25", Some(0.25)), ("nil", None)] {
+            let shown = keyed(&format!(
+                ":environment {{:width 16 :height 8 :rgb {bytes} :background {given}}}"
+            ))
+            .expect("a scene")
+            .environment
+            .expect("its environment");
+            assert_eq!(shown.background, wanted, ":background {given}");
+        }
         assert_eq!(keyed("").expect("a scene").environment, None);
         assert_eq!(
             keyed(":environment nil").expect("a scene").environment,
@@ -7273,6 +7948,16 @@ mod gui_scene_light_tests {
             (
                 ":environment true".to_string(),
                 ":environment is {:width w :height h :rgb f32-bytes".to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {bytes} :background 1.5}}"),
+                ":background is a roughness 0 … 1 it is drawn at where nothing is (0 the map \
+                 itself), not 1.5"
+                    .to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {bytes} :background true}}"),
+                ":background is a roughness 0 … 1".to_string(),
             ),
         ] {
             let error = keyed(&malformed).expect_err(&malformed);

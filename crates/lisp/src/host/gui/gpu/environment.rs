@@ -377,11 +377,12 @@ struct EnvironmentMap {
 }
 
 impl EnvironmentMap {
-    /// Uploads `environment`'s texels and records the three passes that make it.
+    /// Uploads `environment`'s texels and records the three passes' dispatches that make it into
+    /// `pass`.
     fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        pass: &mut wgpu::ComputePass<'_>,
         pipelines: &EnvironmentPipelines,
         environment: &Environment,
     ) -> EnvironmentMap {
@@ -442,10 +443,6 @@ impl EnvironmentMap {
             ],
         });
         let slot = |level: u32| (u64::from(level) * UNIFORM_SLOT) as u32;
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("environment"),
-            timestamp_writes: None,
-        });
         pass.set_pipeline(&pipelines.shrink);
         for level in 1..chain_count {
             let side = width >> level;
@@ -488,13 +485,15 @@ impl EnvironmentMaps {
     }
 
     /// Makes every map `scenes` draw that the card has not (its passes recorded into `encoder`,
-    /// ahead of everything else this frame), and lets go of those none of them draws.
+    /// ahead of everything else this frame, timed by `timer` when it stamps the frame, ADR-895),
+    /// and lets go of those none of them draws.
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         scenes: &[std::sync::Arc<Scene>],
+        mut timer: Option<&mut super::scene_timer::SceneTimer>,
     ) {
         let drawn: Vec<&Environment> = scenes
             .iter()
@@ -505,14 +504,27 @@ impl EnvironmentMaps {
                 .iter()
                 .any(|environment| environment.digest == *digest)
         });
-        for environment in drawn {
-            if self.maps.contains_key(&environment.digest) {
-                continue;
-            }
-            let pipelines = self
-                .pipelines
-                .get_or_insert_with(|| EnvironmentPipelines::new(device));
-            let map = EnvironmentMap::new(device, queue, encoder, pipelines, environment);
+        let new: Vec<&Environment> = drawn
+            .into_iter()
+            .filter(|environment| !self.maps.contains_key(&environment.digest))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let pipelines = self
+            .pipelines
+            .get_or_insert_with(|| EnvironmentPipelines::new(device));
+        // (every new map's passes in one compute pass, its first and last stamped)
+        let stamps = timer.as_mut().and_then(|timer| timer.environment_stamps());
+        let timestamp_writes = stamps
+            .zip(timer.as_ref())
+            .map(|(pair, timer)| timer.compute_writes(pair));
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("environment"),
+            timestamp_writes,
+        });
+        for environment in new {
+            let map = EnvironmentMap::new(device, queue, &mut pass, pipelines, environment);
             self.maps.insert(environment.digest, map);
         }
     }
@@ -523,4 +535,125 @@ impl EnvironmentMaps {
             .and_then(|environment| self.maps.get(&environment.digest))
             .map_or(&self.none, |map| &map.prefiltered)
     }
+}
+
+/// ADR-893: the pass that draws a scene's environment where nothing of the scene is
+/// (`:environment`'s `:background`), `vs_backdrop` and `fs_backdrop` in the mesh shader: one
+/// triangle over the scene's multisampled light, in a render pass of its own ahead of the colour
+/// pass, which then loads what it drew in place of clearing to `:background`. Its own pass, and
+/// so its own two pipelines (the light alone; with `:temporal`, the light and its motion), rather
+/// than a draw inside the colour pass, which would want one for every set of targets that pass
+/// writes (the skin's scattering light, the motion). Made the first frame a scene draws one.
+pub(super) struct Backdrop {
+    still: wgpu::RenderPipeline,
+    moving: wgpu::RenderPipeline,
+}
+
+impl Backdrop {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        scene_layout: &wgpu::BindGroupLayout,
+        samples: u32,
+    ) -> Backdrop {
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene backdrop"),
+            bind_group_layouts: &[Some(scene_layout)],
+            immediate_size: 0,
+        });
+        let light = Some(wgpu::ColorTargetState {
+            format: super::scenes::LIGHT_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let motion = Some(wgpu::ColorTargetState {
+            format: super::temporal::VELOCITY_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let pipeline = |entry: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("scene backdrop"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_backdrop"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Backdrop {
+            still: pipeline("fs_backdrop", std::slice::from_ref(&light)),
+            moving: pipeline("fs_backdrop_moving", &[light.clone(), motion]),
+        }
+    }
+
+    /// Records the pass: the environment over the whole of `light` (and its motion into `motion`
+    /// with `:temporal`), the scene's group bound at `scene_offset`; `timestamp_writes` the
+    /// colour pass's start, which this pass now begins.
+    pub(super) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene_group: &wgpu::BindGroup,
+        scene_offset: u32,
+        light: &wgpu::TextureView,
+        motion: Option<&wgpu::TextureView>,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let attachment = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        let mut attachments = vec![attachment(light)];
+        if let Some(motion) = motion {
+            attachments.push(attachment(motion));
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene backdrop"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(if motion.is_some() {
+            &self.moving
+        } else {
+            &self.still
+        });
+        pass.set_bind_group(0, scene_group, &[scene_offset]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Whether `scene` draws its environment where nothing is (ADR-893): it has one with a
+/// `:background`, and a camera the backdrop's rays can be found from.
+pub(super) fn draws_backdrop(scene: &Scene) -> bool {
+    scene
+        .environment
+        .as_ref()
+        .is_some_and(|environment| environment.background.is_some())
+        && super::subsurface::inverse(&scene.view_proj).is_some()
 }

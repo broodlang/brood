@@ -40,8 +40,8 @@ const HAIR_PYRAMID_SIDE: u32 = HAIR_OPACITY_SIDE / 2;
 const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The `SceneU` uniform (each shadow view says where its map is kept, ADR-800, and where its hair
 /// can be, ADR-827; its `:keep-off` capsules last, ADR-890), padded to
-/// the dynamic-offset alignment.
-pub(super) const SCENE_BYTES: u64 = 6144;
+/// the dynamic-offset alignment (6400 since the fog's grid, ADR-900).
+pub(super) const SCENE_BYTES: u64 = 6400;
 /// The most `:keep-off` capsules a scene's strands are kept out of (ADR-890; `SceneU::keep_off`).
 pub(super) const KEEP_OFF_MOST: usize = crate::host::gui::mesh::KEEP_OFF_MOST;
 /// The `DrawU` uniform (560 bytes since a `:fibres` surface's dye, ADR-880; past the 512 it had
@@ -388,7 +388,10 @@ fn mesh_ring(mesh: &Mesh) -> Option<MeshRing> {
 
 /// What one scene renders into, at one size.
 pub(super) struct SceneTarget {
+    /// The size it is drawn at: its picture's, but under `:temporal {:scale s}` (ADR-901).
     size: (u32, u32),
+    /// Its picture's size: of `picture`, the seen light and what is made from it.
+    output: (u32, u32),
     /// Its light, multisampled (ADR-859), kept for the finish pass to read sample by sample.
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -426,6 +429,11 @@ pub(super) struct SceneTarget {
     subsurface: Option<super::subsurface::SubsurfaceTarget>,
     /// Its motion, histories and what it drew last frame (ADR-884), while it has `:temporal`.
     temporal: Option<super::temporal::TemporalTarget>,
+    /// Its last frame's light kept for its screen-space reflections (ADR-897), while it has
+    /// `:ssr` and the camera's depth view.
+    ssr: Option<super::ssr::SsrTarget>,
+    /// Its fog's froxels (ADR-900), while it has `:fog`, kept while its grid's size stays.
+    fog: Option<super::fog::FogTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -533,6 +541,9 @@ struct ShadowTarget {
     /// The ground-truth occlusion's grid (ADR-885), while the scene has `:gtao` and the camera's
     /// depth view.
     gtao: Option<super::gtao::GtaoTarget>,
+    /// The screen-space global illumination's grid (ADR-898), while the scene has `:ssgi` and the
+    /// camera's depth view.
+    ssgi: Option<super::ssgi::SsgiTarget>,
     /// What the maps were last drawn from (ADR-883): while the next frame's is the same, its
     /// shadow passes are skipped and these maps read as they are.
     drawn_from: std::cell::RefCell<Option<ShadowInputs>>,
@@ -548,6 +559,39 @@ struct ShadowInputs {
     palettes: Vec<std::sync::Arc<[f32]>>,
     draws: Vec<crate::host::gui::mesh::Draw>,
     meshes: Vec<Option<u64>>,
+}
+
+impl ShadowInputs {
+    /// Which of this frame's views look elsewhere than they did when the maps were drawn from
+    /// `before` (ADR-899): what must be drawn again, while every other map holds. `None` when
+    /// more than the views' matrices changed (a palette, a draw, a mesh, the plan's lights or
+    /// layout), when every view is drawn again.
+    fn views_moved(&self, before: &ShadowInputs) -> Option<Vec<bool>> {
+        let (now, then) = (&self.plan, &before.plan);
+        let laid_out_alike = now.lights == then.lights
+            && now.arrays == then.arrays
+            && now.occlusion == then.occlusion
+            && now.casters == then.casters
+            && now.beneath == then.beneath
+            && now.views.len() == then.views.len()
+            && now.views.iter().zip(&then.views).all(|(view, was)| {
+                view.map == was.map
+                    && view.resolution == was.resolution
+                    && view.casters_only == was.casters_only
+                    && view.beneath_only == was.beneath_only
+            });
+        (laid_out_alike
+            && self.palettes == before.palettes
+            && self.draws == before.draws
+            && self.meshes == before.meshes)
+            .then(|| {
+                now.views
+                    .iter()
+                    .zip(&then.views)
+                    .map(|(view, was)| view != was)
+                    .collect()
+            })
+    }
 }
 
 /// The hair's opacity pyramid (ADR-879, `HAIR_PYRAMID_SRC`): a layer a shadow view, each level
@@ -741,6 +785,9 @@ pub(super) struct MeshGpu {
     fibre_layout: wgpu::PipelineLayout,
     fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; 2]>,
     temporal_passes: Option<super::temporal::TemporalPasses>,
+    /// The pass that draws a scene's environment where nothing is (ADR-893), made the first
+    /// frame a scene has `:environment` with `:background`.
+    backdrop: Option<super::environment::Backdrop>,
     /// The local exposure's grid passes (ADR-857, ADR-860) and the bloom's (ADR-860), made the
     /// first frame a scene has the key, so a game without it never compiles them.
     local_passes: Option<LocalExposurePasses>,
@@ -814,9 +861,24 @@ pub(super) struct MeshGpu {
     /// and what `gtao_visibility` reads in a scene without it: one texel.
     gtao_pipelines: Option<super::gtao::GtaoPipelines>,
     no_gtao: wgpu::Buffer,
+    /// The screen-space reflections' passes (ADR-897), made the first frame a scene has `:ssr`,
+    /// and what `ssr_light` reads in a scene without it: one texel.
+    ssr_pipelines: Option<super::ssr::SsrPipelines>,
+    no_ssr: wgpu::Buffer,
+    /// The screen-space global illumination's passes (ADR-898), made the first frame a scene has
+    /// `:ssgi`, and what `ssgi_light` reads in a scene without it: one texel.
+    ssgi_pipelines: Option<super::ssgi::SsgiPipelines>,
+    no_ssgi: wgpu::Buffer,
+    /// The fog's light pass and integration (ADR-900), made the first frame a scene has `:fog`,
+    /// and what `fog_volume` reads in a scene without it: one texel.
+    fog_pipelines: Option<super::fog::FogPipelines>,
+    no_fog: wgpu::Buffer,
     /// The scenes' environments on the card (ADR-892), each prefiltered once, and what
     /// `environment_map` reads in a scene without one.
     environments: super::environment::EnvironmentMaps,
+    /// The fit the shaped lights are lit and the emitters reflected by (ADR-896,
+    /// `area_lights.rs`), written once.
+    area_light_table: wgpu::Buffer,
     /// `mesh::skin_table` as the colour passes read it (ADR-794): `Rgba32Float`, the CPU
     /// painter's own numbers.
     skin_table: wgpu::TextureView,
@@ -1434,6 +1496,53 @@ impl MeshGpu {
                 },
                 count: None,
             },
+            // the area lights' fit (ADR-896), read by index, for the same reason
+            wgpu::BindGroupLayoutEntry {
+                binding: 14,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            // the last frame's light the screen-space reflections read (ADR-897), by index, for
+            // the same reason
+            wgpu::BindGroupLayoutEntry {
+                binding: 15,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            // the screen-space global illumination's grid (ADR-898), by index, for the same
+            // reason (the fibres' group's seventh storage buffer of the stage's eight)
+            wgpu::BindGroupLayoutEntry {
+                binding: 16,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            // the fog's integrated froxel grid (ADR-900), by index, for the same reason (the
+            // fibres' group's eighth storage buffer of the stage's eight: its last)
+            wgpu::BindGroupLayoutEntry {
+                binding: 17,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         // the hair opacity pass's (ADR-827): the shadow passes' scene group, and the hair's
         // nearest depth it measures each fragment from
@@ -2010,6 +2119,7 @@ impl MeshGpu {
             fibre_layout,
             fibre_front_moving_pipelines: None,
             temporal_passes: None,
+            backdrop: None,
             mesh_module: module,
             mesh_layout: layout,
             subsurface_passes: None,
@@ -2049,6 +2159,22 @@ impl MeshGpu {
             no_behind,
             no_probes: buffer(device, "no probes", 9 * 16, wgpu::BufferUsages::STORAGE),
             gtao_pipelines: None,
+            ssr_pipelines: None,
+            no_ssr: buffer(
+                device,
+                "no screen-space reflections",
+                16,
+                wgpu::BufferUsages::STORAGE,
+            ),
+            fog_pipelines: None,
+            no_fog: buffer(device, "no fog", 16, wgpu::BufferUsages::STORAGE),
+            ssgi_pipelines: None,
+            no_ssgi: buffer(
+                device,
+                "no screen-space global illumination",
+                16,
+                wgpu::BufferUsages::STORAGE,
+            ),
             environments: super::environment::EnvironmentMaps::new(device),
             no_gtao: buffer(
                 device,
@@ -2056,6 +2182,7 @@ impl MeshGpu {
                 16,
                 wgpu::BufferUsages::STORAGE,
             ),
+            area_light_table: super::area_lights::table_buffer(device, queue),
             skin_table: skin_table_texture(device, queue),
             scene_buffer: buffer(device, "mesh scenes", SCENE_BYTES, uniforms),
             scene_capacity: SCENE_BYTES,
@@ -2276,17 +2403,18 @@ impl MeshGpu {
         device: &wgpu::Device,
         index: usize,
         size: (u32, u32),
+        output: (u32, u32),
         tex_layout: &wgpu::BindGroupLayout,
         smooth: &wgpu::Sampler,
     ) {
         if self
             .targets
             .get(index)
-            .is_some_and(|target| target.size == size)
+            .is_some_and(|target| target.size == size && target.output == output)
         {
             return;
         }
-        let texture = |label: &str, format, samples, usage| {
+        let texture = |label: &str, format, samples, usage, size: (u32, u32)| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -2311,6 +2439,7 @@ impl MeshGpu {
             LIGHT_FORMAT,
             self.samples,
             attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            size,
         );
         // (readable: the fibres' passes take its nearest sample, ADR-813)
         let depth = texture(
@@ -2318,12 +2447,15 @@ impl MeshGpu {
             DEPTH_FORMAT,
             self.samples,
             attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            size,
         );
+        // (at the picture's size, drawn smaller or not, ADR-901)
         let picture = texture(
             "scene picture",
             super::finish::PICTURE_FORMAT,
             1,
             attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            output,
         );
         let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene picture"),
@@ -2341,6 +2473,7 @@ impl MeshGpu {
         });
         let target = SceneTarget {
             size,
+            output,
             color,
             depth,
             picture,
@@ -2354,6 +2487,8 @@ impl MeshGpu {
             summed: None,
             subsurface: None,
             temporal: None,
+            ssr: None,
+            fog: None,
             local: None,
             bloom: None,
             probes: None,
@@ -2491,6 +2626,7 @@ impl MeshGpu {
             hair_pyramid,
             caster_pyramid: None,
             gtao: None,
+            ssgi: None,
         });
     }
 
@@ -2521,6 +2657,17 @@ impl MeshGpu {
         smooth: &wgpu::Sampler,
         round: u32,
     ) {
+        // each scene's picture's size, and the scene as it is drawn: under `:temporal {:scale s}`
+        // (ADR-901), in a frame that resolves it over time, its width and height s of the
+        // picture's, so every pass tied to the picture (the camera's depth view and what reads it,
+        // the colour pass, the fibres, the skin's scattering, the fog's froxels) runs at that size
+        // and the resolve rebuilds the picture's own (`temporal::TemporalPasses::encode`)
+        let outputs: Vec<(u32, u32)> = scenes.iter().map(|scene| scene.pixel_size()).collect();
+        let drawn_scenes: Vec<std::sync::Arc<Scene>> = scenes
+            .iter()
+            .map(|scene| drawn_smaller(scene, round))
+            .collect();
+        let scenes = &drawn_scenes[..];
         // every scene's uniform, every draw's, every palette: one buffer each, offsets apart
         let mut scene_bytes = Vec::new();
         let mut draw_bytes = Vec::new();
@@ -2532,6 +2679,8 @@ impl MeshGpu {
         // each scene's pressed vertices, all its `:deform` draws' (ADR-805): its posed buffer's size
         let mut pressed_totals: Vec<u32> = Vec::new();
         let mut shadow_plans: Vec<ShadowPlan> = Vec::new();
+        // each scene's fog grid, while it has `:fog` (ADR-900)
+        let mut fog_grids: Vec<Option<super::fog::FogGrid>> = Vec::new();
         let mut shadow_inputs: Vec<Option<ShadowInputs>> = Vec::new();
         // the draw a probe asked to read back (ADR-841), and where its posed vertices lie this frame
         let posed_asked =
@@ -2559,19 +2708,25 @@ impl MeshGpu {
             let kept = self
                 .targets
                 .get(scene_index)
-                .filter(|target| target.size == scene.pixel_size())
+                .filter(|target| {
+                    target.size == scene.pixel_size() && target.output == outputs[scene_index]
+                })
                 .and_then(|target| target.temporal.as_ref())
                 .filter(|_| temporal_now);
             let last = kept.and_then(|temporal| temporal.drawn.as_ref());
             let motion = temporal_now.then(|| {
                 let frame = kept.map_or(0, |temporal| temporal.frame);
-                let (step, turn) = super::temporal::jitter(frame);
+                // (drawn smaller, over more phases, ADR-901)
+                let phases =
+                    super::temporal::jitter_phases(drawn_scale(scene, outputs[scene_index]));
+                let (step, turn) = super::temporal::jitter(frame, phases);
                 super::temporal::SceneMotion {
                     previous_view_proj: last.map_or(scene.view_proj, |drawn| drawn.view_proj),
                     previous_eye: last.map_or(scene.eye, |drawn| drawn.eye),
                     step,
                     turn,
                     occlusion_turns: super::temporal::occlusion_turns(frame),
+                    texture_bias: drawn_scale(scene, outputs[scene_index]).log2(),
                 }
             });
             let world = scene.draws.iter().fold(None, |bounds, draw| {
@@ -2582,6 +2737,8 @@ impl MeshGpu {
                 union(bounds, more)
             });
             let shadows = shadow_plan(scene, world);
+            // its fog's froxel grid (ADR-900), as deep as its draws lie ahead
+            let fog_grid = super::fog::plan(scene, world);
             // what its shadow passes read (ADR-883): none to compare when a draw is pressed or
             // its flesh lags (their vertices come from passes of their own each frame)
             shadow_inputs.push(
@@ -2612,6 +2769,16 @@ impl MeshGpu {
                         .and_then(|mesh| draw_bounds(scene, draw, &mesh.bounds));
                     union(bounds, more)
                 });
+            // what its last frame left for its screen-space reflections (ADR-897): kept while its
+            // picture's size stays
+            let reflected = self
+                .targets
+                .get(scene_index)
+                .filter(|target| {
+                    target.size == scene.pixel_size() && target.output == outputs[scene_index]
+                })
+                .and_then(|target| target.ssr.as_ref())
+                .and_then(|ssr| ssr.held.get());
             scene_bytes.extend(scene_uniform(
                 scene,
                 &shadows,
@@ -2619,8 +2786,11 @@ impl MeshGpu {
                 hair,
                 round,
                 motion.as_ref(),
+                reflected,
+                fog_grid.as_ref(),
             ));
             shadow_plans.push(shadows);
+            fog_grids.push(fog_grid);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
             let mut palette_starts = Vec::with_capacity(scene.palettes.len());
@@ -3107,7 +3277,14 @@ impl MeshGpu {
             queue.write_buffer(&self.palette_buffer, 0, &palette_bytes);
         }
         for (index, scene) in scenes.iter().enumerate() {
-            self.target(device, index, scene.pixel_size(), tex_layout, smooth);
+            self.target(
+                device,
+                index,
+                scene.pixel_size(),
+                outputs[index],
+                tex_layout,
+                smooth,
+            );
             let shadows = &shadow_plans[index];
             self.shadow_target(device, index, shadows.arrays, shadows.views.len() as u32);
             // the casters' pyramid (ADR-837), at the casters' view's size while there is one
@@ -3141,6 +3318,23 @@ impl MeshGpu {
                     Some(side) if shadow.gtao.as_ref().is_some_and(|grid| grid.side == side) => {}
                     Some(side) => shadow.gtao = Some(super::gtao::GtaoTarget::new(device, side)),
                     None => shadow.gtao = None,
+                }
+            }
+            // the screen-space global illumination's grid (ADR-898), at the camera's depth view's
+            // size while the scene has `:ssgi`; its passes made the first time any scene has it
+            let ssgi_side = shadows
+                .occlusion
+                .filter(|_| scene.ssgi.is_some())
+                .and_then(|view| shadows.views.get(view as usize))
+                .map(|view| view.resolution);
+            if ssgi_side.is_some() && self.ssgi_pipelines.is_none() {
+                self.ssgi_pipelines = Some(super::ssgi::SsgiPipelines::new(device));
+            }
+            if let Some(shadow) = self.targets[index].shadow.as_mut() {
+                match ssgi_side {
+                    Some(side) if shadow.ssgi.as_ref().is_some_and(|grid| grid.side == side) => {}
+                    Some(side) => shadow.ssgi = Some(super::ssgi::SsgiTarget::new(device, side)),
+                    None => shadow.ssgi = None,
                 }
             }
             // its contact buffers (ADR-805): only while it presses any skin, so a scene without
@@ -3185,8 +3379,10 @@ impl MeshGpu {
                 }
             }
             // its fibre buffers (ADR-813): only for a scene that draws `:fibres`, so a scene without
-            // hair costs nothing for them
+            // hair costs nothing for them (at the size it is drawn at; what the picture's size
+            // follows, `output`, the seen light and what reads it, ADR-901)
             let size = scene.pixel_size();
+            let output = outputs[index];
             let target = &mut self.targets[index];
             if plans[index].iter().any(|draw| draw.fibres) {
                 if target
@@ -3230,12 +3426,20 @@ impl MeshGpu {
             // reads them, so a scene without costs nothing for them (and their passes are made the
             // first time any scene has one)
             // (and with `:temporal`, which resolves into it, ADR-884)
-            if scene.local_exposure.is_some() || scene.bloom.is_some() || motions[index].is_some() {
+            // (and with `:ssr`, whose next frame reflects it, ADR-897, and `:ssgi`, whose next
+            // frame gathers it, ADR-898)
+            if scene.local_exposure.is_some()
+                || scene.bloom.is_some()
+                || motions[index].is_some()
+                || scene.ssr.is_some()
+                || scene.ssgi.is_some()
+            {
+                // (at the picture's size: drawn smaller, the resolve rebuilds it there, ADR-901)
                 if target.seen.is_none() {
                     target.seen = Some(super::finish::light_texture(
                         device,
                         "scene seen light",
-                        size,
+                        output,
                         1,
                     ));
                 }
@@ -3248,7 +3452,7 @@ impl MeshGpu {
                     target.summed = Some(super::finish::light_texture(
                         device,
                         "accumulated still's sum",
-                        size,
+                        output,
                         1,
                     ));
                 }
@@ -3285,6 +3489,41 @@ impl MeshGpu {
             } else {
                 target.subsurface = None;
             }
+            // its last frame's light kept for its screen-space reflections (ADR-897), at its
+            // picture's size while it has `:ssr` and the camera's depth view the march reads; the
+            // passes made the first time any scene has it
+            // (and for its screen-space global illumination's gather, ADR-898)
+            if (scene.ssr.is_some() || scene.ssgi.is_some())
+                && shadow_plans[index].occlusion.is_some()
+            {
+                // (the seen light's size, the picture's, ADR-901)
+                if target.ssr.as_ref().is_none_or(|ssr| ssr.size != output) {
+                    target.ssr = Some(super::ssr::SsrTarget::new(device, output));
+                }
+                if self.ssr_pipelines.is_none() {
+                    self.ssr_pipelines = Some(super::ssr::SsrPipelines::new(device));
+                }
+            } else {
+                target.ssr = None;
+            }
+            // its fog's froxels (ADR-900), at its grid's size while it has `:fog`; the passes made
+            // the first time any scene has it
+            match fog_grids[index].as_ref() {
+                Some(grid) => {
+                    if target
+                        .fog
+                        .as_ref()
+                        .is_none_or(|froxels| !froxels.fits(grid))
+                    {
+                        target.fog = Some(super::fog::FogTarget::new(device, grid));
+                    }
+                    if self.fog_pipelines.is_none() {
+                        self.fog_pipelines =
+                            Some(super::fog::FogPipelines::new(device, &self.mesh_module));
+                    }
+                }
+                None => target.fog = None,
+            }
             // its motion and histories (ADR-884), and the pipelines and the pass that write and
             // resolve them, made the first frame any scene has `:temporal`
             let fibres = plans[index].iter().any(|draw| draw.fibres);
@@ -3293,11 +3532,12 @@ impl MeshGpu {
                     if target
                         .temporal
                         .as_ref()
-                        .is_none_or(|temporal| temporal.size != size)
+                        .is_none_or(|temporal| temporal.size != size || temporal.output != output)
                     {
                         target.temporal = Some(super::temporal::TemporalTarget::new(
                             device,
                             size,
+                            output,
                             self.samples,
                         ));
                     }
@@ -3346,25 +3586,43 @@ impl MeshGpu {
                 }
                 None => target.temporal = None,
             }
+            // the pass that draws its environment where nothing is (ADR-893), made the first
+            // frame a scene asks for it
+            if super::environment::draws_backdrop(scene) && self.backdrop.is_none() {
+                self.backdrop = Some(super::environment::Backdrop::new(
+                    device,
+                    &self.mesh_module,
+                    &self.scene_layout,
+                    self.samples,
+                ));
+            }
             match (&target.seen, scene.local_exposure) {
                 (Some(seen), Some(_)) => {
-                    if target.local.as_ref().is_none_or(|local| local.size != size) {
+                    if target
+                        .local
+                        .as_ref()
+                        .is_none_or(|local| local.size != output)
+                    {
                         let passes = self
                             .local_passes
                             .get_or_insert_with(|| LocalExposurePasses::new(device));
-                        target.local = Some(LocalExposureTarget::new(device, passes, size, seen));
+                        target.local = Some(LocalExposureTarget::new(device, passes, output, seen));
                     }
                 }
                 _ => target.local = None,
             }
             match (&target.seen, scene.bloom) {
                 (Some(seen), Some(_)) => {
-                    if target.bloom.as_ref().is_none_or(|bloom| bloom.size != size) {
+                    if target
+                        .bloom
+                        .as_ref()
+                        .is_none_or(|bloom| bloom.size != output)
+                    {
                         let passes = self
                             .bloom_passes
                             .get_or_insert_with(|| super::bloom::BloomPasses::new(device));
                         target.bloom =
-                            Some(super::bloom::BloomTarget::new(device, passes, size, seen));
+                            Some(super::bloom::BloomTarget::new(device, passes, output, seen));
                     }
                 }
                 _ => target.bloom = None,
@@ -3424,9 +3682,6 @@ impl MeshGpu {
         }
         // a scene the frame no longer draws gives its target back
         self.targets.truncate(scenes.len());
-        // the environments the scenes draw (ADR-892): each prefiltered and projected the first
-        // frame it is drawn, ahead of every pass that reads it, and kept while it is drawn
-        self.environments.prepare(device, queue, encoder, scenes);
         let scene_uniform_entry = || wgpu::BindGroupEntry {
             binding: 0,
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -3485,6 +3740,11 @@ impl MeshGpu {
         if let Some(timer) = &mut self.timer {
             timer.begin_frame(device);
         }
+        // the environments the scenes draw (ADR-892): each prefiltered and projected the first
+        // frame it is drawn, ahead of every pass that reads it, and kept while it is drawn; timed
+        // when the frame is (ADR-895)
+        self.environments
+            .prepare(device, queue, encoder, scenes, self.timer.as_mut());
         self.push_outs.begin_frame(device);
         self.posed_reader.begin_frame(device);
         self.displacement_reader.begin_frame(device);
@@ -3824,13 +4084,22 @@ impl MeshGpu {
             // the shadow maps: every casting draw, once a view, the view by instance index, into
             // the layer of the array its `map` names (ADR-800); none drawn when the target's one
             // scene reads what it read the frame before (ADR-883)
-            let shadows_kept = scenes.len() == 1
-                && target.shadow.as_ref().is_some_and(|shadow| {
-                    shadow_inputs[index].is_some()
-                        && *shadow.drawn_from.borrow() == shadow_inputs[index]
-                });
+            // (and of those, only the views that moved since, when nothing else did: a camera's
+            // move redraws the cascades that follow it and the camera's own depth views, never
+            // another light's maps, ADR-899)
+            let redrawn: Vec<bool> = target.shadow.as_ref().map_or_else(Vec::new, |shadow| {
+                let every = vec![true; shadow_plans[index].views.len()];
+                match (
+                    scenes.len() == 1,
+                    shadow_inputs[index].as_ref(),
+                    shadow.drawn_from.borrow().as_ref(),
+                ) {
+                    (true, Some(now), Some(before)) => now.views_moved(before).unwrap_or(every),
+                    _ => every,
+                }
+            });
             if let Some(shadow) = &target.shadow
-                && !shadows_kept
+                && redrawn.iter().any(|moved| *moved)
             {
                 *shadow.drawn_from.borrow_mut() = if scenes.len() == 1 {
                     shadow_inputs[index].take()
@@ -3841,6 +4110,7 @@ impl MeshGpu {
                     .views
                     .iter()
                     .enumerate()
+                    .filter(|(view_index, _)| redrawn[*view_index])
                     .filter_map(|(view_index, view)| {
                         shadow
                             .layers
@@ -3908,6 +4178,7 @@ impl MeshGpu {
                 // each level after it the nearest of the 2×2 below
                 let casters_view = shadow_plans[index]
                     .casters
+                    .filter(|view| redrawn[*view as usize])
                     .and_then(|view| shadow_plans[index].views.get(view as usize));
                 if let (Some(pyramid), Some(casters_view)) = (&shadow.caster_pyramid, casters_view)
                     && let Some(depth) = shadow
@@ -3984,7 +4255,7 @@ impl MeshGpu {
                     .filter(|(draw, _)| draw.casts && draw.fibres)
                     .collect();
                 let side = HAIR_OPACITY_SIDE as f32;
-                let last_view = shadow_plans[index].views.len().saturating_sub(1);
+                let last_view = redrawn.iter().rposition(|moved| *moved).unwrap_or(0);
                 // the views whose pyramid is filled (ADR-879): those the receivers read, which
                 // is where the hair's whole box can be seen (`hair_rect`), so also a view no one
                 // mesh of it is in, whose maps are only cleared
@@ -3995,8 +4266,9 @@ impl MeshGpu {
                     .views
                     .iter()
                     .enumerate()
-                    .filter(|(_, view)| {
-                        !hair.is_empty()
+                    .filter(|(view_index, view)| {
+                        redrawn[*view_index]
+                            && !hair.is_empty()
                             && hair_box.is_none_or(|bounds| {
                                 bounds.is_some_and(|bounds| seen_by(&view.view_proj, bounds, 0.05))
                             })
@@ -4004,6 +4276,9 @@ impl MeshGpu {
                     .map(|(view_index, _)| view_index)
                     .collect();
                 for (view_index, view) in shadow_plans[index].views.iter().enumerate() {
+                    if !redrawn[view_index] {
+                        continue;
+                    }
                     let instance = view_index as u32;
                     // (only the hair this view can see: a box beyond its frustum is not drawn;
                     // one with no bounds known always is)
@@ -4154,6 +4429,40 @@ impl MeshGpu {
                         .map_or([0.0, 0.0], |motion| motion.occlusion_turns),
                 );
             }
+            // the screen-space global illumination (ADR-898): the gather round each grid texel of
+            // the camera's depth view from the last frame's kept light, then its blur, before the
+            // colour pass reads them; none until a frame has kept its light
+            if let (Some(shadow), Some(settings), Some(pipelines), Some(kept)) = (
+                &target.shadow,
+                scene.ssgi,
+                &self.ssgi_pipelines,
+                target.ssr.as_ref(),
+            ) && let Some(grid) = &shadow.ssgi
+                && let Some(held) = kept.held.get()
+                && let Some(camera_view) = shadow_plans[index]
+                    .occlusion
+                    .and_then(|view| shadow_plans[index].views.get(view as usize))
+                && let Some(depth) = shadow
+                    .layers
+                    .get(camera_view.map.array as usize)
+                    .and_then(|layers| layers.get(camera_view.map.layer as usize))
+            {
+                grid.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    depth,
+                    &camera_view.view_proj,
+                    settings,
+                    &kept.light,
+                    &held,
+                    // (turned each frame of a scene resolved over time, as GTAO's, ADR-884)
+                    motions[index]
+                        .as_ref()
+                        .map_or([0.0, 0.0], |motion| motion.occlusion_turns),
+                );
+            }
             // array 0 at binding 2, array 1 at binding 5; the cleared layer for one not kept
             let shadow_array = |array: usize| {
                 target
@@ -4188,6 +4497,48 @@ impl MeshGpu {
                 .map_or(&self.no_gtao, |grid| &grid.visibility);
             // the scene's environment, prefiltered (ADR-892), or its empty header
             let environment_buffer = self.environments.buffer(scene.environment.as_ref());
+            // the last frame's light its screen-space reflections read (ADR-897), or one texel
+            let ssr_buffer = target.ssr.as_ref().map_or(&self.no_ssr, |ssr| &ssr.light);
+            // the screen-space global illumination's grid (ADR-898), or one texel
+            let ssgi_buffer = target
+                .shadow
+                .as_ref()
+                .and_then(|shadow| shadow.ssgi.as_ref())
+                .map_or(&self.no_ssgi, |grid| &grid.found);
+            // the fog (ADR-900): each froxel lit through this frame's shadow maps, then each
+            // column integrated, before the colour pass reads the grid
+            if let (Some(fog), Some(grid), Some(pipelines), Some(froxels)) = (
+                scene.fog,
+                fog_grids[index].as_ref(),
+                &self.fog_pipelines,
+                target.fog.as_ref(),
+            ) {
+                froxels.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    &super::fog::FogSceneInputs {
+                        scene_buffer: &self.scene_buffer,
+                        scene_bytes: SCENE_BYTES,
+                        scene_offset,
+                        shadow_maps,
+                        smaller_shadow_maps,
+                        shadow_sampler: &self.shadow_sampler,
+                        probes: probe_buffer,
+                        environment: environment_buffer,
+                    },
+                    fog,
+                    grid,
+                    // (jittered and kept over time with `:temporal`, ADR-884)
+                    motions[index].as_ref().map(|motion| motion.occlusion_turns),
+                );
+            }
+            // the fog's integrated grid (ADR-900), or one texel
+            let fog_buffer = target
+                .fog
+                .as_ref()
+                .map_or(&self.no_fog, |froxels| &froxels.volume);
             // (the pipelines that also write the skin's scattering light, with `:subsurface`)
             let scattering = target.subsurface.as_ref().filter(|_| scene.subsurface);
             // (and that write each fragment's motion, with `:temporal`, ADR-884)
@@ -4255,6 +4606,22 @@ impl MeshGpu {
                             binding: 13,
                             resource: environment_buffer.as_entire_binding(),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 14,
+                            resource: self.area_light_table.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 15,
+                            resource: ssr_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 16,
+                            resource: ssgi_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 17,
+                            resource: fog_buffer.as_entire_binding(),
+                        },
                     ],
                 })
             };
@@ -4285,12 +4652,38 @@ impl MeshGpu {
                 !draw.see_through && !draw.garment && !draw.blended && !is_hair(draw)
             };
             let parts: &[bool] = if split { &[true, false] } else { &[true] };
+            // the environment where nothing is (ADR-893): drawn by a pass of its own ahead of the
+            // colour pass, which loads it (and with `:temporal` the motion it wrote) in place of
+            // its clear; timed as the colour pass's start
+            let backdrop_drawn = match self
+                .backdrop
+                .as_ref()
+                .filter(|_| super::environment::draws_backdrop(scene))
+            {
+                Some(backdrop) => {
+                    let timestamp_writes = colour_stamps
+                        .and_then(|(start, _)| self.timer.as_ref()?.writes(Some(start), None));
+                    backdrop.encode(
+                        encoder,
+                        &scene_group,
+                        scene_offset,
+                        &target.color,
+                        moving.map(|temporal| &temporal.velocity),
+                        timestamp_writes,
+                    );
+                    true
+                }
+                None => false,
+            };
+            // (what the first part of the colour pass clears: all of it, or with a backdrop only
+            // what that pass does not write)
+            let clears = |first: bool| first && !backdrop_drawn;
             for &first in parts {
                 let last = !split || !first;
                 let timestamp_writes = colour_stamps.and_then(|(start, end)| {
                     self.timer
                         .as_ref()?
-                        .writes(first.then_some(start), last.then_some(end))
+                        .writes(clears(first).then_some(start), last.then_some(end))
                 });
                 let part_group;
                 let light_attachment = Some(wgpu::RenderPassColorAttachment {
@@ -4300,7 +4693,7 @@ impl MeshGpu {
                     // is kept multisampled, for the finish pass, ADR-859)
                     resolve_target: (!last).then_some(behind),
                     ops: wgpu::Operations {
-                        load: if first {
+                        load: if clears(first) {
                             wgpu::LoadOp::Clear(clear)
                         } else {
                             wgpu::LoadOp::Load
@@ -4330,7 +4723,7 @@ impl MeshGpu {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if first {
+                        load: if clears(first) {
                             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
                         } else {
                             wgpu::LoadOp::Load
@@ -4523,6 +4916,22 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 13,
                         resource: environment_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: self.area_light_table.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: ssr_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 16,
+                        resource: ssgi_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 17,
+                        resource: fog_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -4744,9 +5153,15 @@ impl MeshGpu {
                 queue.write_buffer(
                     &temporal.seen_uniform,
                     0,
+                    // (z: drawn smaller, the samples at each pixel's centre alone, ADR-901)
                     &super::finish::uniform_bytes(
                         [0.0; 4],
-                        [0.0, 0.0, 0.0, if scattered.is_some() { 1.0 } else { 0.0 }],
+                        [
+                            0.0,
+                            0.0,
+                            if temporal.upscaled() { 1.0 } else { 0.0 },
+                            if scattered.is_some() { 1.0 } else { 0.0 },
+                        ],
                     ),
                 );
                 self.finish.encode_seen(
@@ -4781,6 +5196,21 @@ impl MeshGpu {
                 );
             }
             let resolved = temporal.map(|(_, seen)| seen);
+            // its seen light (resolved, with `:temporal`) kept for the next frame's screen-space
+            // reflections (ADR-897), over its exposure, seen through its unjittered camera
+            if let (Some(ssr), Some(seen), Some(pipelines)) =
+                (&target.ssr, &target.seen, &self.ssr_pipelines)
+            {
+                ssr.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    seen,
+                    scene.exposure,
+                    &scene.view_proj,
+                );
+            }
             if let (Some(local), Some(passes)) = (&target.local, &self.local_passes) {
                 passes.encode(encoder, local);
             }
@@ -4982,8 +5412,11 @@ pub(super) fn draw_uniform(
     } else {
         1.0
     };
+    // (and whether its strands are kept out of the scene's `:keep-off` capsules, ADR-890 as
+    // amended: 8 more than its planes, which are four at the most)
+    let keeps_off = if material.keep_off { 8.0 } else { 0.0 };
     bytes.extend(floats_bytes(&[
-        planes.len() as f32,
+        planes.len() as f32 + keeps_off,
         wrinkle_uv,
         shadow_share,
         shadow_keep,
@@ -5218,6 +5651,7 @@ fn hair_rect(view_proj: &[f32; 16], hair: Option<Bounds>) -> [f32; 4] {
 }
 
 /// `scene`'s `SceneU` uniform (the WGSL struct in `MESH_SRC`), padded to [`SCENE_BYTES`].
+#[allow(clippy::too_many_arguments)]
 fn scene_uniform(
     scene: &Scene,
     shadows: &ShadowPlan,
@@ -5225,8 +5659,12 @@ fn scene_uniform(
     hair: Option<Bounds>,
     round: u32,
     motion: Option<&super::temporal::SceneMotion>,
+    reflected: Option<super::ssr::History>,
+    fog: Option<&super::fog::FogGrid>,
 ) -> Vec<u8> {
-    let mut bytes = words_bytes(&scene_words(scene, shadows, emitters, hair, round, motion));
+    let mut bytes = words_bytes(&scene_words(
+        scene, shadows, emitters, hair, round, motion, reflected, fog,
+    ));
     bytes.resize(SCENE_BYTES as usize, 0);
     bytes
 }
@@ -5254,9 +5692,14 @@ pub(super) fn bare_scene() -> Scene {
         accumulate: 1,
         subsurface: false,
         temporal: false,
+        temporal_scale: 1.0,
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
+        ssr: None,
+        ssgi: None,
+        fog: None,
+        depth_of_field: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0; 4],
@@ -5282,6 +5725,8 @@ pub(super) fn scene_uniform_len() -> usize {
         None,
         0,
         None,
+        None,
+        None,
     )
     .len()
         * 4
@@ -5300,6 +5745,8 @@ pub(super) fn scene_words_for_tests(
         None,
         0,
         motion,
+        None,
+        super::fog::plan(scene, None).as_ref(),
     )
 }
 
@@ -5327,7 +5774,10 @@ fn contact_skips() -> ContactSkips {
 
 /// The words of `scene`'s `SceneU`: its camera, its lights, its ambient and exposure, and the
 /// shadow views `shadows` plans; with `motion` (`:temporal`, ADR-884) the picture moved and the
-/// soft shadows' taps turned by its frame, not by a still's round, and last frame's camera.
+/// soft shadows' taps turned by its frame, not by a still's round, and last frame's camera; with
+/// `reflected` (`:ssr`, ADR-897) what its last frame's kept light holds; with `fog` (`:fog`,
+/// ADR-900) the froxel grid its colour pass reads.
+#[allow(clippy::too_many_arguments)]
 fn scene_words(
     scene: &Scene,
     shadows: &ShadowPlan,
@@ -5335,6 +5785,8 @@ fn scene_words(
     hair: Option<Bounds>,
     round: u32,
     motion: Option<&super::temporal::SceneMotion>,
+    reflected: Option<super::ssr::History>,
+    fog: Option<&super::fog::FogGrid>,
 ) -> Vec<u32> {
     let mut words: Vec<u32> = Vec::with_capacity(SCENE_BYTES as usize / 4);
     let floats = |words: &mut Vec<u32>, values: &[f32]| {
@@ -5556,7 +6008,8 @@ fn scene_words(
             let eye = motion.previous_eye;
             floats(&mut words, &[eye[0], eye[1], eye[2], 1.0]);
             let shift = motion.shift();
-            floats(&mut words, &[shift[0], shift[1], 1.0, 0.0]);
+            // (w: the mip levels its textures are read finer by, drawn smaller, ADR-901)
+            floats(&mut words, &[shift[0], shift[1], 1.0, motion.texture_bias]);
         }
         None => words.extend_from_slice(&[0; 24]),
     }
@@ -5581,6 +6034,42 @@ fn scene_words(
         }
         None => words.extend_from_slice(&[0; 8]),
     }
+    // `SceneU::environment_unproject` and `environment_backdrop` (ADR-893): the camera's inverse,
+    // jittered as its `view_proj` is, the roughness and 1, when the environment is drawn where
+    // nothing is. Zeros when it is not
+    let unproject = scene
+        .environment
+        .as_ref()
+        .and_then(|environment| environment.background)
+        .and_then(|roughness| {
+            let camera = jittered(&scene.view_proj, step, (width as f32, height as f32));
+            Some((super::subsurface::inverse(&camera)?, roughness))
+        });
+    match unproject {
+        Some((inverse, roughness)) => {
+            floats(&mut words, &inverse);
+            floats(&mut words, &[roughness, 1.0, 0.0, 0.0]);
+        }
+        None => words.extend_from_slice(&[0; 20]),
+    }
+    // `SceneU::ssr_previous`, `ssr` and `ssr_size` (ADR-897): the camera the kept light was drawn
+    // through, the cutoff, reach and steps and whether it holds a frame, its size and levels;
+    // only with the camera's depth view the march reads. Zeros without `:ssr`
+    words.extend(super::ssr::scene_words(
+        scene.ssr,
+        shadows.occlusion.is_some(),
+        reflected,
+    ));
+    // `SceneU::ssgi` (ADR-898): the strength, and whether its grid is gathered this frame (only
+    // with the camera's depth view and a last frame's light kept). Zeros without `:ssgi`
+    words.extend(super::ssgi::scene_words(
+        scene.ssgi,
+        shadows.occlusion.is_some(),
+        reflected.is_some(),
+    ));
+    // `SceneU::fog_forward`, `fog_grid` and `fog_depths` (ADR-900): the grid the colour pass
+    // reads its fog from. Zeros without `:fog`
+    words.extend(super::fog::scene_words(fog));
     words
 }
 
@@ -5605,6 +6094,33 @@ pub(super) fn still_round(round: u32) -> ([f32; 2], f32) {
         // (the step Jimenez's noise is offset by a frame, wrapping every 64)
         5.588238 * (round % 64) as f32,
     )
+}
+
+/// `scene` as it is drawn in frame round `round` (ADR-901): under `:temporal {:scale s}`, in a
+/// frame that resolves it over time (no accumulated still's rounds), its width and height s of its
+/// picture's, rounded to whole pixels; else itself. Its camera is the picture's: the same view in
+/// fewer pixels.
+pub(super) fn drawn_smaller(scene: &std::sync::Arc<Scene>, round: u32) -> std::sync::Arc<Scene> {
+    let resolved = scene.temporal && scene.accumulate <= 1 && round == 0;
+    if !resolved || scene.temporal_scale >= 1.0 {
+        return scene.clone();
+    }
+    let (width, height) = scene.pixel_size();
+    let side = |extent: u32| (extent as f32 * scene.temporal_scale).round().max(1.0);
+    let mut drawn = Scene::clone(scene);
+    drawn.w = side(width);
+    drawn.h = side(height);
+    std::sync::Arc::new(drawn)
+}
+
+/// The scale a scene drawn as `drawn` is to its picture of `output` pixels (ADR-901): its
+/// `:temporal {:scale s}` where it is drawn smaller, else 1.
+pub(super) fn drawn_scale(drawn: &Scene, output: (u32, u32)) -> f32 {
+    if drawn.pixel_size() == output {
+        1.0
+    } else {
+        drawn.temporal_scale
+    }
 }
 
 /// `view_proj` with its picture moved by `step` pixels of a `size` picture: clip x and y shifted
@@ -5749,5 +6265,54 @@ mod scene_ring_tests {
         assert_eq!(data.len(), 4 * 7 * 4);
         // (point 0's ring is 1 and 2, its rest centroid (0.5, 0.5): the offset across the strip)
         assert!((data[3] - 1.0).abs() < 1e-6, "mean edge length {}", data[3]);
+    }
+}
+
+#[cfg(test)]
+mod kept_shadow_tests {
+    use super::*;
+    use crate::host::gui::mesh::{Light, Shadow, perspective_view};
+
+    /// What a scene with a sun in four cascades and a shadowed spot draws its maps from, its
+    /// camera at `eye` looking along `forward`.
+    fn inputs(eye: [f32; 3], forward: [f32; 3]) -> ShadowInputs {
+        let mut scene = bare_scene();
+        let mut sun = Light::directional([-1.0, -1.0, 0.0], [1.0; 3]);
+        sun.shadow = Some(Shadow {
+            cascades: 4,
+            ..Shadow::default()
+        });
+        let mut spot = Light::spot([0.0, 3.0, 0.0], [0.0, -1.0, 0.0], [1.0; 3], 8.0, [0.3, 0.6]);
+        spot.shadow = Some(Shadow::default());
+        scene.lights = vec![sun, spot];
+        scene.eye = eye;
+        scene.view_proj = perspective_view(eye, forward, 0.577, 0.1, 100.0);
+        ShadowInputs {
+            plan: shadow_plan(&scene, Some([[-20.0, 0.0, -20.0], [20.0, 2.0, 20.0]])),
+            palettes: Vec::new(),
+            draws: Vec::new(),
+            meshes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_camera_turning_redraws_the_cascades_and_keeps_the_spots_map() {
+        // ADR-899: the sun's four cascades follow the camera; the spot's map does not
+        let before = inputs([0.0, 1.7, 0.0], [0.0, -0.2, -1.0]);
+        assert_eq!(before.plan.lights[0], (0, 4));
+        assert_eq!(before.plan.lights[1], (4, 1));
+        assert_eq!(
+            before.views_moved(&before),
+            Some(vec![false; 5]),
+            "nothing moved, nothing drawn"
+        );
+        let turned = inputs([0.0, 1.7, 0.0], [0.6, -0.2, -0.8]);
+        let moved = turned.views_moved(&before).expect("only views moved");
+        assert!(moved[..4].iter().all(|moved| *moved), "{moved:?}");
+        assert!(!moved[4], "the spot's map is kept");
+        // a draw changing redraws them all
+        let mut drawn = inputs([0.0, 1.7, 0.0], [0.6, -0.2, -0.8]);
+        drawn.meshes.push(Some(7));
+        assert_eq!(drawn.views_moved(&before), None);
     }
 }
