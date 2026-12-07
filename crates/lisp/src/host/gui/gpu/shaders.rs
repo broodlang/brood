@@ -3026,6 +3026,21 @@ fn environment_bilinear(level: u32, way: vec3<f32>) -> vec3<f32> {
     return mix(mix(corners[0], corners[1], across), mix(corners[2], corners[3], across), down);
 }
 
+// ADR-894: the roughness a reflection of the environment is read at where the reflection turns
+// `turn` radians across half a pixel (`reflection_turn`): the lobe's own and the pixel's, their
+// α² added (Kaplanyan and Tokuyoshi's normal-variance filtering), the pixel's the lobe
+// `highlight_exponent` resolves on a curved surface (n = 2π / turn² − 8, α² = 2 / (n + 2)). A flat
+// surface's turn is 0 and its roughness its own: a mirror floor stays a mirror
+fn footprint_roughness(roughness: f32, turn: f32) -> f32 {
+    if (turn <= 0.0) {
+        return roughness;
+    }
+    let resolved = max(2.0 * 3.14159265 / (turn * turn) - 8.0, 0.0);
+    let own = clamp(roughness, 0.0, 1.0);
+    let widened = own * own * own * own + 2.0 / (resolved + 2.0);
+    return min(sqrt(sqrt(widened)), 1.0);
+}
+
 // ADR-892: the radiance the environment sends along the world's unit `direction`, gathered by a
 // GGX lobe of `roughness` (its prefiltered levels at roughness k / 5, mixed between the two
 // round it), times its intensity
@@ -3217,10 +3232,13 @@ fn sh_radiance(sh: array<vec4<f32>, 9>, direction: vec3<f32>, exponent: f32) -> 
 
 // `mesh::ambient_radiance`, from the light the fragment stands in (`ambient_here`): where its
 // probes light it, the rough reflections show the room round it too; under the scene's
-// `:environment` the environment itself, prefiltered by the lobe's roughness (ADR-892)
-fn ambient_radiance(here: AmbientLight, direction: vec3<f32>, exponent: f32, roughness: f32) -> vec3<f32> {
+// `:environment` the environment itself, prefiltered by the lobe's roughness (ADR-892) widened by
+// the pixel's footprint, the reflection turning `turn` across half of one (ADR-894): a sharp
+// map's mirror levels on a curved surface far off read no finer than a pixel resolves, and do
+// not sparkle
+fn ambient_radiance(here: AmbientLight, direction: vec3<f32>, exponent: f32, roughness: f32, turn: f32) -> vec3<f32> {
     if (here.environment) {
-        return environment_radiance(direction, roughness);
+        return environment_radiance(direction, footprint_roughness(roughness, turn));
     }
     if (here.harmonic) {
         return sh_radiance(here.sh, direction, exponent);
@@ -4451,7 +4469,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let open = weight * kept * reflection_open * specular_occlusion(normal_dot_view, occlusion, roughness);
         let fit = environment_brdf(roughness, normal_dot_view);
         let surrounding = open * (reflectance * fit.x + min(50.0 * reflectance, 1.0) * fit.y);
-        out = out + ambient_radiance(here, reflected, lobe, roughness) * surrounding;
+        out = out + ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * surrounding;
         let mirrored = open * fresnel(reflectance, normal_dot_view);
         let spread = lobe_spread(lobe, reflection_turn);
         for (var index = 0u; index < emitter_count; index = index + 1u) {

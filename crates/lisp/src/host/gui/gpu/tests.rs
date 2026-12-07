@@ -202,12 +202,12 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     assert_eq!(MESH_SRC.matches("ambient_radiance(here, ").count(), 1);
     assert!(
         MESH_SRC.contains(
-            "out = out + ambient_radiance(here, reflected, lobe, roughness) * surrounding;"
+            "out = out + ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * surrounding;"
         )
     );
     assert!(MESH_SRC.contains(
         "    if (here.environment) {
-        return environment_radiance(direction, roughness);"
+        return environment_radiance(direction, footprint_roughness(roughness, turn));"
     ));
     assert!(MESH_SRC.contains("    // (inside the probes' reach they stand in for the environment too, its reflections as well)
     out.environment = false;"));

@@ -6134,3 +6134,116 @@ fn the_environment_is_drawn_where_nothing_is_along_each_pixels_way_on_the_gpu() 
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A unit sphere about the origin, `rings` × `segments`, its normals outward, its poles on y.
+fn unit_sphere(rings: usize, segments: usize) -> Mesh {
+    let point = |ring: usize, segment: usize| {
+        let polar = std::f32::consts::PI * ring as f32 / rings as f32;
+        let around = std::f32::consts::TAU * segment as f32 / segments as f32;
+        [
+            polar.sin() * around.cos(),
+            polar.cos(),
+            polar.sin() * around.sin(),
+        ]
+    };
+    let mut positions: Vec<f32> = Vec::new();
+    for ring in 0..=rings {
+        for segment in 0..=segments {
+            positions.extend(point(ring, segment));
+        }
+    }
+    let at = |ring: usize, segment: usize| (ring * (segments + 1) + segment) as u32;
+    let mut indices: Vec<u8> = Vec::new();
+    for ring in 0..rings {
+        for segment in 0..segments {
+            // (counter-clockwise seen from outside: the front faces)
+            for index in [
+                at(ring, segment),
+                at(ring + 1, segment + 1),
+                at(ring + 1, segment),
+                at(ring, segment),
+                at(ring, segment + 1),
+                at(ring + 1, segment + 1),
+            ] {
+                indices.extend(index.to_le_bytes());
+            }
+        }
+    }
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&positions),
+        indices,
+        indices_wide: true,
+        ..MeshParts::default()
+    })
+    .expect("a whole sphere")
+}
+
+#[test]
+fn a_far_curved_mirror_reads_the_environment_no_finer_than_its_pixels_and_a_near_flat_one_stays_sharp_on_the_gpu()
+ {
+    // ADR-894: a 64 × 32 environment of bands a row each, 0.9 and 0.05 by turns from straight up
+    // to straight down, reflected by a black mirror (F0 1, roughness 0). A unit sphere seen from
+    // far above (8 pixels a radius): its reflection turns 0.25 rad across half a pixel, two and a
+    // half bands a pixel, which the map itself would show as a pixel bright and its neighbour dark
+    // at random; read at the footprint's roughness (0.38, level 1.9) the bands are gathered and
+    // neighbouring pixels differ by little. A flat mirror floor near a camera that looks across
+    // it (each band three pixels tall) is read at its own roughness: its bands stay as sharp
+    let side = 64u32;
+    let bands = |way: [f32; 3]| {
+        let row = (way[1].clamp(-1.0, 1.0).acos() / std::f32::consts::PI * 32.0) as u32;
+        [if row.is_multiple_of(2) { 0.9 } else { 0.05 }; 3]
+    };
+    let mirror = Material {
+        color: [0.0, 0.0, 0.0, 1.0],
+        roughness: 0.0,
+        specular: 1.0 / crate::host::gui::mesh::SPECULAR_TO_F0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let sphere = Arc::new(unit_sphere(96, 192));
+    let floor = Arc::new(square(-1.0, 4.0));
+    let mut far = from_above(side);
+    far.sky = [0.0; 3];
+    far.ground = [0.0; 3];
+    far.environment = Some(environment_of(64, 0.0, bands));
+    far.draws = vec![flat_draw(1, mirror.clone(), 0.0)];
+    let mut near = far.clone();
+    near.view_proj = looking_along_minus_z();
+    near.eye = [0.0, 0.0, 0.0];
+    near.draws = vec![flat_draw(2, mirror.clone(), 0.0)];
+    let largest_step = |values: &[i32]| {
+        values
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .max()
+            .unwrap_or(0)
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &sphere), (2, &floor)], &[far, near]) {
+        // across the sphere's middle, out to 0.7 of its radius
+        let across: Vec<i32> = (side / 2 - 5..=side / 2 + 5)
+            .map(|column| grey_at(&pictures[0], side, column, side / 2))
+            .collect();
+        // down the floor below the camera's middle
+        let down: Vec<i32> = (44..=60)
+            .map(|row| grey_at(&pictures[1], side, side / 2, row))
+            .collect();
+        let (curved, flat) = (largest_step(&across), largest_step(&down));
+        let flat_range = down.iter().max().unwrap_or(&0) - down.iter().min().unwrap_or(&0);
+        eprintln!(
+            "{name}: the far sphere {across:?} (largest step {curved}); the near floor {down:?} (largest step {flat}, range {flat_range})"
+        );
+        if curved > 20 {
+            failures.push(format!(
+                "{name}: the far sphere's neighbours differ by {curved}: {across:?}"
+            ));
+        }
+        if flat_range < 120 {
+            failures.push(format!(
+                "{name}: the near floor's bands are blurred to {flat_range}: {down:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
