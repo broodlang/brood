@@ -6344,7 +6344,8 @@ mod gui_scene_light_tests {
         scene_with(lights, "{}")
     }
 
-    // (the refusal is the CPU painter's: a build without it refuses every frame for that instead)
+    // (with the gui backend: without it `render_frame` refuses every frame, as not compiled in,
+    // before it reads one op)
     #[cfg(feature = "gui")]
     #[test]
     fn render_frame_refuses_a_scene_naming_the_gpu_painter() {
