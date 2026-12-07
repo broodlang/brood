@@ -4061,6 +4061,7 @@ read back within 0.005 stops. The shutter hand-over's first guard passed sabotag
 the default share); now it is not. No cost on the card. Ran: the two tests, three guards sabotaged,
 CI's renderer step in its two halves, clippy on the lib with `gui-gpu`, `make check-desktop`,
 `scripts/banned-names.sh`. Not run: the full suites (CI).
+
 2026-12-07. **GC stress collects in native code; ADR-836/837 marked implemented.** Under
 `BROOD_GC_STRESS` the byte trigger was off (a pinned floor), and native code has no VM safepoint,
 so stress never collected inside a loop running natively: KI-420's red was that gap. Stress now
