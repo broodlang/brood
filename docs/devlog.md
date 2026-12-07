@@ -4038,6 +4038,7 @@ motion target costs the colour pass 1.6 ms more without `:temporal`. Not in the 
 the five GPU tests, the cost, shader and parse tests (seven guards sabotaged, each seen red), CI's
 renderer step in its two halves, clippy on the lib with `gui-gpu`, `make check-desktop`,
 `scripts/banned-names.sh`. Not run: the full suites (CI).
+
 2026-12-07. **bedit's served-session flake fixed; `BEDIT_REF` → `47585e90`.** `remote_test`'s
 checks read the last frame after 300 ms of quiet; under load the session had not drawn yet, the
 drain returned `:none` and `r-frame-has?` raised `seq: expected a collection, got :keyword` (7 of
