@@ -77,6 +77,7 @@ fn scene() -> Scene {
         ssr: None,
         ssgi: None,
         fog: None,
+        depth_of_field: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
