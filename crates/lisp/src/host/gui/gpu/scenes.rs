@@ -820,6 +820,9 @@ pub(super) struct MeshGpu {
     /// The scenes' environments on the card (ADR-892), each prefiltered once, and what
     /// `environment_map` reads in a scene without one.
     environments: super::environment::EnvironmentMaps,
+    /// The fit the shaped lights are lit and the emitters reflected by (ADR-896,
+    /// `area_lights.rs`), written once.
+    area_light_table: wgpu::Buffer,
     /// `mesh::skin_table` as the colour passes read it (ADR-794): `Rgba32Float`, the CPU
     /// painter's own numbers.
     skin_table: wgpu::TextureView,
@@ -1429,6 +1432,17 @@ impl MeshGpu {
             // the scene's environment, prefiltered (ADR-892), read by index, for the same reason
             wgpu::BindGroupLayoutEntry {
                 binding: 13,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            // the area lights' fit (ADR-896), read by index, for the same reason
+            wgpu::BindGroupLayoutEntry {
+                binding: 14,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -2060,6 +2074,7 @@ impl MeshGpu {
                 16,
                 wgpu::BufferUsages::STORAGE,
             ),
+            area_light_table: super::area_lights::table_buffer(device, queue),
             skin_table: skin_table_texture(device, queue),
             scene_buffer: buffer(device, "mesh scenes", SCENE_BYTES, uniforms),
             scene_capacity: SCENE_BYTES,
@@ -4271,6 +4286,10 @@ impl MeshGpu {
                             binding: 13,
                             resource: environment_buffer.as_entire_binding(),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 14,
+                            resource: self.area_light_table.as_entire_binding(),
+                        },
                     ],
                 })
             };
@@ -4565,6 +4584,10 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 13,
                         resource: environment_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: self.area_light_table.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,

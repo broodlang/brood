@@ -358,6 +358,65 @@ fn a_directional_light_lights_a_white_card_square_to_it_by_its_colour() {
     );
 }
 
+/// The form factor from a point to a rectangle `2 half_width × 2 half_height` parallel to it,
+/// `height` above it, its middle straight over the point: four rectangles with a corner over it
+/// (Howell's catalogue, configuration B-3).
+fn form_factor_under_a_rectangle(half_width: f32, half_height: f32, height: f32) -> f32 {
+    let (across, along) = (half_width / height, half_height / height);
+    let corner = (across / (1.0 + across * across).sqrt()
+        * (along / (1.0 + across * across).sqrt()).atan()
+        + along / (1.0 + along * along).sqrt() * (across / (1.0 + along * along).sqrt()).atan())
+        / (2.0 * PI);
+    4.0 * corner
+}
+
+#[test]
+fn a_rect_spot_lights_a_white_card_by_its_form_factor_not_as_a_point() {
+    // ADR-896: a spot shaped `:rect` 1 m square, half a metre off the sphere's middle and facing
+    // it, is that rectangle of radiance π·C/area: a white matte card there shows π·C·F/area, F the
+    // rectangle's form factor (0.554: 1.741 C), not the C/d² of a point (4 C); a `:disc` of the
+    // same area a little more (its edge nearer the middle than the square's corners)
+    let material = Material {
+        specular: 0.0,
+        roughness: 1.0,
+        ..Material::default()
+    };
+    let colour = 0.25f32;
+    let shaped = |shape: crate::host::gui::mesh::EmitterShape| {
+        let mut light = Light::spot(
+            [0.0, 0.0, -1.5],
+            [0.0, 0.0, 1.0],
+            [colour; 3],
+            0.0,
+            [80.0f32.to_radians(), 89.0f32.to_radians()],
+        );
+        light.size = 2.0 / PI.sqrt();
+        light.shape = Some(crate::host::gui::mesh::LightShape {
+            shape,
+            extent: [1.0, 1.0],
+            up: [0.0, 1.0, 0.0],
+        });
+        light
+    };
+    let middle = |light: Light| {
+        let picture = render_sphere(&sphere_scene(17.0, material.clone(), vec![light], 0.0), 256);
+        picture.light[8 * 17 + 8][0]
+    };
+    let rect = middle(shaped(crate::host::gui::mesh::EmitterShape::Rect));
+    let foretold = PI * colour * form_factor_under_a_rectangle(0.5, 0.5, 0.5);
+    assert!(
+        (rect - foretold).abs() < 0.03 * foretold,
+        "the rect lights the card {rect}, its form factor says {foretold}"
+    );
+    let disc = middle(shaped(crate::host::gui::mesh::EmitterShape::Disc));
+    // (a disc of radius r at height h: π·C·r²/(r² + h²) / (π r²) = C / (r² + h²))
+    let disc_foretold = colour / (1.0 / PI + 0.25);
+    assert!(
+        (disc - disc_foretold).abs() < 0.03 * disc_foretold,
+        "the disc lights the card {disc}, its form factor says {disc_foretold}"
+    );
+}
+
 #[test]
 fn ggx_normals_project_to_one_and_their_visible_ones_too() {
     // ∫ D(h) cos θh dω = 1 (the distribution is normalised), and for any view the visible normals
