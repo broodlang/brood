@@ -6,13 +6,6 @@
 //! that `tests/checker_known_names_exist.rs` reads out of this file and resolves in a
 //! fresh image.
 
-use crate::core::value::{self, Symbol};
-
-/// Is `head` one of `names`?
-pub(super) fn is_one_of(head: Symbol, names: &[&str]) -> bool {
-    names.iter().any(|name| value::symbol_is(head, name))
-}
-
 /// The extremum operators — the ones that answer with one of their operands rather than
 /// a value computed from them.
 pub(super) const EXTREMUM: &[&str] = &["math/max", "math/min", "%max", "%min"];

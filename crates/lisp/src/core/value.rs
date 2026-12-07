@@ -238,6 +238,36 @@ pub fn symbol_is(sym: Symbol, name: &str) -> bool {
         == name
 }
 
+/// [`symbol_is`] against a FIXED spelling, as an integer compare: the spelling is interned
+/// once per call site, on first use, into a process-wide id (ids are never recycled, so one
+/// serves every thread and runtime, as [`RECORD_ID_SYMBOL`] does). The checker asks "is this
+/// head `let`/`if`/`get`…?" of every form it reads, and the spelling compare behind
+/// `symbol_is` was 4% of checking b3d. `$name` must be a constant expression.
+#[macro_export]
+macro_rules! symbol_is {
+    ($sym:expr, $name:expr $(,)?) => {{
+        static ID: ::std::sync::LazyLock<$crate::core::value::Symbol> =
+            ::std::sync::LazyLock::new(|| $crate::core::value::intern($name));
+        $sym == *ID
+    }};
+}
+
+/// Is `$sym` one of the spellings in the constant list `$names` (a `&[&str]`)? The
+/// [`symbol_is!`] of a list: the spellings are interned once per call site.
+#[macro_export]
+macro_rules! symbol_in {
+    ($sym:expr, $names:expr $(,)?) => {{
+        static IDS: ::std::sync::LazyLock<::std::vec::Vec<$crate::core::value::Symbol>> =
+            ::std::sync::LazyLock::new(|| {
+                $names
+                    .iter()
+                    .map(|name| $crate::core::value::intern(name))
+                    .collect()
+            });
+        IDS.contains(&$sym)
+    }};
+}
+
 /// The first character of `sym`'s spelling, if any — to recognise the `&`-marker
 /// family without allocating the whole name first.
 pub fn symbol_first_char(sym: Symbol) -> Option<char> {

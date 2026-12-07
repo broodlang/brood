@@ -75,7 +75,9 @@ fn mk_list(interp: &mut crate::Interp, items: &[Value]) -> Value {
 }
 
 fn items_of(interp: &crate::Interp, v: Value) -> Vec<Value> {
-    super::walk::list_items(&interp.heap, v).unwrap_or_default()
+    super::walk::list_items(&interp.heap, v)
+        .unwrap_or_default()
+        .into_vec()
 }
 
 /// `warnings` but with macroexpansion — what `(check 'form)` and

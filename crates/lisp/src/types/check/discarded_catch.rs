@@ -53,22 +53,22 @@ fn walk_inner(heap: &Heap, form: Value, out: &mut Vec<Finding>) {
     if let Some(&Value::Sym(head)) = items.first() {
         // Quoted subtrees are data; a `quasiquote` is a macro template whose catches
         // belong to the expansion site, not to this file; a `comment` never runs.
-        if value::symbol_is(head, kw::QUOTE)
-            || value::symbol_is(head, kw::QUASIQUOTE)
-            || value::symbol_is(head, kw::COMMENT)
+        if crate::symbol_is!(head, kw::QUOTE)
+            || crate::symbol_is!(head, kw::QUASIQUOTE)
+            || crate::symbol_is!(head, kw::COMMENT)
         {
             return;
         }
         // `(check-allow :discarded-catch …)` / its `%lint-allow` expansion: the author
         // has said the constant is the answer. Skip the whole subtree. A different
         // category falls through and is walked normally.
-        if (value::symbol_is(head, "check-allow") || value::symbol_is(head, "%lint-allow"))
+        if (crate::symbol_is!(head, "check-allow") || crate::symbol_is!(head, "%lint-allow"))
             && matches!(items.get(1), Some(&Value::Keyword(category))
-                if value::symbol_is(category, "discarded-catch"))
+                if crate::symbol_is!(category, "discarded-catch"))
         {
             return;
         }
-        if value::symbol_is(head, kw::TRY) {
+        if crate::symbol_is!(head, kw::TRY) {
             lint_try(heap, form, &items, out);
         }
     }
@@ -88,7 +88,7 @@ fn lint_try(heap: &Heap, form: Value, items: &[Value], out: &mut Vec<Finding>) {
     let [Value::Sym(catch), Value::Sym(binding), handler @ ..] = clause_items.as_slice() else {
         return;
     };
-    if !value::symbol_is(*catch, "catch") {
+    if !crate::symbol_is!(*catch, "catch") {
         return;
     }
     let discards = match handler {
@@ -123,7 +123,7 @@ fn is_constant_form(heap: &Heap, v: Value) -> bool {
     match v {
         Value::Nil | Value::Bool(false) => true,
         Value::Pair(_) => match list_items(heap, v).as_deref() {
-            Some([Value::Sym(h)]) => value::symbol_is(*h, kw::DO),
+            Some([Value::Sym(h)]) => crate::symbol_is!(*h, kw::DO),
             _ => false,
         },
         _ => false,

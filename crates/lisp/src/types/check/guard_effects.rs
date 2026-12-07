@@ -109,7 +109,7 @@ fn walk(heap: &Heap, form: Value, scope: &HashSet<String>, out: &mut Vec<Finding
         };
         // Quoted subtrees are data (patterns / literals), not code — never guards.
         if matches!(items.first(), Some(&Value::Sym(h))
-            if value::symbol_is(h, "quote") || value::symbol_is(h, "quasiquote"))
+            if crate::symbol_is!(h, "quote") || crate::symbol_is!(h, "quasiquote"))
         {
             return;
         }
@@ -186,7 +186,11 @@ fn walk(heap: &Heap, form: Value, scope: &HashSet<String>, out: &mut Vec<Finding
 /// The targets of a binding list `(t1 v1 t2 v2 …)` / `[t1 v1 …]` — its even elements.
 fn binding_targets(heap: &Heap, bindings: Value) -> Vec<Value> {
     let elements = match bindings {
-        Value::Vector(id) => heap.vector(id).to_vec(),
+        Value::Vector(id) => heap
+            .vector(id)
+            .iter()
+            .copied()
+            .collect::<crate::types::check::walk::ListItems>(),
         _ => list_items(heap, bindings).unwrap_or_default(),
     };
     elements.into_iter().step_by(2).collect()
@@ -245,7 +249,7 @@ fn collect_defined_names(heap: &Heap, form: Value, out: &mut HashSet<String>) {
 }
 
 fn is_when_kw(v: Option<&Value>) -> bool {
-    matches!(v, Some(&Value::Keyword(k)) if value::symbol_is(k, "when"))
+    matches!(v, Some(&Value::Keyword(k)) if crate::symbol_is!(k, "when"))
 }
 
 /// Warn if `guard` contains an effectful primitive.

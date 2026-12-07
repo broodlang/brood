@@ -355,7 +355,7 @@ fn expanded_code_carries_the_position_of_the_form_it_came_from_and_is_marked_syn
     // find the `%raise` of the no-match branch anywhere in the expansion
     fn find_throw(heap: &crate::core::heap::Heap, v: Value) -> Option<Value> {
         let items = super::walk::list_items(heap, v)?;
-        if matches!(items.first(), Some(Value::Sym(s)) if value::symbol_is(*s, "%raise")) {
+        if matches!(items.first(), Some(Value::Sym(s)) if crate::symbol_is!(*s, "%raise")) {
             return Some(v);
         }
         items.iter().find_map(|&i| find_throw(heap, i))

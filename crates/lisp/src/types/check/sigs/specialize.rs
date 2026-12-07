@@ -106,9 +106,9 @@ fn fixed_arms_of(heap: &Heap, sym: Symbol, ctx: &Ctx) -> Option<(Vec<FixedArm>, 
             let arm = clause_arm(heap, clause)?;
             if arm.heads.iter().any(|&h| {
                 matches!(h, Value::Sym(s)
-                    if value::symbol_is(s, kw::AMP)
-                        || value::symbol_is(s, kw::AMP_OPTIONAL)
-                        || value::symbol_is(s, kw::AMP_REST))
+                    if crate::symbol_is!(s, kw::AMP)
+                        || crate::symbol_is!(s, kw::AMP_OPTIONAL)
+                        || crate::symbol_is!(s, kw::AMP_REST))
             }) {
                 continue;
             }
@@ -192,7 +192,11 @@ pub(super) fn fixed_arms_of_form(heap: &Heap, fn_form: Value) -> Option<Vec<Fixe
     }
     let plain_params = |plist: Value| -> Option<Vec<Value>> {
         let raw = match plist {
-            Value::Vector(id) => heap.vector(id).to_vec(),
+            Value::Vector(id) => heap
+                .vector(id)
+                .iter()
+                .copied()
+                .collect::<crate::types::check::walk::ListItems>(),
             Value::Nil | Value::Pair(_) => list_items(heap, plist)?,
             _ => return None,
         };
@@ -202,7 +206,7 @@ pub(super) fn fixed_arms_of_form(heap: &Heap, fn_form: Value) -> Option<Vec<Fixe
                 _ => return None,
             }
         }
-        Some(raw)
+        Some(raw.into_vec())
     };
     let mut arms = Vec::new();
     if crate::eval::macros::fn_is_arity_multi_clause(heap, &items) {
@@ -563,7 +567,7 @@ pub(in crate::types::check) fn self_call_sites(
         // element-or-nil. A branch the test has killed (`Ctx::is_dead`) is not walked:
         // inference gives it ⊥, and a site typed in it would feed the parameters a
         // value no activation passes.
-        if value::symbol_is(head, kw::IF) && (items.len() == 3 || items.len() == 4) {
+        if crate::symbol_is!(head, kw::IF) && (items.len() == 3 || items.len() == 4) {
             walk(heap, items[1], sym, arity, scope, out);
             let (then_scope, else_scope) = super::guards::branch_scopes(heap, items[1], scope);
             if !then_scope.is_dead() {
@@ -576,7 +580,7 @@ pub(in crate::types::check) fn self_call_sites(
             }
             return;
         }
-        if value::symbol_is(head, kw::LET) || value::symbol_is(head, kw::LETREC) {
+        if crate::symbol_is!(head, kw::LET) || crate::symbol_is!(head, kw::LETREC) {
             let Some(binds) = items.get(1).and_then(|&b| super::walk::bindings(heap, b)) else {
                 for &it in &items[1..] {
                     walk(heap, it, sym, arity, scope, out);
@@ -584,7 +588,7 @@ pub(in crate::types::check) fn self_call_sites(
                 return;
             };
             let mut inner = scope.clone();
-            if value::symbol_is(head, kw::LETREC) {
+            if crate::symbol_is!(head, kw::LETREC) {
                 for pair in binds.chunks(2) {
                     if let Some(&Value::Sym(name)) = pair.first() {
                         inner = inner.bind(name, None);
@@ -736,9 +740,9 @@ fn clause_arms_ret(
     for (heads, tail) in arms {
         let variadic = heads.iter().any(|&h| {
             matches!(h, Value::Sym(s)
-                if value::symbol_is(s, kw::AMP)
-                    || value::symbol_is(s, kw::AMP_OPTIONAL)
-                    || value::symbol_is(s, kw::AMP_REST))
+                if crate::symbol_is!(s, kw::AMP)
+                    || crate::symbol_is!(s, kw::AMP_OPTIONAL)
+                    || crate::symbol_is!(s, kw::AMP_REST))
         });
         if variadic {
             // A variadic arm can take this call whatever its fixed heads say —

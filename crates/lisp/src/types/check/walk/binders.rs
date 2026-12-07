@@ -31,7 +31,7 @@ pub(in crate::types::check) fn diverging_guard_scope(
     // Post-expansion. `(when t b)` is `(if t (do b) nil)`, and `(if t nil (do b))` is the
     // same guard written on the else side, so BOTH arms have to be considered — and a
     // hand-written branchless `(if t b)` is the same shape and the same argument.
-    if !value::symbol_is(head, kw::IF) || !(items.len() == 3 || items.len() == 4) {
+    if !crate::symbol_is!(head, kw::IF) || !(items.len() == 3 || items.len() == 4) {
         return None;
     }
     let (test, then) = (items[1], items[2]);
@@ -99,7 +99,7 @@ fn check_param_defaults(
     let items = heap.list_or_vector_items(params_form).unwrap_or_default();
     let has_optional = items
         .iter()
-        .any(|i| matches!(i, Value::Sym(s) if value::symbol_is(*s, kw::AMP_OPTIONAL)));
+        .any(|i| matches!(i, Value::Sym(s) if crate::symbol_is!(*s, kw::AMP_OPTIONAL)));
     if !has_optional {
         return; // no defaults to walk
     }
@@ -116,14 +116,14 @@ fn check_param_defaults(
         }
         match item {
             Value::Sym(s) => {
-                if value::symbol_is(s, kw::AMP_OPTIONAL) {
+                if crate::symbol_is!(s, kw::AMP_OPTIONAL) {
                     optional = true;
                     continue;
                 }
-                if value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_REST) {
+                if crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_REST) {
                     continue;
                 }
-                if value::symbol_is(s, typed::ARROW) {
+                if crate::symbol_is!(s, typed::ARROW) {
                     break;
                 }
                 let name = match typed::split(value::symbol_name_ref(s)) {
@@ -138,7 +138,11 @@ fn check_param_defaults(
             }
             Value::Pair(_) | Value::Vector(_) if optional => {
                 let inner = match item {
-                    Value::Vector(id) => heap.vector(id).to_vec(),
+                    Value::Vector(id) => heap
+                        .vector(id)
+                        .iter()
+                        .copied()
+                        .collect::<crate::types::check::walk::ListItems>(),
                     _ => list_items(heap, item).unwrap_or_default(),
                 };
                 let Some(&Value::Sym(binder)) = inner.first() else {
@@ -800,7 +804,7 @@ fn guarded_clause(heap: &Heap, then_form: Value, else_form: Value) -> bool {
     let Some(items) = list_items(heap, then_form) else {
         return false;
     };
-    matches!(items.first(), Some(Value::Sym(head)) if value::symbol_is(*head, kw::IF))
+    matches!(items.first(), Some(Value::Sym(head)) if crate::symbol_is!(*head, kw::IF))
         && items.len() == 4
         && heap.equal(items[3], else_form)
 }
@@ -1163,7 +1167,7 @@ pub(in crate::types::check) fn let_bind_scope(
         let when_shaped = items.len() == 3 || (items.len() == 4 && matches!(items[3], Value::Nil));
         if let (Some(Value::Sym(head)), Some(Value::Sym(k))) = (items.first(), items.get(1))
             && when_shaped
-            && value::symbol_is(*head, kw::IF)
+            && crate::symbol_is!(*head, kw::IF)
             && scope.is_lexical_local(*k)
         {
             let then_only = crate::types::check::guards::Guard {
@@ -1245,7 +1249,7 @@ fn check_numeric_or(heap: &Heap, form: Value, ctx: &Ctx, out: &mut Vec<Finding>)
         Some(Value::Keyword(_)) => true,
         Some(&Value::Sym(head)) => ["get", "get-in", "map/get-in", "nth"]
             .iter()
-            .any(|name| value::symbol_is(head, name)),
+            .any(|name| crate::core::value::symbol_is(head, name)),
         _ => false,
     };
     if !literal_fallback || is_read {
@@ -1689,7 +1693,7 @@ fn collect_let_lambda_sites(
             if let Value::Sym(h) = head {
                 // Quoted data: a mention there is data, not a reference — unless it IS the
                 // name, which is then an escape the walk cannot follow.
-                if value::symbol_is(h, kw::QUOTE) {
+                if crate::symbol_is!(h, kw::QUOTE) {
                     return !sym_appears_in(heap, form, name);
                 }
                 // A nested binder that rebinds `name` shadows it: the references beneath
@@ -1714,9 +1718,9 @@ fn collect_let_lambda_sites(
                         .skip(2)
                         .all(|&it| collect_let_lambda_sites(heap, name, arity, it, &inner, sites));
                 }
-                if value::symbol_is(h, kw::LET)
-                    || value::symbol_is(h, kw::LETREC)
-                    || value::symbol_is(h, "let*")
+                if crate::symbol_is!(h, kw::LET)
+                    || crate::symbol_is!(h, kw::LETREC)
+                    || crate::symbol_is!(h, "let*")
                 {
                     let Some(binds) = items.get(1).and_then(|&b| bindings(heap, b)) else {
                         return false;
@@ -1765,7 +1769,7 @@ fn collect_let_lambda_sites(
                 // the arm's own length test hands `m` a `string`, not the `nil | string`
                 // `first` answers unguarded. Same guard rule, same diverging-guard
                 // sequencing over a body.
-                if value::symbol_is(h, kw::IF) && (items.len() == 3 || items.len() == 4) {
+                if crate::symbol_is!(h, kw::IF) && (items.len() == 3 || items.len() == 4) {
                     if !collect_let_lambda_sites(heap, name, arity, items[1], scope, sites) {
                         return false;
                     }
@@ -1778,7 +1782,7 @@ fn collect_let_lambda_sites(
                         collect_let_lambda_sites(heap, name, arity, else_form, &else_scope, sites)
                     });
                 }
-                if value::symbol_is(h, kw::DO) {
+                if crate::symbol_is!(h, kw::DO) {
                     let mut seq = scope.clone();
                     for &it in &items[1..] {
                         if !collect_let_lambda_sites(heap, name, arity, it, &seq, sites) {
@@ -1884,8 +1888,8 @@ fn is_contract_shim(heap: &Heap, fn_items: &[Value]) -> bool {
             .and_then(|items| items.first().copied())
             .is_some_and(|head| {
                 matches!(head, Value::Sym(s)
-                    if value::symbol_is(s, "%contract-check-args")
-                        || value::symbol_is(s, "%contract-check-rest"))
+                    if crate::symbol_is!(s, "%contract-check-args")
+                        || crate::symbol_is!(s, "%contract-check-rest"))
             })
     })
 }

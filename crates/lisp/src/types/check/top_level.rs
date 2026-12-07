@@ -69,7 +69,9 @@ fn registers_sig(heap: &Heap, body: &[Value]) -> bool {
     let head_is = |form: Value, name: &str| {
         list_items(heap, form)
             .and_then(|items| items.first().copied())
-            .is_some_and(|head| matches!(head, Value::Sym(s) if value::symbol_is(s, name)))
+            .is_some_and(
+                |head| matches!(head, Value::Sym(s) if crate::core::value::symbol_is(s, name)),
+            )
     };
     body.iter().any(|&f| head_is(f, "%register-sig")) && body.iter().any(|&f| head_is(f, "def"))
 }
@@ -81,7 +83,7 @@ fn lint_allowed_body(heap: &Heap, form: Value) -> Option<Vec<Value>> {
     let [Value::Sym(head), Value::Keyword(category), wrapped] = items.as_slice() else {
         return None;
     };
-    if !value::symbol_is(*head, "%lint-allow") || value::symbol_is(*category, "generated") {
+    if !crate::symbol_is!(*head, "%lint-allow") || crate::symbol_is!(*category, "generated") {
         return None;
     }
     Some(walk::do_body(heap, *wrapped).unwrap_or_else(|| vec![*wrapped]))
@@ -94,7 +96,7 @@ fn marks_private(heap: &Heap, body: &[Value]) -> bool {
         list_items(heap, form)
             .and_then(|items| items.first().copied())
             .is_some_and(
-                |head| matches!(head, Value::Sym(s) if value::symbol_is(s, "%mark-private")),
+                |head| matches!(head, Value::Sym(s) if crate::symbol_is!(s, "%mark-private")),
             )
     })
 }
@@ -109,7 +111,7 @@ pub(super) fn def_name_and_value(heap: &Heap, form: Value) -> Option<(Symbol, Va
     let Value::Sym(head) = items[0] else {
         return None;
     };
-    if !value::symbol_is(head, kw::DEF) {
+    if !crate::symbol_is!(head, kw::DEF) {
         return None;
     }
     let Value::Sym(name) = items[1] else {
@@ -135,11 +137,11 @@ pub(super) fn collect_bound_guards(heap: &Heap, form: Value, out: &mut HashSet<S
             return;
         };
         if let Some(&Value::Sym(head)) = items.first()
-            && value::symbol_is(head, "bound?")
+            && crate::symbol_is!(head, "bound?")
         {
             // `(bound? 'name)` reads as `(bound? (quote name))` in the expanded tree.
             if let Some(quoted) = items.get(1).copied().and_then(|q| list_items(heap, q))
-                && matches!(quoted.first(), Some(&Value::Sym(q)) if value::symbol_is(q, kw::QUOTE))
+                && matches!(quoted.first(), Some(&Value::Sym(q)) if crate::symbol_is!(q, kw::QUOTE))
                 && let Some(&Value::Sym(name)) = quoted.get(1)
             {
                 out.insert(name);
@@ -166,10 +168,10 @@ pub(super) fn count_defs(heap: &Heap, form: Value, counts: &mut HashMap<Symbol, 
         let Some(&Value::Sym(head)) = items.first() else {
             return;
         };
-        if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+        if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
             return;
         }
-        if value::symbol_is(head, kw::DEF)
+        if crate::symbol_is!(head, kw::DEF)
             && let Some(&Value::Sym(name)) = items.get(1)
         {
             *counts.entry(name).or_insert(0) += 1;

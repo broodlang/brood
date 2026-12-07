@@ -203,7 +203,7 @@ fn trigonometry_is_always_float() {
     assert!(w.iter().any(|m| m.contains("got float")), "{w:?}");
 }
 
-/// Every name a refinement rule keys on (`symbol_is(_, "name")` in the rule files) must be
+/// Every name a refinement rule keys on (`crate::symbol_is!(_, "name")` in the rule files) must be
 /// a name that is BOUND — a special form, a prelude global, a module function — or one of
 /// the non-callee keys listed below. A rename wave that moves a function leaves the rule
 /// keyed on the old spelling, and the rule then dies silently.
@@ -260,8 +260,8 @@ fn rule_heads_are_bound() {
     let mut names: Vec<String> = Vec::new();
     for source in SOURCES {
         let mut rest = *source;
-        while let Some(at) = rest.find("symbol_is(") {
-            rest = &rest[at + "symbol_is(".len()..];
+        while let Some(at) = rest.find("crate::symbol_is!(") {
+            rest = &rest[at + "crate::symbol_is!(".len()..];
             let Some(close) = rest.find(')') else { break };
             let call = &rest[..close];
             if let Some((_, quoted)) = call.split_once(", \"")

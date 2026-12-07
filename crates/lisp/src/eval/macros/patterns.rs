@@ -164,7 +164,7 @@ fn total_slot(p: Value, seen: &mut Vec<value::Symbol>) -> bool {
     let ValueRef::Sym(s) = p.unpack() else {
         return false;
     };
-    let repeated = !value::symbol_is(s, "_") && seen.contains(&s);
+    let repeated = !crate::symbol_is!(s, "_") && seen.contains(&s);
     seen.push(s);
     !repeated
 }
@@ -188,11 +188,11 @@ fn clause_reach(heap: &Heap, clause: Value) -> Option<ClauseReach> {
     let mut section = 0; // 0 required, 1 &optional, 2 rest
     for p in items {
         if let ValueRef::Sym(s) = p.unpack() {
-            if value::symbol_is(s, kw::AMP_OPTIONAL) {
+            if crate::symbol_is!(s, kw::AMP_OPTIONAL) {
                 section = 1;
                 continue;
             }
-            if value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_REST) {
+            if crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_REST) {
                 section = 2;
                 reach.rest = true;
                 continue;
@@ -262,11 +262,11 @@ fn guard_failure(heap: &mut Heap, params: &[Value], head: Value, context: Value)
     let mut section = 0; // 0 required, 1 &optional, 2 rest
     for &p in params {
         if let ValueRef::Sym(s) = p.unpack() {
-            if value::symbol_is(s, kw::AMP_OPTIONAL) {
+            if crate::symbol_is!(s, kw::AMP_OPTIONAL) {
                 section = 1;
                 continue;
             }
-            if value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_REST) {
+            if crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_REST) {
                 section = 2;
                 continue;
             }
@@ -308,11 +308,11 @@ fn single_clause_needs_match(heap: &Heap, params: &[Value]) -> bool {
     let mut pattern_slot = false;
     for &p in params {
         if let ValueRef::Sym(s) = p.unpack() {
-            if value::symbol_is(s, kw::AMP_OPTIONAL) {
+            if crate::symbol_is!(s, kw::AMP_OPTIONAL) {
                 section = 1;
                 continue;
             }
-            if value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_REST) {
+            if crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_REST) {
                 section = 2;
                 continue;
             }
@@ -375,7 +375,7 @@ pub(crate) fn fn_needs_lowering(heap: &Heap, fn_form: Value) -> bool {
     }
     let required_end = params
         .iter()
-        .position(|&p| matches!(p.unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL) || value::symbol_is(s, kw::AMP)))
+        .position(|&p| matches!(p.unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL) || crate::symbol_is!(s, kw::AMP)))
         .unwrap_or(params.len());
     params[..required_end].iter().any(|&p| !is_sym(p))
 }
@@ -527,7 +527,7 @@ fn lower_fn_named(
     // native parameter list.
     let required_end = params
         .iter()
-        .position(|&p| matches!(p.unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL) || value::symbol_is(s, kw::AMP)))
+        .position(|&p| matches!(p.unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL) || crate::symbol_is!(s, kw::AMP)))
         .unwrap_or(params.len());
     let guard = single_clause_guard(body);
     if guard.is_none() && !params[..required_end].iter().any(|&p| !is_sym(p)) {

@@ -2,7 +2,7 @@
 //! (extracted from guards.rs, file-organization split).
 use super::ctx::{Ctx, resolve_clause_overload_ret, resolve_overload_ret};
 use super::guards::path_of;
-use super::known_ops::{self, is_one_of};
+use super::known_ops;
 use super::sigs::{declared_heap_overload, sig_of};
 use super::walk::{bindings, is_fn_head, list_items};
 use crate::core::heap::Heap;
@@ -410,7 +410,7 @@ fn expr_ty_inner(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
                     {
                         return typed_lambda_arrow(heap, sig, lambda, None, ctx);
                     }
-                    if value::symbol_is(s, kw::QUOTE) {
+                    if crate::symbol_is!(s, kw::QUOTE) {
                         // A quoted LIST is data whose every element is right there: type it
                         // as `list<e1 | e2 | …>` (`'()` is `nil`), the way a vector literal
                         // already gets its per-element shape. Elements that are themselves
@@ -717,7 +717,7 @@ fn element_union(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
 fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Option<Ty> {
     // `(if test then else)` → ty(then) | ty(else). A two-arm `(if test then)`
     // (no else) can also yield `nil`.
-    if value::symbol_is(head, kw::IF) {
+    if crate::symbol_is!(head, kw::IF) {
         // A LITERAL condition selects its branch: `(if true a b)` is `a`, `(if nil a b)` /
         // `(if false a b)` is `b`. Only nil and false are falsy in Brood and every other
         // literal is truthy, so this is exact. Without it `(s-int (if true 1 "a"))` warned
@@ -784,7 +784,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     // `(try body… (catch e handler…))` → ty(last body) | ty(last handler); with no catch
     // it is a `do`. After expansion it is `(%try (fn () body…) (fn (e) handler…))`, whose
     // value is one of the two thunks' results — the same union.
-    if value::symbol_is(head, kw::TRY) {
+    if crate::symbol_is!(head, kw::TRY) {
         let body = &items[1..];
         let (init, catch) = match body.last().copied() {
             Some(last) if is_catch_clause(heap, last) => (&body[..body.len() - 1], Some(last)),
@@ -806,13 +806,13 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
             }
         };
     }
-    if value::symbol_is(head, kw::TRY_PRIM) && items.len() == 3 {
+    if crate::symbol_is!(head, kw::TRY_PRIM) && items.len() == 3 {
         let normal = lambda_ret(heap, items[1], &[], ctx)?;
         let handler = lambda_ret(heap, items[2], &[None], ctx)?;
         return Some(normal.union(handler));
     }
     // `(do … last)` → ty(last). Empty `(do)` is `nil`.
-    if value::symbol_is(head, kw::DO) {
+    if crate::symbol_is!(head, kw::DO) {
         return match items.last() {
             Some(&last) if items.len() > 1 => {
                 let scope = sequence_scope(heap, &items[1..items.len() - 1], ctx);
@@ -824,7 +824,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     // `(when test body…)` → ty(last body form) | nil
     // (the test failing yields `nil`). Surface form; usually already lowered to
     // `(if test (do …) nil)` by macroexpansion, but handled here for fragments.
-    if value::symbol_is(head, kw::WHEN) {
+    if crate::symbol_is!(head, kw::WHEN) {
         let last = *items.last()?;
         if items.len() < 3 {
             return Some(Ty::of(Tag::Nil));
@@ -833,7 +833,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     }
     // `(let (bindings) body…)` / `(letrec …)` → ty(last body form),
     // typed in a scope with each binding's RHS type threaded in (sequentially).
-    if value::symbol_is(head, kw::LET) || value::symbol_is(head, kw::LETREC) {
+    if crate::symbol_is!(head, kw::LET) || crate::symbol_is!(head, kw::LETREC) {
         let binds = bindings(heap, *items.get(1)?)?;
         if binds.len() % 2 != 0 {
             return None;
@@ -905,7 +905,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     // `(cond test1 res1 test2 res2 … else resN)` — union of the *result*
     // positions (every odd index from 2 onward). Surface form (post-expansion this
     // is nested `if`s, handled above); kept for fragments.
-    if value::symbol_is(head, kw::COND) {
+    if crate::symbol_is!(head, kw::COND) {
         let mut results = Vec::new();
         let mut i = 2;
         while i < items.len() {
@@ -920,7 +920,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     // `(case key v1 res1 v2 res2 … [default])` — `key` at index 1, then `val res`
     // pairs from index 2; a lone trailing item is the default. Collect the result
     // of each pair (index 3, 5, …) plus any trailing default.
-    if value::symbol_is(head, kw::CASE) && items.len() >= 4 {
+    if crate::symbol_is!(head, kw::CASE) && items.len() >= 4 {
         let clauses = &items[2..];
         let mut results = Vec::new();
         let mut i = 0;
@@ -941,7 +941,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     // `(match scrutinee pat1 body1 pat2 body2 …)` — union of the arm *bodies*
     // (every result position; we ignore pattern-narrowing, which is sound — just
     // less precise). Bodies are at even offsets from index 3.
-    if value::symbol_is(head, kw::MATCH) {
+    if crate::symbol_is!(head, kw::MATCH) {
         let mut bodies = Vec::new();
         let mut i = 3;
         while i < items.len() {
@@ -962,13 +962,13 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     // half of its type alone. `(or (string/->number s) -1)` is `number | failure`, never `nil`; the
     // `nil` that made every `(or x default)` read as maybe-nil under `--strict` was this
     // union being taken over the whole operand.
-    if value::symbol_is(head, kw::AND) {
+    if crate::symbol_is!(head, kw::AND) {
         if items.len() == 1 {
             return Some(Ty::of(Tag::Bool));
         }
         return short_circuit_union(heap, &items[1..], ctx, Ty::truthy().negate());
     }
-    if value::symbol_is(head, kw::OR) {
+    if crate::symbol_is!(head, kw::OR) {
         if items.len() == 1 {
             return Some(Ty::of(Tag::Nil));
         }
@@ -1076,10 +1076,10 @@ fn numeric_call_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     // `sqrt` is keyed `math/sqrt`: ADR-227 moved it into `std/math.blsp`, so the bare
     // spelling no longer exists (unbound without an import) and this rule was dead for the
     // spelling that does (`rule_heads_are_bound` guards every key).
-    let is_always_float = value::symbol_is(head, "math/sqrt")
-        || value::symbol_is(head, "math/sin")
-        || value::symbol_is(head, "math/cos")
-        || value::symbol_is(head, "math/tan");
+    let is_always_float = crate::symbol_is!(head, "math/sqrt")
+        || crate::symbol_is!(head, "math/sin")
+        || crate::symbol_is!(head, "math/cos")
+        || crate::symbol_is!(head, "math/tan");
     if is_always_float {
         let arg = *items.get(1)?;
         let t = expr_ty(heap, arg, ctx)?;
@@ -1118,7 +1118,7 @@ fn numeric_call_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
     // `(bit/and x m)` lie in `[0, hi]` (a non-negative `m` has no sign bit to keep, and
     // clearing bits never raises a value). The slot-index idiom `(bit/and i 1)` is then
     // `int[0..1]`, which is what lets `(nth [10 20] k)` read as present.
-    if value::symbol_is(head, "bit/and") && items.len() == 3 {
+    if crate::symbol_is!(head, "bit/and") && items.len() == 3 {
         let bound = items[1..]
             .iter()
             .filter_map(|&arg| expr_ty(heap, arg, ctx)?.int_range())
@@ -1158,25 +1158,25 @@ fn is_qualified(sym: Symbol) -> bool {
 /// value computed from them. One definition, read by both the form-level
 /// [`numeric_call_ty`] and the type-level [`numeric_result`] a callback goes through.
 fn is_extremum(head: Symbol) -> bool {
-    is_one_of(head, known_ops::EXTREMUM)
+    crate::symbol_in!(head, known_ops::EXTREMUM)
 }
 
 /// The **additive** ring operators — `+ - inc dec`, i.e. the ring minus `*`. What sets
 /// them apart for [`numeric_result`] is that shifting a value by whole numbers cannot
 /// change whether it has a denominator, which multiplication can (`(* 2 1/2)` is `1`).
 fn is_additive(head: Symbol) -> bool {
-    is_one_of(head, known_ops::ADDITIVE)
+    crate::symbol_in!(head, known_ops::ADDITIVE)
 }
 
 /// What a numeric operator is, for [`numeric_result`]: `(contagious, int_closed, ring,
 /// division)`. `None` for anything that isn't one of these operators.
 fn numeric_op_kind(head: Symbol) -> Option<(bool, bool, bool, bool)> {
-    let is_division = value::symbol_is(head, "/");
+    let is_division = crate::symbol_is!(head, "/");
     // `inc`/`dec` are `(+ n 1)` / `(- n 1)` in the prelude, so they close exactly as `+`
     // and `-` do — over ints, over floats (contagion), over ratios.
-    let is_ring = is_one_of(head, known_ops::RING);
+    let is_ring = crate::symbol_in!(head, known_ops::RING);
     let is_contagious = is_ring || is_division;
-    let is_int_closed = is_ring || is_one_of(head, known_ops::INT_CLOSED_BEYOND_RING);
+    let is_int_closed = is_ring || crate::symbol_in!(head, known_ops::INT_CLOSED_BEYOND_RING);
     (is_contagious || is_int_closed).then_some((is_contagious, is_int_closed, is_ring, is_division))
 }
 
@@ -3069,7 +3069,7 @@ fn quoted_datum_ty_inner(heap: &Heap, d: Value) -> Ty {
 fn is_catch_clause(heap: &Heap, form: Value) -> bool {
     list_items(heap, form)
         .and_then(|l| l.first().copied())
-        .is_some_and(|h| matches!(h, Value::Sym(s) if value::symbol_is(s, kw::CATCH)))
+        .is_some_and(|h| matches!(h, Value::Sym(s) if crate::symbol_is!(s, kw::CATCH)))
 }
 
 /// A lambda literal's parameter list as the checker binds it: each binder's plain name, the
@@ -3091,14 +3091,14 @@ pub(super) fn typed_fn_parts(heap: &Heap, items: &[Value]) -> Option<(Sig, Value
     let [Value::Sym(head), quoted, lambda] = items else {
         return None;
     };
-    if !value::symbol_is(*head, crate::eval::macros::TYPED_FN) {
+    if !crate::symbol_is!(*head, crate::eval::macros::TYPED_FN) {
         return None;
     }
     let quoted = list_items(heap, *quoted)?;
     let [Value::Sym(quote), sig_form] = quoted.as_slice() else {
         return None;
     };
-    if !value::symbol_is(*quote, kw::QUOTE) {
+    if !crate::symbol_is!(*quote, kw::QUOTE) {
         return None;
     }
     let lambda_head = list_items(heap, *lambda)?.first().copied();
