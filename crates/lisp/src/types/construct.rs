@@ -1163,15 +1163,12 @@ impl Ty {
             // A tuple has no plain `elem`, but its per-position types taken together are
             // exactly as sound a bound (every element of a `tuple<int, string>` is an
             // `int | string`). Positions only ever describe a VECTOR.
-            VECTOR_BIT => this
-                .tuple
-                .as_ref()
-                .map(|elems| elems.iter().cloned().fold(Ty::NEVER, |acc, t| acc.union(t))),
+            VECTOR_BIT => this.tuple.as_ref().map(|elems| Ty::union_of_slots(elems)),
             // …and a list shape's, for the pair member.
             PAIR_BIT => this
                 .list_shape
                 .as_ref()
-                .map(|elems| elems.iter().cloned().fold(Ty::NEVER, |acc, t| acc.union(t))),
+                .map(|elems| Ty::union_of_slots(elems)),
             // `bytes` is a sequence of octets: its element type is fixed by the kind, so
             // it needs no refinement to carry one — and an octet is `int[0..255]`, which
             // is what makes `(nth codes (math/rem b 16))` an index the checker can bound.
