@@ -1929,8 +1929,10 @@ pub const MIN_ENVIRONMENT_WIDTH: u32 = 16;
 /// prefiltered by roughness, in place of `:sky`/`:ground`/`:ambient-sh`; a `:probes` grid still
 /// stands in for it inside its reach (ADR-861). `intensity` scales it, `rotation` turns it about
 /// the vertical axis (radians, counter-clockwise seen from above). `digest` is the BLAKE3 hash of
-/// its bytes, by which the card knows it has it already. The GPU painter's and the path tracer's;
-/// the CPU painter (frozen, ADR-818) draws `:sky`/`:ground`.
+/// its bytes, by which the card knows it has it already. `background` (ADR-893) is the roughness
+/// it is drawn at where nothing of the scene is, in place of the scene's `:background` (0 the map
+/// itself, 1 its roughest level); `None`, not drawn. The GPU painter's and the path tracer's; the
+/// CPU painter (frozen, ADR-818) draws `:sky`/`:ground`.
 #[derive(Clone)]
 pub struct Environment {
     pub width: u32,
@@ -1939,6 +1941,7 @@ pub struct Environment {
     pub digest: [u8; 32],
     pub intensity: f32,
     pub rotation: f32,
+    pub background: Option<f32>,
 }
 
 impl PartialEq for Environment {
@@ -1949,12 +1952,14 @@ impl PartialEq for Environment {
             self.digest,
             self.intensity,
             self.rotation,
+            self.background,
         ) == (
             other.width,
             other.height,
             other.digest,
             other.intensity,
             other.rotation,
+            other.background,
         )
     }
 }
@@ -1968,6 +1973,7 @@ impl std::fmt::Debug for Environment {
             .field("height", &self.height)
             .field("intensity", &self.intensity)
             .field("rotation", &self.rotation)
+            .field("background", &self.background)
             .finish_non_exhaustive()
     }
 }

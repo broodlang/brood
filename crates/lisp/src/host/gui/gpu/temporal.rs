@@ -204,8 +204,13 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
     let own = textureLoad(velocity, pixel, 0);
     let now = compress(textureLoad(current, pixel, 0));
     let now_colour = vec4<f32>(to_ycocg(now.rgb), now.a);
-    // where it was: the nearest surface's motion, or the hair's where hair covers most of it
+    // where it was: the nearest surface's motion, or the hair's where hair covers most of it;
+    // with no surface in the 3 × 3, the pixel's own (the environment drawn where nothing is moves
+    // with the camera's turn, ADR-893; 0 where nothing at all is drawn)
     var motion = moved.xy;
+    if (nearest >= FAR) {
+        motion = own.xy;
+    }
     var previous_distance = moved.z;
     var test_depth = nearest < FAR;
     let fibre_at = vec2<i32>(min(vec2<u32>(pixel), textureDimensions(fibre_velocity) - vec2<u32>(1u)));

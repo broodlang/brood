@@ -981,6 +981,11 @@ struct SceneU {
     // turn about the vertical, w 1 when the scene has one (0: none); its map's width and height
     environment: vec4<f32>,
     environment_size: vec4<u32>,
+    // ADR-893 (`:environment`'s `:background`, `fs_backdrop`): the inverse of this frame's
+    // camera, jittered as `view_proj` is; x the roughness the environment is drawn at where
+    // nothing is, y 1 when it is drawn. Zeros when it is not
+    environment_unproject: mat4x4<f32>,
+    environment_backdrop: vec4<f32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -4680,6 +4685,66 @@ struct ScatteredMovingFragment {
 fn fs_mesh_scattered_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> ScatteredMovingFragment {
     let drawn = scattered_fragment(fragment, front);
     return ScatteredMovingFragment(drawn.color, drawn.scattering, motion(fragment), drawn.mask);
+}
+
+// ADR-893: the scene's `:environment` drawn where nothing of the scene is (its `:background`), by
+// a pass of its own before the colour pass, in place of that pass's clear: one triangle over the
+// picture, each corner the points the camera, jittered as `view_proj` is, sees there at two depths
+// (the inverse is affine across the picture, so they interpolate exactly). Every draw after it
+// covers it as it covered the clear
+struct BackdropOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) near: vec4<f32>,
+    @location(1) far: vec4<f32>,
+};
+
+@vertex
+fn vs_backdrop(@builtin(vertex_index) index: u32) -> BackdropOut {
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - vec2<f32>(1.0);
+    var out: BackdropOut;
+    out.clip = vec4<f32>(corner, 0.0, 1.0);
+    out.near = scene.environment_unproject * vec4<f32>(corner, 0.0, 1.0);
+    out.far = scene.environment_unproject * vec4<f32>(corner, 0.5, 1.0);
+    return out;
+}
+
+// the world's unit way the pixel looks along (from the eye for a perspective camera, along the
+// view for an orthographic one)
+fn backdrop_way(fragment: BackdropOut) -> vec3<f32> {
+    return safe_normalize(fragment.far.xyz / fragment.far.w - fragment.near.xyz / fragment.near.w);
+}
+
+// the light it shows: the environment along that way, prefiltered to `:background`'s roughness,
+// exposed as every surface's light is (the finish pass tones both alike), opaque
+fn backdrop_light(way: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(exposed(environment_radiance(way, scene.environment_backdrop.x)), 1.0);
+}
+
+@fragment
+fn fs_backdrop(fragment: BackdropOut) -> @location(0) vec4<f32> {
+    return backdrop_light(backdrop_way(fragment));
+}
+
+// in a scene with `:temporal` (ADR-884), beside its light its motion: a point infinitely far
+// along the way moves with the camera's turn alone (last frame's camera takes the way as a
+// direction, w 0). Its distances are 0, nothing drawn: the resolve takes this motion where no
+// surface is in a pixel's 3 × 3 and tests no depth for it
+struct BackdropMoving {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec4<f32>,
+};
+
+@fragment
+fn fs_backdrop_moving(fragment: BackdropOut) -> BackdropMoving {
+    let way = backdrop_way(fragment);
+    let before = scene.previous_view_proj * vec4<f32>(way, 0.0);
+    var moved = vec2<f32>(0.0);
+    if (before.w > 1e-6) {
+        let size = scene.picture.xy;
+        let was = vec2<f32>((before.x / before.w * 0.5 + 0.5) * size.x, (0.5 - before.y / before.w * 0.5) * size.y);
+        moved = fragment.clip.xy - scene.temporal.xy - was;
+    }
+    return BackdropMoving(backdrop_light(way), vec4<f32>(moved, 0.0, 0.0));
 }
 
 // `fs_mesh`'s colour from its textures, its coverage decided: no `discard` anywhere in it, so

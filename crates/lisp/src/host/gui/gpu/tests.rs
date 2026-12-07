@@ -213,9 +213,10 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     out.environment = false;"));
     assert!(MESH_SRC.contains("return sh_irradiance(here.sh, environment_way(normal));"));
     // the uniform: its intensity, the turn's cosine and sine, 1; its size. Zeros without
+    // (the backdrop's twenty words follow them, ADR-893)
     let mut scene = scenes::bare_scene();
     let none = scenes::scene_words_for_tests(&scene, None);
-    assert!(none[none.len() - 8..].iter().all(|word| *word == 0));
+    assert!(none[none.len() - 28..].iter().all(|word| *word == 0));
     scene.environment = Some(crate::host::gui::mesh::Environment {
         width: 16,
         height: 8,
@@ -223,14 +224,48 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
         digest: [0; 32],
         intensity: 2.0,
         rotation: std::f32::consts::FRAC_PI_2,
+        background: None,
     });
     let words = scenes::scene_words_for_tests(&scene, None);
-    let tail = &words[words.len() - 8..];
+    let tail = &words[words.len() - 28..words.len() - 20];
     let floats: Vec<f32> = tail[..4].iter().map(|word| f32::from_bits(*word)).collect();
     assert_eq!(floats[0], 2.0);
     assert!(floats[1].abs() < 1e-6 && (floats[2] - 1.0).abs() < 1e-6);
     assert_eq!(floats[3], 1.0);
     assert_eq!(tail[4..], [16, 8, 0, 0]);
+    // ADR-893: drawn where nothing is, the camera's inverse (unjittered at round 0) and the
+    // roughness, 1; not drawn, or a camera with no inverse, zeros
+    assert!(words[words.len() - 20..].iter().all(|word| *word == 0));
+    if let Some(environment) = scene.environment.as_mut() {
+        environment.background = Some(0.4);
+    }
+    let camera = [
+        2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0, -0.2, 0.0,
+    ];
+    let singular = scenes::scene_words_for_tests(&scene, None);
+    assert!(
+        singular[singular.len() - 20..]
+            .iter()
+            .all(|word| *word == 0)
+    );
+    assert!(!super::environment::draws_backdrop(&scene));
+    scene.view_proj = camera;
+    assert!(super::environment::draws_backdrop(&scene));
+    let drawn = scenes::scene_words_for_tests(&scene, None);
+    let backdrop: Vec<f32> = drawn[drawn.len() - 20..]
+        .iter()
+        .map(|word| f32::from_bits(*word))
+        .collect();
+    let inverse = super::subsurface::inverse(&camera).expect("an inverse");
+    assert_eq!(backdrop[..16], inverse);
+    assert_eq!(backdrop[16..], [0.4, 1.0, 0.0, 0.0]);
+    // drawn by its own pass, before the colour pass, which then loads it
+    assert!(
+        MESH_SRC.contains("out.near = scene.environment_unproject * vec4<f32>(corner, 0.0, 1.0);")
+    );
+    assert!(MESH_SRC.contains(
+        "return vec4<f32>(exposed(environment_radiance(way, scene.environment_backdrop.x)), 1.0);"
+    ));
 }
 
 #[test]
@@ -1691,8 +1726,8 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         .find(|member| member.name.as_deref() == Some("temporal"))
         .map(|member| member.offset)
         .expect("SceneU::temporal");
-    // only the `:keep-off` capsules (ADR-890) and the environment's two vec4s (ADR-892) follow it,
-    // to the struct's end
+    // only the `:keep-off` capsules (ADR-890), the environment's two vec4s (ADR-892) and its
+    // backdrop's matrix and vec4 (ADR-893) follow it, to the struct's end
     let keep_off_at = scene_members
         .iter()
         .find(|member| member.name.as_deref() == Some("keep_off_count"))
@@ -1713,10 +1748,21 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         environment_at as usize,
         "SceneU's environment follows its keep-off capsules"
     );
+    // … and the backdrop's camera inverse and settings (ADR-893) end it
+    let unproject_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("environment_unproject"))
+        .map(|member| member.offset)
+        .expect("SceneU::environment_unproject");
     assert_eq!(
         environment_at as usize + 32,
+        unproject_at as usize,
+        "SceneU's backdrop follows its environment"
+    );
+    assert_eq!(
+        unproject_at as usize + 80,
         *span as usize,
-        "SceneU ends in its environment"
+        "SceneU ends in its backdrop"
     );
     // a temporal scene's words, up to its capsules, end in last frame's camera, its eye and
     // the jitter in pixels down

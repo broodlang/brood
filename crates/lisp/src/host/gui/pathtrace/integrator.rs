@@ -216,6 +216,13 @@ pub fn trace(
             }
         }
         let Some(hit) = hit else {
+            // (a camera ray: the environment drawn where nothing is, ADR-893, covers its pixel)
+            if bounces == 0
+                && let Some(seen) = prepared.environment.backdrop(direction, random.pair())
+            {
+                radiance += throughput * seen;
+                covered = true;
+            }
             if bounces > 0 {
                 let environment = prepared.environment.radiance(direction);
                 let weight = if bsdf_pdf > 0.0 {

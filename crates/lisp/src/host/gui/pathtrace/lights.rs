@@ -22,7 +22,8 @@
 //! camera). `:probes` are the GPU painter's stand-in for bounced light, which a path tracer has
 //! of its own: they are not read. A scene's `:environment` (ADR-892) is the map itself, read
 //! bilinearly as the GPU's level 0 is, and drawn toward by its light: a texel by its luminance
-//! times the solid angle it stands for, then a point within it.
+//! times the solid angle it stands for, then a point within it. With `:background` (ADR-893) the
+//! camera sees it too where its rays leave the scene, blurred by that roughness's lobe.
 
 use super::sampling::{UNIFORM_SPHERE_PDF, uniform_cone, uniform_cone_pdf, uniform_sphere};
 use super::vector::{Frame, Vector};
@@ -398,6 +399,27 @@ impl Environment {
                 out.max(Vector::ZERO)
             }
         }
+    }
+
+    /// What a camera ray that leaves the scene along the unit `direction` sees (ADR-893): a map
+    /// with `:background` the radiance along a way drawn from a GGX lobe of that roughness about
+    /// `direction` (its visible normals with the normal and the eye both along it, as the GPU's
+    /// prefiltered levels gather, each way unweighed by its cosine), the map itself at 0; `None`
+    /// for any other ambient, or a map without one: the scene's `:background` shows there.
+    pub fn backdrop(&self, direction: Vector, numbers: [f32; 2]) -> Option<Vector> {
+        let Environment::Map(map) = self else {
+            return None;
+        };
+        let roughness = map.map.background?;
+        let way = if roughness <= 0.0 {
+            direction
+        } else {
+            let alpha = roughness.clamp(0.0, 1.0).powi(2);
+            let frame = Frame::about(direction);
+            super::microfacet::sample_ggx(alpha, Vector::new(0.0, 0.0, 1.0), numbers)
+                .map_or(direction, |local| frame.to_world(local))
+        };
+        Some(Vector::from_array(map.map.radiance_from(way.to_array())))
     }
 
     /// A direction drawn toward it (uniformly over the sphere; a map by its light) and its

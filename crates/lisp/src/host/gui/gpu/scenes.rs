@@ -741,6 +741,9 @@ pub(super) struct MeshGpu {
     fibre_layout: wgpu::PipelineLayout,
     fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; 2]>,
     temporal_passes: Option<super::temporal::TemporalPasses>,
+    /// The pass that draws a scene's environment where nothing is (ADR-893), made the first
+    /// frame a scene has `:environment` with `:background`.
+    backdrop: Option<super::environment::Backdrop>,
     /// The local exposure's grid passes (ADR-857, ADR-860) and the bloom's (ADR-860), made the
     /// first frame a scene has the key, so a game without it never compiles them.
     local_passes: Option<LocalExposurePasses>,
@@ -2010,6 +2013,7 @@ impl MeshGpu {
             fibre_layout,
             fibre_front_moving_pipelines: None,
             temporal_passes: None,
+            backdrop: None,
             mesh_module: module,
             mesh_layout: layout,
             subsurface_passes: None,
@@ -3346,6 +3350,16 @@ impl MeshGpu {
                 }
                 None => target.temporal = None,
             }
+            // the pass that draws its environment where nothing is (ADR-893), made the first
+            // frame a scene asks for it
+            if super::environment::draws_backdrop(scene) && self.backdrop.is_none() {
+                self.backdrop = Some(super::environment::Backdrop::new(
+                    device,
+                    &self.mesh_module,
+                    &self.scene_layout,
+                    self.samples,
+                ));
+            }
             match (&target.seen, scene.local_exposure) {
                 (Some(seen), Some(_)) => {
                     if target.local.as_ref().is_none_or(|local| local.size != size) {
@@ -4285,12 +4299,38 @@ impl MeshGpu {
                 !draw.see_through && !draw.garment && !draw.blended && !is_hair(draw)
             };
             let parts: &[bool] = if split { &[true, false] } else { &[true] };
+            // the environment where nothing is (ADR-893): drawn by a pass of its own ahead of the
+            // colour pass, which loads it (and with `:temporal` the motion it wrote) in place of
+            // its clear; timed as the colour pass's start
+            let backdrop_drawn = match self
+                .backdrop
+                .as_ref()
+                .filter(|_| super::environment::draws_backdrop(scene))
+            {
+                Some(backdrop) => {
+                    let timestamp_writes = colour_stamps
+                        .and_then(|(start, _)| self.timer.as_ref()?.writes(Some(start), None));
+                    backdrop.encode(
+                        encoder,
+                        &scene_group,
+                        scene_offset,
+                        &target.color,
+                        moving.map(|temporal| &temporal.velocity),
+                        timestamp_writes,
+                    );
+                    true
+                }
+                None => false,
+            };
+            // (what the first part of the colour pass clears: all of it, or with a backdrop only
+            // what that pass does not write)
+            let clears = |first: bool| first && !backdrop_drawn;
             for &first in parts {
                 let last = !split || !first;
                 let timestamp_writes = colour_stamps.and_then(|(start, end)| {
                     self.timer
                         .as_ref()?
-                        .writes(first.then_some(start), last.then_some(end))
+                        .writes(clears(first).then_some(start), last.then_some(end))
                 });
                 let part_group;
                 let light_attachment = Some(wgpu::RenderPassColorAttachment {
@@ -4300,7 +4340,7 @@ impl MeshGpu {
                     // is kept multisampled, for the finish pass, ADR-859)
                     resolve_target: (!last).then_some(behind),
                     ops: wgpu::Operations {
-                        load: if first {
+                        load: if clears(first) {
                             wgpu::LoadOp::Clear(clear)
                         } else {
                             wgpu::LoadOp::Load
@@ -4330,7 +4370,7 @@ impl MeshGpu {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if first {
+                        load: if clears(first) {
                             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
                         } else {
                             wgpu::LoadOp::Load
@@ -5580,6 +5620,24 @@ fn scene_words(
             words.extend_from_slice(&[environment.width, environment.height, 0, 0]);
         }
         None => words.extend_from_slice(&[0; 8]),
+    }
+    // `SceneU::environment_unproject` and `environment_backdrop` (ADR-893): the camera's inverse,
+    // jittered as its `view_proj` is, the roughness and 1, when the environment is drawn where
+    // nothing is. Zeros when it is not
+    let unproject = scene
+        .environment
+        .as_ref()
+        .and_then(|environment| environment.background)
+        .and_then(|roughness| {
+            let camera = jittered(&scene.view_proj, step, (width as f32, height as f32));
+            Some((super::subsurface::inverse(&camera)?, roughness))
+        });
+    match unproject {
+        Some((inverse, roughness)) => {
+            floats(&mut words, &inverse);
+            floats(&mut words, &[roughness, 1.0, 0.0, 0.0]);
+        }
+        None => words.extend_from_slice(&[0; 20]),
     }
     words
 }
