@@ -1587,6 +1587,96 @@ fn settings_map<const COUNT: usize>(
     Ok(Some(read))
 }
 
+/// A scene's `:fog {:density d :albedo [r g b] :anisotropy g :height metres :falloff f
+/// :emission [r g b]}` read (ADR-900, `mesh::Fog`): absent, nil or false is none; `true` and `{}`
+/// the light haze of `Fog::default`; each key in its range, the colours three numbers each.
+/// Anything else is refused (`Err` naming the key and what it takes): a medium read wrongly would
+/// fog a room wrongly without a word.
+fn fog_spec(
+    heap: &Heap,
+    num: &dyn Fn(Value) -> f32,
+    given: Option<Value>,
+) -> Result<Option<crate::host::gui::mesh::Fog>, String> {
+    use crate::host::gui::mesh::Fog;
+    const SHAPE: &str = "{:density d :albedo [r g b] :anisotropy g :height metres :falloff f \
+                         :emission [r g b]}";
+    let settings = match given {
+        None | Some(Value::Nil) | Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => return Ok(Some(Fog::default())),
+        Some(Value::Map(settings)) => settings,
+        Some(other) => {
+            return Err(format!(
+                ":fog is {SHAPE} or true, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
+    let is_number = |candidate: &Value| {
+        matches!(
+            candidate,
+            Value::Int(_) | Value::Float(_) | Value::Ratio(_) | Value::Decimal(_)
+        )
+    };
+    // (a number in `low … top`, or why not)
+    let number = |key: &str, item: Value, low: f32, top: f32| -> Result<f32, String> {
+        if is_number(&item) && num(item).is_finite() && (low..=top).contains(&num(item)) {
+            return Ok(num(item));
+        }
+        Err(format!(
+            ":fog's :{key} is a number {low} … {top}, not {}",
+            crate::syntax::printer::print(heap, item)
+        ))
+    };
+    // (three numbers each in `low … top`, or why not)
+    let colour = |key: &str, item: Value, low: f32, top: f32| -> Result<[f32; 3], String> {
+        let wrong = || {
+            format!(
+                ":fog's :{key} is [r g b], each a number {low} … {top}, not {}",
+                crate::syntax::printer::print(heap, item)
+            )
+        };
+        let Value::Vector(id) = item else {
+            return Err(wrong());
+        };
+        let items = heap.vector(id);
+        if items.len() != 3
+            || !items.iter().all(|channel| {
+                is_number(channel)
+                    && num(*channel).is_finite()
+                    && (low..=top).contains(&num(*channel))
+            })
+        {
+            return Err(wrong());
+        }
+        Ok([num(items[0]), num(items[1]), num(items[2])])
+    };
+    let mut fog = Fog::default();
+    for (item_key, item) in heap.map_entries(settings) {
+        let name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        match name {
+            // (up to ten per metre: a tenth of a metre's sight)
+            "density" => fog.density = number(name, item, 0.0, 10.0)?,
+            "albedo" => fog.albedo = colour(name, item, 0.0, 1.0)?,
+            // (short of ±1, where the phase is a single direction)
+            "anisotropy" => fog.anisotropy = number(name, item, -0.95, 0.95)?,
+            "height" => fog.height = number(name, item, -10000.0, 10000.0)?,
+            "falloff" => fog.falloff = number(name, item, 0.0, 100.0)?,
+            "emission" => fog.emission = colour(name, item, 0.0, 1000.0)?,
+            _ => {
+                return Err(format!(
+                    ":fog has no {}; it takes :density :albedo :anisotropy :height :falloff \
+                     :emission",
+                    crate::syntax::printer::print(heap, item_key)
+                ));
+            }
+        }
+    }
+    Ok(Some(fog))
+}
+
 /// A scene's `:probes {:origin [x y z] :spacing [sx sy sz] :counts [nx ny nz] :sh numbers :bias m
 /// :reach [x0 y0 z0 x1 y1 z1]}` read (ADR-861): `:sh` is nx·ny·nz × 27 numbers (each probe's
 /// nine coefficients in `:ambient-sh`'s order, `r g b` each), a vector or little-endian f32
@@ -2952,6 +3042,11 @@ fn scene_spec(
         "{:radius metres :strength s}",
     )?
     .map(|[radius, strength]| Ssgi { radius, strength });
+    // `:fog {:density d :albedo [r g b] :anisotropy g :height m :falloff f :emission [r g b]}`
+    // (or `true` for a light haze): the air's participating medium, lit by every light through
+    // its shadows and read by every surface at its depth (ADR-900, `mesh::Fog`); none without it.
+    // Refused when malformed
+    let fog = fog_spec(heap, num, get(map, "fog"))?;
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3196,6 +3291,7 @@ fn scene_spec(
         contact_shadows,
         ssr,
         ssgi,
+        fog,
         keep_off,
         emitters,
         background,
@@ -7335,6 +7431,67 @@ mod gui_scene_light_tests {
             (":ssgi {:radius 0}", ":radius is a number 0.05 … 5"),
             (":ssgi {:strength 1.5}", ":strength is a number 0 … 1"),
             (":ssgi 4", ":ssgi is {:radius metres :strength s} or true"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn fog_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-900: absent, nil or false is none; `true` and `{}` the light haze; each key in its
+        // range, the colours three numbers; anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::Fog;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").fog, None);
+        assert_eq!(keyed(":fog nil").expect("a scene").fog, None);
+        assert_eq!(keyed(":fog false").expect("a scene").fog, None);
+        assert_eq!(
+            keyed(":fog true").expect("a scene").fog,
+            Some(Fog::default())
+        );
+        assert_eq!(keyed(":fog {}").expect("a scene").fog, Some(Fog::default()));
+        assert_eq!(
+            keyed(
+                ":fog {:density 0.3 :albedo [0.9 0.8 0.7] :anisotropy -0.4 :height 1.5 \
+                 :falloff 2 :emission [0 0.5 1]}"
+            )
+            .expect("a scene")
+            .fog,
+            Some(Fog {
+                density: 0.3,
+                albedo: [0.9, 0.8, 0.7],
+                anisotropy: -0.4,
+                height: 1.5,
+                falloff: 2.0,
+                emission: [0.0, 0.5, 1.0],
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":fog {:thickness 2}",
+                "has no :thickness; it takes :density :albedo :anisotropy :height :falloff :emission",
+            ),
+            (":fog {:density -1}", ":density is a number 0 … 10"),
+            (":fog {:density 11}", ":density is a number 0 … 10"),
+            (
+                ":fog {:anisotropy 1}",
+                ":anisotropy is a number -0.95 … 0.95",
+            ),
+            (":fog {:falloff -0.5}", ":falloff is a number 0 … 100"),
+            (
+                ":fog {:albedo [1 1]}",
+                ":albedo is [r g b], each a number 0 … 1",
+            ),
+            (
+                ":fog {:albedo [1 1 2]}",
+                ":albedo is [r g b], each a number 0 … 1",
+            ),
+            (
+                ":fog {:emission 3}",
+                ":emission is [r g b], each a number 0 … 1000",
+            ),
+            (":fog 4", ":fog is {:density d :albedo [r g b]"),
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");

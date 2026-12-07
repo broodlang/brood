@@ -20,7 +20,7 @@ settled questions. Newest at the bottom.
 
 ## Index
 
-The **in-force** ADRs live in seven files by number, each in number order:
+The **in-force** ADRs live in ten files by number, each in number order:
 
 | ADRs | File |
 |------|------|
@@ -32,7 +32,8 @@ The **in-force** ADRs live in seven files by number, each in number order:
 | 500–599 | [decisions/adr-500-599.md](decisions/adr-500-599.md) |
 | 600–699 | [decisions/adr-600-699.md](decisions/adr-600-699.md) |
 | 700–799 | [decisions/adr-700-799.md](decisions/adr-700-799.md) |
-| 800–899 | [decisions/adr-800-899.md](decisions/adr-800-899.md) — a new ADR goes at the bottom |
+| 800–899 | [decisions/adr-800-899.md](decisions/adr-800-899.md) |
+| 900–999 | [decisions/adr-900-999.md](decisions/adr-900-999.md) — a new ADR goes at the bottom |
 
 To jump to one, open its file and search for its `## ADR-NNN` header. The per-entry
 **Status** line is the source of truth for current state (the table below is a navigation

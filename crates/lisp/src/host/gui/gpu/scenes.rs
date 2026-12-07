@@ -40,8 +40,8 @@ const HAIR_PYRAMID_SIDE: u32 = HAIR_OPACITY_SIDE / 2;
 const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The `SceneU` uniform (each shadow view says where its map is kept, ADR-800, and where its hair
 /// can be, ADR-827; its `:keep-off` capsules last, ADR-890), padded to
-/// the dynamic-offset alignment.
-pub(super) const SCENE_BYTES: u64 = 6144;
+/// the dynamic-offset alignment (6400 since the fog's grid, ADR-900).
+pub(super) const SCENE_BYTES: u64 = 6400;
 /// The most `:keep-off` capsules a scene's strands are kept out of (ADR-890; `SceneU::keep_off`).
 pub(super) const KEEP_OFF_MOST: usize = crate::host::gui::mesh::KEEP_OFF_MOST;
 /// The `DrawU` uniform (560 bytes since a `:fibres` surface's dye, ADR-880; past the 512 it had
@@ -429,6 +429,8 @@ pub(super) struct SceneTarget {
     /// Its last frame's light kept for its screen-space reflections (ADR-897), while it has
     /// `:ssr` and the camera's depth view.
     ssr: Option<super::ssr::SsrTarget>,
+    /// Its fog's froxels (ADR-900), while it has `:fog`, kept while its grid's size stays.
+    fog: Option<super::fog::FogTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -864,6 +866,10 @@ pub(super) struct MeshGpu {
     /// `:ssgi`, and what `ssgi_light` reads in a scene without it: one texel.
     ssgi_pipelines: Option<super::ssgi::SsgiPipelines>,
     no_ssgi: wgpu::Buffer,
+    /// The fog's light pass and integration (ADR-900), made the first frame a scene has `:fog`,
+    /// and what `fog_volume` reads in a scene without it: one texel.
+    fog_pipelines: Option<super::fog::FogPipelines>,
+    no_fog: wgpu::Buffer,
     /// The scenes' environments on the card (ADR-892), each prefiltered once, and what
     /// `environment_map` reads in a scene without one.
     environments: super::environment::EnvironmentMaps,
@@ -1522,6 +1528,18 @@ impl MeshGpu {
                 },
                 count: None,
             },
+            // the fog's integrated froxel grid (ADR-900), by index, for the same reason (the
+            // fibres' group's eighth storage buffer of the stage's eight: its last)
+            wgpu::BindGroupLayoutEntry {
+                binding: 17,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         // the hair opacity pass's (ADR-827): the shadow passes' scene group, and the hair's
         // nearest depth it measures each fragment from
@@ -2145,6 +2163,8 @@ impl MeshGpu {
                 16,
                 wgpu::BufferUsages::STORAGE,
             ),
+            fog_pipelines: None,
+            no_fog: buffer(device, "no fog", 16, wgpu::BufferUsages::STORAGE),
             ssgi_pipelines: None,
             no_ssgi: buffer(
                 device,
@@ -2459,6 +2479,7 @@ impl MeshGpu {
             subsurface: None,
             temporal: None,
             ssr: None,
+            fog: None,
             local: None,
             bloom: None,
             probes: None,
@@ -2638,6 +2659,8 @@ impl MeshGpu {
         // each scene's pressed vertices, all its `:deform` draws' (ADR-805): its posed buffer's size
         let mut pressed_totals: Vec<u32> = Vec::new();
         let mut shadow_plans: Vec<ShadowPlan> = Vec::new();
+        // each scene's fog grid, while it has `:fog` (ADR-900)
+        let mut fog_grids: Vec<Option<super::fog::FogGrid>> = Vec::new();
         let mut shadow_inputs: Vec<Option<ShadowInputs>> = Vec::new();
         // the draw a probe asked to read back (ADR-841), and where its posed vertices lie this frame
         let posed_asked =
@@ -2688,6 +2711,8 @@ impl MeshGpu {
                 union(bounds, more)
             });
             let shadows = shadow_plan(scene, world);
+            // its fog's froxel grid (ADR-900), as deep as its draws lie ahead
+            let fog_grid = super::fog::plan(scene, world);
             // what its shadow passes read (ADR-883): none to compare when a draw is pressed or
             // its flesh lags (their vertices come from passes of their own each frame)
             shadow_inputs.push(
@@ -2734,8 +2759,10 @@ impl MeshGpu {
                 round,
                 motion.as_ref(),
                 reflected,
+                fog_grid.as_ref(),
             ));
             shadow_plans.push(shadows);
+            fog_grids.push(fog_grid);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
             let mut palette_starts = Vec::with_capacity(scene.palettes.len());
@@ -3439,6 +3466,24 @@ impl MeshGpu {
                 }
             } else {
                 target.ssr = None;
+            }
+            // its fog's froxels (ADR-900), at its grid's size while it has `:fog`; the passes made
+            // the first time any scene has it
+            match fog_grids[index].as_ref() {
+                Some(grid) => {
+                    if target
+                        .fog
+                        .as_ref()
+                        .is_none_or(|froxels| !froxels.fits(grid))
+                    {
+                        target.fog = Some(super::fog::FogTarget::new(device, grid));
+                    }
+                    if self.fog_pipelines.is_none() {
+                        self.fog_pipelines =
+                            Some(super::fog::FogPipelines::new(device, &self.mesh_module));
+                    }
+                }
+                None => target.fog = None,
             }
             // its motion and histories (ADR-884), and the pipelines and the pass that write and
             // resolve them, made the first frame any scene has `:temporal`
@@ -4412,6 +4457,40 @@ impl MeshGpu {
                 .as_ref()
                 .and_then(|shadow| shadow.ssgi.as_ref())
                 .map_or(&self.no_ssgi, |grid| &grid.found);
+            // the fog (ADR-900): each froxel lit through this frame's shadow maps, then each
+            // column integrated, before the colour pass reads the grid
+            if let (Some(fog), Some(grid), Some(pipelines), Some(froxels)) = (
+                scene.fog,
+                fog_grids[index].as_ref(),
+                &self.fog_pipelines,
+                target.fog.as_ref(),
+            ) {
+                froxels.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    &super::fog::FogSceneInputs {
+                        scene_buffer: &self.scene_buffer,
+                        scene_bytes: SCENE_BYTES,
+                        scene_offset,
+                        shadow_maps,
+                        smaller_shadow_maps,
+                        shadow_sampler: &self.shadow_sampler,
+                        probes: probe_buffer,
+                        environment: environment_buffer,
+                    },
+                    fog,
+                    grid,
+                    // (jittered and kept over time with `:temporal`, ADR-884)
+                    motions[index].as_ref().map(|motion| motion.occlusion_turns),
+                );
+            }
+            // the fog's integrated grid (ADR-900), or one texel
+            let fog_buffer = target
+                .fog
+                .as_ref()
+                .map_or(&self.no_fog, |froxels| &froxels.volume);
             // (the pipelines that also write the skin's scattering light, with `:subsurface`)
             let scattering = target.subsurface.as_ref().filter(|_| scene.subsurface);
             // (and that write each fragment's motion, with `:temporal`, ADR-884)
@@ -4490,6 +4569,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 16,
                             resource: ssgi_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 17,
+                            resource: fog_buffer.as_entire_binding(),
                         },
                     ],
                 })
@@ -4797,6 +4880,10 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 16,
                         resource: ssgi_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 17,
+                        resource: fog_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -5507,6 +5594,7 @@ fn hair_rect(view_proj: &[f32; 16], hair: Option<Bounds>) -> [f32; 4] {
 }
 
 /// `scene`'s `SceneU` uniform (the WGSL struct in `MESH_SRC`), padded to [`SCENE_BYTES`].
+#[allow(clippy::too_many_arguments)]
 fn scene_uniform(
     scene: &Scene,
     shadows: &ShadowPlan,
@@ -5515,9 +5603,10 @@ fn scene_uniform(
     round: u32,
     motion: Option<&super::temporal::SceneMotion>,
     reflected: Option<super::ssr::History>,
+    fog: Option<&super::fog::FogGrid>,
 ) -> Vec<u8> {
     let mut bytes = words_bytes(&scene_words(
-        scene, shadows, emitters, hair, round, motion, reflected,
+        scene, shadows, emitters, hair, round, motion, reflected, fog,
     ));
     bytes.resize(SCENE_BYTES as usize, 0);
     bytes
@@ -5551,6 +5640,7 @@ pub(super) fn bare_scene() -> Scene {
         contact_shadows: None,
         ssr: None,
         ssgi: None,
+        fog: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0; 4],
@@ -5577,6 +5667,7 @@ pub(super) fn scene_uniform_len() -> usize {
         0,
         None,
         None,
+        None,
     )
     .len()
         * 4
@@ -5596,6 +5687,7 @@ pub(super) fn scene_words_for_tests(
         0,
         motion,
         None,
+        super::fog::plan(scene, None).as_ref(),
     )
 }
 
@@ -5624,7 +5716,9 @@ fn contact_skips() -> ContactSkips {
 /// The words of `scene`'s `SceneU`: its camera, its lights, its ambient and exposure, and the
 /// shadow views `shadows` plans; with `motion` (`:temporal`, ADR-884) the picture moved and the
 /// soft shadows' taps turned by its frame, not by a still's round, and last frame's camera; with
-/// `reflected` (`:ssr`, ADR-897) what its last frame's kept light holds.
+/// `reflected` (`:ssr`, ADR-897) what its last frame's kept light holds; with `fog` (`:fog`,
+/// ADR-900) the froxel grid its colour pass reads.
+#[allow(clippy::too_many_arguments)]
 fn scene_words(
     scene: &Scene,
     shadows: &ShadowPlan,
@@ -5633,6 +5727,7 @@ fn scene_words(
     round: u32,
     motion: Option<&super::temporal::SceneMotion>,
     reflected: Option<super::ssr::History>,
+    fog: Option<&super::fog::FogGrid>,
 ) -> Vec<u32> {
     let mut words: Vec<u32> = Vec::with_capacity(SCENE_BYTES as usize / 4);
     let floats = |words: &mut Vec<u32>, values: &[f32]| {
@@ -5912,6 +6007,9 @@ fn scene_words(
         shadows.occlusion.is_some(),
         reflected.is_some(),
     ));
+    // `SceneU::fog_forward`, `fog_grid` and `fog_depths` (ADR-900): the grid the colour pass
+    // reads its fog from. Zeros without `:fog`
+    words.extend(super::fog::scene_words(fog));
     words
 }
 

@@ -75,6 +75,7 @@ fn scene() -> Scene {
         contact_shadows: None,
         ssr: None,
         ssgi: None,
+        fog: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
@@ -7378,4 +7379,304 @@ fn a_suns_cascades_keep_near_and_far_shadows_sharp_with_no_seam_on_the_gpu() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-900's room: a camera at the origin looking along −z (90° across), a wall six metres ahead
+/// in two halves, the left `:unlit` of `left` light and the right a matte standard surface of
+/// albedo `right` (lit by the scene's sky and ground alone), a floor two metres down as the left
+/// half (mesh 3, `square(-2.0, 6.0)`); with `spot`, a spot light 2.5 m to
+/// the left at the wall's middle depth less three metres, shining toward +x through a 20° cone
+/// (15° inner) with its shadow, and a black card in its beam a metre from it, over the cone's
+/// upper half (y 0.1 … 0.6 m, z ±0.6 m about the light). `:fog` given.
+fn foggy_room(
+    side: u32,
+    left: f32,
+    right: f32,
+    ambient: f32,
+    spot: bool,
+    fog: Option<crate::host::gui::mesh::Fog>,
+) -> Scene {
+    let mut scene = from_above(side);
+    scene.view_proj = looking_along_minus_z();
+    scene.eye = [0.0, 0.0, 0.0];
+    scene.sky = [ambient; 3];
+    scene.ground = [ambient; 3];
+    scene.fog = fog;
+    let wall_left = unlit_material([left, left, left, 1.0], false);
+    let wall_right = Material {
+        color: [right, right, right, 1.0],
+        specular: 0.0,
+        cast_shadow: false,
+        double_sided: true,
+        ..Material::default()
+    };
+    scene.draws = vec![
+        flat_draw(1, wall_left.clone(), -5.0),
+        flat_draw(1, wall_right, 5.0),
+        // (a floor two metres down, as the wall's left half: depths from two metres to six)
+        flat_draw(3, wall_left, 0.0),
+    ];
+    if spot {
+        scene.lights = vec![Light {
+            shadow: Some(Shadow::default()),
+            ..Light::spot(
+                [-2.5, 0.0, -3.0],
+                [1.0, 0.0, 0.0],
+                [80.0, 80.0, 80.0],
+                0.0,
+                [15.0f32.to_radians(), 20.0f32.to_radians()],
+            )
+        }];
+        let blocker = Material {
+            color: [0.0, 0.0, 0.0, 1.0],
+            specular: 0.0,
+            double_sided: true,
+            ..Material::default()
+        };
+        // (the card turned to face along x, at x −1.5 and the light's depth)
+        let mut turned = flat_draw(2, blocker, 0.0);
+        turned.model = [
+            0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.5, 0.0, -3.0, 1.0,
+        ];
+        scene.draws.push(turned);
+    }
+    scene
+}
+
+/// The exposed light the finish pass shows as grey `byte` (the middle of the lights it rounds
+/// to that byte): `shown_grey` undone.
+fn light_of_grey(byte: i32) -> f32 {
+    let (mut low, mut high) = (0.0f32, 8.0f32);
+    for _ in 0..40 {
+        let middle = 0.5 * (low + high);
+        if shown_grey(middle) as f32 >= byte as f32 - 0.5 + 1e-3 {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    let bottom = low;
+    let (mut low, mut high) = (bottom, 8.0f32);
+    for _ in 0..40 {
+        let middle = 0.5 * (low + high);
+        if shown_grey(middle) as f32 > byte as f32 + 0.5 - 1e-3 {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    0.5 * (bottom + low)
+}
+
+#[test]
+fn fog_lights_a_spots_cone_in_the_air_leaves_its_blockers_shadow_dark_and_dims_a_far_wall_by_its_transmittance_on_the_gpu()
+ {
+    // ADR-900: a room through fog. A medium that only absorbs (albedo 0, 0.15 a metre) dims the
+    // far wall by exp(−0.15 × its distance), the unlit half and the lit half alike, at the
+    // picture's middle and off it, where the way to the wall is longer; and up the floor, from two
+    // metres off to six, the grey falls off smoothly, never in steps a froxel or a slice wide. A medium that scatters (albedo
+    // 1, 0.2 a metre) in the dark room shows the spot's cone in the air, bright where the beam
+    // passes the blocker, dark in the blocker's shadow behind it and beside the cone; without fog
+    // the room is black there; and resolved over time the cone settles near what it is drawn once
+    use crate::host::gui::mesh::Fog;
+    let side = 256u32;
+    let wall = Arc::new(upright_card(5.0, -10.0, 10.0, -6.0));
+    let blocker = Arc::new(upright_card(0.6, 0.1, 0.6, 0.0));
+    let floor = Arc::new(square(-2.0, 6.0));
+    let view_proj = looking_along_minus_z();
+    let absorbing = Fog {
+        density: 0.15,
+        albedo: [0.0; 3],
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let scattering = Fog {
+        density: 0.2,
+        albedo: [1.0; 3],
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let mut scenes = vec![
+        foggy_room(side, 0.5, 0.8, 0.5, false, None),
+        foggy_room(side, 0.5, 0.8, 0.5, false, Some(absorbing)),
+        foggy_room(side, 0.0, 0.0, 0.0, true, None),
+        foggy_room(side, 0.0, 0.0, 0.0, true, Some(scattering)),
+    ];
+    // (eight frames resolved over time: each froxel lit at a point moved through it frame by
+    // frame and kept over the last ones)
+    let mut settled = foggy_room(side, 0.0, 0.0, 0.0, true, Some(scattering));
+    settled.temporal = true;
+    scenes.extend(std::iter::repeat_n(settled, 8));
+    let wall_points = [
+        [-0.5, 0.0, -6.0],
+        [-4.0, 3.0, -6.0],
+        [0.5, 0.0, -6.0],
+        [4.0, 3.0, -6.0],
+    ];
+    let lit = pixel_of(&view_proj, side, [0.5, -0.4, -3.0]);
+    let shadowed = pixel_of(&view_proj, side, [0.5, 0.7, -3.0]);
+    let beside = pixel_of(&view_proj, side, [0.5, 1.6, -3.0]);
+    let grey = |pixels: &[u8], (column, row): (u32, u32)| {
+        i32::from(pixels[(row * side + column) as usize * 3 + 1])
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_on_every_gpu(side, &[(1, &wall), (2, &blocker), (3, &floor)], &scenes)
+    {
+        // the far wall: each point's light through the fog over its light without, against
+        // exp(−0.15 × its distance from the eye)
+        for point in wall_points {
+            let place = pixel_of(&view_proj, side, point);
+            let distance = point.iter().map(|part| part * part).sum::<f32>().sqrt();
+            let expected = (-absorbing.density * distance).exp();
+            let without = light_of_grey(grey(&pictures[0], place));
+            let with = light_of_grey(grey(&pictures[1], place));
+            let through = with / without;
+            eprintln!(
+                "{name}: wall at {point:?} ({distance:.2} m) grey {} → {}, let through {through:.3}, \
+                 exp(−σd) {expected:.3}",
+                grey(&pictures[0], place),
+                grey(&pictures[1], place)
+            );
+            // (a grey byte is half a percent of the light or so; 3 % of room)
+            if (through - expected).abs() > 0.03 * expected {
+                failures.push(format!(
+                    "{name}: the wall at {point:?} lets through {through:.3}, not exp(−σd) {expected:.3}"
+                ));
+            }
+        }
+        // up the floor from the picture's foot (two metres off) to just short of the wall (six):
+        // each row's grey the floor's 0.5 let through by exp(−0.15 × its distance), to a grey,
+        // and never falling toward the eye: no step a froxel or a slice wide
+        let column = side / 4;
+        let foot = pixel_of(&view_proj, side, [-1.0, -2.0, -2.05]).1;
+        let back = pixel_of(&view_proj, side, [-1.0, -2.0, -5.8]).1;
+        let rows: Vec<u32> = (back..=foot.min(side - 1)).collect();
+        let up: Vec<i32> = rows
+            .iter()
+            .map(|row| grey(&pictures[1], (column, *row)))
+            .collect();
+        let expected: Vec<i32> = rows
+            .iter()
+            .map(|row| {
+                let across = (column as f32 + 0.5) / side as f32 * 2.0 - 1.0;
+                let down = 1.0 - (*row as f32 + 0.5) / side as f32 * 2.0;
+                let distance = -2.0 / down * (across * across + down * down + 1.0).sqrt();
+                shown_grey(0.5 * (-absorbing.density * distance).exp())
+            })
+            .collect();
+        let off = up
+            .iter()
+            .zip(&expected)
+            .map(|(seen, wanted)| (seen - wanted).abs())
+            .max()
+            .unwrap_or(0);
+        let falls = up.windows(2).any(|pair| pair[1] < pair[0]);
+        eprintln!(
+            "{name}: up the floor {} → {}, at most {off} off exp(−σd)",
+            up[0],
+            up[up.len() - 1]
+        );
+        if off > 1 || falls {
+            failures.push(format!(
+                "{name}: up the floor the fog is {off} off exp(−σd) or falls toward the eye \
+                 ({falls}): {up:?} against {expected:?}"
+            ));
+        }
+        // the spot's cone in the air
+        let at = |picture: usize, place| grey(&pictures[picture], place);
+        let settled_at = pictures.len() - 1;
+        eprintln!(
+            "{name}: the cone lit {} shadowed {} beside {} (without fog {} {} {}); resolved over \
+             time lit {} shadowed {} beside {}",
+            at(3, lit),
+            at(3, shadowed),
+            at(3, beside),
+            at(2, lit),
+            at(2, shadowed),
+            at(2, beside),
+            at(settled_at, lit),
+            at(settled_at, shadowed),
+            at(settled_at, beside),
+        );
+        if [lit, shadowed, beside]
+            .iter()
+            .any(|place| at(2, *place) > 1)
+        {
+            failures.push(format!("{name}: without fog the dark room is not black"));
+        }
+        // (Intel RPL-S and RTX 5060 alike: lit 117, shadowed 0, beside 0)
+        if !(at(3, lit) >= 90 && at(3, beside) <= 2 && at(3, shadowed) <= 10) {
+            failures.push(format!(
+                "{name}: the cone does not show: lit {} shadowed {} beside {}",
+                at(3, lit),
+                at(3, shadowed),
+                at(3, beside)
+            ));
+        }
+        // (resolved over time each froxel's light is its whole volume's, not its middle's: the
+        // shadowed point, a froxel and a half from the shadow's edge, takes a little of the lit
+        // side; 117 → 112 lit, 0 → 9 shadowed, 0 → 0 beside on Intel RPL-S and RTX 5060 alike)
+        let settled_lit = at(settled_at, lit);
+        if !((settled_lit - at(3, lit)).abs() <= at(3, lit) / 10
+            && at(settled_at, shadowed) <= settled_lit / 4
+            && at(settled_at, beside) <= 2)
+        {
+            failures.push(format!(
+                "{name}: resolved over time the cone moved: lit {} → {}, shadowed {} → {}, beside {} → {}",
+                at(3, lit),
+                at(settled_at, lit),
+                at(3, shadowed),
+                at(settled_at, shadowed),
+                at(3, beside),
+                at(settled_at, beside)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-900: what `:fog` costs a frame: `foggy_room`'s lit cone at 1024² (a 128 × 128 × 64
+/// grid), without and with the key; the difference is the light pass, the integration and the
+/// colour pass's reads.
+/// `cargo test -p brood --features gui-gpu --lib -- --ignored fog_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn fog_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let side = 1024u32;
+    let wall = Arc::new(upright_card(5.0, -10.0, 10.0, -6.0));
+    let blocker = Arc::new(upright_card(0.6, 0.1, 0.6, 0.0));
+    let without = foggy_room(side, 0.0, 0.0, 0.0, true, None);
+    let mut with = without.clone();
+    with.fog = Some(crate::host::gui::mesh::Fog {
+        density: 0.2,
+        ..crate::host::gui::mesh::Fog::default()
+    });
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &wall);
+        gpu.upload_mesh(2, &blocker);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, scene) in [("without :fog", &without), (":fog", &with)] {
+            // (each read-back waits for the card, so a frame a few later finds its stamps)
+            for _ in 0..6 {
+                gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!("{label}: scene {:.0} us", newest.scene_us));
+        }
+        eprintln!("FOG COST {name}: {}", report.join("; "));
+    }
 }

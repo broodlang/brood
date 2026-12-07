@@ -287,6 +287,174 @@ fn the_ssgi_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
 }
 
 #[test]
+fn the_fog_shaders_validate_and_the_colour_pass_reads_the_grid_as_it_is_built() {
+    // ADR-900: the integration apart from the mesh shader, the light pass in it; both read the
+    // same uniform, the size `fog::uniform` packs; the colour pass reads the grid at binding 17;
+    // the grid's slices run from the eye to the far depth by one ratio; `SceneU` carries it only
+    // with the key, and every way a fragment is drawn goes through the fog
+    use super::fog::{
+        FogGrid, HISTORY_WEIGHT, NEAR, SCENE_WORDS, SLICES, UNIFORM_BYTES, jitter, plan,
+        scene_words, uniform,
+    };
+    use super::shaders::FOG_SRC;
+    use crate::host::gui::mesh::Fog;
+    validate_wgsl(FOG_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(MESH_SRC.contains("fn cs_fog_light("));
+    assert!(
+        MESH_SRC
+            .contains("@group(0) @binding(17) var<storage, read> fog_volume: array<vec4<f32>>;")
+    );
+    // (the one struct, from the one macro, in both modules)
+    let struct_of = |source: &str| {
+        let start = source.find("struct FogU {").expect("FogU");
+        source[start..start + source[start..].find("};").expect("its end")].to_string()
+    };
+    assert_eq!(struct_of(FOG_SRC), struct_of(MESH_SRC));
+    let module = wgpu::naga::front::wgsl::parse_str(FOG_SRC).expect("parses");
+    let fog_type = module
+        .types
+        .iter()
+        .find(|(_, ty)| ty.name.as_deref() == Some("FogU"))
+        .map(|(handle, _)| handle)
+        .expect("FogU");
+    let mut layouter = wgpu::naga::proc::Layouter::default();
+    layouter.update(module.to_ctx()).expect("lays out");
+    assert_eq!(u64::from(layouter[fog_type].size), UNIFORM_BYTES);
+    // a camera 1.6 m up looking along −z, 90° across, a 256 × 128 picture, its draws 12 m deep
+    let mut scene = scenes::bare_scene();
+    scene.w = 256.0;
+    scene.h = 128.0;
+    scene.eye = [0.0, 1.6, 0.0];
+    let focal = 1.0f32;
+    let (near, far) = (0.05f32, 100.0f32);
+    scene.view_proj = [
+        focal / 2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        focal,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        far / (near - far),
+        -1.0,
+        0.0,
+        -1.6 * focal,
+        near * far / (near - far),
+        0.0,
+    ];
+    assert_eq!(plan(&scene, None), None, "no grid without the key");
+    scene.fog = Some(Fog::default());
+    let grid = plan(&scene, Some([[-3.0, 0.0, -12.0], [3.0, 3.0, 0.0]])).expect("a grid");
+    assert_eq!((grid.columns, grid.rows, grid.slices), (32, 16, SLICES));
+    assert!(
+        grid.forward[..3]
+            .iter()
+            .zip([0.0, 0.0, -1.0])
+            .all(|(one, other)| (one - other).abs() < 1e-5),
+        "{:?}",
+        grid.forward
+    );
+    assert!(grid.forward[3].abs() < 1e-5, "depths from the eye");
+    assert!((grid.depths[2] - 12.0).abs() < 1e-3, "{:?}", grid.depths);
+    assert_eq!(grid.depths[1], NEAR);
+    assert!((grid.depths[3] - (12.0f32 / NEAR).ln()).abs() < 1e-5);
+    // (the first slice's far depth one step of the ratio past NEAR, the last's the far depth)
+    let depth_of = |place: f32| {
+        if place <= 1.0 {
+            place * grid.depths[0]
+        } else {
+            grid.depths[1] * (place / SLICES as f32 * grid.depths[3]).exp()
+        }
+    };
+    assert!((depth_of(1.0) - grid.depths[0]).abs() < 1e-6);
+    assert!((depth_of(SLICES as f32) - 12.0).abs() < 1e-3);
+    // a long picture's grid held to its most columns; far held to its range
+    scene.w = 4000.0;
+    let wide = plan(&scene, Some([[-3.0, 0.0, -900.0], [3.0, 3.0, 0.0]])).expect("a grid");
+    assert_eq!(wide.columns, super::fog::MOST_COLUMNS);
+    assert_eq!(wide.depths[2], super::fog::FARTHEST);
+    // `SceneU`: the way, the grid's size and 1, its depths; zeros without
+    let words = scene_words(Some(&grid));
+    assert_eq!(words.len(), SCENE_WORDS);
+    assert_eq!(words[4..8], [32, 16, SLICES, 1]);
+    assert_eq!(f32::from_bits(words[10]), grid.depths[2]);
+    assert!(scene_words(None).iter().all(|word| *word == 0));
+    // the passes' uniform: the medium after the depths, the jitter and the history's weight, and
+    // last frame's grid only with one
+    let fog = Fog {
+        density: 0.25,
+        albedo: [0.5, 0.6, 0.7],
+        anisotropy: 0.3,
+        height: 2.0,
+        falloff: 0.5,
+        emission: [1.0, 2.0, 3.0],
+    };
+    let float = |bytes: &[u8], at: usize| {
+        f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"))
+    };
+    let word = |bytes: &[u8], at: usize| {
+        u32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"))
+    };
+    let alone = uniform(fog, &grid, jitter(None), None);
+    assert_eq!(alone.len() as u64, UNIFORM_BYTES);
+    assert_eq!(
+        [
+            word(&alone, 20),
+            word(&alone, 21),
+            word(&alone, 22),
+            word(&alone, 23)
+        ],
+        [32, 16, SLICES, 0]
+    );
+    assert_eq!(
+        (28..40).map(|at| float(&alone, at)).collect::<Vec<_>>(),
+        [0.25, 0.3, 2.0, 0.5, 0.5, 0.6, 0.7, 0.0, 1.0, 2.0, 3.0, 0.0]
+    );
+    assert_eq!(
+        (40..44).map(|at| float(&alone, at)).collect::<Vec<_>>(),
+        [0.5, 0.5, 0.5, 1.0]
+    );
+    assert!((44..68).all(|at| float(&alone, at) == 0.0));
+    let before = FogGrid {
+        view_proj: [3.0; 16],
+        ..grid
+    };
+    let kept = uniform(fog, &grid, jitter(Some([0.25, 0.5])), Some(&before));
+    assert_eq!(word(&kept, 23), 1);
+    assert_eq!(
+        (40..44).map(|at| float(&kept, at)).collect::<Vec<_>>(),
+        [0.5, 0.75, 0.25, HISTORY_WEIGHT]
+    );
+    assert_eq!(float(&kept, 44), 3.0, "last frame's camera");
+    // every way a fragment is drawn goes through the fog: a lit surface (a hair, a fibre, a
+    // pane), an unlit one, the skin's scattered light, the environment's backdrop
+    assert_eq!(
+        MESH_SRC.matches("fog_before_point(fragment.world)").count(),
+        2
+    );
+    assert!(MESH_SRC.contains("    fog_through = air.a;\n    lit = fogged(lit, air);"));
+    assert!(
+        MESH_SRC.contains(
+            "exposed(diffuse_alone * alpha + reflected) * air.a + exposed(air.rgb) * alpha"
+        )
+    );
+    assert!(MESH_SRC.contains("exposed(scattering) * fog_through"));
+    assert!(MESH_SRC.contains("fogged(light, fog_before(pixel / scene.picture.xy, 1e30))"));
+    // (the fog read before a see-through draw is mixed toward what lies behind it, which is
+    // fogged already)
+    let fogged = MESH_SRC
+        .find("    lit = fogged(lit, air);")
+        .expect("the fog");
+    let mixed = MESH_SRC
+        .find("lit = mix(lit, behind, see_through);")
+        .expect("the mix");
+    assert!(fogged < mixed);
+}
+
+#[test]
 fn the_area_lights_fit_is_the_papers_and_the_mesh_shader_reads_it_as_it_is_laid_out() {
     // ADR-896: the colour pass reads the fit at binding 14, 64 entries a side, the two tables one
     // after the other, the roughness across; every emitter it reflects and every shaped light's
@@ -385,9 +553,9 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     // (the backdrop's twenty words follow them, ADR-893)
     let mut scene = scenes::bare_scene();
     let none = scenes::scene_words_for_tests(&scene, None);
-    // (counted back from the screen reflections' 24 words, ADR-897, and the screen-space global
-    // illumination's four that end the uniform, ADR-898)
-    let ssr_words = 24 + super::ssgi::SCENE_WORDS;
+    // (counted back from the screen reflections' 24 words, ADR-897, the screen-space global
+    // illumination's four, ADR-898, and the fog's twelve that end the uniform, ADR-900)
+    let ssr_words = 24 + super::ssgi::SCENE_WORDS + super::fog::SCENE_WORDS;
     assert!(
         none[none.len() - ssr_words - 28..]
             .iter()
@@ -443,8 +611,14 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     assert!(
         MESH_SRC.contains("out.near = scene.environment_unproject * vec4<f32>(corner, 0.0, 1.0);")
     );
+    // (seen through the fog's whole grid, ADR-900: as it was without `:fog`)
+    assert!(
+        MESH_SRC.contains(
+            "let light = exposed(environment_radiance(way, scene.environment_backdrop.x));"
+        )
+    );
     assert!(MESH_SRC.contains(
-        "return vec4<f32>(exposed(environment_radiance(way, scene.environment_backdrop.x)), 1.0);"
+        "return vec4<f32>(fogged(light, fog_before(pixel / scene.picture.xy, 1e30)), 1.0);"
     ));
 }
 
@@ -1986,10 +2160,21 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         ssgi_at as usize,
         "SceneU's screen-space global illumination follows its screen reflections"
     );
+    // … then the fog's grid (ADR-900) ends it
+    let fog_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("fog_forward"))
+        .map(|member| member.offset)
+        .expect("SceneU::fog_forward");
     assert_eq!(
         ssgi_at as usize + 16,
+        fog_at as usize,
+        "SceneU's fog follows its screen-space global illumination"
+    );
+    assert_eq!(
+        fog_at as usize + super::fog::SCENE_WORDS * 4,
         *span as usize,
-        "SceneU ends in its screen-space global illumination"
+        "SceneU ends in its fog"
     );
     // a temporal scene's words, up to its capsules, end in last frame's camera, its eye and
     // the jitter in pixels down

@@ -919,6 +919,117 @@ pub(super) const FIBRE_EARLY_ENTRIES: [&str; 3] =
 pub(super) const FLUSH_BINDING: &str = "@group(3) @binding(17) var flush_map: texture_2d<f32>;\n";
 pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampler, at, 0.0)";
 
+/// ADR-900 (`fog.rs`): the froxel passes' settings and the grid's geometry, the same in the
+/// light pass (`cs_fog_light`, in `MESH_SRC`, which lights each froxel as a surface is lit) and
+/// the integration (`FOG_SRC`). Each module declares its own `fog` uniform.
+macro_rules! fog_wgsl {
+    () => {
+        r#"
+// ADR-900 (`fog::uniform`): the froxel passes' settings
+struct FogU {
+    unproject: mat4x4<f32>,     // the inverse of the camera the grid is laid through
+    forward: vec4<f32>,         // xyz the unit way it looks; w less its eye's along it (a point's depth is `dot(forward.xyz, world) + forward.w`)
+    grid: vec4<u32>,            // columns, rows, slices; w 1 when the history holds last frame's grid
+    depths: vec4<f32>,          // the first slice's far depth, the near depth the slices grow from, the far depth, ln(far / near)
+    medium: vec4<f32>,          // density (extinction a metre), anisotropy, height (metres), falloff (a metre above it)
+    albedo: vec4<f32>,          // rgb: the share of the density that scatters
+    emission: vec4<f32>,        // rgb: the radiance it glows by a metre at its full density
+    jitter: vec4<f32>,          // xyz where in its froxel each is lit this frame (0 … 1 each way); w the share of this frame's light kept over the history's
+    previous_view_proj: mat4x4<f32>,    // last frame's grid's camera, its way and its depths
+    previous_forward: vec4<f32>,
+    previous_depths: vec4<f32>,
+};
+
+// the depth (metres ahead of the eye) at `place` along the slices, 0 … the slice count: the first
+// slice from the eye to its far depth, each after it the same ratio deeper, to the far depth
+fn fog_depth_of(place: f32) -> f32 {
+    if (place <= 1.0) {
+        return place * fog.depths.x;
+    }
+    return fog.depths.y * exp(place / f32(fog.grid.z) * fog.depths.w);
+}
+
+// the place along `slices` slices laid by `depths` (`FogU::depths`) of a point `depth` ahead
+fn fog_place_of(depth: f32, depths: vec4<f32>, slices: f32) -> f32 {
+    if (depth <= depths.x) {
+        return max(depth, 0.0) / depths.x;
+    }
+    return slices * log(depth / depths.y) / depths.w;
+}
+
+// the camera's ray at `unit` across the picture (0 … 1, y down): a point on it, its way (not
+// unit), that point's depth and how much deeper a step of the way goes
+struct FogRay {
+    start: vec3<f32>,
+    way: vec3<f32>,
+    start_depth: f32,
+    along: f32,
+};
+
+fn fog_ray(unit: vec2<f32>) -> FogRay {
+    let ndc = vec2<f32>(unit.x * 2.0 - 1.0, 1.0 - unit.y * 2.0);
+    let near = fog.unproject * vec4<f32>(ndc, 0.0, 1.0);
+    let far = fog.unproject * vec4<f32>(ndc, 0.5, 1.0);
+    let start = near.xyz / near.w;
+    let way = far.xyz / far.w - start;
+    return FogRay(start, way, dot(fog.forward.xyz, start) + fog.forward.w, dot(fog.forward.xyz, way));
+}
+
+// the world point at `unit` across the picture and `depth` ahead
+fn fog_world(unit: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ray = fog_ray(unit);
+    return ray.start + ray.way * ((depth - ray.start_depth) / ray.along);
+}
+
+// the medium's density at `world`: its own below its height, falling off above it
+fn fog_density(world: vec3<f32>) -> f32 {
+    return fog.medium.x * exp(-fog.medium.w * max(world.y - fog.medium.z, 0.0));
+}
+"#
+    };
+}
+
+/// ADR-900 (`fog.rs`): the fog's integration, after the light pass (`cs_fog_light` in
+/// `MESH_SRC`): each column of froxels marched front to back, each slice's scattered light and
+/// extinction integrated over its length along the column's ray (Hillaire's energy-conserving
+/// form, exact for a medium even through the slice), into the light scattered toward the eye
+/// before each slice's far depth and the share let through to it: what the colour pass reads
+/// (`fog_volume`).
+pub(super) const FOG_SRC: &str = concat!(
+    fog_wgsl!(),
+    r#"
+@group(0) @binding(0) var<uniform> fog: FogU;
+@group(0) @binding(1) var<storage, read> fog_scattering: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> fog_volume: array<vec4<f32>>;
+
+@compute @workgroup_size(8, 8)
+fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = fog.grid.xyz;
+    if (id.x >= size.x || id.y >= size.y) {
+        return;
+    }
+    let ray = fog_ray((vec2<f32>(id.xy) + vec2<f32>(0.5)) / vec2<f32>(size.xy));
+    // (metres along the column's ray a metre deeper: more than one off the picture's middle)
+    let stretch = length(ray.way) / max(abs(ray.along), 1e-12);
+    var light = vec3<f32>(0.0);
+    var through = 1.0;
+    var near_depth = 0.0;
+    for (var slice = 0u; slice < size.z; slice = slice + 1u) {
+        let far_depth = fog_depth_of(f32(slice + 1u));
+        let index = (slice * size.y + id.y) * size.x + id.x;
+        let froxel = fog_scattering[index];
+        // (held off zero, where (1 − e^(−σ l)) / σ is the length itself)
+        let extinction = max(froxel.a, 1e-7);
+        let passed = exp(-extinction * (far_depth - near_depth) * stretch);
+        light = light + through * froxel.rgb * ((1.0 - passed) / extinction);
+        through = through * passed;
+        fog_volume[index] = vec4<f32>(light, through);
+        near_depth = far_depth;
+    }
+}
+"#
+);
+
 pub(super) const MESH_SRC: &str = concat!(
     r#"
 struct Light {
@@ -1000,6 +1111,14 @@ struct SceneU {
     // the grid (`ssgi_light`) was gathered this frame. Zeros without the key, and in its first
     // frame, which holds no last frame's light
     ssgi: vec4<f32>,
+    // ADR-900 (`:fog`, `fog.rs`): the froxel grid the colour pass reads its fog from
+    // (`fog_volume`): the unit way the camera looks, w less its eye's along it (a point's depth
+    // is `dot(fog_forward.xyz, world) + fog_forward.w`); its columns across, rows down and
+    // slices, w 1 when the scene has fog; its slices' depths as `FogU::depths`. Zeros without
+    // the key
+    fog_forward: vec4<f32>,
+    fog_grid: vec4<u32>,
+    fog_depths: vec4<f32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -1094,6 +1213,11 @@ const GTAO_HALF_FROM: i32 = 1024;
 @group(0) @binding(16) var<storage, read> ssgi_light: array<vec2<u32>>;
 // how many of the view's texels a grid texel of it stands for along each side (`ssgi::GRID_SCALE`)
 const SSGI_GRID_SCALE: i32 = 2;
+// the fog's froxel grid (ADR-900, `fog.rs`): at each slice's far depth, the light the fog before
+// it scatters toward the eye (rgb, unexposed) and the share of the light from there it lets
+// through (a), columns across, then rows, then slices; one texel without `:fog`. A storage
+// buffer, as the probes are, for the same reason (the fibres' group's eighth and last)
+@group(0) @binding(17) var<storage, read> fog_volume: array<vec4<f32>>;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
@@ -1940,6 +2064,9 @@ var<private> scattering: vec3<f32> = vec3<f32>(0.0);
 // occlusion stands beside (ADR-898)
 var<private> occlusion_of_map: f32 = 1.0;
 var<private> scattering_reach: f32 = 0.0;
+// ADR-900: the share of this fragment's light the fog before it lets through (1 without `:fog`),
+// for its skin's scattering light (`scattered_fragment`), which is spread and added after
+var<private> fog_through: f32 = 1.0;
 // `mesh::skin_spread_mm`: how far each colour spreads under human skin, one deviation (mm), the
 // skin profile's six Gaussians' variances weighted by that channel's weights (ADR-863)
 const SKIN_SPREAD_MM: vec3<f32> = vec3<f32>(1.1759542, 0.2610161, 0.1573919);
@@ -5148,6 +5275,165 @@ fn hair_mask(texel: vec4<f32>, fragment: VertexOut) -> u32 {
     return mask;
 }
 
+"#,
+    fog_wgsl!(),
+    r#"
+// ADR-900 (`fog.rs`): the light pass's settings, last frame's scattered light (its history) and
+// this frame's, which the integration (`FOG_SRC`) reads. Only `cs_fog_light` reads them; the
+// colour pass reads the integrated grid (`fog_volume`)
+@group(1) @binding(1) var<uniform> fog: FogU;
+@group(1) @binding(2) var<storage, read> fog_history: array<vec4<f32>>;
+@group(1) @binding(3) var<storage, read_write> fog_scattering: array<vec4<f32>>;
+
+// Henyey and Greenstein's phase: the share of a light's scattered light a steradian sends off at
+// `cosine` to the way it travelled, for anisotropy `anisotropy` (0 even, toward 1 forward)
+fn fog_phase(cosine: f32, anisotropy: f32) -> f32 {
+    let squared = anisotropy * anisotropy;
+    let denominator = max(1.0 + squared - 2.0 * anisotropy * cosine, 1e-4);
+    return (1.0 - squared) / (4.0 * 3.14159265 * denominator * sqrt(denominator));
+}
+
+// a froxel of last frame's scattered light, clamped into the grid
+fn fog_history_texel(at: vec3<i32>) -> vec4<f32> {
+    let size = vec3<i32>(fog.grid.xyz);
+    let clamped = clamp(at, vec3<i32>(0), size - vec3<i32>(1));
+    return fog_history[u32((clamped.z * size.y + clamped.y) * size.x + clamped.x)];
+}
+
+// last frame's scattered light at `world`, trilinear between its froxels' middles, through last
+// frame's grid; w below 0 where that grid did not hold the point
+fn fog_history_at(world: vec3<f32>) -> vec4<f32> {
+    let clip = fog.previous_view_proj * vec4<f32>(world, 1.0);
+    if (!(clip.w > 1e-6)) {
+        return vec4<f32>(-1.0);
+    }
+    let unit = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    let slices = f32(fog.grid.z);
+    let slice = fog_place_of(dot(fog.previous_forward.xyz, world) + fog.previous_forward.w, fog.previous_depths, slices);
+    if (any(unit < vec2<f32>(0.0)) || any(unit > vec2<f32>(1.0)) || slice > slices) {
+        return vec4<f32>(-1.0);
+    }
+    let place = vec3<f32>(unit * vec2<f32>(fog.grid.xy), slice) - vec3<f32>(0.5);
+    let corner = floor(place);
+    let blend = place - corner;
+    let base = vec3<i32>(corner);
+    var result = vec4<f32>(0.0);
+    for (var corner_index = 0u; corner_index < 8u; corner_index = corner_index + 1u) {
+        let offset = vec3<u32>(corner_index & 1u, (corner_index >> 1u) & 1u, (corner_index >> 2u) & 1u);
+        let shares = select(vec3<f32>(1.0) - blend, blend, offset == vec3<u32>(1u));
+        result = result + fog_history_texel(base + vec3<i32>(offset)) * (shares.x * shares.y * shares.z);
+    }
+    return result;
+}
+
+// ADR-900: the fog's light pass, before the colour pass: each froxel's light scattered toward the
+// eye a metre, from every scene light by the phase through its shadow maps (a cascade, a cube's
+// face or a spot's map, 3 × 3 filtered, as a surface reads them: what draws the shafts), and from
+// the ambient light where it stands (its mean radiance, the phase taken as even for light from
+// everywhere), times the density's scattering share, plus the medium's glow; and its density,
+// the extinction. With a history (`:temporal`), each lit at a point moved through its froxel
+// frame by frame, blended into last frame's at the same place in the world
+@compute @workgroup_size(4, 4, 4)
+fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = fog.grid.xyz;
+    if (any(id >= size)) {
+        return;
+    }
+    let unit = (vec2<f32>(id.xy) + fog.jitter.xy) / vec2<f32>(size.xy);
+    let world = fog_world(unit, fog_depth_of(f32(id.z) + fog.jitter.z));
+    let density = fog_density(world);
+    // (from the eye toward the point)
+    let way = safe_normalize(fog_ray(unit).way);
+    var arriving = vec3<f32>(0.0);
+    let count = u32(scene.params.y);
+    for (var slot = 0u; slot < count; slot = slot + 1u) {
+        let light = scene.lights[slot];
+        let arrival = light_arrival(light, world);
+        if (arrival.amount <= 0.0) {
+            continue;
+        }
+        var visibility = 1.0;
+        if (light.shadow.z > 0u) {
+            visibility = shadow_sample(light_view(light, world), world);
+        }
+        // (the light travels along −to_light and leaves toward the eye along −way)
+        arriving = arriving + light.color.rgb * (arrival.amount * visibility * fog_phase(dot(arrival.to_light, way), fog.medium.y));
+    }
+    // the ambient light's mean radiance: its SH's first coefficient (the probes' or the
+    // environment's where they light the point), else the sky's and the ground's halves
+    let here = ambient_here(world, vec3<f32>(0.0, 1.0, 0.0));
+    var ambient_mean = (scene.sky.rgb + scene.ground.rgb) * 0.5;
+    if (here.harmonic) {
+        ambient_mean = max(here.sh[0].rgb * 0.28209479, vec3<f32>(0.0));
+    }
+    let glow = fog.emission.rgb * (density / max(fog.medium.x, 1e-9));
+    var froxel = vec4<f32>(density * fog.albedo.rgb * (arriving + ambient_mean) + glow, density);
+    if (fog.grid.w == 1u) {
+        let before = fog_history_at(world);
+        if (before.w >= 0.0) {
+            froxel = mix(before, froxel, fog.jitter.w);
+        }
+    }
+    fog_scattering[(id.z * size.y + id.y) * size.x + id.x] = froxel;
+}
+
+// ADR-900: a texel of the fog's grid at slice boundary `boundary` (each slice's far depth one
+// past its index; 0, the eye, where nothing lies in front), its column and row held to the grid
+fn fog_texel(column: i32, row: i32, boundary: i32) -> vec4<f32> {
+    if (boundary <= 0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let size = vec3<i32>(scene.fog_grid.xyz);
+    let at = vec3<i32>(clamp(column, 0, size.x - 1), clamp(row, 0, size.y - 1), min(boundary, size.z) - 1);
+    return fog_volume[u32((at.z * size.y + at.y) * size.x + at.x)];
+}
+
+// the fog before a point at `unit` across the picture (0 … 1, y down) and `depth` metres ahead
+// of the eye: the light it scatters toward the eye (rgb, unexposed) and the share of the point's
+// light it lets through (a), trilinear between the grid's columns, rows and slice boundaries, so
+// neither a slice nor a froxel shows as a step; past the grid's far depth, the whole grid's.
+// Without `:fog`: nothing scattered, all let through
+fn fog_before(unit: vec2<f32>, depth: f32) -> vec4<f32> {
+    if (scene.fog_grid.w == 0u) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let place = unit * vec2<f32>(scene.fog_grid.xy) - vec2<f32>(0.5);
+    let corner = floor(place);
+    let across = place - corner;
+    let base = vec2<i32>(corner);
+    let slices = f32(scene.fog_grid.z);
+    let slice = clamp(fog_place_of(depth, scene.fog_depths, slices), 0.0, slices);
+    let nearer = floor(slice);
+    let deeper = slice - nearer;
+    var result = vec4<f32>(0.0);
+    for (var step = 0; step < 2; step = step + 1) {
+        let boundary = i32(nearer) + step;
+        let top = mix(fog_texel(base.x, base.y, boundary), fog_texel(base.x + 1, base.y, boundary), across.x);
+        let bottom = mix(fog_texel(base.x, base.y + 1, boundary), fog_texel(base.x + 1, base.y + 1, boundary), across.x);
+        result = result + mix(top, bottom, across.y) * select(1.0 - deeper, deeper, step == 1);
+    }
+    return result;
+}
+
+// … before the world point `world`, where the camera sees it
+fn fog_before_point(world: vec3<f32>) -> vec4<f32> {
+    if (scene.fog_grid.w == 0u) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let clip = scene.view_proj * vec4<f32>(world, 1.0);
+    if (!(clip.w > 1e-6)) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let unit = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    return fog_before(unit, dot(scene.fog_forward.xyz, world) + scene.fog_forward.w);
+}
+
+// light `lit` (exposed) seen through `air` (`fog_before`): dimmed by the share let through, and
+// the light the fog scatters toward the eye added, exposed as every light is
+fn fogged(lit: vec3<f32>, air: vec4<f32>) -> vec3<f32> {
+    return lit * air.a + exposed(air.rgb);
+}
+
 struct MeshFragment {
     @location(0) color: vec4<f32>,
     // the samples it covers: all of them, but a `:hair` surface's coverage of its `SAMPLES`
@@ -5214,7 +5500,12 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     // everything is; no light, shadow, occlusion or reflection
     if ((draw.flags.y & 65536u) != 0u) {
         var unlit: MeshFragment;
-        unlit.color = vec4<f32>(exposed(srgb_to_linear(texel.rgb) * draw.color.rgb) * alpha, alpha);
+        // (seen through the fog before it, ADR-900, unless a term is drawn alone)
+        var air = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        if (u32(scene.picture.w) == 0u) {
+            air = fog_before_point(fragment.world);
+        }
+        unlit.color = vec4<f32>(fogged(exposed(srgb_to_linear(texel.rgb) * draw.color.rgb), air) * alpha, alpha);
         unlit.mask = mask;
         return unlit;
     }
@@ -5240,7 +5531,8 @@ fn fs_mesh_scattered(fragment: VertexOut, @builtin(front_facing) front: bool) ->
 fn scattered_fragment(fragment: VertexOut, front: bool) -> ScatteredFragment {
     let drawn = mesh_fragment(fragment, front);
     let coverage = drawn.color.a;
-    return ScatteredFragment(drawn.color, vec4<f32>(exposed(scattering), scattering_reach) * coverage, drawn.mask);
+    // (dimmed by the fog before it as its light is, ADR-900: the fog's own light is in that)
+    return ScatteredFragment(drawn.color, vec4<f32>(exposed(scattering) * fog_through, scattering_reach) * coverage, drawn.mask);
 }
 
 // ADR-884: how far this fragment moved on the picture since last frame, in pixels (x right, y
@@ -5314,14 +5606,16 @@ fn backdrop_way(fragment: BackdropOut) -> vec3<f32> {
 }
 
 // the light it shows: the environment along that way, prefiltered to `:background`'s roughness,
-// exposed as every surface's light is (the finish pass tones both alike), opaque
-fn backdrop_light(way: vec3<f32>) -> vec4<f32> {
-    return vec4<f32>(exposed(environment_radiance(way, scene.environment_backdrop.x)), 1.0);
+// exposed as every surface's light is (the finish pass tones both alike), opaque; seen at
+// `pixel` through the whole of the fog's grid (ADR-900)
+fn backdrop_light(way: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
+    let light = exposed(environment_radiance(way, scene.environment_backdrop.x));
+    return vec4<f32>(fogged(light, fog_before(pixel / scene.picture.xy, 1e30)), 1.0);
 }
 
 @fragment
 fn fs_backdrop(fragment: BackdropOut) -> @location(0) vec4<f32> {
-    return backdrop_light(backdrop_way(fragment));
+    return backdrop_light(backdrop_way(fragment), fragment.clip.xy);
 }
 
 // in a scene with `:temporal` (ADR-884), beside its light its motion: a point infinitely far
@@ -5343,7 +5637,7 @@ fn fs_backdrop_moving(fragment: BackdropOut) -> BackdropMoving {
         let was = vec2<f32>((before.x / before.w * 0.5 + 0.5) * size.x, (0.5 - before.y / before.w * 0.5) * size.y);
         moved = fragment.clip.xy - scene.temporal.xy - was;
     }
-    return BackdropMoving(backdrop_light(way), vec4<f32>(moved, 0.0, 0.0));
+    return BackdropMoving(backdrop_light(way, fragment.clip.xy), vec4<f32>(moved, 0.0, 0.0));
 }
 
 // `fs_mesh`'s colour from its textures, its coverage decided: no `discard` anywhere in it, so
@@ -5546,6 +5840,14 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     } else if (shown >= 10u && shown <= 13u) {
         lit = untone(srgb_to_linear(vec3<f32>(shown_shadow)));
     }
+    // ADR-900: seen through the fog before it (a hair's and a fibre's alike, each at its own
+    // point), unless a term is drawn alone
+    var air = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if (shown == 0u) {
+        air = fog_before_point(fragment.world);
+    }
+    fog_through = air.a;
+    lit = fogged(lit, air);
     // a see-through draw (ADR-842: `:see-through`, `DrawU::material.z` on any surface but
     // `:fibres`): opaque, its colour mixed by the share toward what was drawn behind it at this
     // pixel before the see-through draws (never another of them: the colour pass is split), both
@@ -5567,7 +5869,8 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     if (draw.flags.x == 3u && shown == 0u && see_through <= 0.0) {
         let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea, unshadowed);
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
-        return vec4<f32>(exposed(diffuse_alone * alpha + reflected), alpha);
+        // (through the fog as the rest: its light let through whole, the fog's over its coverage)
+        return vec4<f32>(exposed(diffuse_alone * alpha + reflected) * air.a + exposed(air.rgb) * alpha, alpha);
     }
     return vec4<f32>(lit * alpha, alpha);
 }
