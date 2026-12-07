@@ -449,6 +449,26 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
 }
 
 #[test]
+fn the_cascades_are_picked_in_the_shader_as_the_plan_fits_them() {
+    // ADR-899: the margin and the band the plan fits each cascade's map to are the ones the
+    // shader picks and blends by, and every reader of a light's map goes through the pick
+    use crate::host::gui::mesh::{CASCADE_BAND, CASCADE_MARGIN_TEXELS};
+    assert!(MESH_SRC.contains(&format!(
+        "const CASCADE_MARGIN: f32 = {CASCADE_MARGIN_TEXELS:.1};"
+    )));
+    assert!(MESH_SRC.contains(&format!("const CASCADE_BAND: f32 = {CASCADE_BAND:.1};")));
+    assert!(MESH_SRC.contains("return cascade_pick(light, world).view;"));
+    assert!(MESH_SRC.contains("let pick = cascade_pick(light, world);"));
+    // (no reader finds a light's view by its first one and a cube's face alone any more)
+    assert_eq!(
+        MESH_SRC
+            .matches("cube_face(world - light.position.xyz)")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn the_hairs_pyramid_shader_validates_and_the_mesh_shader_reads_it_as_it_is_built() {
     // ADR-879: the hair's opacity maps prefiltered level by level, apart from the mesh shader's
     // group 0; the mesh shader reads the pyramid's levels and the same steps behind the nearest

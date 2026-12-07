@@ -2822,13 +2822,56 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
     return lit / 32.0;
 }
 
-// the CPU's `shadow_visibility`: the receiver moved toward the light and along its surface's
-// normal by the light's biases, in texels where it stands, then filtered 3×3 or soft
-fn shadow_visibility(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
-    var at = light.shadow.y;
-    if (light.shadow.z == 6u) {
-        at = at + cube_face(world - light.position.xyz);
+// ADR-899: a directional light's cascades. A point is read from the first whose map holds it
+// CASCADE_MARGIN texels inside its edge (the widest soft filter stays on the map), and blended
+// toward the next over the band CASCADE_BAND of the map's half-width inside that, so the boundary
+// leaves no seam; past the last cascade's band its shadow fades to lit
+// (`mesh::CASCADE_MARGIN_TEXELS`, `mesh::CASCADE_BAND`)
+const CASCADE_MARGIN: f32 = 34.0;
+const CASCADE_BAND: f32 = 0.1;
+struct CascadePick {
+    view: u32,
+    // how far into its band the point lies: 0 inside, 1 at the edge, where the next (or none) has it
+    onward: f32,
+};
+
+fn cascade_pick(light: Light, world: vec3<f32>) -> CascadePick {
+    let count = light.shadow.z;
+    for (var cascade = 0u; cascade < count; cascade = cascade + 1u) {
+        let view = scene.shadows[light.shadow.y + cascade];
+        let clip = view.view_proj * vec4<f32>(world, 1.0);
+        let edge = max(abs(clip.x), abs(clip.y));
+        let inside = 1.0 - 2.0 * CASCADE_MARGIN / view.info.y;
+        if (edge < inside) {
+            return CascadePick(light.shadow.y + cascade, smoothstep(inside - CASCADE_BAND, inside, edge));
+        }
     }
+    return CascadePick(light.shadow.y + count - 1u, 1.0);
+}
+
+// the CPU's `shadow_visibility`: the receiver moved toward the light and along its surface's
+// normal by the light's biases, in texels where it stands, then filtered 3×3 or soft; a
+// directional light with cascades (ADR-899) read from the one that holds the point, blended
+// toward the next in its band, each with its own texel's biases and filter widths, so a soft
+// penumbra keeps its width in the world across the boundary
+fn shadow_visibility(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
+    if (light.shadow.x == 0u && light.shadow.z > 1u) {
+        let pick = cascade_pick(light, world);
+        let here = shadow_visibility_in(light, pick.view, world, surface_normal, to_light, turn);
+        if (pick.onward <= 0.0) {
+            return here;
+        }
+        var onward = 1.0;
+        if (pick.view + 1u < light.shadow.y + light.shadow.z) {
+            onward = shadow_visibility_in(light, pick.view + 1u, world, surface_normal, to_light, turn);
+        }
+        return mix(here, onward, pick.onward);
+    }
+    return shadow_visibility_in(light, light_view(light, world), world, surface_normal, to_light, turn);
+}
+
+// `shadow_visibility` read from shadow view `at` of the light
+fn shadow_visibility_in(light: Light, at: u32, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
     let view = scene.shadows[at];
     let texel = view.info.x * max((view.view_proj * vec4<f32>(world, 1.0)).w, 0.0);
     let facing = clamp(abs(dot(surface_normal, to_light)), 1e-3, 1.0);
@@ -2858,10 +2901,7 @@ fn hair_shadow(light: Light, world: vec3<f32>, turn: f32) -> f32 {
     if (HAIR_TRIAL == 2u) {
         return 1.0;
     }
-    var at = light.shadow.y;
-    if (light.shadow.z == 6u) {
-        at = at + cube_face(world - light.position.xyz);
-    }
+    let at = light_view(light, world);
     let view = scene.shadows[at];
     let projected = project_into(view, world);
     if (!projected.inside) {
@@ -2878,10 +2918,14 @@ fn hair_shadow(light: Light, world: vec3<f32>, turn: f32) -> f32 {
     return exp(-draw.fibre_cut.z * way / 16.0);
 }
 
-// the shadow view of `light` that `world` is in: its own, or a cube's face
+// the shadow view of `light` that `world` is in: its own, a cube's face, or the cascade that
+// holds it (ADR-899; unblended: what reads it here is soft already)
 fn light_view(light: Light, world: vec3<f32>) -> u32 {
     if (light.shadow.z == 6u) {
         return light.shadow.y + cube_face(world - light.position.xyz);
+    }
+    if (light.shadow.x == 0u && light.shadow.z > 1u) {
+        return cascade_pick(light, world).view;
     }
     return light.shadow.y;
 }

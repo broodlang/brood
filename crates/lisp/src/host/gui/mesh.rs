@@ -42,6 +42,20 @@ pub const MAX_SHADOW_TEXELS: u64 = 1 << 25;
 /// slope of its surface to the light) and along its normal before it is compared, by default.
 pub const DEFAULT_SHADOW_BIAS: f32 = 1.0;
 pub const DEFAULT_SHADOW_NORMAL_BIAS: f32 = 1.5;
+/// The most cascades a directional light's shadow is cut into (ADR-899): within a point light's
+/// six views, so [`MAX_SHADOW_VIEWS`] holds.
+pub const MAX_CASCADES: u32 = 4;
+/// Where a directional light's cascades split the view by default (ADR-899, [`cascade_splits`]):
+/// three parts the slices' logarithmic ends to one part their even ones.
+pub const DEFAULT_CASCADE_SPLIT: f32 = 0.75;
+/// How far inside a cascade's map, in its texels, a point must lie to be read from it (ADR-899):
+/// the widest soft filter (32 texels) and the bilinear tap's neighbour, so no read off a point
+/// leaves the map. The shader's `CASCADE_MARGIN` is the same.
+pub const CASCADE_MARGIN_TEXELS: f32 = 34.0;
+/// The share of a cascade's half-width inside that margin over which it gives way to the next
+/// (ADR-899): a blend of the two, so their boundary leaves no seam (the last fades to lit). The
+/// shader's `CASCADE_BAND` is the same.
+pub const CASCADE_BAND: f32 = 0.1;
 /// A spot or point light's shadow near plane, in metres, by default: nearer casters are clipped.
 pub const DEFAULT_SHADOW_NEAR: f32 = 0.05;
 /// The widest a soft shadow's penumbra grows, in shadow-map texels of radius, for a light with
@@ -1741,6 +1755,17 @@ pub struct Shadow {
     /// (ADR-793; `DEFAULT_SOFTNESS` texels with a size and no softness). 0 without a size keeps
     /// the tight 3×3 filter: a hard edge as sharp as the map allows.
     pub softness: f32,
+    /// How many maps a directional light's shadow is cut into along the camera's view (ADR-899,
+    /// cascades): 1 (the default) is one map over its `extent` or the scene, as before; 2 …
+    /// [`MAX_CASCADES`] each cover a slice of the view, the nearest the smallest and sharpest.
+    /// The GPU painter's alone: the frozen CPU painter draws one map.
+    pub cascades: u32,
+    /// Where the cascades' slices end, from evenly spaced (0) to each as many times deeper as
+    /// the one before (1): Zhang's practical split scheme's blend ([`cascade_splits`]).
+    pub split: f32,
+    /// How far from the camera the cascades reach (metres); none: to the farthest point of the
+    /// scene's bounds, within the camera's far plane.
+    pub distance: Option<f32>,
 }
 
 impl Default for Shadow {
@@ -1753,6 +1778,9 @@ impl Default for Shadow {
             center: None,
             near: DEFAULT_SHADOW_NEAR,
             softness: 0.0,
+            cascades: 1,
+            split: DEFAULT_CASCADE_SPLIT,
+            distance: None,
         }
     }
 }
@@ -2272,11 +2300,15 @@ impl Light {
         }
     }
 
-    /// How many shadow maps it renders: none unshadowed, six (a cube) for a point light.
+    /// How many shadow maps it renders: none unshadowed, six (a cube) for a point light, its
+    /// cascades for a directional light (ADR-899).
     pub fn shadow_views(&self) -> usize {
         match (&self.shadow, self.kind) {
             (None, _) => 0,
             (Some(_), LightKind::Point) => 6,
+            (Some(shadow), LightKind::Directional) => {
+                shadow.cascades.clamp(1, MAX_CASCADES) as usize
+            }
             (Some(_), _) => 1,
         }
     }
@@ -4289,7 +4321,7 @@ fn from_rows(rows: [[f32; 4]; 4]) -> [f32; 16] {
 
 /// A perspective view from `eye` along `forward` with a square field `tan_half` wide either
 /// side of its axis, depth 0 at `near` … 1 at `far`.
-fn perspective_view(
+pub(crate) fn perspective_view(
     eye: [f32; 3],
     forward: [f32; 3],
     tan_half: f32,
@@ -4360,9 +4392,274 @@ fn farthest(eye: [f32; 3], world: Option<Bounds>) -> Option<f32> {
         .reduce(f32::max)
 }
 
+/// A directional light's orthographic shadow view along `forward`, covering a sphere of `radius`
+/// about `center` in a map `side` texels wide (ADR-788): its centre on the map's texel grid, so a
+/// fit that moves slides whole texels and the edges of the shadows it casts do not crawl (and its
+/// depth too with `snap_depth`, so a cascade following the camera keeps its very matrix while the
+/// camera moves less than a texel, ADR-899); its depth through the sphere and back toward the
+/// light past everything in `world`, which may cast into it.
+fn orthographic_view(
+    forward: [f32; 3],
+    center: [f32; 3],
+    radius: f32,
+    side: u32,
+    world: Option<Bounds>,
+    snap_depth: bool,
+) -> ShadowView {
+    let (right, up) = basis(forward);
+    let texel = 2.0 * radius / side as f32;
+    let across = (dot(center, right) / texel).round() * texel;
+    let down = (dot(center, up) / texel).round() * texel;
+    let depth_center = if snap_depth {
+        (dot(center, forward) / texel).round() * texel
+    } else {
+        dot(center, forward)
+    };
+    let (mut near, mut far) = (-radius, radius);
+    if let Some(bounds) = world {
+        for corner in corners(bounds) {
+            let depth = dot(corner, forward) - depth_center;
+            near = near.min(depth);
+            far = far.max(depth);
+        }
+    }
+    let pad = (far - near) * 0.01 + 0.01;
+    let (near, far) = (near - pad, far + pad);
+    let depth_scale = 1.0 / (far - near);
+    let view_proj = from_rows([
+        [
+            right[0] / radius,
+            right[1] / radius,
+            right[2] / radius,
+            -across / radius,
+        ],
+        [
+            up[0] / radius,
+            up[1] / radius,
+            up[2] / radius,
+            -down / radius,
+        ],
+        [
+            forward[0] * depth_scale,
+            forward[1] * depth_scale,
+            forward[2] * depth_scale,
+            -(depth_center + near) * depth_scale,
+        ],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    ShadowView {
+        view_proj,
+        resolution: side,
+        texel,
+        depth_range: [near, far],
+        perspective: false,
+        map: ShadowMapSlot::default(),
+        casters_only: false,
+        beneath_only: false,
+    }
+}
+
+/// Where a camera's view is cut for `count` cascades between `near` and `far` (distances from
+/// the eye along its axis, ADR-899): the practical split scheme (Zhang, Sun, Xu and Lo 2006),
+/// each end `split` of the way from the even ends to the logarithmic ones, which give each slice
+/// the same share of the screen's depth. `count + 1` distances, `near` first and `far` last.
+pub fn cascade_splits(near: f32, far: f32, count: u32, split: f32) -> Vec<f32> {
+    let count = count.max(1);
+    let split = split.clamp(0.0, 1.0);
+    let near = near.max(1e-4);
+    let far = far.max(near * 1.001);
+    (0..=count)
+        .map(|index| {
+            let share = index as f32 / count as f32;
+            let logarithmic = near * (far / near).powf(share);
+            let even = near + (far - near) * share;
+            if index == count {
+                far
+            } else {
+                split * logarithmic + (1.0 - split) * even
+            }
+        })
+        .collect()
+}
+
+/// A camera's view as a directional light's cascades cut it (ADR-899): the corners of its
+/// picture at any distance from the eye along its axis, between the nearest and farthest
+/// distances it sees. `None` for a matrix with no inverse.
+struct CameraFrustum {
+    /// The picture's four corners on the near plane, the axis's unit direction, and whether
+    /// the view is a perspective one (its corners spreading from the eye) or orthographic.
+    near_corners: [[f32; 3]; 4],
+    forward: [f32; 3],
+    perspective: bool,
+    /// The near plane's and the far plane's distances from the eye (an orthographic view's from
+    /// its near plane: 0 and its depth); the far one infinite for a projection without one.
+    near: f32,
+    far: f32,
+    eye: [f32; 3],
+}
+
+impl CameraFrustum {
+    fn of(view_proj: &[f32; 16], eye: [f32; 3]) -> Option<CameraFrustum> {
+        let inverse = inverse(view_proj)?;
+        let unproject = |across: f32, up: f32, depth: f32| -> Option<[f32; 3]> {
+            let point = transform(&inverse, [across, up, depth], 1.0);
+            (point[3].abs() > 1e-9 && point.iter().all(|value| value.is_finite()))
+                .then(|| [0, 1, 2].map(|axis| point[axis] / point[3]))
+        };
+        let mut near_corners = [[0.0f32; 3]; 4];
+        for (index, corner) in near_corners.iter_mut().enumerate() {
+            let across = if index & 1 == 0 { -1.0 } else { 1.0 };
+            let up = if index & 2 == 0 { -1.0 } else { 1.0 };
+            *corner = unproject(across, up, 0.0)?;
+        }
+        // (w along its last row: a perspective view's distance from its eye, times the row's
+        // length; an orthographic view's is 1 everywhere, its depth along its third row)
+        let w_row = [view_proj[3], view_proj[7], view_proj[11]];
+        let perspective = dot(w_row, w_row).sqrt() > 1e-6;
+        if perspective {
+            let forward = normalize(w_row);
+            let distance_of = |point: [f32; 3]| dot(subtract(point, eye), forward);
+            let near = distance_of(near_corners[0]);
+            let far = unproject(0.0, 0.0, 1.0)
+                .map(distance_of)
+                .filter(|far| *far > near)
+                .unwrap_or(f32::INFINITY);
+            (near > 0.0).then_some(CameraFrustum {
+                near_corners,
+                forward,
+                perspective,
+                near,
+                far,
+                eye,
+            })
+        } else {
+            let forward = normalize([view_proj[2], view_proj[6], view_proj[10]]);
+            let far_middle = unproject(0.0, 0.0, 1.0)?;
+            let near_middle = unproject(0.0, 0.0, 0.0)?;
+            let far = dot(subtract(far_middle, near_middle), forward);
+            (far > 0.0).then_some(CameraFrustum {
+                near_corners,
+                forward,
+                perspective,
+                near: 0.0,
+                far,
+                eye,
+            })
+        }
+    }
+
+    /// The picture's four corners at `distance` along the axis.
+    fn corners_at(&self, distance: f32) -> [[f32; 3]; 4] {
+        self.near_corners.map(|corner| {
+            if self.perspective {
+                let reach = distance / self.near;
+                [0, 1, 2].map(|axis| self.eye[axis] + (corner[axis] - self.eye[axis]) * reach)
+            } else {
+                [0, 1, 2].map(|axis| corner[axis] + self.forward[axis] * (distance - self.near))
+            }
+        })
+    }
+}
+
+/// A directional light's cascades (ADR-899) along `forward`, for the camera `view_proj` at
+/// `eye`: the view from its near plane to the shadow's reach (its `distance`, or how far the
+/// farthest corner of `world` is from the eye in quarter-octave steps, within the camera's far
+/// plane) cut by [`cascade_splits`], and each slice's
+/// map an orthographic view over the sphere about its eight corners. The sphere's radius is the
+/// same however the camera turns, so a turn moves no shadow's edge, and its centre is on the
+/// map's texel grid (`orthographic_view`), so a move does not either. The map covers the sphere
+/// and [`CASCADE_MARGIN_TEXELS`] and [`CASCADE_BAND`] more, so the whole slice is read from it
+/// unblended; its half-width is rounded up to a 32nd of its octave, so a camera whose matrix
+/// wavers by a rounding (or a temporal jitter) keeps its maps' scale. None when the camera has no
+/// inverse or there is nothing to fit to: the caller falls back to one map.
+fn cascade_views(
+    forward: [f32; 3],
+    shadow: &Shadow,
+    side: u32,
+    world: Option<Bounds>,
+    (view_proj, eye): (&[f32; 16], [f32; 3]),
+) -> Vec<ShadowView> {
+    let (Some(frustum), Some(bounds)) = (CameraFrustum::of(view_proj, eye), world) else {
+        return Vec::new();
+    };
+    // (an orthographic camera sees every depth at one scale: its slices are even)
+    let (near, split) = if frustum.perspective {
+        (frustum.near, shadow.split)
+    } else {
+        (frustum.near, 0.0)
+    };
+    // (how far the scene's farthest corner is, whichever way the camera looks, so a turn keeps
+    // the slices; in quarter-octave steps, so a camera moving through the scene changes them
+    // seldom rather than every frame)
+    let reach = match shadow.distance {
+        Some(distance) => distance,
+        None => {
+            let origin = if frustum.perspective {
+                eye
+            } else {
+                frustum.corners_at(0.0)[0]
+            };
+            let farthest = corners(bounds)
+                .iter()
+                .map(|corner| {
+                    let offset = subtract(*corner, origin);
+                    dot(offset, offset).sqrt()
+                })
+                .fold(1e-3f32, f32::max);
+            2f32.powf((farthest.log2() * 4.0).ceil() / 4.0)
+        }
+    };
+    let far = reach.min(frustum.far);
+    if far <= near + 1e-3 || !far.is_finite() {
+        return Vec::new();
+    }
+    let count = shadow.cascades.clamp(1, MAX_CASCADES);
+    let splits = cascade_splits(near.max(1e-3), far, count, split);
+    let inner = (1.0 - 2.0 * CASCADE_MARGIN_TEXELS / side as f32 - CASCADE_BAND).max(0.25);
+    splits
+        .windows(2)
+        .map(|ends| {
+            let slice: Vec<[f32; 3]> = frustum
+                .corners_at(ends[0])
+                .into_iter()
+                .chain(frustum.corners_at(ends[1]))
+                .collect();
+            let center = slice
+                .iter()
+                .fold([0.0f32; 3], |sum, corner| {
+                    [0, 1, 2].map(|axis| sum[axis] + corner[axis])
+                })
+                .map(|sum| sum / slice.len() as f32);
+            let radius = slice
+                .iter()
+                .map(|corner| {
+                    let offset = subtract(*corner, center);
+                    dot(offset, offset).sqrt()
+                })
+                .fold(0.01f32, f32::max);
+            let half = radius / inner;
+            let step = 2f32.powf(half.log2().floor() - 5.0);
+            orthographic_view(
+                forward,
+                center,
+                (half / step).ceil() * step,
+                side,
+                world,
+                true,
+            )
+        })
+        .collect()
+}
+
 /// The shadow views of `light`, whose shadow is `shadow`, over a scene whose things lie in
-/// `world`: none when there is nothing to fit them to.
-fn light_views(light: &Light, shadow: &Shadow, world: Option<Bounds>) -> Vec<ShadowView> {
+/// `world`, a directional light's cut into its cascades along `camera`'s view (its matrix and eye,
+/// ADR-899) when it has them and a camera is given: none when there is nothing to fit them to.
+fn light_views(
+    light: &Light,
+    shadow: &Shadow,
+    world: Option<Bounds>,
+    camera: Option<(&[f32; 16], [f32; 3])>,
+) -> Vec<ShadowView> {
     let side = shadow.resolution.clamp(MIN_SHADOW_SIDE, MAX_SHADOW_SIDE);
     let far_of = || {
         let far = if light.range > 0.0 {
@@ -4376,7 +4673,13 @@ fn light_views(light: &Light, shadow: &Shadow, world: Option<Bounds>) -> Vec<Sha
     match light.kind {
         LightKind::Directional => {
             let forward = normalize(light.direction);
-            let (right, up) = basis(forward);
+            // (cut along the camera's view, ADR-899: the GPU painter's plan, with a camera to cut)
+            if let Some(camera) = camera.filter(|_| shadow.cascades > 1) {
+                let cascades = cascade_views(forward, shadow, side, world, camera);
+                if !cascades.is_empty() {
+                    return cascades;
+                }
+            }
             let middle = |[low, high]: Bounds| [0, 1, 2].map(|axis| (low[axis] + high[axis]) * 0.5);
             let (center, radius) = match (shadow.extent, world) {
                 (Some(extent), _) => (
@@ -4392,56 +4695,9 @@ fn light_views(light: &Light, shadow: &Shadow, world: Option<Bounds>) -> Vec<Sha
                 }
                 (None, None) => return Vec::new(),
             };
-            let texel = 2.0 * radius / side as f32;
-            // the centre on the texel grid: a fit that moves slides whole texels, so the edges
-            // of the shadows it casts do not crawl
-            let across = (dot(center, right) / texel).round() * texel;
-            let down = (dot(center, up) / texel).round() * texel;
-            let depth_center = dot(center, forward);
-            // depth through the sphere, and back toward the light past everything in the
-            // scene, which may cast into it
-            let (mut near, mut far) = (-radius, radius);
-            if let Some(bounds) = world {
-                for corner in corners(bounds) {
-                    let depth = dot(corner, forward) - depth_center;
-                    near = near.min(depth);
-                    far = far.max(depth);
-                }
-            }
-            let pad = (far - near) * 0.01 + 0.01;
-            let (near, far) = (near - pad, far + pad);
-            let depth_scale = 1.0 / (far - near);
-            let view_proj = from_rows([
-                [
-                    right[0] / radius,
-                    right[1] / radius,
-                    right[2] / radius,
-                    -across / radius,
-                ],
-                [
-                    up[0] / radius,
-                    up[1] / radius,
-                    up[2] / radius,
-                    -down / radius,
-                ],
-                [
-                    forward[0] * depth_scale,
-                    forward[1] * depth_scale,
-                    forward[2] * depth_scale,
-                    -(depth_center + near) * depth_scale,
-                ],
-                [0.0, 0.0, 0.0, 1.0],
-            ]);
-            vec![ShadowView {
-                view_proj,
-                resolution: side,
-                texel,
-                depth_range: [near, far],
-                perspective: false,
-                map: ShadowMapSlot::default(),
-                casters_only: false,
-                beneath_only: false,
-            }]
+            vec![orthographic_view(
+                forward, center, radius, side, world, false,
+            )]
         }
         LightKind::Spot => {
             let Some((near, far)) = far_of() else {
@@ -4495,6 +4751,17 @@ fn light_views(light: &Light, shadow: &Shadow, world: Option<Bounds>) -> Vec<Sha
 /// ADR-800; the spec parser refuses a scene asking for more). A light whose views would pass
 /// the limit is skipped.
 pub fn shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
+    plan_shadows(scene, world, true)
+}
+
+/// [`shadow_plan`] for the frozen CPU painter (ADR-818): a directional light's one map, its
+/// cascades not cut (ADR-899).
+fn single_map_shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
+    plan_shadows(scene, world, false)
+}
+
+/// [`shadow_plan`], with a directional light's cascades cut along the camera's view or not.
+fn plan_shadows(scene: &Scene, world: Option<Bounds>, cascaded: bool) -> ShadowPlan {
     let mut plan = ShadowPlan {
         views: Vec::new(),
         lights: [(0, 0); MAX_LIGHTS],
@@ -4520,7 +4787,8 @@ pub fn shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
         if shadowed == MAX_SHADOWS {
             break;
         }
-        let views = light_views(light, shadow, world);
+        let camera = cascaded.then_some((&scene.view_proj, scene.eye));
+        let views = light_views(light, shadow, world, camera);
         if views.is_empty() {
             continue;
         }
@@ -5386,6 +5654,81 @@ pub(crate) fn transform(matrix: &[f32; 16], point: [f32; 3], w: f32) -> [f32; 4]
         matrix[2] * point[0] + matrix[6] * point[1] + matrix[10] * point[2] + matrix[14] * w,
         matrix[3] * point[0] + matrix[7] * point[1] + matrix[11] * point[2] + matrix[15] * w,
     ]
+}
+
+/// The inverse of a column-major 4×4 matrix (`None` when it has none).
+pub(crate) fn inverse(matrix: &[f32; 16]) -> Option<[f32; 16]> {
+    let m: Vec<f64> = matrix.iter().map(|&value| f64::from(value)).collect();
+    let mut inv = [0.0f64; 16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15]
+        + m[9] * m[7] * m[14]
+        + m[13] * m[6] * m[11]
+        - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15]
+        - m[8] * m[7] * m[14]
+        - m[12] * m[6] * m[11]
+        + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15]
+        + m[8] * m[7] * m[13]
+        + m[12] * m[5] * m[11]
+        - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14]
+        - m[8] * m[6] * m[13]
+        - m[12] * m[5] * m[10]
+        + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15]
+        - m[9] * m[3] * m[14]
+        - m[13] * m[2] * m[11]
+        + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15]
+        + m[8] * m[3] * m[14]
+        + m[12] * m[2] * m[11]
+        - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15]
+        - m[8] * m[3] * m[13]
+        - m[12] * m[1] * m[11]
+        + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14]
+        + m[8] * m[2] * m[13]
+        + m[12] * m[1] * m[10]
+        - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15]
+        + m[5] * m[3] * m[14]
+        + m[13] * m[2] * m[7]
+        - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15]
+        - m[4] * m[3] * m[14]
+        - m[12] * m[2] * m[7]
+        + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15]
+        + m[4] * m[3] * m[13]
+        + m[12] * m[1] * m[7]
+        - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14]
+        - m[4] * m[2] * m[13]
+        - m[12] * m[1] * m[6]
+        + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11]
+        - m[5] * m[3] * m[10]
+        - m[9] * m[2] * m[7]
+        + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11]
+        + m[4] * m[3] * m[10]
+        + m[8] * m[2] * m[7]
+        - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11]
+        - m[4] * m[3] * m[9]
+        - m[8] * m[1] * m[7]
+        + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10]
+        + m[4] * m[2] * m[9]
+        + m[8] * m[1] * m[6]
+        - m[8] * m[2] * m[5];
+    let determinant = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if determinant.abs() < 1e-30 {
+        return None;
+    }
+    Some(inv.map(|value| (value / determinant) as f32))
 }
 
 fn multiply(left: &[f32; 16], right: &[f32; 16]) -> [f32; 16] {
@@ -6733,7 +7076,7 @@ pub fn rasterize<'t>(
     let world = posed.iter().fold(None, |bounds, item| {
         union(bounds, draw_bounds(scene, item.draw, &item.mesh.bounds))
     });
-    let shadows = shadow_plan(scene, world);
+    let shadows = single_map_shadow_plan(scene, world);
     let emitters = emitter_plan(scene);
     let shadow_maps: Vec<Vec<f32>> = shadows
         .views
@@ -8192,6 +8535,122 @@ mod tests {
                 layers: [1, 0]
             }
         );
+    }
+
+    /// A sun at 45° with `cascades` maps of 1024, over a 200 m floor seen by a camera 1.7 m up
+    /// at `eye` looking along `forward` (a 60° square view, 0.1 … 500 m).
+    fn cascaded_sun(cascades: u32, eye: [f32; 3], forward: [f32; 3]) -> (Scene, Option<Bounds>) {
+        let (mut scene, _) = floor_and_card(slanted());
+        let mut sun = Light::directional([-1.0, -1.0, -0.3], [1.0; 3]);
+        sun.shadow = Some(Shadow {
+            cascades,
+            ..Shadow::default()
+        });
+        scene.lights = vec![sun];
+        scene.eye = eye;
+        scene.view_proj = perspective_view(eye, normalize(forward), 0.577, 0.1, 500.0);
+        (scene, Some([[-100.0, 0.0, -100.0], [100.0, 2.0, 100.0]]))
+    }
+
+    #[test]
+    fn the_practical_split_runs_from_even_to_logarithmic_slices() {
+        // ADR-899: 1 … 100 m in four
+        let even = cascade_splits(1.0, 100.0, 4, 0.0);
+        let logarithmic = cascade_splits(1.0, 100.0, 4, 1.0);
+        let blended = cascade_splits(1.0, 100.0, 4, 0.75);
+        let near = |found: &[f32], meant: &[f32]| {
+            found.len() == meant.len()
+                && found
+                    .iter()
+                    .zip(meant)
+                    .all(|(found, meant)| (found - meant).abs() < 1e-3 * meant.max(1.0))
+        };
+        assert!(near(&even, &[1.0, 25.75, 50.5, 75.25, 100.0]), "{even:?}");
+        assert!(
+            near(&logarithmic, &[1.0, 3.1623, 10.0, 31.623, 100.0]),
+            "{logarithmic:?}"
+        );
+        assert!(
+            blended.windows(2).all(|ends| ends[0] < ends[1]),
+            "{blended:?}"
+        );
+        assert!(
+            blended[1] > logarithmic[1] && blended[1] < even[1],
+            "{blended:?}"
+        );
+    }
+
+    #[test]
+    fn a_suns_cascades_hold_their_slices_and_keep_their_scale_as_the_camera_turns() {
+        // ADR-899: four maps, nearest the finest, each slice of the view inside its own map
+        // within the margin and the band, so it is read unblended
+        let eye = [0.0, 1.7, 0.0];
+        let (scene, world) = cascaded_sun(4, eye, [0.0, -0.2, -1.0]);
+        let plan = shadow_plan(&scene, world);
+        assert_eq!(plan.lights[0], (0, 4));
+        assert_eq!(plan.views.len(), 4);
+        let texels: Vec<f32> = plan.views.iter().map(|view| view.texel).collect();
+        assert!(
+            texels.windows(2).all(|pair| pair[0] < pair[1]),
+            "nearer cascades are finer: {texels:?}"
+        );
+        // (one map over the floor: 0.3 m a texel; the nearest cascade's 2.2 cm)
+        assert!(
+            texels[0] < 0.03,
+            "the nearest cascade's texel {}",
+            texels[0]
+        );
+        let frustum = CameraFrustum::of(&scene.view_proj, eye).expect("a camera");
+        // (the reach: the floor's farthest corner, 141.4 m, up to a quarter-octave step)
+        let reach = 2f32.powf(((141.43f32).log2() * 4.0).ceil() / 4.0);
+        let splits = cascade_splits(frustum.near, reach, 4, DEFAULT_CASCADE_SPLIT);
+        let inner = 1.0 - 2.0 * CASCADE_MARGIN_TEXELS / 1024.0 - CASCADE_BAND;
+        for (cascade, view) in plan.views.iter().enumerate() {
+            for distance in [splits[cascade], splits[cascade + 1]] {
+                for corner in frustum.corners_at(distance) {
+                    let clip = transform(&view.view_proj, corner, 1.0);
+                    let edge = clip[0].abs().max(clip[1].abs());
+                    assert!(
+                        edge <= inner + 1e-3 && (0.0..=1.0).contains(&clip[2]),
+                        "cascade {cascade}: a corner of its slice at {distance} m is at {clip:?}"
+                    );
+                }
+            }
+        }
+        // turned: the same scale, each texel as large, so no edge crawls as the camera looks round
+        let (turned, _) = cascaded_sun(4, eye, [0.7, -0.2, -0.7]);
+        let turned_plan = shadow_plan(&turned, world);
+        let turned_texels: Vec<f32> = turned_plan.views.iter().map(|view| view.texel).collect();
+        assert_eq!(texels, turned_texels);
+        // moved less than the nearest's texel: the very same matrices (the maps kept, ADR-883)
+        let (moved, _) = cascaded_sun(4, [0.0004, 1.7, 0.0], [0.0, -0.2, -1.0]);
+        assert!(0.0004 < texels[0] * 0.5);
+        let moved_plan = shadow_plan(&moved, world);
+        let same = plan
+            .views
+            .iter()
+            .zip(&moved_plan.views)
+            .filter(|(view, was)| view.view_proj == was.view_proj)
+            .count();
+        assert!(same >= 3, "{same} of 4 cascades kept their matrix");
+    }
+
+    #[test]
+    fn one_cascade_and_the_cpu_painter_plan_the_one_map_as_before() {
+        // ADR-899: `:cascades 1` is ADR-788's map over the scene, and the frozen CPU painter draws
+        // one map for any count
+        let eye = [0.0, 1.7, 0.0];
+        let (single, world) = cascaded_sun(1, eye, [0.0, -0.2, -1.0]);
+        let (cut, _) = cascaded_sun(4, eye, [0.0, -0.2, -1.0]);
+        let one = shadow_plan(&single, world);
+        assert_eq!(one.views.len(), 1);
+        assert_eq!(single_map_shadow_plan(&cut, world), one);
+        let forward = normalize(single.lights[0].direction);
+        let middle = [0.0, 1.0, 0.0];
+        let radius = 2f32.powf((20_001f32.sqrt().log2() * 4.0).ceil() / 4.0);
+        let mut placed = orthographic_view(forward, middle, radius, 1024, world, false);
+        placed.map = one.views[0].map;
+        assert_eq!(one.views[0], placed);
     }
 
     #[test]
