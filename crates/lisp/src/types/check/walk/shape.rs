@@ -624,6 +624,29 @@ pub(in crate::types::check) fn list_items(heap: &Heap, mut v: Value) -> Option<V
     }
 }
 
+/// The elements of a proper list of at most `max` elements, without allocating; `None` for a
+/// longer list, an improper list or a non-list. For the shape tests that ask of every form
+/// "is this `(let (g c) (if …))`?" or "is this `(get m :k)`?": collecting a whole body to see
+/// that it is not three long was 4% of checking b3d.
+pub(in crate::types::check) fn list_upto(
+    heap: &Heap,
+    mut v: Value,
+    max: usize,
+) -> Option<smallvec::SmallVec<[Value; 4]>> {
+    let mut out = smallvec::SmallVec::new();
+    loop {
+        match v {
+            Value::Nil => return Some(out),
+            Value::Pair(p) if out.len() < max => {
+                let (head, tail) = heap.pair(p);
+                out.push(head);
+                v = tail;
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// Does `form` name any of `names` anywhere — as a call head or an operand, at any depth
 /// (inside lists and vectors)? Conservative on purpose: quoted data counts too.
 pub(in crate::types::check) fn form_mentions_any(
@@ -638,7 +661,19 @@ pub(in crate::types::check) fn form_mentions_any(
     while let Some(node) = work.pop() {
         match node {
             Value::Sym(name) if names.contains(&name) => return true,
-            Value::Pair(_) => work.extend(list_items(heap, node).unwrap_or_default()),
+            Value::Pair(_) => {
+                // Onto the work list in place; an improper list contributes nothing.
+                let mark = work.len();
+                let mut rest = node;
+                while let Value::Pair(pair) = rest {
+                    let (head, tail) = heap.pair(pair);
+                    work.push(head);
+                    rest = tail;
+                }
+                if !matches!(rest, Value::Nil) {
+                    work.truncate(mark);
+                }
+            }
             Value::Vector(id) => work.extend(heap.vector(id).iter().copied()),
             _ => {}
         }

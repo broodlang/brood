@@ -22,6 +22,8 @@
 //!   these aren't in `heap`'s globals; the checker tracks them itself.
 
 use std::collections::{HashMap, HashSet};
+
+use crate::core::hashing::{FastMap, FastSet};
 use std::sync::Arc;
 
 use crate::core::value::{Arity, Symbol, Tag, Value};
@@ -621,6 +623,39 @@ impl CondFacts {
     }
 }
 
+/// Remove `key` from a copy-on-write scope map, copying the map only when it holds the key:
+/// a scope shares its parent's maps until it changes one, and `bind` clears its name from
+/// a dozen maps that rarely hold it.
+fn cow_remove<K: std::hash::Hash + Eq + Clone, V: Clone>(
+    map: &mut Arc<FastMap<K, V>>,
+    key: &K,
+) -> Option<V> {
+    if map.contains_key(key) {
+        Arc::make_mut(map).remove(key)
+    } else {
+        None
+    }
+}
+
+/// [`cow_remove`] for a set.
+fn cow_remove_from_set<T: std::hash::Hash + Eq + Clone>(
+    set: &mut Arc<FastSet<T>>,
+    item: &T,
+) -> bool {
+    set.contains(item) && Arc::make_mut(set).remove(item)
+}
+
+/// Keep the entries of a copy-on-write scope map that `keep` accepts, copying the map only
+/// when one is dropped.
+fn cow_retain<K: std::hash::Hash + Eq + Clone, V: Clone>(
+    map: &mut Arc<FastMap<K, V>>,
+    mut keep: impl FnMut(&K, &V) -> bool,
+) {
+    if map.iter().any(|(key, value)| !keep(key, value)) {
+        Arc::make_mut(map).retain(|key, value| keep(key, value));
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Ctx {
     /// See [`CtxId`].
@@ -647,7 +682,7 @@ pub(super) struct Ctx {
     /// recursive function's return infer from its non-recursive branches. `None` outside
     /// return inference. (Set only on the return-inference `Ctx`, never the file walk.)
     inferring_self: Option<Symbol>,
-    types: HashMap<Symbol, Ty>,
+    types: Arc<FastMap<Symbol, Ty>>,
     /// **Path narrowings** — the type of a *compound path* asserted by an
     /// enclosing guard, keyed by a base symbol plus a chain of [`PathKey`]s
     /// (keyword fields and/or fixed indices). Occurrence typing through
@@ -657,23 +692,23 @@ pub(super) struct Ctx {
     /// because Brood is immutable — neither the base nor the pure access chain can
     /// change between the guard and a use, so the assertion holds. Consulted by
     /// `guards::expr_ty`'s path lookup; empty in the common (no-guard) case.
-    path_types: HashMap<(Symbol, Vec<PathKey>), Ty>,
+    path_types: Arc<FastMap<(Symbol, Vec<PathKey>), Ty>>,
     /// `bound-name → the guard its value states`: a `let`-stored guard result, biconditional
     /// — or `then_only` for a `when`-shaped binding, `(let (s (if k E nil)) …)`, whose truthy
     /// value proves `k` truthy and whose falsy value proves nothing (`E` may be nil).
-    guards: HashMap<Symbol, Guard>,
+    guards: Arc<FastMap<Symbol, Guard>>,
     /// **Test results bound to a name** (ADR-725): `name → what a truthy / falsy `name`
     /// proves`, for a `let` whose right-hand side is a test of any shape — `(let (ok (and
     /// (string? x) (int? w))) (if ok …))` narrows `x` and `w` in the then-branch, where a
     /// single-variable [`Ctx::guard`] alias cannot say it. Read off the test's own branch
     /// scopes when the binding is made; sound under immutability, as the guard aliases are,
     /// and dropped for a target the moment it is rebound.
-    cond_facts: HashMap<Symbol, Arc<CondFacts>>,
+    cond_facts: Arc<FastMap<Symbol, Arc<CondFacts>>>,
     /// **Count aliases** (ADR-350): `n → xs` for a `(let (n (count xs)) …)`, so a guard on
     /// `n` — `(>= n 4)`, `(< i n)` — is a fact about `xs`'s length and about `i` as an
     /// index of `xs`. Sound under immutability: `xs` never changes, so `n` is its count
     /// for the whole scope. `bind` on either name drops it.
-    count_aliases: HashMap<Symbol, Symbol>,
+    count_aliases: Arc<FastMap<Symbol, Symbol>>,
     /// **Index bounds** (ADR-350): `i → {xs → k}` when a guard
     /// established `i + k < (count xs)` on this path — the relational fact `(nth xs i)`
     /// reads (with `i ≥ 0` from its interval) to drop the `nil` arm. `bind` on either name
@@ -684,7 +719,7 @@ pub(super) struct Ctx {
     /// `(and (<= (+ i 10) n) … (nth s (+ i 4)))` — `std/json.blsp`'s `\uXXXX` escape scan —
     /// read an element rather than `nil | element`. The plain `i < (count xs)` is `k = 0`,
     /// so the original rule is the offset rule at zero (C12).
-    index_bounds: HashMap<Symbol, HashMap<Symbol, i64>>,
+    index_bounds: Arc<FastMap<Symbol, HashMap<Symbol, i64>>>,
     /// **Let-binding aliases.** `(let (a b) …)` aliases `a` and `b` — they
     /// name the same value through the scope, so narrowing either propagates
     /// to the other. Stored as an undirected adjacency map (each name maps
@@ -692,30 +727,30 @@ pub(super) struct Ctx {
     /// and tightens every member. Brood is immutable, so the relation is
     /// sound for the binding's extent; `bind` (shadow) disconnects the name
     /// from every neighbour to prevent stale aliasing across re-bindings.
-    aliases: HashMap<Symbol, HashSet<Symbol>>,
+    aliases: Arc<FastMap<Symbol, HashSet<Symbol>>>,
     /// **Path aliases.** `(let (el (%vector-ref m 0)) …)` — the `match` compiler's shape —
     /// names the PATH `m[0]`, so a guard on `el` is a guard on the path: `(%eq el :ok)`
     /// retains the tuple alternatives of `m` whose first position admits `:ok`, and the
     /// clause's `(%vector-ref m 1)` then reads the `:ok` shape's second position, not the
     /// union over every arm. Sound under immutability, as `aliases` is; `bind` on either
     /// name drops it.
-    path_aliases: HashMap<Symbol, (Symbol, Vec<PathKey>)>,
+    path_aliases: Arc<FastMap<Symbol, (Symbol, Vec<PathKey>)>>,
     /// Every locally-bound name in scope — fn/lambda params and let bindings.
     /// Distinct from `types`: a fn-param has *no known type* (`ANY` by default)
     /// but is *in scope*, so it must not be flagged unbound. `types` records
     /// narrowings on top; `locals` records existence.
-    locals: HashSet<Symbol>,
+    locals: Arc<FastSet<Symbol>>,
     /// A `let`-bound name whose RHS is a `fn` LITERAL → the call-site signature
     /// `sigs::let_bound_lambda_sig` derived from that literal (parameter domains + result).
     /// Scoped like every binding: `bind` on the name drops it, and the scope clone the
     /// `let` body is walked in is discarded with the body.
-    let_fn_sigs: HashMap<Symbol, Sig>,
+    let_fn_sigs: Arc<FastMap<Symbol, Sig>>,
     /// Parameters bound to a CALLER-DERIVED type in the walk of a private body (the caller-derived parameter pass).
     /// Such a binding is for checking the body's uses, not for judging its guards: a
     /// defensive `(nil? x)` the in-file callers never exercise is not "never true" in the
     /// sense the impossible-predicate lint reports — the author wrote it for the callers
     /// that are not here yet. Dropped by `bind` (a shadow), like every binding fact.
-    derived_locals: HashSet<Symbol>,
+    derived_locals: Arc<FastSet<Symbol>>,
     /// The function whose body this scope is in, when its parameters are unknown, with
     /// each parameter's body DEMAND — the induction hypothesis a self-call's arguments are
     /// typed under (see [`Ctx::under_self_demands`]). Dropped per parameter by `bind`.
@@ -976,7 +1011,7 @@ impl Ctx {
                     c.narrow_chain(alias, at);
                 }
             }
-            c.types.insert(base, retained);
+            Arc::make_mut(&mut c.types).insert(base, retained);
         }
         // …and a guard on one FIELD rules out every CLOSED record alternative whose read
         // of that field cannot be what the guard established: under `(if (:ok r) …)` over
@@ -1010,7 +1045,7 @@ impl Ctx {
             // about a branch the shape says cannot run, which is the dead-clause
             // lint's question, not a narrowing's.
             if !retained.is_never() {
-                c.types.insert(base, retained);
+                Arc::make_mut(&mut c.types).insert(base, retained);
             }
         }
         // A name BOUND to this very path — `foo` in `(let (foo (get m :foo)) (if (int? (get
@@ -1026,7 +1061,7 @@ impl Ctx {
         for alias in bound_here {
             c.narrow_chain(alias, known.clone());
         }
-        c.path_types.insert((base, keys), known);
+        Arc::make_mut(&mut c.path_types).insert((base, keys), known);
         c
     }
     /// The narrowed type of the path `base.keys…`, if a guard asserted one.
@@ -1037,7 +1072,7 @@ impl Ctx {
     /// narrowed path's STRUCTURAL type in, so the two can be intersected.
     pub(super) fn without_path(&self, base: Symbol, keys: &[PathKey]) -> Ctx {
         let mut c = self.clone();
-        c.path_types.remove(&(base, keys.to_vec()));
+        Arc::make_mut(&mut c.path_types).remove(&(base, keys.to_vec()));
         c
     }
     /// In-place narrow over the equivalence class of `sym` — BFS through the
@@ -1053,7 +1088,7 @@ impl Ctx {
                 continue;
             }
             let prior = self.types.get(&s).cloned().unwrap_or(Ty::ANY);
-            self.types.insert(s, prior.intersect(ty.clone()));
+            Arc::make_mut(&mut self.types).insert(s, prior.intersect(ty.clone()));
             if let Some(neighbours) = self.aliases.get(&s) {
                 for &n in neighbours {
                     if !visited.contains(&n) {
@@ -1077,21 +1112,23 @@ impl Ctx {
         let mut c = self;
         match ty {
             Some(t) => {
-                c.types.insert(sym, t);
+                Arc::make_mut(&mut c.types).insert(sym, t);
             }
             None => {
-                c.types.remove(&sym);
+                cow_remove(&mut c.types, &sym);
             }
         }
-        c.locals.insert(sym);
+        if !c.locals.contains(&sym) {
+            Arc::make_mut(&mut c.locals).insert(sym);
+        }
         // A guard alias is about the binding its target named WHEN it was recorded: one
         // keyed by `sym` is stale, and so is one whose TARGET is `sym` — under
         // `(let (ok (int? x)) (let (x "s") (if ok …)))` the `ok` says nothing about the
         // new `x` (narrowing it would read a live branch as dead).
-        c.guards.retain(|name, g| *name != sym && g.sym != sym);
+        cow_retain(&mut c.guards, |name, g| *name != sym && g.sym != sym);
         // …and the same for a bound test's facts: the name's own, and every fact about the
         // rebound variable.
-        c.cond_facts.remove(&sym);
+        cow_remove(&mut c.cond_facts, &sym);
         if c.cond_facts.values().any(|facts| {
             facts
                 .then
@@ -1099,27 +1136,33 @@ impl Ctx {
                 .chain(&facts.else_)
                 .any(|(target, _)| *target == sym)
         }) {
-            for facts in c.cond_facts.values_mut() {
+            for facts in Arc::make_mut(&mut c.cond_facts).values_mut() {
                 *facts = Arc::new(facts.without(sym));
             }
-            c.cond_facts.retain(|_, f| !f.is_empty());
+            cow_retain(&mut c.cond_facts, |_, f| !f.is_empty());
         }
-        c.count_aliases.retain(|n, xs| *n != sym && *xs != sym);
-        c.index_bounds.remove(&sym);
-        for bounded in c.index_bounds.values_mut() {
-            bounded.remove(&sym);
+        cow_retain(&mut c.count_aliases, |n, xs| *n != sym && *xs != sym);
+        cow_remove(&mut c.index_bounds, &sym);
+        if c.index_bounds
+            .values()
+            .any(|bounded| bounded.contains_key(&sym))
+        {
+            for bounded in Arc::make_mut(&mut c.index_bounds).values_mut() {
+                bounded.remove(&sym);
+            }
         }
         // A fresh binding of `sym` invalidates any `(get sym :k)` path narrowing —
         // the new value is unrelated to whatever a prior guard asserted.
-        c.path_types.retain(|(base, _), _| *base != sym);
-        c.path_aliases
-            .retain(|name, (base, _)| *name != sym && *base != sym);
+        cow_retain(&mut c.path_types, |(base, _), _| *base != sym);
+        cow_retain(&mut c.path_aliases, |name, (base, _)| {
+            *name != sym && *base != sym
+        });
         // A fresh binding shadows the sig-typed param / dead-clause local of the
         // same name — the new binding's type is unrelated, so it must not drive
         // the dead-clause lint.
         c.sig_params.retain(|p| *p != sym);
-        c.let_fn_sigs.remove(&sym);
-        c.derived_locals.remove(&sym);
+        cow_remove(&mut c.let_fn_sigs, &sym);
+        cow_remove_from_set(&mut c.derived_locals, &sym);
         if let Some(hypothesis) = &c.self_demands
             && hypothesis.1.iter().any(|(param, _)| *param == sym)
         {
@@ -1128,9 +1171,9 @@ impl Ctx {
             c.self_demands = Some(Arc::new((*name, kept.collect())));
         }
         c.dead_clause_locals.retain(|p| *p != sym);
-        if let Some(neighbours) = c.aliases.remove(&sym) {
+        if let Some(neighbours) = cow_remove(&mut c.aliases, &sym) {
             for n in neighbours {
-                if let Some(set) = c.aliases.get_mut(&n) {
+                if let Some(set) = Arc::make_mut(&mut c.aliases).get_mut(&n) {
                     set.remove(&sym);
                 }
             }
@@ -1145,7 +1188,7 @@ impl Ctx {
             return self.clone();
         }
         let mut scope = self.clone();
-        scope.guards.insert(sym, guard);
+        Arc::make_mut(&mut scope.guards).insert(sym, guard);
         scope
     }
     /// Record what the test `sym` was let-bound to proves (see [`Ctx::cond_facts`]). A fact
@@ -1156,7 +1199,7 @@ impl Ctx {
             return self.clone();
         }
         let mut c = self.clone();
-        c.cond_facts.insert(sym, Arc::new(facts));
+        Arc::make_mut(&mut c.cond_facts).insert(sym, Arc::new(facts));
         c
     }
     /// The facts a `let`-bound test named `sym` carries, if any.
@@ -1171,6 +1214,9 @@ impl Ctx {
     /// a branch scope learned over the scope it was built from. In name order, so two runs
     /// record the same facts.
     pub(super) fn narrowed_since(&self, base: &Ctx) -> Vec<(Symbol, Ty)> {
+        if Arc::ptr_eq(&self.types, &base.types) {
+            return Vec::new();
+        }
         let mut out: Vec<(Symbol, Ty)> = self
             .types
             .iter()
@@ -1186,7 +1232,7 @@ impl Ctx {
             return self.clone();
         }
         let mut c = self.clone();
-        c.count_aliases.insert(n, xs);
+        Arc::make_mut(&mut c.count_aliases).insert(n, xs);
         c
     }
     /// The collection `n` is the count of, if a `let` bound it so.
@@ -1201,8 +1247,7 @@ impl Ctx {
             return self.clone();
         }
         let mut c = self.clone();
-        let slot = c
-            .index_bounds
+        let slot = Arc::make_mut(&mut c.index_bounds)
             .entry(i)
             .or_default()
             .entry(xs)
@@ -1254,8 +1299,14 @@ impl Ctx {
             return self.clone();
         }
         let mut c = self.clone();
-        c.aliases.entry(sym).or_default().insert(target);
-        c.aliases.entry(target).or_default().insert(sym);
+        Arc::make_mut(&mut c.aliases)
+            .entry(sym)
+            .or_default()
+            .insert(target);
+        Arc::make_mut(&mut c.aliases)
+            .entry(target)
+            .or_default()
+            .insert(sym);
         c
     }
     /// Record that `sym` was let-bound to the access path `base.keys…` — see
@@ -1265,7 +1316,7 @@ impl Ctx {
             return self.clone();
         }
         let mut c = self.clone();
-        c.path_aliases.insert(sym, (base, keys));
+        Arc::make_mut(&mut c.path_aliases).insert(sym, (base, keys));
         c
     }
     /// Record a top-level `(def/defn/defmacro name …)` so subsequent forms in
@@ -1458,7 +1509,7 @@ impl Ctx {
     /// Record the call-site signature of a `let`-bound `fn` literal (see `let_fn_sig`).
     pub(super) fn bind_let_fn_sig(&self, sym: Symbol, sig: Sig) -> Ctx {
         let mut c = self.clone();
-        c.let_fn_sigs.insert(sym, sig);
+        Arc::make_mut(&mut c.let_fn_sigs).insert(sym, sig);
         c
     }
     /// The caller-derived parameter types of private function `sym`, if the caller-derived parameter pass derived them.
@@ -1500,7 +1551,7 @@ impl Ctx {
     /// predicate lint leaves the body's guards alone (see `derived_locals`).
     pub(super) fn bind_derived(self, sym: Symbol, ty: Option<Ty>) -> Ctx {
         let mut c = self.bind(sym, ty);
-        c.derived_locals.insert(sym);
+        Arc::make_mut(&mut c.derived_locals).insert(sym);
         c
     }
     /// Enter the body of `name`, whose `params` are unknown but demanded (see the
@@ -1523,7 +1574,7 @@ impl Ctx {
                 Some(current) => current.clone().intersect(demand.clone()),
                 None => demand.clone(),
             };
-            c.types.insert(*param, met);
+            Arc::make_mut(&mut c.types).insert(*param, met);
         }
         Some(c)
     }
