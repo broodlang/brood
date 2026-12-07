@@ -3840,3 +3840,10 @@ place of the clear), its rays from the inverse of the jittered camera, exposed a
 where no surface is in its 3 × 3. The path tracer's camera rays see it too. On the desktop the
 parse, shader-validation, path-tracer and environment GPU tests ran (each pixel to the byte on
 Intel and NVIDIA); the rest are CI's.
+
+2026-12-07. **A reflection of the environment read no finer than its pixel (ADR-894).**
+`ambient_radiance` takes ADR-795's `reflection_turn` and reads the environment's levels at the
+lobe's roughness widened by the pixel's (their α² added, the pixel's the lobe `highlight_exponent`
+resolves), so a far mirror ball over a banded map shows neighbours at most 6 levels apart where
+level 0 left them up to 35; a flat mirror (curvature 0) is the same to the byte. Ran: the shader
+validation and the environment GPU tests on Intel and NVIDIA.

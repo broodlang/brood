@@ -1003,7 +1003,9 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; vertical, counter-clockwise seen from above. Every surface's diffuse ambient (and a cloth's
 ;; sheen, a `:fibres` strand's sky) is its irradiance, nine SH coefficients the GPU projects from
 ;; it; every reflection of the surroundings reads it prefiltered by the lobe's roughness (six
-;; levels, a mirror's the map itself), under the same occlusion as before. A `:probes` grid
+;; levels, a mirror's the map itself; on a curved surface no sharper than a pixel resolves, by
+;; the mesh's curvature, so a far chrome ball or a wet eye does not sparkle, ADR-894), under the
+;; same occlusion as before. A `:probes` grid
 ;; still stands in for it, diffuse and reflections alike, inside its reach. The card makes it
 ;; once, the first frame it is drawn, and keeps it while the same bytes come; read a .hdr or
 ;; .exr file into the bytes in Brood (no decoder is built in). With `:background r` (ADR-893; 0
