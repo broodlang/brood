@@ -102,7 +102,12 @@ A `Ty` **is a set of values**, and the type operations *are* set operations:
   fit *some* term of the other, disjointness asks every pair to be disjoint); and
   equality/hashing are set-based, since `A ∪ B` and `B ∪ A` are one set. At most
   four terms are kept, after which the remainder collapses by the old widening
-  merge, so a type's size stays bounded (KI-13). Every *refinement accessor*
+  merge, so a type's size stays bounded (KI-13). A collapse that merges two
+  alternatives a check could tell apart (`[:ok v]` beside `[:error e]`) is reported
+  per file as a give-up note, each distinct union once however often it is re-typed.
+  The element type of a tuple or list shape (a table literal iterated) is not
+  counted: the shape keeps every position exactly, and the element view merging its
+  columns is what "any element of the table" means. Every *refinement accessor*
   (`as_arrow`, `elem_ty`, `record_fields`, …) reports only for a single-term type:
   a refinement that holds for one term does not hold for the union.
 - **A record is closed** (ADR-264). `(record :a int)` names every key; one it does not

@@ -63,7 +63,35 @@ impl Ty {
     /// intersection distributed over terms must not do that: `vector<int> ∩ (vector<string>
     /// | vector<int>[2])` is `vector<never> | vector<int>[2]`, and hulled to one term it
     /// read `vector<int>` — not below its operands.
-    pub(super) fn from_terms_with(mut terms: Vec<Ty>, exact_ranges: bool) -> Ty {
+    pub(super) fn from_terms_with(terms: Vec<Ty>, exact_ranges: bool) -> Ty {
+        Ty::from_terms_counted(terms, exact_ranges, true)
+    }
+
+    /// The element type of a positional shape — every slot of a tuple or list shape taken
+    /// together, folded by `union` as before (capped at each step, so the absorption sweep
+    /// never sees more than a cap's worth of terms: collecting every slot first and collapsing
+    /// once cost 8% more instructions over b3d). Past the cap a collapse here is not counted
+    /// as a blind widening ([`UNION_WIDENINGS`]): the shape itself keeps every position
+    /// exactly, and what this view loses — which value of one column goes with which of
+    /// another, across rows — is what reading "any element" of a table means. A table of
+    /// twelve tagged rows (`[[:positions :POSITION] [:normals :NORMAL] …]`) iterated was eight
+    /// such reports at every re-typing, and none was a finding lost.
+    pub fn union_of_slots(slots: &[Ty]) -> Ty {
+        slots.iter().cloned().fold(Ty::NEVER, |acc, slot| {
+            if acc.mu || slot.mu {
+                return acc.union(slot);
+            }
+            if acc.alts.is_none() && slot.alts.is_none() && merge_is_exact(&acc, &slot) {
+                return acc.union_term(slot);
+            }
+            let mut terms = acc.terms_vec();
+            terms.extend(slot.terms_vec());
+            Ty::from_terms_counted(terms, false, false)
+        })
+    }
+
+    /// [`Ty::from_terms_with`], saying whether a blind merge past the cap is counted.
+    fn from_terms_counted(mut terms: Vec<Ty>, exact_ranges: bool, count_blind: bool) -> Ty {
         terms.retain(|t| !t.is_never());
         if terms.is_empty() {
             return Ty::NEVER;
@@ -135,6 +163,14 @@ impl Ty {
         // own file from 0.6 s to past five minutes, since the relations quantify over
         // subsets of the alternatives.
         let mut blind = false;
+        // what was merged, named once per distinct union (the count below is per union, not
+        // per re-typing of it) — hashed only on the rare path past the cap
+        let widened_key = (count_blind && merged.len() > MAX_TY_TERMS).then(|| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            merged.hash(&mut hasher);
+            hasher.finish()
+        });
         while merged.len() > MAX_TY_TERMS {
             let pair = (0..merged.len())
                 .flat_map(|i| ((i + 1)..merged.len()).map(move |j| (i, j)))
@@ -153,8 +189,10 @@ impl Ty {
             let first = merged.remove(i);
             merged.push(first.union_term(second));
         }
-        if blind {
-            UNION_WIDENINGS.with(|count| count.set(count.get() + 1));
+        if blind && let Some(key) = widened_key {
+            UNION_WIDENINGS.with(|seen| {
+                seen.borrow_mut().insert(key);
+            });
         }
         // The head of a union doubles as its container, and a container flagged `mu` is a
         // binder over the WHOLE union. A closed recursive alternative must therefore not
@@ -802,20 +840,22 @@ impl Ty {
 }
 
 thread_local! {
-    /// How many unions had more than [`MAX_TY_TERMS`] alternatives and were widened BLINDLY —
-    /// two alternatives a check could tell apart merged into one — since the last
-    /// [`reset_union_widenings`]. Widening is sound but loses precision, and a lost
-    /// alternative can drop a finding (a fifth tagged arm made a mismatch go silent), so the
-    /// checker reports it per file the way it reports its other caps.
-    static UNION_WIDENINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The distinct unions that had more than [`MAX_TY_TERMS`] alternatives and were widened
+    /// BLINDLY — two alternatives a check could tell apart merged into one — since the last
+    /// [`reset_union_widenings`], each named by a hash of its alternatives, so a union re-typed
+    /// many times counts once. Widening is sound but loses precision, and a lost alternative can
+    /// drop a finding (a fifth tagged arm made a mismatch go silent), so the checker reports it
+    /// per file the way it reports its other caps.
+    static UNION_WIDENINGS: std::cell::RefCell<std::collections::HashSet<u64>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
-/// Unions widened past the term cap since the last reset (see [`UNION_WIDENINGS`]).
+/// Distinct unions widened past the term cap since the last reset (see [`UNION_WIDENINGS`]).
 pub fn union_widenings() -> u64 {
-    UNION_WIDENINGS.with(std::cell::Cell::get)
+    UNION_WIDENINGS.with(|seen| seen.borrow().len() as u64)
 }
 
 /// Zero the widening count — the checker does this per file.
 pub fn reset_union_widenings() {
-    UNION_WIDENINGS.with(|count| count.set(0));
+    UNION_WIDENINGS.with(|seen| seen.borrow_mut().clear());
 }

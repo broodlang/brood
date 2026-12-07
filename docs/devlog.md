@@ -4064,3 +4064,14 @@ key typed in between was based on it and rebased over every edit the dead loop m
 `b4b1a511` keeps the version, as `hosted-resync` does; `remote_test` types into the restarted loop
 at once again (43 of 96 loaded runs red with the fix removed, 0 of 192 with it, contracts armed
 too); the bedit smoke passed. `BEDIT_REF` → `b4b1a511`.
+
+2026-12-07. **The checker's widened-union note: tables are not counted, and each union counts
+once.** b3d's 524 notes were 17 distinct unions, every one a data table written as a vector literal
+(rows keyed by distinct literals: glTF attribute names, bone pairs) and iterated: the tuple keeps
+each row exactly, and its element view, a fold of `union` over the slots, collapsed once per row past
+four and counted each as blind, again at every re-typing. `Ty::union_of_slots` is that view, folded
+as before (collecting every slot first and collapsing once cost 8% more instructions) but not
+counted; the note counts distinct unions by a hash of their alternatives. b3d reports none; brood's
+std+tests 15 where 22; `nest check` instructions unchanged on both (208.8 G, 418 G). Guards in
+`check/tests/caps.rs`, each red with its half removed. Profiled on the way: union building is under
+1% of a check; the checker's time is allocation, `Ty` clone and drop, and memory copies.

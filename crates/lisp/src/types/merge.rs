@@ -144,7 +144,7 @@ pub(super) fn elem_union_exact(a: &Ty, b: &Ty) -> Option<Option<Arc<Ty>>> {
             None
         };
         match shape {
-            Some(ts) => ts.iter().cloned().fold(Ty::NEVER, Ty::union),
+            Some(ts) => Ty::union_of_slots(ts),
             None => Ty::ANY,
         }
     };

@@ -51,17 +51,13 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
 
 **brood**
 
-1. **The checker widens unions past 4 alternatives** (`MAX_TY_TERMS`). Measured 2026-12-07 on
-   b3d @ `54e9a17`: `b3d-gltf` reports 324, `b3d-dummy` 175, `b3d_dummy_test` 25 — but only 17
-   distinct unions, each counted again at every re-typing, and every one is a DATA TABLE written as
-   a vector literal: rows keyed by distinct literals (`[:positions :POSITION] [:normals :NORMAL]
-   …`, `b3d-gltf.blsp` ~line 300; bone-name pairs with float triples, `b3d-rig.blsp:27`). Each row's
-   first-slot keyword or string reads as a tag, so the fifth row is a "blind" merge. Not records
-   with optional keys, as first guessed. Raising the cap is refuted (eight took the match
-   compiler's own file from 0.6 s to past five minutes, `union_of_terms.rs`). Open decision:
-   count distinct widened unions rather than re-typings, and/or let a collection literal's element
-   type widen its rows to their shape (`(tuple keyword keyword)`) without calling that blind.
-   KI-416 fixed the OTHER give-up (a cycling return); `b3d-mass` and `b3d-hair` check fully.
+1. ~~The checker's widened-union notes in b3d~~ — done 2026-12-07: the 524 notes were 17 distinct
+   unions, every one a data table written as a vector literal and iterated (the element view of
+   its tuple merging columns past four rows). The element view (`Ty::union_of_slots`) no longer
+   counts as a blind widening, and the note counts distinct unions. b3d now reports none; brood's
+   own std+tests 15 notes where they were 22; instruction counts of `nest check` unchanged (b3d
+   208.8 G both, brood 418 G both). Raising the cap stays refuted (eight: the match compiler's own
+   file 0.6 s → past five minutes). KI-416 fixed the OTHER give-up (a cycling return).
 2. **The model test that fails right after an install, then passes** (reported from womanblend,
    b8). Not reproduced here: needs womanblend and its GLB. Suspect a project image stale across an
    install (the image is keyed by build id: `nest::image_slots`).
