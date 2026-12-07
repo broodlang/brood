@@ -380,17 +380,17 @@ pub(super) fn merge_ranges(a_has: bool, a: Range, b_has: bool, b: Range) -> Opti
 pub(super) fn canon_int_range(
     lit_int: &Option<Arc<LitSet<i64>>>,
     range: Option<Range>,
-) -> Option<Range> {
+) -> Option<Arc<Range>> {
     if matches!(lit_int.as_deref(), Some(LitSet::In(_))) {
         return None;
     }
-    range.filter(|r| !r.is_all())
+    range.filter(|r| !r.is_all()).map(Arc::new)
 }
 
 /// The canonical length beside the tags: none without a countable member, none for
 /// `ALL`, and none for `[1, ∞)` on a term whose only countable member is `pair` (which
 /// is at least 1 by being a pair).
-pub(super) fn canon_len(tags: u32, len: Option<Range>) -> Option<Range> {
+pub(super) fn canon_len(tags: u32, len: Option<Range>) -> Option<Arc<Range>> {
     if tags & COUNT_BITS == 0 {
         return None;
     }
@@ -400,7 +400,7 @@ pub(super) fn canon_len(tags: u32, len: Option<Range>) -> Option<Range> {
     if tags & COUNT_BITS == PAIR_BIT && len == Range::at_least(1) {
         return None;
     }
-    Some(len)
+    Some(Arc::new(len))
 }
 
 /// A positive literal set restricted to an interval.

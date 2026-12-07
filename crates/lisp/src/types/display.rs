@@ -587,7 +587,7 @@ impl Ty {
         // An interval (ADR-350): a lone ranged int is `(int lo hi)`; a term with a length
         // is `(len <the rest> lo hi)`. A ranged int INSIDE a wider term has no spelling of
         // its own (the grammar refines the int member alone), so it declines.
-        if let Some(r) = self.single().and_then(|term| term.int_range) {
+        if let Some(r) = self.single().and_then(|term| term.int_slot()) {
             if self.is_only_ranged_int() {
                 return Some(format!("(int {} {})", range_end(r.lo), range_end(r.hi)));
             }
