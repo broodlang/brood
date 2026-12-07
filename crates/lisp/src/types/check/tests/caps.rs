@@ -143,3 +143,36 @@ fn a_union_widened_blindly_is_reported() {
         "{five:?}"
     );
 }
+
+#[test]
+fn a_table_of_tagged_rows_iterated_is_not_a_blind_widening() {
+    // A vector literal of rows keyed by literals is a tuple of those rows, exact at every
+    // position; iterating it reads the union of its slots, which past four alternatives
+    // merges columns. That loses which value went with which across rows, which is what "any
+    // element of the table" means, not a finding: b3d's glTF attribute table was eight notes
+    // at every re-typing (524 in all) before the element view stopped counting.
+    let warnings = file_warnings(
+        "(defmodule caps-table)
+         (def attributes [[:positions :POSITION] [:normals :NORMAL] [:uvs :TEXCOORD_0]
+                          [:tangents :TANGENT] [:weights :WEIGHTS_0] [:joints :JOINTS_0]])
+         (defn names () (map attributes (fn ([key name]) [key (->string name)])))",
+    );
+    assert!(gave_up(&warnings).is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn a_union_widened_blindly_counts_once_however_often_it_is_typed() {
+    // The note counts distinct unions: the same five tagged arms typed at three call sites
+    // are one union lost, not three.
+    let warnings = file_warnings(
+        "(defn r (k) (case k :a [:a 1] :b [:b \"x\"] :c [:c true] :d [:d nil] [:e \"s\"]))\n\
+         (defn u (k) (match (r k) ([:d v] (string/upper v)) (_ \"\")))\n\
+         (defn v (k) (match (r k) ([:a n] (+ n 1)) (_ 0)))\n\
+         (defn w (k) (match (r k) ([:b s] (string/upper s)) (_ \"\")))",
+    );
+    let notes = gave_up(&warnings);
+    assert!(
+        notes.iter().any(|w| w.contains(" 1 union had more than")),
+        "{warnings:?}"
+    );
+}

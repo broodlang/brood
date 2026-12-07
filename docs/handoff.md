@@ -51,29 +51,21 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
 
 **brood**
 
-1. **The checker widens unions past 4 alternatives** (`MAX_TY_TERMS`). Measured 2026-12-07 on
-   b3d @ `54e9a17`: `b3d-gltf` reports 324, `b3d-dummy` 175, `b3d_dummy_test` 25 — but only 17
-   distinct unions, each counted again at every re-typing, and every one is a DATA TABLE written as
-   a vector literal: rows keyed by distinct literals (`[:positions :POSITION] [:normals :NORMAL]
-   …`, `b3d-gltf.blsp` ~line 300; bone-name pairs with float triples, `b3d-rig.blsp:27`). Each row's
-   first-slot keyword or string reads as a tag, so the fifth row is a "blind" merge. Not records
-   with optional keys, as first guessed. Raising the cap is refuted (eight took the match
-   compiler's own file from 0.6 s to past five minutes, `union_of_terms.rs`). Open decision:
-   count distinct widened unions rather than re-typings, and/or let a collection literal's element
-   type widen its rows to their shape (`(tuple keyword keyword)`) without calling that blind.
-   KI-416 fixed the OTHER give-up (a cycling return); `b3d-mass` and `b3d-hair` check fully.
+1. ~~The checker's widened-union notes in b3d~~ — done 2026-12-07: the 524 notes were 17 distinct
+   unions, every one a data table written as a vector literal and iterated (the element view of
+   its tuple merging columns past four rows). The element view (`Ty::union_of_slots`) no longer
+   counts as a blind widening, and the note counts distinct unions. b3d now reports none; brood's
+   own std+tests 15 notes where they were 22; instruction counts of `nest check` unchanged (b3d
+   208.8 G both, brood 418 G both). Raising the cap stays refuted (eight: the match compiler's own
+   file 0.6 s → past five minutes). KI-416 fixed the OTHER give-up (a cycling return).
 2. **The model test that fails right after an install, then passes** (reported from womanblend,
    b8). Not reproduced here: needs womanblend and its GLB. Suspect a project image stale across an
    install (the image is keyed by build id: `nest::image_slots`).
-3. **A key typed into a restarted served loop at once lands at the wrong place** (bedit, found
-   2026-12-07 fixing its served-session flake). After a loop dies and `serve` restarts it, a key
-   sent the moment the restarted loop's first frame shows was inserted at the END of the document
-   instead of at the restored point in 81 of 192 runs (24 at a time) of bedit's "the unsaved text
-   is auto-saved…" test; sent after 300 ms of quiet, it lands right. The text itself survives.
-   Not yet traced: whether the point is restored after the first frame (`ed-served-restore`,
-   `frames-adopt-registry`) or the snapshot (`ed-served-retain-step` → `serve-retain`) lags the
-   loop's death. The flake itself (`remote_test` timing out about 1 run in 10) was a 300 ms drain
-   read as "the session has drawn": fixed in bedit `47585e90`, `BEDIT_REF` moved to it.
+3. ~~A key typed into a restarted served loop at once lands at the wrong place~~ — fixed
+   2026-12-07 in bedit `b4b1a511`: `ed-served-fill-slot` dropped the version `buffer-sync` paired
+   with the text, so the first key was rebased over the dead loop's edits to the end of the
+   document. `remote_test` types into the restarted loop at once again (43 of 96 red without the
+   fix). `BEDIT_REF` moved to it.
 4. **Native↔VM crossings cost ~1 µs**, around every named function the `call-mediated-boxed`
    gate keeps on the VM. Measured again this session and the gate's verdict stands: admitting the
    refused arms made b3d's FK 20% and springs 12% slower (compute-frontier §7.1). `BROOD_PERF_MAP=1`
@@ -96,11 +88,9 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
    shared session shows no scenes, and a viewer lacking a feature draws nothing without a word
    (the attach identity's `:can` is where a `:scene` capability would go).
-8. **GC stress never collects inside a loop running natively** (found by KI-420). A pinned floor
-   (`BROOD_GC_STRESS`) turns the byte trigger off by design, and native code has no VM
-   safepoint, so `collect_if_bytes_spent`'s collection after a builtin is never stress-tested.
-   Decide whether stress keeps a small byte floor (every buffer allocation collecting), which
-   would stress that path and may surface real bugs in it.
+8. ~~GC stress never collects inside a loop running natively~~ — done 2026-12-07: stress keeps
+   the byte trigger at one `BUDGET_UNIT`, so native code collects after every fresh buffer;
+   `gcstress-all` clean (KI-420).
 
 **b3d** (`~/src/broodlang/b3d`; no tracker of its own, so listed here)
 

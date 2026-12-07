@@ -220,10 +220,15 @@ impl Heap {
         let young_bytes = buffer_bytes_since(&self.local, BufferMark::default());
         let retained_bytes = young_bytes.saturating_add(old_bytes);
         self.byte_budget_spent = false;
-        self.nursery_budget_left = budget_units(std::cmp::max(
-            nursery_byte_floor(),
-            (((retained_bytes as f64) * Self::gc_growth()) as usize).min(NURSERY_BYTE_MAX),
-        ));
+        self.nursery_budget_left = budget_units(if gc_stress() {
+            // stress: the next fresh buffer collects again, whatever survived
+            nursery_byte_floor()
+        } else {
+            std::cmp::max(
+                nursery_byte_floor(),
+                (((retained_bytes as f64) * Self::gc_growth()) as usize).min(NURSERY_BYTE_MAX),
+            )
+        });
         // Next minor fires when the *young* gen reaches `gc_threshold`. Scale it with
         // the **total** live set (young + old): a tenuring build leaves young ≈ 0, so a
         // young-only scale would collapse to the floor and collect O(n/floor) times
