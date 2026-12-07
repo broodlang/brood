@@ -3886,3 +3886,16 @@ points). Against the path tracer, a matte floor under a 0.8 × 0.5 m softbox wit
 way 36 % bright under it), rough and glossy floors within the fit's own error (the old way up to
 5×); womanblend's lights move a skin 3 levels on the mean. Ran: the new GPU tests on Intel and
 NVIDIA, the shader validation, the path tracer's rect test; clippy on the lib with `gui-gpu`.
+
+2026-12-07. **Screen-space reflections (ADR-897).** `:ssr {:roughness-cutoff r :reach m :steps n}`
+(or `true`; off by default): a glossy surface's reflected ray is marched through this frame's
+camera depth view (quadratic steps, then six halvings, a 10 cm thickness) and where it lands read
+from the last frame's seen light, kept over its exposure in a seven-level storage buffer
+(`gpu/ssr.rs`, group 0 binding 15, half floats packed by hand) and seen through last frame's camera.
+It is mixed into the environment's read in its place, under the same Fresnel, fit and occlusion,
+fading by the cutoff, the edges, the reach and rays turning back to the eye; a lobe's cone picks the
+level. No stochastic rays, so it looks the same without `:temporal`. A mirror floor shows a red
+card's own pixel ([255 103 103] for the grey 164) and the environment where the card is above the
+picture or nothing is hit, on Intel and NVIDIA. +0.67 ms on the RTX 5060 at 1024² all mirror. Ran:
+the new GPU test (sabotaged twice), the shader validation, the parse; clippy on the lib with
+`gui-gpu`. Not run: the full suites (CI).

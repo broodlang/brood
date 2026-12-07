@@ -146,6 +146,74 @@ fn the_gtao_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
 }
 
 #[test]
+fn the_ssr_shader_validates_and_the_mesh_shader_reads_its_light_as_it_is_kept() {
+    // ADR-897: the copy of the seen light and its halvings, apart from the mesh shader's group 0;
+    // the colour pass reads the kept light at binding 15, two words a texel, level after level
+    // each half the one before as the passes lay them, and `SceneU` carries the last frame's
+    // camera and the key only with the camera's depth view and a frame kept
+    use super::ssr::{History, MAX_LEVELS, SCENE_WORDS, SSR_SRC, level_sizes, levels, light_bytes};
+    use crate::host::gui::mesh::Ssr;
+    validate_wgsl(SSR_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(
+        MESH_SRC.contains("@group(0) @binding(15) var<storage, read> ssr_light: array<vec2<u32>>;")
+    );
+    assert!(MESH_SRC.contains("size = max(size / 2u, vec2<u32>(1u));"));
+    assert!(SSR_SRC.contains("size = max(size / 2u, vec2<u32>(1u));"));
+    assert_eq!(levels((1920, 1080)), MAX_LEVELS);
+    assert_eq!(levels((64, 64)), 7);
+    assert_eq!(levels((5, 300)), 3);
+    assert_eq!(levels((1, 1)), 1);
+    assert_eq!(
+        level_sizes((10, 3)),
+        vec![(10, 3), (5, 1)],
+        "halved, floored, never below one"
+    );
+    assert_eq!(light_bytes((10, 3)), (30 + 5) * 8);
+    let ssr = Some(Ssr::default());
+    let history = History {
+        view_proj: std::array::from_fn(|index| index as f32),
+        size: (640, 360),
+        levels: 7,
+    };
+    let held = super::ssr::scene_words(ssr, true, Some(history));
+    assert_eq!(held.len(), SCENE_WORDS);
+    let float = |words: &[u32], at: usize| f32::from_bits(words[at]);
+    assert_eq!(float(&held, 5), 5.0, "the last frame's camera first");
+    assert_eq!(
+        [
+            float(&held, 16),
+            float(&held, 17),
+            float(&held, 18),
+            float(&held, 19)
+        ],
+        [0.4, 4.0, 32.0, 1.0]
+    );
+    assert_eq!(held[20..24], [640, 360, 7, 0]);
+    // the first frame: the key, nothing held (w 0, no march); without the view or the key: zeros
+    let first = super::ssr::scene_words(ssr, true, None);
+    assert_eq!([float(&first, 17), float(&first, 19)], [4.0, 0.0]);
+    assert!(
+        super::ssr::scene_words(ssr, false, Some(history))
+            .iter()
+            .all(|word| *word == 0)
+    );
+    assert!(
+        super::ssr::scene_words(None, true, Some(history))
+            .iter()
+            .all(|word| *word == 0)
+    );
+    // the scene's reflection blends the screen's light into the environment's read, under the
+    // same Fresnel and occlusion, never added beside it
+    let mixed = MESH_SRC
+        .find("reflected_light = mix(reflected_light, colour,")
+        .expect("the screen's light mixed in");
+    let added = MESH_SRC
+        .find("out = out + reflected_light * surrounding;")
+        .expect("the reflection added once");
+    assert!(mixed < added);
+}
+
+#[test]
 fn the_area_lights_fit_is_the_papers_and_the_mesh_shader_reads_it_as_it_is_laid_out() {
     // ADR-896: the colour pass reads the fit at binding 14, 64 entries a side, the two tables one
     // after the other, the roughness across; every emitter it reflects and every shaped light's
