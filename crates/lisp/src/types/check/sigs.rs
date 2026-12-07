@@ -34,6 +34,8 @@ pub(super) use specialize::*;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+
+use crate::core::hashing::{FastMap, FastSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -351,19 +353,19 @@ thread_local! {
     /// mutually-recursive call graph. A cycle yields `None` (no inference), which
     /// is sound and conservative. Per-thread, so it stays correct under the
     /// parallel `nest check` worker pool (each worker has its own set).
-    static INFERRING: RefCell<HashSet<Symbol>> = RefCell::new(HashSet::new());
+    static INFERRING: RefCell<FastSet<Symbol>> = RefCell::new(FastSet::default());
 
     /// Completed signature inferences for this check pass, keyed by symbol — the memo
     /// behind [`infer_sig`]. Per-thread (sound under the parallel checker), and cleared
     /// per file by [`clear_sig_memo`]. Stores the final `Option<Sig>` (including a
     /// deliberate `None` for "inferred nothing"), never an in-progress cycle result.
-    static SIG_MEMO: RefCell<HashMap<Symbol, Option<Sig>>> = RefCell::new(HashMap::new());
+    static SIG_MEMO: RefCell<FastMap<Symbol, Option<Sig>>> = RefCell::new(FastMap::default());
 
     /// The same memo for **multi-arm** inference ([`infer_overload_of`]) — a separate
     /// table because the two answer different questions about the same name (one arm's
     /// signature vs every arm's), and a multi-arm closure has no single `Sig` to cache.
-    static OVERLOAD_MEMO: RefCell<HashMap<Symbol, Option<Vec<Sig>>>> =
-        RefCell::new(HashMap::new());
+    static OVERLOAD_MEMO: RefCell<FastMap<Symbol, Option<Vec<Sig>>>> =
+        RefCell::new(FastMap::default());
 }
 
 /// Arm re-typings [`specialized_ret`] has spent since the last [`clear_sig_memo`] — i.e.
@@ -414,7 +416,7 @@ thread_local! {
     /// ([`specialized_ret`]) — the re-entry guard for that path, separate from
     /// [`INFERRING`] so the two do not compete for one depth budget. Same discipline:
     /// a refusal never constructs a guard (KI-87).
-    static SPECIALIZING: RefCell<HashSet<Symbol>> = RefCell::new(HashSet::new());
+    static SPECIALIZING: RefCell<FastSet<Symbol>> = RefCell::new(FastSet::default());
     /// Specialization questions [`SpecializeGuard`] has refused — a name already in flight,
     /// or the depth cap. A refusal is a fact about WHERE the question was asked, not about
     /// the question, so a `None` reached while one happened underneath is not a stable
@@ -448,9 +450,9 @@ thread_local! {
     /// operands: on bedit that operand walk was the profile's hottest frame, and for these
     /// names it bought nothing. Same-file names never enter — their arms arrive during
     /// same-file inference. Reset per file with the memo.
-    static NO_ARMS: RefCell<HashSet<Symbol>> = RefCell::new(HashSet::new());
-    static SPECIAL_MEMO: RefCell<HashMap<(Symbol, Vec<Option<Ty>>), Option<Ty>>> =
-        RefCell::new(HashMap::new());
+    static NO_ARMS: RefCell<FastSet<Symbol>> = RefCell::new(FastSet::default());
+    static SPECIAL_MEMO: RefCell<FastMap<(Symbol, Vec<Option<Ty>>), Option<Ty>>> =
+        RefCell::new(FastMap::default());
 }
 
 /// Max cross-function depth for return-type inference. Tier-2 inference recurses

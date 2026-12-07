@@ -4102,3 +4102,14 @@ something and dropped when it has grown. b3d 208.8 G → 159.3 G instructions (c
 std+tests check likewise. Output identical on brood (both gates), b3d and bedit. Left: `Ty` is 176
 bytes and moved by value everywhere (memory copies are still 10% of a check), and its drop and
 clone visit thirteen optional `Arc`s.
+
+2026-12-07. **The checker is 35% cheaper** (b3d `nest check`: 208.8 G → 135.9 G instructions,
+cycles 95.5 G → 67.5 G), continuing the entry above. A scope's variable types are a map shared
+with the scopes it came from plus an overlay of its last eight changes (`ScopeTypes`), folded in
+every eight writes: every `let` binds and every guard narrows in a fresh scope, and with the map
+copied whole each time a body of N bindings copied N maps (−6%). `is_dead` asks the overlay and a
+`never` list the shared map keeps, not every binding. The checker's per-walk memo tables
+(`SPECIAL_MEMO`, keyed by whole argument-type lists, and the sig memos) hash with foldhash; `is_never`
+of a single-term type tests it in place instead of cloning it into a one-element list (together
+−10%). Output identical on brood (both gates), b3d and bedit; `ScopeTypes` has a model test against
+a plain map and a folded-`never` case, both red with either half of the `never` bookkeeping removed.
