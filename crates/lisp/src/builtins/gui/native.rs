@@ -2043,7 +2043,7 @@ fn scene_spec(
     use crate::host::gui::mesh::{
         AmbientOcclusion, Bloom, ContactShadows, DEFAULT_OCCLUSION_RADIUS, Draw, Gtao,
         LocalExposure, Loose, MAX_DETAIL_SCALE, MAX_DETAIL_STRENGTH, MAX_EMITTERS, MAX_SCATTER,
-        Material, SPECULAR_TO_F0, Scene, Ssr, Surface,
+        Material, SPECULAR_TO_F0, Scene, Ssgi, Ssr, Surface,
     };
     let Value::Map(map) = spec else {
         return Ok(None);
@@ -2934,6 +2934,24 @@ fn scene_spec(
         })
     })
     .transpose()?;
+    // `:ssgi {:radius metres :strength 0 … 1}` (or `true` for the defaults): the light the
+    // scene's surfaces on screen throw onto each other, gathered round each point through the
+    // camera's depth from the last frame's light (ADR-898, `mesh::Ssgi`); none without it.
+    // Refused when malformed
+    let ssgi = settings_map(
+        heap,
+        num,
+        get(map, "ssgi"),
+        "ssgi",
+        // five centimetres … five metres round a point; the share of the replacement made
+        &[("radius", 0.05, 5.0), ("strength", 0.0, 1.0)],
+        {
+            let defaults = Ssgi::default();
+            [defaults.radius, defaults.strength]
+        },
+        "{:radius metres :strength s}",
+    )?
+    .map(|[radius, strength]| Ssgi { radius, strength });
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3177,6 +3195,7 @@ fn scene_spec(
         gtao,
         contact_shadows,
         ssr,
+        ssgi,
         keep_off,
         emitters,
         background,
@@ -7169,6 +7188,43 @@ mod gui_scene_light_tests {
                 ":ssr 4",
                 ":ssr is {:roughness-cutoff r :reach metres :steps n} or true",
             ),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn ssgi_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-898: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range; anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::Ssgi;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").ssgi, None);
+        assert_eq!(keyed(":ssgi false").expect("a scene").ssgi, None);
+        let defaults = Ssgi {
+            radius: 1.0,
+            strength: 1.0,
+        };
+        assert_eq!(keyed(":ssgi true").expect("a scene").ssgi, Some(defaults));
+        assert_eq!(keyed(":ssgi {}").expect("a scene").ssgi, Some(defaults));
+        assert_eq!(
+            keyed(":ssgi {:radius 0.5 :strength 0.7}")
+                .expect("a scene")
+                .ssgi,
+            Some(Ssgi {
+                radius: 0.5,
+                strength: 0.7,
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":ssgi {:reach 2}",
+                "has no :reach; it takes :radius :strength",
+            ),
+            (":ssgi {:radius 0}", ":radius is a number 0.05 … 5"),
+            (":ssgi {:strength 1.5}", ":strength is a number 0 … 1"),
+            (":ssgi 4", ":ssgi is {:radius metres :strength s} or true"),
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");

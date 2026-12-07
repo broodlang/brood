@@ -97,6 +97,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         gtao: None,
         contact_shadows: None,
         ssr: None,
+        ssgi: None,
         keep_off: Vec::new(),
         temporal: false,
         emitters: Vec::new(),

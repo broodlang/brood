@@ -536,6 +536,9 @@ struct ShadowTarget {
     /// The ground-truth occlusion's grid (ADR-885), while the scene has `:gtao` and the camera's
     /// depth view.
     gtao: Option<super::gtao::GtaoTarget>,
+    /// The screen-space global illumination's grid (ADR-898), while the scene has `:ssgi` and the
+    /// camera's depth view.
+    ssgi: Option<super::ssgi::SsgiTarget>,
     /// What the maps were last drawn from (ADR-883): while the next frame's is the same, its
     /// shadow passes are skipped and these maps read as they are.
     drawn_from: std::cell::RefCell<Option<ShadowInputs>>,
@@ -824,6 +827,10 @@ pub(super) struct MeshGpu {
     /// and what `ssr_light` reads in a scene without it: one texel.
     ssr_pipelines: Option<super::ssr::SsrPipelines>,
     no_ssr: wgpu::Buffer,
+    /// The screen-space global illumination's passes (ADR-898), made the first frame a scene has
+    /// `:ssgi`, and what `ssgi_light` reads in a scene without it: one texel.
+    ssgi_pipelines: Option<super::ssgi::SsgiPipelines>,
+    no_ssgi: wgpu::Buffer,
     /// The scenes' environments on the card (ADR-892), each prefiltered once, and what
     /// `environment_map` reads in a scene without one.
     environments: super::environment::EnvironmentMaps,
@@ -1470,6 +1477,18 @@ impl MeshGpu {
                 },
                 count: None,
             },
+            // the screen-space global illumination's grid (ADR-898), by index, for the same
+            // reason (the fibres' group's seventh storage buffer of the stage's eight)
+            wgpu::BindGroupLayoutEntry {
+                binding: 16,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         // the hair opacity pass's (ADR-827): the shadow passes' scene group, and the hair's
         // nearest depth it measures each fragment from
@@ -2093,6 +2112,13 @@ impl MeshGpu {
                 16,
                 wgpu::BufferUsages::STORAGE,
             ),
+            ssgi_pipelines: None,
+            no_ssgi: buffer(
+                device,
+                "no screen-space global illumination",
+                16,
+                wgpu::BufferUsages::STORAGE,
+            ),
             environments: super::environment::EnvironmentMaps::new(device),
             no_gtao: buffer(
                 device,
@@ -2537,6 +2563,7 @@ impl MeshGpu {
             hair_pyramid,
             caster_pyramid: None,
             gtao: None,
+            ssgi: None,
         });
     }
 
@@ -3198,6 +3225,23 @@ impl MeshGpu {
                     None => shadow.gtao = None,
                 }
             }
+            // the screen-space global illumination's grid (ADR-898), at the camera's depth view's
+            // size while the scene has `:ssgi`; its passes made the first time any scene has it
+            let ssgi_side = shadows
+                .occlusion
+                .filter(|_| scene.ssgi.is_some())
+                .and_then(|view| shadows.views.get(view as usize))
+                .map(|view| view.resolution);
+            if ssgi_side.is_some() && self.ssgi_pipelines.is_none() {
+                self.ssgi_pipelines = Some(super::ssgi::SsgiPipelines::new(device));
+            }
+            if let Some(shadow) = self.targets[index].shadow.as_mut() {
+                match ssgi_side {
+                    Some(side) if shadow.ssgi.as_ref().is_some_and(|grid| grid.side == side) => {}
+                    Some(side) => shadow.ssgi = Some(super::ssgi::SsgiTarget::new(device, side)),
+                    None => shadow.ssgi = None,
+                }
+            }
             // its contact buffers (ADR-805): only while it presses any skin, so a scene without
             // contacts costs nothing for them
             let pressed = pressed_totals[index];
@@ -3285,11 +3329,13 @@ impl MeshGpu {
             // reads them, so a scene without costs nothing for them (and their passes are made the
             // first time any scene has one)
             // (and with `:temporal`, which resolves into it, ADR-884)
-            // (and with `:ssr`, whose next frame reflects it, ADR-897)
+            // (and with `:ssr`, whose next frame reflects it, ADR-897, and `:ssgi`, whose next
+            // frame gathers it, ADR-898)
             if scene.local_exposure.is_some()
                 || scene.bloom.is_some()
                 || motions[index].is_some()
                 || scene.ssr.is_some()
+                || scene.ssgi.is_some()
             {
                 if target.seen.is_none() {
                     target.seen = Some(super::finish::light_texture(
@@ -3348,7 +3394,10 @@ impl MeshGpu {
             // its last frame's light kept for its screen-space reflections (ADR-897), at its
             // picture's size while it has `:ssr` and the camera's depth view the march reads; the
             // passes made the first time any scene has it
-            if scene.ssr.is_some() && shadow_plans[index].occlusion.is_some() {
+            // (and for its screen-space global illumination's gather, ADR-898)
+            if (scene.ssr.is_some() || scene.ssgi.is_some())
+                && shadow_plans[index].occlusion.is_some()
+            {
                 if target.ssr.as_ref().is_none_or(|ssr| ssr.size != size) {
                     target.ssr = Some(super::ssr::SsrTarget::new(device, size));
                 }
@@ -4239,6 +4288,40 @@ impl MeshGpu {
                         .map_or([0.0, 0.0], |motion| motion.occlusion_turns),
                 );
             }
+            // the screen-space global illumination (ADR-898): the gather round each grid texel of
+            // the camera's depth view from the last frame's kept light, then its blur, before the
+            // colour pass reads them; none until a frame has kept its light
+            if let (Some(shadow), Some(settings), Some(pipelines), Some(kept)) = (
+                &target.shadow,
+                scene.ssgi,
+                &self.ssgi_pipelines,
+                target.ssr.as_ref(),
+            ) && let Some(grid) = &shadow.ssgi
+                && let Some(held) = kept.held.get()
+                && let Some(camera_view) = shadow_plans[index]
+                    .occlusion
+                    .and_then(|view| shadow_plans[index].views.get(view as usize))
+                && let Some(depth) = shadow
+                    .layers
+                    .get(camera_view.map.array as usize)
+                    .and_then(|layers| layers.get(camera_view.map.layer as usize))
+            {
+                grid.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    depth,
+                    &camera_view.view_proj,
+                    settings,
+                    &kept.light,
+                    &held,
+                    // (turned each frame of a scene resolved over time, as GTAO's, ADR-884)
+                    motions[index]
+                        .as_ref()
+                        .map_or([0.0, 0.0], |motion| motion.occlusion_turns),
+                );
+            }
             // array 0 at binding 2, array 1 at binding 5; the cleared layer for one not kept
             let shadow_array = |array: usize| {
                 target
@@ -4275,6 +4358,12 @@ impl MeshGpu {
             let environment_buffer = self.environments.buffer(scene.environment.as_ref());
             // the last frame's light its screen-space reflections read (ADR-897), or one texel
             let ssr_buffer = target.ssr.as_ref().map_or(&self.no_ssr, |ssr| &ssr.light);
+            // the screen-space global illumination's grid (ADR-898), or one texel
+            let ssgi_buffer = target
+                .shadow
+                .as_ref()
+                .and_then(|shadow| shadow.ssgi.as_ref())
+                .map_or(&self.no_ssgi, |grid| &grid.found);
             // (the pipelines that also write the skin's scattering light, with `:subsurface`)
             let scattering = target.subsurface.as_ref().filter(|_| scene.subsurface);
             // (and that write each fragment's motion, with `:temporal`, ADR-884)
@@ -4349,6 +4438,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 15,
                             resource: ssr_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 16,
+                            resource: ssgi_buffer.as_entire_binding(),
                         },
                     ],
                 })
@@ -4652,6 +4745,10 @@ impl MeshGpu {
                     wgpu::BindGroupEntry {
                         binding: 15,
                         resource: ssr_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 16,
+                        resource: ssgi_buffer.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -5405,6 +5502,7 @@ pub(super) fn bare_scene() -> Scene {
         gtao: None,
         contact_shadows: None,
         ssr: None,
+        ssgi: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0; 4],
@@ -5758,6 +5856,13 @@ fn scene_words(
         scene.ssr,
         shadows.occlusion.is_some(),
         reflected,
+    ));
+    // `SceneU::ssgi` (ADR-898): the strength, and whether its grid is gathered this frame (only
+    // with the camera's depth view and a last frame's light kept). Zeros without `:ssgi`
+    words.extend(super::ssgi::scene_words(
+        scene.ssgi,
+        shadows.occlusion.is_some(),
+        reflected.is_some(),
     ));
     words
 }

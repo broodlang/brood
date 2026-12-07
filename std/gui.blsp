@@ -856,7 +856,12 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `true` for `{:roughness-cutoff 0.4 :reach 4 :steps 32}`: each reflection marched through the
 ;; camera's depth and read from the last frame's picture where it lands, the environment's where
 ;; it leaves the picture or finds nothing, a lobe fading out toward the cutoff (off by default,
-;; refused when malformed, the GPU painter's alone, ADR-897), an
+;; refused when malformed, the GPU painter's alone, ADR-897), the light the scene's surfaces
+;; on screen throw onto each other with `:ssgi {:radius m :strength s}`, or `true` for `{:radius 1
+;; :strength 1}`: round each point, what the camera's depth shows within the radius is read from
+;; the last frame's picture and taken in place of the ambient's and probes' light it blocks, a red
+;; dress lighting an arm red; nothing off the picture bounces (off by default, refused when
+;; malformed, the GPU painter's alone, ADR-898), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle

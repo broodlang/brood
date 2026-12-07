@@ -214,6 +214,79 @@ fn the_ssr_shader_validates_and_the_mesh_shader_reads_its_light_as_it_is_kept() 
 }
 
 #[test]
+fn the_ssgi_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built() {
+    // ADR-898: the gather and its blur, apart from the mesh shader's group 0; the colour pass
+    // reads the grid at binding 16 at the scale the passes build it, the passes' uniform is the
+    // size the shader's struct is, the grid is made open, and `SceneU` turns the read on only
+    // with the camera's depth view and a last frame's light kept
+    use super::ssgi::{
+        GRID_SCALE, OPEN_TEXEL, SCENE_WORDS, SSGI_SRC, THICKNESS, UNIFORM_BYTES, grid_side,
+        scene_words, uniform,
+    };
+    use crate::host::gui::mesh::Ssgi;
+    validate_wgsl(SSGI_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(
+        MESH_SRC
+            .contains("@group(0) @binding(16) var<storage, read> ssgi_light: array<vec2<u32>>;")
+    );
+    assert!(MESH_SRC.contains(&format!("const SSGI_GRID_SCALE: i32 = {GRID_SCALE};")));
+    assert!(SSGI_SRC.contains(&format!("const GRID_SCALE: i32 = {GRID_SCALE};")));
+    assert_eq!(
+        (grid_side(256), grid_side(257), grid_side(1920)),
+        (128, 129, 960)
+    );
+    // (the half floats 0 0 0 1, as the passes' `packed` writes them: 1.0 is the half 0x3c00)
+    assert_eq!(
+        u32::from_le_bytes(OPEN_TEXEL[4..8].try_into().expect("four")),
+        0x3c00 << 16
+    );
+    let identity: [f32; 16] = std::array::from_fn(|index| if index % 5 == 0 { 1.0 } else { 0.0 });
+    let held = super::ssr::History {
+        view_proj: std::array::from_fn(|index| index as f32),
+        size: (640, 360),
+        levels: 7,
+    };
+    let bytes = uniform(&identity, 1.0, 512, &held, [0.25, 0.75]).expect("the identity's inverse");
+    assert_eq!(bytes.len() as u64, UNIFORM_BYTES);
+    let float = |at: usize| f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"));
+    let word = |at: usize| u32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"));
+    assert_eq!(float(32 + 5), 5.0, "the kept light's camera third");
+    assert_eq!(
+        [float(48), float(49), float(50), float(51)],
+        [1.0, 512.0, 256.0, THICKNESS]
+    );
+    assert_eq!([float(52), float(53)], [0.25, 0.75]);
+    assert_eq!([word(56), word(57), word(58)], [640, 360, 7]);
+    assert!(uniform(&[0.0; 16], 1.0, 256, &held, [0.0, 0.0]).is_none());
+    let ssgi = Some(Ssgi {
+        radius: 1.0,
+        strength: 0.75,
+    });
+    let on = scene_words(ssgi, true, true);
+    assert_eq!(on.len(), SCENE_WORDS);
+    assert_eq!([f32::from_bits(on[0]), f32::from_bits(on[1])], [0.75, 1.0]);
+    for off in [
+        scene_words(ssgi, true, false),
+        scene_words(ssgi, false, true),
+        scene_words(None, true, true),
+    ] {
+        assert!(off.iter().all(|word| *word == 0));
+    }
+    // the light found is added to the ambient's diffuse before the skin's scattered light is
+    // taken from it, and its occlusion replaces the screen-space one there, never multiplies it
+    let replaced = MESH_SRC
+        .find("ambient_left = mapped * open;")
+        .expect("the ambient left by the gather's own occlusion");
+    let added = MESH_SRC
+        .find("var out = base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);")
+        .expect("the light found added to the ambient's");
+    let scattered = MESH_SRC
+        .find("scattering = out;")
+        .expect("the scattered light");
+    assert!(replaced < added && added < scattered);
+}
+
+#[test]
 fn the_area_lights_fit_is_the_papers_and_the_mesh_shader_reads_it_as_it_is_laid_out() {
     // ADR-896: the colour pass reads the fit at binding 14, 64 entries a side, the two tables one
     // after the other, the roughness across; every emitter it reflects and every shaped light's
@@ -312,8 +385,9 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     // (the backdrop's twenty words follow them, ADR-893)
     let mut scene = scenes::bare_scene();
     let none = scenes::scene_words_for_tests(&scene, None);
-    // (counted back from the screen reflections' 24 words that end the uniform, ADR-897)
-    let ssr_words = 24;
+    // (counted back from the screen reflections' 24 words, ADR-897, and the screen-space global
+    // illumination's four that end the uniform, ADR-898)
+    let ssr_words = 24 + super::ssgi::SCENE_WORDS;
     assert!(
         none[none.len() - ssr_words - 28..]
             .iter()
@@ -1425,9 +1499,13 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
         MESH_SRC
             .contains("fn bounced_occlusion(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {")
     );
-    assert!(
-        MESH_SRC.contains("let not_hair = draw.flags.x != 4u && draw.flags.x != 5u;\n    if (not_hair && draw.sheen.w > 0.5) {")
-    );
+    // (and under the screen-space global illumination, ADR-898, they give back the map's share)
+    assert!(MESH_SRC.contains(
+        "} else if (not_hair && draw.sheen.w > 0.5) {\n        ambient_left = bounced_occlusion(occlusion, draw.sheen.rgb);"
+    ));
+    assert!(MESH_SRC.contains(
+        "        if (draw.sheen.w > 0.5) {\n            mapped = bounced_occlusion(occlusion_of_map, draw.sheen.rgb);"
+    ));
 }
 
 #[test]
@@ -1877,10 +1955,21 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         ssr_previous_at as usize,
         "SceneU's screen reflections follow its backdrop"
     );
+    // … then the screen-space global illumination's settings (ADR-898) end it
+    let ssgi_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("ssgi"))
+        .map(|member| member.offset)
+        .expect("SceneU::ssgi");
     assert_eq!(
         ssr_previous_at as usize + 64 + 16 + 16,
+        ssgi_at as usize,
+        "SceneU's screen-space global illumination follows its screen reflections"
+    );
+    assert_eq!(
+        ssgi_at as usize + 16,
         *span as usize,
-        "SceneU ends in its screen reflections"
+        "SceneU ends in its screen-space global illumination"
     );
     // a temporal scene's words, up to its capsules, end in last frame's camera, its eye and
     // the jitter in pixels down
