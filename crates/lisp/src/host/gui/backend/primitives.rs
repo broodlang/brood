@@ -12,7 +12,7 @@ pub fn render_frame(
     ops: Vec<Op>,
     spec: super::super::RenderSpec,
 ) -> Result<super::super::FrameImage, String> {
-    // a 3D scene is the GPU painter's alone (ADR-908)
+    // a 3D scene is the GPU painter's alone (ADR-909)
     if super::super::holds_scene(&ops) {
         return Err(scene_refused(
             "gui/render-frame paints with the CPU painter",
@@ -22,11 +22,11 @@ pub fn render_frame(
 }
 
 /// The error for a frame with a `[:scene …]` op given to the CPU painter, `why` it paints
-/// there (ADR-908: the CPU painter draws no 3D).
+/// there (ADR-909: the CPU painter draws no 3D).
 fn scene_refused(why: &str) -> String {
     format!(
         "a [:scene …] op needs the GPU painter, and this frame would be painted by the CPU \
-         painter, which draws no 3D (ADR-908): {why}"
+         painter, which draws no 3D (ADR-909): {why}"
     )
 }
 
@@ -346,7 +346,7 @@ pub fn draw(id: u64, ops: Vec<Op>) -> Result<(), String> {
         let Some(handle) = w.get(&id) else {
             return Err("gui window not open".into());
         };
-        // a 3D scene is the GPU painter's alone (ADR-908)
+        // a 3D scene is the GPU painter's alone (ADR-909)
         if let Some(why) = &handle.cpu_painter
             && super::super::holds_scene(&ops)
         {

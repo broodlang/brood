@@ -2384,8 +2384,8 @@ const MAX_ACCUMULATE: i64 = 256;
 /// such coefficients that lights a room by where a surface stands, ADR-861 — [`probes_spec`]),
 /// `:environment` (an equirectangular HDR map, the scene's whole ambient, ADR-892 —
 /// [`environment_spec`]; with none of the three the scene has no ambient light, and `:sky` /
-/// `:ground` are refused, ADR-908), `:exposure` (compensation: a multiplier on the
-/// `:physical-camera`'s exposure, or on 1 with none, ADR-908), `:background
+/// `:ground` are refused, ADR-909), `:exposure` (compensation: a multiplier on the
+/// `:physical-camera`'s exposure, or on 1 with none, ADR-909), `:background
 /// [r g b a]` (0 … 1, transparent by default), `:ambient-occlusion {:radius m :strength s}`
 /// (or `true`: folds and corners darken the ambient light — off by default), `:local-exposure
 /// {:highlights c :shadows c :detail d :blur b}` (or `true`: each pixel's exposure moved by the
@@ -3211,13 +3211,13 @@ fn scene_spec(
     let temporal_scale = temporal_scale.unwrap_or(1.0);
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
-    // the flat sky-and-ground ambient is gone (ADR-908): a scene's ambient is its
+    // the flat sky-and-ground ambient is gone (ADR-909): a scene's ambient is its
     // `:environment` (or `:ambient-sh`, `:probes`), and a spec still naming the old keys is
     // refused, not lit by something else without a word
     for retired in ["sky", "ground"] {
         if get(map, retired).is_some() {
             return Err(format!(
-                ":{retired} is gone (ADR-908): give the scene its surroundings as :environment \
+                ":{retired} is gone (ADR-909): give the scene its surroundings as :environment \
                  (an equirectangular HDR map), or its ambient as :ambient-sh"
             ));
         }
@@ -6346,7 +6346,7 @@ mod gui_scene_light_tests {
 
     #[test]
     fn render_frame_refuses_a_scene_naming_the_gpu_painter() {
-        // ADR-908: the CPU painter draws no 3D; a frame holding a scene, at its top or inside a
+        // ADR-909: the CPU painter draws no 3D; a frame holding a scene, at its top or inside a
         // block, is refused before anything is painted
         let scene = Op::Scene(std::sync::Arc::new(lights("[]").expect("a scene")));
         let inside = Op::AboveSeam {
@@ -6356,7 +6356,7 @@ mod gui_scene_light_tests {
             let error = crate::host::gui::render_frame(ops, Default::default())
                 .expect_err("a scene on the CPU painter");
             assert!(
-                error.contains("needs the GPU painter") && error.contains("ADR-908"),
+                error.contains("needs the GPU painter") && error.contains("ADR-909"),
                 "{error}"
             );
         }
@@ -6365,14 +6365,14 @@ mod gui_scene_light_tests {
 
     #[test]
     fn the_flat_sky_and_ground_are_refused_naming_the_environment() {
-        // ADR-908: the hemisphere ambient is gone; a spec still naming it is refused, pointing to
+        // ADR-909: the hemisphere ambient is gone; a spec still naming it is refused, pointing to
         // `:environment`, not drawn with no ambient without a word
         for retired in ["sky", "ground"] {
             for value in ["[0.3 0.3 0.3]", "nil"] {
                 let error =
                     scene_keyed("[]", "{}", &format!(":{retired} {value}")).expect_err(retired);
                 assert!(
-                    error.contains(&format!(":{retired} is gone (ADR-908)"))
+                    error.contains(&format!(":{retired} is gone (ADR-909)"))
                         && error.contains(":environment"),
                     "{retired} {value}: {error}"
                 );
@@ -6932,7 +6932,7 @@ mod gui_scene_light_tests {
         let plain = lights("[]").expect("a scene");
         assert_eq!(
             plain.ambient_sh, None,
-            "no :ambient-sh: no ambient light (ADR-908)"
+            "no :ambient-sh: no ambient light (ADR-909)"
         );
         let default = &plain.draws[0].material;
         assert_eq!(
@@ -8616,7 +8616,7 @@ mod gui_scene_light_tests {
         for (malformed, says) in [
             (
                 format!(":environment {{:width 16 :height 8 :rgb {bytes}}} :sky [1 1 1]"),
-                ":sky is gone (ADR-908)".to_string(),
+                ":sky is gone (ADR-909)".to_string(),
             ),
             (
                 format!(

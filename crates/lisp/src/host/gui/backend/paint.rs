@@ -839,7 +839,7 @@ pub(super) fn render_ops<P: Painter>(
                     paint_sprite(canvas, t, *x, *y, *w, *h, *uv, *tint, *rot);
                 }
             }
-            // A 3D scene is the GPU painter's alone (ADR-908): `gui-draw` and `gui/render-frame`
+            // A 3D scene is the GPU painter's alone (ADR-909): `gui-draw` and `gui/render-frame`
             // refuse one for the CPU painter, so the walk meets one only in `gui/capture` of a
             // GPU window, which leaves it out as it does that window's sprites.
             Op::Scene(_) => {}

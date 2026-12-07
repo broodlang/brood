@@ -665,14 +665,14 @@ afterwards wins. Needs --features gui. Returns nil.
 ;; --- frame capture: what a window paints, as pixels (ADR-609) -------------------------
 
 (defn render-frame (frame &optional spec)
-  "Paint `frame` (a gui/draw frame) into memory as a window described by `spec` would paint it, and return the picture: `{:width :height :rgba :cell [w h] :grid [cols rows] :origin [x y] :inset px :seam row :row-tops [y …]}`, `:rgba` being width*height*4 bytes (row-major, opaque) and the rest the geometry it was painted with — the cell in physical pixels, the grid in cells, where the grid's top-left sits, the inset, the frame's `[:seam row]` (nil without one) and the pixel row every grid row starts at, then where the last one ends (`:row-tops`, `rows + 1` entries — ADR-610). It is the WINDOW's own CPU painter that paints it — the same layout rule (row 0 at the top edge, or at the inset when the frame's seam says row 0 is not a band; the inset a margin left, right and below; the leftover height at the seam or under the last row), the same edge bleed, the same glyph rasteriser — so what a test asserts about the pixels is true of the window. Needs no window and no display, so it runs headless and in `nest test`. `spec` (every key optional) is the window it stands in for: `:width`/`:height` in physical pixels (840x560), `:font` (an installed family's name, as gui/font-register's `:family-name` resolves one, or a family keyword the offscreen painter knows — the bundled `:mono` by default), `:size` (the font px, 15), `:line-height` (1.4), `:inset` (logical px, 0), `:bg` (the window colour), `:fg` (the default text colour, gui/fg), `:scale` (HiDPI, 1), `:text-aa`, `:text-hinting` (ADR-730), `:ligatures`. Read a pixel with gui/pixel, save it with gui/write-png. A frame holding a `[:scene …]` op is refused: the CPU painter draws no 3D (ADR-908; capture a `BROOD_GUI_HEADLESS=gpu` window, or gui/path-trace, for a scene). Needs --features gui.
+  "Paint `frame` (a gui/draw frame) into memory as a window described by `spec` would paint it, and return the picture: `{:width :height :rgba :cell [w h] :grid [cols rows] :origin [x y] :inset px :seam row :row-tops [y …]}`, `:rgba` being width*height*4 bytes (row-major, opaque) and the rest the geometry it was painted with — the cell in physical pixels, the grid in cells, where the grid's top-left sits, the inset, the frame's `[:seam row]` (nil without one) and the pixel row every grid row starts at, then where the last one ends (`:row-tops`, `rows + 1` entries — ADR-610). It is the WINDOW's own CPU painter that paints it — the same layout rule (row 0 at the top edge, or at the inset when the frame's seam says row 0 is not a band; the inset a margin left, right and below; the leftover height at the seam or under the last row), the same edge bleed, the same glyph rasteriser — so what a test asserts about the pixels is true of the window. Needs no window and no display, so it runs headless and in `nest test`. `spec` (every key optional) is the window it stands in for: `:width`/`:height` in physical pixels (840x560), `:font` (an installed family's name, as gui/font-register's `:family-name` resolves one, or a family keyword the offscreen painter knows — the bundled `:mono` by default), `:size` (the font px, 15), `:line-height` (1.4), `:inset` (logical px, 0), `:bg` (the window colour), `:fg` (the default text colour, gui/fg), `:scale` (HiDPI, 1), `:text-aa`, `:text-hinting` (ADR-730), `:ligatures`. Read a pixel with gui/pixel, save it with gui/write-png. A frame holding a `[:scene …]` op is refused: the CPU painter draws no 3D (ADR-909; capture a `BROOD_GUI_HEADLESS=gpu` window, or gui/path-trace, for a scene). Needs --features gui.
 
     (gui/render-frame [[:clear] [:text 0 0 \"hi\" {:fg :red}]] {:width 200 :height 60 :inset 6})   ;~> {:width 200 :height 60 :rgba … :cell [9 21] :grid [20 2] :origin [6 0] :inset 6 :seam nil :row-tops [0 21 42]}
     (try (gui/render-frame [[:scene 0 0 8 8 {:camera [1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1] :lights [{:position [0 2 0] :direction [0 -1 0]}]}]]) (catch e (error-message e)))   ;=> \"%gui-render-frame: a [:scene …] op: light 0: a point light has no :direction (give it a :cone to make it a spot); it takes :position :color :range :size :shadow :shape\""
   (%gui-render-frame frame spec))
 
 (defn capture (id)
-  "Window id's current frame painted into memory as the window paints it — the picture gui/render-frame returns, with the window's own size, font, inset and background. For a real window it is rasterised on the GUI thread by the window's renderer (a GPU window's by the CPU painter over the same frame, without its sprites and 3D scenes, which the CPU painter does not draw, ADR-908). HEADLESS, a window has nothing to paint with unless the runtime runs under `BROOD_GUI_HEADLESS=paint`: then every window is painted offscreen, keeps its settings and frames, and reports the grid the real cell metrics give — so an app's real loop can be looked at with no display (gui/windows finds the window it opened). Under `BROOD_GUI_HEADLESS=gpu` (ADR-798) the same window is drawn by the GPU painter instead — a window's own pipelines and passes, into a texture on the machine's GPU, with no display server, compositor or unlocked screen — and this is that frame read back: a game's 3D scene as the GPU draws it. It needs a hardware GPU (gui/open fails without one; the adapter is named on stderr). Errors for a window that is not open and for a plain headless one.
+  "Window id's current frame painted into memory as the window paints it — the picture gui/render-frame returns, with the window's own size, font, inset and background. For a real window it is rasterised on the GUI thread by the window's renderer (a GPU window's by the CPU painter over the same frame, without its sprites and 3D scenes, which the CPU painter does not draw, ADR-909). HEADLESS, a window has nothing to paint with unless the runtime runs under `BROOD_GUI_HEADLESS=paint`: then every window is painted offscreen, keeps its settings and frames, and reports the grid the real cell metrics give — so an app's real loop can be looked at with no display (gui/windows finds the window it opened). Under `BROOD_GUI_HEADLESS=gpu` (ADR-798) the same window is drawn by the GPU painter instead — a window's own pipelines and passes, into a texture on the machine's GPU, with no display server, compositor or unlocked screen — and this is that frame read back: a game's 3D scene as the GPU draws it. It needs a hardware GPU (gui/open fails without one; the adapter is named on stderr). Errors for a window that is not open and for a plain headless one.
 
     (gui/write-png (gui/capture (first (gui/windows))) \"/tmp/editor.png\")   ;~> \"/tmp/editor.png\""
   (%gui-capture id))
@@ -845,7 +845,7 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; view-projection with clip depth 0 … 1, and `:eye`), up to eight `:lights` over an
 ;; ambient light (`:ambient-sh`, `:probes` or `:environment`, below; with none of them there is
 ;; none, and the flat `:sky`/`:ground` ambient that was is refused, pointing to `:environment`,
-;; ADR-908; darkened in folds and corners with
+;; ADR-909; darkened in folds and corners with
 ;; `:ambient-occlusion {:radius m :strength s}`, or `true` for 3 cm at full strength, which also
 ;; gives each shadowed light contact shadows 3 cm deep and hides reflections behind what stands
 ;; within 4 cm, on the GPU painter, ADR-818; or by the horizons round each point in the camera's
@@ -897,7 +897,7 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; seconds (0.000001 … 3600) and f-number (0.7 … 64) exposes it, 1 / (1.2 × 2^EV100) with EV100 =
 ;; log2(f² / t × 100 / ISO), so lights given in physical units (a sun of 100000 lux, a lamp of
 ;; 800 lumens) read as a photograph of them; `:exposure` multiplies it, as a camera's
-;; compensation (ADR-908); its aperture is `:depth-of-field`'s and its shutter `:motion-blur`'s (t × r of a frame),
+;; compensation (ADR-909); its aperture is `:depth-of-field`'s and its shutter `:motion-blur`'s (t × r of a frame),
 ;; whichever key gives it, refused when the two give it differently or the shutter is open longer
 ;; than a frame under `:motion-blur` (off by default, refused when malformed, the GPU painter's
 ;; and the path tracer's, ADR-904), the picture's exposure
@@ -925,7 +925,7 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; by default, refused when malformed, the GPU painter's alone, ADR-906), an
 ;; `:exposure` (compensation, 1 by default: a multiplier on `:physical-camera`'s exposure, or on
 ;; 1 without one, so 2 is a stop brighter than the camera exposes; the camera, not this, says how
-;; the light is exposed, ADR-908; moved pixel by pixel by the light round it, as an eye adapts locally, with
+;; the light is exposed, ADR-909; moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
 ;; grey, shown at c times them, `:highlights` above and `:shadows` below (0 … 1; 1 as it is),
@@ -997,7 +997,7 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; A glTF loader, a skeleton's maths, a camera — policy above this, in the engine. The GPU
 ;; painter alone draws a scene, with a depth buffer and 4× multisampling (8× with
 ;; `BROOD_GUI_SAMPLES=8` where the adapter has it; a hair surface's coverage takes as many
-;; steps). The CPU painter draws none (ADR-908): gui/draw refuses a frame holding a scene in a
+;; steps). The CPU painter draws none (ADR-909): gui/draw refuses a frame holding a scene in a
 ;; window it paints (`BROOD_GUI_GPU=0`, no GPU render target, a build without gui-gpu,
 ;; `BROOD_GUI_HEADLESS=paint`; the error says which), gui/render-frame refuses one, and
 ;; gui/capture of a GPU window leaves it out, as it does the sprites. Draw a scene headless under
@@ -1053,7 +1053,7 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; normalisation: Y00 0.282095, Y1-1 0.488603·y, Y10 0.488603·z, Y11 0.488603·x …); the
 ;; diffuse ambient is the albedo times Ramamoorthi and Hanrahan's cosine-convolved irradiance
 ;; over π (and what glossy surfaces reflect, below). A uniform radiance L is L00 = 3.5449·L
-;; (2√π·L), the rest 0. The retired `:sky s :ground g` (ADR-908) is L00 = 1.7725·(s + g) (√π) and
+;; (2√π·L), the rest 0. The retired `:sky s :ground g` (ADR-909) is L00 = 1.7725·(s + g) (√π) and
 ;; L1-1 = 1.535·(s − g), the rest 0.
 ;; BOUNCED LIGHT (ADR-861): `:probes {:origin [x y z] :spacing [sx sy sz] :counts [nx ny nz]
 ;; :sh numbers :bias m :reach [x0 y0 z0 x1 y1 z1]}` lights a room by where a surface stands, not

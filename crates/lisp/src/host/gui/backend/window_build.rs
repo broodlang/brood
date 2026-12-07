@@ -33,7 +33,7 @@ fn gpu_enabled() -> bool {
 }
 
 /// Why a window built now paints with the CPU painter, for `gui-draw`'s refusal of a
-/// `[:scene …]` op there (ADR-908).
+/// `[:scene …]` op there (ADR-909).
 pub(super) fn cpu_painter_reason() -> String {
     #[cfg(feature = "gui-gpu")]
     if !gpu_enabled() {

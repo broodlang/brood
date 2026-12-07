@@ -13,7 +13,7 @@
 //! 4. The finish pass adds the finest level, times `:intensity`, to every sample's light before
 //!    the local gain and the tone curve.
 //!
-//! The GPU painter's alone (the CPU painter draws no scene, ADR-908).
+//! The GPU painter's alone (the CPU painter draws no scene, ADR-909).
 
 use super::scenes::LIGHT_FORMAT;
 

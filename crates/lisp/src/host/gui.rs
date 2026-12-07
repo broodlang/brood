@@ -1050,14 +1050,14 @@ pub enum Op {
     /// each a mesh `gui-mesh` uploaded, its model matrix, morph weights and a material of the
     /// fixed shading model (`mesh::Scene`). Composited where the op stands as a premultiplied
     /// picture, so the 2D ops before it are behind it and those after in front. Rendered by the
-    /// GPU painter alone (ADR-908): a frame holding one is refused for a window the CPU painter
+    /// GPU painter alone (ADR-909): a frame holding one is refused for a window the CPU painter
     /// paints ([`holds_scene`]). The terminal and the browser tab skip it. Frame-global: a
     /// memoised fragment never carries one.
     Scene(std::sync::Arc<mesh::Scene>),
 }
 
 /// Whether `ops` hold a `[:scene …]` op anywhere, regions and fragments included: a frame the
-/// CPU painter is refused (ADR-908).
+/// CPU painter is refused (ADR-909).
 pub fn holds_scene(ops: &[Op]) -> bool {
     ops.iter().any(|op| match op {
         Op::Scene(_) => true,

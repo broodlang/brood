@@ -3,13 +3,13 @@
 //! coordinates, optional tangents, the joints and weights that skin it to a skeleton, the
 //! triangles, and morph targets. A `[:scene …]` op draws meshes into a pixel rect of the
 //! frame: a camera (one view-projection matrix), a few lights over an ambient (spherical
-//! harmonics, probes or a captured environment; none without them, ADR-908), the skeleton's joint matrices for this frame (a PALETTE), and per draw the mesh,
+//! harmonics, probes or a captured environment; none without them, ADR-909), the skeleton's joint matrices for this frame (a PALETTE), and per draw the mesh,
 //! its model matrix, its morph weights and a material from a FIXED shading model. Loading a
 //! glTF, posing a skeleton, a camera's maths, animation — all Brood policy above this.
 //!
 //! The shading model is fixed on purpose (ADR-413: a frame carries no shader code). It is
 //! written in WGSL for the GPU target (`gpu/shaders.rs`, `MESH_SRC`), the one painter that
-//! draws a scene (the CPU painter's software rasteriser is gone, ADR-908); this module holds the
+//! draws a scene (the CPU painter's software rasteriser is gone, ADR-909); this module holds the
 //! scene's data, the posing and pressing the path tracer shares (`pose_in_world`), and the
 //! tables and plans the GPU uploads: pre-integrated subsurface scattering for skin (ADR-794: a table of the diffuse light by
 //! the light's angle and the surface's curvature, [`skin_table`]), Blinn-Phong specular
@@ -2011,7 +2011,7 @@ impl Default for MotionBlur {
 /// keeps its meaning (a scale on the light; 1 leaves the camera's). Its aperture is
 /// `:depth-of-field`'s and its shutter `:motion-blur`'s (the share `shutter × frame_rate`): one
 /// lens, read once ([`PhysicalCamera::shutter_share`]). The GPU painter's and the path tracer's; the
-/// scene's `exposure` multiplies it, as compensation (ADR-908).
+/// scene's `exposure` multiplies it, as compensation (ADR-909).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhysicalCamera {
     pub iso: f32,
@@ -2623,7 +2623,7 @@ pub struct Scene {
     pub lights: Vec<Light>,
     /// The ambient light as nine L2 spherical-harmonic coefficients of the light arriving from
     /// every way (linear RGB each), if given (ADR-793, [`sh_irradiance`] for the convention).
-    /// With none of it, `probes` or `environment` the scene has no ambient light (ADR-908).
+    /// With none of it, `probes` or `environment` the scene has no ambient light (ADR-909).
     pub ambient_sh: Option<[[f32; 3]; 9]>,
     /// The bounced light that varies over a room (`:probes`, ADR-861): inside its reach the
     /// ambient comes from it in place of `ambient_sh`. The GPU painter's alone.
@@ -2660,7 +2660,7 @@ pub struct Scene {
     pub emitters: Vec<Emitter>,
     /// Exposure compensation (`:exposure`, 1 by default): a multiplier on the
     /// `physical_camera`'s exposure, or on 1 without one, before tone mapping. The camera says how
-    /// the light is exposed; this moves it (ADR-908).
+    /// the light is exposed; this moves it (ADR-909).
     pub exposure: f32,
     /// Its physical camera, if any (`:physical-camera`, ADR-904): its exposure multiplies
     /// `exposure` ([`Scene::light_exposure`]). The GPU painter's and the path tracer's.

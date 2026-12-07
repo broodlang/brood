@@ -114,7 +114,7 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                 }
             }
             // A mesh lives on the GPU target's device (ADR-786); the CPU painter draws no scene
-            // (ADR-908), so it keeps none.
+            // (ADR-909), so it keeps none.
             UserEvent::Mesh { id, handle, mesh } => {
                 if let Some(win) = self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
                     #[cfg(feature = "gui-gpu")]
