@@ -242,7 +242,7 @@ check-stress: ## Run every `stress/` + `scripts/fuzz/stress/` harness and fail o
 	@$(RUN_CAP) ./scripts/check-stress.sh
 
 GC_STRESS_TESTS := concurrency receive_filter receive_under_lock mailbox_order proc \
-                   ref_alias supervisor gen agent pid_identity offload process_limit
+                   ref_alias supervisor gen agent pid_identity offload process_limit spawn_capture_share
 
 gcstress: ## Run the concurrency/mailbox tests with GC_STRESS+GC_VERIFY armed — the use-after-GC hunt
 	# A threshold-driven collection only catches a handle held across a collection when one

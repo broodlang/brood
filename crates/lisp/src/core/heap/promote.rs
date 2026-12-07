@@ -41,6 +41,45 @@ impl Heap {
         self.promote_in(v, &mut fwd)
     }
 
+    /// [`promote`](Self::promote) for a LARGE value a spawned closure captures (ADR-908):
+    /// shared, so the child reads it in place rather than receiving a copy, and promoted
+    /// once however many children capture it — the second and later spawns that capture
+    /// the same value reuse its RUNTIME copy. A reused copy must be in the CURRENT
+    /// generation, checked under the promote lock that keeps the generation from flipping:
+    /// then it is exactly what a fresh promote would return, so the shared collector's
+    /// rule that no old-generation handle arrives in a process (`report_gen_liveness`)
+    /// holds as it does for every promote.
+    pub(crate) fn promote_capture(&self, v: Value) -> Value {
+        let _promote_guard = self
+            .runtime
+            .promote_lock
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let current = self.runtime.cur_gen();
+        let remembered = self
+            .capture_shares
+            .borrow()
+            .iter()
+            .find(|(local, _)| same_object(*local, v))
+            .map(|(_, shared)| *shared);
+        if let Some(shared) = remembered
+            && shared
+                .heap_handle()
+                .is_some_and(|handle| handle.region() == RUNTIME && handle.code_gen() == current)
+        {
+            return shared;
+        }
+        let mut fwd = PromoteForward::default();
+        let shared = self.promote_in(v, &mut fwd);
+        let mut memo = self.capture_shares.borrow_mut();
+        memo.retain(|(local, _)| !same_object(*local, v));
+        if memo.len() >= CAPTURE_SHARES_KEPT {
+            memo.remove(0);
+        }
+        memo.push((v, shared));
+        shared
+    }
+
     /// [`promote`](Self::promote) for a value about to become reachable from a global — a
     /// `def`, a registry write, a staged module binding. A table it meets is **pinned**:
     /// any process may read the global, so the table no longer dies with the process that
@@ -988,5 +1027,57 @@ mod build_shared_tests {
             .eval_str("[(= (take built 6) (take original 6)) ((nth built 6) 2)]")
             .expect("compare and call");
         assert_eq!(interp.print(verdict), "[true 42]");
+    }
+}
+
+/// How many captured values [`Heap::promote_capture`] remembers.
+const CAPTURE_SHARES_KEPT: usize = 4;
+
+/// Are `a` and `b` the same heap object? Their handles are equal: between two collections
+/// a handle names exactly one object.
+fn same_object(a: Value, b: Value) -> bool {
+    match (a.heap_handle(), b.heap_handle()) {
+        (Some(left), Some(right)) => {
+            left.kind == right.kind
+                && left.region() == right.region()
+                && left.index() == right.index()
+                && left.is_old() == right.is_old()
+                && left.generation() == right.generation()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod capture_share_tests {
+    use crate::Interp;
+    use crate::core::value::Value;
+
+    fn code_generation(v: Value) -> usize {
+        v.heap_handle().expect("a heap value").code_gen()
+    }
+
+    /// A large captured value is promoted once and then reused — but never across an
+    /// aging flip: a remembered copy in the generation being drained is an old-generation
+    /// handle, which the shared collector assumes no process can receive (ADR-908).
+    /// Sabotage: drop the current-generation check and the last assertion goes red.
+    #[test]
+    fn a_remembered_capture_is_reused_only_in_the_current_generation() {
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        let value = interp.eval_str("(into [] (range 2000))").expect("a vector");
+        let first = interp.heap.promote_capture(value);
+        let again = interp.heap.promote_capture(value);
+        assert!(
+            super::same_object(first, again),
+            "promoted once, then reused"
+        );
+        assert!(interp.heap.age_runtime(), "age to the other generation");
+        let after = interp.heap.promote_capture(value);
+        assert_ne!(
+            code_generation(after),
+            code_generation(first),
+            "a capture remembered in the aged-out generation is promoted again"
+        );
     }
 }
