@@ -897,8 +897,13 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; by part of a pixel and its soft shadows' taps turned, and mixed into the frames before it where
 ;; what it shows was there, found by each surface's motion, so edges, hair and the shadows' grain
 ;; settle over about ten frames; a frame then depends on the frames drawn before it, so a still
-;; wants `:accumulate`, which turns it off; off by default, refused unless true or false; the GPU
-;; painter's alone, ADR-884), a `:background`
+;; wants `:accumulate`, which turns it off; off by default; the GPU painter's alone, ADR-884; or
+;; `:temporal {:scale s}`, s 0.5 … 1: drawn at s of its width and height, the camera's depth view,
+;; the occlusion, the reflections' march, the fibres, the skin's scattering and the fog's froxels
+;; with it, and the whole picture rebuilt over time from where each frame's samples land, its
+;; textures read finer to keep their detail; the bloom, the local exposure and the tone run at the
+;; picture's size after it; at 0.5 a still settles in about a hundred frames; refused when
+;; malformed, ADR-901), a `:background`
 ;; ([r g b a], transparent by default), the skeletons' joint
 ;; `:palettes` (16 numbers a joint, or f32 bytes), and the `:draws` — each `{:mesh handle
 ;; :model [16] :palette i :morphs [[target weight] …] :material {…}}`, and on a `:deform` draw

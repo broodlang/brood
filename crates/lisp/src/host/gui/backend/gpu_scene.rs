@@ -70,6 +70,7 @@ fn scene() -> Scene {
         accumulate: 1,
         subsurface: false,
         temporal: false,
+        temporal_scale: 1.0,
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
@@ -5682,6 +5683,11 @@ fn moving_card_frames(side: u32, start: f32, step: f32, pan: f32, temporal: bool
 // stripes their grey but for a softened edge column (36 short at most): its history was found
 // where it was, by its motion. (With the motion taken as none the gaps fill with grey, 122 … 181
 // on both GPUs: each pixel's 3 × 3 holds both, so the clip lets the wrong place's history through.)
+// ADR-901: and drawn at half size (`:temporal {:scale 0.5}`): nothing behind it, its gaps 15 at
+// most (the column ahead of each stripe, whose guess takes a little of samples a picture pixel
+// off), its stripes 39 short at most (the trailing edge column). Without the background's clamp
+// to the 3 × 3's extremes, 165 behind the moving card and 185 behind the panned one; with the
+// motion searched in each drawn pixel's first sample alone, 192.
 #[test]
 fn a_moving_scene_resolved_over_time_leaves_no_ghost_on_the_gpu() {
     let side = 128u32;
@@ -5695,8 +5701,19 @@ fn a_moving_scene_resolved_over_time_leaves_no_ghost_on_the_gpu() {
     ];
     let mut failures = Vec::new();
     let mut checked = 0;
-    for (what, start, step, pan) in cases {
-        let mut scenes = moving_card_frames(side, start, step, pan, true);
+    // (and drawn at half size, ADR-901: the motion in drawn pixels, the history at the picture's)
+    for ((what, start, step, pan), scale) in cases
+        .iter()
+        .flat_map(|case| [(*case, 1.0f32), (*case, 0.5)])
+    {
+        let what = format!("{what} at scale {scale}");
+        let mut scenes: Vec<Scene> = moving_card_frames(side, start, step, pan, true)
+            .into_iter()
+            .map(|scene| Scene {
+                temporal_scale: scale,
+                ..scene
+            })
+            .collect();
         scenes.push(
             moving_card_frames(side, start, step, pan, false)
                 .pop()
@@ -7678,5 +7695,441 @@ fn fog_cost_on_the_gpu() {
             report.push(format!("{label}: scene {:.0} us", newest.scene_us));
         }
         eprintln!("FOG COST {name}: {}", report.join("; "));
+    }
+}
+
+/// How many frames the upscale tests (ADR-901) draw a still scene for before they measure it:
+/// four rounds of the 32 phases the jitter takes at half size, about three and a half times the
+/// history's reach there (`temporal::UPSCALE_MOST_WEIGHT` over the 0.29 a frame gathers).
+const UPSCALE_FRAMES: usize = 128;
+
+/// A flat draw of `mesh` over the ground plane, `width` across and `length` along, turned
+/// `degrees` about the vertical and moved to `(x, z)`.
+fn turned_draw(
+    mesh: u32,
+    material: Material,
+    (width, length): (f32, f32),
+    degrees: f32,
+    (x, z): (f32, f32),
+) -> Draw {
+    let (sine, cosine) = degrees.to_radians().sin_cos();
+    let mut draw = flat_draw(mesh, material, 0.0);
+    // (column-major: the square's x turned and stretched to its width, its z to its length)
+    draw.model = [
+        cosine * width,
+        0.0,
+        -sine * width,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        sine * length,
+        0.0,
+        cosine * length,
+        0.0,
+        x,
+        0.0,
+        z,
+        1.0,
+    ];
+    draw
+}
+
+/// The still scene the upscale tests rebuild (ADR-901), from above at `side` pixels over black
+/// (16 pixels a metre at 128): a grey square turned 30°, whose edges cross the pixels at every
+/// slope, and above it (mesh 2) a white line one picture pixel wide turned 3°, which so crosses
+/// every place within a pixel down its length.
+fn upscale_scene(side: u32) -> Scene {
+    let mut scene = from_above(side);
+    scene.background = [0.0, 0.0, 0.0, 1.0];
+    let pixel = 8.0 / side as f32;
+    scene.draws = vec![
+        turned_draw(
+            1,
+            unlit_material([0.3, 0.3, 0.3, 1.0], false),
+            (3.0, 3.0),
+            30.0,
+            (-1.5, 0.5),
+        ),
+        turned_draw(
+            2,
+            unlit_material([1.0, 1.0, 1.0, 1.0], false),
+            (pixel, 6.0),
+            3.0,
+            (1.75, 0.0),
+        ),
+    ];
+    scene
+}
+
+/// The mean of the bytes' differences of two pictures, and their peak signal to noise in dB.
+fn picture_error(picture: &[u8], reference: &[u8]) -> (f64, f64) {
+    let count = picture.len().min(reference.len()).max(1) as f64;
+    let (absolute, squared) = picture.iter().zip(reference).fold(
+        (0.0f64, 0.0f64),
+        |(absolute, squared), (here, there)| {
+            let difference = f64::from(*here) - f64::from(*there);
+            (
+                absolute + difference.abs(),
+                squared + difference * difference,
+            )
+        },
+    );
+    let mean_squared = (squared / count).max(1e-9);
+    (
+        absolute / count,
+        10.0 * (255.0f64 * 255.0 / mean_squared).log10(),
+    )
+}
+
+/// The top left `small` × `small` of a `side`-wide RGB picture stretched bilinearly to `side`
+/// square: a picture drawn at that size and scaled up, the plain answer the rebuild must beat.
+fn stretched(picture: &[u8], side: usize, small: usize) -> Vec<u8> {
+    let texel = |column: usize, row: usize, channel: usize| {
+        f64::from(picture[(row.min(small - 1) * side + column.min(small - 1)) * 3 + channel])
+    };
+    let mut out = Vec::with_capacity(side * side * 3);
+    for row in 0..side {
+        for column in 0..side {
+            let place = |at: usize| ((at as f64 + 0.5) * small as f64 / side as f64 - 0.5).max(0.0);
+            let (x, y) = (place(column), place(row));
+            let (left, top) = (x.floor() as usize, y.floor() as usize);
+            let (across, down) = (x - x.floor(), y - y.floor());
+            for channel in 0..3 {
+                let upper = texel(left, top, channel) * (1.0 - across)
+                    + texel(left + 1, top, channel) * across;
+                let lower = texel(left, top + 1, channel) * (1.0 - across)
+                    + texel(left + 1, top + 1, channel) * across;
+                out.push((upper * (1.0 - down) + lower * down).round() as u8);
+            }
+        }
+    }
+    out
+}
+
+/// Along each row from `rows`, the white line's brightest red within ±6 columns of where it
+/// lies in `reference`, and the red summed there as light (decoded from sRGB, a level 1 … 255):
+/// the line's peak and its whole light, row by row.
+fn line_profile(
+    picture: &[u8],
+    reference: &[u8],
+    side: usize,
+    rows: std::ops::Range<usize>,
+) -> Vec<(i32, i32)> {
+    let light = |level: i32| {
+        (crate::host::gui::mesh::srgb_to_linear(level as f32 / 255.0) * 255.0).round() as i32
+    };
+    let red =
+        |source: &[u8], column: usize, row: usize| i32::from(source[(row * side + column) * 3]);
+    rows.map(|row| {
+        // (the line's column in the reference: its brightest right of the middle)
+        let centre = (side / 2..side)
+            .max_by_key(|&column| red(reference, column, row))
+            .unwrap_or(side / 2);
+        let span = centre.saturating_sub(6)..(centre + 7).min(side);
+        let peak = span
+            .clone()
+            .map(|column| red(picture, column, row))
+            .max()
+            .unwrap_or(0);
+        let sum = span.map(|column| light(red(picture, column, row))).sum();
+        (peak, sum)
+    })
+    .collect()
+}
+
+// ADR-901: a still scene resolved over time at half its picture's size (`:temporal {:scale 0.5}`)
+// settles on the picture `:temporal true` settles on at full size, much nearer it than the same
+// scene drawn at half size and stretched; its one-pixel line keeps its light and its peak down its
+// length, and once settled a frame hardly differs from the one before.
+#[test]
+fn drawn_at_half_size_a_still_scene_rebuilds_the_full_size_picture_on_the_gpu() {
+    let side = 128u32;
+    let square = Arc::new(square(1.0, 0.5));
+    let above = Arc::new(self::square(1.5, 0.5));
+    let full = Scene {
+        temporal: true,
+        ..upscale_scene(side)
+    };
+    let half = Scene {
+        temporal_scale: 0.5,
+        ..full.clone()
+    };
+    let two_thirds = Scene {
+        temporal_scale: 2.0 / 3.0,
+        ..full.clone()
+    };
+    let small = Scene {
+        w: side as f32 / 2.0,
+        h: side as f32 / 2.0,
+        ..upscale_scene(side)
+    };
+    let mut scenes = vec![full.clone(); UPSCALE_FRAMES];
+    scenes.extend(std::iter::repeat_n(half, UPSCALE_FRAMES));
+    scenes.push(small);
+    scenes.extend(std::iter::repeat_n(two_thirds, UPSCALE_FRAMES));
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &square), (2, &above)], &scenes) {
+        let reference = &pictures[UPSCALE_FRAMES - 1];
+        let rebuilt = &pictures[2 * UPSCALE_FRAMES - 1];
+        let before = &pictures[2 * UPSCALE_FRAMES - 2];
+        let plain = stretched(
+            &pictures[2 * UPSCALE_FRAMES],
+            side as usize,
+            side as usize / 2,
+        );
+        let (rebuilt_mean, rebuilt_psnr) = picture_error(rebuilt, reference);
+        let (plain_mean, plain_psnr) = picture_error(&plain, reference);
+        let (still_mean, _) = picture_error(rebuilt, before);
+        let (reference_still, _) = picture_error(reference, &pictures[UPSCALE_FRAMES - 2]);
+        let (thirds_mean, thirds_psnr) = picture_error(&pictures[pictures.len() - 1], reference);
+        let rows = 16..side as usize - 16;
+        let wanted = line_profile(reference, reference, side as usize, rows.clone());
+        let got = line_profile(rebuilt, reference, side as usize, rows.clone());
+        let stretched_line = line_profile(&plain, reference, side as usize, rows);
+        let ratios = |profile: &[(i32, i32)]| {
+            let peaks: Vec<f64> = profile
+                .iter()
+                .zip(&wanted)
+                .map(|((peak, _), (wanted_peak, _))| {
+                    f64::from(*peak) / f64::from((*wanted_peak).max(1))
+                })
+                .collect();
+            let light: f64 = profile.iter().map(|(_, sum)| f64::from(*sum)).sum::<f64>()
+                / wanted
+                    .iter()
+                    .map(|(_, sum)| f64::from(*sum))
+                    .sum::<f64>()
+                    .max(1.0);
+            let lowest = peaks.iter().copied().fold(f64::MAX, f64::min);
+            let mean = peaks.iter().sum::<f64>() / peaks.len().max(1) as f64;
+            (lowest, mean, light)
+        };
+        let (lowest_peak, mean_peak, light) = ratios(&got);
+        let (stretched_lowest, stretched_mean, stretched_light) = ratios(&stretched_line);
+        eprintln!(
+            "{name}: at half size rebuilt over {UPSCALE_FRAMES} frames against full size: {rebuilt_mean:.2} levels apart on average, PSNR {rebuilt_psnr:.1} dB (drawn at half size and stretched: {plain_mean:.2}, {plain_psnr:.1} dB); the last two frames {still_mean:.3} apart (at full size {reference_still:.3}); the line's peak at least {lowest_peak:.2} of full size's, {mean_peak:.2} on average, its light {light:.2} (stretched: {stretched_lowest:.2}, {stretched_mean:.2}, {stretched_light:.2}); at two thirds {thirds_mean:.2} levels apart, {thirds_psnr:.1} dB"
+        );
+        if !(thirds_psnr > 30.0 && thirds_mean < 1.4) {
+            failures.push(format!(
+                "{name}: at two thirds rebuilt {thirds_mean:.2} levels apart, {thirds_psnr:.1} dB"
+            ));
+        }
+        if !(rebuilt_psnr > 29.0 && rebuilt_mean < 1.4) {
+            failures.push(format!(
+                "{name}: rebuilt {rebuilt_mean:.2} levels apart, {rebuilt_psnr:.1} dB"
+            ));
+        }
+        if rebuilt_psnr < plain_psnr + 3.5 {
+            failures.push(format!(
+                "{name}: rebuilt {rebuilt_psnr:.1} dB, no better than stretched {plain_psnr:.1} dB"
+            ));
+        }
+        if !(lowest_peak > 0.7 && mean_peak > 0.9 && (0.8..1.2).contains(&light)) {
+            failures.push(format!(
+                "{name}: the line's peak {lowest_peak:.2} at least, {mean_peak:.2} on average, its light {light:.2}"
+            ));
+        }
+        if still_mean > 0.8 {
+            failures.push(format!(
+                "{name}: settled, a frame differs from the one before by {still_mean:.3}"
+            ));
+        }
+        checked += 1;
+    }
+    eprintln!("checked on {checked} GPU(s)");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// ADR-901: drawn at half size a texture is read a mip level finer (`SceneU::temporal.w`), so
+// stripes two texels wide, one texel off the mip chain's blocks (its first level all grey), keep
+// their contrast as at full size; read at the drawn size's level they would fade to grey.
+#[test]
+fn drawn_at_half_size_a_texture_keeps_the_detail_of_the_full_size_picture_on_the_gpu() {
+    let side = 128u32;
+    // a quad over the whole picture, its UVs once across it: a texel a picture pixel
+    let quad = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&[
+                -4.0f32, 1.0, 4.0, 4.0, 1.0, 4.0, 4.0, 1.0, -4.0, -4.0, 1.0, -4.0,
+            ]),
+            normals: bytes_of(&[0.0f32, 1.0, 0.0].repeat(4)),
+            uvs: bytes_of(&[0.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+            indices: [0u16, 1, 2, 0, 2, 3]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a quad"),
+    );
+    let texture_side = side;
+    let stripes: Vec<u8> = (0..texture_side * texture_side)
+        .flat_map(|texel| {
+            if matches!(texel % texture_side % 4, 1 | 2) {
+                [230u8, 230, 230, 255]
+            } else {
+                [30u8, 30, 30, 255]
+            }
+        })
+        .collect();
+    // and a texel of noise a picture pixel, which only samples landing all over each pixel
+    // average to what full size shows (a hash of the texel's place, so the same each run)
+    let noise: Vec<u8> = (0..texture_side * texture_side)
+        .flat_map(|texel| {
+            let hashed = texel.wrapping_mul(2_654_435_761).rotate_left(13) ^ 0x5bd1_e995;
+            let level = (hashed.wrapping_mul(0x27d4_eb2d) >> 24) as u8;
+            [level, level, level, 255]
+        })
+        .collect();
+    let mut scene = from_above(side);
+    scene.background = [0.0, 0.0, 0.0, 1.0];
+    scene.temporal = true;
+    scene.draws = vec![flat_draw(
+        1,
+        Material {
+            base: Some(11),
+            ..unlit_material([1.0, 1.0, 1.0, 1.0], false)
+        },
+        0.0,
+    )];
+    let half = Scene {
+        temporal_scale: 0.5,
+        ..scene.clone()
+    };
+    let noisy = |scene: &Scene| {
+        let mut noisy = scene.clone();
+        noisy.draws[0].material.base = Some(12);
+        noisy
+    };
+    let (noisy_full, noisy_half) = (noisy(&scene), noisy(&half));
+    let mut scenes = vec![scene; UPSCALE_FRAMES / 2];
+    scenes.extend(std::iter::repeat_n(half, UPSCALE_FRAMES));
+    scenes.extend(std::iter::repeat_n(noisy_full, UPSCALE_FRAMES / 2));
+    scenes.extend(std::iter::repeat_n(noisy_half, UPSCALE_FRAMES));
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_with_textures_on_every_gpu(
+        side,
+        &[(1, &quad)],
+        &[
+            (
+                11,
+                &stripes,
+                texture_side,
+                crate::host::gui::TextureFilter::Smooth,
+            ),
+            (
+                12,
+                &noise,
+                texture_side,
+                crate::host::gui::TextureFilter::Smooth,
+            ),
+        ],
+        &scenes,
+    ) {
+        let contrast = |picture: &[u8]| {
+            // the deviation of the red along the middle rows
+            let values: Vec<f64> = (side as usize / 4..side as usize * 3 / 4)
+                .flat_map(|row| {
+                    (8..side as usize - 8)
+                        .map(move |column| f64::from(picture[(row * side as usize + column) * 3]))
+                })
+                .collect();
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            (values
+                .iter()
+                .map(|value| (value - mean).powi(2))
+                .sum::<f64>()
+                / values.len() as f64)
+                .sqrt()
+        };
+        let full = contrast(&pictures[UPSCALE_FRAMES / 2 - 1]);
+        let rebuilt = contrast(&pictures[UPSCALE_FRAMES * 3 / 2 - 1]);
+        let noise_at = UPSCALE_FRAMES * 3 / 2;
+        let (noise_mean, noise_psnr) = picture_error(
+            &pictures[pictures.len() - 1],
+            &pictures[noise_at + UPSCALE_FRAMES / 2 - 1],
+        );
+        eprintln!(
+            "{name}: the stripes' deviation {full:.1} at full size, {rebuilt:.1} rebuilt from half size; the noise rebuilt {noise_mean:.2} levels from full size's, {noise_psnr:.1} dB"
+        );
+        if noise_psnr < 22.0 {
+            failures.push(format!(
+                "{name}: the noise rebuilt {noise_mean:.2} levels from full size's, {noise_psnr:.1} dB"
+            ));
+        }
+        if !(full > 30.0 && rebuilt > 0.6 * full) {
+            failures.push(format!(
+                "{name}: the stripes faded: {rebuilt:.1} rebuilt against {full:.1} at full size"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-901: what drawing smaller saves a frame: `foggy_room`'s lit room at womanblend's face's
+/// 900 × 1000, its surfaces lit and glossy, with `:gtao` and `:ssr` and `:temporal`, at scale 1,
+/// ⅔ and ½: the GPU's stamps on the shadow passes (the camera's depth view, the occlusion's and
+/// the reflections' passes among them) and the colour pass, and the wall time of a frame read
+/// back (the resolve, the finish and the read-back in it too), ten frames each.
+/// `cargo test -p brood --features gui-gpu --lib -- --ignored upscale_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn upscale_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let (width, height) = (900u32, 1000u32);
+    let wall = Arc::new(upright_card(5.0, -10.0, 10.0, -6.0));
+    let blocker = Arc::new(upright_card(0.6, 0.1, 0.6, 0.0));
+    let mut scene = foggy_room(width, 0.0, 0.0, 0.1, true, None);
+    scene.w = width as f32;
+    scene.h = height as f32;
+    for draw in &mut scene.draws {
+        draw.material.unlit = false;
+        draw.material.roughness = 0.2;
+        draw.material.color = [0.6, 0.6, 0.6, 1.0];
+    }
+    scene.gtao = Some(Gtao::default());
+    scene.ssr = Some(crate::host::gui::mesh::Ssr::default());
+    scene.temporal = true;
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, width, height) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &wall);
+        gpu.upload_mesh(2, &blocker);
+        gpu.upload_mesh(3, &wall);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for scale in [1.0f32, 2.0 / 3.0, 0.5] {
+            let frame = [Op::Scene(Arc::new(Scene {
+                temporal_scale: scale,
+                ..scene.clone()
+            }))];
+            for _ in 0..4 {
+                gpu.paint(&frame, &mut renderer).expect("painted");
+                gpu.read_pixels();
+            }
+            let rounds = 10;
+            let start = std::time::Instant::now();
+            for _ in 0..rounds {
+                gpu.paint(&frame, &mut renderer).expect("painted");
+                std::hint::black_box(gpu.read_pixels());
+            }
+            let wall_ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(rounds);
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!(
+                "scale {scale:.2}: shadow passes {:.0} us, colour pass {:.0} us, frame {wall_ms:.2} ms",
+                newest.shadow_us, newest.scene_us
+            ));
+        }
+        eprintln!("UPSCALE COST {name}: {}", report.join("; "));
     }
 }
