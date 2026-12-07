@@ -3172,6 +3172,19 @@ fn scene_spec(
     // `true` for the defaults): a thin lens's blur of what lies off its focus (ADR-902,
     // `mesh::DepthOfField`); none without it. Refused when malformed
     let depth_of_field = depth_of_field_spec(heap, num, get(map, "depth-of-field"))?;
+    // `:motion-blur {:shutter s}` (or `true` for a 180° shutter, 0.5): what moves smeared along
+    // its motion over that share of the frame's time (ADR-903, `mesh::MotionBlur`); none without
+    // it. Refused when malformed
+    let motion_blur = settings_map(
+        heap,
+        num,
+        get(map, "motion-blur"),
+        "motion-blur",
+        &[("shutter", 0.0, 1.0)],
+        [crate::host::gui::mesh::MotionBlur::default().shutter],
+        "{:shutter s}",
+    )?
+    .map(|[shutter]| crate::host::gui::mesh::MotionBlur { shutter });
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3419,6 +3432,7 @@ fn scene_spec(
         ssgi,
         fog,
         depth_of_field,
+        motion_blur,
         keep_off,
         emitters,
         background,
@@ -4917,7 +4931,8 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
 /// `(%gui-windows)` — the ids of the open windows, oldest first.
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
 /// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887),
-/// `:environment` (ADR-895), `:depth-of-field` (ADR-902), and `:scenes` timed.
+/// `:environment` (ADR-895), `:depth-of-field` (ADR-902), `:motion-blur` (ADR-903), and `:scenes`
+/// timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -4941,6 +4956,10 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
             (
                 value::kw("depth-of-field"),
                 Value::float(sample.depth_of_field_us / 1000.0),
+            ),
+            (
+                value::kw("motion-blur"),
+                Value::float(sample.motion_blur_us / 1000.0),
             ),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
@@ -7664,6 +7683,54 @@ mod gui_scene_light_tests {
             (":depth-of-field {:blades 5.5}", ":blades is 0 (round)"),
             (":depth-of-field {:blades 17}", ":blades is a number 0 … 16"),
             (":depth-of-field 2", ":depth-of-field is {:focus"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn motion_blur_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-903: absent, nil or false is none; `true` and `{}` a 180° shutter (0.5 of the
+        // frame); the shutter a share 0 … 1; anything else refused, naming the key and what it
+        // takes
+        use crate::host::gui::mesh::MotionBlur;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").motion_blur, None);
+        assert_eq!(
+            keyed(":motion-blur nil").expect("a scene").motion_blur,
+            None
+        );
+        assert_eq!(
+            keyed(":motion-blur false").expect("a scene").motion_blur,
+            None
+        );
+        assert_eq!(
+            keyed(":motion-blur true").expect("a scene").motion_blur,
+            Some(MotionBlur { shutter: 0.5 })
+        );
+        assert_eq!(
+            keyed(":motion-blur {}").expect("a scene").motion_blur,
+            Some(MotionBlur::default())
+        );
+        assert_eq!(
+            keyed(":motion-blur {:shutter 1}")
+                .expect("a scene")
+                .motion_blur,
+            Some(MotionBlur { shutter: 1.0 })
+        );
+        for (malformed, says) in [
+            (
+                ":motion-blur {:angle 180}",
+                "has no :angle; it takes :shutter",
+            ),
+            (":motion-blur {:shutter 1.5}", ":shutter is a number 0 … 1"),
+            (":motion-blur {:shutter -0.1}", ":shutter is a number 0 … 1"),
+            (
+                ":motion-blur {:shutter :open}",
+                ":shutter is a number 0 … 1",
+            ),
+            (":motion-blur 0.5", ":motion-blur is {:shutter s} or true"),
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");

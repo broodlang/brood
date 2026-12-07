@@ -4017,3 +4017,24 @@ painter); the handoff's State is 2026-12-07's. The checker's widened-union give-
 measured: 17 distinct unions behind 524 reports, all data tables written as vector literals
 (`handoff.md` item 1). Ran: the gcstress loop above, the file under stress, armed and unarmed,
 `doc_refs`.
+
+2026-12-07. **Motion blur (ADR-903).** `:motion-blur {:shutter s}` (0 … 1, the share of the frame
+the shutter is open; `true` is 0.5, a 180° shutter) smears what moves along its motion: a tile-based
+gather after McGuire et al. 2012 weighed as Jimenez's 2014 (`gpu/motion_blur.rs`: each pixel's half
+streak from the colour pass's motion target, the longest in 32 × 32 tiles, the longest of the 3 × 3
+round each, then taps along it counted where the nearer one's streak reaches, summed over the taps'
+count with the pixel's own light filling the rest). It runs on the seen light at the picture's size
+after the depth of field and before the bloom, local exposure and finish, so it works drawn smaller
+under `:temporal {:scale s}`. The motion target was `:temporal`'s alone; a scene with the key draws
+it without `:temporal` too (`SceneMotion::resolving` false: no jitter, turns or resolve). A frame in
+which nothing moved skips the passes and is the key-less picture to the byte; one in which something
+moved is finished one sample a pixel, so a still edge there can differ by up to 20 levels (measured).
+A card moving 12 px a frame with the shutter open rises over 9.54 … 9.65 columns (a box of 12: 9.6),
+keeping its row's light within 0.1 %; a camera pan blurs a near and a far card by their own motions;
+a still card before a moving wall stays sharp to the byte. The first cut (bilinear tap reads, a soft
+end a tap's spacing wide) fell 6 % short; reading each tap where its motion is read and ending a
+streak over a pixel fixed it. 1.67 ms at 1080p on the RTX 5060 with every pixel moving, and the
+motion target costs the colour pass 1.6 ms more without `:temporal`. Not in the path tracer. Ran:
+the five GPU tests, the cost, shader and parse tests (seven guards sabotaged, each seen red), CI's
+renderer step in its two halves, clippy on the lib with `gui-gpu`, `make check-desktop`,
+`scripts/banned-names.sh`. Not run: the full suites (CI).

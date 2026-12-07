@@ -561,7 +561,9 @@ pub(super) fn occlusion_turns(frame: u32) -> [f32; 2] {
 
 /// What a scene's camera did, for its uniform (`SceneU::previous_view_proj`, `previous_eye`,
 /// `temporal`): last frame's camera (this frame's on its first), and this frame's jitter and
-/// turn (`jitter`).
+/// turn (`jitter`). Also made for a scene with `:motion-blur` and no `:temporal` (ADR-903), so its
+/// colour pass writes the motion its blur reads: then not `resolving`, with no jitter, turn or
+/// occlusion turns, the picture drawn as without either key.
 pub(super) struct SceneMotion {
     pub(super) previous_view_proj: [f32; 16],
     pub(super) previous_eye: [f32; 3],
@@ -572,6 +574,9 @@ pub(super) struct SceneMotion {
     /// The mip levels its textures are read finer by (`SceneU::temporal.w`): `log2 s` drawn at
     /// s of its picture's size (ADR-901), 0 at full size.
     pub(super) texture_bias: f32,
+    /// Whether the picture is resolved over time (`:temporal`): its jitter, its turns and the
+    /// resolve. False where only the motion is wanted (`:motion-blur` alone, ADR-903).
+    pub(super) resolving: bool,
 }
 
 impl SceneMotion {
@@ -591,6 +596,24 @@ pub(super) struct DrawnFrame {
     pub(super) palette_floats: Vec<f32>,
     pub(super) morph_offsets: Vec<u8>,
     pub(super) draws: Vec<DrawnDraw>,
+}
+
+impl DrawnFrame {
+    /// Whether `now` drew everything where this frame did (ADR-903): the same camera, the same
+    /// palettes and morph offsets, and the same draws in the same order with the same meshes,
+    /// models, palettes and morphs; so no fragment of `now` moved since this one.
+    pub(super) fn same_place(&self, now: &DrawnFrame) -> bool {
+        self.view_proj == now.view_proj
+            && self.palette_floats == now.palette_floats
+            && self.morph_offsets == now.morph_offsets
+            && self.draws.len() == now.draws.len()
+            && self.draws.iter().zip(&now.draws).all(|(then, here)| {
+                then.mesh == here.mesh
+                    && then.model == here.model
+                    && then.palette == here.palette
+                    && then.morph == here.morph
+            })
+    }
 }
 
 /// One draw of a `DrawnFrame`: its mesh (a draw is known by its place in the order and its mesh),
@@ -1047,6 +1070,7 @@ mod tests {
             turn: 0.0,
             occlusion_turns: [0.0, 0.0],
             texture_bias: 0.0,
+            resolving: true,
         };
         assert_eq!(motion.shift(), [0.25, 0.125]);
         let bytes = draw_motion_bytes(&[1.0; 16], [1, 2, 3, 4]);

@@ -437,6 +437,9 @@ pub(super) struct SceneTarget {
     /// Its depth of field's fields and picture (ADR-902), while it has `:depth-of-field` and the
     /// camera's depth view, at its picture's size.
     depth_of_field: Option<super::depth_of_field::DepthOfFieldTarget>,
+    /// Its motion blur's streaks and picture (ADR-903), while it has `:motion-blur` and its motion
+    /// is drawn, at its picture's size.
+    motion_blur: Option<super::motion_blur::MotionBlurTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -797,6 +800,8 @@ pub(super) struct MeshGpu {
     bloom_passes: Option<super::bloom::BloomPasses>,
     /// The depth of field's passes (ADR-902), made the first frame a scene has the key.
     depth_of_field_pipelines: Option<super::depth_of_field::DepthOfFieldPipelines>,
+    /// The motion blur's passes (ADR-903), made the first frame a scene has the key.
+    motion_blur_pipelines: Option<super::motion_blur::MotionBlurPipelines>,
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
@@ -2131,6 +2136,7 @@ impl MeshGpu {
             local_passes: None,
             bloom_passes: None,
             depth_of_field_pipelines: None,
+            motion_blur_pipelines: None,
             fibre_scene_layout,
             fibre_layers_pipelines,
             fibre_front_pipelines,
@@ -2496,6 +2502,7 @@ impl MeshGpu {
             ssr: None,
             fog: None,
             depth_of_field: None,
+            motion_blur: None,
             local: None,
             bloom: None,
             probes: None,
@@ -2705,6 +2712,10 @@ impl MeshGpu {
             vec![None; watched_places.as_ref().map_or(0, Vec::len)];
         // each scene's motion this frame and what it drew, while it has `:temporal` (ADR-884)
         let mut motions: Vec<Option<super::temporal::SceneMotion>> = Vec::new();
+        // … and whether anything in it moved since last frame (its camera, a draw's model, mesh,
+        // palette or morphs): a still frame of a scene with `:motion-blur` draws no blur and so is
+        // the picture without the key, bit for bit (ADR-903)
+        let mut moved: Vec<bool> = Vec::new();
         let mut drawn_frames: Vec<Option<super::temporal::DrawnFrame>> = Vec::new();
         for scene in scenes {
             // a scene with `:temporal` (ADR-884), in a frame without an accumulated still's
@@ -2712,6 +2723,9 @@ impl MeshGpu {
             // turn by its frame, and last frame's camera (its own on its first)
             let scene_index = plans.len();
             let temporal_now = scene.temporal && scene.accumulate <= 1 && round == 0;
+            // (and with `:motion-blur` alone, its motion without the jitter or the resolve, ADR-903)
+            let moving_now = temporal_now
+                || (scene.motion_blur.is_some() && scene.accumulate <= 1 && round == 0);
             let kept = self
                 .targets
                 .get(scene_index)
@@ -2719,9 +2733,20 @@ impl MeshGpu {
                     target.size == scene.pixel_size() && target.output == outputs[scene_index]
                 })
                 .and_then(|target| target.temporal.as_ref())
-                .filter(|_| temporal_now);
+                .filter(|_| moving_now);
             let last = kept.and_then(|temporal| temporal.drawn.as_ref());
-            let motion = temporal_now.then(|| {
+            let motion = moving_now.then(|| {
+                if !temporal_now {
+                    return super::temporal::SceneMotion {
+                        previous_view_proj: last.map_or(scene.view_proj, |drawn| drawn.view_proj),
+                        previous_eye: last.map_or(scene.eye, |drawn| drawn.eye),
+                        step: [0.0, 0.0],
+                        turn: 0.0,
+                        occlusion_turns: [0.0, 0.0],
+                        texture_bias: 0.0,
+                        resolving: false,
+                    };
+                }
                 let frame = kept.map_or(0, |temporal| temporal.frame);
                 // (drawn smaller, over more phases, ADR-901)
                 let phases =
@@ -2734,6 +2759,7 @@ impl MeshGpu {
                     turn,
                     occlusion_turns: super::temporal::occlusion_turns(frame),
                     texture_bias: drawn_scale(scene, outputs[scene_index]).log2(),
+                    resolving: true,
                 }
             });
             let world = scene.draws.iter().fold(None, |bounds, draw| {
@@ -3217,13 +3243,18 @@ impl MeshGpu {
                 let from = at * DRAW_BYTES as usize + super::temporal::DRAW_MOTION_AT;
                 draw_bytes[from..from + bytes.len()].copy_from_slice(&bytes);
             }
-            drawn_frames.push(motion.as_ref().map(|_| super::temporal::DrawnFrame {
+            let drawn_now = motion.as_ref().map(|_| super::temporal::DrawnFrame {
                 view_proj: scene.view_proj,
                 eye: scene.eye,
                 palette_floats: own_palettes.unwrap_or_default(),
                 morph_offsets: morph_offsets[scene_morph_base as usize * 32..].to_vec(),
                 draws: drawn_draws,
-            }));
+            });
+            moved.push(
+                last.zip(drawn_now.as_ref())
+                    .is_some_and(|(then, now)| !then.same_place(now)),
+            );
+            drawn_frames.push(drawn_now);
             motions.push(motion);
             plans.push(plan);
             pressed_totals.push(pressed_vertices);
@@ -3535,6 +3566,25 @@ impl MeshGpu {
                 }
             } else {
                 target.depth_of_field = None;
+            }
+            // its motion blur's streaks (ADR-903), at its picture's size while it has the key and
+            // its motion is drawn (in a frame of an accumulated still's rounds it is not); the
+            // passes made the first time any scene has it
+            if scene.motion_blur.is_some() && motions[index].is_some() {
+                if target
+                    .motion_blur
+                    .as_ref()
+                    .is_none_or(|blur| blur.size != output)
+                {
+                    target.motion_blur =
+                        Some(super::motion_blur::MotionBlurTarget::new(device, output));
+                }
+                if self.motion_blur_pipelines.is_none() {
+                    self.motion_blur_pipelines =
+                        Some(super::motion_blur::MotionBlurPipelines::new(device));
+                }
+            } else {
+                target.motion_blur = None;
             }
             // its fog's froxels (ADR-900), at its grid's size while it has `:fog`; the passes made
             // the first time any scene has it
@@ -4560,8 +4610,12 @@ impl MeshGpu {
                     },
                     fog,
                     grid,
-                    // (jittered and kept over time with `:temporal`, ADR-884)
-                    motions[index].as_ref().map(|motion| motion.occlusion_turns),
+                    // (jittered and kept over time with `:temporal`, ADR-884; not with
+                    // `:motion-blur` alone, ADR-903)
+                    motions[index]
+                        .as_ref()
+                        .filter(|motion| motion.resolving)
+                        .map(|motion| motion.occlusion_turns),
                 );
             }
             // the fog's integrated grid (ADR-900), or one texel
@@ -5173,10 +5227,11 @@ impl MeshGpu {
             // with `:temporal` (ADR-884): its own seen light by tone-aware weights, resolved into
             // its history and its seen light, which the bloom, the local exposure and the finish
             // pass then read in place of its samples, the fibres and the skin's light in it
+            // (not with `:motion-blur` alone, whose motion is drawn and not resolved, ADR-903)
             let temporal = target
                 .temporal
                 .as_ref()
-                .zip(motions[index].as_ref())
+                .zip(motions[index].as_ref().filter(|motion| motion.resolving))
                 .zip(self.temporal_passes.as_ref())
                 .zip(target.seen.as_ref());
             if let Some((((temporal, motion), passes), seen)) = temporal {
@@ -5273,6 +5328,36 @@ impl MeshGpu {
                     camera_view.resolution,
                     lens,
                     &camera_view.view_proj,
+                    stamps.and_then(|pair| Some(self.timer.as_ref()?.compute_writes(pair))),
+                );
+                resolved = Some(seen);
+            }
+            // its motion blur (ADR-903): the seen light smeared in place along each pixel's motion
+            // over the shutter, after the depth of field (a camera's lens blurs each instant's
+            // picture, which the shutter then sums, as Unreal orders them) and before the bloom,
+            // the local exposure and the finish pass, which reads it one sample a pixel
+            if let (Some(blur), Some(seen), Some(pipelines), Some(settings), Some(temporal)) = (
+                &target.motion_blur,
+                &target.seen,
+                &self.motion_blur_pipelines,
+                &scene.motion_blur,
+                &target.temporal,
+            ) && motions[index].is_some()
+                && moved[index]
+            {
+                let stamps = self
+                    .timer
+                    .as_mut()
+                    .and_then(|timer| timer.motion_blur_stamps(index));
+                blur.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    seen,
+                    &temporal.velocity,
+                    temporal.size,
+                    settings,
                     stamps.and_then(|pair| Some(self.timer.as_ref()?.compute_writes(pair))),
                 );
                 resolved = Some(seen);
@@ -5766,6 +5851,7 @@ pub(super) fn bare_scene() -> Scene {
         ssgi: None,
         fog: None,
         depth_of_field: None,
+        motion_blur: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0; 4],

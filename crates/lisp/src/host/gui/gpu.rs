@@ -66,6 +66,7 @@ mod frame_builder;
 mod frame_dump;
 mod instances;
 mod local_exposure;
+mod motion_blur;
 mod passes;
 mod pipelines;
 mod run_cache;
@@ -985,13 +986,14 @@ impl GpuWindow {
                 && let Some(sample) = crate::host::gui::scene_gpu_times::scene_gpu_times().last()
             {
                 eprintln!(
-                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us depth-of-field={:.0}us scenes={}",
+                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us depth-of-field={:.0}us motion-blur={:.0}us scenes={}",
                     sample.shadow_us,
                     sample.scene_us,
                     sample.contacts_us,
                     sample.fibres_us,
                     sample.environment_us,
                     sample.depth_of_field_us,
+                    sample.motion_blur_us,
                     sample.scenes
                 );
             }

@@ -78,6 +78,7 @@ fn scene() -> Scene {
         ssgi: None,
         fog: None,
         depth_of_field: None,
+        motion_blur: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
@@ -8592,5 +8593,537 @@ fn depth_of_field_cost_on_the_gpu() {
             ));
         }
         eprintln!("DEPTH OF FIELD COST {name}: {}", report.join("; "));
+    }
+}
+
+/// ADR-903: how many frames the motion blur tests draw before they measure the last.
+const BLUR_FRAMES: usize = 10;
+
+/// ADR-903: frames through `lens_camera` over black, `LENS_SIDE` square: frame k draws `draws(k)`
+/// (each a mesh handle, its material and its shift along x) with the camera moved `pan × k` metres
+/// along x, with `blur`, and `:temporal {:scale s}` for `temporal` `Some(s)`.
+fn blur_frames(
+    draws: &dyn Fn(usize) -> Vec<(u32, Material, f32)>,
+    pan: f32,
+    blur: Option<crate::host::gui::mesh::MotionBlur>,
+    temporal: Option<f32>,
+) -> Vec<Scene> {
+    (0..BLUR_FRAMES)
+        .map(|frame| {
+            let mut scene = lens_scene(&[], None);
+            scene.view_proj[12] = -LENS_SCALE * pan * frame as f32;
+            scene.draws = draws(frame)
+                .into_iter()
+                .map(|(mesh, material, shift)| flat_draw(mesh, material, shift))
+                .collect();
+            scene.motion_blur = blur;
+            scene.temporal = temporal.is_some();
+            scene.temporal_scale = temporal.unwrap_or(1.0);
+            scene
+        })
+        .collect()
+}
+
+/// Each column's light in green (`grey_light` of its byte) averaged over `rows` of a `LENS_SIDE`
+/// picture.
+fn blur_row(pixels: &[u8], rows: std::ops::Range<usize>) -> Vec<f32> {
+    let side = LENS_SIDE as usize;
+    let count = rows.len() as f32;
+    (0..side)
+        .map(|column| {
+            rows.clone()
+                .map(|row| grey_light(i32::from(pixels[(row * side + column) * 3 + 1])))
+                .sum::<f32>()
+                / count
+        })
+        .collect()
+}
+
+/// A card's two edges in a `profile` over a floor `low` with a plateau `high`: the columns its
+/// rising edge takes from a tenth of the way to nine tenths and where it crosses half, then the
+/// same for its falling edge (the first rising and last falling crossing of each level).
+fn card_edges(profile: &[f32], low: f32, high: f32) -> [(f32, f32); 2] {
+    let at = |share: f32, rising: bool| {
+        let level = low + share * (high - low);
+        let mut found = Vec::new();
+        for column in 1..profile.len() {
+            let (before, after) = (profile[column - 1], profile[column]);
+            let crosses = if rising {
+                before < level && after >= level
+            } else {
+                before >= level && after < level
+            };
+            if crosses {
+                found.push(column as f32 - 1.0 + (level - before) / (after - before) + 0.5);
+            }
+        }
+        if rising {
+            found.first().copied().unwrap_or(f32::NAN)
+        } else {
+            found.last().copied().unwrap_or(f32::NAN)
+        }
+    };
+    [
+        (at(0.9, true) - at(0.1, true), at(0.5, true)),
+        (at(0.1, false) - at(0.9, false), at(0.5, false)),
+    ]
+}
+
+/// The largest byte by which two pictures differ.
+fn largest_difference(picture: &[u8], other: &[u8]) -> i32 {
+    picture
+        .iter()
+        .zip(other)
+        .map(|(one, two)| (i32::from(*one) - i32::from(*two)).abs())
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_still_scene_with_motion_blur_draws_as_without_it_on_the_gpu() {
+    // ADR-903: a still scene (cards at three distances, still camera) drawn ten frames with
+    // `:motion-blur {:shutter 1}` is the picture without it, bit for bit: without `:temporal`
+    // (its motion then drawn for the key alone, no jitter, no turns; the pass skipped, nothing
+    // having moved) and with it at scale 1 and ½. Where a small card moves at the top of the
+    // picture, the still cards below it are left as they were by the gather, but the frame is
+    // finished from its seen light one sample a pixel (as under `:temporal`): their edges
+    // between pixels, their samples' mean toned rather than each sample, differ from the picture
+    // without the key by up to 22 levels (measured; nothing else does)
+    use crate::host::gui::mesh::MotionBlur;
+    let meshes = [
+        (1, Arc::new(card_across(-0.6, 0.2, -0.4, 0.4, -2.0))),
+        (2, Arc::new(card_across(-4.0, 1.0, -4.0, 1.0, -8.0))),
+        (3, Arc::new(card_across(-0.1, 0.3, -0.3, 0.1, -1.0))),
+        (4, Arc::new(card_across(-0.1, 0.1, 0.55, 0.62, -2.0))),
+    ];
+    let meshes: Vec<(u32, &Arc<Mesh>)> = meshes.iter().map(|(id, mesh)| (*id, mesh)).collect();
+    let still = |_: usize| {
+        vec![
+            (2, lens_card([0.4, 0.3, 0.2]), 0.0),
+            (1, lens_card([0.1, 0.5, 0.3]), 0.0),
+            (3, lens_card([0.6, 0.6, 0.6]), 0.0),
+        ]
+    };
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for temporal in [None, Some(1.0), Some(0.5)] {
+        let without = drawn_on_every_gpu(
+            LENS_SIDE,
+            &meshes,
+            &blur_frames(&still, 0.0, None, temporal),
+        );
+        let with = drawn_on_every_gpu(
+            LENS_SIDE,
+            &meshes,
+            &blur_frames(&still, 0.0, Some(MotionBlur { shutter: 1.0 }), temporal),
+        );
+        for ((name, plain), (_, blurred)) in without.iter().zip(&with) {
+            let (plain, blurred) = (&plain[BLUR_FRAMES - 1], &blurred[BLUR_FRAMES - 1]);
+            let largest = largest_difference(plain, blurred);
+            let drawn = plain.iter().filter(|byte| **byte > 20).count();
+            eprintln!(
+                "{name}: temporal {temporal:?}: still with :motion-blur against without, {largest} at most ({drawn} bytes drawn)"
+            );
+            if drawn < 1000 || largest > 0 {
+                failures.push(format!(
+                    "{name}: temporal {temporal:?}: {largest} at most, {drawn} bytes drawn"
+                ));
+            }
+            checked += 1;
+        }
+    }
+    let elsewhere = |frame: usize| {
+        let mut draws = still(frame);
+        draws.push((
+            4,
+            lens_card([0.5, 0.5, 0.5]),
+            0.03125 * (frame as f32 - (BLUR_FRAMES - 1) as f32),
+        ));
+        draws
+    };
+    let without = drawn_on_every_gpu(
+        LENS_SIDE,
+        &meshes,
+        &blur_frames(&elsewhere, 0.0, None, None),
+    );
+    let with = drawn_on_every_gpu(
+        LENS_SIDE,
+        &meshes,
+        &blur_frames(&elsewhere, 0.0, Some(MotionBlur { shutter: 1.0 }), None),
+    );
+    for ((name, plain), (_, blurred)) in without.iter().zip(&with) {
+        let (plain, blurred) = (&plain[BLUR_FRAMES - 1], &blurred[BLUR_FRAMES - 1]);
+        // (below the moving card's rows, 9 … 22, and its tiles' reach)
+        let below = 64 * LENS_SIDE as usize * 3;
+        let largest = largest_difference(&plain[below..], &blurred[below..]);
+        let moved = largest_difference(&plain[..below], &blurred[..below]);
+        eprintln!(
+            "{name}: a card moving above: the still cards below differ from the picture without the key by {largest} at most (the moving card's rows by {moved})"
+        );
+        if largest > 24 || moved < 20 {
+            failures.push(format!(
+                "{name}: a card moving above: the still cards differ by {largest}, its rows by {moved}"
+            ));
+        }
+        checked += 1;
+    }
+    eprintln!("checked {checked} case(s) on the GPU(s)");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_card_moving_sideways_smears_by_the_shutter_times_its_motion_and_keeps_its_light_on_the_gpu() {
+    // ADR-903: a grey card 64 px wide 2 m off (192 px a metre), moving 12 px a frame to the right
+    // over black. With the shutter open s of the frame each edge is a ramp 12 s columns long
+    // centred where the edge is now: from a tenth to nine tenths over 0.8 × 12 s columns (the
+    // picture without the key: about one), its middle where the bare edge is, the row's light
+    // kept. With `:temporal` at scale 1 and ½ too (the motion then drawn at half size)
+    use crate::host::gui::mesh::MotionBlur;
+    let meshes = [(
+        1,
+        Arc::new(card_across(-1.0 / 6.0, 1.0 / 6.0, -0.5, 0.5, -2.0)),
+    )];
+    let meshes: Vec<(u32, &Arc<Mesh>)> = meshes.iter().map(|(id, mesh)| (*id, mesh)).collect();
+    let step = 12.0 / 192.0;
+    let moving = move |frame: usize| {
+        vec![(
+            1,
+            lens_card([0.3, 0.3, 0.3]),
+            step * (frame as f32 - (BLUR_FRAMES - 1) as f32),
+        )]
+    };
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (shutter, temporal) in [
+        (1.0f32, None),
+        (0.5, None),
+        (1.0, Some(1.0f32)),
+        (1.0, Some(0.5)),
+    ] {
+        let mut scenes = blur_frames(&moving, 0.0, Some(MotionBlur { shutter }), temporal);
+        scenes.push(
+            blur_frames(&moving, 0.0, None, None)
+                .pop()
+                .expect("a frame"),
+        );
+        for (name, pictures) in drawn_on_every_gpu(LENS_SIDE, &meshes, &scenes) {
+            let rows = 120..136;
+            let blurred = blur_row(&pictures[BLUR_FRAMES - 1], rows.clone());
+            let plain = blur_row(&pictures[BLUR_FRAMES], rows);
+            let high = plain[118..138].iter().sum::<f32>() / 20.0;
+            let [
+                (plain_left, plain_left_middle),
+                (plain_right, plain_right_middle),
+            ] = card_edges(&plain, 0.0, high);
+            let [(left, left_middle), (right, right_middle)] = card_edges(&blurred, 0.0, high);
+            let light = blurred.iter().sum::<f32>() / plain.iter().sum::<f32>();
+            let wanted = 0.8 * 12.0 * shutter;
+            let slack = if temporal.is_some() { 2.5 } else { 1.5 };
+            eprintln!(
+                "{name}: shutter {shutter}, temporal {temporal:?}: edges rise over {left:.2} and {right:.2} columns (wanted {wanted:.2}; {plain_left:.2} and {plain_right:.2} bare), their middles at {left_middle:.2} and {right_middle:.2} ({plain_left_middle:.2} and {plain_right_middle:.2} bare), light {light:.4} of the bare row's"
+            );
+            if plain_left > 2.0 || plain_right > 2.0 {
+                failures.push(format!("{name}: the bare card's edges are not sharp"));
+            }
+            if !((left - wanted).abs() <= slack && (right - wanted).abs() <= slack) {
+                failures.push(format!(
+                    "{name}: shutter {shutter}, temporal {temporal:?}: edges over {left:.2} and {right:.2}, not {wanted:.2}"
+                ));
+            }
+            if !((left_middle - plain_left_middle).abs() <= 1.0
+                && (right_middle - plain_right_middle).abs() <= 1.0)
+            {
+                failures.push(format!(
+                    "{name}: shutter {shutter}, temporal {temporal:?}: the streak's middles {left_middle:.2} and {right_middle:.2} moved from {plain_left_middle:.2} and {plain_right_middle:.2}"
+                ));
+            }
+            if (light - 1.0).abs() > 0.03 {
+                failures.push(format!(
+                    "{name}: shutter {shutter}, temporal {temporal:?}: the row keeps {light:.4} of its light"
+                ));
+            }
+            checked += 1;
+        }
+    }
+    eprintln!("checked {checked} case(s) on the GPU(s)");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_still_card_before_a_moving_wall_stays_sharp_and_the_wall_blurs_behind_it_on_the_gpu() {
+    // ADR-903: a wall of green stripes 8 px wide and 8 apart 4 m off (96 px a metre), moving 12 px
+    // a frame, behind a still grey card a metre off covering the left half (its edge at column
+    // 128). With `:motion-blur {:shutter 1}` the card's columns are as without the key (the
+    // wall's streaks behind it never come through it), while the wall's stripes beside it are
+    // smeared 12 columns, their contrast less than half the bare wall's
+    use crate::host::gui::mesh::MotionBlur;
+    let stripe = 8.0 / 96.0;
+    let mut meshes = vec![(1, Arc::new(card_across(-2.0, 0.0, -2.0, 2.0, -1.0)))];
+    for index in 0..40 {
+        let left = -4.0 + 2.0 * stripe * index as f32;
+        meshes.push((
+            10 + index,
+            Arc::new(card_across(left, left + stripe, -2.0, 2.0, -4.0)),
+        ));
+    }
+    meshes.push((2, Arc::new(card_across(-6.0, 6.0, -2.0, 2.0, -4.01))));
+    let meshes_ref: Vec<(u32, &Arc<Mesh>)> = meshes.iter().map(|(id, mesh)| (*id, mesh)).collect();
+    let step = 12.0 / 96.0;
+    let scene = move |frame: usize| {
+        let shift = step * (frame as f32 - (BLUR_FRAMES - 1) as f32);
+        let mut draws = vec![
+            (1, lens_card([0.2, 0.2, 0.2]), 0.0),
+            (2, lens_card([0.05, 0.05, 0.05]), shift),
+        ];
+        draws.extend((0..40).map(|index| (10 + index, lens_card([0.5, 0.5, 0.5]), shift)));
+        draws
+    };
+    let mut scenes = blur_frames(&scene, 0.0, Some(MotionBlur { shutter: 1.0 }), None);
+    scenes.push(blur_frames(&scene, 0.0, None, None).pop().expect("a frame"));
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(LENS_SIDE, &meshes_ref, &scenes) {
+        let (blurred, plain) = (&pictures[BLUR_FRAMES - 1], &pictures[BLUR_FRAMES]);
+        let side = LENS_SIDE as usize;
+        // the card's columns, to its edge, against the bare picture's, byte by byte
+        let mut largest = 0;
+        for row in 100..156 {
+            for column in 96..128 {
+                for channel in 0..3 {
+                    let at = (row * side + column) * 3 + channel;
+                    largest = largest.max((i32::from(blurred[at]) - i32::from(plain[at])).abs());
+                }
+            }
+        }
+        let contrast = |picture: &[u8]| {
+            let row = blur_row(picture, 120..136);
+            let wall = &row[150..240];
+            wall.iter().copied().fold(f32::MIN, f32::max)
+                - wall.iter().copied().fold(f32::MAX, f32::min)
+        };
+        let (wall_blurred, wall_plain) = (contrast(blurred), contrast(plain));
+        eprintln!(
+            "{name}: the still card's columns differ from the bare picture's by {largest} at most; the wall's stripes' contrast {wall_blurred:.3} against {wall_plain:.3} bare"
+        );
+        if largest > 2 {
+            failures.push(format!(
+                "{name}: the still card's columns differ by {largest} from the bare picture"
+            ));
+        }
+        if !(wall_plain > 0.2 && wall_blurred < 0.5 * wall_plain) {
+            failures.push(format!(
+                "{name}: the wall's contrast {wall_blurred:.3} against {wall_plain:.3} bare"
+            ));
+        }
+        checked += 1;
+    }
+    eprintln!("checked {checked} GPU(s)");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_card_moving_over_a_still_wall_blurs_over_it_with_no_hard_silhouette_on_the_gpu() {
+    // ADR-903: a green card 2 m off moving 12 px a frame to the right over a still dim wall 4 m
+    // off. With `:motion-blur {:shutter 1}` the card's light spreads over the wall past its edge
+    // (a quarter of the way three columns past it), its steepest step a column a small share of
+    // the contrast (the bare edge's is most of it), the wall far from it as without the key, the
+    // row's light kept
+    use crate::host::gui::mesh::MotionBlur;
+    let meshes = [
+        (
+            1,
+            Arc::new(card_across(-1.0 / 6.0, 1.0 / 6.0, -0.5, 0.5, -2.0)),
+        ),
+        (2, Arc::new(card_across(-6.0, 6.0, -3.0, 3.0, -4.0))),
+    ];
+    let meshes: Vec<(u32, &Arc<Mesh>)> = meshes.iter().map(|(id, mesh)| (*id, mesh)).collect();
+    let step = 12.0 / 192.0;
+    let scene = move |frame: usize| {
+        vec![
+            (2, lens_card([0.08, 0.08, 0.08]), 0.0),
+            (
+                1,
+                lens_card([0.4, 0.4, 0.4]),
+                step * (frame as f32 - (BLUR_FRAMES - 1) as f32),
+            ),
+        ]
+    };
+    let mut scenes = blur_frames(&scene, 0.0, Some(MotionBlur { shutter: 1.0 }), None);
+    scenes.push(blur_frames(&scene, 0.0, None, None).pop().expect("a frame"));
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(LENS_SIDE, &meshes, &scenes) {
+        let rows = 120..136;
+        let blurred = blur_row(&pictures[BLUR_FRAMES - 1], rows.clone());
+        let plain = blur_row(&pictures[BLUR_FRAMES], rows);
+        let low = plain[20..40].iter().sum::<f32>() / 20.0;
+        let high = plain[118..138].iter().sum::<f32>() / 20.0;
+        let contrast = high - low;
+        let [_, (_, plain_right_middle)] = card_edges(&plain, low, high);
+        let edge = plain_right_middle.round() as usize;
+        let steepest = |profile: &[f32]| {
+            (edge - 12..edge + 12)
+                .map(|column| (profile[column + 1] - profile[column]).abs())
+                .fold(0.0f32, f32::max)
+                / contrast
+        };
+        let (step_blurred, step_plain) = (steepest(&blurred), steepest(&plain));
+        let past = (blurred[edge + 3] - low) / contrast;
+        let far = (0..20)
+            .chain(236..256)
+            .map(|column| (blurred[column] - plain[column]).abs())
+            .fold(0.0f32, f32::max);
+        let light = blurred.iter().sum::<f32>() / plain.iter().sum::<f32>();
+        eprintln!(
+            "{name}: across the moving card's right edge (column {edge}) its steepest step a column {step_blurred:.3} of the contrast ({step_plain:.3} bare); three columns past it {past:.3} of the way to the card; far off it differs by {far:.5}; light {light:.4} of the bare row's"
+        );
+        if step_plain < 0.6 || step_blurred > 0.2 {
+            failures.push(format!(
+                "{name}: steepest step {step_blurred:.3} ({step_plain:.3} bare)"
+            ));
+        }
+        if !(0.15..0.4).contains(&past) {
+            failures.push(format!(
+                "{name}: three columns past the edge {past:.3} of the way to the card"
+            ));
+        }
+        if far > 1e-3 || (light - 1.0).abs() > 0.03 {
+            failures.push(format!(
+                "{name}: far off {far:.5}, light {light:.4} of the bare row's"
+            ));
+        }
+        checked += 1;
+    }
+    eprintln!("checked {checked} GPU(s)");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_panning_camera_blurs_the_whole_picture_by_its_motion_on_the_gpu() {
+    // ADR-903: the camera panning 0.125 m a frame to the right over still cards: one 2 m off
+    // (moving 24 px a frame to the left on the picture) above the middle, one 4 m off (12 px a
+    // frame) below it. With `:motion-blur {:shutter 1}` each edge is a ramp as long as its own
+    // card's motion: from a tenth to nine tenths over 19.2 and 9.6 columns
+    use crate::host::gui::mesh::MotionBlur;
+    let pan = 0.125f32;
+    let travelled = pan * (BLUR_FRAMES - 1) as f32;
+    let meshes = [
+        (
+            1,
+            Arc::new(card_across(
+                travelled - 1.0 / 6.0,
+                travelled + 1.0 / 6.0,
+                0.1,
+                0.5,
+                -2.0,
+            )),
+        ),
+        (
+            2,
+            Arc::new(card_across(
+                travelled - 1.0 / 3.0,
+                travelled + 1.0 / 3.0,
+                -1.6,
+                -0.4,
+                -4.0,
+            )),
+        ),
+    ];
+    let meshes: Vec<(u32, &Arc<Mesh>)> = meshes.iter().map(|(id, mesh)| (*id, mesh)).collect();
+    let scene = |_: usize| {
+        vec![
+            (1, lens_card([0.3, 0.3, 0.3]), 0.0),
+            (2, lens_card([0.3, 0.3, 0.3]), 0.0),
+        ]
+    };
+    let mut scenes = blur_frames(&scene, pan, Some(MotionBlur { shutter: 1.0 }), None);
+    scenes.push(blur_frames(&scene, pan, None, None).pop().expect("a frame"));
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(LENS_SIDE, &meshes, &scenes) {
+        for (what, rows, wanted) in [
+            ("the near card", 70..86, 0.8 * 24.0f32),
+            ("the far card", 180..196, 0.8 * 12.0),
+        ] {
+            let blurred = blur_row(&pictures[BLUR_FRAMES - 1], rows.clone());
+            let plain = blur_row(&pictures[BLUR_FRAMES], rows);
+            let high = plain[124..132].iter().sum::<f32>() / 8.0;
+            let [(left, _), (right, _)] = card_edges(&blurred, 0.0, high);
+            let [(plain_left, _), (plain_right, _)] = card_edges(&plain, 0.0, high);
+            eprintln!(
+                "{name}: {what}: edges rise over {left:.2} and {right:.2} columns (wanted {wanted:.2}; {plain_left:.2} and {plain_right:.2} bare)"
+            );
+            if plain_left > 2.0
+                || plain_right > 2.0
+                || (left - wanted).abs() > 2.0
+                || (right - wanted).abs() > 2.0
+            {
+                failures.push(format!(
+                    "{name}: {what}: edges over {left:.2} and {right:.2}, not {wanted:.2}"
+                ));
+            }
+        }
+        checked += 1;
+    }
+    eprintln!("checked {checked} GPU(s)");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn motion_blur_cost_on_the_gpu() {
+    // ADR-903: the motion blur's passes timed by the card at 1920 × 1080, the camera panning so
+    // every pixel moves (the gather's widest case), near and far cards and a wall; and the colour
+    // pass beside them; printed, not held to a number
+    use crate::host::gui::mesh::MotionBlur;
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let (width, height) = (1920u32, 1080u32);
+    let meshes = [
+        (1, Arc::new(card_across(-1.0, 1.0, -1.0, 1.0, -2.0))),
+        (2, Arc::new(card_across(-20.0, 20.0, -20.0, 20.0, -8.0))),
+        (3, Arc::new(card_across(-0.4, 0.0, -2.0, 2.0, -1.0))),
+    ];
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, width, height) else {
+            continue;
+        };
+        for (handle, mesh) in &meshes {
+            gpu.upload_mesh(*handle, mesh);
+        }
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, blur) in [
+            ("without", None),
+            ("with :motion-blur", Some(MotionBlur { shutter: 1.0 })),
+        ] {
+            for frame in 0..6 {
+                let mut scene = lens_scene(
+                    &[
+                        (2, lens_card([0.2, 0.2, 0.2])),
+                        (1, lens_card([0.4, 0.4, 0.4])),
+                        (3, lens_card([0.6, 0.6, 0.6])),
+                    ],
+                    None,
+                );
+                scene.w = width as f32;
+                scene.h = height as f32;
+                scene.view_proj[12] = -LENS_SCALE * 0.05 * frame as f32;
+                scene.motion_blur = blur;
+                gpu.paint(&[Op::Scene(Arc::new(scene))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!(
+                "{label}: motion blur {:.0} us, colour {:.0} us, shadow {:.0} us",
+                newest.motion_blur_us, newest.scene_us, newest.shadow_us
+            ));
+        }
+        eprintln!("MOTION BLUR COST {name}: {}", report.join("; "));
     }
 }
