@@ -1691,6 +1691,120 @@ fn depth_of_field_spec(
     Ok(Some(lens))
 }
 
+/// Whether `given` is a map that names `key`.
+fn names_key(heap: &Heap, given: Option<Value>, key: &str) -> bool {
+    match given {
+        Some(Value::Map(settings)) => heap.map_entries(settings).into_iter().any(|(item_key, _)| {
+            matches!(item_key, Value::Keyword(symbol) if value::symbol_name_ref(symbol) == key)
+        }),
+        _ => false,
+    }
+}
+
+/// A scene's `:physical-camera {:iso n :shutter seconds :aperture f-number :frame-rate f}` read (ADR-904,
+/// `mesh::PhysicalCamera`): absent, nil or false is none; `true` and `{}` the defaults; `:iso` 1 … 1 000 000,
+/// `:shutter` seconds 0.000001 … 3600, `:aperture` an f-number 0.7 … 64 (`:depth-of-field`'s
+/// range), `:frame-rate` 1 … 1000. Its lens is shared, so with `depth_of_field` and `motion_blur`
+/// (each read, and the value it was read from) it returns all three agreed: the aperture given by
+/// either key is both's (each's default where neither gives it), and the shutter given as a time
+/// here or as a share of the frame by `:motion-blur` is both's (`time × frame rate`). Refused
+/// (`Err`) when malformed, when the two keys give one value two ways, or when the shutter is open
+/// longer than a frame while `:motion-blur` is on: the lens read wrongly would expose or blur the
+/// picture wrongly without a word.
+#[allow(clippy::type_complexity)]
+fn physical_camera_spec(
+    heap: &Heap,
+    num: &dyn Fn(Value) -> f32,
+    given: Option<Value>,
+    (depth_of_field, depth_of_field_given): (
+        Option<crate::host::gui::mesh::DepthOfField>,
+        Option<Value>,
+    ),
+    (motion_blur, motion_blur_given): (Option<crate::host::gui::mesh::MotionBlur>, Option<Value>),
+) -> Result<
+    (
+        Option<crate::host::gui::mesh::PhysicalCamera>,
+        Option<crate::host::gui::mesh::DepthOfField>,
+        Option<crate::host::gui::mesh::MotionBlur>,
+    ),
+    String,
+> {
+    use crate::host::gui::mesh::PhysicalCamera;
+    let defaults = PhysicalCamera::default();
+    let Some([iso, shutter, aperture, frame_rate]) = settings_map(
+        heap,
+        num,
+        given,
+        "physical-camera",
+        &[
+            ("iso", 1.0, 1_000_000.0),
+            ("shutter", 0.000_001, 3600.0),
+            ("aperture", 0.7, 64.0),
+            ("frame-rate", 1.0, 1000.0),
+        ],
+        [
+            defaults.iso,
+            defaults.shutter,
+            defaults.aperture,
+            defaults.frame_rate,
+        ],
+        "{:iso n :shutter seconds :aperture f-number :frame-rate f}",
+    )?
+    else {
+        return Ok((None, depth_of_field, motion_blur));
+    };
+    let mut camera = PhysicalCamera {
+        iso,
+        shutter,
+        aperture,
+        frame_rate,
+    };
+    // the aperture: the camera's where it gives one, else `:depth-of-field`'s where that does
+    let camera_aperture = names_key(heap, given, "aperture");
+    let mut depth_of_field = depth_of_field;
+    if let Some(lens) = depth_of_field.as_mut() {
+        if names_key(heap, depth_of_field_given, "aperture") {
+            if camera_aperture && (lens.aperture - camera.aperture).abs() > 1e-4 {
+                return Err(format!(
+                    ":physical-camera's :aperture {} and :depth-of-field's {} are one lens's; give it once",
+                    camera.aperture, lens.aperture
+                ));
+            }
+            camera.aperture = lens.aperture;
+        } else {
+            lens.aperture = camera.aperture;
+        }
+    }
+    // the shutter: the camera's time where it gives one, else `:motion-blur`'s share where that
+    // gives one (its time the share over the frame rate)
+    let camera_shutter = names_key(heap, given, "shutter");
+    let mut motion_blur = motion_blur;
+    if let Some(blur) = motion_blur.as_mut() {
+        if names_key(heap, motion_blur_given, "shutter") {
+            if camera_shutter && (blur.shutter - camera.shutter_share()).abs() > 1e-3 {
+                return Err(format!(
+                    ":physical-camera's :shutter {} s at {} frames a second is {} of a frame, and \
+                     :motion-blur's :shutter {}: one shutter; give it once",
+                    camera.shutter,
+                    camera.frame_rate,
+                    camera.shutter_share(),
+                    blur.shutter
+                ));
+            }
+            camera.shutter = blur.shutter / camera.frame_rate;
+        } else if camera.shutter_share() > 1.0 + 1e-4 {
+            return Err(format!(
+                ":physical-camera's :shutter {} s is open longer than a frame at {} frames a second, \
+                 which :motion-blur cannot draw",
+                camera.shutter, camera.frame_rate
+            ));
+        } else {
+            blur.shutter = camera.shutter_share().min(1.0);
+        }
+    }
+    Ok((Some(camera), depth_of_field, motion_blur))
+}
+
 /// A scene's `:fog {:density d :albedo [r g b] :anisotropy g :height metres :falloff f
 /// :emission [r g b]}` read (ADR-900, `mesh::Fog`): absent, nil or false is none; `true` and `{}`
 /// the light haze of `Fog::default`; each key in its range, the colours three numbers each.
@@ -3185,6 +3299,17 @@ fn scene_spec(
         "{:shutter s}",
     )?
     .map(|[shutter]| crate::host::gui::mesh::MotionBlur { shutter });
+    // `:physical-camera {:iso n :shutter seconds :aperture f-number :frame-rate f}` (or `true` for the
+    // defaults): the light exposed as that camera exposes it (ADR-904, `mesh::PhysicalCamera`), its
+    // aperture `:depth-of-field`'s and its shutter `:motion-blur`'s; none without it. Refused when
+    // malformed or when the two keys give the lens two values
+    let (physical_camera, depth_of_field, motion_blur) = physical_camera_spec(
+        heap,
+        num,
+        get(map, "physical-camera"),
+        (depth_of_field, get(map, "depth-of-field")),
+        (motion_blur, get(map, "motion-blur")),
+    )?;
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3418,6 +3543,7 @@ fn scene_spec(
         probes,
         environment,
         exposure,
+        physical_camera,
         local_exposure,
         bloom,
         show,
@@ -7735,6 +7861,117 @@ mod gui_scene_light_tests {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");
         }
+    }
+
+    #[test]
+    fn physical_camera_is_read_with_its_defaults_shares_its_lens_and_is_refused_when_malformed() {
+        // ADR-904: absent, nil or false is none; `true` and `{}` ISO 100, 1/60 s, f/2.8 at 30
+        // frames a second; its aperture is `:depth-of-field`'s and its shutter `:motion-blur`'s,
+        // whichever key gives it, refused when both give it differently; anything else refused,
+        // naming the key and what it takes
+        use crate::host::gui::mesh::{DepthOfField, MotionBlur, PhysicalCamera};
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").physical_camera, None);
+        assert_eq!(
+            keyed(":physical-camera nil")
+                .expect("a scene")
+                .physical_camera,
+            None
+        );
+        assert_eq!(
+            keyed(":physical-camera false")
+                .expect("a scene")
+                .physical_camera,
+            None
+        );
+        assert_eq!(
+            keyed(":physical-camera true")
+                .expect("a scene")
+                .physical_camera,
+            Some(PhysicalCamera::default())
+        );
+        let read = keyed(":physical-camera {:iso 400 :shutter 1/125 :aperture 8 :frame-rate 25}")
+            .expect("a scene");
+        assert_eq!(
+            read.physical_camera,
+            Some(PhysicalCamera {
+                iso: 400.0,
+                shutter: 1.0 / 125.0,
+                aperture: 8.0,
+                frame_rate: 25.0
+            })
+        );
+        // an explicit `:exposure` still scales the light, the camera's exposure times it
+        let camera = read.physical_camera.expect("a camera");
+        assert!((camera.ev100() - (64.0f32 * 125.0 * 100.0 / 400.0).log2()).abs() < 1e-5);
+        assert!((camera.exposure() - 1.0 / (1.2 * camera.ev100().exp2())).abs() < 1e-9);
+        let both = keyed(":exposure 2 :physical-camera {:iso 400 :shutter 1/125 :aperture 8}")
+            .expect("a scene");
+        assert!((both.light_exposure() - 2.0 * camera.exposure()).abs() < 1e-9);
+        // the defaults agree with the lens keys' own: f/2.8, half a frame
+        let defaults =
+            keyed(":physical-camera true :depth-of-field true :motion-blur true").expect("a scene");
+        assert_eq!(defaults.depth_of_field, Some(DepthOfField::default()));
+        assert_eq!(defaults.motion_blur, Some(MotionBlur::default()));
+        // the camera's aperture and shutter are the lens keys'
+        let shared = keyed(
+            ":physical-camera {:aperture 1.4 :shutter 1/100 :frame-rate 25} :depth-of-field true \
+             :motion-blur true",
+        )
+        .expect("a scene");
+        assert_eq!(shared.depth_of_field.expect("a lens").aperture, 1.4);
+        assert!((shared.motion_blur.expect("a shutter").shutter - 0.25).abs() < 1e-6);
+        // … and the lens keys' are the camera's
+        let given = keyed(
+            ":physical-camera {:frame-rate 24} :depth-of-field {:aperture 5.6} :motion-blur {:shutter 0.25}",
+        )
+        .expect("a scene");
+        let camera = given.physical_camera.expect("a camera");
+        assert_eq!(camera.aperture, 5.6);
+        assert!((camera.shutter - 0.25 / 24.0).abs() < 1e-7);
+        // the same value given by both keys is one value
+        assert!(
+            keyed(
+                ":physical-camera {:aperture 4 :shutter 1/60} :depth-of-field {:aperture 4} \
+                   :motion-blur {:shutter 0.5}"
+            )
+            .is_ok()
+        );
+        for (malformed, says) in [
+            (
+                ":physical-camera {:focal 50}",
+                "has no :focal; it takes :iso :shutter",
+            ),
+            (":physical-camera {:iso 0}", ":iso is a number 1 … 1000000"),
+            (":physical-camera {:shutter 0}", ":shutter is a number"),
+            (
+                ":physical-camera {:aperture 0.5}",
+                ":aperture is a number 0.7 … 64",
+            ),
+            (
+                ":physical-camera {:frame-rate 0}",
+                ":frame-rate is a number 1 … 1000",
+            ),
+            (":physical-camera {:iso :auto}", ":iso is a number"),
+            (":physical-camera 100", ":physical-camera is {:iso n"),
+            (
+                ":physical-camera {:aperture 2} :depth-of-field {:aperture 4}",
+                "one lens's; give it once",
+            ),
+            (
+                ":physical-camera {:shutter 1/30} :motion-blur {:shutter 0.5}",
+                "one shutter; give it once",
+            ),
+            (
+                ":physical-camera {:shutter 1/10} :motion-blur true",
+                "open longer than a frame",
+            ),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+        // a long shutter is a still's exposure, refused only where it is to be drawn as a blur
+        assert!(keyed(":physical-camera {:shutter 2}").is_ok());
     }
 
     #[test]

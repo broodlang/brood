@@ -88,6 +88,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         probes: None,
         environment: None,
         exposure: 1.0,
+        physical_camera: None,
         local_exposure: None,
         bloom: None,
         show: 0,
