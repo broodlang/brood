@@ -8,7 +8,56 @@
 use crate::host::gui::mesh::{
     JointRotations, Mesh, MeshParts, joint_rotations, skin_matrix, transform,
 };
-use crate::host::hair::{Matrix, Vector, from_trs, quat_multiply, transform_point};
+
+/// A point or direction, `[x y z]`.
+pub type Vector = [f64; 3];
+
+/// A column-major 4×4 matrix, as b3d-math keeps one.
+pub type Matrix = [f64; 16];
+
+/// `b3d-math/quat-multiply`
+fn quat_multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    [
+        aw * bx + ax * bw + ay * bz + (0.0 - az * by),
+        aw * by + (0.0 - ax * bz) + ay * bw + az * bx,
+        aw * bz + ax * by + (0.0 - ay * bx) + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+}
+
+/// `b3d-math/mat4-from-trs`
+fn from_trs(translation: Vector, [x, y, z, w]: [f64; 4], [sx, sy, sz]: Vector) -> Matrix {
+    [
+        sx * (1.0 - 2.0 * (y * y + z * z)),
+        sx * (2.0 * (x * y + z * w)),
+        sx * (2.0 * (x * z - y * w)),
+        0.0,
+        sy * (2.0 * (x * y - z * w)),
+        sy * (1.0 - 2.0 * (x * x + z * z)),
+        sy * (2.0 * (y * z + x * w)),
+        0.0,
+        sz * (2.0 * (x * z + y * w)),
+        sz * (2.0 * (y * z - x * w)),
+        sz * (1.0 - 2.0 * (x * x + y * y)),
+        0.0,
+        translation[0],
+        translation[1],
+        translation[2],
+        1.0,
+    ]
+}
+
+/// `b3d-math/mat4-transform-point`
+fn transform_point(m: &Matrix, [x, y, z]: Vector) -> Vector {
+    let w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    [
+        (m[0] * x + m[4] * y + m[8] * z + m[12]) / w,
+        (m[1] * x + m[5] * y + m[9] * z + m[13]) / w,
+        (m[2] * x + m[6] * y + m[10] * z + m[14]) / w,
+    ]
+}
 
 /// A skin: `(joint, weight)` pairs, the weights summing to one.
 pub type Skin = Vec<(usize, f64)>;

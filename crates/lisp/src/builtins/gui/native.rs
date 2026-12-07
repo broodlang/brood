@@ -6344,6 +6344,8 @@ mod gui_scene_light_tests {
         scene_with(lights, "{}")
     }
 
+    // (the refusal is the CPU painter's: a build without it refuses every frame for that instead)
+    #[cfg(feature = "gui")]
     #[test]
     fn render_frame_refuses_a_scene_naming_the_gpu_painter() {
         // ADR-909: the CPU painter draws no 3D; a frame holding a scene, at its top or inside a

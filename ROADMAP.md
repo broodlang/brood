@@ -2659,8 +2659,8 @@ Runtime housekeeping (both items landed):
   and results in rows for `native/call` and WASM lists; a fixed-arity `conj` arm; a builtin in tail
   position called in place; `count` of a record re-tiers as a call; float `=` and contracted int
   ops lower; 64 scene contacts.
-- ✅ **Hair and cord solvers natively** (ADR-821, ADR-843, 2026-11-26) — `%hair-moved` runs every
-  hair lock's sub-steps in one call, sum for sum as the Brood step; `%cords-packed` /
+- ✅ **Hair and cord solvers natively** (ADR-821, ADR-843, 2026-11-26) — `%hair-moved` ran every
+  hair lock's sub-steps in one call, sum for sum as the Brood step (b3d's own kernel since ADR-910); `%cords-packed` /
   `%cords-solved` solve a garment's cords taut over the skin. Their settings stay in Brood.
 - ✅ **A native kernel's input and answer cross by a layout; the hair's kernels live in b3d**
   (ADR-910, 2026-12-07) — `{:layout l :value v}` in and `[:layout n l]` out (`:number` `:int`
