@@ -5412,8 +5412,11 @@ pub(super) fn draw_uniform(
     } else {
         1.0
     };
+    // (and whether its strands are kept out of the scene's `:keep-off` capsules, ADR-890 as
+    // amended: 8 more than its planes, which are four at the most)
+    let keeps_off = if material.keep_off { 8.0 } else { 0.0 };
     bytes.extend(floats_bytes(&[
-        planes.len() as f32,
+        planes.len() as f32 + keeps_off,
         wrinkle_uv,
         shadow_share,
         shadow_keep,
@@ -5696,6 +5699,7 @@ pub(super) fn bare_scene() -> Scene {
         ssr: None,
         ssgi: None,
         fog: None,
+        depth_of_field: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0; 4],

@@ -1142,7 +1142,7 @@ struct DrawU {
     sheen: vec4<f32>,           // a hair surface's second highlight's colour (`:sheen`, ADR-799); any other surface's `:surroundings` (ADR-831); w 1 when given
     deform: vec4<u32>,          // pressed by the scene's contacts (ADR-805), its first posed vertex, whether it has a softness, its vertex count
     loose: vec4<f32>,           // its flesh lagging its bones (ADR-812): the amount (0 none), its lagging palette's offset, its joint count
-    clamp_info: vec4<f32>,      // x: how many `:clamp-planes` its strands keep to (ADR-813); y: the UV set its `:wrinkles` read by (ADR-817); z: the strands a `:fibres` shadow stands for (ADR-813)
+    clamp_info: vec4<f32>,      // x: how many `:clamp-planes` its strands keep to (ADR-813), and 8 more when they are kept out of the scene's `:keep-off` capsules (ADR-890); y: the UV set its `:wrinkles` read by (ADR-817); z: the strands a `:fibres` shadow stands for (ADR-813)
     clamps: array<vec4<f32>, 4>,  // each plane: its unit normal toward the strands' side, `normal · point`; on an `:eye` its pupils (ADR-835: [0] [1] each eye's scale, offset across and up, ruff width; [2] [3] its two waves, turns + phase's share of a turn, depth)
     wrinkles: array<vec4<f32>, 2>,  // a skin's eight wrinkle zones' weights (ADR-817; zero: none)
     fibre_look: vec4<f32>,      // a `:fibres` surface's scatter strength, scatter depth, colour spread, tip lighten (ADR-825)
@@ -2555,7 +2555,11 @@ fn clamped_strand(centre_given: vec3<f32>, direction_given: vec3<f32>) -> Clampe
     var direction = direction_given;
     // the scene's `:keep-off` capsules (ADR-890): a point inside one is moved out to its surface
     // along the way from its axis, its direction laid along the surface there
-    let capsules = min(scene.keep_off_count.x, 48u);
+    // (only a draw whose material says `:keep-off true`: `clamp_info.x` is 8 more than its
+    // planes then. A head's hair is kept off her body; her lashes, on her lids inside a capsule,
+    // were pushed off them)
+    let clamp_word = u32(draw.clamp_info.x + 0.5);
+    let capsules = select(0u, min(scene.keep_off_count.x, 48u), (clamp_word & 8u) != 0u);
     for (var index = 0u; index < capsules; index = index + 1u) {
         let capsule_start = scene.keep_off[index * 2u];
         let along = scene.keep_off[index * 2u + 1u].xyz - capsule_start.xyz;
@@ -2572,7 +2576,7 @@ fn clamped_strand(centre_given: vec3<f32>, direction_given: vec3<f32>) -> Clampe
         }
     }
     let reach = CLAMP_BAND - CLAMP_HOLD;
-    let count = min(u32(draw.clamp_info.x + 0.5), 4u);
+    let count = min(clamp_word & 7u, 4u);
     for (var index = 0u; index < count; index = index + 1u) {
         let plane = draw.clamps[index];
         let distance = dot(plane.xyz, centre) - plane.w;

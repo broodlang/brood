@@ -1587,6 +1587,110 @@ fn settings_map<const COUNT: usize>(
     Ok(Some(read))
 }
 
+/// A scene's `:depth-of-field {:focus f :aperture n :sensor mm :blades n}` read (ADR-902,
+/// `mesh::DepthOfField`): absent, nil or false is none; `true` and `{}` the defaults. `:focus` is a
+/// distance in metres along the camera's axis, a point `[x y z]` in the world or `:auto` (what the
+/// middle of the picture shows); `:aperture` an f-number 0.7 … 64; `:sensor` the sensor's width in
+/// millimetres 1 … 100; `:blades` 0 (a round aperture) or a whole number 3 … 16. Anything else is
+/// refused (`Err` naming the key and what it takes): a lens read wrongly would blur the picture
+/// wrongly without a word.
+fn depth_of_field_spec(
+    heap: &Heap,
+    num: &dyn Fn(Value) -> f32,
+    given: Option<Value>,
+) -> Result<Option<crate::host::gui::mesh::DepthOfField>, String> {
+    use crate::host::gui::mesh::{DepthOfField, Focus};
+    const SHAPE: &str = "{:focus metres|[x y z]|:auto :aperture f-number :sensor mm :blades n}";
+    let settings = match given {
+        None | Some(Value::Nil) | Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => return Ok(Some(DepthOfField::default())),
+        Some(Value::Map(settings)) => settings,
+        Some(other) => {
+            return Err(format!(
+                ":depth-of-field is {SHAPE} or true, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
+    let is_number = |candidate: &Value| {
+        matches!(
+            candidate,
+            Value::Int(_) | Value::Float(_) | Value::Ratio(_) | Value::Decimal(_)
+        )
+    };
+    // (a number in `low … top`, or why not)
+    let number = |key: &str, item: Value, low: f32, top: f32| -> Result<f32, String> {
+        if is_number(&item) && num(item).is_finite() && (low..=top).contains(&num(item)) {
+            return Ok(num(item));
+        }
+        Err(format!(
+            ":depth-of-field's :{key} is a number {low} … {top}, not {}",
+            crate::syntax::printer::print(heap, item)
+        ))
+    };
+    let mut lens = DepthOfField::default();
+    for (item_key, item) in heap.map_entries(settings) {
+        let name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        match name {
+            "focus" => {
+                let wrong = || {
+                    format!(
+                        ":depth-of-field's :focus is metres 0.01 … 100000, a point [x y z] or \
+                         :auto, not {}",
+                        crate::syntax::printer::print(heap, item)
+                    )
+                };
+                lens.focus = match item {
+                    Value::Keyword(symbol) if value::symbol_name_ref(symbol) == "auto" => {
+                        Focus::Auto
+                    }
+                    Value::Vector(id) => {
+                        let items = heap.vector(id);
+                        if items.len() != 3
+                            || !items
+                                .iter()
+                                .all(|item| is_number(item) && num(*item).is_finite())
+                        {
+                            return Err(wrong());
+                        }
+                        Focus::Point([num(items[0]), num(items[1]), num(items[2])])
+                    }
+                    _ if is_number(&item)
+                        && num(item).is_finite()
+                        && (0.01..=100000.0).contains(&num(item)) =>
+                    {
+                        Focus::Distance(num(item))
+                    }
+                    _ => return Err(wrong()),
+                };
+            }
+            // (f/0.7, the fastest lens made, to f/64)
+            "aperture" => lens.aperture = number(name, item, 0.7, 64.0)?,
+            "sensor" => lens.sensor = number(name, item, 1.0, 100.0)?,
+            "blades" => {
+                let blades = number(name, item, 0.0, 16.0)?;
+                if blades.fract() != 0.0 || (1.0..3.0).contains(&blades) {
+                    return Err(format!(
+                        ":depth-of-field's :blades is 0 (round) or a whole number 3 … 16, not {}",
+                        crate::syntax::printer::print(heap, item)
+                    ));
+                }
+                lens.blades = blades as u32;
+            }
+            _ => {
+                return Err(format!(
+                    ":depth-of-field has no {}; it takes :focus :aperture :sensor :blades",
+                    crate::syntax::printer::print(heap, item_key)
+                ));
+            }
+        }
+    }
+    Ok(Some(lens))
+}
+
 /// A scene's `:fog {:density d :albedo [r g b] :anisotropy g :height metres :falloff f
 /// :emission [r g b]}` read (ADR-900, `mesh::Fog`): absent, nil or false is none; `true` and `{}`
 /// the light haze of `Fog::default`; each key in its range, the colours three numbers each.
@@ -2645,6 +2749,18 @@ fn scene_spec(
                 ));
             }
         };
+        // whether its strands are kept out of the scene's `:keep-off` capsules (ADR-890 as
+        // amended): only a draw that says so, so a head's hair is and her lashes are not
+        material.keep_off = match get(material_map, "keep-off") {
+            None | Some(Value::Nil) | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(other) => {
+                return Err(format!(
+                    "a material's :keep-off is true or false, not {}",
+                    crate::syntax::printer::print(heap, other)
+                ));
+            }
+        };
         material.fibre_shadow_keep = match get(material_map, "shadow-keep") {
             None => crate::host::gui::mesh::DEFAULT_FIBRE_SHADOW_KEEP,
             Some(item) if is_number(item) && (0.0..=1.0).contains(&num(item)) => num(item),
@@ -3052,6 +3168,10 @@ fn scene_spec(
     // its shadows and read by every surface at its depth (ADR-900, `mesh::Fog`); none without it.
     // Refused when malformed
     let fog = fog_spec(heap, num, get(map, "fog"))?;
+    // `:depth-of-field {:focus metres|[x y z]|:auto :aperture f-number :sensor mm :blades n}` (or
+    // `true` for the defaults): a thin lens's blur of what lies off its focus (ADR-902,
+    // `mesh::DepthOfField`); none without it. Refused when malformed
+    let depth_of_field = depth_of_field_spec(heap, num, get(map, "depth-of-field"))?;
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3298,6 +3418,7 @@ fn scene_spec(
         ssr,
         ssgi,
         fog,
+        depth_of_field,
         keep_off,
         emitters,
         background,
@@ -6233,6 +6354,16 @@ mod gui_scene_light_tests {
         assert!((given.draws[0].material.fibre_cut[3] - 0.6).abs() < 1e-6);
         let plain = scene_with("[]", "{:surface :fibres}").expect("a scene");
         assert_eq!(plain.draws[0].material.strand_lod, 0.0);
+        // `:keep-off` (ADR-890 as amended): a draw's own word, off unless given
+        assert!(!plain.draws[0].material.keep_off);
+        assert!(
+            scene_with("[]", "{:surface :fibres :keep-off true}")
+                .expect("a scene")
+                .draws[0]
+                .material
+                .keep_off
+        );
+        assert!(scene_with("[]", "{:surface :fibres :keep-off 3}").is_err());
         let pixels =
             scene_with("[]", "{:surface :fibres :strand-lod 2.5}").expect("a width in pixels");
         assert_eq!(pixels.draws[0].material.strand_lod, 2.5);
@@ -7457,6 +7588,76 @@ mod gui_scene_light_tests {
             (":ssgi {:radius 0}", ":radius is a number 0.05 … 5"),
             (":ssgi {:strength 1.5}", ":strength is a number 0 … 1"),
             (":ssgi 4", ":ssgi is {:radius metres :strength s} or true"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn depth_of_field_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-902: absent, nil or false is none; `true` and `{}` the defaults; the focus a
+        // distance, a point or :auto; each number in its range, the blades 0 or whole 3 … 16;
+        // anything else refused, naming the key and what it takes
+        use crate::host::gui::mesh::{DepthOfField, Focus};
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").depth_of_field, None);
+        assert_eq!(
+            keyed(":depth-of-field false")
+                .expect("a scene")
+                .depth_of_field,
+            None
+        );
+        assert_eq!(
+            keyed(":depth-of-field true").expect("a scene").depth_of_field,
+            Some(DepthOfField::default())
+        );
+        assert_eq!(
+            keyed(":depth-of-field {}").expect("a scene").depth_of_field,
+            Some(DepthOfField::default())
+        );
+        assert_eq!(
+            keyed(":depth-of-field {:focus 2.5 :aperture 1.4 :sensor 24 :blades 6}")
+                .expect("a scene")
+                .depth_of_field,
+            Some(DepthOfField {
+                focus: Focus::Distance(2.5),
+                aperture: 1.4,
+                sensor: 24.0,
+                blades: 6,
+            })
+        );
+        assert_eq!(
+            keyed(":depth-of-field {:focus [0 1.6 -2]}")
+                .expect("a scene")
+                .depth_of_field
+                .map(|lens| lens.focus),
+            Some(Focus::Point([0.0, 1.6, -2.0]))
+        );
+        assert_eq!(
+            keyed(":depth-of-field {:focus :auto :blades 0}")
+                .expect("a scene")
+                .depth_of_field
+                .map(|lens| (lens.focus, lens.blades)),
+            Some((Focus::Auto, 0))
+        );
+        for (malformed, says) in [
+            (
+                ":depth-of-field {:iso 100}",
+                "has no :iso; it takes :focus :aperture :sensor :blades",
+            ),
+            (":depth-of-field {:focus 0}", ":focus is metres"),
+            (":depth-of-field {:focus [0 1]}", ":focus is metres"),
+            (":depth-of-field {:focus :near}", ":focus is metres"),
+            (
+                ":depth-of-field {:aperture 0.5}",
+                ":aperture is a number 0.7 … 64",
+            ),
+            (":depth-of-field {:sensor 0}", ":sensor is a number 1 … 100"),
+            (":depth-of-field {:blades 2}", ":blades is 0 (round)"),
+            (":depth-of-field {:blades 5.5}", ":blades is 0 (round)"),
+            (":depth-of-field {:blades 17}", ":blades is a number 0 … 16"),
+            (":depth-of-field 2", ":depth-of-field is {:focus"),
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");
