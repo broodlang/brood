@@ -1805,6 +1805,69 @@ fn physical_camera_spec(
     Ok((Some(camera), depth_of_field, motion_blur))
 }
 
+/// A scene's `:auto-exposure {:compensation stops :min ev100 :max ev100 :low share :high share
+/// :brighter rate :darker rate}` read (ADR-905, `mesh::AutoExposure`): absent, nil or false is
+/// none; `true` and `{}` the defaults; `:compensation` −10 … 10 stops, `:min` and `:max` EV100
+/// −20 … 30 with `:min` at most `:max`, `:low` and `:high` shares 0 … 1 with `:low` below `:high`,
+/// `:brighter` and `:darker` rates 0.01 … 100 a second. Anything else is refused (`Err` naming the
+/// key and what it takes): a meter read wrongly would expose every frame wrongly without a word.
+fn auto_exposure_spec(
+    heap: &Heap,
+    num: &dyn Fn(Value) -> f32,
+    given: Option<Value>,
+) -> Result<Option<crate::host::gui::mesh::AutoExposure>, String> {
+    use crate::host::gui::mesh::AutoExposure;
+    let defaults = AutoExposure::default();
+    let Some([compensation, min, max, low, high, brighter, darker]) = settings_map(
+        heap,
+        num,
+        given,
+        "auto-exposure",
+        &[
+            ("compensation", -10.0, 10.0),
+            ("min", -20.0, 30.0),
+            ("max", -20.0, 30.0),
+            ("low", 0.0, 1.0),
+            ("high", 0.0, 1.0),
+            ("brighter", 0.01, 100.0),
+            ("darker", 0.01, 100.0),
+        ],
+        [
+            defaults.compensation,
+            defaults.min,
+            defaults.max,
+            defaults.low,
+            defaults.high,
+            defaults.brighter,
+            defaults.darker,
+        ],
+        "{:compensation stops :min ev100 :max ev100 :low share :high share :brighter rate \
+         :darker rate}",
+    )?
+    else {
+        return Ok(None);
+    };
+    if min > max {
+        return Err(format!(
+            ":auto-exposure's :min {min} is above its :max {max}"
+        ));
+    }
+    if low >= high {
+        return Err(format!(
+            ":auto-exposure's :low {low} is not below its :high {high}"
+        ));
+    }
+    Ok(Some(AutoExposure {
+        compensation,
+        min,
+        max,
+        low,
+        high,
+        brighter,
+        darker,
+    }))
+}
+
 /// A scene's `:fog {:density d :albedo [r g b] :anisotropy g :height metres :falloff f
 /// :emission [r g b]}` read (ADR-900, `mesh::Fog`): absent, nil or false is none; `true` and `{}`
 /// the light haze of `Fog::default`; each key in its range, the colours three numbers each.
@@ -3310,6 +3373,10 @@ fn scene_spec(
         (depth_of_field, get(map, "depth-of-field")),
         (motion_blur, get(map, "motion-blur")),
     )?;
+    // `:auto-exposure {:compensation stops :min ev100 :max ev100 :low share :high share :brighter
+    // rate :darker rate}` (or `true` for the defaults): the picture's exposure adapted to the light
+    // it shows (ADR-905, `mesh::AutoExposure`); none without it. Refused when malformed
+    let auto_exposure = auto_exposure_spec(heap, num, get(map, "auto-exposure"))?;
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3544,6 +3611,7 @@ fn scene_spec(
         environment,
         exposure,
         physical_camera,
+        auto_exposure,
         local_exposure,
         bloom,
         show,
@@ -5057,8 +5125,8 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
 /// `(%gui-windows)` — the ids of the open windows, oldest first.
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
 /// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887),
-/// `:environment` (ADR-895), `:depth-of-field` (ADR-902), `:motion-blur` (ADR-903), and `:scenes`
-/// timed.
+/// `:environment` (ADR-895), `:depth-of-field` (ADR-902), `:motion-blur` (ADR-903),
+/// `:auto-exposure` (ADR-905), and `:scenes` timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -5086,6 +5154,10 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
             (
                 value::kw("motion-blur"),
                 Value::float(sample.motion_blur_us / 1000.0),
+            ),
+            (
+                value::kw("auto-exposure"),
+                Value::float(sample.auto_exposure_us / 1000.0),
             ),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
@@ -7972,6 +8044,80 @@ mod gui_scene_light_tests {
         }
         // a long shutter is a still's exposure, refused only where it is to be drawn as a blur
         assert!(keyed(":physical-camera {:shutter 2}").is_ok());
+    }
+
+    #[test]
+    fn auto_exposure_is_read_with_its_defaults_and_refused_when_malformed() {
+        // ADR-905: absent, nil or false is none; `true` and `{}` the defaults; each key in its
+        // range, `:min` at most `:max` and `:low` below `:high`; anything else refused, naming
+        // the key and what it takes
+        use crate::host::gui::mesh::AutoExposure;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").auto_exposure, None);
+        assert_eq!(
+            keyed(":auto-exposure nil").expect("a scene").auto_exposure,
+            None
+        );
+        assert_eq!(
+            keyed(":auto-exposure false")
+                .expect("a scene")
+                .auto_exposure,
+            None
+        );
+        assert_eq!(
+            keyed(":auto-exposure true").expect("a scene").auto_exposure,
+            Some(AutoExposure::default())
+        );
+        assert_eq!(
+            keyed(":auto-exposure {}").expect("a scene").auto_exposure,
+            Some(AutoExposure::default())
+        );
+        assert_eq!(
+            keyed(
+                ":auto-exposure {:compensation -1 :min 2 :max 12 :low 0.05 :high 0.95 \
+                 :brighter 6 :darker 0.5}"
+            )
+            .expect("a scene")
+            .auto_exposure,
+            Some(AutoExposure {
+                compensation: -1.0,
+                min: 2.0,
+                max: 12.0,
+                low: 0.05,
+                high: 0.95,
+                brighter: 6.0,
+                darker: 0.5,
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":auto-exposure {:speed 2}",
+                "has no :speed; it takes :compensation",
+            ),
+            (
+                ":auto-exposure {:compensation 11}",
+                ":compensation is a number -10 … 10",
+            ),
+            (":auto-exposure {:min -21}", ":min is a number -20 … 30"),
+            (":auto-exposure {:high 1.5}", ":high is a number 0 … 1"),
+            (
+                ":auto-exposure {:brighter 0}",
+                ":brighter is a number 0.01 … 100",
+            ),
+            (":auto-exposure {:darker :slow}", ":darker is a number"),
+            (
+                ":auto-exposure {:min 10 :max 5}",
+                ":min 10 is above its :max 5",
+            ),
+            (
+                ":auto-exposure {:low 0.6 :high 0.4}",
+                ":low 0.6 is not below its :high 0.4",
+            ),
+            (":auto-exposure 1", ":auto-exposure is {:compensation"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
     }
 
     #[test]

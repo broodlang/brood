@@ -134,7 +134,7 @@
   (%gui-latency-histogram id))
 
 (defn scene-gpu-times ()
-  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), and `:environment`, the passes that make a captured environment the card does not have yet (once a map, 0 on every other frame, ADR-895), and `:depth-of-field`, the depth of field's passes (ADR-902), and `:motion-blur`, the motion blur's passes (ADR-903), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
+  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), and `:environment`, the passes that make a captured environment the card does not have yet (once a map, 0 on every other frame, ADR-895), and `:depth-of-field`, the depth of field's passes (ADR-902), and `:motion-blur`, the motion blur's passes (ADR-903), and `:auto-exposure`, the auto exposure's histogram and adaptation (ADR-905), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
 
     (gui/scene-gpu-times)   ;~> [{:shadow 0.41 :scene 2.9 :scenes 1} …]
     (vector? (gui/scene-gpu-times))   ;=> true"
@@ -898,7 +898,17 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; light; its aperture is `:depth-of-field`'s and its shutter `:motion-blur`'s (t × r of a frame),
 ;; whichever key gives it, refused when the two give it differently or the shutter is open longer
 ;; than a frame under `:motion-blur` (off by default, refused when malformed, the GPU painter's
-;; and the path tracer's, the CPU painter draws at `:exposure`, ADR-904), an
+;; and the path tracer's, the CPU painter draws at `:exposure`, ADR-904), the picture's exposure
+;; adapted to the light it shows with `:auto-exposure {:compensation c :min lo :max hi :low l :high
+;; h :brighter b :darker d}`, or `true` for `{:compensation 0 :min -10 :max 20 :low 0.1 :high 0.9
+;; :brighter 3 :darker 1}`: each frame the picture's luminance counted into a histogram of log2
+;; bins, its darkest l and brightest 1 − h shares left out and the rest averaged, and the exposure
+;; that shows that average at middle grey, c stops brighter (−10 … 10), held to EV100 lo … hi (−20
+;; … 30), adapted toward by 1 − e^(−rate × seconds), b a second when the scene got brighter and d
+;; when darker (0.01 … 100); the first frame and an `:accumulate` still snap; a window steps by
+;; its clock, an offscreen frame by a frame of `:physical-camera`'s `:frame-rate` (30 without);
+;; it multiplies the light after `:exposure` and the camera's, which stay what the light is drawn
+;; at (off by default, refused when malformed, the GPU painter's alone, ADR-905), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle

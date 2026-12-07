@@ -2096,6 +2096,44 @@ impl PhysicalCamera {
     }
 }
 
+/// A scene's auto exposure (`:auto-exposure`, ADR-905): the eye's adaptation to the light it sees,
+/// as Unreal's and HDRP's histogram metering gives it. Each frame the picture's levels (log₂ of
+/// each pixel's luminance) are counted into a histogram, the darkest `low` and brightest `1 −
+/// high` shares of it left out, and the rest averaged; the exposure that shows that average at
+/// middle grey (0.18), `compensation` stops brighter, held to `min` … `max` EV100, is what the
+/// picture adapts toward: by 1 − e^(−rate × time step) a frame, `brighter` the rate when the scene
+/// got brighter and `darker` when it got darker (both a second). The first frame snaps to it, as
+/// does an accumulated still. It multiplies the light after `exposure` and the physical camera's
+/// (which stay its pre-exposure, keeping bright light in the light target's range), before the
+/// local exposure and the curve. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoExposure {
+    pub compensation: f32,
+    pub min: f32,
+    pub max: f32,
+    pub low: f32,
+    pub high: f32,
+    pub brighter: f32,
+    pub darker: f32,
+}
+
+impl Default for AutoExposure {
+    /// `:auto-exposure true`: metered to middle grey over the middle 80 % of the picture's light,
+    /// EV100 −10 … 20 (no limit a room or a sunny street reaches), adapting to brighter light at 3
+    /// a second and to darker at 1, as Unreal's defaults
+    fn default() -> AutoExposure {
+        AutoExposure {
+            compensation: 0.0,
+            min: -10.0,
+            max: 20.0,
+            low: 0.1,
+            high: 0.9,
+            brighter: 3.0,
+            darker: 1.0,
+        }
+    }
+}
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2598,6 +2636,9 @@ pub struct Scene {
     /// Its physical camera, if any (`:physical-camera`, ADR-904): its exposure multiplies
     /// `exposure` ([`Scene::light_exposure`]). The GPU painter's and the path tracer's.
     pub physical_camera: Option<PhysicalCamera>,
+    /// The picture's exposure adapted to the light it shows, if any (`:auto-exposure`, ADR-905),
+    /// after `exposure` and the physical camera's. The GPU painter's alone.
+    pub auto_exposure: Option<AutoExposure>,
     /// Each pixel's exposure moved by the light round it (`:local-exposure`, ADR-857), or none:
     /// every pixel at `exposure`. The GPU painter's alone.
     pub local_exposure: Option<LocalExposure>,
@@ -7576,6 +7617,7 @@ mod tests {
             environment: None,
             exposure: 1.0,
             physical_camera: None,
+            auto_exposure: None,
             local_exposure: None,
             bloom: None,
             show: 0,

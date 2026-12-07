@@ -3296,6 +3296,9 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
   - ✅ **Physical exposure** (ADR-904, 2026-12-07) — `:physical-camera {:iso :shutter :aperture
     :frame-rate}` exposes by EV100 (Lagarde and de Rousiers' 1 / (1.2 × 2^EV100)) times
     `:exposure`; its aperture is `:depth-of-field`'s and its shutter `:motion-blur`'s.
+  - ✅ **Auto exposure** (ADR-905, 2026-12-07) — `:auto-exposure`, a histogram of the seen light
+    metered to middle grey between two percentiles, held to an EV100 range, adapted at separate
+    rates up and down; the first frame snaps.
 - ✅ **Rounded quads and pixel-sized text** (ADR-832, ADR-833, 2026-11-27) — `:quad` takes an
   optional radius (anti-aliased, a pill or disc) and outline; a text-px face's `:px` draws a run
   at that pixel size, laid out by the font. GPU painter only.
