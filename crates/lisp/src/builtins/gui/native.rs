@@ -3810,15 +3810,18 @@ fn lights_spec(
 /// map of `:resolution` (texels, 16 … 4096), `:bias` and `:normal-bias` (texels, 0 or more),
 /// `:softness` (metres, 0 or more: the radius its edge is filtered over at the receiver; with
 /// a `:size` or `:angle`, the most its penumbra grows to),
-/// for a directional light `:extent` (metres, above 0) and `:center [x y z]`, for a spot or
-/// point light `:near` (metres, above 0).
+/// for a directional light `:extent` (metres, above 0) and `:center [x y z]`, or (ADR-899)
+/// `:cascades` (1 … `MAX_CASCADES` maps along the camera's view, not with `:extent` or
+/// `:center`), `:split` (0 … 1, where they are cut, with cascades) and `:distance` (metres, above
+/// 0: how far from the camera they reach), for a spot or point light `:near` (metres, above 0).
 fn light_spec(
     heap: &Heap,
     given: Value,
     num: &dyn Fn(Value) -> f32,
 ) -> Result<crate::host::gui::mesh::Light, String> {
     use crate::host::gui::mesh::{
-        EmitterShape, Light, LightKind, LightShape, MAX_SHADOW_SIDE, MIN_SHADOW_SIDE, Shadow,
+        EmitterShape, Light, LightKind, LightShape, MAX_CASCADES, MAX_SHADOW_SIDE, MIN_SHADOW_SIDE,
+        Shadow,
     };
     let shown = |value: Value| crate::syntax::printer::print(heap, value);
     let Value::Map(map) = given else {
@@ -4029,6 +4032,34 @@ fn light_spec(
                                     shadow.center = Some(triple("center", setting)?)
                                 }
                                 ("near", false) => shadow.near = positive("near", setting)?,
+                                ("cascades", true) => {
+                                    shadow.cascades = match setting {
+                                        Value::Int(count)
+                                            if (1..=i64::from(MAX_CASCADES)).contains(&count) =>
+                                        {
+                                            count as u32
+                                        }
+                                        _ => {
+                                            return Err(format!(
+                                                ":shadow :cascades is a whole number, 1 … {MAX_CASCADES}, not {}",
+                                                shown(setting)
+                                            ));
+                                        }
+                                    }
+                                }
+                                ("split", true) => {
+                                    shadow.split = number(setting)
+                                        .filter(|split| (0.0..=1.0).contains(split))
+                                        .ok_or_else(|| {
+                                            format!(
+                                                ":shadow :split is 0 (even slices) … 1 (logarithmic), not {}",
+                                                shown(setting)
+                                            )
+                                        })?
+                                }
+                                ("distance", true) => {
+                                    shadow.distance = Some(positive("distance", setting)?)
+                                }
                                 ("softness", _) => {
                                     shadow.softness = number(setting)
                                         .filter(|amount| *amount >= 0.0 && amount.is_finite())
@@ -4044,13 +4075,31 @@ fn light_spec(
                                         "{name}'s :shadow has no {}; it takes :resolution :bias :normal-bias :softness {}",
                                         shown(option),
                                         if directional {
-                                            ":extent :center"
+                                            ":extent :center :cascades :split :distance"
                                         } else {
                                             ":near"
                                         }
                                     ));
                                 }
                             }
+                        }
+                        // (ADR-899: cascades follow the camera, a fixed box does not; one map
+                        // takes no slices)
+                        if shadow.cascades > 1
+                            && (shadow.extent.is_some() || shadow.center.is_some())
+                        {
+                            return Err(
+                                ":shadow :cascades follow the camera and take no :extent or :center (a fixed box): drop one"
+                                    .to_string(),
+                            );
+                        }
+                        let sliced = heap.map_get(options, value::kw("split")).is_some()
+                            || heap.map_get(options, value::kw("distance")).is_some();
+                        if shadow.cascades == 1 && sliced {
+                            return Err(
+                                ":shadow :split and :distance cut :cascades; give :cascades 2 … 4"
+                                    .to_string(),
+                            );
                         }
                         Some(shadow)
                     }
@@ -6262,6 +6311,67 @@ mod gui_scene_light_tests {
         assert_eq!(
             skin.draws[0].material.lobes(),
             crate::host::gui::mesh::SKIN_LOBES
+        );
+    }
+
+    #[test]
+    fn a_suns_cascades_are_read_and_malformed_ones_refused_with_why() {
+        // ADR-899
+        let scene = lights(
+            "[{:direction [-1 -1 0] :shadow {:cascades 4 :split 0.5 :distance 60 :resolution 2048}}
+              {:direction [0 -1 0] :shadow true}]",
+        )
+        .expect("a scene");
+        let cut = scene.lights[0].shadow.as_ref().unwrap();
+        assert_eq!(
+            (cut.cascades, cut.split, cut.distance),
+            (4, 0.5, Some(60.0))
+        );
+        assert_eq!(scene.lights[0].shadow_views(), 4);
+        let plain = scene.lights[1].shadow.as_ref().unwrap();
+        assert_eq!(
+            (plain.cascades, plain.split, plain.distance),
+            (1, crate::host::gui::mesh::DEFAULT_CASCADE_SPLIT, None)
+        );
+        let refused = |result: Result<Scene, String>, why: &str| {
+            let error = result.expect_err(why);
+            assert!(
+                error.contains("%gui-draw") && error.contains(why),
+                "{error:?} does not say {why:?}"
+            );
+        };
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 5}}]"),
+            ":shadow :cascades is a whole number, 1 … 4, not 5",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 2.0}}]"),
+            ":shadow :cascades is a whole number",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 3 :split 1.5}}]"),
+            ":shadow :split is 0 (even slices) … 1 (logarithmic), not 1.5",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 3 :distance 0}}]"),
+            ":distance",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 3 :extent 4}}]"),
+            ":shadow :cascades follow the camera and take no :extent or :center",
+        );
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:split 0.5}}]"),
+            ":shadow :split and :distance cut :cascades",
+        );
+        refused(
+            lights("[{:position [0 1 0] :shadow {:cascades 2}}]"),
+            "has no :cascades",
+        );
+        // a sun's four cascades of 4096 are counted as four maps against the limit
+        refused(
+            lights("[{:direction [0 -1 0] :shadow {:cascades 4 :resolution 4096}}]"),
+            "the shadow maps need 67108864 texels together (4 maps of 4096²)",
         );
     }
 

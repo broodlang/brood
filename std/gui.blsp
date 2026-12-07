@@ -1115,6 +1115,14 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; light — rendered every frame from the posed, morphed meshes and filtered 3×3; at most four
 ;; shadowed lights a scene. A `:cutout`, `:blend` or `:hair` surface casts where its alpha
 ;; reaches `:cutoff`.
+;; CASCADES (ADR-899, GPU painter): a directional light's `:cascades n` (1 … 4, default 1: one
+;; map as above) cuts its shadow into n maps of `:resolution` along the camera's view, the
+;; nearest smallest and sharpest, for a sun over a long view: `:split` (0 even … 1 logarithmic,
+;; default 0.75) says where, `:distance` (metres) how far they reach (default: the scene's
+;; farthest corner from the eye). Each fragment reads the cascade that holds it, blended into
+;; the next near its edge; past the last the shadow fades to lit. Not with `:extent` or
+;; `:center`. Cascades follow the camera, so they are drawn again when it moves by a texel or
+;; turns (each counts against the shadow-texel limit); the other lights' maps are kept.
 ;; SOFT SHADOWS (ADR-788, ADR-793): a shadow's `:softness` (metres at the receiver, 0 or more)
 ;; filters it over a disc of 32 taps that radius wide, turned per pixel. A light's size — a
 ;; point or spot light's `:size` (its diameter, metres), a directional light's `:angle` (its

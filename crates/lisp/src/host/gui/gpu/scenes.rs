@@ -556,6 +556,39 @@ struct ShadowInputs {
     meshes: Vec<Option<u64>>,
 }
 
+impl ShadowInputs {
+    /// Which of this frame's views look elsewhere than they did when the maps were drawn from
+    /// `before` (ADR-899): what must be drawn again, while every other map holds. `None` when
+    /// more than the views' matrices changed (a palette, a draw, a mesh, the plan's lights or
+    /// layout), when every view is drawn again.
+    fn views_moved(&self, before: &ShadowInputs) -> Option<Vec<bool>> {
+        let (now, then) = (&self.plan, &before.plan);
+        let laid_out_alike = now.lights == then.lights
+            && now.arrays == then.arrays
+            && now.occlusion == then.occlusion
+            && now.casters == then.casters
+            && now.beneath == then.beneath
+            && now.views.len() == then.views.len()
+            && now.views.iter().zip(&then.views).all(|(view, was)| {
+                view.map == was.map
+                    && view.resolution == was.resolution
+                    && view.casters_only == was.casters_only
+                    && view.beneath_only == was.beneath_only
+            });
+        (laid_out_alike
+            && self.palettes == before.palettes
+            && self.draws == before.draws
+            && self.meshes == before.meshes)
+            .then(|| {
+                now.views
+                    .iter()
+                    .zip(&then.views)
+                    .map(|(view, was)| view != was)
+                    .collect()
+            })
+    }
+}
+
 /// The hair's opacity pyramid (ADR-879, `HAIR_PYRAMID_SRC`): a layer a shadow view, each level
 /// half the one before, filled right after a view's opacity maps are drawn (only for a view its
 /// hair can be in), read by the colour pass in place of the maps.
@@ -3958,13 +3991,22 @@ impl MeshGpu {
             // the shadow maps: every casting draw, once a view, the view by instance index, into
             // the layer of the array its `map` names (ADR-800); none drawn when the target's one
             // scene reads what it read the frame before (ADR-883)
-            let shadows_kept = scenes.len() == 1
-                && target.shadow.as_ref().is_some_and(|shadow| {
-                    shadow_inputs[index].is_some()
-                        && *shadow.drawn_from.borrow() == shadow_inputs[index]
-                });
+            // (and of those, only the views that moved since, when nothing else did: a camera's
+            // move redraws the cascades that follow it and the camera's own depth views, never
+            // another light's maps, ADR-899)
+            let redrawn: Vec<bool> = target.shadow.as_ref().map_or_else(Vec::new, |shadow| {
+                let every = vec![true; shadow_plans[index].views.len()];
+                match (
+                    scenes.len() == 1,
+                    shadow_inputs[index].as_ref(),
+                    shadow.drawn_from.borrow().as_ref(),
+                ) {
+                    (true, Some(now), Some(before)) => now.views_moved(before).unwrap_or(every),
+                    _ => every,
+                }
+            });
             if let Some(shadow) = &target.shadow
-                && !shadows_kept
+                && redrawn.iter().any(|moved| *moved)
             {
                 *shadow.drawn_from.borrow_mut() = if scenes.len() == 1 {
                     shadow_inputs[index].take()
@@ -3975,6 +4017,7 @@ impl MeshGpu {
                     .views
                     .iter()
                     .enumerate()
+                    .filter(|(view_index, _)| redrawn[*view_index])
                     .filter_map(|(view_index, view)| {
                         shadow
                             .layers
@@ -4042,6 +4085,7 @@ impl MeshGpu {
                 // each level after it the nearest of the 2×2 below
                 let casters_view = shadow_plans[index]
                     .casters
+                    .filter(|view| redrawn[*view as usize])
                     .and_then(|view| shadow_plans[index].views.get(view as usize));
                 if let (Some(pyramid), Some(casters_view)) = (&shadow.caster_pyramid, casters_view)
                     && let Some(depth) = shadow
@@ -4118,7 +4162,7 @@ impl MeshGpu {
                     .filter(|(draw, _)| draw.casts && draw.fibres)
                     .collect();
                 let side = HAIR_OPACITY_SIDE as f32;
-                let last_view = shadow_plans[index].views.len().saturating_sub(1);
+                let last_view = redrawn.iter().rposition(|moved| *moved).unwrap_or(0);
                 // the views whose pyramid is filled (ADR-879): those the receivers read, which
                 // is where the hair's whole box can be seen (`hair_rect`), so also a view no one
                 // mesh of it is in, whose maps are only cleared
@@ -4129,8 +4173,9 @@ impl MeshGpu {
                     .views
                     .iter()
                     .enumerate()
-                    .filter(|(_, view)| {
-                        !hair.is_empty()
+                    .filter(|(view_index, view)| {
+                        redrawn[*view_index]
+                            && !hair.is_empty()
                             && hair_box.is_none_or(|bounds| {
                                 bounds.is_some_and(|bounds| seen_by(&view.view_proj, bounds, 0.05))
                             })
@@ -4138,6 +4183,9 @@ impl MeshGpu {
                     .map(|(view_index, _)| view_index)
                     .collect();
                 for (view_index, view) in shadow_plans[index].views.iter().enumerate() {
+                    if !redrawn[view_index] {
+                        continue;
+                    }
                     let instance = view_index as u32;
                     // (only the hair this view can see: a box beyond its frustum is not drawn;
                     // one with no bounds known always is)
@@ -6032,5 +6080,54 @@ mod scene_ring_tests {
         assert_eq!(data.len(), 4 * 7 * 4);
         // (point 0's ring is 1 and 2, its rest centroid (0.5, 0.5): the offset across the strip)
         assert!((data[3] - 1.0).abs() < 1e-6, "mean edge length {}", data[3]);
+    }
+}
+
+#[cfg(test)]
+mod kept_shadow_tests {
+    use super::*;
+    use crate::host::gui::mesh::{Light, Shadow, perspective_view};
+
+    /// What a scene with a sun in four cascades and a shadowed spot draws its maps from, its
+    /// camera at `eye` looking along `forward`.
+    fn inputs(eye: [f32; 3], forward: [f32; 3]) -> ShadowInputs {
+        let mut scene = bare_scene();
+        let mut sun = Light::directional([-1.0, -1.0, 0.0], [1.0; 3]);
+        sun.shadow = Some(Shadow {
+            cascades: 4,
+            ..Shadow::default()
+        });
+        let mut spot = Light::spot([0.0, 3.0, 0.0], [0.0, -1.0, 0.0], [1.0; 3], 8.0, [0.3, 0.6]);
+        spot.shadow = Some(Shadow::default());
+        scene.lights = vec![sun, spot];
+        scene.eye = eye;
+        scene.view_proj = perspective_view(eye, forward, 0.577, 0.1, 100.0);
+        ShadowInputs {
+            plan: shadow_plan(&scene, Some([[-20.0, 0.0, -20.0], [20.0, 2.0, 20.0]])),
+            palettes: Vec::new(),
+            draws: Vec::new(),
+            meshes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_camera_turning_redraws_the_cascades_and_keeps_the_spots_map() {
+        // ADR-899: the sun's four cascades follow the camera; the spot's map does not
+        let before = inputs([0.0, 1.7, 0.0], [0.0, -0.2, -1.0]);
+        assert_eq!(before.plan.lights[0], (0, 4));
+        assert_eq!(before.plan.lights[1], (4, 1));
+        assert_eq!(
+            before.views_moved(&before),
+            Some(vec![false; 5]),
+            "nothing moved, nothing drawn"
+        );
+        let turned = inputs([0.0, 1.7, 0.0], [0.6, -0.2, -0.8]);
+        let moved = turned.views_moved(&before).expect("only views moved");
+        assert!(moved[..4].iter().all(|moved| *moved), "{moved:?}");
+        assert!(!moved[4], "the spot's map is kept");
+        // a draw changing redraws them all
+        let mut drawn = inputs([0.0, 1.7, 0.0], [0.6, -0.2, -0.8]);
+        drawn.meshes.push(Some(7));
+        assert_eq!(drawn.views_moved(&before), None);
     }
 }

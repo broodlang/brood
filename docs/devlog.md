@@ -3914,3 +3914,16 @@ behind the camera nothing, the same on Intel and NVIDIA; +0.12 ms on the RTX 506
 Ran: the new GPU test (sabotaged: without the found light the floor only darkens, 144 to 120),
 the shader validation, the parse, CI's renderer step (`--lib gui`, 521 passed), clippy on the lib
 with `gui-gpu`. Not run: the full suites (CI).
+
+2026-12-07. **Cascaded shadow maps for directional lights (ADR-899).** A directional light's
+`:shadow {:cascades n}` (1 … 4, default 1: the one map as before) cuts its shadow into n maps along
+the camera's view (Zhang's practical split, `:split` 0.75 by default, out to `:distance` or the
+scene's farthest corner), each over the bounding sphere of its slice and snapped to its texels, so a
+turn or a small move keeps every edge still. The shader reads the first cascade that holds the
+fragment 34 texels inside its edge and blends into the next over a tenth of the map; biases and soft
+filters are per cascade's texel already. Hair opacity maps, thin skin and the lifted skin look-up
+read the same cascade. ADR-883's keeping is now per view: a camera move redraws only the cascades and
+the camera's depth views. Long floor at 2048: a near pole's edge 3.5 cm against 11 cm in one map, no
+seam at the three boundaries; shadow passes 39 → 123 µs on the RTX 5060. GPU painter only; not in the
+path tracer. Ran: the new GPU test (sabotaged twice), the plan, parse, keeping and shader tests, CI's
+renderer step (`--lib gui`), clippy on the lib with `gui-gpu`. Not run: the full suites (CI).

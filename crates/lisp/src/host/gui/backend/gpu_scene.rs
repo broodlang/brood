@@ -7077,3 +7077,305 @@ fn ssgi_cost_on_the_gpu() {
         eprintln!("SSGI COST {name}: {}", report.join("; "));
     }
 }
+
+/// A flat card with one corner at `corner` and its sides along `along` and `up`, both faces
+/// drawn: a pole, a long wall, a floor.
+fn card(corner: [f32; 3], along: [f32; 3], up: [f32; 3]) -> Mesh {
+    let at = |first: f32, second: f32| -> [f32; 3] {
+        std::array::from_fn(|axis| corner[axis] + along[axis] * first + up[axis] * second)
+    };
+    let positions: Vec<f32> = [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)].concat();
+    let normal = {
+        let cross = [
+            along[1] * up[2] - along[2] * up[1],
+            along[2] * up[0] - along[0] * up[2],
+            along[0] * up[1] - along[1] * up[0],
+        ];
+        let length = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+        cross.map(|axis| axis / length)
+    };
+    let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+        .iter()
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&normal.repeat(4)),
+        indices,
+        ..MeshParts::default()
+    })
+    .expect("a whole card")
+}
+
+/// The near and far poles on the long floor (ADR-899): their left side's x and their z, and how
+/// far toward the camera of each its shadow's edge is measured.
+const NEAR_POLE: [f32; 2] = [-0.8, -8.0];
+const FAR_POLE: [f32; 2] = [-4.8, -44.0];
+const ACROSS_SHADOW: f32 = 2.0;
+/// The long floor's picture's side in pixels.
+const LONG_SIDE: u32 = 512;
+
+/// ADR-899's long floor: 40 m wide and 84 m long (z 4 … −80), seen from 6 m up at z 4 looking
+/// down it, a 60° view; a sun from behind the far end, 43° up, travelling toward +z and a little
+/// toward −x. Two poles 6 m tall and 0.6 m wide, facing the camera (x −0.8 … −0.2 at z −8, and
+/// x −4.8 … −4.2 at z −44, out from behind the first), lay their shadows toward the camera,
+/// whose edges run nearly along z, so the floor's red read across x (`edge_width`) passes each
+/// one's left edge 2 m in front of its pole, 0.8 m left of the pole's own;
+/// a wall 2 m tall at x 3 the whole way along casts a strip x 2.2 … 3 that crosses every
+/// cascade's boundary. The sun's shadow in `cascades` maps of 2048; `turn` turns the camera
+/// (radians about the vertical) for the timing's frames.
+fn long_floor(cascades: u32, turn: f32) -> (Scene, Vec<Arc<Mesh>>) {
+    let meshes = vec![
+        Arc::new(card([-20.0, 0.0, 4.0], [40.0, 0.0, 0.0], [0.0, 0.0, -84.0])),
+        Arc::new(card(
+            [NEAR_POLE[0], 0.0, NEAR_POLE[1]],
+            [0.6, 0.0, 0.0],
+            [0.0, 6.0, 0.0],
+        )),
+        Arc::new(card(
+            [FAR_POLE[0], 0.0, FAR_POLE[1]],
+            [0.6, 0.0, 0.0],
+            [0.0, 6.0, 0.0],
+        )),
+        Arc::new(card([3.0, 0.0, 4.0], [0.0, 0.0, -82.0], [0.0, 2.0, 0.0])),
+    ];
+    let mut scene = self::scene();
+    scene.w = LONG_SIDE as f32;
+    scene.h = LONG_SIDE as f32;
+    scene.eye = [0.0, 6.0, 4.0];
+    let forward = [turn.sin() * 0.95, -0.3, -turn.cos() * 0.95];
+    scene.view_proj =
+        crate::host::gui::mesh::perspective_view(scene.eye, forward, 0.577, 0.1, 200.0);
+    let mut sun = Light::directional([-0.4, -1.0, 1.0], [2.0, 2.0, 2.0]);
+    sun.shadow = Some(Shadow {
+        cascades,
+        resolution: 2048,
+        ..Shadow::default()
+    });
+    scene.lights = vec![sun];
+    scene.sky = [0.1; 3];
+    scene.ground = [0.1; 3];
+    let material = Material {
+        double_sided: true,
+        specular: 0.0,
+        color: [0.5, 0.5, 0.5, 1.0],
+        ..Material::default()
+    };
+    scene.draws = (1..=meshes.len() as u32)
+        .map(|mesh| Draw {
+            loose: None,
+            mesh,
+            model: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: None,
+            morphs: vec![],
+            material: material.clone(),
+        })
+        .collect();
+    (scene, meshes)
+}
+
+/// The red of the floor at world `(x, z)` in a long-floor picture.
+fn floor_red(scene: &Scene, pixels: &[u8], x: f32, z: f32) -> i32 {
+    let clip = crate::host::gui::mesh::transform(&scene.view_proj, [x, 0.0, z], 1.0);
+    let side = LONG_SIDE as f32;
+    let column = ((clip[0] / clip[3] * 0.5 + 0.5) * side).clamp(0.0, side - 1.0) as u32;
+    let row = ((0.5 - clip[1] / clip[3] * 0.5) * side).clamp(0.0, side - 1.0) as u32;
+    i32::from(pixels[(row * LONG_SIDE + column) as usize * 3])
+}
+
+/// How wide a pole's shadow's left edge is on the floor `ACROSS_SHADOW` in front of the pole
+/// `[left, z]` (metres along x), with the lit floor's red and the shadow's: where the floor's red,
+/// read every 5 mm from 0.7 m left of the edge to 0.3 m right of it, passes from nine tenths to a
+/// tenth of the way from the shadow's to the lit floor's.
+fn edge_width(scene: &Scene, pixels: &[u8], [left, pole]: [f32; 2]) -> (f32, i32, i32) {
+    let z = pole + ACROSS_SHADOW;
+    let start = left - 0.4 * ACROSS_SHADOW - 0.7;
+    let samples: Vec<(f32, i32)> = (0..=200)
+        .map(|step| {
+            let x = start + step as f32 * 0.005;
+            (x, floor_red(scene, pixels, x, z))
+        })
+        .collect();
+    let lit = samples[0].1;
+    let dark = samples[samples.len() - 1].1;
+    let level = |share: f32| dark as f32 + (lit - dark) as f32 * share;
+    // (from the lit side: the last sample still above nine tenths, the first below one tenth)
+    let begins = samples
+        .iter()
+        .rposition(|(_, red)| *red as f32 >= level(0.9))
+        .map_or(start, |index| samples[index].0);
+    let ends = samples
+        .iter()
+        .position(|(_, red)| (*red as f32) <= level(0.1))
+        .map_or(start + 1.0, |index| samples[index].0);
+    ((ends - begins).abs(), lit, dark)
+}
+
+/// Where the wall's strip's edge lies on the floor at `z`: the x, read every 5 mm from 1.7 to 2.7,
+/// where the floor's red first falls halfway from the lit floor's to the strip's.
+fn strip_edge(scene: &Scene, pixels: &[u8], z: f32) -> f32 {
+    let lit = floor_red(scene, pixels, 1.7, z);
+    let dark = floor_red(scene, pixels, 2.7, z);
+    (0..=200)
+        .map(|step| 1.7 + step as f32 * 0.005)
+        .find(|x| floor_red(scene, pixels, *x, z) * 2 <= lit + dark)
+        .unwrap_or(2.7)
+}
+
+/// The cascade a floor point is read from, as the shader's `cascade_pick` finds it unblended.
+fn cascade_at(plan: &crate::host::gui::mesh::ShadowPlan, point: [f32; 3]) -> usize {
+    let (first, count) = plan.lights[0];
+    (0..count as usize)
+        .find(|cascade| {
+            let view = &plan.views[first as usize + cascade];
+            let clip = crate::host::gui::mesh::transform(&view.view_proj, point, 1.0);
+            let inside =
+                1.0 - 2.0 * crate::host::gui::mesh::CASCADE_MARGIN_TEXELS / view.resolution as f32;
+            clip[0].abs().max(clip[1].abs()) < inside
+        })
+        .unwrap_or(count as usize)
+}
+
+#[test]
+fn a_suns_cascades_keep_near_and_far_shadows_sharp_with_no_seam_on_the_gpu() {
+    // ADR-899: a sun over an 84 m floor, its shadow in one map of 2048 and in four cascades
+    use crate::host::gui::mesh::{draw_bounds, shadow_plan, union};
+    if hardware_adapters().is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let (cut, meshes) = long_floor(4, 0.0);
+    let (single, _) = long_floor(1, 0.0);
+    // where the cascades' boundaries cross the floor's lines, as the plan cuts them
+    let world = cut
+        .draws
+        .iter()
+        .zip(&meshes)
+        .fold(None, |bounds, (draw, mesh)| {
+            union(bounds, draw_bounds(&cut, draw, &mesh.bounds))
+        });
+    let plan = shadow_plan(&cut, world);
+    assert_eq!(plan.lights[0].1, 4, "four cascades planned");
+    let mut failures = Vec::new();
+    for adapter in &hardware_adapters() {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, LONG_SIDE, LONG_SIDE) else {
+            continue;
+        };
+        for (handle, mesh) in meshes.iter().enumerate() {
+            gpu.upload_mesh(handle as u32 + 1, mesh);
+        }
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut draw = |scene: &Scene| {
+            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            gpu.read_pixels()
+        };
+        let cut_pixels = draw(&cut);
+        let single_pixels = draw(&single);
+        let (near_cut, near_lit, near_dark) = edge_width(&cut, &cut_pixels, NEAR_POLE);
+        let (far_cut, far_lit, far_dark) = edge_width(&cut, &cut_pixels, FAR_POLE);
+        let (near_single, ..) = edge_width(&single, &single_pixels, NEAR_POLE);
+        let (far_single, ..) = edge_width(&single, &single_pixels, FAR_POLE);
+        eprintln!(
+            "{name}: the near pole's edge {near_cut:.3} m in cascades, {near_single:.3} m in one \
+             map (lit {near_lit} shadow {near_dark}); the far pole's {far_cut:.3} m and \
+             {far_single:.3} m (lit {far_lit} shadow {far_dark})"
+        );
+        // both poles' shadows there, dark against the lit floor
+        for (pole, lit, dark) in [("near", near_lit, near_dark), ("far", far_lit, far_dark)] {
+            if dark + 40 > lit {
+                failures.push(format!(
+                    "{name}: the {pole} pole's shadow {dark} against {lit}"
+                ));
+            }
+        }
+        // sharp at both distances: the near edge within 6 cm (one map of the floor: 15 cm or so)
+        // and the far within 30 cm, a few of the picture's pixels there
+        if near_cut > 0.06 || near_cut * 2.0 > near_single {
+            failures.push(format!(
+                "{name}: the near edge {near_cut:.3} m in cascades, {near_single:.3} m in one map"
+            ));
+        }
+        if far_cut > 0.3 {
+            failures.push(format!("{name}: the far edge {far_cut:.3} m"));
+        }
+        // no seam: each boundary along the lit floor (x 1) and the wall's strip (x 2.6) read
+        // a few pixels either side, within 3 levels (both GPUs: equal)
+        let mut crossings = 0;
+        let mut previous = cascade_at(&plan, [1.0, 0.0, 0.0]);
+        let mut z = 0.0f32;
+        while z > -76.0 {
+            let next_z = z - 0.01;
+            let cascade = cascade_at(&plan, [1.0, 0.0, next_z]);
+            if cascade != previous && cascade < 4 {
+                crossings += 1;
+                let gap = 0.15f32.max(0.03 * -next_z);
+                for line in [1.0f32, 2.6] {
+                    let before = floor_red(&cut, &cut_pixels, line, z + gap);
+                    let after = floor_red(&cut, &cut_pixels, line, next_z - gap);
+                    eprintln!(
+                        "{name}: cascade {previous} → {cascade} at z {next_z:.2}, x {line}: {before} | {after}"
+                    );
+                    if (before - after).abs() > 3 {
+                        failures.push(format!(
+                            "{name}: a seam at z {next_z:.2} on x {line}: {before} against {after}"
+                        ));
+                    }
+                }
+                // and the strip's edge, sharper in the nearer cascade, where it was: within one
+                // of the picture's pixels there
+                let (before, after) = (
+                    strip_edge(&cut, &cut_pixels, z + gap),
+                    strip_edge(&cut, &cut_pixels, next_z - gap),
+                );
+                let pixel = 2.0 * 0.577 * (36.0 + (next_z - 4.0).powi(2)).sqrt() / LONG_SIDE as f32;
+                eprintln!(
+                    "{name}: the strip's edge at x {before:.3} | {after:.3} (a pixel {pixel:.3} m)"
+                );
+                if (before - after).abs() > pixel {
+                    failures.push(format!(
+                        "{name}: the strip's edge steps at z {next_z:.2}: {before:.3} to {after:.3}"
+                    ));
+                }
+            }
+            previous = cascade;
+            z = next_z;
+        }
+        if crossings < 2 {
+            failures.push(format!(
+                "{name}: only {crossings} cascade boundaries crossed the floor"
+            ));
+        }
+        // the shadow passes' time (ADR-801), the camera turning a little each frame so the
+        // cascades are drawn again each time (as one map, ADR-883 would keep, is not)
+        if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            use crate::host::gui::scene_gpu_times::scene_gpu_times;
+            let mut report = Vec::new();
+            for (label, count) in [("one map", 1), ("four cascades", 4)] {
+                let mut shadow = Vec::new();
+                for frame in 0..8 {
+                    let (scene, _) = long_floor(count, 0.02 * frame as f32);
+                    let mut scene = scene;
+                    // (one map kept by ADR-883 unless something moves: the wall, a tenth of a
+                    // millimetre a frame)
+                    scene.draws[3].model[12] = 1e-4 * frame as f32;
+                    draw(&scene);
+                    if frame >= 4
+                        && let Some(newest) = scene_gpu_times().last()
+                    {
+                        shadow.push(newest.shadow_us);
+                    }
+                }
+                let mean = shadow.iter().sum::<f64>() / shadow.len().max(1) as f64;
+                report.push(format!("{label}: shadow passes {mean:.0} us"));
+            }
+            eprintln!("CASCADES COST {name}: {}", report.join("; "));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
