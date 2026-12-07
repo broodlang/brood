@@ -2698,9 +2698,12 @@ impl MeshGpu {
         // a scene's picture's first after a cut (`:cut`, ADR-907): what its target kept from the
         // frames before dropped, as on its first frame: the temporal history and what it drew (its
         // resolve then starts over and its motion is none), and the light its screen-space
-        // reflections and global illumination read; its auto exposure snaps below
+        // reflections and global illumination read; its auto exposure snaps below. On its first
+        // round alone: an accumulated still's later rounds each gather the light the round before
+        // kept, as they do in a still drawn without the key
         for (index, scene) in scenes.iter().enumerate() {
             if scene.cut
+                && round == 0
                 && let Some(target) = self.targets.get_mut(index)
             {
                 if let Some(temporal) = target.temporal.as_mut() {
