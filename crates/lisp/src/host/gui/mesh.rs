@@ -2043,6 +2043,59 @@ impl Default for MotionBlur {
     }
 }
 
+/// A scene's physical camera (`:physical-camera`, ADR-904): the light reaching its sensor exposed as a
+/// camera of this ISO, shutter time (seconds) and aperture (f-number) exposes it, so lights given
+/// in physical units (a sun of 100 000 lux, a lamp of 800 lumens) read as a photograph of them
+/// does. By the standard EV100 = log₂(N² / t × 100 / ISO) and Lagarde and de Rousiers' exposure
+/// 1 / (1.2 × 2^EV100) ("Moving Frostbite to PBR", 2014: a sensor's saturation-based speed with
+/// its lens's 0.65 transmission). The camera's exposure multiplies the scene's `exposure`, which
+/// keeps its meaning (a scale on the light; 1 leaves the camera's). Its aperture is
+/// `:depth-of-field`'s and its shutter `:motion-blur`'s (the share `shutter × frame_rate`): one
+/// lens, read once ([`PhysicalCamera::shutter_share`]). The GPU painter's and the path tracer's; the CPU
+/// painter (frozen, ADR-818) draws at `exposure` alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicalCamera {
+    pub iso: f32,
+    /// Seconds the shutter is open.
+    pub shutter: f32,
+    /// The f-number.
+    pub aperture: f32,
+    /// Frames a second: what turns the shutter's time into `:motion-blur`'s share of a frame.
+    pub frame_rate: f32,
+}
+
+impl Default for PhysicalCamera {
+    /// `:physical-camera true`: ISO 100, 1/60 s at f/2.8 and 30 frames a second, so its aperture is
+    /// `:depth-of-field true`'s and its shutter `:motion-blur true`'s half a frame
+    fn default() -> PhysicalCamera {
+        PhysicalCamera {
+            iso: 100.0,
+            shutter: 1.0 / 60.0,
+            aperture: 2.8,
+            frame_rate: 30.0,
+        }
+    }
+}
+
+impl PhysicalCamera {
+    /// The exposure value at ISO 100: log₂(N² / t × 100 / ISO).
+    pub fn ev100(&self) -> f32 {
+        (self.aperture * self.aperture / self.shutter * 100.0 / self.iso).log2()
+    }
+
+    /// The scale on the light this camera exposes by: 1 / (1.2 × 2^EV100), which is
+    /// t × ISO / (120 × N²).
+    pub fn exposure(&self) -> f32 {
+        self.shutter * self.iso / (120.0 * self.aperture * self.aperture)
+    }
+
+    /// The share of a frame the shutter is open, `:motion-blur`'s `:shutter`: its time times the
+    /// frame rate.
+    pub fn shutter_share(&self) -> f32 {
+        self.shutter * self.frame_rate
+    }
+}
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2542,6 +2595,9 @@ pub struct Scene {
     pub emitters: Vec<Emitter>,
     /// Scales the light before tone mapping.
     pub exposure: f32,
+    /// Its physical camera, if any (`:physical-camera`, ADR-904): its exposure multiplies
+    /// `exposure` ([`Scene::light_exposure`]). The GPU painter's and the path tracer's.
+    pub physical_camera: Option<PhysicalCamera>,
     /// Each pixel's exposure moved by the light round it (`:local-exposure`, ADR-857), or none:
     /// every pixel at `exposure`. The GPU painter's alone.
     pub local_exposure: Option<LocalExposure>,
@@ -2900,6 +2956,12 @@ pub fn smooth_outside(distance: f32, band: f32) -> f32 {
 }
 
 impl Scene {
+    /// The scale on its light before it is toned: `exposure`, times its physical camera's
+    /// exposure when it has one (ADR-904).
+    pub fn light_exposure(&self) -> f32 {
+        self.exposure * self.physical_camera.map_or(1.0, |camera| camera.exposure())
+    }
+
     /// The picture's size in whole pixels.
     pub fn pixel_size(&self) -> (u32, u32) {
         let side = |extent: f32| {
@@ -7513,6 +7575,7 @@ mod tests {
             probes: None,
             environment: None,
             exposure: 1.0,
+            physical_camera: None,
             local_exposure: None,
             bloom: None,
             show: 0,

@@ -889,7 +889,16 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; the camera's, as `:temporal` draws it (drawn for this key too when that is off), and the fibres
 ;; move as what lies under them; a still picture is the picture without it; none in a frame of
 ;; `:accumulate`'s rounds (off by default, refused when malformed, the GPU painter's alone, the
-;; path tracer draws an instant, ADR-903), an
+;; path tracer draws an instant, ADR-903), a physical camera with `:physical-camera {:iso n
+;; :shutter t :aperture f :frame-rate r}`, or `true` for `{:iso 100 :shutter 1/60 :aperture 2.8
+;; :frame-rate 30}`: the light exposed as a camera of that ISO (1 … 1000000), shutter time in
+;; seconds (0.000001 … 3600) and f-number (0.7 … 64) exposes it, 1 / (1.2 × 2^EV100) with EV100 =
+;; log2(f² / t × 100 / ISO), so lights given in physical units (a sun of 100000 lux, a lamp of
+;; 800 lumens) read as a photograph of them; it multiplies `:exposure`, which still scales the
+;; light; its aperture is `:depth-of-field`'s and its shutter `:motion-blur`'s (t × r of a frame),
+;; whichever key gives it, refused when the two give it differently or the shutter is open longer
+;; than a frame under `:motion-blur` (off by default, refused when malformed, the GPU painter's
+;; and the path tracer's, the CPU painter draws at `:exposure`, ADR-904), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
