@@ -2644,6 +2644,29 @@ Runtime housekeeping (both items landed):
   mechanism works — it simply is not faster. ⬜ The real `mandelbrot` lever is removing the
   **boxing** (unboxed floats across call boundaries), which is a much larger piece of work.
   Benchmark for the mechanism itself: `scripts/fuzz/stress/leaf_splice.blsp`.
+- ✅ **Native code for functions holding a `(fn …)` literal** (ADR-803, 2026-11-25) — the literal
+  lowers as one callback that runs the VM's own `MakeClosure`; default on,
+  `BROOD_NO_JIT_CLOSURES=1` opts out.
+- ✅ **Numbers to WASM and native kernels by memory copy** (ADR-806, ADR-807, 2026-11-25) — a WASM
+  component export over numeric lists is called through wasmtime's typed API, the bytes copied in
+  one pass (`BROOD_NO_WASM_FAST_LISTS=1` opts out); `std/native.blsp` calls native numeric kernels
+  through one narrow C ABI (doubles in, doubles out), feature `native-kernels`.
+- ✅ **Per-call costs removed, and guards for their classes** (ADR-808, ADR-809, 2026-11-25) — a
+  float `max`/`min` lowers instead of bailing the arm; a contract that can refuse nothing binds no
+  shim; `contains?` on a set is a primitive op. `make test-file` runs both contract modes, float
+  arithmetic dispatch is exhaustive, and `BROOD_JIT_EAGER=1` runs the suite native-first.
+- ✅ **What real kernels left on the Brood side** (ADR-810, ADR-811, 2026-11-26) — records by key
+  and results in rows for `native/call` and WASM lists; a fixed-arity `conj` arm; a builtin in tail
+  position called in place; `count` of a record re-tiers as a call; float `=` and contracted int
+  ops lower; 64 scene contacts.
+- ✅ **Hair and cord solvers natively** (ADR-821, ADR-843, 2026-11-26) — `%hair-moved` runs every
+  hair lock's sub-steps in one call, sum for sum as the Brood step; `%cords-packed` /
+  `%cords-solved` solve a garment's cords taut over the skin. Their settings stay in Brood.
+- ✅ **A minor collection ages its survivors** (ADR-872, 2026-12-02) — under pressure a minor
+  tenures only what survived the one before; what was made since stays young in a fresh nursery.
+- ✅ **Native code runs `try`** (ADR-891, 2026-12-07) — an arm holding `try` lowers, catching with
+  its own control flow and making the VM's handler record only when it hands a frame to the VM;
+  `BROOD_NO_JIT_TRY=1` opts out.
 - ⬜ **Layer-2 computed-goto dispatch** (`std::arch::asm!`, x86-64, `#[cfg]`-gated,
   pure-Rust fallback) — only if profiling still shows dispatch overhead. Additive.
 - ⬜ **Allocation / GC frontier — `bintree` + `nqueens`** (the two worst compute
@@ -3138,6 +3161,143 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
     no window, the frames drawn by the GPU painter into a texture on the machine's GPU (no
     display, compositor or unlocked screen), read back by `gui/capture` and `BROOD_GUI_DUMP`.
     ⬜ A test in CI (it has no GPU: lavapipe under `BROOD_GUI_GPU=1` would do).
+  - ✅ **Softer hair coverage** (ADR-799, ADR-802, 2026-11-25) — the scene is multisampled 8×
+    where the adapter can (`BROOD_GUI_SAMPLES=4` keeps 4), a `:hair` or `:strands` surface's
+    coverage taking as many steps; `:shift` and `:sheen` (the highlights' shifts and the second
+    one's colour) as material keys; the hair drawn in two passes, its coverage to depth first,
+    then its colour where that depth is its own.
+  - ✅ **Each light's shadow map at its own size** (ADR-800, 2026-11-25) — two map arrays (the
+    largest views and the smaller ones) and a limit on their summed texels, so a 4096 key spot
+    beside a point light's 1024 cube fits.
+  - ✅ **A scene's passes timed on the GPU** (ADR-801, ADR-887, ADR-895, 2026-11-25) — timestamp
+    queries round the shadow, colour, fibre and environment passes, read back a few frames late
+    into `gui/scene-gpu-times` and `BROOD_GUI_TRACE=1`; `BROOD_GUI_GPU_TIMES=0` declines them.
+  - ✅ **An eye's white reflects about the eyeball** (ADR-804, 2026-11-25) — its specular, coat
+    and reflections take the eyeball sphere's normal; the light still falls on the mesh's.
+  - ✅ **Skin pressed by contacts** (ADR-805, ADR-816, 2026-11-25) — a scene's `:contacts`
+    (planes, spheres, capsules) press the skin of draws whose material says `:deform true`, soft
+    flesh rising round them; `:within` bounds a contact to one side of a plane with no crease.
+  - ✅ **Soft flesh lagging its bones** (ADR-812, ADR-823, 2026-11-26) — a draw's `:loose
+    {:palette j :amount a}` places each vertex part way toward a damped follower palette the game
+    steps; a mesh's `:loose-weight` says how much of the lag each vertex takes.
+  - ✅ **Hair at its real width** (ADR-813, 2026-11-26) — the `:fibres` surface: exact coverage
+    (TressFX's ShortCut, the three nearest fibres a pixel), lit as Karis's R/TT/TRT, its own shadow
+    baked into `:visibility`, `:clamp-planes` to lay it on glass.
+  - ✅ **Skinning that blends rotations, eight influences a vertex** (ADR-814, ADR-845,
+    2026-11-26) — a mesh's `:centres` (`gui/skin-centres`) turn each vertex about its centre of
+    rotation; `:joints1` / `:weights1` give a second four joints and weights.
+  - ✅ **The light under skin takes a cast shadow** (ADR-815, 2026-11-26) — near the terminator
+    the scattered part reads the shadow from a point lifted off the skin by `:scatter`.
+  - ✅ **Expression wrinkles** (ADR-817, ADR-874, 2026-11-26) — a `:skin` material's `:wrinkles`:
+    compress and stretch normal maps over eight weighted zones; the compress map's alpha shades
+    the inside of a fold as occlusion.
+  - ✅ **Contact shadows; new scene features on the GPU painter only** (ADR-818, ADR-837, ADR-878,
+    2026-11-26) — a short march toward each light (and along the reflection) through the camera's
+    depth shades what touches; the CPU painter is frozen from here on. Skin marches through a view
+    of `:contact-caster` draws alone; `:contact-shadows false` leaves a surface's marches out.
+  - ✅ **A normal map's handedness from the image's way up** (ADR-820, 2026-11-26) — the GPU
+    painter takes the bitangent's sign from the surface's UV derivatives, so green always tilts
+    toward the image's up, mirrored UVs included.
+  - ✅ **Skin that slides under the press** (ADR-822, ADR-844, ADR-849, ADR-852, 2026-11-27) — a
+    pressed mesh relaxed where skinning squeezes it; the press's displacement smoothed over the
+    skin's rings so it cannot crease; the ring measured along the skin; one ring across every
+    pressed draw of one skin. Normals from the posed surface (ADR-819) were tried and withdrawn.
+  - ✅ **How far short of a contact each vertex stops** (ADR-824, 2026-11-27) — a mesh's
+    `:standoff`, one value a vertex in metres (0 … 0.05).
+  - ✅ **A hair material's look as keys** (ADR-825, ADR-828, ADR-829, 2026-11-27) — `:fibres` keys
+    for scatter, colour spread, tips, cuticle tilt, roughness spread and absorption; absorption
+    fitted from two melanins; a baked strand's scattered light coloured once, by its crossings.
+  - ✅ **A skin's regions map** (ADR-826, 2026-11-27) — `:regions`, a texture giving roughness,
+    thickness (the scatter's reach), the detail tile's strength and oil (the coat) by place.
+  - ✅ **Hair shadows by its density** (ADR-827, ADR-877, ADR-879, 2026-11-27) — deep opacity
+    maps: light through n strands is `(1 - keep)^n`, and the head shadows its hair; a strand with
+    no baked shade takes the cast shadow; the maps prefiltered once a frame into a pyramid.
+  - ✅ **The tone curve on luminance** (ADR-830, 2026-11-27) — a colour's hue and chroma stay the
+    scene's, moved toward white only past the display's top (pick B of three; the user may
+    reverse it).
+  - ✅ **Occluded ambient bounced back in the surroundings' colour** (ADR-831, 2026-11-27) — a
+    material's `:surroundings` albedo, through GTAO's multi-bounce fit.
+  - ✅ **Each eye's own pupil** (ADR-835, 2026-11-27) — `:pupil-scale`, `:pupil-offset` and
+    `:pupil-waves` for each eye, a crisp half-pixel edge and a dark `:pupil-ruff`.
+  - ✅ **A cloth's sheen** (ADR-836, 2026-11-27) — `:sheen-cloth [r g b roughness]` on a standard,
+    cutout or blended surface: Charlie's lobe, the base layer under it energy-scaled.
+  - ✅ **Garments over skin** (ADR-839, ADR-846, 2026-11-27) — `:garment` contacts push a
+    garment's vertices out of the skin, every use counted; a garment vertex is carried by the
+    skin it lies on, faded by its distance off it at rest.
+  - ✅ **Knit and see-through cloth** (ADR-840, ADR-842, 2026-11-27) — `:stretch-from-uv2` opens a
+    knit's loops with the stretch, the skin showing between (`:knit-cover`, `:knit-layers`);
+    `:see-through s` draws cloth opaque, mixed toward what the scene drew behind it.
+  - ✅ **Posed vertices read back** (ADR-841, ADR-847, ADR-848, 2026-11-27) —
+    `gui/scene-request-posed` / `gui/scene-posed` for one pressed draw's posed vertices;
+    standing watches of listed vertices' displacements (`gui/scene-watch-displacements`) and
+    drawn places across several draws (`gui/scene-watch-positions`), read back every frame.
+  - ✅ **Diagnostic views** (ADR-850, 2026-11-28) — the scene op's `:show TERM` draws one term of
+    the shading alone (`:albedo`, `:normal`, `:light`, `:specular`, …); the press's passes can be
+    left out.
+  - ✅ **A blended surface reflects whole** (ADR-853, 2026-11-30) — a `:blend` fragment lays its
+    diffuse over its coverage and adds its reflections whole, as glass does.
+  - ✅ **Unlit and distant surfaces** (ADR-856, 2026-11-30) — `:unlit` makes a material's colour
+    its light (clouds over a sky); `:distant` draws it round the eye at the far plane.
+  - ✅ **HDR: linear light, local exposure, bloom** (ADR-857, ADR-859, ADR-860, 2026-11-30) — the
+    scene blends and resolves in `Rgba16Float` linear light and is toned once, sample by sample;
+    `:local-exposure` moves exposure by the light round each pixel; `:bloom` on the seen light.
+  - ✅ **Bounced light from a grid of SH probes** (ADR-861, ADR-862, 2026-11-30) — `:probes`, an
+    irradiance volume of up to 8192 probes; `:next` and `:mix` blend between two bakes a frame.
+  - ✅ **Skin's light, deeper** (ADR-863, ADR-864, ADR-870, 2026-12-01) — the diffuse normals
+    blurred per colour by how far it spreads; light through thin skin from behind, from the
+    shadow maps; `:subsurface` spreads the skin's light across the picture.
+  - ✅ **Textures at their true size and sharp at a slant** (ADR-865, ADR-866, ADR-868,
+    2026-12-01) — `:detail-size` repeats a detail tile by each UV island's span; 16× anisotropic
+    filtering; `:filter :colour` averages a colour texture's mip levels in linear light.
+  - ✅ **A soft shadow's blocker search** (ADR-867, ADR-873, 2026-12-01) — the texels round the
+    point always read, no blocker found no proof of light; a blocker counted only inside its own
+    cone of the light's disc.
+  - ✅ **Accumulated stills, temporal resolve and upscaling** (ADR-869, ADR-884, ADR-901,
+    2026-12-02) — `:accumulate n` averages n jittered rounds into a still; `:temporal` resolves
+    the picture over time by each surface's motion; `:temporal {:scale s}` draws smaller and
+    rebuilds the whole picture over time.
+  - ✅ **An occlusion map as the shadow of unshadowed lights** (ADR-871, ADR-875, 2026-12-02) —
+    `:occlusion-shadows true`; `:cavity` gives back what that shadow took off the cavity's walls.
+  - ✅ **A skin's flush** (ADR-876, 2026-12-03) — `:flush`, an RGBA zone mask whose weights a frame
+    multiply the base colour, so freckles and shade keep their values under it.
+  - ✅ **Hair by strand: melanin, level of detail, sky and back-scatter** (ADR-880, ADR-881,
+    ADR-882, 2026-12-05) — `:melanin-map` and `:dye-color` by strand and along it; `:strand-lod`
+    draws fewer, wider strands where they are thin on screen; `:scatter-through`, reflections of
+    the sky, highlights filtered by the pixel and `:back-scatter`.
+  - ✅ **Shadow maps kept while nothing changes** (ADR-883, 2026-12-05) — a scene's shadow,
+    opacity and pyramid passes are skipped while their inputs are equal; nothing to opt into.
+  - ✅ **GTAO and contact shadows on their own** (ADR-885, 2026-12-06) — `:gtao` computes
+    ground-truth ambient occlusion from the camera's depth; `:contact-shadows {:reach m}` turns
+    on the contact marches without `:ambient-occlusion`.
+  - ✅ **An offline path-traced reference** (ADR-886, 2026-12-06) — `gui/path-trace` renders the
+    same `[:scene …]` on the CPU, posed as the painters pose it, to OpenEXR. A first cut.
+  - ✅ **The fibres' passes made cheaper** (ADR-888, ADR-889, 2026-12-06) — early depth tests
+    where the adapter has them; the layer pass skips what its nearest strands hide.
+  - ✅ **Strands kept out of capsules** (ADR-890, 2026-12-06) — a scene's `:keep-off` capsules
+    (up to 48) push every strand and fibre vertex out to their surface.
+  - ✅ **Image-based lighting from a captured environment** (ADR-892, ADR-893, ADR-894,
+    2026-12-06) — `:environment`, an equirectangular radiance map, is the scene's whole ambient;
+    its `:background` draws it where nothing is; its reflection is read no finer than the pixel.
+  - ✅ **Shaped lights by linearly transformed cosines** (ADR-896, 2026-12-07) — every shaped
+    light and emitter lit and reflected through Heitz et al.'s GGX fit, no knob.
+  - ✅ **Screen-space reflections and global illumination** (ADR-897, ADR-898, 2026-12-07) —
+    `:ssr` traces this frame's depth and reads last frame's light; `:ssgi` gathers bounced light
+    with a visibility bitmask.
+  - ✅ **Cascaded shadows for a directional light** (ADR-899, 2026-12-07) — `:cascades n` (up to
+    4) with `:split` and `:distance`; the default 1 is the old single map.
+  - ✅ **Fog and light shafts** (ADR-900, 2026-12-07) — `:fog`, a participating medium (density,
+    albedo, anisotropy, height falloff, emission) lit and integrated in froxels.
+  - 🟡 **Depth of field** (ADR-902, 2026-12-07) — `:depth-of-field {:focus :aperture :sensor
+    :blades}` is read and checked and the thin lens modelled; ⬜ neither painter draws it yet.
+- ✅ **Rounded quads and pixel-sized text** (ADR-832, ADR-833, 2026-11-27) — `:quad` takes an
+  optional radius (anti-aliased, a pill or disc) and outline; a text-px face's `:px` draws a run
+  at that pixel size, laid out by the font. GPU painter only.
+- ✅ **A frame names itself** (ADR-851, 2026-11-28) — a `[:tag n]` op draws nothing and writes
+  `# frame-tag n` into the GPU dump's header; the dump is renamed into place, never seen half
+  written.
+- ✅ **The GPU painters stop before any exit handler runs** (ADR-858, 2026-11-30) —
+  `cli_support::exit` shuts the painters' gate before `std::process::exit`, which clippy now
+  refuses elsewhere.
 - ✅ **Telemetry** (ADR-106) — core landed; the kernel event *sources* shipped
   2026-07-19 (ADR-137: `system-monitor` → `telemetry/watch-runtime`, GC/spawn/exit/
   deopt as `[:runtime kind]` events). ✅ **Metric aggregators + sampling** shipped
