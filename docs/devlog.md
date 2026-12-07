@@ -4161,6 +4161,7 @@ forced the CPU painter for scenes (womanblend's `b2d-shots`/face-shot, its film'
 Ran: the changed GPU scene tests, `mesh`'s, the path tracer's, the scene parse tests, shader
 validation, clippy, `make check-desktop`. Not run on this desktop: the full suites, CI's renderer
 step, any cost measurement.
+
 2026-12-07. **`symbol_is!`: a fixed spelling compared as an integer; the checker 41% cheaper than
 this morning.** `value::symbol_is(sym, "let")` looked the symbol's spelling up and compared strings;
 nearly every call compares against a constant word. The `symbol_is!` macro interns that word once
