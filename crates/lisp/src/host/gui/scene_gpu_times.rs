@@ -29,6 +29,8 @@ pub struct SceneGpuSample {
     /// The environment passes that make a map the card does not have yet (ADR-892's box chain,
     /// prefiltered levels and coefficients), 0 on a frame that makes none (ADR-895).
     pub environment_us: f64,
+    /// The depth of field's passes (ADR-902), over every scene timed.
+    pub depth_of_field_us: f64,
     /// How many scenes were timed (at most `gpu::scene_timer::TIMED_SCENES`).
     pub scenes: u32,
 }
@@ -64,6 +66,7 @@ mod tests {
                 contacts_us: 0.0,
                 fibres_us: 0.0,
                 environment_us: 0.0,
+                depth_of_field_us: 0.0,
                 scenes: 1,
             });
         }

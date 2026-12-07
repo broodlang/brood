@@ -54,6 +54,7 @@
 mod area_lights;
 mod atlas;
 mod bloom;
+mod depth_of_field;
 mod effects;
 mod environment;
 mod expand;
@@ -984,12 +985,13 @@ impl GpuWindow {
                 && let Some(sample) = crate::host::gui::scene_gpu_times::scene_gpu_times().last()
             {
                 eprintln!(
-                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us scenes={}",
+                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us depth-of-field={:.0}us scenes={}",
                     sample.shadow_us,
                     sample.scene_us,
                     sample.contacts_us,
                     sample.fibres_us,
                     sample.environment_us,
+                    sample.depth_of_field_us,
                     sample.scenes
                 );
             }

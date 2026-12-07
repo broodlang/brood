@@ -146,6 +146,73 @@ fn the_gtao_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
 }
 
 #[test]
+fn the_depth_of_field_shader_validates_and_its_uniform_is_the_thin_lens() {
+    // ADR-902: the passes validate; the uniform is the size the shader's struct is, its blur
+    // scale the thin lens's (a 50 mm lens at f/2 on a full-frame sensor across a 1920-pixel
+    // picture: a point at infinity focused at 2 m blurs to a radius of 1920 × 50 / 36 × 25 mm /
+    // (4 × 2 m) ≈ 8.33 px · m⁻¹ … over 2 m), the focus one over its distance (−1: read at the
+    // middle), and the fields half the picture, the tiles eight of their texels a side
+    use super::depth_of_field::{
+        DEPTH_OF_FIELD_SRC, MOST_RADIUS, TILE, half_size, tile_grid, uniform,
+    };
+    use crate::host::gui::mesh::{DepthOfField, Focus};
+    validate_wgsl(
+        DEPTH_OF_FIELD_SRC,
+        wgpu::naga::valid::Capabilities::default(),
+    );
+    assert!(DEPTH_OF_FIELD_SRC.contains(&format!("const TILE: i32 = {TILE};")));
+    // a camera at the origin looking along −z, 50 mm on 36 mm across: a focal scale of 50 / 18
+    let scale = 50.0 / 18.0;
+    let (near, far) = (0.1f32, 100.0f32);
+    let mut view_proj = [0.0f32; 16];
+    view_proj[0] = scale;
+    view_proj[5] = scale;
+    view_proj[10] = far / (near - far);
+    view_proj[11] = -1.0;
+    view_proj[14] = near * far / (near - far);
+    let lens = DepthOfField {
+        focus: Focus::Distance(2.0),
+        aperture: 2.0,
+        sensor: 36.0,
+        blades: 6,
+    };
+    assert!((lens.focal_length(&view_proj) - 0.05).abs() < 1e-6);
+    assert!((lens.aperture_diameter(&view_proj) - 0.025).abs() < 1e-6);
+    let at_infinity = lens.blur_radius(&view_proj, 1920, 2.0, f32::INFINITY);
+    assert!(
+        (at_infinity - 1920.0 * scale * 0.025 / 8.0).abs() < 1e-3,
+        "{at_infinity}"
+    );
+    assert!(lens.blur_radius(&view_proj, 1920, 2.0, 2.0).abs() < 1e-6);
+    assert!(lens.blur_radius(&view_proj, 1920, 2.0, 1.0) < 0.0);
+    // a point's focus is its distance along the axis
+    let pointed = DepthOfField {
+        focus: Focus::Point([0.5, 0.2, -3.0]),
+        ..lens
+    };
+    assert!((pointed.focus_distance(&view_proj).expect("a distance") - 3.0).abs() < 1e-5);
+    assert_eq!(DepthOfField::default().focus_distance(&view_proj), None);
+    let bytes = uniform(&lens, &view_proj, (1920, 1080), 1920).expect("an inverse");
+    assert_eq!(bytes.len(), (16 + 12) * 4);
+    let float = |at: usize| f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"));
+    assert!((float(16) - lens.blur_scale(&view_proj, 1920)).abs() < 1e-4);
+    assert_eq!([float(17), float(18), float(19)], [0.5, MOST_RADIUS, 6.0]);
+    assert_eq!([float(20), float(21), float(22)], [1920.0, 1080.0, 1920.0]);
+    assert_eq!(
+        [float(24), float(25), float(26), float(27)],
+        [960.0, 540.0, 120.0, 68.0]
+    );
+    let auto =
+        uniform(&DepthOfField::default(), &view_proj, (1920, 1080), 1920).expect("an inverse");
+    assert_eq!(
+        f32::from_le_bytes(auto[68..72].try_into().expect("four")),
+        -1.0
+    );
+    assert_eq!((half_size((5, 3)), tile_grid((33, 17))), ((3, 2), (3, 2)));
+    assert!(uniform(&lens, &[0.0; 16], (64, 64), 64).is_none());
+}
+
+#[test]
 fn the_ssr_shader_validates_and_the_mesh_shader_reads_its_light_as_it_is_kept() {
     // ADR-897: the copy of the seen light and its halvings, apart from the mesh shader's group 0;
     // the colour pass reads the kept light at binding 15, two words a texel, level after level

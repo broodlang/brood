@@ -229,10 +229,12 @@ fn draw_tile(
             for sample in first..first + count {
                 let mut random = Random::for_sample(settings.seed, pixel, u64::from(sample));
                 let [jitter_across, jitter_down] = random.pair();
-                let Some((origin, direction)) = prepared
-                    .camera
-                    .ray(column as f32 + jitter_across, row as f32 + jitter_down)
-                else {
+                // (through its lens, with `:depth-of-field`, ADR-902)
+                let Some((origin, direction)) = prepared.camera.lens_ray(
+                    column as f32 + jitter_across,
+                    row as f32 + jitter_down,
+                    || random.pair(),
+                ) else {
                     continue;
                 };
                 let (light, covered) = integrator::trace(

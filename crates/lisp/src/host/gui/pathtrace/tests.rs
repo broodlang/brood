@@ -99,6 +99,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         ssr: None,
         ssgi: None,
         fog: None,
+        depth_of_field: None,
         keep_off: Vec::new(),
         temporal: false,
         temporal_scale: 1.0,
