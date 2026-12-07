@@ -2134,6 +2134,80 @@ impl Default for AutoExposure {
     }
 }
 
+/// A scene's film grain (`:film-grain`, ADR-906): the displayed light moved by a noise of mean 0
+/// whose standard deviation is `intensity` of it (0 … 1), less in the highlights by `response` ×
+/// its luminance (0 … 1: 1 none in white), one noise a cell of `size` pixels (1 … 8), new every
+/// frame. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilmGrain {
+    pub intensity: f32,
+    pub response: f32,
+    pub size: f32,
+}
+
+impl Default for FilmGrain {
+    /// `:film-grain true`: a fine grain, 5 % of the light, fading by four fifths toward white
+    fn default() -> FilmGrain {
+        FilmGrain {
+            intensity: 0.05,
+            response: 0.8,
+            size: 1.0,
+        }
+    }
+}
+
+/// A scene's chromatic aberration (`:chromatic-aberration`, ADR-906): a lens's lateral colour,
+/// red drawn larger and blue smaller about the picture's middle, each moved `intensity` pixels at
+/// a corner (0 … 32), in proportion to the distance from the middle. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChromaticAberration {
+    pub intensity: f32,
+}
+
+impl Default for ChromaticAberration {
+    /// `:chromatic-aberration true`: 2 pixels at a corner
+    fn default() -> ChromaticAberration {
+        ChromaticAberration { intensity: 2.0 }
+    }
+}
+
+/// A scene's vignette (`:vignette`, ADR-906): the light falling off toward the picture's edge
+/// as a lens's natural vignetting does, by cos⁴ of the angle whose tangent is `intensity` (0 … 4)
+/// times the distance from the middle over half the diagonal. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vignette {
+    pub intensity: f32,
+}
+
+impl Default for Vignette {
+    /// `:vignette true`: the corners at 1 / 1.36², about 0.54 of the middle
+    fn default() -> Vignette {
+        Vignette { intensity: 0.6 }
+    }
+}
+
+/// A scene's lens flare (`:lens-flare`, ADR-906): the bloom's glow (`:bloom`'s, or a chain made
+/// at its defaults and not itself added) reflected through the picture's middle as `ghosts`
+/// (0 … 8) tinted ghosts and read round a ring as a halo by `halo` (0 … 4), the whole added to
+/// the light by `intensity` (0 … 4) before it is toned. The GPU painter's alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LensFlare {
+    pub intensity: f32,
+    pub ghosts: u32,
+    pub halo: f32,
+}
+
+impl Default for LensFlare {
+    /// `:lens-flare true`: four ghosts and a halo at half their strength, a fifth of the glow
+    fn default() -> LensFlare {
+        LensFlare {
+            intensity: 0.2,
+            ghosts: 4,
+            halo: 0.5,
+        }
+    }
+}
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2639,6 +2713,13 @@ pub struct Scene {
     /// The picture's exposure adapted to the light it shows, if any (`:auto-exposure`, ADR-905),
     /// after `exposure` and the physical camera's. The GPU painter's alone.
     pub auto_exposure: Option<AutoExposure>,
+    /// The film's grain, the lens's chromatic aberration, vignette and flare, each if any
+    /// (`:film-grain`, `:chromatic-aberration`, `:vignette`, `:lens-flare`, ADR-906). The GPU
+    /// painter's alone.
+    pub film_grain: Option<FilmGrain>,
+    pub chromatic_aberration: Option<ChromaticAberration>,
+    pub vignette: Option<Vignette>,
+    pub lens_flare: Option<LensFlare>,
     /// Each pixel's exposure moved by the light round it (`:local-exposure`, ADR-857), or none:
     /// every pixel at `exposure`. The GPU painter's alone.
     pub local_exposure: Option<LocalExposure>,
@@ -7618,6 +7699,10 @@ mod tests {
             exposure: 1.0,
             physical_camera: None,
             auto_exposure: None,
+            film_grain: None,
+            chromatic_aberration: None,
+            vignette: None,
+            lens_flare: None,
             local_exposure: None,
             bloom: None,
             show: 0,

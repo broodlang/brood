@@ -743,7 +743,12 @@ impl TemporalTarget {
             ],
             fibre_velocity: None,
             uniform: uniform("scene temporal"),
-            seen_uniform: uniform("scene seen light this frame"),
+            seen_uniform: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("scene seen light this frame"),
+                size: super::finish::FINISH_UNIFORM_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             frame: 0,
             drawn: None,
             quarters: quarter_places(samples),

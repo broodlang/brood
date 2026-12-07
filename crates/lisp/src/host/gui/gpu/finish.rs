@@ -47,6 +47,14 @@ struct Finish {
     // round's weight 1 / n (ADR-869; 0: not accumulated), whether its skin's light scatters
     // across the picture (ADR-870; 1 or 0)
     flags: vec4<f32>,
+    // the lens's and the film's (ADR-906): `:film-grain`'s `:intensity` (0: none), `:response`
+    // and `:size`, `:chromatic-aberration`'s `:intensity` (pixels at a corner; 0: none)
+    grain_aberration: vec4<f32>,
+    // `:vignette`'s `:intensity` (0: none), `:lens-flare`'s `:intensity` (0: none), `:ghosts`
+    // and `:halo`
+    vignette_flare: vec4<f32>,
+    // the frame's number, the grain's seed; spare
+    frame: vec4<f32>,
 };
 @group(0) @binding(3) var<uniform> finish: Finish;
 // the local exposure's grid (ADR-857, ADR-860, `local_exposure.rs`), measured from this frame's
@@ -146,6 +154,97 @@ fn local_gain(uv: vec2<f32>, exposed: vec3<f32>, adapted_level: f32) -> f32 {
     let contrast = select(finish.local_exposure.y, finish.local_exposure.x, base > MIDDLE_LEVEL);
     let shift = (contrast - 1.0) * (base - MIDDLE_LEVEL) + (finish.local_exposure.z - 1.0) * (level - base);
     return exp2(clamp(shift, -16.0, 16.0));
+}
+
+// ADR-906: a place in the picture (pixels) from its middle, over half its diagonal: a corner is
+// at length 1
+fn from_middle(place: vec2<f32>) -> vec2<f32> {
+    let size = vec2<f32>(textureDimensions(light));
+    return (place - size * 0.5) / (0.5 * length(size));
+}
+
+// ADR-906: the light at a place between pixels (pixel centres at .5), bilinear over the four
+// round it, each at sample `sample` (one sample a pixel: its level 0)
+fn light_between(place: vec2<f32>, sample: u32) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(light));
+    let at = place - vec2<f32>(0.5);
+    let corner = vec2<i32>(floor(at));
+    let part = at - floor(at);
+    var sum = vec4<f32>(0.0);
+    for (var corner_index = 0; corner_index < 4; corner_index = corner_index + 1) {
+        let offset = vec2<i32>(corner_index & 1, corner_index >> 1u);
+        let share = mix(vec2<f32>(1.0) - part, part, vec2<f32>(offset));
+        let pixel = clamp(corner + offset, vec2<i32>(0), size - vec2<i32>(1));
+        sum = sum + textureLoad(light, pixel, i32(sample)) * (share.x * share.y);
+    }
+    return sum;
+}
+
+// ADR-906: how the lens's ghosts of the bloom's glow are scaled through the picture's middle (1:
+// the bright source's point reflection), and their tints
+const GHOST_SCALES = array<f32, 8>(1.0, 0.55, 1.6, 0.3, 0.8, 2.2, 0.42, 1.3);
+const GHOST_TINTS = array<vec3<f32>, 8>(
+    vec3<f32>(1.0, 0.85, 0.6),
+    vec3<f32>(0.6, 0.8, 1.0),
+    vec3<f32>(0.8, 1.0, 0.7),
+    vec3<f32>(1.0, 0.6, 0.8),
+    vec3<f32>(0.7, 0.7, 1.0),
+    vec3<f32>(1.0, 0.95, 0.8),
+    vec3<f32>(0.6, 1.0, 0.9),
+    vec3<f32>(1.0, 0.75, 0.7),
+);
+// the halo's radius, a share of half the picture's diagonal
+const HALO_RADIUS: f32 = 0.45;
+
+// ADR-906: the lens flare at `uv` (Chapman's, 2013, from the bloom's glow, which holds only what
+// is past its threshold): `:ghosts` copies of the glow reflected through the picture's middle at
+// their scales, tinted and fading toward the picture's edge, and a halo, the glow read the halo's
+// radius toward the middle, weighed by (1 − that read's distance from the middle)⁵ (half the
+// diagonal: 0), so a light near the middle rings the picture
+fn lens_flare(uv: vec2<f32>) -> vec3<f32> {
+    let ghosts = u32(finish.vignette_flare.z);
+    var sum = vec3<f32>(0.0);
+    for (var ghost = 0u; ghost < min(ghosts, 8u); ghost = ghost + 1u) {
+        let place = vec2<f32>(0.5) + (vec2<f32>(0.5) - uv) * GHOST_SCALES[ghost];
+        let reach = max(abs(place.x - 0.5), abs(place.y - 0.5));
+        if (reach >= 0.5) {
+            continue;
+        }
+        let fade = 1.0 - smoothstep(0.3, 0.5, reach);
+        sum = sum + textureSampleLevel(glow, smooth_sampler, place, 0.0).rgb * GHOST_TINTS[ghost] * fade;
+    }
+    let halo = finish.vignette_flare.w;
+    if (halo > 0.0) {
+        let size = vec2<f32>(textureDimensions(light));
+        let toward = (vec2<f32>(0.5) - uv) * size;
+        let away = length(toward);
+        if (away > 1e-3) {
+            let radius = HALO_RADIUS * 0.5 * length(size);
+            let place = uv + toward / away * radius / size;
+            let weight = pow(max(1.0 - length((place - vec2<f32>(0.5)) * size) / (0.5 * length(size)), 0.0), 5.0);
+            if (all(place > vec2<f32>(0.0)) && all(place < vec2<f32>(1.0))) {
+                sum = sum + textureSampleLevel(glow, smooth_sampler, place, 0.0).rgb * halo * weight;
+            }
+        }
+    }
+    return sum;
+}
+
+// ADR-906: a word hashed (Jarzynski and Olano's PCG, 2020)
+fn hashed(value: u32) -> u32 {
+    let state = value * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// ADR-906: the film's grain at a cell of the picture in frame `frame`: the sum of two uniform
+// numbers less 1 (a triangle on −1 … 1, variance 1/6), times √6, so its mean is 0 and its
+// variance 1
+fn grain_noise(cell: vec2<u32>, frame: u32) -> f32 {
+    let first = hashed(cell.x + hashed(cell.y + hashed(frame)));
+    let second = hashed(first ^ 0x9e3779b9u);
+    let sum = f32(first >> 8u) / 16777216.0 + f32(second >> 8u) / 16777216.0;
+    return (sum - 1.0) * 2.4494897;
 }
 
 // the fibres over a pixel (ADR-813): their mean colour by how much of it they cover together,
@@ -263,6 +362,21 @@ fn finished(at: vec4<f32>) -> vec4<f32> {
     // each sample's light, the glow added over its coverage and moved by the light round it (the
     // local exposure), toned as the surface it shows (its light over its coverage); then the
     // samples averaged as displayed light, weighted by their coverage
+    // the lens flare's ghosts and halo of the glow (ADR-906)
+    if (finish.vignette_flare.y > 0.0) {
+        glowing = glowing + lens_flare(uv) * finish.vignette_flare.y;
+    }
+    // the vignette (ADR-906): the light falling off as cos⁴ of the angle whose tangent is
+    // `:intensity` times the distance from the middle (a corner at 1)
+    var vignetting = 1.0;
+    if (finish.vignette_flare.x > 0.0) {
+        let tangent = finish.vignette_flare.x * length(from_middle(at.xy));
+        let cosine_squared = 1.0 / (1.0 + tangent * tangent);
+        vignetting = cosine_squared * cosine_squared;
+    }
+    // the chromatic aberration's shift (ADR-906): red read nearer the middle and blue farther,
+    // so red is drawn larger and blue smaller, by `:intensity` pixels at a corner
+    let shift = from_middle(at.xy) * finish.grain_aberration.w;
     var shown = vec3<f32>(0.0);
     var covered = 0.0;
     let gained = scattering_gained(pixel);
@@ -270,13 +384,17 @@ fn finished(at: vec4<f32>) -> vec4<f32> {
     let gain = adapted[1];
     let adapted_level = log2(max(gain, 1e-30));
     for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
-        var here = fibres.over + (textureLoad(light, pixel, i32(sample)) + gained) * fibres.through;
+        var drawn = textureLoad(light, pixel, i32(sample));
+        if (finish.grain_aberration.w > 0.0) {
+            drawn = vec4<f32>(light_between(at.xy - shift, sample).r, drawn.g, light_between(at.xy + shift, sample).b, drawn.a);
+        }
+        var here = fibres.over + (drawn + gained) * fibres.through;
         if (here.a > 1e-6) {
             var surface = here.rgb / here.a;
-            if (intensity > 0.0) {
+            if (intensity > 0.0 || finish.vignette_flare.y > 0.0) {
                 surface = surface + glowing;
             }
-            surface = surface * gain;
+            surface = surface * (gain * vignetting);
             if (finish.flags.x > 0.5) {
                 surface = surface * local_gain(uv, surface, adapted_level);
             }
@@ -288,7 +406,18 @@ fn finished(at: vec4<f32>) -> vec4<f32> {
     if (alpha <= 1e-6) {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(clamp(shown / covered, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+    var display = clamp(shown / covered, vec3<f32>(0.0), vec3<f32>(1.0));
+    // the film's grain (ADR-906): the displayed light moved by a noise of mean 0 whose standard
+    // deviation is `:intensity` of it, less in the highlights by `:response` × its luminance, a
+    // new noise every frame, one a cell of `:size` pixels
+    let grain = finish.grain_aberration.x;
+    if (grain > 0.0) {
+        let cell = vec2<u32>(floor(at.xy / max(finish.grain_aberration.z, 1.0)));
+        let luminance = dot(display, LUMINANCE_WEIGHTS);
+        let amount = grain * (1.0 - finish.grain_aberration.y * luminance);
+        display = clamp(display * (1.0 + amount * grain_noise(cell, u32(finish.frame.x))), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec4<f32>(display, alpha);
 }
 
 // straight linear display light encoded, premultiplied: the picture the textured pipeline draws
@@ -392,16 +521,44 @@ pub(super) fn background_light(background: [f32; 4]) -> wgpu::Color {
 
 /// The finish pass's uniform (`Finish` in the shader): `:local-exposure`'s settings, whether it
 /// has the key, `:bloom`'s intensity, an accumulated still's round's weight (ADR-869), whether
-/// its skin's light scatters across the picture (ADR-870).
-pub(super) const FINISH_UNIFORM_BYTES: u64 = 32;
+/// its skin's light scatters across the picture (ADR-870); the lens's and the film's (ADR-906,
+/// `lens_words`).
+pub(super) const FINISH_UNIFORM_BYTES: u64 = 80;
 
-/// The finish shader's uniform (`Finish`): `:local-exposure`'s settings, then the flags.
-pub(super) fn uniform_bytes(local: [f32; 4], flags: [f32; 4]) -> Vec<u8> {
+/// The finish shader's uniform (`Finish`): `:local-exposure`'s settings, then the flags, then the
+/// lens's and the film's (`lens_words`).
+pub(super) fn uniform_bytes(local: [f32; 4], flags: [f32; 4], lens: [f32; 12]) -> Vec<u8> {
     local
         .iter()
         .chain(&flags)
+        .chain(&lens)
         .flat_map(|value| value.to_le_bytes())
         .collect()
+}
+
+/// A scene's lens and film in the finish uniform (ADR-906, `Finish`'s last three vec4s):
+/// `:film-grain`'s intensity, response and size and `:chromatic-aberration`'s intensity;
+/// `:vignette`'s intensity and `:lens-flare`'s intensity, ghosts and halo; the frame's number
+/// (the grain's seed, held under 2²⁴ so the float keeps it whole). Zeros for what it does not have.
+pub(super) fn lens_words(scene: &crate::host::gui::mesh::Scene, frame: u32) -> [f32; 12] {
+    let grain = scene.film_grain;
+    let flare = scene.lens_flare;
+    [
+        grain.map_or(0.0, |grain| grain.intensity),
+        grain.map_or(0.0, |grain| grain.response),
+        grain.map_or(1.0, |grain| grain.size),
+        scene
+            .chromatic_aberration
+            .map_or(0.0, |aberration| aberration.intensity),
+        scene.vignette.map_or(0.0, |vignette| vignette.intensity),
+        flare.map_or(0.0, |flare| flare.intensity),
+        flare.map_or(0.0, |flare| flare.ghosts as f32),
+        flare.map_or(0.0, |flare| flare.halo),
+        (frame % (1 << 24)) as f32,
+        0.0,
+        0.0,
+        0.0,
+    ]
 }
 
 /// `finish_source` reading a scene's light one sample a pixel (ADR-884: the temporal resolve's
@@ -473,6 +630,8 @@ pub(super) struct Finishing<'a> {
     pub(super) resolved: bool,
     /// Its auto exposure's adapted state (ADR-905), when it has `:auto-exposure`.
     pub(super) adapted: Option<&'a wgpu::Buffer>,
+    /// Its lens and film (ADR-906, `lens_words`).
+    pub(super) lens: [f32; 12],
 }
 
 /// The finish pass over light one sample a pixel (ADR-884): its layout and pipeline, made the
@@ -927,7 +1086,11 @@ impl FinishPass {
                 0.0
             },
         ];
-        queue.write_buffer(finishing.uniform, 0, &uniform_bytes(local, flags));
+        queue.write_buffer(
+            finishing.uniform,
+            0,
+            &uniform_bytes(local, flags, finishing.lens),
+        );
         // (light one sample a pixel, the temporal resolve's, ADR-884: the plain-texture twin)
         let resolved = finishing
             .resolved

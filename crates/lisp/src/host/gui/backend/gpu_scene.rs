@@ -66,6 +66,10 @@ fn scene() -> Scene {
         exposure: 1.0,
         physical_camera: None,
         auto_exposure: None,
+        film_grain: None,
+        chromatic_aberration: None,
+        vignette: None,
+        lens_flare: None,
         local_exposure: None,
         bloom: None,
         show: 0,
@@ -9428,4 +9432,345 @@ fn auto_exposure_cost_on_the_gpu() {
             newest.auto_exposure_us, newest.scene_us
         );
     }
+}
+
+/// ADR-906: a `side`-square picture's green channel as displayed linear light (its byte decoded)
+/// over the rows and columns `inside` of it.
+fn displayed_green(pixels: &[u8], side: u32, inside: std::ops::Range<u32>) -> Vec<f32> {
+    let mut values = Vec::new();
+    for row in inside.clone() {
+        for column in inside.clone() {
+            let byte = pixels[((row * side + column) * 3 + 1) as usize];
+            values.push(crate::host::gui::mesh::srgb_to_linear(
+                f32::from(byte) / 255.0,
+            ));
+        }
+    }
+    values
+}
+
+/// The mean and the standard deviation of `values`.
+fn mean_and_deviation(values: &[f32]) -> (f32, f32) {
+    let count = values.len() as f32;
+    let mean = values.iter().sum::<f32>() / count;
+    let variance = values
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f32>()
+        / count;
+    (mean, variance.sqrt())
+}
+
+#[test]
+fn film_grain_keeps_the_mean_moves_each_pixel_by_its_intensity_and_changes_every_frame_on_the_gpu()
+{
+    // ADR-906: a grey card (displayed at about 0.2) under `:film-grain {:intensity 0.1
+    // :response 0}`: over its middle 48² pixels the displayed light's mean is the bare card's
+    // within 1 %, its standard deviation 0.1 of it within a tenth (the bytes' rounding adds
+    // under 1 %); with `:response 1` it is 0.1 × (1 − the luminance); two frames' grain are not
+    // the same (their correlation under 0.1); at `:intensity 0` (and the other keys at theirs) the
+    // picture is the bare one to the byte
+    use crate::host::gui::mesh::{ChromaticAberration, FilmGrain, LensFlare, Vignette};
+    let side = 64u32;
+    let card = Arc::new(square(1.0, 4.0));
+    let bare = metered_card(side, 0.35, None, 1.0);
+    let grained = |response: f32| Scene {
+        film_grain: Some(FilmGrain {
+            intensity: 0.1,
+            response,
+            size: 1.0,
+        }),
+        ..bare.clone()
+    };
+    let nothing = Scene {
+        film_grain: Some(FilmGrain {
+            intensity: 0.0,
+            ..FilmGrain::default()
+        }),
+        chromatic_aberration: Some(ChromaticAberration { intensity: 0.0 }),
+        vignette: Some(Vignette { intensity: 0.0 }),
+        lens_flare: Some(LensFlare {
+            intensity: 0.0,
+            ..LensFlare::default()
+        }),
+        ..bare.clone()
+    };
+    let scenes = [
+        bare.clone(),
+        grained(0.0),
+        grained(0.0),
+        grained(1.0),
+        nothing,
+    ];
+    let inside = 8..56;
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &card)], &scenes) {
+        let values: Vec<Vec<f32>> = pictures
+            .iter()
+            .map(|pixels| displayed_green(pixels, side, inside.clone()))
+            .collect();
+        let (bare_mean, bare_deviation) = mean_and_deviation(&values[0]);
+        let (mean, deviation) = mean_and_deviation(&values[1]);
+        let (_, deviation_next) = mean_and_deviation(&values[2]);
+        let (mean_responding, deviation_responding) = mean_and_deviation(&values[3]);
+        let (relative, relative_next, relative_responding) = (
+            deviation / mean,
+            deviation_next / mean,
+            deviation_responding / mean_responding,
+        );
+        let wanted_responding = 0.1 * (1.0 - bare_mean);
+        // the two frames' grain against each other
+        let next_mean = mean_and_deviation(&values[2]).0;
+        let correlation = values[1]
+            .iter()
+            .zip(&values[2])
+            .map(|(one, other)| (one - mean) * (other - next_mean))
+            .sum::<f32>()
+            / values[1].len() as f32
+            / (deviation * deviation_next);
+        let untouched = largest_difference(&pictures[0], &pictures[4]);
+        eprintln!(
+            "{name}: bare mean {bare_mean:.4} (deviation {bare_deviation:.5}); grained mean {mean:.4}, relative deviation {relative:.4} and {relative_next:.4} next frame (correlation {correlation:.3}); responding {relative_responding:.4}, {wanted_responding:.4} wanted; every key at nothing {untouched} levels off bare"
+        );
+        if (mean / bare_mean - 1.0).abs() > 0.01
+            || (relative - 0.1).abs() > 0.01
+            || (relative_next - 0.1).abs() > 0.01
+            || (relative_responding - wanted_responding).abs() > 0.1 * wanted_responding
+            || correlation.abs() > 0.1
+            || untouched != 0
+        {
+            failures.push(format!(
+                "{name}: mean {mean:.4} against {bare_mean:.4}, relative deviation {relative:.4} / {relative_next:.4} (0.1), responding {relative_responding:.4} ({wanted_responding:.4}), correlation {correlation:.3}, nothing {untouched} levels off"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Where along `row` of a `side`-square picture `channel`'s bytes first rise through half of the
+/// way from `low` to `high`, in pixels (a pixel's centre at its index + 0.5).
+fn rising_edge(pixels: &[u8], side: u32, row: u32, channel: usize, low: f32, high: f32) -> f32 {
+    let level = 0.5 * (low + high);
+    let value = |column: u32| f32::from(pixels[((row * side + column) * 3) as usize + channel]);
+    for column in 1..side {
+        let (before, after) = (value(column - 1), value(column));
+        if before < level && after >= level {
+            return column as f32 - 1.0 + (level - before) / (after - before) + 0.5;
+        }
+    }
+    f32::NAN
+}
+
+#[test]
+fn chromatic_aberration_moves_red_out_and_blue_in_by_the_distance_from_the_middle_on_the_gpu() {
+    // ADR-906: a grey card on black, its left edge 16 and then 28 pixels left of the middle of a
+    // 64-pixel picture, under `:chromatic-aberration {:intensity 8}`: along the middle row a pixel
+    // p reads red from p − 8 (p − c) / 45.25 (c the middle, 45.25 half the diagonal) and blue from
+    // p + as much, so the red edge lies where that read reaches the edge E, at
+    // (E − 8 c / 45.25) / (1 − 8 / 45.25), farther out than green by 3.43 px at 16 px from the
+    // middle and 5.15 at 24, and the blue edge in by 2.40 and 3.60, each within 0.35 px (the
+    // curve tones a red-only fringe a little brighter than the grey); without the key the three
+    // edges lie together; and drawn at ½ under `:temporal {:scale 0.5}` (the finish then reads
+    // the rebuilt picture) the same
+    use crate::host::gui::mesh::ChromaticAberration;
+    let side = 64u32;
+    let near = Arc::new(square(1.0, 2.0));
+    let far = Arc::new(square(1.0, 3.0));
+    let card = |mesh: u32, aberration: Option<f32>, temporal: bool| {
+        let mut scene = metered_card(side, 0.5, None, 1.0);
+        scene.draws[0].mesh = mesh;
+        scene.chromatic_aberration = aberration.map(|intensity| ChromaticAberration { intensity });
+        scene.temporal = temporal;
+        scene.temporal_scale = if temporal { 0.5 } else { 1.0 };
+        scene
+    };
+    let half_diagonal = 0.5 * side as f32 * 2.0f32.sqrt();
+    let cases = [
+        (1u32, 16.0f32, false),
+        (2, 24.0, false),
+        (1, 16.0, true),
+        (2, 24.0, true),
+    ];
+    let mut failures = Vec::new();
+    for (mesh, distance, temporal) in cases {
+        let mut scenes = vec![card(mesh, None, temporal), card(mesh, Some(8.0), temporal)];
+        if temporal {
+            // (the rebuild settles over frames: its last drawn)
+            scenes = std::iter::repeat_n(scenes[0].clone(), 24)
+                .chain(std::iter::repeat_n(scenes[1].clone(), 24))
+                .collect();
+        }
+        for (name, pictures) in drawn_on_every_gpu(side, &[(1, &near), (2, &far)], &scenes) {
+            let (bare, aberrated) = if temporal {
+                (&pictures[23], &pictures[47])
+            } else {
+                (&pictures[0], &pictures[1])
+            };
+            let row = side / 2;
+            let high = |pixels: &[u8], channel: usize| {
+                f32::from(pixels[((row * side + side / 2) * 3) as usize + channel])
+            };
+            let edge = |pixels: &[u8], channel: usize| {
+                rising_edge(pixels, side, row, channel, 0.0, high(pixels, channel))
+            };
+            let (middle, edge_at, scale) = (
+                side as f32 / 2.0,
+                side as f32 / 2.0 - distance,
+                8.0 / half_diagonal,
+            );
+            let red_wanted = edge_at - (edge_at - scale * middle) / (1.0 - scale);
+            let blue_wanted = (edge_at + scale * middle) / (1.0 + scale) - edge_at;
+            let (red, green, blue) = (edge(aberrated, 0), edge(aberrated, 1), edge(aberrated, 2));
+            let (bare_red, bare_green, bare_blue) = (edge(bare, 0), edge(bare, 1), edge(bare, 2));
+            let label = if temporal { "at ½" } else { "whole" };
+            eprintln!(
+                "{name}: {label}, an edge {distance} px from the middle: red {:.2} green {green:.2} blue {:.2} from green ({red_wanted:.2} and {blue_wanted:.2} wanted); bare {:.2} {bare_green:.2} {:.2}",
+                green - red,
+                blue - green,
+                bare_red,
+                bare_blue
+            );
+            if ((green - red) - red_wanted).abs() > 0.35
+                || ((blue - green) - blue_wanted).abs() > 0.35
+                || (bare_red - bare_green).abs() > 0.1
+                || (bare_blue - bare_green).abs() > 0.1
+            {
+                failures.push(format!(
+                    "{name}: {label}, {distance} px out: red {:.2} out, blue {:.2} in, {red_wanted:.2} and {blue_wanted:.2} wanted (bare {bare_red:.2} {bare_green:.2} {bare_blue:.2})",
+                    green - red,
+                    blue - green
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_vignette_darkens_toward_the_corners_by_cos_to_the_fourth_on_the_gpu() {
+    // ADR-906: a grey card filling a 64-pixel picture, its middle shown at 0.5 of exposed light,
+    // under `:vignette {:intensity 1}`: along the diagonal each pixel's light (its byte's
+    // undone) over the middle's is 1 / (1 + d²)² within 3 %, d its distance from the middle over
+    // half the diagonal (a corner 1: a quarter); `:intensity 0.6` the same at its own rate
+    use crate::host::gui::mesh::Vignette;
+    let side = 64u32;
+    let card = Arc::new(square(1.0, 4.0));
+    let vignetted = |intensity: f32| Scene {
+        vignette: Some(Vignette { intensity }),
+        ..metered_card(side, 0.5, None, 1.0)
+    };
+    let half_diagonal = 0.5 * side as f32 * 2.0f32.sqrt();
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_on_every_gpu(side, &[(1, &card)], &[vignetted(1.0), vignetted(0.6)])
+    {
+        for (intensity, pixels) in [1.0f32, 0.6].iter().zip(&pictures) {
+            let light =
+                |at: u32| grey_light(i32::from(pixels[((at * side + at) * 3 + 1) as usize]));
+            let middle = light(side / 2);
+            let mut report = Vec::new();
+            for at in [32u32, 40, 48, 56, 63] {
+                let offset = at as f32 + 0.5 - side as f32 / 2.0;
+                let distance = offset * 2.0f32.sqrt() / half_diagonal;
+                let tangent = intensity * distance;
+                let wanted = 1.0 / (1.0 + tangent * tangent).powi(2);
+                let measured = light(at) / middle;
+                report.push(format!("{distance:.2}: {measured:.3} ({wanted:.3})"));
+                if (measured / wanted - 1.0).abs() > 0.03 {
+                    failures.push(format!(
+                        "{name}: :intensity {intensity}, at {distance:.2} the light is {measured:.3} of the middle's, not {wanted:.3}"
+                    ));
+                }
+            }
+            eprintln!("{name}: :intensity {intensity}: {}", report.join(", "));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_lens_flare_throws_a_ghost_through_the_middle_and_a_halo_from_the_glow_on_the_gpu() {
+    // ADR-906: a small bright card (2 px square, 10 stops over grey) 16 px right of the middle of
+    // a black 128-pixel picture, with no `:bloom`. With `:lens-flare {:intensity 0.05 :ghosts 1
+    // :halo 0}` the first ghost (scale 1) lights the card's point reflection through the middle,
+    // where the bare picture is black, its brightest in that row's left half within two pixels of
+    // it; with `:ghosts 0 :halo 1` the halo lights the row the halo's radius (0.45 of half the
+    // diagonal, 40.7 px) right of the card, more than it lights the reflection; with no ghost and
+    // no halo the picture is the bare one to the byte (the glow the flare reads is not itself
+    // added without `:bloom`)
+    use crate::host::gui::mesh::LensFlare;
+    let side = 128u32;
+    let small = Arc::new(square(1.0, 0.0625));
+    let mut bare = from_above(side);
+    bare.background = [0.0, 0.0, 0.0, 1.0];
+    // (moved 1 m along x: 16 px at 16 px a metre)
+    bare.draws = vec![flat_draw(
+        1,
+        unlit_material([184.0, 184.0, 184.0, 1.0], false),
+        1.0,
+    )];
+    let flared = |intensity: f32, ghosts: u32, halo: f32| Scene {
+        lens_flare: Some(LensFlare {
+            intensity,
+            ghosts,
+            halo,
+        }),
+        ..bare.clone()
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(
+        side,
+        &[(1, &small)],
+        &[
+            bare.clone(),
+            flared(0.05, 1, 0.0),
+            flared(0.05, 0, 1.0),
+            flared(1.0, 0, 0.0),
+        ],
+    ) {
+        let row = side / 2;
+        let red =
+            |pixels: &[u8], column: u32| i32::from(pixels[((row * side + column) * 3) as usize]);
+        // (the card covers columns 79 and 80; its reflection 47 and 48; the halo near 121)
+        let (reflection, halo_at, beside) = (48u32, 121u32, 86u32);
+        let brightest_left = (0..side / 2)
+            .max_by_key(|column| {
+                (
+                    red(&pictures[1], *column),
+                    std::cmp::Reverse(column.abs_diff(48)),
+                )
+            })
+            .unwrap_or(0);
+        eprintln!(
+            "{name}: at the reflection bare {} ghost {} halo {}; at the halo's place bare {} ghost {} halo {}; beside the card {} {} {}; the ghost's brightest left of the middle at column {brightest_left}",
+            red(&pictures[0], reflection),
+            red(&pictures[1], reflection),
+            red(&pictures[2], reflection),
+            red(&pictures[0], halo_at),
+            red(&pictures[1], halo_at),
+            red(&pictures[2], halo_at),
+            red(&pictures[0], beside),
+            red(&pictures[1], beside),
+            red(&pictures[2], beside),
+        );
+        let untouched = largest_difference(&pictures[0], &pictures[3]);
+        eprintln!("{name}: no ghost and no halo: {untouched} levels off bare");
+        if red(&pictures[0], reflection) != 0
+            || red(&pictures[1], reflection) < 20
+            || !(46..=50).contains(&brightest_left)
+            || red(&pictures[0], halo_at) != 0
+            || red(&pictures[2], halo_at) < 10
+            || red(&pictures[2], halo_at) <= red(&pictures[2], reflection)
+            || untouched != 0
+        {
+            failures.push(format!(
+                "{name}: the ghost {} at the reflection (brightest at {brightest_left}), the halo {} at its place and {} at the reflection, beside the card {}",
+                red(&pictures[1], reflection),
+                red(&pictures[2], halo_at),
+                red(&pictures[2], reflection),
+                red(&pictures[1], beside)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

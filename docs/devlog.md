@@ -4106,3 +4106,17 @@ out by `:high 0.9` and pulls the card 0.69 stops with `:high 1`. Not in the path
 test, the shader and parse tests, the local exposure's and bloom's tests, the timer's, three guards
 sabotaged. Not run on this desktop: the cost test (written, unrun), CI's renderer step, the full
 suites.
+
+2026-12-07. **Film grain, chromatic aberration, vignette, lens flare (ADR-906).** Four keys, each off
+by default, all in the finish pass (its uniform 32 → 80 bytes, no new binding): `:vignette
+{:intensity k}` cos⁴ of atan(k × distance from the middle) on the light; `:chromatic-aberration
+{:intensity px}` red read nearer the middle and blue farther out by px × distance at each sample
+(bilinear, the same sample, so the multisampled finish keeps working); `:lens-flare {:intensity
+:ghosts :halo}` Chapman's ghosts and halo from the bloom's glow (a glow made but not added without
+`:bloom`); `:film-grain {:intensity :response :size}` a mean-0 unit-variance noise from a PCG hash of
+the cell and the frame on the displayed light, less in the highlights. Measured: grain's mean within
+0.3 % and its deviation 0.099 of 0.1, uncorrelated frame to frame; the aberration's edges within
+0.35 px of the reads' geometry, at ½ under `:temporal` too; the vignette within 1.1 % of cos⁴; a
+ghost at the point reflection and a halo beyond the source. Four guards sabotaged, each red. Not in
+the path tracer. Ran: the four GPU tests, the shader and parse tests, the local exposure's and
+bloom's tests. Not run on this desktop: any cost measurement, CI's renderer step, the full suites.
