@@ -4144,6 +4144,24 @@ of a single-term type tests it in place instead of cloning it into a one-element
 −10%). Output identical on brood (both gates), b3d and bedit; `ScopeTypes` has a model test against
 a plain map and a folded-`never` case, both red with either half of the `never` bookkeeping removed.
 
+2026-12-07. **The old scene ways retired (ADR-909), a breaking change to the gui API.** With every
+b3d project on the environment, SSGI and the physical camera, the CPU painter's 3D went: its
+rasteriser, shading, shadow and hair passes in `mesh.rs` (12,750 lines to 7,540), the CPU
+renderer's scene pictures and mesh book. A frame holding a `[:scene …]` op is refused at
+`gui/draw` in a window the CPU painter paints (`BROOD_GUI_GPU=0`, no GPU target, no `gui-gpu`,
+`BROOD_GUI_HEADLESS=paint`; the error names which and the GPU painter) and at `gui/render-frame`;
+`gui/capture` of a GPU window leaves it out, as it leaves the sprites. `:sky`/`:ground` are
+refused by name, pointing to `:environment`; with no `:environment`, `:probes` or `:ambient-sh` a
+scene has no ambient light (the old default was a grey fill nobody chose); a former sky and
+ground is the `:ambient-sh` L00 = √π(s+g), L1-1 = 0.75(s−g)/0.488603. `:exposure` is re-documented
+as compensation on the camera's exposure; it does the same. The tests that compared scenes on both
+painters keep their GPU half, asserting what the CPU half asserted. Callers outside brood that
+forced the CPU painter for scenes (womanblend's `b2d-shots`/face-shot, its film's `:cpu` painter,
+`headless-gpu.sh`'s fallback; b2d's shots draw 2D only) are moving to `BROOD_GUI_HEADLESS=gpu`.
+Ran: the changed GPU scene tests, `mesh`'s, the path tracer's, the scene parse tests, shader
+validation, clippy, `make check-desktop`. Not run on this desktop: the full suites, CI's renderer
+step, any cost measurement.
+
 2026-12-07. **`symbol_is!`: a fixed spelling compared as an integer; the checker 41% cheaper than
 this morning.** `value::symbol_is(sym, "let")` looked the symbol's spelling up and compared strings;
 nearly every call compares against a constant word. The `symbol_is!` macro interns that word once

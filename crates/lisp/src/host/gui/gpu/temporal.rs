@@ -61,7 +61,7 @@
 //! (the reactive term). Textures are read `log2 s` mip levels finer (`SceneU::temporal.w`), so a
 //! texture keeps the detail of the picture's size, not the drawn one's.
 //!
-//! The CPU painter draws none of it (frozen, ADR-818).
+//! The GPU painter's alone.
 
 use super::finish::light_texture;
 use super::scenes::LIGHT_FORMAT;

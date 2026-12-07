@@ -12,7 +12,22 @@ pub fn render_frame(
     ops: Vec<Op>,
     spec: super::super::RenderSpec,
 ) -> Result<super::super::FrameImage, String> {
+    // a 3D scene is the GPU painter's alone (ADR-909)
+    if super::super::holds_scene(&ops) {
+        return Err(scene_refused(
+            "gui/render-frame paints with the CPU painter",
+        ));
+    }
     offscreen::ask(|reply| offscreen::Request::Render { ops, spec, reply })
+}
+
+/// The error for a frame with a `[:scene …]` op given to the CPU painter, `why` it paints
+/// there (ADR-909: the CPU painter draws no 3D).
+fn scene_refused(why: &str) -> String {
+    format!(
+        "a [:scene …] op needs the GPU painter, and this frame would be painted by the CPU \
+         painter, which draws no 3D (ADR-909): {why}"
+    )
 }
 
 /// `(gui/capture id)` — window `id`'s current frame, painted into memory as the window
@@ -90,6 +105,11 @@ pub fn open(subscriber: u64, spec: WindowSpec) -> Result<u64, String> {
                 key_repeat: Arc::default(),
                 latency: Arc::default(),
                 refresh_millihertz: Arc::default(),
+                cpu_painter: (headless_paint() && !headless_gpu()).then(|| {
+                    "BROOD_GUI_HEADLESS=paint paints with the CPU painter \
+                     (BROOD_GUI_HEADLESS=gpu paints headless with the GPU)"
+                        .to_string()
+                }),
             },
         );
         deliver_undelivered_degradations(subscriber);
@@ -115,6 +135,7 @@ pub fn open(subscriber: u64, spec: WindowSpec) -> Result<u64, String> {
         key_repeat,
         latency,
         refresh_millihertz,
+        cpu_painter,
     } = reply_rx
         .recv()
         .map_err(|_| "gui thread did not reply".to_string())??;
@@ -128,6 +149,7 @@ pub fn open(subscriber: u64, spec: WindowSpec) -> Result<u64, String> {
             key_repeat,
             latency,
             refresh_millihertz,
+            cpu_painter,
         },
     );
     deliver_undelivered_degradations(subscriber);
@@ -321,8 +343,14 @@ pub fn key_repeat(id: u64) -> bool {
 pub fn draw(id: u64, ops: Vec<Op>) -> Result<(), String> {
     {
         let w = lock(windows());
-        if !w.contains_key(&id) {
+        let Some(handle) = w.get(&id) else {
             return Err("gui window not open".into());
+        };
+        // a 3D scene is the GPU painter's alone (ADR-909)
+        if let Some(why) = &handle.cpu_painter
+            && super::super::holds_scene(&ops)
+        {
+            return Err(scene_refused(why));
         }
     }
     // nothing to paint on once the display is gone: the app is ending (`[:hangup …]`)
