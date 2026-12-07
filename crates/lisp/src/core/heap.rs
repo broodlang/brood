@@ -1126,6 +1126,13 @@ pub struct Heap {
     /// fresh drain bumps the epoch (≠ the cached value) so the process re-reports. Plain
     /// `Cell`: the `Heap` is single-threaded.
     acked_drain_epoch: Cell<u64>,
+    /// The large captured values `spawn` shared rather than copied (ADR-908): the LOCAL
+    /// value (by its handle, which names one object between collections) and the RUNTIME
+    /// copy it was promoted to. A pmap's workers all capture the same `f`; it is promoted
+    /// once, not copied into every worker. Cleared at every LOCAL collection; an entry is
+    /// used only while its copy is in the current RUNTIME generation. A few entries: the
+    /// fan-out it serves reuses one or two values.
+    capture_shares: std::cell::RefCell<Vec<(Value, Value)>>,
     /// The pid `acked_drain_epoch` was acked under — what
     /// [`rearm_drain_ack`](Self::rearm_drain_ack) removes from the shared `drain_acks`
     /// table when a shared handle arrives after the ack (KI-188).
@@ -2044,6 +2051,7 @@ impl Heap {
             seen_stale_gen: Cell::new(0),
             stale_arm_uid: Cell::new(0),
             acked_drain_epoch: Cell::new(0),
+            capture_shares: std::cell::RefCell::new(Vec::new()),
             acked_drain_pid: Cell::new(0),
             drain_report_tick: Cell::new(0),
             p2_dirty_epoch: Cell::new(u64::MAX),

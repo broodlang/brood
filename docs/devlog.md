@@ -4154,3 +4154,14 @@ evaluator's form walks included); the function stays for a spelling known only a
 checker's `list_items` returns a `SmallVec` of eight inline elements, so reading a short form no
 longer allocates. b3d `nest check`: 135.9 G → 123.4 G instructions (−9%), and since this morning
 208.8 G → 123.4 G (−41%), cycles 95.5 G → 63.2 G (−34%). Output identical on brood, b3d and bedit.
+
+2026-12-07. **A spawned closure's large captured value is shared, promoted once (ADR-908).**
+The design answer to handoff item 5 (the owner chose sharing over a lint). `copy_closure_into`
+copies each captured value under a 1024-node budget; one past it is promoted into the RUNTIME
+region and the child reads it in place, and the parent remembers it, so a pmap's `f` over a
+large state is promoted once per fan-out where it was copied twice into every worker. Reused
+only in the current RUNTIME generation, under the promote lock, so the shared collector's
+"no old-generation handle arrives" premise holds. A 24-worker pmap over a 20 000-point state:
+60 frames 3 630 ms → 136 ms. Spawn rows unchanged inside noise. `%shared?` (dev-tools) for
+the tests; both contract modes, 15× under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1`, each guard
+red under its sabotage.

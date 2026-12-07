@@ -955,6 +955,11 @@ struct IntoMessage {
     /// [`copy_closure_into`] and a same-runtime send ([`to_message_to_runtime`]). The wire,
     /// the startup image and every other copy leave it off.
     share_code: bool,
+    /// Nodes this copy may still visit, or `None` for no limit (every message). Set only by
+    /// [`copy_closure_into`], which shares a captured value past it instead of copying it
+    /// (ADR-908); `over_budget` says that is why the copy stopped.
+    budget: Option<i64>,
+    over_budget: bool,
 }
 
 impl IntoMessage {
@@ -963,7 +968,15 @@ impl IntoMessage {
             visited: Vec::new(),
             dest_runtime,
             share_code: false,
+            budget: None,
+            over_budget: false,
         }
+    }
+
+    /// The decline for a copy past its budget.
+    fn past_budget(&mut self) -> LispError {
+        self.over_budget = true;
+        LispError::runtime("a captured value too large to copy: shared instead")
     }
 }
 
@@ -971,14 +984,27 @@ impl CopyTarget for IntoMessage {
     type Out = Message;
     type Decline = LispError;
 
-    /// A message has no budget.
+    /// A message has no budget; a spawn's captured value does (ADR-908).
     #[inline]
     fn charge(&mut self) -> Result<(), LispError> {
-        Ok(())
+        match &mut self.budget {
+            None => Ok(()),
+            Some(left) => {
+                *left -= 1;
+                if *left < 0 {
+                    Err(self.past_budget())
+                } else {
+                    Ok(())
+                }
+            }
+        }
     }
     #[inline]
-    fn reserve(&mut self, _nodes: i64) -> Result<(), LispError> {
-        Ok(())
+    fn reserve(&mut self, nodes: i64) -> Result<(), LispError> {
+        match self.budget {
+            Some(left) if nodes > left => Err(self.past_budget()),
+            _ => Ok(()),
+        }
     }
     #[inline]
     fn refuse(&mut self, error: impl FnOnce() -> LispError) -> LispError {
@@ -1011,6 +1037,12 @@ impl CopyTarget for IntoMessage {
         Message::Vector(items)
     }
     fn floats(&mut self, items: &[Value]) -> Result<Message, LispError> {
+        if let Some(left) = &mut self.budget {
+            *left -= items.len() as i64;
+            if *left < 0 {
+                return Err(self.past_budget());
+            }
+        }
         let numbers = items
             .iter()
             .map(|item| match item {
@@ -1295,10 +1327,27 @@ pub(crate) fn copy_closure_into(heap: &Heap, f: Value, child: &mut Heap) -> Opti
     // pool stalled that way (KI-268).
     target.share_code = true;
     target.visited.push(id);
+    // Each captured value is copied as a message copies it — unless it is LARGE: past
+    // [`CAPTURE_COPY_NODES`] it is promoted into the shared RUNTIME region and the child
+    // reads it in place (ADR-908). A fan-out that captures one big value (a pmap's `f`
+    // over a whole state) then promotes it once, where it was copied twice into every
+    // worker. A small capture — every request handler's — is copied as before, so the
+    // region does not grow per spawn (ADR-405).
     let mut captured = Vec::new();
     for sym in mentioned {
         if let Some(val) = local_lookup(heap, env, sym) {
-            captured.push((sym, copy_value(&mut target, heap, val, 0).ok()?));
+            let visiting = target.visited.len();
+            target.budget = Some(CAPTURE_COPY_NODES);
+            target.over_budget = false;
+            match copy_value(&mut target, heap, val, 0) {
+                Ok(message) => captured.push((sym, Captured::Copied(message))),
+                Err(_) if target.over_budget => {
+                    // The walk stopped part-way: the closures it entered were not popped.
+                    target.visited.truncate(visiting);
+                    captured.push((sym, Captured::Shared(heap.promote_capture(val))));
+                }
+                Err(_) => return None,
+            }
         }
     }
     // Built in the child, which no one runs yet: nothing here can collect, so the frame and
@@ -1307,8 +1356,11 @@ pub(crate) fn copy_closure_into(heap: &Heap, f: Value, child: &mut Heap) -> Opti
     // and a parent read from `child.global()` here was an unset id — the frame itself, a
     // self-parented env every free lookup walked forever.
     let frame = child.new_env(Some(EnvId::GLOBAL));
-    for (sym, msg) in &captured {
-        let v = from_message(child, msg);
+    for (sym, capture) in &captured {
+        let v = match capture {
+            Captured::Copied(msg) => from_message(child, msg),
+            Captured::Shared(shared) => *shared,
+        };
         child.env_define(frame, *sym, v);
     }
     let copy = Closure {
@@ -1321,6 +1373,18 @@ pub(crate) fn copy_closure_into(heap: &Heap, f: Value, child: &mut Heap) -> Opti
     };
     Some(Value::Fn(child.alloc_closure_pre(copy)))
 }
+
+/// How a spawned closure's captured value reaches the child: copied, or shared.
+enum Captured {
+    Copied(Message),
+    /// A RUNTIME handle the child reads in place (ADR-908).
+    Shared(Value),
+}
+
+/// The most nodes [`copy_closure_into`] copies of one captured value; a larger one is
+/// shared instead (ADR-908). A request handler's captures are a few dozen nodes; the
+/// value a fan-out captures — a model, a hair state — is thousands.
+const CAPTURE_COPY_NODES: i64 = 1024;
 
 /// Collect every symbol that appears anywhere in `form` (operator or operand
 /// position, at any depth) into `out`. Deliberately over-approximate: it doesn't

@@ -366,6 +366,9 @@ impl Heap {
         let before_young = self.local_live_count();
         let old_before = self.old_live_count();
         self.local_epoch = self.local_epoch.wrapping_add(1);
+        // A collection re-mints handles: a LOCAL key of the capture memo no longer names
+        // what it did (ADR-908).
+        self.capture_shares.get_mut().clear();
         // Every nursery handle is about to name something else (ADR-480).
         self.type_verdicts_forget_nursery();
         let mut young = std::mem::take(&mut self.local);
@@ -551,6 +554,7 @@ impl Heap {
     fn major_collect(&mut self, value_roots: &mut [Value], env_roots: &mut [EnvId]) {
         let before_old = self.old_live_count();
         self.old_epoch = self.old_epoch.wrapping_add(1);
+        self.capture_shares.get_mut().clear();
         // Every old-generation handle is about to name something else (ADR-480).
         self.type_verdicts_forget_local();
         let mut old_src = self.old.take().map_or_default(|boxed| *boxed);
