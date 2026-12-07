@@ -623,6 +623,122 @@ impl CondFacts {
     }
 }
 
+/// A scope's variable types: a map shared with the scopes it was built from, plus the last
+/// few changes made over it. Every `let` binds and every guard narrows, each in a fresh
+/// scope; with the whole map copied on each, typing a body of N bindings copied N maps of
+/// up to N entries (the largest single cost of checking b3d). Now a scope copies at most
+/// [`RECENT_CHANGES`] entries, and the shared map is copied once per that many changes.
+#[derive(Clone, Default)]
+struct ScopeTypes {
+    base: Arc<TypesBase>,
+    /// Changes over `base`, one entry per name; `None` removes the name.
+    recent: Arc<Vec<(Symbol, Option<Ty>)>>,
+}
+
+#[derive(Clone, Default)]
+struct TypesBase {
+    map: FastMap<Symbol, Ty>,
+    /// The names `map` types as `never`, kept as the map changes so [`Ctx::is_dead`] asks
+    /// the few changed entries, not every binding in scope.
+    never: Vec<Symbol>,
+}
+
+/// How many changes a [`ScopeTypes`] keeps over its shared map before folding them in.
+const RECENT_CHANGES: usize = 8;
+
+impl ScopeTypes {
+    fn recent_entry(&self, sym: Symbol) -> Option<&Option<Ty>> {
+        self.recent
+            .iter()
+            .find(|(name, _)| *name == sym)
+            .map(|(_, ty)| ty)
+    }
+
+    fn get(&self, sym: &Symbol) -> Option<&Ty> {
+        match self.recent_entry(*sym) {
+            Some(ty) => ty.as_ref(),
+            None => self.base.map.get(sym),
+        }
+    }
+
+    fn contains_key(&self, sym: &Symbol) -> bool {
+        self.get(sym).is_some()
+    }
+
+    fn insert(&mut self, sym: Symbol, ty: Ty) {
+        self.record(sym, Some(ty));
+    }
+
+    fn remove(&mut self, sym: &Symbol) {
+        if self.contains_key(sym) {
+            self.record(*sym, None);
+        }
+    }
+
+    fn record(&mut self, sym: Symbol, ty: Option<Ty>) {
+        let recent = Arc::make_mut(&mut self.recent);
+        match recent.iter_mut().find(|(name, _)| *name == sym) {
+            Some(entry) => entry.1 = ty,
+            None => recent.push((sym, ty)),
+        }
+        if recent.len() > RECENT_CHANGES {
+            self.fold();
+        }
+    }
+
+    /// Fold the recent changes into the shared map (copying it if another scope holds it).
+    fn fold(&mut self) {
+        let recent = std::mem::take(Arc::make_mut(&mut self.recent));
+        let base = Arc::make_mut(&mut self.base);
+        for (sym, ty) in recent {
+            base.never.retain(|name| *name != sym);
+            match ty {
+                Some(ty) => {
+                    if ty.is_never() {
+                        base.never.push(sym);
+                    }
+                    base.map.insert(sym, ty);
+                }
+                None => {
+                    base.map.remove(&sym);
+                }
+            }
+        }
+    }
+
+    /// Every name in scope with its type.
+    fn iter(&self) -> impl Iterator<Item = (Symbol, &Ty)> {
+        let shared = self
+            .base
+            .map
+            .iter()
+            .filter(|(sym, _)| self.recent_entry(**sym).is_none())
+            .map(|(sym, ty)| (*sym, ty));
+        let changed = self
+            .recent
+            .iter()
+            .filter_map(|(sym, ty)| ty.as_ref().map(|ty| (*sym, ty)));
+        shared.chain(changed)
+    }
+
+    /// Does some name in scope have type `never`?
+    fn any_never(&self) -> bool {
+        self.recent
+            .iter()
+            .any(|(_, ty)| ty.as_ref().is_some_and(Ty::is_never))
+            || self
+                .base
+                .never
+                .iter()
+                .any(|sym| self.recent_entry(*sym).is_none())
+    }
+
+    /// Is this the very scope map `other` is — no change made over the other?
+    fn same_as(&self, other: &ScopeTypes) -> bool {
+        Arc::ptr_eq(&self.base, &other.base) && Arc::ptr_eq(&self.recent, &other.recent)
+    }
+}
+
 /// Remove `key` from a copy-on-write scope map, copying the map only when it holds the key:
 /// a scope shares its parent's maps until it changes one, and `bind` clears its name from
 /// a dozen maps that rarely hold it.
@@ -682,7 +798,7 @@ pub(super) struct Ctx {
     /// recursive function's return infer from its non-recursive branches. `None` outside
     /// return inference. (Set only on the return-inference `Ctx`, never the file walk.)
     inferring_self: Option<Symbol>,
-    types: Arc<FastMap<Symbol, Ty>>,
+    types: ScopeTypes,
     /// **Path narrowings** — the type of a *compound path* asserted by an
     /// enclosing guard, keyed by a base symbol plus a chain of [`PathKey`]s
     /// (keyword fields and/or fixed indices). Occurrence typing through
@@ -1011,7 +1127,7 @@ impl Ctx {
                     c.narrow_chain(alias, at);
                 }
             }
-            Arc::make_mut(&mut c.types).insert(base, retained);
+            c.types.insert(base, retained);
         }
         // …and a guard on one FIELD rules out every CLOSED record alternative whose read
         // of that field cannot be what the guard established: under `(if (:ok r) …)` over
@@ -1045,7 +1161,7 @@ impl Ctx {
             // about a branch the shape says cannot run, which is the dead-clause
             // lint's question, not a narrowing's.
             if !retained.is_never() {
-                Arc::make_mut(&mut c.types).insert(base, retained);
+                c.types.insert(base, retained);
             }
         }
         // A name BOUND to this very path — `foo` in `(let (foo (get m :foo)) (if (int? (get
@@ -1080,15 +1196,15 @@ impl Ctx {
     /// `visited` set caps each name at one narrow so a cycle (the
     /// always-present bidirectional edge) terminates cleanly.
     /// Returns every name the narrowing reached — `sym` and its let-alias chain.
-    fn narrow_chain(&mut self, sym: Symbol, ty: Ty) -> HashSet<Symbol> {
-        let mut visited = HashSet::new();
+    fn narrow_chain(&mut self, sym: Symbol, ty: Ty) -> FastSet<Symbol> {
+        let mut visited = FastSet::default();
         let mut queue = vec![sym];
         while let Some(s) = queue.pop() {
             if !visited.insert(s) {
                 continue;
             }
             let prior = self.types.get(&s).cloned().unwrap_or(Ty::ANY);
-            Arc::make_mut(&mut self.types).insert(s, prior.intersect(ty.clone()));
+            self.types.insert(s, prior.intersect(ty.clone()));
             if let Some(neighbours) = self.aliases.get(&s) {
                 for &n in neighbours {
                     if !visited.contains(&n) {
@@ -1112,10 +1228,10 @@ impl Ctx {
         let mut c = self;
         match ty {
             Some(t) => {
-                Arc::make_mut(&mut c.types).insert(sym, t);
+                c.types.insert(sym, t);
             }
             None => {
-                cow_remove(&mut c.types, &sym);
+                c.types.remove(&sym);
             }
         }
         if !c.locals.contains(&sym) {
@@ -1214,14 +1330,14 @@ impl Ctx {
     /// a branch scope learned over the scope it was built from. In name order, so two runs
     /// record the same facts.
     pub(super) fn narrowed_since(&self, base: &Ctx) -> Vec<(Symbol, Ty)> {
-        if Arc::ptr_eq(&self.types, &base.types) {
+        if self.types.same_as(&base.types) {
             return Vec::new();
         }
         let mut out: Vec<(Symbol, Ty)> = self
             .types
             .iter()
-            .filter(|(sym, ty)| base.types.get(sym) != Some(ty))
-            .map(|(sym, ty)| (*sym, ty.clone()))
+            .filter(|(sym, ty)| base.types.get(sym) != Some(*ty))
+            .map(|(sym, ty)| (sym, ty.clone()))
             .collect();
         out.sort_by_cached_key(|(sym, _)| crate::core::value::symbol_name(*sym));
         out
@@ -1574,7 +1690,7 @@ impl Ctx {
                 Some(current) => current.clone().intersect(demand.clone()),
                 None => demand.clone(),
             };
-            Arc::make_mut(&mut c.types).insert(*param, met);
+            c.types.insert(*param, met);
         }
         Some(c)
     }
@@ -1685,7 +1801,7 @@ impl Ctx {
     /// branch whose `el` is `:error ∩ :ok = never` — a branch the runtime never enters,
     /// which the checker walked and reported `(+ a b)` in, with `b` the literal `:nope`.
     pub(super) fn is_dead(&self) -> bool {
-        self.types.values().any(Ty::is_never)
+        self.types.any_never()
     }
 
     ///
@@ -1717,5 +1833,101 @@ impl Ctx {
     /// Whether operand / value-slot unbound checking is on for this scope.
     pub(super) fn checks_operands(&self) -> bool {
         self.check_operands
+    }
+}
+
+#[cfg(test)]
+mod scope_types_tests {
+    use super::{RECENT_CHANGES, ScopeTypes};
+    use crate::core::hashing::FastMap;
+    use crate::core::value::{Symbol, Tag};
+    use crate::types::Ty;
+
+    fn name(index: u32) -> Symbol {
+        crate::core::value::intern(&format!("scope-types-test-{index}"))
+    }
+
+    #[test]
+    fn a_never_binding_folded_into_the_shared_map_still_makes_the_scope_dead() {
+        // `is_dead` asks the recent changes and the shared map's `never` list, not every
+        // binding: a `never` that has been folded in must still be found, and a rebinding
+        // that folds over it must clear it. Sabotage: don't record a folded `never` and
+        // the first assertion goes red.
+        let mut scope = ScopeTypes::default();
+        scope.insert(name(0), Ty::NEVER);
+        for index in 1..=(RECENT_CHANGES as u32 + 1) {
+            scope.insert(name(index), Ty::of(Tag::Int));
+        }
+        assert!(
+            scope.recent_entry(name(0)).is_none(),
+            "the never binding was folded in"
+        );
+        assert!(scope.any_never());
+        let alive = scope.clone();
+        scope.insert(name(0), Ty::of(Tag::Str));
+        for index in 100..=(100 + RECENT_CHANGES as u32) {
+            scope.insert(name(index), Ty::of(Tag::Int));
+        }
+        assert!(!scope.any_never(), "the rebinding folded over the never");
+        assert!(
+            alive.any_never(),
+            "a scope sharing the old map is not changed by it"
+        );
+    }
+
+    #[test]
+    fn scope_types_read_as_a_map_under_any_edits() {
+        // The overlay against a plain map, over a long run of inserts and removes across
+        // many folds, with clones taken along the way and edited apart.
+        let types = [
+            Ty::of(Tag::Int),
+            Ty::of(Tag::Str),
+            Ty::NEVER,
+            Ty::of(Tag::Nil),
+        ];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut scopes: Vec<(ScopeTypes, FastMap<Symbol, Ty>)> =
+            vec![(ScopeTypes::default(), FastMap::default())];
+        for _ in 0..4000 {
+            let pick = (next() as usize) % scopes.len();
+            let roll = next();
+            let key = name((roll % 24) as u32);
+            if roll % 7 == 2 && scopes.len() < 16 {
+                let copy = scopes[pick].clone();
+                scopes.push(copy);
+                continue;
+            }
+            let (scope, model) = &mut scopes[pick];
+            match roll % 7 {
+                0 | 1 => {
+                    scope.remove(&key);
+                    model.remove(&key);
+                }
+                _ => {
+                    let ty = types[(roll >> 8) as usize % types.len()].clone();
+                    scope.insert(key, ty.clone());
+                    model.insert(key, ty);
+                }
+            }
+            for (scope, model) in &scopes {
+                let mut seen: Vec<(Symbol, Ty)> =
+                    scope.iter().map(|(sym, ty)| (sym, ty.clone())).collect();
+                seen.sort_by_key(|(sym, _)| *sym);
+                let mut expected: Vec<(Symbol, Ty)> =
+                    model.iter().map(|(sym, ty)| (*sym, ty.clone())).collect();
+                expected.sort_by_key(|(sym, _)| *sym);
+                assert_eq!(seen, expected);
+                assert_eq!(scope.any_never(), model.values().any(Ty::is_never));
+                for index in 0..24 {
+                    assert_eq!(scope.get(&name(index)), model.get(&name(index)));
+                }
+            }
+        }
     }
 }

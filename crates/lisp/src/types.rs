@@ -743,6 +743,11 @@ impl Ty {
 
     /// Is this the empty type `⊥` (no value inhabits it)?
     pub fn is_never(&self) -> bool {
+        // A single term is its own only term: test it in place rather than cloning it into
+        // a one-element list (asked of every scope's every binding, this was 1% of a check).
+        if self.alts.is_none() {
+            return self.term_is_never();
+        }
         self.terms_vec().iter().all(Ty::term_is_never)
     }
 
