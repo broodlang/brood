@@ -296,11 +296,11 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     // every reflection reads it, and only through the ambient the fragment stands in, so the
     // probes still stand in for it inside their reach
     assert_eq!(MESH_SRC.matches("ambient_radiance(here, ").count(), 1);
-    assert!(
-        MESH_SRC.contains(
-            "out = out + ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * surrounding;"
-        )
-    );
+    assert!(MESH_SRC.contains(
+        "var reflected_light = ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * reflection_open;"
+    ));
+    // (the screen's own light, ADR-897, may stand in for it; either goes out by the same terms)
+    assert!(MESH_SRC.contains("out = out + reflected_light * surrounding;"));
     assert!(MESH_SRC.contains(
         "    if (here.environment) {
         return environment_radiance(direction, footprint_roughness(roughness, turn));"
@@ -312,7 +312,13 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     // (the backdrop's twenty words follow them, ADR-893)
     let mut scene = scenes::bare_scene();
     let none = scenes::scene_words_for_tests(&scene, None);
-    assert!(none[none.len() - 28..].iter().all(|word| *word == 0));
+    // (counted back from the screen reflections' 24 words that end the uniform, ADR-897)
+    let ssr_words = 24;
+    assert!(
+        none[none.len() - ssr_words - 28..]
+            .iter()
+            .all(|word| *word == 0)
+    );
     scene.environment = Some(crate::host::gui::mesh::Environment {
         width: 16,
         height: 8,
@@ -323,7 +329,7 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
         background: None,
     });
     let words = scenes::scene_words_for_tests(&scene, None);
-    let tail = &words[words.len() - 28..words.len() - 20];
+    let tail = &words[words.len() - ssr_words - 28..words.len() - ssr_words - 20];
     let floats: Vec<f32> = tail[..4].iter().map(|word| f32::from_bits(*word)).collect();
     assert_eq!(floats[0], 2.0);
     assert!(floats[1].abs() < 1e-6 && (floats[2] - 1.0).abs() < 1e-6);
@@ -331,7 +337,11 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     assert_eq!(tail[4..], [16, 8, 0, 0]);
     // ADR-893: drawn where nothing is, the camera's inverse (unjittered at round 0) and the
     // roughness, 1; not drawn, or a camera with no inverse, zeros
-    assert!(words[words.len() - 20..].iter().all(|word| *word == 0));
+    assert!(
+        words[words.len() - ssr_words - 20..words.len() - ssr_words]
+            .iter()
+            .all(|word| *word == 0)
+    );
     if let Some(environment) = scene.environment.as_mut() {
         environment.background = Some(0.4);
     }
@@ -340,7 +350,7 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     ];
     let singular = scenes::scene_words_for_tests(&scene, None);
     assert!(
-        singular[singular.len() - 20..]
+        singular[singular.len() - ssr_words - 20..singular.len() - ssr_words]
             .iter()
             .all(|word| *word == 0)
     );
@@ -348,7 +358,7 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     scene.view_proj = camera;
     assert!(super::environment::draws_backdrop(&scene));
     let drawn = scenes::scene_words_for_tests(&scene, None);
-    let backdrop: Vec<f32> = drawn[drawn.len() - 20..]
+    let backdrop: Vec<f32> = drawn[drawn.len() - ssr_words - 20..drawn.len() - ssr_words]
         .iter()
         .map(|word| f32::from_bits(*word))
         .collect();
@@ -1856,10 +1866,21 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         unproject_at as usize,
         "SceneU's backdrop follows its environment"
     );
+    // … then the screen reflections' last camera and settings (ADR-897) end it
+    let ssr_previous_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("ssr_previous"))
+        .map(|member| member.offset)
+        .expect("SceneU::ssr_previous");
     assert_eq!(
         unproject_at as usize + 80,
+        ssr_previous_at as usize,
+        "SceneU's screen reflections follow its backdrop"
+    );
+    assert_eq!(
+        ssr_previous_at as usize + 64 + 16 + 16,
         *span as usize,
-        "SceneU ends in its backdrop"
+        "SceneU ends in its screen reflections"
     );
     // a temporal scene's words, up to its capsules, end in last frame's camera, its eye and
     // the jitter in pixels down
