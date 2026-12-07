@@ -80,9 +80,8 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    + `perf` shows only ~11% of a b3d hair frame in JIT code; the rest is `exec_chunk`, call
    dispatch and allocation. "The JIT refuses a function holding a `fn` literal" is OUT OF DATE
    (ADR-803 lowers them); the refusals in b3d are this gate.
-5. **A closure handed to `spawn`/`seq/pmap` copies everything it names.** b3d-hair's worker named
-   `state` and copied the whole hair state into 24 workers a frame (2.3× the frame). Fixed there
-   by hoisting; the trap itself wants a design answer, not a lint.
+5. ~~A closure handed to `spawn`/`seq/pmap` copies everything it names~~ — done 2026-12-07
+   (ADR-908): a large captured value is promoted once into the RUNTIME region and shared.
 6. **3D in the runtime — decided 2026-12-07 by the owner:** 3D code belongs to b3d, written in
    Rust (b3d's native kernels), not in brood's runtime; it moves into Brood only where that is
    measurably faster. So `host/hair.rs` (ADR-821) and `gui/skin-centres` (`host/gui/centres.rs`)

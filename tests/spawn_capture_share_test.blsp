@@ -1,0 +1,67 @@
+;; A spawned closure's LARGE captured value is shared, not copied (ADR-908).
+;;
+;; `spawn` copies a closure's captured values into the child as a message would. A value
+;; past `CAPTURE_COPY_NODES` (1024 nodes) is promoted into the shared RUNTIME region
+;; instead, and the child reads it in place — once per value however many children capture
+;; it: a `seq/pmap` whose `f` closes over a whole model promotes `f` once rather than copying
+;; it into every worker (b3d-hair's 24 workers copied the hair state each frame, 2.3× the
+;; frame). A small capture is copied as before, so a request handler's spawn does not grow
+;; the shared region (ADR-405).
+(defmodule spawn-capture-share-test
+  (:use test))
+
+(defn- reply (tag)
+  (receive ([^tag answer] answer)))
+
+(describe "a spawned closure's captured values"
+  (test "a large captured value is shared, and reads as the parent's does"
+    (let (me (self)
+          tag (ref)
+          numbers (into [] (range 5000)))
+      (spawn (send me [tag [(%shared? numbers) (count numbers) (fold numbers 0 +)]]))
+      (assert= (reply tag) [true 5000 (fold numbers 0 +)])))
+
+  (test "a small captured value is copied into the child"
+    (let (me (self)
+          tag (ref)
+          numbers [1 2 3])
+      (spawn (send me [tag [(%shared? numbers) (fold numbers 0 +)]]))
+      (assert= (reply tag) [false 6])))
+
+  (test "a large nested value reads the same in the child, map and vectors alike"
+    (let (me (self)
+          tag (ref)
+          state {:points (into [] (map (range 800) (fn (index) [(* 1.0 index) (* 2.0 index)])))
+                 :name "hair"})
+      (spawn (send me [tag [(:name state) (count (:points state)) (nth (:points state) 799)]]))
+      (assert= (reply tag) ["hair" 800 [799.0 1598.0]])))
+
+  (test "a pmap's workers each read the large value its function captures"
+    (let (state (into [] (range 3000))
+          f (fn (index) [(%shared? state) (+ index (count state))])
+          results (seq/pmap (range 16) f))
+      (assert (every? results first))
+      (assert= (map results second) (map (range 16) (fn (index) (+ index 3000)))))))
+
+(describe "a captured value shared across a fan-out"
+  ;; Alone: the count it reads is the shared region's, which a test running beside it
+  ;; can grow.
+  :serial (test "a pmap promotes the value its function captures once, not once a worker"
+    (let (state (into [] (range 3000))
+          f (fn (index) (+ index (count state)))
+          before (get (%gc-stats) :runtime-closures)
+          results (seq/pmap (range 16) f)
+          after (get (%gc-stats) :runtime-closures))
+      (assert= results (map (range 16) (fn (index) (+ index 3000))))
+      (assert (< (- after before) 4) (str "promoted " (- after before) " closures for 16 workers"))))
+
+  (test "rounds of fan-out over fresh values, collecting between, each read their own"
+    ((fn round
+       (index:int)
+       (when (< index 6)
+         (let (state (into [] (range (+ 2000 index)))
+               results (seq/pmap (range 8) (fn (worker) (+ worker (count state)))))
+           (assert= results (map (range 8) (fn (worker) (+ worker 2000 index))))
+           (%gc-collect)
+           (round (+ index 1)))))
+      0)))

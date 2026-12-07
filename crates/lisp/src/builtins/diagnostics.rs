@@ -144,6 +144,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         gc_stats);
     #[cfg(feature = "dev-tools")]
     primitives.def(
+        "%shared?",
+        Arity::exact(1),
+        Sig::new(vec![any], bool_ty),
+        &["value"],
+        "True when `value` lives in a region every process of the runtime reads in place (the prelude or the RUNTIME region) rather than in the caller's own heap — what a `def`, or a large value a spawned closure captures (ADR-908), is. False for an atom, which has no heap identity.",
+        shared_p);
+    #[cfg(feature = "dev-tools")]
+    primitives.def(
         "%native-tier?",
         Arity::exact(0),
         Sig::nullary(bool_ty),
@@ -571,6 +579,15 @@ pub(super) fn tree_walker_p(_: &[Value], _: EnvId, _heap: &mut Heap) -> LispResu
         crate::eval::compile::Tier::TreeWalk
     );
     Ok(Value::boolean(is_tw))
+}
+
+/// `(%shared?)` — see the registration.
+#[cfg(feature = "dev-tools")]
+pub(super) fn shared_p(args: &[Value], _: EnvId, _heap: &mut Heap) -> LispResult {
+    let shared = args[0]
+        .heap_handle()
+        .is_some_and(|handle| handle.region() != crate::core::value::LOCAL);
+    Ok(Value::boolean(shared))
 }
 
 /// `(%native-tier?)` — see the registration.
