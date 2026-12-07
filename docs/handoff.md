@@ -87,6 +87,11 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    measurably faster. So `host/hair.rs` (ADR-821) and `gui/skin-centres` (`host/gui/centres.rs`)
    are to move to b3d's kernels. What has to stay in the stock binary is the painter the VIEWER
    runs (`nest attach --gui`): shading cannot leave it without every viewer needing a custom build.
+   **Hair: moved 2026-12-07 (ADR-910)** — b3d's `native/src/hair.rs` + `hair_kernels.rs`, called
+   by `b3d-hair-native` through `native/call`'s layouts, the frame within noise of the in-kernel
+   one. Left: drop `%hair-*` and `host/hair.rs` from brood once womanblend's copy of b3d has
+   advanced onto the move (the helpers `cords.rs` takes from it go with cords); then the cords
+   (`host/cords.rs`, `%cords-*`, ADR-843) and `gui/skin-centres` the same way.
 7. **Coverage gaps.** b3d has no CI and brood's CI does not build it (a downstream smoke like
    bedit's would); the GPU painter is tested on no machine but the owner's (CI has no adapter, and
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a

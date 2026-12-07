@@ -2,8 +2,8 @@
 //! `list<float64|float32|s32|u32>` parameter (ADR-806) and a native kernel's input (ADR-807) —
 //! and the shape a result comes back in.
 //!
-//! In: a vector or proper list whose items are numbers, or are themselves vectors or lists of
-//! numbers, flattened one level in order; or a map `{:records rs :keys ks}`, each record (a map
+//! In: a vector or proper list whose items are numbers, or are themselves vectors or lists,
+//! flattened depth first to any depth, a `{:records … :keys …}` among them included (ADR-910); or a map `{:records rs :keys ks}`, each record (a map
 //! or a `defrecord` value) in `rs` contributing the value under each key in `ks`, in order, a
 //! number or a vector of numbers. Out: the flat floats, or `count` vectors of `size`.
 //!
@@ -45,8 +45,9 @@ fn push_items(heap: &Heap, who: &str, v: Value, out: &mut Vec<Value>) -> Result<
 }
 
 /// The items of a numeric array argument `v`: its own items, with each item that is a vector
-/// or list replaced by that collection's items (one level); or, for `{:records … :keys …}`,
-/// each record's values under the keys, in order, each flattened the same one level. Whether
+/// or list replaced by that collection's items, flattened the same way to any depth, and each
+/// `{:records … :keys …}` by its records' values; or, for a `{:records … :keys …}` itself, each
+/// record's values under the keys, in order, each flattened one level. Whether
 /// each item is a number is the caller's check, made in its own element type.
 pub(crate) fn flat_items(heap: &Heap, who: &str, v: Value) -> Result<Vec<Value>, LispError> {
     if let Value::Map(id) = v {
@@ -56,7 +57,7 @@ pub(crate) fn flat_items(heap: &Heap, who: &str, v: Value) -> Result<Vec<Value>,
     push_items(heap, who, v, &mut top)?;
     if !top
         .iter()
-        .any(|item| matches!(item, Value::Vector(_) | Value::Pair(_)))
+        .any(|item| matches!(item, Value::Vector(_) | Value::Pair(_) | Value::Map(_)))
     {
         return Ok(top);
     }
@@ -67,18 +68,30 @@ pub(crate) fn flat_items(heap: &Heap, who: &str, v: Value) -> Result<Vec<Value>,
     Ok(out)
 }
 
-/// `item` onto `out`: a vector's or list's items, else the item itself.
+/// `item` onto `out`, depth first: a vector's or list's items, each flattened the same way; a
+/// `{:records … :keys …}` map's values, as `record_items` reads them; else the item itself. To any depth, so a structured input — b3d's hair locks, each a
+/// length-prefixed run of `[x y z]` points and lists of shape indices — crosses as the vectors
+/// it is already held in, with no gathering in Brood (ADR-910).
 fn push_flat(heap: &Heap, who: &str, item: Value, out: &mut Vec<Value>) -> Result<(), LispError> {
-    match item {
-        Value::Vector(_) | Value::Pair(_) => push_items(heap, who, item, out),
-        number => {
-            out.push(number);
-            Ok(())
+    let mut pending = vec![item];
+    let mut items = Vec::new();
+    while let Some(next) = pending.pop() {
+        match next {
+            Value::Vector(_) | Value::Pair(_) => {
+                items.clear();
+                push_items(heap, who, next, &mut items)?;
+                pending.extend(items.iter().rev());
+            }
+            // a `{:records … :keys …}` inside, as it reads at the top (b3d-hair's pose
+            // amid its other inputs)
+            Value::Map(id) => out.extend(record_items(heap, who, id)?),
+            number => out.push(number),
         }
     }
+    Ok(())
 }
 
-/// `{:records rs :keys ks}`: each record's value under each key, in order, flattened one level.
+/// `{:records rs :keys ks}`: each record's value under each key, in order, flattened as any item is.
 /// A record missing a key is an error naming the record's position and the key — a kernel fed
 /// a short array reads garbage, so the boundary refuses it.
 fn record_items(
@@ -209,4 +222,349 @@ pub(crate) fn chunked(
         .collect::<Vec<_>>();
     let rows = rows.into_iter().map(|row| heap.alloc_vector(row)).collect();
     Ok(heap.alloc_vector(rows))
+}
+
+/// How a structured value crosses a native kernel's boundary as doubles, and how its doubles
+/// come back (ADR-910): data the caller writes, read here once per call. In, it writes a Brood
+/// value — a lock's map, a list of points — straight into the doubles a kernel reads, with no
+/// gathering in Brood; out, it reads the kernel's doubles back into vectors, maps, ints and nil
+/// natively, with no splitting in Brood. The same layout reads both ways:
+///
+/// - `:number` — a number (in: an int or a float; out: a float)
+/// - `:int` — a whole number (out: an int)
+/// - `:bool` — 1 or 0 (in: the value's truthiness; out: whether it is not 0)
+/// - `:flat` — in only: the value flattened as `native/call`'s input is (`flat_items`)
+/// - `[:list layout]` — a count, then that many items each by `layout` (in: a vector, a list
+///   or nil; out: a vector)
+/// - `[:maybe layout]` — 0 for nil, else 1 and the value by `layout`
+/// - `[:tuple layout …]` — a vector's items in order, each by its own layout, no count
+/// - `[:fixed n layout]` — exactly `n` items by `layout`, no count
+/// - `[:keys [key layout] …]` — a map's (or a record's) values under the keys in order, a
+///   missing key read as nil (out: a map of them)
+#[cfg(feature = "native-kernels")]
+#[derive(Debug)]
+pub(crate) enum Layout {
+    Number,
+    Int,
+    Bool,
+    Flat,
+    List(Box<Layout>),
+    Maybe(Box<Layout>),
+    Tuple(Vec<Layout>),
+    Fixed(usize, Box<Layout>),
+    Keys(Vec<(Value, Layout)>),
+}
+
+#[cfg(feature = "native-kernels")]
+impl Layout {
+    /// The layout `spec` describes (see the type).
+    pub(crate) fn parse(heap: &Heap, who: &str, spec: Value) -> Result<Layout, LispError> {
+        let refused = |spec: Value| {
+            LispError::wrong_type(
+                heap,
+                who,
+                "a layout (:number :int :bool :flat, or [:list l] [:maybe l] [:tuple l …] \
+                 [:fixed n l] [:keys [k l] …])",
+                spec,
+            )
+        };
+        match spec {
+            Value::Keyword(name) if crate::symbol_is!(name, "number") => Ok(Layout::Number),
+            Value::Keyword(name) if crate::symbol_is!(name, "int") => Ok(Layout::Int),
+            Value::Keyword(name) if crate::symbol_is!(name, "bool") => Ok(Layout::Bool),
+            Value::Keyword(name) if crate::symbol_is!(name, "flat") => Ok(Layout::Flat),
+            Value::Vector(id) => {
+                let parts = heap.vector(id).to_vec();
+                let Some((&Value::Keyword(head), rest)) = parts.split_first() else {
+                    return Err(refused(spec));
+                };
+                let inner = |part: Value| Layout::parse(heap, who, part).map(Box::new);
+                match rest {
+                    [part] if crate::symbol_is!(head, "list") => Ok(Layout::List(inner(*part)?)),
+                    [part] if crate::symbol_is!(head, "maybe") => Ok(Layout::Maybe(inner(*part)?)),
+                    [Value::Int(count), part]
+                        if *count >= 0 && crate::symbol_is!(head, "fixed") =>
+                    {
+                        Ok(Layout::Fixed(*count as usize, inner(*part)?))
+                    }
+                    parts if crate::symbol_is!(head, "tuple") => parts
+                        .iter()
+                        .map(|&part| Layout::parse(heap, who, part))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(Layout::Tuple),
+                    entries if crate::symbol_is!(head, "keys") => entries
+                        .iter()
+                        .map(|&entry| match entry {
+                            Value::Vector(entry_id) => match heap.vector(entry_id) {
+                                &[key @ Value::Keyword(_), part] => {
+                                    Ok((key, Layout::parse(heap, who, part)?))
+                                }
+                                _ => Err(refused(entry)),
+                            },
+                            _ => Err(refused(entry)),
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(Layout::Keys),
+                    _ => Err(refused(spec)),
+                }
+            }
+            _ => Err(refused(spec)),
+        }
+    }
+
+    /// `value` written onto `out` by this layout.
+    pub(crate) fn write(
+        &self,
+        heap: &Heap,
+        who: &str,
+        value: Value,
+        out: &mut Vec<f64>,
+    ) -> Result<(), LispError> {
+        match self {
+            Layout::Number | Layout::Int => out.push(layout_number(heap, who, value)?),
+            Layout::Bool => out.push(if crate::eval::truthy(value) { 1.0 } else { 0.0 }),
+            Layout::Flat => {
+                for item in flat_items(heap, who, value)? {
+                    out.push(layout_number(heap, who, item)?);
+                }
+            }
+            Layout::List(each) => {
+                out.push(item_count(heap, who, value)? as f64);
+                each.write_items(heap, who, value, out)?;
+            }
+            Layout::Maybe(inner) => {
+                if matches!(value, Value::Nil) {
+                    out.push(0.0);
+                } else {
+                    out.push(1.0);
+                    inner.write(heap, who, value, out)?;
+                }
+            }
+            Layout::Tuple(parts) => {
+                exactly(who, item_count(heap, who, value)?, parts.len())?;
+                let mut parts = parts.iter();
+                each_item(heap, who, value, |item| {
+                    // (`exactly` matched the counts: a part for every item)
+                    let part = parts.next().expect("a part for every item");
+                    part.write(heap, who, item, out)
+                })?;
+            }
+            Layout::Fixed(count, each) => {
+                exactly(who, item_count(heap, who, value)?, *count)?;
+                each.write_items(heap, who, value, out)?;
+            }
+            Layout::Keys(entries) => {
+                let fields = match value {
+                    Value::Map(id) => id,
+                    Value::Record { fields, .. } => fields,
+                    other => return Err(LispError::wrong_type(heap, who, "map or record", other)),
+                };
+                for (key, part) in entries {
+                    let field = heap.map_get(fields, *key).unwrap_or(Value::Nil);
+                    part.write(heap, who, field, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each item of the collection `value`, written by this layout, in place (no copy of the
+    /// items first: a list of points is most of what crosses).
+    fn write_items(
+        &self,
+        heap: &Heap,
+        who: &str,
+        value: Value,
+        out: &mut Vec<f64>,
+    ) -> Result<(), LispError> {
+        match self {
+            Layout::Number | Layout::Int => each_item(heap, who, value, |item| {
+                out.push(layout_number(heap, who, item)?);
+                Ok(())
+            }),
+            _ => each_item(heap, who, value, |item| self.write(heap, who, item, out)),
+        }
+    }
+
+    /// The value this layout reads from `doubles` at `*at`, moving `*at` past it.
+    pub(crate) fn read(
+        &self,
+        heap: &mut Heap,
+        who: &str,
+        doubles: &[f64],
+        at: &mut usize,
+    ) -> Result<Value, LispError> {
+        let short = || LispError::runtime(format!("{who}: the layout reads past the output"));
+        let next = |at: &mut usize| -> Result<f64, LispError> {
+            let double = *doubles.get(*at).ok_or_else(short)?;
+            *at += 1;
+            Ok(double)
+        };
+        let whole = |double: f64| -> Result<usize, LispError> {
+            if double >= 0.0 && double.fract() == 0.0 && double <= doubles.len() as f64 {
+                Ok(double as usize)
+            } else {
+                Err(LispError::runtime(format!(
+                    "{who}: {double} is not a count the output holds"
+                )))
+            }
+        };
+        Ok(match self {
+            Layout::Number => Value::Float(next(at)?),
+            Layout::Int => {
+                let double = next(at)?;
+                if double.fract() != 0.0 || !double.is_finite() {
+                    return Err(LispError::runtime(format!(
+                        "{who}: {double} is not a whole number"
+                    )));
+                }
+                Value::Int(double as i64)
+            }
+            Layout::Bool => Value::Bool(next(at)? != 0.0),
+            Layout::Flat => {
+                return Err(LispError::runtime(format!(
+                    "{who}: :flat writes an input; it cannot read an output"
+                )));
+            }
+            Layout::List(each) => {
+                let count = whole(next(at)?)?;
+                each.read_items(heap, who, doubles, at, count)?
+            }
+            Layout::Maybe(inner) => {
+                if next(at)? == 0.0 {
+                    Value::Nil
+                } else {
+                    inner.read(heap, who, doubles, at)?
+                }
+            }
+            Layout::Tuple(parts) => {
+                let mut items = Vec::with_capacity(parts.len());
+                for part in parts {
+                    items.push(part.read(heap, who, doubles, at)?);
+                }
+                heap.alloc_vector(items)
+            }
+            Layout::Fixed(count, each) => each.read_items(heap, who, doubles, at, *count)?,
+            Layout::Keys(entries) => {
+                let mut pairs = Vec::with_capacity(entries.len());
+                for (key, part) in entries {
+                    pairs.push((*key, part.read(heap, who, doubles, at)?));
+                }
+                heap.map_from_pairs(pairs)
+            }
+        })
+    }
+
+    /// `count` items read by this layout from `doubles` at `*at`, as a vector: floats straight
+    /// off the slice when each is a number.
+    fn read_items(
+        &self,
+        heap: &mut Heap,
+        who: &str,
+        doubles: &[f64],
+        at: &mut usize,
+        count: usize,
+    ) -> Result<Value, LispError> {
+        if let Layout::Number = self {
+            let numbers = doubles.get(*at..*at + count).ok_or_else(|| {
+                LispError::runtime(format!("{who}: the layout reads past the output"))
+            })?;
+            *at += count;
+            return Ok(
+                heap.alloc_vector(numbers.iter().map(|&double| Value::Float(double)).collect())
+            );
+        }
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            items.push(self.read(heap, who, doubles, at)?);
+        }
+        Ok(heap.alloc_vector(items))
+    }
+}
+
+/// A number a layout writes: an int or a float, as a double.
+#[cfg(feature = "native-kernels")]
+fn layout_number(heap: &Heap, who: &str, value: Value) -> Result<f64, LispError> {
+    match value {
+        Value::Int(integer) => Ok(integer as f64),
+        Value::Float(float) => Ok(float),
+        other => Err(LispError::wrong_type(heap, who, "number", other)),
+    }
+}
+
+/// How many items the collection `value` (a vector, a proper list or nil) holds.
+#[cfg(feature = "native-kernels")]
+fn item_count(heap: &Heap, who: &str, value: Value) -> Result<usize, LispError> {
+    let mut count = 0;
+    each_item(heap, who, value, |_| {
+        count += 1;
+        Ok(())
+    })?;
+    Ok(count)
+}
+
+/// `visit` on each item of the collection `value` (a vector, a proper list or nil), in order,
+/// in place.
+#[cfg(feature = "native-kernels")]
+fn each_item(
+    heap: &Heap,
+    who: &str,
+    value: Value,
+    mut visit: impl FnMut(Value) -> Result<(), LispError>,
+) -> Result<(), LispError> {
+    match value {
+        Value::Nil => Ok(()),
+        Value::Vector(id) => heap.vector(id).iter().try_for_each(|&item| visit(item)),
+        Value::Pair(_) => {
+            let mut cursor = value;
+            loop {
+                match cursor {
+                    Value::Pair(id) => {
+                        let (item, rest) = heap.pair(id);
+                        visit(item)?;
+                        cursor = rest;
+                    }
+                    Value::Nil => return Ok(()),
+                    other => return Err(LispError::wrong_type(heap, who, "proper list", other)),
+                }
+            }
+        }
+        other => Err(LispError::wrong_type(heap, who, "vector or list", other)),
+    }
+}
+
+/// `have` items where a layout reads exactly `want`: refused.
+#[cfg(feature = "native-kernels")]
+fn exactly(who: &str, have: usize, want: usize) -> Result<(), LispError> {
+    if have == want {
+        Ok(())
+    } else {
+        Err(LispError::runtime(format!(
+            "{who}: {have} items where the layout reads {want}"
+        )))
+    }
+}
+
+/// The doubles `native/call`'s input stands for: `{:layout l :value v}`, `v` written by layout
+/// `l`; else `flat_items`' shapes, each a number.
+#[cfg(feature = "native-kernels")]
+pub(crate) fn input_doubles(heap: &Heap, who: &str, input: Value) -> Result<Vec<f64>, LispError> {
+    if let Value::Map(id) = input
+        && let Some(spec) = heap.map_get(id, Value::Keyword(crate::core::value::intern("layout")))
+    {
+        let value = heap
+            .map_get(id, Value::Keyword(crate::core::value::intern("value")))
+            .unwrap_or(Value::Nil);
+        let mut out = Vec::with_capacity(1024);
+        Layout::parse(heap, who, spec)?.write(heap, who, value, &mut out)?;
+        return Ok(out);
+    }
+    flat_items(heap, who, input)?
+        .into_iter()
+        .map(|item| match item {
+            Value::Float(float) => Ok(float),
+            Value::Int(integer) => Ok(integer as f64),
+            other => Err(LispError::wrong_type(heap, who, "number", other)),
+        })
+        .collect()
 }

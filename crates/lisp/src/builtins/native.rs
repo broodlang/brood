@@ -58,30 +58,54 @@ pub(super) fn native_open(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
 }
 
 /// `(%native-call token name input out)` — call entry point `name` on `input` (`host::numbers`'
-/// shapes: numbers, vectors of numbers, or `{:records … :keys …}`), asking `out` doubles back:
-/// an int for a flat vector of floats, `[count size]` for `count` vectors of `size`; or
+/// shapes: numbers, nested vectors of numbers, `{:records … :keys …}`, or `{:layout l :value
+/// v}`), asking `out` doubles back: an int for a flat vector of floats, `[count size]` for
+/// `count` vectors of `size`, `[:layout n l]` for `n` doubles read back by layout `l`; or
 /// `[:bytes n]`, `n` bytes, answered as a bytes value.
 pub(super) fn native_call(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let who = "%native-call";
     let token = expect_int(heap, who, arg(args, 0))? as u64;
     let name = expect_string(heap, who, arg(args, 1))?;
-    let items = crate::host::numbers::flat_items(heap, who, arg(args, 2))?;
-    let input = items
-        .into_iter()
-        .map(|item| match item {
-            Value::Float(f) => Ok(f),
-            Value::Int(n) => Ok(n as f64),
-            other => Err(LispError::wrong_type(heap, who, "number", other)),
-        })
-        .collect::<Result<Vec<f64>, _>>()?;
+    let input = crate::host::numbers::input_doubles(heap, who, arg(args, 2))?;
     // `[:bytes n]`: the kernel writes `n` bytes, answered as a bytes value (ADR-807 amended)
     if let Some(count) = bytes_wanted(heap, who, arg(args, 3))? {
         let out = crate::host::native::call_bytes(token, &name, &input, count)?;
         return Ok(heap.alloc_bytes(crate::core::blob::SharedBlob::new(&out)));
     }
+    // `[:layout n l]`: `n` doubles, read back by layout `l` (ADR-910)
+    if let Some((count, layout)) = layout_wanted(heap, who, arg(args, 3))? {
+        let out = crate::host::native::call(token, &name, &input, count)?;
+        return layout.read(heap, who, &out, &mut 0);
+    }
     let (out_count, row_size) = crate::host::numbers::out_shape(heap, who, arg(args, 3))?;
     let out = crate::host::native::call(token, &name, &input, out_count)?;
     Ok(crate::host::numbers::shaped_floats(heap, out, row_size))
+}
+
+/// The double count and layout of an `out` of `[:layout n layout]`, or None for any other `out`.
+fn layout_wanted(
+    heap: &Heap,
+    who: &str,
+    out: Value,
+) -> Result<Option<(usize, crate::host::numbers::Layout)>, LispError> {
+    let Value::Vector(id) = out else {
+        return Ok(None);
+    };
+    match heap.vector(id) {
+        &[Value::Keyword(tag), count, spec] if crate::symbol_is!(tag, "layout") => match count {
+            Value::Int(n) if n >= 0 => Ok(Some((
+                n as usize,
+                crate::host::numbers::Layout::parse(heap, who, spec)?,
+            ))),
+            other => Err(LispError::wrong_type(
+                heap,
+                who,
+                "a double count that is not negative",
+                other,
+            )),
+        },
+        _ => Ok(None),
+    }
 }
 
 /// The byte count of an `out` of `[:bytes n]`, or None for any other `out` (the doubles' shapes).
