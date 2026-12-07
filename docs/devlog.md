@@ -4196,3 +4196,10 @@ to b3d-hair's Brood reference when the library is not built or predates them. Fr
 bones: 779 → 786 µs mean of three, inside noise; per call `advance` 139 → 142 µs, `turned` 94 → 85,
 `linked` 61 → 72; the parity tests still apart 0.0, and now red when a library on disk is not used.
 The `%hair-*` primitives stay until womanblend's copy of b3d has advanced onto the move.
+
+2026-12-07. **The hair's primitives leave brood (ADR-910, its second step).** womanblend's copy of
+b3d advanced onto b3d's own hair kernels (`tools/deps.sh advance`: every name bound, the kernels and
+the trees' tests; her start not judged on a machine without a GPU), so `%hair-moved`,
+`%hair-advance`, `%hair-turned`, `%hair-linked` and `host/hair.rs` are deleted. `builtins/hair.rs`,
+which held the cords' two primitives as well, is `builtins/cords.rs`; the three matrix and
+quaternion helpers the cords took from `host/hair.rs` are `host/cords.rs`'s own.
