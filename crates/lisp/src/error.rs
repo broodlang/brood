@@ -1012,16 +1012,12 @@ impl LispError {
                     .code
                     .is_some_and(|code| error_codes::raised_map_code(code).is_some()) =>
             {
+                // The raised map with the located fields assoc'd over it: a CHAMP is canonical,
+                // so this is the map a rebuild from all its entries made, without copying the
+                // ones it keeps.
                 let mut located = Vec::with_capacity(5);
                 self.push_located_fields(heap, &mut located);
-                let mut entries = heap.map_entries(map);
-                entries.retain(|(key, _)| {
-                    !located.iter().any(|(field, _)| {
-                        matches!((field, key), (Value::Keyword(field), Value::Keyword(key)) if field == key)
-                    })
-                });
-                entries.extend(located);
-                heap.map_from_pairs(entries)
+                heap.map_from_pairs_into(map, located)
             }
             Some(value) => value,
             None => self.to_value_map(heap),

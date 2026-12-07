@@ -1093,6 +1093,21 @@ impl CompiledArm {
     /// for its prologue) or a `&` rest list (a list to build) needs the slow path. Before
     /// optional arms were admitted they always took it, at ~1300 instructions a call
     /// (`regex/matches?`, every `&optional` std function).
+    /// [`Self::frame_is_args_then_nil`], or a `&` rest arm whose frame is that once the
+    /// arguments past its fixed ones are folded into the rest list: every optional the call
+    /// omits defaults to nil, as above. What the native link builds (`jit_dispatch_call`),
+    /// where a rest callee used to take the VM's full entry to reach its own native code —
+    /// `error` from a native `try` body cost 7% more than from the VM.
+    #[cfg(feature = "jit")]
+    #[inline]
+    pub(crate) fn frame_links_from_args(&self, argc: usize) -> bool {
+        let fixed = self.nrequired + self.noptional;
+        argc >= self.nrequired
+            && (argc <= fixed || self.rest_slot.is_some())
+            && self.optional_flags[argc.min(fixed) - self.nrequired..]
+                .iter()
+                .all(|&flag| flag == u32::MAX)
+    }
     #[inline]
     pub(crate) fn frame_is_args_then_nil(&self, argc: usize) -> bool {
         self.rest_slot.is_none()
