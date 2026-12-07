@@ -60,6 +60,10 @@ struct Finish {
 // colour pass drew it, each a pixel's samples averaged; 1×1 stand-ins without `:subsurface`
 @group(0) @binding(7) var scattered_light: texture_2d<f32>;
 @group(0) @binding(8) var drawn_scattering: texture_2d<f32>;
+// the auto exposure's adapted state (ADR-905, `auto_exposure.rs`): its EV100, the gain the light
+// is multiplied by, its measured level, whether it holds a frame's; a stand-in of gain 1 without
+// `:auto-exposure`
+@group(0) @binding(9) var<storage, read> adapted: array<f32, 4>;
 
 override SAMPLES: u32 = 4u;
 const LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -109,10 +113,11 @@ fn local_wide(x: i32, y: i32) -> vec2<f32> {
 // levels like its own round it) and blended with the wide Gaussian by `:blur`: the base B. With
 // c `:highlights` above middle grey M and `:shadows` below, d `:detail` and L its level, it is
 // shown at c (B − M) + d (L − B) + M: the gain 2^((c − 1)(B − M) + (d − 1)(L − B)), exactly 1
-// at c = d = 1
-fn local_gain(uv: vec2<f32>, exposed: vec3<f32>) -> f32 {
+// at c = d = 1. `adapted_level` is log₂ of the auto exposure's gain (ADR-905), already in
+// `exposed`: the grid, measured before it, is read at the level less it, and its base moved by it
+fn local_gain(uv: vec2<f32>, exposed: vec3<f32>, adapted_level: f32) -> f32 {
     let level = log2(max(dot(max(exposed, vec3<f32>(0.0)), LUMINANCE_WEIGHTS), 1e-12));
-    let measured = clamp(level, LEVEL_LOW, LEVEL_HIGH);
+    let measured = clamp(level - adapted_level, LEVEL_LOW, LEVEL_HIGH);
     let at = vec3<f32>(uv * vec2<f32>(GRID.xy), (measured - LEVEL_LOW) / (LEVEL_HIGH - LEVEL_LOW) * f32(GRID.z)) - vec3<f32>(0.5);
     let corner = vec3<i32>(floor(at));
     let part = at - floor(at);
@@ -137,6 +142,7 @@ fn local_gain(uv: vec2<f32>, exposed: vec3<f32>) -> f32 {
     if (sliced.y > 1e-4) {
         base = mix(sliced.x / sliced.y, wide_base, finish.local_exposure.w);
     }
+    base = base + adapted_level;
     let contrast = select(finish.local_exposure.y, finish.local_exposure.x, base > MIDDLE_LEVEL);
     let shift = (contrast - 1.0) * (base - MIDDLE_LEVEL) + (finish.local_exposure.z - 1.0) * (level - base);
     return exp2(clamp(shift, -16.0, 16.0));
@@ -260,6 +266,9 @@ fn finished(at: vec4<f32>) -> vec4<f32> {
     var shown = vec3<f32>(0.0);
     var covered = 0.0;
     let gained = scattering_gained(pixel);
+    // the auto exposure's gain (ADR-905; 1 without it)
+    let gain = adapted[1];
+    let adapted_level = log2(max(gain, 1e-30));
     for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
         var here = fibres.over + (textureLoad(light, pixel, i32(sample)) + gained) * fibres.through;
         if (here.a > 1e-6) {
@@ -267,8 +276,9 @@ fn finished(at: vec4<f32>) -> vec4<f32> {
             if (intensity > 0.0) {
                 surface = surface + glowing;
             }
+            surface = surface * gain;
             if (finish.flags.x > 0.5) {
-                surface = surface * local_gain(uv, surface);
+                surface = surface * local_gain(uv, surface, adapted_level);
             }
             shown = shown + tone(surface) * here.a;
             covered = covered + here.a;
@@ -461,6 +471,8 @@ pub(super) struct Finishing<'a> {
     /// Whether `light` is one sample a pixel, the temporal resolve's (ADR-884), with the fibres
     /// and the skin's spread light already in it (then `fibres` and `scattered` are none).
     pub(super) resolved: bool,
+    /// Its auto exposure's adapted state (ADR-905), when it has `:auto-exposure`.
+    pub(super) adapted: Option<&'a wgpu::Buffer>,
 }
 
 /// The finish pass over light one sample a pixel (ADR-884): its layout and pipeline, made the
@@ -483,6 +495,8 @@ pub(super) struct FinishPass {
     no_transmit: wgpu::TextureView,
     no_sum: wgpu::TextureView,
     no_grid: wgpu::Buffer,
+    /// The auto exposure's state without the key: gain 1 (ADR-905).
+    no_adapted: wgpu::Buffer,
     no_glow: wgpu::TextureView,
     sampler: wgpu::Sampler,
     /// The seen light averaged by Karis's tone-aware weights (ADR-884, `fs_seen_weighted`) and the
@@ -510,8 +524,9 @@ fn texture_entry(binding: u32, multisampled: bool, filterable: bool) -> wgpu::Bi
 }
 
 /// The finish shader's group: the light (multisampled), the fibres' two textures, the uniform,
-/// the local exposure's grid, the glow, its sampler, the skin's two scattering textures.
-fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 9] {
+/// the local exposure's grid, the glow, its sampler, the skin's two scattering textures, the auto
+/// exposure's state.
+fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 10] {
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -537,6 +552,7 @@ fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 9] {
         },
         texture_entry(7, false, false),
         texture_entry(8, false, false),
+        buffer(9, wgpu::BufferBindingType::Storage { read_only: true }),
     ]
 }
 
@@ -679,6 +695,23 @@ impl FinishPass {
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
+            no_adapted: {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("no auto exposure"),
+                    size: super::auto_exposure::STATE_BYTES,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(
+                    &buffer,
+                    0,
+                    &[0.0f32, 1.0, 0.0, 0.0]
+                        .iter()
+                        .flat_map(|value| value.to_le_bytes())
+                        .collect::<Vec<u8>>(),
+                );
+                buffer
+            },
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("scene finish"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -782,6 +815,7 @@ impl FinishPass {
         grid: Option<&wgpu::Buffer>,
         glow: Option<&wgpu::TextureView>,
         scattered: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        adapted: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
         let (spread, drawn) = scattered.unwrap_or((&self.no_glow, &self.no_glow));
         let (transmit, sum) = fibres.unwrap_or((&self.no_transmit, &self.no_sum));
@@ -811,6 +845,10 @@ impl FinishPass {
                 },
                 view(7, spread),
                 view(8, drawn),
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: adapted.unwrap_or(&self.no_adapted).as_entire_binding(),
+                },
             ],
         })
     }
@@ -839,6 +877,7 @@ impl FinishPass {
             None,
             None,
             scattered,
+            None,
         );
         let pipeline = if weighted {
             self.weighted_seen_pipeline.get_or_init(|| {
@@ -903,6 +942,7 @@ impl FinishPass {
             finishing.local.map(|(local, _)| &local.grid),
             finishing.bloom.map(|(bloom, _)| bloom.glow()),
             finishing.scattered,
+            finishing.adapted,
         );
         // (a round of an accumulated still adds into its sum, cleared by the first)
         let (clear, pipeline) = match finishing.adding {

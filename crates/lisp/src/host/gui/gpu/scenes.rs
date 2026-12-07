@@ -440,6 +440,9 @@ pub(super) struct SceneTarget {
     /// Its motion blur's streaks and picture (ADR-903), while it has `:motion-blur` and its motion
     /// is drawn, at its picture's size.
     motion_blur: Option<super::motion_blur::MotionBlurTarget>,
+    /// Its auto exposure's histogram and adapted state (ADR-905), while it has `:auto-exposure`,
+    /// at its picture's size.
+    auto_exposure: Option<super::auto_exposure::AutoExposureTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -802,6 +805,12 @@ pub(super) struct MeshGpu {
     depth_of_field_pipelines: Option<super::depth_of_field::DepthOfFieldPipelines>,
     /// The motion blur's passes (ADR-903), made the first frame a scene has the key.
     motion_blur_pipelines: Option<super::motion_blur::MotionBlurPipelines>,
+    /// The auto exposure's passes (ADR-905), made the first frame a scene has the key.
+    auto_exposure_passes: Option<super::auto_exposure::AutoExposurePasses>,
+    /// Whether the frames are drawn offscreen (a headless window, a test): there the auto
+    /// exposure's time step is a frame of the physical camera's frame rate, not the clock's
+    /// (ADR-905).
+    pub(super) offscreen: bool,
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
@@ -2137,6 +2146,8 @@ impl MeshGpu {
             bloom_passes: None,
             depth_of_field_pipelines: None,
             motion_blur_pipelines: None,
+            auto_exposure_passes: None,
+            offscreen: false,
             fibre_scene_layout,
             fibre_layers_pipelines,
             fibre_front_pipelines,
@@ -2503,6 +2514,7 @@ impl MeshGpu {
             fog: None,
             depth_of_field: None,
             motion_blur: None,
+            auto_exposure: None,
             local: None,
             bloom: None,
             probes: None,
@@ -3469,8 +3481,10 @@ impl MeshGpu {
             // (and with `:depth-of-field`, whose passes blur it in place, ADR-902)
             let depth_of_field =
                 scene.depth_of_field.is_some() && shadow_plans[index].occlusion.is_some();
+            // (and with `:auto-exposure`, which meters it, ADR-905)
             if scene.local_exposure.is_some()
                 || scene.bloom.is_some()
+                || scene.auto_exposure.is_some()
                 || motions[index].is_some()
                 || scene.ssr.is_some()
                 || scene.ssgi.is_some()
@@ -3706,6 +3720,23 @@ impl MeshGpu {
                     }
                 }
                 _ => target.bloom = None,
+            }
+            match (&target.seen, scene.auto_exposure) {
+                (Some(seen), Some(_)) => {
+                    if target
+                        .auto_exposure
+                        .as_ref()
+                        .is_none_or(|auto_exposure| auto_exposure.size != output)
+                    {
+                        let passes = self.auto_exposure_passes.get_or_insert_with(|| {
+                            super::auto_exposure::AutoExposurePasses::new(device)
+                        });
+                        target.auto_exposure = Some(super::auto_exposure::AutoExposureTarget::new(
+                            device, passes, output, seen,
+                        ));
+                    }
+                }
+                _ => target.auto_exposure = None,
             }
             // its bounced light's probes (ADR-861): written when they change, kept while they do not
             match &scene.probes {
@@ -5362,6 +5393,46 @@ impl MeshGpu {
                 );
                 resolved = Some(seen);
             }
+            // its auto exposure (ADR-905): the light it shows metered and its exposure adapted
+            // toward it, after the depth of field and the motion blur (what the finish pass tones)
+            // and before the finish pass multiplies the light by it; a window's time step the
+            // clock's since its last frame (at most a quarter second), an offscreen frame a frame
+            // of the physical camera's rate; an accumulated still's rounds each snap
+            if let (Some(auto_exposure), Some(passes), Some(settings)) = (
+                &target.auto_exposure,
+                &self.auto_exposure_passes,
+                &scene.auto_exposure,
+            ) {
+                let now = std::time::Instant::now();
+                let step = if self.offscreen {
+                    1.0 / scene.physical_camera.unwrap_or_default().frame_rate
+                } else {
+                    auto_exposure
+                        .last
+                        .get()
+                        .map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.25))
+                };
+                auto_exposure.last.set(Some(now));
+                queue.write_buffer(
+                    &auto_exposure.uniform,
+                    0,
+                    &super::auto_exposure::uniform_bytes(
+                        settings,
+                        scene.light_exposure(),
+                        step,
+                        scene.accumulate > 1,
+                    ),
+                );
+                let stamps = self
+                    .timer
+                    .as_mut()
+                    .and_then(|timer| timer.auto_exposure_stamps(index));
+                passes.encode(
+                    encoder,
+                    auto_exposure,
+                    stamps.and_then(|pair| Some(self.timer.as_ref()?.compute_writes(pair))),
+                );
+            }
             if let (Some(local), Some(passes)) = (&target.local, &self.local_passes) {
                 passes.encode(encoder, local);
             }
@@ -5404,6 +5475,10 @@ impl MeshGpu {
                     adding,
                     scattered: scattered.filter(|_| resolved.is_none()),
                     resolved: resolved.is_some(),
+                    adapted: target
+                        .auto_exposure
+                        .as_ref()
+                        .map(|auto_exposure| &auto_exposure.state),
                 },
                 into,
             );
@@ -5838,6 +5913,7 @@ pub(super) fn bare_scene() -> Scene {
         environment: None,
         exposure: 1.0,
         physical_camera: None,
+        auto_exposure: None,
         local_exposure: None,
         bloom: None,
         show: 0,

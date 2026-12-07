@@ -65,6 +65,7 @@ fn scene() -> Scene {
         environment: None,
         exposure: 1.0,
         physical_camera: None,
+        auto_exposure: None,
         local_exposure: None,
         bloom: None,
         show: 0,
@@ -9232,4 +9233,199 @@ fn a_physical_camera_exposes_by_its_ev100_on_the_gpu_and_in_the_path_tracer() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-905: the level, in stops from middle grey, of the exposed light a `side`-square picture
+/// shows at its pixel (`column`, `row`), from its green byte.
+fn stops_from_grey(pixels: &[u8], side: u32, column: u32, row: u32) -> f32 {
+    let byte = i32::from(pixels[((row * side + column) * 3 + 1) as usize]);
+    (grey_light(byte) / 0.18).log2()
+}
+
+#[test]
+fn auto_exposure_meters_a_bright_and_a_dark_scene_to_middle_grey_snapping_first_and_adapting_at_its_rates_on_the_gpu()
+ {
+    // ADR-905: a grey card filling the picture, metered with `:auto-exposure true`. Its first
+    // frame snaps to middle grey, a dark card (0.1) and a bright one (0.8, three stops over) alike,
+    // drawn whole and at ½ under `:temporal {:scale 0.5}`. Switched from the dark card to the
+    // bright, the picture starts three stops over and comes back toward grey by e^(−3 t) (its
+    // `:brighter` rate, offscreen a frame being 1/30 s); switched back, it starts three stops under
+    // and comes back by e^(−t) (`:darker`), each frame within 0.08 stops of that. `:compensation 1`
+    // shows the card a stop over grey; `:min -3` holds a very dark card (0.01) under it, at the
+    // exposure of EV100 −3. A small patch a thousand times brighter over a sixteenth of the
+    // picture is left out of the average by `:high 0.9` (the card stays at grey) and pulls it
+    // down with `:high 1`.
+    use crate::host::gui::mesh::AutoExposure;
+    let side = 32u32;
+    let card = Arc::new(square(1.0, 4.0));
+    let patch = Arc::new(square(1.01, 1.0));
+    let metered = |radiance: f32, settings: AutoExposure| {
+        let mut scene = metered_card(side, radiance, None, 1.0);
+        scene.auto_exposure = Some(settings);
+        scene
+    };
+    let auto = AutoExposure::default();
+    let (dark, bright) = (0.1f32, 0.8f32);
+    const ADAPTING: usize = 60;
+    // one window: the dark card first (snapping), then the bright card, then the dark again
+    let mut sequence = vec![metered(dark, auto)];
+    sequence.extend(std::iter::repeat_n(metered(bright, auto), ADAPTING));
+    sequence.extend(std::iter::repeat_n(metered(dark, auto), ADAPTING));
+    let halved = |radiance: f32| Scene {
+        temporal: true,
+        temporal_scale: 0.5,
+        ..metered(radiance, auto)
+    };
+    let patched = |high: f32| {
+        let mut scene = metered(dark, AutoExposure { high, ..auto });
+        scene.draws.push(flat_draw(
+            2,
+            unlit_material([dark * 1000.0, dark * 1000.0, dark * 1000.0, 1.0], false),
+            0.0,
+        ));
+        scene
+    };
+    let singles = [
+        metered(bright, auto),
+        halved(dark),
+        halved(bright),
+        metered(
+            bright,
+            AutoExposure {
+                compensation: 1.0,
+                ..auto
+            },
+        ),
+        metered(0.01, AutoExposure { min: -3.0, ..auto }),
+        patched(0.9),
+        patched(1.0),
+    ];
+    // (the middle of the picture, and a place on the card clear of the patch)
+    let middle = side / 2;
+    let clear = 3u32;
+    let mut failures = Vec::new();
+    let gpus = drawn_on_every_gpu(side, &[(1, &card), (2, &patch)], &sequence);
+    for (name, pictures) in &gpus {
+        let levels: Vec<f32> = pictures
+            .iter()
+            .map(|pixels| stops_from_grey(pixels, side, middle, middle))
+            .collect();
+        eprintln!(
+            "{name}: the dark card's first frame {:.3} stops from grey",
+            levels[0]
+        );
+        if levels[0].abs() > 0.05 {
+            failures.push(format!(
+                "{name}: the first frame did not snap: {:.3}",
+                levels[0]
+            ));
+        }
+        let step = 1.0f32 / 30.0;
+        for (label, start, rate, sign) in [
+            ("brighter", 1usize, auto.brighter, 1.0f32),
+            ("darker", 1 + ADAPTING, auto.darker, -1.0),
+        ] {
+            let mut worst = 0.0f32;
+            for frame in 0..ADAPTING {
+                let wanted = sign * 3.0 * (-rate * step * (frame + 1) as f32).exp();
+                let measured = levels[start + frame];
+                worst = worst.max((measured - wanted).abs());
+            }
+            let last = levels[start + ADAPTING - 1];
+            eprintln!(
+                "{name}: {label}: frames 1, 10, 30, 60 at {:.3} {:.3} {:.3} {:.3} stops from grey; worst off e^(−{rate} t) by {worst:.3}",
+                levels[start],
+                levels[start + 9],
+                levels[start + 29],
+                last
+            );
+            if worst > 0.08 {
+                failures.push(format!(
+                    "{name}: {label}: adapting off e^(−{rate} t) by {worst:.3} stops"
+                ));
+            }
+        }
+    }
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &card), (2, &patch)], &singles[..1]) {
+        let level = stops_from_grey(&pictures[0], side, middle, middle);
+        eprintln!("{name}: the bright card's first frame {level:.3} stops from grey");
+        if level.abs() > 0.05 {
+            failures.push(format!(
+                "{name}: the bright card's first frame at {level:.3}"
+            ));
+        }
+    }
+    // each of the rest drawn first in a window of its own (so each snaps)
+    let wanted = [
+        ("dark at ½", 0.0f32),
+        ("bright at ½", 0.0),
+        ("compensated a stop", 1.0),
+        // (EV100 −3: an exposure of 1 / (1.2 × 2^−3), the card's 0.01 shown at 0.0667)
+        ("held by :min -3", (0.01f32 / (1.2 * 0.125) / 0.18).log2()),
+        ("a bright patch left out", 0.0),
+    ];
+    for (single, (label, level_wanted)) in singles[1..6].iter().zip(wanted) {
+        for (name, pictures) in drawn_on_every_gpu(
+            side,
+            &[(1, &card), (2, &patch)],
+            std::slice::from_ref(single),
+        ) {
+            let level = stops_from_grey(&pictures[0], side, clear, clear);
+            eprintln!("{name}: {label}: {level:.3} stops from grey, {level_wanted:.3} wanted");
+            if (level - level_wanted).abs() > 0.05 {
+                failures.push(format!(
+                    "{name}: {label}: {level:.3} stops from grey, not {level_wanted:.3}"
+                ));
+            }
+        }
+    }
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &card), (2, &patch)], &singles[6..]) {
+        let level = stops_from_grey(&pictures[0], side, clear, clear);
+        eprintln!(
+            "{name}: the bright patch counted (:high 1): the card {level:.3} stops from grey"
+        );
+        if level > -0.3 {
+            failures.push(format!(
+                "{name}: with :high 1 the bright patch did not pull the card down: {level:.3}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn auto_exposure_cost_on_the_gpu() {
+    // ADR-905: the auto exposure's histogram and adaptation timed by the card at 1920 × 1080 over
+    // a grey card filling the picture; printed, not held to a number
+    use crate::host::gui::mesh::AutoExposure;
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let (width, height) = (1920u32, 1080u32);
+    let card = Arc::new(square(1.0, 8.0));
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, width, height) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &card);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        for _ in 0..6 {
+            let mut scene = metered_card(64, 0.3, None, 1.0);
+            scene.w = width as f32;
+            scene.h = height as f32;
+            scene.auto_exposure = Some(AutoExposure::default());
+            gpu.paint(&[Op::Scene(Arc::new(scene))], &mut renderer)
+                .expect("painted");
+            gpu.read_pixels();
+        }
+        let newest = scene_gpu_times().last().copied().expect("timed");
+        eprintln!(
+            "AUTO EXPOSURE COST {name}: {:.0} us (colour {:.0} us)",
+            newest.auto_exposure_us, newest.scene_us
+        );
+    }
 }
