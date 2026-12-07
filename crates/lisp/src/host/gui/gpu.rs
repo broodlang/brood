@@ -77,6 +77,7 @@ mod posed_reader;
 mod scenes;
 mod setup;
 mod shaders;
+mod ssgi;
 mod ssr;
 mod subsurface;
 mod temporal;

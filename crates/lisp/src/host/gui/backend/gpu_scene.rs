@@ -74,6 +74,7 @@ fn scene() -> Scene {
         gtao: None,
         contact_shadows: None,
         ssr: None,
+        ssgi: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
@@ -6868,5 +6869,211 @@ fn ssr_cost_on_the_gpu() {
             report.push(format!("{label}: scene {:.0} us", newest.scene_us));
         }
         eprintln!("SSR COST {name}: {}", report.join("; "));
+    }
+}
+
+/// ADR-898's scene: a white floor (albedo 0.75) a metre under a camera turned 30° down, lit by a
+/// grey sky and ground of 0.25 alone, and a red unlit card 1.2 m wide standing on it 2.5 m ahead
+/// (three metres tall, its top above the picture); with `behind`, a second red card 3 m wide
+/// standing 0.4 m behind the camera, out of the picture; `:ssgi` given.
+fn white_floor_before_a_red_card(
+    side: u32,
+    ssgi: Option<crate::host::gui::mesh::Ssgi>,
+    behind: bool,
+) -> Scene {
+    let mut scene = from_above(side);
+    scene.view_proj = looking_down(30.0f32.to_radians());
+    scene.eye = [0.0, 0.0, 0.0];
+    scene.sky = [0.25; 3];
+    scene.ground = [0.25; 3];
+    scene.ssgi = ssgi;
+    let floor = Material {
+        color: [0.75, 0.75, 0.75, 1.0],
+        specular: 0.0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let card = Material {
+        unlit: true,
+        double_sided: true,
+        color: [1.0, 0.0, 0.0, 1.0],
+        ..Material::default()
+    };
+    scene.draws = vec![flat_draw(1, floor, 0.0), flat_draw(2, card.clone(), 0.0)];
+    if behind {
+        scene.draws.push(flat_draw(3, card, 0.0));
+    }
+    scene
+}
+
+#[test]
+fn ssgi_tints_a_white_floor_red_beside_a_red_card_falling_off_with_distance_and_not_from_off_screen_on_the_gpu()
+ {
+    // ADR-898: a white floor before a red card standing on it, lit by its sky alone. With `:ssgi`
+    // the floor in front of the card's foot goes red, the more the nearer (5, 15, 40 and 80 cm
+    // out), and 1.6 m out, past the radius of 1 m, it is as without the key; so is the floor 1.9 m
+    // to the card's side. The first frame, holding no last frame, is the picture without it. A
+    // red card behind the camera, out of the picture, sends the floor at the picture's foot (0.75
+    // m from it) nothing: the screen holds no light from it
+    let side = 256u32;
+    let floor = Arc::new(square(-1.0, 8.0));
+    let card = Arc::new(upright_card(0.6, -1.0, 2.0, -2.5));
+    let behind_card = Arc::new(upright_card(1.5, -1.0, 2.0, 0.4));
+    let view_proj = looking_down(30.0f32.to_radians());
+    let outs = [0.05f32, 0.15, 0.4, 0.8, 1.6];
+    let in_front: Vec<(u32, u32)> = outs
+        .iter()
+        .map(|out| pixel_of(&view_proj, side, [0.0, -1.0, -2.5 + out]))
+        .collect();
+    let aside = pixel_of(&view_proj, side, [2.5, -1.0, -2.4]);
+    let foot = pixel_of(&view_proj, side, [0.0, -1.0, -0.35]);
+    let ssgi = Some(crate::host::gui::mesh::Ssgi::default());
+    // (each scene drawn twice running: the second gathers what the first left)
+    let twice = |ssgi, behind| {
+        let scene = white_floor_before_a_red_card(side, ssgi, behind);
+        [scene.clone(), scene]
+    };
+    let scenes: Vec<Scene> = [
+        twice(None, false),
+        twice(ssgi, false),
+        twice(ssgi, true),
+        twice(None, true),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let rgb = |pixels: &[u8], (column, row): (u32, u32)| {
+        let at = (row * side + column) as usize * 3;
+        [
+            i32::from(pixels[at]),
+            i32::from(pixels[at + 1]),
+            i32::from(pixels[at + 2]),
+        ]
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_on_every_gpu(side, &[(1, &floor), (2, &card), (3, &behind_card)], &scenes)
+    {
+        let at = |picture: usize, place| rgb(&pictures[picture], place);
+        let without: Vec<[i32; 3]> = in_front.iter().map(|place| at(1, *place)).collect();
+        let first: Vec<[i32; 3]> = in_front.iter().map(|place| at(2, *place)).collect();
+        let with: Vec<[i32; 3]> = in_front.iter().map(|place| at(3, *place)).collect();
+        eprintln!(
+            "{name}: in front of the card without {without:?}, first frame {first:?}, with \
+             {with:?}; aside without {:?} with {:?}; at the foot, the card behind, without {:?} \
+             with {:?}, no card behind with {:?}",
+            at(1, aside),
+            at(3, aside),
+            at(7, foot),
+            at(5, foot),
+            at(3, foot),
+        );
+        let near = |left: [i32; 3], right: [i32; 3], room: i32| {
+            left.iter()
+                .zip(&right)
+                .all(|(one, other)| (one - other).abs() <= room)
+        };
+        // (how much redder than green a pixel is)
+        let tint = |pixel: [i32; 3]| pixel[0] - pixel[1];
+        if without
+            .iter()
+            .any(|pixel| tint(*pixel).abs() > 1 || pixel[1] < 40)
+        {
+            failures.push(format!(
+                "{name}: without :ssgi the floor is not its grey {without:?}"
+            ));
+        }
+        if !first
+            .iter()
+            .zip(&without)
+            .all(|(one, other)| near(*one, *other, 1))
+        {
+            failures.push(format!(
+                "{name}: the first frame moved {without:?} → {first:?}"
+            ));
+        }
+        let tints: Vec<i32> = with.iter().map(|pixel| tint(*pixel)).collect();
+        // (Intel RPL-S and RTX 5060 alike: red less green 40 45 35 4 0 at 5, 15, 40, 80 and 160
+        // cm, the floor's grey 144. At the foot the read of the grid beside the card's
+        // silhouette weighs in a texel or two of the card's own, which found less: the first two
+        // are held to a floor, the rest to falling off)
+        if !(tints[0] >= 20
+            && tints[1] >= 20
+            && tints[0].max(tints[1]) >= tints[2]
+            && tints[2] >= tints[3]
+            && tints[3] > tints[4])
+        {
+            failures.push(format!(
+                "{name}: the floor is not tinted red falling off from the card {with:?}"
+            ));
+        }
+        if !near(with[4], without[4], 2) {
+            failures.push(format!(
+                "{name}: past the radius the floor moved {:?} → {:?}",
+                without[4], with[4]
+            ));
+        }
+        if !near(at(3, aside), at(1, aside), 2) {
+            failures.push(format!(
+                "{name}: beside the card the floor moved {:?} → {:?}",
+                at(1, aside),
+                at(3, aside)
+            ));
+        }
+        // the card behind the camera: nothing from it, the floor at the foot as with no card
+        // there, and as without the key
+        if !(near(at(5, foot), at(3, foot), 1) && near(at(5, foot), at(7, foot), 2)) {
+            failures.push(format!(
+                "{name}: the card off the screen moved the floor at the foot {:?} → {:?} (no \
+                 card behind {:?})",
+                at(7, foot),
+                at(5, foot),
+                at(3, foot)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-898: what `:ssgi` costs a frame: `white_floor_before_a_red_card` at 1024², with
+/// `:contact-shadows` in both so the camera's depth view is drawn either way and the difference is
+/// the seen light's copy, the gather, its blur and the colour pass's read alone.
+/// `cargo test -p brood --features gui-gpu --lib -- --ignored ssgi_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn ssgi_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let side = 1024u32;
+    let floor = Arc::new(square(-1.0, 8.0));
+    let card = Arc::new(upright_card(0.6, -1.0, 2.0, -2.5));
+    let mut without = white_floor_before_a_red_card(side, None, false);
+    without.contact_shadows = Some(crate::host::gui::mesh::ContactShadows::default());
+    let mut with = without.clone();
+    with.ssgi = Some(crate::host::gui::mesh::Ssgi::default());
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &card);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, scene) in [("without :ssgi", &without), (":ssgi", &with)] {
+            // (each read-back waits for the card, so a frame a few later finds its stamps)
+            for _ in 0..6 {
+                gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!("{label}: scene {:.0} us", newest.scene_us));
+        }
+        eprintln!("SSGI COST {name}: {}", report.join("; "));
     }
 }

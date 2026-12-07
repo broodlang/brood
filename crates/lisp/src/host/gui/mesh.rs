@@ -1845,6 +1845,31 @@ impl Default for Ssr {
     }
 }
 
+/// A scene's screen-space global illumination (`:ssgi`, ADR-898): the light the scene's own
+/// surfaces throw onto each other, as far as the camera sees them. A pass over the camera's depth
+/// view (the shadow plan's `occlusion` view, `gpu/ssgi.rs`) finds, round each point and within
+/// `radius` metres, which of its hemisphere's sectors the surfaces in that view cover (Therrien,
+/// Levesque and Gilet's visibility bitmask, 2023), and gathers what the last frame saw of each one
+/// that faces it, cosine-weighted; the colour pass takes that light in place of the ambient's and
+/// the probes' over the sectors it found covered, times the surface's own colour. `strength`
+/// (0 … 1) is how much of that replacement is made. Nothing off the screen bounces, and the first
+/// frame (holding no last frame) is drawn as without it. The GPU painter's alone (the CPU painter
+/// is frozen, ADR-818; the path tracer traces every bounce).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ssgi {
+    pub radius: f32,
+    pub strength: f32,
+}
+
+impl Default for Ssgi {
+    fn default() -> Ssgi {
+        Ssgi {
+            radius: 1.0,
+            strength: 1.0,
+        }
+    }
+}
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2321,6 +2346,8 @@ pub struct Scene {
     pub contact_shadows: Option<ContactShadows>,
     /// The screen-space reflections, if any (`:ssr`, ADR-897). The GPU painter's alone.
     pub ssr: Option<Ssr>,
+    /// The screen-space global illumination, if any (`:ssgi`, ADR-898). The GPU painter's alone.
+    pub ssgi: Option<Ssgi>,
     /// Capsules its strands are kept out of (`:keep-off`, ADR-890), each `[from to radius]` in the
     /// world, at most [`KEEP_OFF_MOST`]: a `:strands` or `:fibres` point inside one is drawn on its
     /// surface. The GPU painter's and the path tracer's ([`kept_off_strand`]); not the frozen CPU
@@ -4508,11 +4535,13 @@ pub fn shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
     // the ambient occlusion's view: the camera's own, square (its depth is read by where a
     // point falls in the picture, not texel for pixel), as fine as the picture up to a limit
     // (also for the ground-truth occlusion's pass and the contact shadows' march, ADR-885, and
-    // the screen-space reflections' march, ADR-897, which read the same view)
+    // the screen-space reflections' march, ADR-897, and the screen-space global illumination's
+    // gather, ADR-898, which read the same view)
     let camera_depth = scene.ambient_occlusion.is_some()
         || scene.gtao.is_some()
         || scene.contact_shadows.is_some()
-        || scene.ssr.is_some();
+        || scene.ssr.is_some()
+        || scene.ssgi.is_some();
     if camera_depth && plan.views.len() < MAX_SHADOW_VIEWS {
         let (width, height) = scene.pixel_size();
         let side = width.max(height).clamp(MIN_SHADOW_SIDE, MAX_OCCLUSION_SIDE);
@@ -6992,6 +7021,7 @@ mod tests {
             gtao: None,
             contact_shadows: None,
             ssr: None,
+            ssgi: None,
             keep_off: Vec::new(),
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],

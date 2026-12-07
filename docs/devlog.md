@@ -3899,3 +3899,18 @@ card's own pixel ([255 103 103] for the grey 164) and the environment where the 
 picture or nothing is hit, on Intel and NVIDIA. +0.67 ms on the RTX 5060 at 1024² all mirror. Ran:
 the new GPU test (sabotaged twice), the shader validation, the parse; clippy on the lib with
 `gui-gpu`. Not run: the full suites (CI).
+
+2026-12-07. **Screen-space global illumination (ADR-898).** `:ssgi {:radius m :strength s}` (or
+`true`: 1 m, 1; off by default): the light the scene's surfaces on screen throw onto each other.
+`gpu/ssgi.rs` walks the camera's depth view at half resolution with GTAO's slices and a 32-sector
+visibility bitmask (Therrien et al. 2023, sectors cut by the sine so each holds the same share of
+the cosine), gathering the last frame's kept light (ADR-897's) from every surface that faces the
+point and is not hidden by a nearer one, then blurs 5 × 5. The colour pass replaces the ambient's
+and probes' light over the covered share with the found light, times the albedo, before the skin's
+scattering; its occlusion stands in for GTAO's (and its multi-bounce fit) in the diffuse ambient.
+Not on hair; the first frame is drawn as without it; nothing off screen bounces. A white floor
+before a red unlit card: red less green 40 45 35 4 0 at 5, 15, 40, 80 and 160 cm, a red card
+behind the camera nothing, the same on Intel and NVIDIA; +0.12 ms on the RTX 5060 at 1024².
+Ran: the new GPU test (sabotaged: without the found light the floor only darkens, 144 to 120),
+the shader validation, the parse, CI's renderer step (`--lib gui`, 521 passed), clippy on the lib
+with `gui-gpu`. Not run: the full suites (CI).

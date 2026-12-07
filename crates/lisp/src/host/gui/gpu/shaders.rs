@@ -995,6 +995,11 @@ struct SceneU {
     ssr_previous: mat4x4<f32>,
     ssr: vec4<f32>,
     ssr_size: vec4<u32>,
+    // ADR-898 (`:ssgi`, `ssgi.rs`): x how much of the ambient's and probes' light over what the
+    // gather found covered is replaced by the light it found there (`:ssgi`'s strength), y 1 when
+    // the grid (`ssgi_light`) was gathered this frame. Zeros without the key, and in its first
+    // frame, which holds no last frame's light
+    ssgi: vec4<f32>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -1082,6 +1087,13 @@ const GTAO_HALF_FROM: i32 = 1024;
 // two words of two halves (rg, ba); one texel without `:ssr`. A storage buffer, as the probes
 // are, for the same reason
 @group(0) @binding(15) var<storage, read> ssr_light: array<vec2<u32>>;
+// the screen-space global illumination's grid (ADR-898, `ssgi.rs`): over every second texel of
+// the camera's depth view (`scene.occlusion.z`), row by row, blurred, a texel two words of two
+// halves: the light found round it (cosine-weighted, over π), and the share of its sky nothing
+// covered; one texel without `:ssgi`. A storage buffer, as the probes are, for the same reason
+@group(0) @binding(16) var<storage, read> ssgi_light: array<vec2<u32>>;
+// how many of the view's texels a grid texel of it stands for along each side (`ssgi::GRID_SCALE`)
+const SSGI_GRID_SCALE: i32 = 2;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
@@ -1923,6 +1935,10 @@ var<private> diffuse_channels: array<vec3<f32>, 3>;
 // it spreads, world units a millimetre of the skin profile (`draw.skin.x` times the region's
 // thickness); none on any other surface. `fs_mesh_scattered` writes both for the scattering passes
 var<private> scattering: vec3<f32> = vec3<f32>(0.0);
+// the ambient's occlusion by the surface's own map alone (and a fold of its expression, ADR-874),
+// without the scene's screen-space occlusion: what the screen-space global illumination's own
+// occlusion stands beside (ADR-898)
+var<private> occlusion_of_map: f32 = 1.0;
 var<private> scattering_reach: f32 = 0.0;
 // `mesh::skin_spread_mm`: how far each colour spreads under human skin, one deviation (mm), the
 // skin profile's six Gaussians' variances weighted by that channel's weights (ADR-863)
@@ -3635,6 +3651,49 @@ fn gtao_here(world: vec3<f32>) -> f32 {
     return select(1.0, total / weights, weights > 0.0);
 }
 
+// the screen-space global illumination at `world` (ADR-898): the grid's 2×2 texels round where
+// it falls in the camera's depth view, each weighed by its bilinear share and by how near the
+// depth its texel stands for lies to this point's (as `gtao_here`): rgb the light found, a the
+// share of the sky nothing covered
+fn ssgi_here(world: vec3<f32>) -> vec4<f32> {
+    let open = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    let at = u32(scene.occlusion.z);
+    if (at == 0u) {
+        return open;
+    }
+    let view = scene.shadows[at - 1u];
+    let clip = view.view_proj * vec4<f32>(world, 1.0);
+    if (clip.w <= 1e-6) {
+        return open;
+    }
+    let side = i32(view.info.y);
+    let grid_side = (side + SSGI_GRID_SCALE - 1) / SSGI_GRID_SCALE;
+    let place = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5) * f32(side);
+    let own = camera_distance(view.view_proj, clip.z / clip.w);
+    let grid_place = (place - vec2<f32>(0.5)) / f32(SSGI_GRID_SCALE);
+    let corner = floor(grid_place);
+    let share = grid_place - corner;
+    let tolerance = 0.02 * abs(own) + 0.002;
+    var total = vec4<f32>(0.0);
+    var weights = 0.0;
+    for (var tap = 0; tap < 4; tap = tap + 1) {
+        let offset = vec2<i32>(tap % 2, tap / 2);
+        let grid = clamp(vec2<i32>(corner) + offset, vec2<i32>(0), vec2<i32>(grid_side - 1));
+        let stored = camera_distance(view.view_proj, map_load(view.map, grid * SSGI_GRID_SCALE));
+        let bilinear = select(1.0 - share.x, share.x, offset.x == 1) * select(1.0 - share.y, share.y, offset.y == 1);
+        let apart = abs(stored - own) / tolerance;
+        let weight = bilinear * (1.0 / (1.0 + apart * apart * apart * apart) + 1e-4);
+        let packed = ssgi_light[u32(grid.y * grid_side + grid.x)];
+        let texel = vec4<f32>(
+            ssr_half(packed.x & 65535u), ssr_half(packed.x >> 16u),
+            ssr_half(packed.y & 65535u), ssr_half(packed.y >> 16u)
+        );
+        total = total + weight * texel;
+        weights = weights + weight;
+    }
+    return select(open, total / weights, weights > 0.0);
+}
+
 fn ambient_occlusion(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     // (the ground-truth occlusion in place of the taps where the scene has it, ADR-885)
     if (scene.screen_shade.x > 0.0) {
@@ -4547,12 +4606,28 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // what is left
     var ambient_left = vec3<f32>(occlusion);
     let not_hair = draw.flags.x != 4u && draw.flags.x != 5u;
-    if (not_hair && draw.sheen.w > 0.5) {
+    // the light the scene's own surfaces on screen throw here (`:ssgi`, ADR-898): over the share
+    // of the sky its gather found covered, the light it found there in the ambient's and probes'
+    // place, by the strength. Its occlusion stands in for the screen-space one (`:gtao`'s or the
+    // taps', which found the same surfaces) and for GTAO's multi-bounce fit (the bounce it
+    // approximates is now the light found); the map's occlusion, given back by the material's
+    // `:surroundings` where it names them, still takes from both. Not on hair
+    var screen_bounce = vec3<f32>(0.0);
+    if (not_hair && scene.ssgi.y > 0.5) {
+        let found = ssgi_here(world);
+        let open = 1.0 - scene.ssgi.x * (1.0 - found.a);
+        var mapped = vec3<f32>(occlusion_of_map);
+        if (draw.sheen.w > 0.5) {
+            mapped = bounced_occlusion(occlusion_of_map, draw.sheen.rgb);
+        }
+        ambient_left = mapped * open;
+        screen_bounce = found.rgb * (scene.ssgi.x * occlusion_of_map);
+    } else if (not_hair && draw.sheen.w > 0.5) {
         ambient_left = bounced_occlusion(occlusion, draw.sheen.rgb);
     } else if (not_hair && scene.screen_shade.x > 0.0) {
         ambient_left = bounced_occlusion(occlusion, base);
     }
-    var out = base * diffuse_ambient(here, diffuse_normal) * ambient_left;
+    var out = base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);
     let scatters = screen_scattered();
     scattering = vec3<f32>(0.0);
     scattering_reach = 0.0;
@@ -5398,6 +5473,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // (a fold of its expression closes it as its map's occlusion does, ADR-874)
     let occlusion_mapped = select(1.0, occlusion_texel.r, (draw.flags.y & 16u) != 0u) * fold_open;
     let occlusion = occlusion_mapped * ambient_occlusion(fragment.world, surface_normal);
+    occlusion_of_map = occlusion_mapped;
     // the map alone, as the shadow of the lights with no shadow map (ADR-871, bit 262144)
     let unshadowed = select(1.0, occlusion_mapped, (draw.flags.y & 262144u) != 0u);
     // a soft shadow's taps turned by the pixel's noise, the CPU painter's at the same pixel
