@@ -142,6 +142,8 @@ fn callback_table() -> Vec<(&'static str, *const u8)> {
         brood_rt_note_deopt,
         brood_rt_note_error_site,
         brood_rt_trace_push,
+        brood_rt_try_mark,
+        brood_rt_try_catch,
         brood_rt_fastlink_base,
         brood_rt_fast_frame,
         brood_rt_xcall_latch,

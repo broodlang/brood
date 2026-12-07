@@ -521,6 +521,16 @@ fn jit_tier_in_frame_slow(
             arm.latch_bailed("hosts-receive");
             return None;
         }
+        // The strict form for an arm holding a `try` (ADR-891): a body is where a `receive`
+        // must park, so a callee this cannot see through keeps the arm on the VM.
+        if crate::eval::compile::try_bodies_may_receive(heap, arm, heap.read_root_env(env)) {
+            if crate::diagnostics::debug_flags::jit_bail_trace() {
+                let name = arm.dbg_label();
+                eprintln!("[jit-bail] arm={name} reason=try-body-may-receive");
+            }
+            arm.latch_bailed("try-body-may-receive");
+            return None;
+        }
         // A self-tail loop reached while its `dbg_name` no longer names it — an alias called
         // after the name was rebound — must hand its tail call to the NEW binding, and only
         // the VM's `Inst::SelfCall` guard does that: the native back-edge loops on the old

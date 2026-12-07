@@ -748,6 +748,78 @@ pub(crate) fn arm_hosts_receive(heap: &Heap, arm: &CompiledArm, env: EnvId) -> b
     false
 }
 
+/// Might a call in one of this arm's `try` bodies reach a `receive` (ADR-891)? The strict form
+/// of [`arm_hosts_receive`], for the one place a parking `receive` is the language's promise:
+/// ADR-400 runs a `try` body in the driver so that a `receive` in it parks (every `http/serve`
+/// handler). Native code runs the body's callees nested, where a `receive` blocks the worker
+/// until the suspend latch takes the arm off the native tier — after it has blocked. So here
+/// whatever cannot be seen through answers "might": a callee this process has not compiled
+/// (the module loader's `%require-await-loop`, compiled only once a load is contended), a
+/// computed head, an unbound name, a closure literal in the body, a chain longer than 64.
+/// Builtins are taken as they are: the receiving ones are fenced by name (`%receive`,
+/// `proc/interruptible`).
+#[cfg(feature = "jit")]
+pub(crate) fn try_bodies_may_receive(heap: &Heap, arm: &CompiledArm, env: EnvId) -> bool {
+    let receive_sym = crate::core::value::intern("%receive");
+    let Some(chunk) = arm.chunk.as_ref() else {
+        return false;
+    };
+    let Some(regions) = crate::eval::compile::jit_plan::try_regions(&chunk.code) else {
+        return true;
+    };
+    let mut work: Vec<(crate::core::value::Symbol, usize)> = Vec::new();
+    for region in &regions {
+        for inst in &chunk.code[region.enter + 1..region.exit] {
+            match inst {
+                Inst::Call {
+                    head: Some(head),
+                    argc,
+                    ..
+                } => work.push((*head, *argc)),
+                Inst::Call { head: None, .. } | Inst::MakeClosure { .. } => return true,
+                _ => {}
+            }
+        }
+    }
+    let mut seen: Vec<u64> = vec![arm.uid];
+    while let Some((sym, argc)) = work.pop() {
+        if sym == receive_sym {
+            return true;
+        }
+        match heap.env_get(env, sym) {
+            Some(Value::Fn(id)) => {
+                let Some(callee) = cached_arm_for(heap, id, argc) else {
+                    return true;
+                };
+                if seen.contains(&callee.uid) {
+                    continue;
+                }
+                if seen.len() >= 64 {
+                    return true;
+                }
+                seen.push(callee.uid);
+                let Some(code) = callee.chunk.as_ref() else {
+                    return true;
+                };
+                for inst in &code.code {
+                    match inst {
+                        Inst::Call {
+                            head: Some(head),
+                            argc,
+                            ..
+                        } => work.push((*head, *argc)),
+                        Inst::Call { head: None, .. } => return true,
+                        _ => {}
+                    }
+                }
+            }
+            Some(_) => {}
+            None => return true,
+        }
+    }
+    false
+}
+
 /// Does this process's cached `argc` arm of `id` carry the ADR-366 stale mark? `None` when
 /// nothing is cached — which after a stale mark means "dropped by the lookup sync and not
 /// yet recompiled", a state a guard must tell apart from "recompiled" (`Some(false)`). A pure

@@ -48,6 +48,13 @@ pub(crate) fn block_analysis_checked(
                     is_leader[ip + 1] = true;
                 }
             }
+            // A `try` (ADR-891): its entry opens a block, so the operand depth there is known
+            // (a frame handed to the VM mid-body rebuilds the handler from it), and its
+            // handler is entered from the region's catch block.
+            Inst::TryEnter { handler, .. } => {
+                is_leader[ip] = true;
+                is_leader[*handler] = true;
+            }
             _ => {}
         }
     }
@@ -84,6 +91,10 @@ pub(crate) fn block_analysis_checked(
                     break;
                 }
                 Inst::Const(_) | Inst::Local(_) => cur += 1,
+                // The handler starts at the height the body started at (ADR-891); the body
+                // runs on. Closing a region moves nothing.
+                Inst::TryEnter { handler, .. } => work.push((*handler, cur)),
+                Inst::TryExit => {}
                 // A global read pushes its resolved value.
                 Inst::Global(_) | Inst::GlobalIc { .. } => cur += 1,
                 // A **tail** call is terminal — control never falls through it (the arm
@@ -230,6 +241,13 @@ pub(crate) fn operands_below_safepoints(code: &[Inst]) -> Option<usize> {
             Inst::MakeVector(count) => Some(height + 1 - *count as i32),
             Inst::MakeMap(count) => Some(height + 1 - 2 * *count as i32),
             Inst::Prim3 { .. } => Some(height - 2),
+            // A `try` keeps what sits beneath it for its handler, across every safepoint of
+            // its body: each entry may be spilled once there (ADR-891).
+            Inst::TryEnter { .. } => {
+                total += usize::try_from(height).ok()?;
+                Some(height)
+            }
+            Inst::TryExit => Some(height),
             _ => return None,
         };
     }

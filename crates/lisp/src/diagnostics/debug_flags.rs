@@ -257,6 +257,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "opt OUT of native code for functions holding a `(fn …)` literal (ADR-803, default ON): the literal is built by one runtime callback, so a function that does its own work and hands a closure to `map`/`fold` lowers with that work; an arm of only loads, calls and the literal stays on the VM. nqueens -10% instructions, no row worse. The A/B and bisect lever",
     ),
     f(
+        "BROOD_NO_JIT_TRY",
+        OPTOUT,
+        "opt OUT of native code for functions holding a `try` (ADR-891, default ON): a region's errors branch to its own catch block, and a frame handed to the VM mid-region gets the handler records the VM's `TryEnter` would have made. The A/B and bisect lever",
+    ),
+    f(
         "BROOD_NO_WASM_FAST_LISTS",
         OPTOUT,
         "opt OUT of copying numeric lists across a WASM component call (ADR-806, default ON): an export whose parameters are all `list<float64|float32|s32|u32>` and whose result is one or none is called through wasmtime's typed API, which copies the lists, instead of a `Val` per element. The A/B lever",
@@ -953,6 +958,12 @@ pub fn inline_fast_frame() -> bool {
 pub fn jit_closures() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     !is_set(&OFF, "BROOD_NO_JIT_CLOSURES")
+}
+
+/// A `try` is in the JIT subset (ADR-891); `BROOD_NO_JIT_TRY` opts out.
+pub fn jit_try() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !is_set(&OFF, "BROOD_NO_JIT_TRY")
 }
 
 /// Numeric lists cross a WASM call by copy (ADR-806); `BROOD_NO_WASM_FAST_LISTS` opts out.
