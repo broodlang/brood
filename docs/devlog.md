@@ -3847,3 +3847,10 @@ lobe's roughness widened by the pixel's (their α² added, the pixel's the lobe 
 resolves), so a far mirror ball over a banded map shows neighbours at most 6 levels apart where
 level 0 left them up to 35; a flat mirror (curvature 0) is the same to the byte. Ran: the shader
 validation and the environment GPU tests on Intel and NVIDIA.
+
+2026-12-07. **The environment's passes timed (ADR-895).** `gui/scene-gpu-times` gains
+`:environment`: two stamps round one compute pass holding every new map's dispatches, 0 on frames
+that make none; the backdrop pass takes the colour pass's start stamp. One measurement by hand
+(`environment_cost_on_the_gpu`, 1024², 25 glossy balls, a 2048 map): on the RTX 5060 the map is made
+in 3.5 ms once, the colour pass is 1.87 ms under it against 1.07 ms under its `:ambient-sh`, 1.92 ms
+with the backdrop; on Intel RPL-S 64 ms once, 124 against 106 ms.

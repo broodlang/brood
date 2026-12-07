@@ -377,11 +377,12 @@ struct EnvironmentMap {
 }
 
 impl EnvironmentMap {
-    /// Uploads `environment`'s texels and records the three passes that make it.
+    /// Uploads `environment`'s texels and records the three passes' dispatches that make it into
+    /// `pass`.
     fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
+        pass: &mut wgpu::ComputePass<'_>,
         pipelines: &EnvironmentPipelines,
         environment: &Environment,
     ) -> EnvironmentMap {
@@ -442,10 +443,6 @@ impl EnvironmentMap {
             ],
         });
         let slot = |level: u32| (u64::from(level) * UNIFORM_SLOT) as u32;
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("environment"),
-            timestamp_writes: None,
-        });
         pass.set_pipeline(&pipelines.shrink);
         for level in 1..chain_count {
             let side = width >> level;
@@ -488,13 +485,15 @@ impl EnvironmentMaps {
     }
 
     /// Makes every map `scenes` draw that the card has not (its passes recorded into `encoder`,
-    /// ahead of everything else this frame), and lets go of those none of them draws.
+    /// ahead of everything else this frame, timed by `timer` when it stamps the frame, ADR-895),
+    /// and lets go of those none of them draws.
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         scenes: &[std::sync::Arc<Scene>],
+        mut timer: Option<&mut super::scene_timer::SceneTimer>,
     ) {
         let drawn: Vec<&Environment> = scenes
             .iter()
@@ -505,14 +504,27 @@ impl EnvironmentMaps {
                 .iter()
                 .any(|environment| environment.digest == *digest)
         });
-        for environment in drawn {
-            if self.maps.contains_key(&environment.digest) {
-                continue;
-            }
-            let pipelines = self
-                .pipelines
-                .get_or_insert_with(|| EnvironmentPipelines::new(device));
-            let map = EnvironmentMap::new(device, queue, encoder, pipelines, environment);
+        let new: Vec<&Environment> = drawn
+            .into_iter()
+            .filter(|environment| !self.maps.contains_key(&environment.digest))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let pipelines = self
+            .pipelines
+            .get_or_insert_with(|| EnvironmentPipelines::new(device));
+        // (every new map's passes in one compute pass, its first and last stamped)
+        let stamps = timer.as_mut().and_then(|timer| timer.environment_stamps());
+        let timestamp_writes = stamps
+            .zip(timer.as_ref())
+            .map(|(pair, timer)| timer.compute_writes(pair));
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("environment"),
+            timestamp_writes,
+        });
+        for environment in new {
+            let map = EnvironmentMap::new(device, queue, &mut pass, pipelines, environment);
             self.maps.insert(environment.digest, map);
         }
     }
