@@ -1630,55 +1630,11 @@ pub unsafe extern "C" fn brood_rt_trace_push(
     // out of.
     unsafe {
         let h = &mut *heap;
-        // An unbound global read raised by this arm's callback: locate it from the arm's own
-        // read sites, now that the arm is known (`park_unbound`). Taken once, by the innermost
-        // arm — the one that made the read.
-        let miss_site = std::mem::replace(&mut h.jit_miss_gsite, u32::MAX);
-        // The error came from a builtin this arm called in TAIL position (`brood_rt_tail_native`).
-        // The VM records such a frame by name alone — its tail call replaced the frame, so no
-        // file or position is the caller's — and native code records it the same (ADR-811):
-        // with the file, an error a contract shim's tail call raised named `contract.blsp`.
-        let tail_native = std::mem::take(&mut h.jit_tail_native_error);
-        // The call of this arm's the error came back through, when it had a site
-        // (`Heap::jit_error_site`): taken by this arm alone, as the miss site is.
-        let error_site = std::mem::replace(&mut h.jit_error_site, u32::MAX);
+        let arm = &*arm;
+        let tail_native = locate_parked_error(h, arm);
         let Some(e) = h.jit_pending_error.as_mut() else {
             return;
         };
-        // That call's position is where the frame it entered was called from, and the error's
-        // own when nothing nearer the raise gave it one: what the VM reads off its `Call`
-        // instruction (`tag_pos`, `attach_vm_trace`'s `entry_site`). Without it an error
-        // raised under native code reached `catch` with no position at all, and the frames
-        // native code recorded said only a name. A site of a spliced-in callee has no entry
-        // in this arm's table and tags nothing.
-        if !e.is_control()
-            && let Some(Some((pos, file))) = (&*arm).site_pos.get(error_site as usize)
-        {
-            let file = (*file).or_else(|| (&*arm).src_file);
-            if let Some(entered) = e.trace.last_mut()
-                && entered.pos.is_none()
-            {
-                entered.pos = Some(*pos);
-                if entered.file.is_none() {
-                    entered.file = file;
-                }
-            }
-            if e.pos.is_none() {
-                e.pos = Some(*pos);
-                if e.file.is_none() {
-                    e.file = file.map(str::to_string);
-                }
-            }
-        }
-        if miss_site != u32::MAX && e.pos.is_none() {
-            let arm = &*arm;
-            if let Some(&(_, pos)) = arm.staged_head_pos.iter().find(|(s, _)| *s == miss_site) {
-                e.pos = Some(pos);
-                if e.file.is_none() {
-                    e.file = arm.src_file.map(str::to_string);
-                }
-            }
-        }
         // `push_trace` drops the frame once the trace is capped or the error is a control
         // signal — but only AFTER we have built one, and building one clones the arm's file
         // name. A 50-frame unwind therefore paid 50 allocations to keep 32. The VM's own
@@ -1687,12 +1643,151 @@ pub unsafe extern "C" fn brood_rt_trace_push(
         if e.is_control() || e.trace_full() {
             return;
         }
-        let arm = &*arm;
         e.push_trace(crate::error::TraceFrame {
             name: arm.fn_name_text,
             file: if tail_native { None } else { arm.src_file },
             pos: None,
         });
+    }
+}
+
+/// Position the parked error from the native arm it left: the read site of an unbound global
+/// this arm's callback raised, and the call of this arm's it came back through. The half of
+/// [`brood_rt_trace_push`] that a catch in the same arm needs too ([`brood_rt_try_catch`]):
+/// the VM tags an error raised under a handler's own frame (`tag_pos`) and adds no frame for
+/// it. Takes the arm's three sites whether or not an error is parked, as each is set only for
+/// the arm that reads it. Returns whether the error came from a builtin this arm called in
+/// tail position, whose frame the trace records by name alone. Inlined into the callback, as
+/// it was before it was split out of it: it runs on every frame an error unwinds.
+#[inline(always)]
+fn locate_parked_error(h: &mut Heap, arm: &crate::eval::compile::CompiledArm) -> bool {
+    // An unbound global read raised by this arm's callback: locate it from the arm's own
+    // read sites, now that the arm is known (`park_unbound`). Taken once, by the innermost
+    // arm — the one that made the read.
+    let miss_site = std::mem::replace(&mut h.jit_miss_gsite, u32::MAX);
+    // The error came from a builtin this arm called in TAIL position (`brood_rt_tail_native`).
+    // The VM records such a frame by name alone — its tail call replaced the frame, so no
+    // file or position is the caller's — and native code records it the same (ADR-811):
+    // with the file, an error a contract shim's tail call raised named `contract.blsp`.
+    let tail_native = std::mem::take(&mut h.jit_tail_native_error);
+    // The call of this arm's the error came back through, when it had a site
+    // (`Heap::jit_error_site`): taken by this arm alone, as the miss site is.
+    let error_site = std::mem::replace(&mut h.jit_error_site, u32::MAX);
+    let Some(e) = h.jit_pending_error.as_mut() else {
+        return tail_native;
+    };
+    // That call's position is where the frame it entered was called from, and the error's
+    // own when nothing nearer the raise gave it one: what the VM reads off its `Call`
+    // instruction (`tag_pos`, `attach_vm_trace`'s `entry_site`). Without it an error
+    // raised under native code reached `catch` with no position at all, and the frames
+    // native code recorded said only a name. A site of a spliced-in callee has no entry
+    // in this arm's table and tags nothing.
+    if !e.is_control()
+        && let Some(Some((pos, file))) = arm.site_pos.get(error_site as usize)
+    {
+        let file = (*file).or(arm.src_file);
+        if let Some(entered) = e.trace.last_mut()
+            && entered.pos.is_none()
+        {
+            entered.pos = Some(*pos);
+            if entered.file.is_none() {
+                entered.file = file;
+            }
+        }
+        if e.pos.is_none() {
+            e.pos = Some(*pos);
+            if e.file.is_none() {
+                e.file = file.map(str::to_string);
+            }
+        }
+    }
+    if miss_site != u32::MAX
+        && e.pos.is_none()
+        && let Some(&(_, pos)) = arm.staged_head_pos.iter().find(|(s, _)| *s == miss_site)
+    {
+        e.pos = Some(pos);
+        if e.file.is_none() {
+            e.file = arm.src_file.map(str::to_string);
+        }
+    }
+    tail_native
+}
+
+/// The heights a native `try` restores when it catches (ADR-891), in the order
+/// [`brood_rt_try_mark`] writes them.
+#[repr(C)]
+pub struct TryMark {
+    pub roots: u64,
+    pub env_roots: u64,
+    pub live_arms: u64,
+    pub dynamics: u64,
+    pub handlers: u64,
+}
+
+/// A native `TryEnter` (ADR-891): note the heights its catch truncates back to, as the VM's
+/// `TryEnter` notes them in its `VmHandler`. Native code makes no handler record: a region's
+/// errors branch to its catch block, and a frame handed to the VM mid-region gets the records
+/// then (`vm_run_bc::push_native_try_handlers`).
+///
+/// # Safety
+/// `heap` must be the live context pointer; `mark` the arm's stack slot for this region,
+/// `size_of::<TryMark>()` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn brood_rt_try_mark(heap: *mut Heap, mark: *mut TryMark) {
+    // SAFETY: contract heap; `mark` is the region's stack slot (this fn's `# Safety`).
+    unsafe {
+        let h = &*heap;
+        *mark = TryMark {
+            roots: h.roots_len() as u64,
+            env_roots: h.env_roots_len() as u64,
+            live_arms: h.live_arm_len() as u64,
+            dynamics: h.dynamics_len() as u64,
+            handlers: h.vm_handlers.len() as u64,
+        };
+    }
+}
+
+/// A native region's catch block (ADR-891): catch the parked error as the VM's driver catches
+/// one raised under a handler in its own frame (`catch_in_driver`), and bind it. Returns 0
+/// when caught — the caught value is in the bind slot, the heights are back at the mark, and
+/// the block goes on to the handler — and 1 when the error is not this region's: no error
+/// parked, or a control signal (a suspend, a kill, a preempt unwinding to the driver), which
+/// a `try` never catches and which leaves as it would have without the region.
+///
+/// # Safety
+/// `heap` must be the live context pointer; `arm` the running arm (pinned, as for
+/// [`brood_rt_trace_push`]); `mark` the region's slot [`brood_rt_try_mark`] filled.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn brood_rt_try_catch(
+    heap: *mut Heap,
+    arm: *const crate::eval::compile::CompiledArm,
+    mark: *const TryMark,
+    bind: i64,
+) -> i64 {
+    // SAFETY: contract heap; `arm` and `mark` per this fn's `# Safety`.
+    unsafe {
+        let h = &mut *heap;
+        let arm = &*arm;
+        if h.jit_pending_error.as_ref().is_none_or(|e| e.is_control()) {
+            return 1;
+        }
+        locate_parked_error(h, arm);
+        let Some(mut e) = h.jit_pending_error.take() else {
+            return 1;
+        };
+        if let Some(file) = arm.src_file {
+            e = e.or_file(file.to_string());
+        }
+        let mark = &*mark;
+        let caught = e.caught_value(h);
+        h.note_caught(e, caught);
+        h.truncate_roots(mark.roots as usize);
+        h.truncate_env_roots(mark.env_roots as usize);
+        h.live_arm_truncate(mark.live_arms as usize);
+        h.truncate_dynamics(mark.dynamics as usize);
+        crate::eval::compile::truncate_handlers(h, mark.handlers as usize);
+        h.set_root_at(bind as usize, caught);
+        0
     }
 }
 

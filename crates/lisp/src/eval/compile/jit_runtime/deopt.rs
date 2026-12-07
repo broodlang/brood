@@ -184,6 +184,7 @@ pub(crate) fn vm_resume_deopt(
     // (KI-40) here costs one allocation per deopt, not per call.
     let arm = ArmHandle::new(arm);
     let cb = base + arm.ckpt_slot as usize + 1;
+    let operand_base = heap.roots_len();
     for k in 0..depth {
         let v = heap.root_at(cb + k);
         heap.push_root(v);
@@ -217,6 +218,8 @@ pub(crate) fn vm_resume_deopt(
         dyn_floor: heap.dynamics_len() as u32,
         deadline: None,
     };
+    // Above the floor just recorded, so this driver's catch takes them (ADR-891).
+    push_native_try_handlers(heap, &arm, base, rip, operand_base);
     let genv = heap.global();
     // Nested run: the caller's native frame continues with ITS block after this
     // returns, so restore the cursors like `vm_apply` does.
