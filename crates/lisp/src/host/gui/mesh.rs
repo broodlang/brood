@@ -2025,6 +2025,24 @@ impl DepthOfField {
     }
 }
 
+/// A scene's motion blur (`:motion-blur`, ADR-903): what moves smeared along its motion over the
+/// time the shutter is open. `shutter` is that time as a share of the frame's (0 … 1: 0.5 is a
+/// film camera's 180° shutter, 1 the whole frame); a surface that moved `v` pixels since the last
+/// frame is drawn as a streak `shutter × v` pixels long centred on where it is now. A physical
+/// camera's exposure time `t` at `f` frames a second is the share `t × f`. The GPU painter draws
+/// it by a gather along each pixel's motion (`gpu/motion_blur.rs`); the path tracer does not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionBlur {
+    pub shutter: f32,
+}
+
+impl Default for MotionBlur {
+    /// `:motion-blur true`: a 180° shutter, open half the frame
+    fn default() -> MotionBlur {
+        MotionBlur { shutter: 0.5 }
+    }
+}
+
 /// A scene's local exposure (`:local-exposure`, ADR-857): the eye's local adaptation. Each pixel's
 /// exposure is moved from the scene's `exposure` by the log luminance round it (a bilateral grid
 /// of the last frame's, blurred, blended with a wide Gaussian of it: Chen, Paris and Durand 2007,
@@ -2512,6 +2530,9 @@ pub struct Scene {
     /// The thin lens's blur of what lies off its focus, if any (`:depth-of-field`, ADR-902). The
     /// GPU painter's and the path tracer's.
     pub depth_of_field: Option<DepthOfField>,
+    /// What moves smeared along its motion over the shutter's time, if any (`:motion-blur`,
+    /// ADR-903). The GPU painter's alone.
+    pub motion_blur: Option<MotionBlur>,
     /// Capsules its strands are kept out of (`:keep-off`, ADR-890), each `[from to radius]` in the
     /// world, at most [`KEEP_OFF_MOST`]: a `:strands` or `:fibres` point inside one is drawn on its
     /// surface. The GPU painter's and the path tracer's ([`kept_off_strand`]); not the frozen CPU
@@ -7506,6 +7527,7 @@ mod tests {
             ssgi: None,
             fog: None,
             depth_of_field: None,
+            motion_blur: None,
             keep_off: Vec::new(),
             emitters: Vec::new(),
             background: [0.0, 0.0, 0.0, 0.0],

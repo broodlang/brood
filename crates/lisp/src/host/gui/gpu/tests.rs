@@ -213,6 +213,29 @@ fn the_depth_of_field_shader_validates_and_its_uniform_is_the_thin_lens() {
 }
 
 #[test]
+fn the_motion_blur_shader_validates_and_its_uniform_is_the_shutter_and_the_tiles() {
+    // ADR-903: the passes validate with the tile given; the uniform is the picture's size and the
+    // drawn picture's (its motion's), the shutter's share, the longest half streak (the tile:
+    // McGuire's K, so the 3 × 3 tiles round a pixel hold every streak that reaches it) and the
+    // tiles across and down
+    use super::motion_blur::{MOST_HALF, TILE, motion_blur_source, tile_grid, uniform};
+    use crate::host::gui::mesh::MotionBlur;
+    let source = motion_blur_source();
+    validate_wgsl(&source, wgpu::naga::valid::Capabilities::default());
+    assert!(source.contains(&format!("const TILE: i32 = {TILE};")));
+    assert_eq!(MOST_HALF, TILE as f32);
+    let bytes = uniform(&MotionBlur { shutter: 0.5 }, (1920, 1080), (960, 540));
+    assert_eq!(bytes.len(), 8 * 4);
+    let float = |at: usize| f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"));
+    assert_eq!(
+        (0..8).map(float).collect::<Vec<f32>>(),
+        [1920.0, 1080.0, 960.0, 540.0, 0.5, MOST_HALF, 60.0, 34.0]
+    );
+    assert_eq!(tile_grid((33, 32)), (2, 1));
+    assert_eq!(MotionBlur::default().shutter, 0.5);
+}
+
+#[test]
 fn the_ssr_shader_validates_and_the_mesh_shader_reads_its_light_as_it_is_kept() {
     // ADR-897: the copy of the seen light and its halvings, apart from the mesh shader's group 0;
     // the colour pass reads the kept light at binding 15, two words a texel, level after level
@@ -2256,6 +2279,7 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         turn: 7.0,
         occlusion_turns: [0.0, 0.0],
         texture_bias: -1.0,
+        resolving: true,
     };
     let words = scenes::scene_words_for_tests(&scene, Some(&motion));
     let last: Vec<f32> = words[temporal_end - 24..temporal_end]

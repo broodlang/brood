@@ -134,7 +134,7 @@
   (%gui-latency-histogram id))
 
 (defn scene-gpu-times ()
-  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), and `:environment`, the passes that make a captured environment the card does not have yet (once a map, 0 on every other frame, ADR-895), and `:depth-of-field`, the depth of field's passes (ADR-902), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
+  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), and `:environment`, the passes that make a captured environment the card does not have yet (once a map, 0 on every other frame, ADR-895), and `:depth-of-field`, the depth of field's passes (ADR-902), and `:motion-blur`, the motion blur's passes (ADR-903), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
 
     (gui/scene-gpu-times)   ;~> [{:shadow 0.41 :scene 2.9 :scenes 1} …]
     (vector? (gui/scene-gpu-times))   ;=> true"
@@ -879,7 +879,17 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; 16), at most 32 pixels, a bright one keeping its light; a blurred foreground spreads over
 ;; what is sharp behind it; read from the camera's depth, so what casts no shadow, and the
 ;; fibres, count as nothing there (off by default, refused when malformed, the GPU painter's and
-;; the path tracer's, ADR-902), an
+;; the path tracer's, ADR-902), what moves smeared along its motion over the shutter's time with
+;; `:motion-blur {:shutter s}`, or `true` for `{:shutter 0.5}`: s the share of the frame's time
+;; the shutter is open (0 … 1; 0.5 a film camera's 180°; an exposure of t seconds at f frames a
+;; second is t × f), a surface that moved v pixels since the last frame drawn as a streak s × v
+;; long centred where it is now, at most 64 pixels; a turning head, a swinging arm, the whole
+;; picture under a moving camera; a moving arm blurs over a still wall behind it and a still card
+;; before a moving one stays sharp; the motion is each surface's posed, skinned and morphed and
+;; the camera's, as `:temporal` draws it (drawn for this key too when that is off), and the fibres
+;; move as what lies under them; a still picture is the picture without it; none in a frame of
+;; `:accumulate`'s rounds (off by default, refused when malformed, the GPU painter's alone, the
+;; path tracer draws an instant, ADR-903), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
