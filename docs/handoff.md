@@ -90,6 +90,10 @@ not finished when the machine went off: `make ci-wait`, and read EVERY failure i
    (the attach identity's `:can` is where a `:scene` capability would go).
 8. **Docs behind.** ROADMAP has no entries for ADR-800..821, and the State section below is
    2026-11-19's.
+9. **`:depth-of-field` is read but drawn by nothing** (ADR-902, 2026-12-07). The key and its lens
+   maths (`mesh::DepthOfField::blur_radius`) are in; the GPU gather (`gpu/depth_of_field.rs`, not
+   yet written), the path tracer's lens sampling and their GPU tests are not. Finish it or take
+   the key out; a scene asking for it draws sharp without a word.
 
 **b3d** (`~/src/broodlang/b3d`; no tracker of its own, so listed here)
 

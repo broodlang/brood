@@ -3976,3 +3976,10 @@ the RTX 5060 at 900 × 1000 with GTAO and SSR. Not in the path tracer. Ran: the 
 tests and the ghost test at ½ (sabotaged five ways), the parse and jitter tests, CI's renderer step
 (`--lib gui`), clippy on the lib with `gui-gpu`, the statics test, `make check-desktop`. Not run:
 the full suites (CI).
+
+2026-12-07. **Depth of field recorded (ADR-902); `main` green again.** `f7477aff6` committed the
+`:depth-of-field` read (`native::depth_of_field_spec`) and its lens (`mesh::DepthOfField`, `Focus`)
+citing ADR-902, which was never written, so `every_adr_reference_resolves_to_an_adr` reddened every
+CI run from it on. No session had the rest on disk; ADR-902 now records the design as written and
+its status plainly: the key is read and refused when malformed, and draws nothing until the GPU
+gather and the path tracer's lens sampling are written (listed in `handoff.md`). Ran: `doc_refs`.
