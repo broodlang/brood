@@ -70,9 +70,13 @@ fn scene() -> Scene {
         accumulate: 1,
         subsurface: false,
         temporal: false,
+        temporal_scale: 1.0,
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
+        ssr: None,
+        ssgi: None,
+        fog: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
@@ -5679,6 +5683,11 @@ fn moving_card_frames(side: u32, start: f32, step: f32, pan: f32, temporal: bool
 // stripes their grey but for a softened edge column (36 short at most): its history was found
 // where it was, by its motion. (With the motion taken as none the gaps fill with grey, 122 … 181
 // on both GPUs: each pixel's 3 × 3 holds both, so the clip lets the wrong place's history through.)
+// ADR-901: and drawn at half size (`:temporal {:scale 0.5}`): nothing behind it, its gaps 15 at
+// most (the column ahead of each stripe, whose guess takes a little of samples a picture pixel
+// off), its stripes 39 short at most (the trailing edge column). Without the background's clamp
+// to the 3 × 3's extremes, 165 behind the moving card and 185 behind the panned one; with the
+// motion searched in each drawn pixel's first sample alone, 192.
 #[test]
 fn a_moving_scene_resolved_over_time_leaves_no_ghost_on_the_gpu() {
     let side = 128u32;
@@ -5692,8 +5701,19 @@ fn a_moving_scene_resolved_over_time_leaves_no_ghost_on_the_gpu() {
     ];
     let mut failures = Vec::new();
     let mut checked = 0;
-    for (what, start, step, pan) in cases {
-        let mut scenes = moving_card_frames(side, start, step, pan, true);
+    // (and drawn at half size, ADR-901: the motion in drawn pixels, the history at the picture's)
+    for ((what, start, step, pan), scale) in cases
+        .iter()
+        .flat_map(|case| [(*case, 1.0f32), (*case, 0.5)])
+    {
+        let what = format!("{what} at scale {scale}");
+        let mut scenes: Vec<Scene> = moving_card_frames(side, start, step, pan, true)
+            .into_iter()
+            .map(|scene| Scene {
+                temporal_scale: scale,
+                ..scene
+            })
+            .collect();
         scenes.push(
             moving_card_frames(side, start, step, pan, false)
                 .pop()
@@ -5792,6 +5812,7 @@ fn environment_of(
         radiance: Arc::from(texels),
         intensity: 1.0,
         rotation,
+        background: None,
     }
 }
 
@@ -6000,4 +6021,2115 @@ fn a_matte_surface_takes_the_environments_irradiance_through_its_rotation_on_the
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A camera at the origin looking along −z with a 90° field of view, square (clip depth 0 … 1,
+/// 0.1 … 100 m), as `[:scene]`'s `:camera` takes it, and the world's unit way the middle of
+/// pixel `column`, `row` of a `side`-square picture looks along through it.
+fn looking_along_minus_z() -> [f32; 16] {
+    let (near, far) = (0.1f32, 100.0f32);
+    [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        far / (near - far),
+        -1.0,
+        0.0,
+        0.0,
+        near * far / (near - far),
+        0.0,
+    ]
+}
+
+fn way_through_pixel(side: u32, column: u32, row: u32) -> [f32; 3] {
+    let across = (column as f32 + 0.5) / side as f32 * 2.0 - 1.0;
+    let up = 1.0 - (row as f32 + 0.5) / side as f32 * 2.0;
+    let length = (across * across + up * up + 1.0).sqrt();
+    [across / length, up / length, -1.0 / length]
+}
+
+#[test]
+fn the_environment_is_drawn_where_nothing_is_along_each_pixels_way_on_the_gpu() {
+    // ADR-893: a camera looking along −z at a black unlit floor a metre below it, under a 64 × 32
+    // environment whose grey rises toward +x and up. With `:background 0` each pixel above the
+    // floor shows the map along the way it looks, exposed and toned as a surface's light is, to
+    // the level `Environment::radiance_from` foretells (the same bilinear read), through its
+    // `:rotation`; the floor covers it; without `:background` the scene's background shows; with
+    // `:temporal` (its own pass's motion-writing pipeline) it is the same picture moved by the
+    // frame's jitter; at `:background 1` it is blurred toward the map's mean
+    let side = 64u32;
+    let floor = Arc::new(square(-1.0, 4.0));
+    let light = |way: [f32; 3]| [0.05 + 0.6 * way[0].max(0.0) + 0.2 * way[1].max(0.0); 3];
+    let black = unlit_material([0.0, 0.0, 0.0, 1.0], false);
+    let seen = |rotation: f32, background: Option<f32>, temporal: bool| {
+        let mut scene = from_above(side);
+        scene.view_proj = looking_along_minus_z();
+        scene.eye = [0.0, 0.0, 0.0];
+        scene.sky = [0.0; 3];
+        scene.ground = [0.0; 3];
+        scene.temporal = temporal;
+        let mut environment = environment_of(64, rotation, light);
+        environment.background = background;
+        scene.environment = Some(environment);
+        scene.draws = vec![flat_draw(1, black.clone(), 0.0)];
+        scene
+    };
+    let quarter = std::f32::consts::FRAC_PI_2;
+    // (each: the turn, `:background`, `:temporal`)
+    let cases = [
+        (0.0, Some(0.0), false),
+        (quarter, Some(0.0), false),
+        (0.0, None, false),
+        (0.0, Some(0.0), true),
+        (0.0, Some(1.0), false),
+    ];
+    let scenes: Vec<Scene> = cases
+        .iter()
+        .map(|(rotation, background, temporal)| seen(*rotation, *background, *temporal))
+        .collect();
+    // above the floor's far edge (its horizon is a quarter of the way down from the middle):
+    // looking left, ahead and right, a little up
+    let pixels = [(8u32, 16u32), (32, 16), (56, 16)];
+    let floor_pixel = (32u32, 58u32);
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor)], &scenes) {
+        let at =
+            |case: usize, (column, row): (u32, u32)| grey_at(&pictures[case], side, column, row);
+        for (case, (rotation, background, temporal)) in cases.iter().enumerate() {
+            let environment = scenes[case].environment.as_ref().expect("an environment");
+            let shown: Vec<i32> = pixels.iter().map(|pixel| at(case, *pixel)).collect();
+            let foretold: Vec<i32> = pixels
+                .iter()
+                .map(|(column, row)| {
+                    if background.is_none() {
+                        return 0;
+                    }
+                    shown_grey(environment.radiance_from(way_through_pixel(side, *column, *row))[0])
+                })
+                .collect();
+            let floor_shown = at(case, floor_pixel);
+            eprintln!(
+                "{name}: turned {rotation}, :background {background:?}, temporal {temporal}: {shown:?} (foretold {foretold:?}), the floor {floor_shown}"
+            );
+            if floor_shown > 1 {
+                failures.push(format!(
+                    "{name}: case {case}: the floor shows {floor_shown}"
+                ));
+            }
+            let slack = if *temporal { 3 } else { 2 };
+            let sharp = *background != Some(1.0);
+            if sharp
+                && shown
+                    .iter()
+                    .zip(&foretold)
+                    .any(|(shown, foretold)| (shown - foretold).abs() > slack)
+            {
+                failures.push(format!("{name}: case {case}: {shown:?}, not {foretold:?}"));
+            }
+            if !sharp {
+                // (blurred: the brightest way darker than sharp, the darkest brighter)
+                let crisp: Vec<i32> = pixels.iter().map(|pixel| at(0, *pixel)).collect();
+                if !(shown[2] < crisp[2] - 3 && shown[0] > crisp[0] + 3) {
+                    failures.push(format!(
+                        "{name}: :background 1 {shown:?} is not blurred from {crisp:?}"
+                    ));
+                }
+            }
+        }
+        // the turn moved it: a quarter counter-clockwise takes the bright +x to −z, ahead
+        if at(1, pixels[1]) < at(0, pixels[1]) + 20 {
+            failures.push(format!(
+                "{name}: the turn left ahead at {} (unturned {})",
+                at(1, pixels[1]),
+                at(0, pixels[1])
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A unit sphere about the origin, `rings` × `segments`, its normals outward, its poles on y.
+fn unit_sphere(rings: usize, segments: usize) -> Mesh {
+    let point = |ring: usize, segment: usize| {
+        let polar = std::f32::consts::PI * ring as f32 / rings as f32;
+        let around = std::f32::consts::TAU * segment as f32 / segments as f32;
+        [
+            polar.sin() * around.cos(),
+            polar.cos(),
+            polar.sin() * around.sin(),
+        ]
+    };
+    let mut positions: Vec<f32> = Vec::new();
+    for ring in 0..=rings {
+        for segment in 0..=segments {
+            positions.extend(point(ring, segment));
+        }
+    }
+    let at = |ring: usize, segment: usize| (ring * (segments + 1) + segment) as u32;
+    let mut indices: Vec<u8> = Vec::new();
+    for ring in 0..rings {
+        for segment in 0..segments {
+            // (counter-clockwise seen from outside: the front faces)
+            for index in [
+                at(ring, segment),
+                at(ring + 1, segment + 1),
+                at(ring + 1, segment),
+                at(ring, segment),
+                at(ring, segment + 1),
+                at(ring + 1, segment + 1),
+            ] {
+                indices.extend(index.to_le_bytes());
+            }
+        }
+    }
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&positions),
+        indices,
+        indices_wide: true,
+        ..MeshParts::default()
+    })
+    .expect("a whole sphere")
+}
+
+#[test]
+fn a_far_curved_mirror_reads_the_environment_no_finer_than_its_pixels_and_a_near_flat_one_stays_sharp_on_the_gpu()
+ {
+    // ADR-894: a 64 × 32 environment of bands a row each, 0.9 and 0.05 by turns from straight up
+    // to straight down, reflected by a black mirror (F0 1, roughness 0). A unit sphere seen from
+    // far above (8 pixels a radius): its reflection turns 0.25 rad across half a pixel, two and a
+    // half bands a pixel, which the map itself would show as a pixel bright and its neighbour dark
+    // at random; read at the footprint's roughness (0.38, level 1.9) the bands are gathered and
+    // neighbouring pixels differ by little. A flat mirror floor near a camera that looks across
+    // it (each band three pixels tall) is read at its own roughness: its bands stay as sharp
+    let side = 64u32;
+    let bands = |way: [f32; 3]| {
+        let row = (way[1].clamp(-1.0, 1.0).acos() / std::f32::consts::PI * 32.0) as u32;
+        [if row.is_multiple_of(2) { 0.9 } else { 0.05 }; 3]
+    };
+    let mirror = Material {
+        color: [0.0, 0.0, 0.0, 1.0],
+        roughness: 0.0,
+        specular: 1.0 / crate::host::gui::mesh::SPECULAR_TO_F0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let sphere = Arc::new(unit_sphere(96, 192));
+    let floor = Arc::new(square(-1.0, 4.0));
+    let mut far = from_above(side);
+    far.sky = [0.0; 3];
+    far.ground = [0.0; 3];
+    far.environment = Some(environment_of(64, 0.0, bands));
+    far.draws = vec![flat_draw(1, mirror.clone(), 0.0)];
+    let mut near = far.clone();
+    near.view_proj = looking_along_minus_z();
+    near.eye = [0.0, 0.0, 0.0];
+    near.draws = vec![flat_draw(2, mirror.clone(), 0.0)];
+    let largest_step = |values: &[i32]| {
+        values
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .max()
+            .unwrap_or(0)
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &sphere), (2, &floor)], &[far, near]) {
+        // across the sphere's middle, out to 0.7 of its radius
+        let across: Vec<i32> = (side / 2 - 5..=side / 2 + 5)
+            .map(|column| grey_at(&pictures[0], side, column, side / 2))
+            .collect();
+        // down the floor below the camera's middle
+        let down: Vec<i32> = (44..=60)
+            .map(|row| grey_at(&pictures[1], side, side / 2, row))
+            .collect();
+        let (curved, flat) = (largest_step(&across), largest_step(&down));
+        let flat_range = down.iter().max().unwrap_or(&0) - down.iter().min().unwrap_or(&0);
+        eprintln!(
+            "{name}: the far sphere {across:?} (largest step {curved}); the near floor {down:?} (largest step {flat}, range {flat_range})"
+        );
+        if curved > 20 {
+            failures.push(format!(
+                "{name}: the far sphere's neighbours differ by {curved}: {across:?}"
+            ));
+        }
+        if flat_range < 120 {
+            failures.push(format!(
+                "{name}: the near floor's bands are blurred to {flat_range}: {down:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-895: what `:environment` costs on the card, one short measurement of each, by the scene
+/// timer: the passes that make a 2048 × 1024 map (`:environment` in `gui/scene-gpu-times`, the
+/// frame that makes it), and the colour pass (`:scene`) of a 1024-square picture of 25 glossy
+/// balls over a floor lit by the map, by its `:ambient-sh` projection (the same light read as nine
+/// coefficients: the reads' difference), and by the map drawn where nothing is too (the backdrop's
+/// pass, which the colour pass's stamps begin at).
+/// `cargo test --release -p brood --features gui-gpu --lib -- --ignored environment_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn environment_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let side = 1024u32;
+    let sphere = Arc::new(unit_sphere(48, 96));
+    let floor = Arc::new(square(-1.2, 40.0));
+    let map = environment_of(2048, 0.3, |way| {
+        let sun = (way[0] * 0.5 + way[1] * 0.7 - way[2] * 0.5)
+            .max(0.0)
+            .powi(64)
+            * 40.0;
+        [
+            0.2 + 0.5 * way[1].max(0.0) + sun,
+            0.25 + 0.4 * way[1].max(0.0) + sun,
+            0.3 + 0.6 * way[1].max(0.0) + sun,
+        ]
+    });
+    let glossy = Material {
+        color: [0.6, 0.5, 0.4, 1.0],
+        roughness: 0.15,
+        double_sided: true,
+        ..Material::default()
+    };
+    let mut lit = from_above(side);
+    lit.view_proj = looking_along_minus_z();
+    lit.eye = [0.0, 0.0, 0.0];
+    lit.sky = [0.0; 3];
+    lit.ground = [0.0; 3];
+    lit.draws = (0..25)
+        .map(|index| {
+            let mut draw = flat_draw(1, glossy.clone(), 0.0);
+            draw.model[12] = (index % 5) as f32 * 2.4 - 4.8;
+            draw.model[13] = (index / 5) as f32 * 2.4 - 3.6;
+            draw.model[14] = -7.0;
+            draw
+        })
+        .chain(std::iter::once(flat_draw(2, glossy.clone(), 0.0)))
+        .collect();
+    let mut harmonic = lit.clone();
+    harmonic.ambient_sh = Some(environment_sh(&map));
+    let mut mapped = lit.clone();
+    mapped.environment = Some(map.clone());
+    let mut backdrop = mapped.clone();
+    let mut shown = map.clone();
+    shown.background = Some(0.0);
+    backdrop.environment = Some(shown);
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &sphere);
+        gpu.upload_mesh(2, &floor);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, scene) in [
+            (":ambient-sh", &harmonic),
+            (":environment", &mapped),
+            (":environment :background 0", &backdrop),
+        ] {
+            let before = scene_gpu_times().len();
+            // (each read-back waits for the card, so a frame a few later finds its stamps)
+            for _ in 0..6 {
+                gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let times = scene_gpu_times();
+            let newest = times.last().copied().expect("timed");
+            let made = times[before.min(times.len())..]
+                .iter()
+                .map(|sample| sample.environment_us)
+                .fold(0.0f64, f64::max);
+            report.push(format!(
+                "{label}: scene {:.0} us, environment made in {made:.0} us",
+                newest.scene_us
+            ));
+        }
+        eprintln!("ENVIRONMENT COST {name}: {}", report.join("; "));
+    }
+}
+
+/// ADR-896: a floor a metre under a camera looking along −z (`looking_along_minus_z`), lit by a
+/// spot shaped `:rect` 0.8 × 0.5 m, 0.6 m over the floor 2.5 m ahead, facing down, of `colour`,
+/// its cone wide, no ambient: the floor of `material`.
+fn floor_under_a_rect_light(side: u32, material: &Material, colour: f32) -> Scene {
+    let mut scene = from_above(side);
+    scene.view_proj = looking_along_minus_z();
+    scene.eye = [0.0, 0.0, 0.0];
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    let mut light = Light::spot(
+        [0.0, -0.4, -2.5],
+        [0.0, -1.0, 0.0],
+        [colour; 3],
+        0.0,
+        [80.0f32.to_radians(), 89.0f32.to_radians()],
+    );
+    light.shape = Some(crate::host::gui::mesh::LightShape {
+        shape: crate::host::gui::mesh::EmitterShape::Rect,
+        extent: [0.8, 0.5],
+        up: [0.0, 0.0, -1.0],
+    });
+    scene.lights = vec![light];
+    scene.draws = vec![flat_draw(1, material.clone(), 0.0)];
+    scene
+}
+
+/// The exposed light a grey byte of the finish pass stands for: `shown_grey` undone.
+fn grey_light(byte: i32) -> f32 {
+    let (mut low, mut high) = (0.0f32, 16.0f32);
+    let wanted = crate::host::gui::mesh::srgb_to_linear(byte as f32 / 255.0);
+    for _ in 0..40 {
+        let middle = 0.5 * (low + high);
+        let mapped = (middle * (2.51 * middle + 0.03)) / (middle * (2.43 * middle + 0.59) + 0.14);
+        if mapped < wanted {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    0.5 * (low + high)
+}
+
+#[test]
+fn a_rough_and_a_glossy_floor_under_a_rect_light_match_the_path_tracer_on_the_gpu() {
+    // ADR-896: the GPU lights a shaped light's diffuse and reflects its image by linearly
+    // transformed cosines; the path tracer (ADR-886) samples the same rectangle. A matte floor, a
+    // rough black one and a glossy black one (F0 ½, so the fit's Fresnel share counts) under
+    // `floor_under_a_rect_light`, at points under the light, toward its highlight, in it, past it
+    // and beside it: each pixel's light within `SHARE` of the path tracer's (2048 samples a pixel)
+    // and `ROOM` of the brightest it traced on that floor, the published fit's own error (it is
+    // ten per cent bright near the rough lobe's peak, and short in its tail, which the dim points
+    // are: Intel RPL-S and RTX 5060 alike, the matte within 1 %, the worst 0.351 against 0.319).
+    // ADR-795's box lobe and the centre's Lambert missed by up to five times (the rough floor
+    // past the highlight 0.333 against 0.061; the matte under the light 1.23 against 0.90). The
+    // path tracer's pixel is the mean over its area, so the GPU draws the scene four times as fine
+    // and its 4 × 4 pixels' light is averaged
+    const SHARE: f32 = 0.10;
+    const ROOM: f32 = 0.05;
+    let side = 32u32;
+    let fine = 4u32;
+    let floor = Arc::new(square(-1.0, 10.0));
+    let materials = [
+        (
+            "matte",
+            Material {
+                color: [0.8, 0.8, 0.8, 1.0],
+                specular: 0.0,
+                roughness: 1.0,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+        (
+            "rough",
+            Material {
+                color: [0.0, 0.0, 0.0, 1.0],
+                specular: 0.5 / crate::host::gui::mesh::SPECULAR_TO_F0,
+                roughness: 0.7,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+        (
+            "glossy",
+            Material {
+                color: [0.0, 0.0, 0.0, 1.0],
+                specular: 0.5 / crate::host::gui::mesh::SPECULAR_TO_F0,
+                roughness: 0.3,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+    ];
+    // (the floor under the light's middle is row 22 of 32, its mirror image row 26)
+    let points: [(u32, u32); 6] = [(16, 20), (16, 22), (16, 24), (16, 26), (16, 29), (9, 23)];
+    let traced: Vec<Vec<[f32; 3]>> = materials
+        .iter()
+        .map(|(_, material)| {
+            let settings = crate::host::gui::pathtrace::Settings {
+                seed: 3,
+                max_bounces: 1,
+                threads: 4,
+            };
+            crate::host::gui::pathtrace::render(
+                &floor_under_a_rect_light(side, material, 0.6),
+                &|_| Some(floor.clone()),
+                &|_| None,
+                2048,
+                settings,
+            )
+            .expect("an invertible camera")
+            .0
+            .light
+        })
+        .collect();
+    let scenes: Vec<Scene> = materials
+        .iter()
+        .map(|(_, material)| floor_under_a_rect_light(side * fine, material, 0.6))
+        .collect();
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side * fine, &[(1, &floor)], &scenes) {
+        for (((material, _), pixels), reference) in materials.iter().zip(&pictures).zip(&traced) {
+            let brightest = points
+                .iter()
+                .map(|(column, row)| reference[(row * side + column) as usize][0])
+                .fold(0.0f32, f32::max);
+            let mut shown = Vec::new();
+            for (column, row) in points {
+                let mut drawn = 0.0f32;
+                for down in 0..fine {
+                    for across in 0..fine {
+                        drawn += grey_light(grey_at(
+                            pixels,
+                            side * fine,
+                            column * fine + across,
+                            row * fine + down,
+                        ));
+                    }
+                }
+                drawn /= (fine * fine) as f32;
+                let wanted = reference[(row * side + column) as usize][0];
+                shown.push(format!("({column}, {row}) {drawn:.4} / {wanted:.4}"));
+                if (drawn - wanted).abs() > SHARE * wanted + ROOM * brightest {
+                    failures.push(format!(
+                        "{name}: {material} at ({column}, {row}): drawn {drawn}, traced {wanted}"
+                    ));
+                }
+            }
+            eprintln!("{name}: {material}: drawn / traced {}", shown.join(", "));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_small_far_shaped_light_lights_every_surface_as_its_point_does_on_the_gpu() {
+    // ADR-896: a shaped light's diffuse is its polygon's (Lambert's clipped integral on a plain
+    // surface; on skin and under a cloth's sheen the way its light comes from on the whole and as
+    // much as it gives), and a shape a few centimetres across, 2.5 m off, is its point: a matte
+    // floor, a skin and a sheened cloth seen from above under a spot from aside are drawn as under
+    // the same spot unshaped, `:rect` or `:disc`, to two levels (and lit: not black), and a
+    // `:sphere` point light as the point light it is
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let materials = [
+        (
+            "standard",
+            Material {
+                color: [0.6, 0.6, 0.6, 1.0],
+                specular: 0.0,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+        (
+            "skin",
+            Material {
+                surface: Surface::Skin,
+                color: [0.6, 0.45, 0.4, 1.0],
+                specular: 0.0,
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+        (
+            "cloth",
+            Material {
+                color: [0.3, 0.2, 0.5, 1.0],
+                specular: 0.0,
+                sheen_cloth: Some([0.6, 0.6, 0.6, 0.5]),
+                double_sided: true,
+                ..Material::default()
+            },
+        ),
+    ];
+    let place = [1.5f32, 2.0, 0.0];
+    let toward = {
+        let length = (place[0] * place[0] + place[1] * place[1]).sqrt();
+        [-place[0] / length, -place[1] / length, 0.0]
+    };
+    let shape_of = |shape: crate::host::gui::mesh::EmitterShape, extent: [f32; 2]| {
+        Some(crate::host::gui::mesh::LightShape {
+            shape,
+            extent,
+            up: [0.0, 0.0, 1.0],
+        })
+    };
+    let spot = |shape: Option<crate::host::gui::mesh::LightShape>| {
+        let mut light = Light::spot(place, toward, [1.5; 3], 0.0, [0.6, 1.2]);
+        light.size = 0.03;
+        light.shape = shape;
+        light
+    };
+    let mut point_shaped = Light::point(place, [1.5; 3], 0.0);
+    point_shaped.size = 0.03;
+    point_shaped.shape = shape_of(crate::host::gui::mesh::EmitterShape::Sphere, [0.0, 0.0]);
+    let lights = [
+        ("the spot", spot(None)),
+        (
+            "a :rect",
+            spot(shape_of(
+                crate::host::gui::mesh::EmitterShape::Rect,
+                [0.03, 0.03],
+            )),
+        ),
+        (
+            "a :disc",
+            spot(shape_of(
+                crate::host::gui::mesh::EmitterShape::Disc,
+                [0.0, 0.0],
+            )),
+        ),
+        ("the point", Light::point(place, [1.5; 3], 0.0)),
+        ("a :sphere", point_shaped),
+    ];
+    let mut scenes = Vec::new();
+    for (_, material) in &materials {
+        for (_, light) in &lights {
+            let mut scene = from_above(side);
+            scene.sky = [0.0; 3];
+            scene.ground = [0.0; 3];
+            scene.lights = vec![light.clone()];
+            scene.draws = vec![flat_draw(1, material.clone(), 0.0)];
+            scenes.push(scene);
+        }
+    }
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor)], &scenes) {
+        for (index, (material, _)) in materials.iter().enumerate() {
+            let middle = |which: usize| {
+                let pixels = &pictures[index * lights.len() + which];
+                let at = ((side / 2) * side + side / 2) as usize * 3;
+                [0, 1, 2].map(|channel| i32::from(pixels[at + channel]))
+            };
+            let shown: Vec<[i32; 3]> = (0..lights.len()).map(middle).collect();
+            eprintln!("{name}: {material}: {shown:?}");
+            for (which, (light, _)) in lights.iter().enumerate() {
+                let point = if which < 3 { shown[0] } else { shown[3] };
+                let near = shown[which]
+                    .iter()
+                    .zip(point.iter())
+                    .all(|(one, other)| (one - other).abs() <= 2);
+                if !near || shown[which][0] < 40 {
+                    failures.push(format!(
+                        "{name}: {material} under {light}: {:?}, its point {point:?}",
+                        shown[which]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-897: a card standing upright, `half_width` metres each way across x, from `bottom` to
+/// `top` in y, at `depth` along z, facing +z.
+fn upright_card(half_width: f32, bottom: f32, top: f32, depth: f32) -> Mesh {
+    let positions = [
+        -half_width,
+        bottom,
+        depth,
+        half_width,
+        bottom,
+        depth,
+        half_width,
+        top,
+        depth,
+        -half_width,
+        top,
+        depth,
+    ];
+    let normals: Vec<f32> = (0..4).flat_map(|_| [0.0, 0.0, 1.0]).collect();
+    let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+        .iter()
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&normals),
+        indices,
+        ..MeshParts::default()
+    })
+    .expect("a whole card")
+}
+
+/// `looking_along_minus_z`'s camera at the origin turned down by `pitch` radians.
+fn looking_down(pitch: f32) -> [f32; 16] {
+    let projection = looking_along_minus_z();
+    let (sine, cosine) = pitch.sin_cos();
+    // (column-major: the camera's up is cos·y − sin·z, its depth sin·y + cos·z)
+    let view = [
+        1.0, 0.0, 0.0, 0.0, 0.0, cosine, sine, 0.0, 0.0, -sine, cosine, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    std::array::from_fn(|index| {
+        let (column, row) = (index / 4, index % 4);
+        (0..4)
+            .map(|inner| projection[inner * 4 + row] * view[column * 4 + inner])
+            .sum()
+    })
+}
+
+/// Where `point` falls in a `side`-pixel picture seen through `view_proj`: (column, row).
+fn pixel_of(view_proj: &[f32; 16], side: u32, point: [f32; 3]) -> (u32, u32) {
+    let row_of = |row: usize| {
+        view_proj[row] * point[0]
+            + view_proj[4 + row] * point[1]
+            + view_proj[8 + row] * point[2]
+            + view_proj[12 + row]
+    };
+    let (x, y, w) = (row_of(0), row_of(1), row_of(3));
+    let column = ((x / w * 0.5 + 0.5) * side as f32) as u32;
+    let row = ((0.5 - y / w * 0.5) * side as f32) as u32;
+    (column, row)
+}
+
+/// ADR-897's scene: a floor a metre under a camera turned 30° down, black and of `roughness`
+/// (F0 1), and a red unlit card 1.2 m wide standing on it 2.5 m ahead, three metres tall so its
+/// top is above the picture, under a grey environment of 0.25, no other light; `:ssr` given.
+fn floor_before_a_card(
+    side: u32,
+    roughness: f32,
+    ssr: Option<crate::host::gui::mesh::Ssr>,
+) -> Scene {
+    let mut scene = from_above(side);
+    scene.view_proj = looking_down(30.0f32.to_radians());
+    scene.eye = [0.0, 0.0, 0.0];
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    scene.environment = Some(environment_of(64, 0.0, |_| [0.25; 3]));
+    scene.ssr = ssr;
+    let floor = Material {
+        color: [0.0, 0.0, 0.0, 1.0],
+        roughness,
+        specular: 1.0 / crate::host::gui::mesh::SPECULAR_TO_F0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let card = Material {
+        unlit: true,
+        double_sided: true,
+        color: [1.0, 0.0, 0.0, 1.0],
+        ..Material::default()
+    };
+    scene.draws = vec![flat_draw(1, floor, 0.0), flat_draw(2, card, 0.0)];
+    scene
+}
+
+#[test]
+fn a_mirror_floor_reflects_the_card_on_it_and_falls_back_to_the_environment_off_screen_on_the_gpu()
+{
+    // ADR-897: a mirror floor before a red card standing on it, seen from a metre up turned 30°
+    // down. Where the floor's reflection meets the card's part in the picture (the floor 1.25 m
+    // ahead reflects the card 1 m up) it shows the card's own red, read from the last frame; where
+    // it meets the card above the picture's top (the floor 0.78 m ahead, the card 2.2 m up), and
+    // where it meets nothing (beside the card), it shows the environment, as without the key; the
+    // first frame, holding no last frame, is the picture without it. A floor of roughness 0.3 (the
+    // cutoff 0.4) takes half the card's light into its reflection, and one past the cutoff none
+    let side = 128u32;
+    let floor = Arc::new(square(-1.0, 8.0));
+    let card = Arc::new(upright_card(0.6, -1.0, 2.0, -2.5));
+    let view_proj = looking_down(30.0f32.to_radians());
+    let mirrored = pixel_of(&view_proj, side, [0.0, -1.0, -1.25]);
+    let off_screen = pixel_of(&view_proj, side, [0.0, -1.0, -0.78]);
+    let beside = pixel_of(&view_proj, side, [1.6, -1.0, -1.25]);
+    let card_itself = pixel_of(&view_proj, side, [0.0, 0.0, -2.5]);
+    let ssr = Some(crate::host::gui::mesh::Ssr::default());
+    // (each scene drawn twice running: the second reads what the first left)
+    let twice = |roughness: f32, ssr| {
+        let scene = floor_before_a_card(side, roughness, ssr);
+        [scene.clone(), scene]
+    };
+    let scenes: Vec<Scene> = [
+        twice(0.0, None),
+        twice(0.0, ssr),
+        twice(0.3, None),
+        twice(0.3, ssr),
+        twice(0.45, None),
+        twice(0.45, ssr),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let rgb = |pixels: &[u8], (column, row): (u32, u32)| {
+        let at = (row * side + column) as usize * 3;
+        [
+            i32::from(pixels[at]),
+            i32::from(pixels[at + 1]),
+            i32::from(pixels[at + 2]),
+        ]
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor), (2, &card)], &scenes) {
+        let at = |picture: usize, place| rgb(&pictures[picture], place);
+        let red = at(3, card_itself);
+        eprintln!(
+            "{name}: the card {red:?}; mirrored without {:?}, first frame {:?}, with {:?}; off \
+             the screen without {:?} with {:?}; beside without {:?} with {:?}; rough 0.3 without \
+             {:?} with {:?}; rough 0.45 without {:?} with {:?}",
+            at(1, mirrored),
+            at(2, mirrored),
+            at(3, mirrored),
+            at(1, off_screen),
+            at(3, off_screen),
+            at(1, beside),
+            at(3, beside),
+            at(5, mirrored),
+            at(7, mirrored),
+            at(9, mirrored),
+            at(11, mirrored),
+        );
+        let near = |left: [i32; 3], right: [i32; 3], room: i32| {
+            left.iter()
+                .zip(&right)
+                .all(|(one, other)| (one - other).abs() <= room)
+        };
+        let grey = at(1, mirrored);
+        if !(grey[0] == grey[1] && grey[1] == grey[2] && grey[0] > 40) {
+            failures.push(format!(
+                "{name}: without :ssr the mirror is not the grey environment {grey:?}"
+            ));
+        }
+        if !near(at(2, mirrored), grey, 1) {
+            failures.push(format!(
+                "{name}: the first frame moved {grey:?} → {:?}",
+                at(2, mirrored)
+            ));
+        }
+        let reflected = at(3, mirrored);
+        // (the card's own pixel and its reflection alike: Intel RPL-S and RTX 5060 [255 103 103],
+        // the finish pass's curve desaturating a red of 1; the environment's grey 164 or 165)
+        if !(near(reflected, red, 3) && reflected[1] + 40 < grey[1]) {
+            failures.push(format!(
+                "{name}: the mirror shows {reflected:?}, not the card's {red:?} (the grey {grey:?})"
+            ));
+        }
+        for (label, place) in [("off the screen", off_screen), ("beside", beside)] {
+            if !near(at(3, place), at(1, place), 2) {
+                failures.push(format!(
+                    "{name}: {label} moved {:?} → {:?}",
+                    at(1, place),
+                    at(3, place)
+                ));
+            }
+        }
+        let (rough_without, rough_with) = (at(5, mirrored), at(7, mirrored));
+        if !(rough_with[0] > rough_without[0] + 20
+            && rough_with[0] < reflected[0] - 10
+            && rough_with[1] < rough_without[1] - 10)
+        {
+            failures.push(format!(
+                "{name}: roughness 0.3 does not take part of the card {rough_without:?} → {rough_with:?}"
+            ));
+        }
+        if !near(at(11, mirrored), at(9, mirrored), 1) {
+            failures.push(format!(
+                "{name}: past the cutoff the reflection moved {:?} → {:?}",
+                at(9, mirrored),
+                at(11, mirrored)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-897: what `:ssr` costs a frame: `floor_before_a_card` at 1024², its floor a mirror, with
+/// `:contact-shadows` in both so the camera's depth view is drawn either way and the difference is
+/// the march, its reads and the kept light's passes alone.
+/// `cargo test -p brood --features gui-gpu --lib -- --ignored ssr_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn ssr_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let side = 1024u32;
+    let floor = Arc::new(square(-1.0, 8.0));
+    let card = Arc::new(upright_card(0.6, -1.0, 2.0, -2.5));
+    let mut without = floor_before_a_card(side, 0.0, None);
+    without.contact_shadows = Some(crate::host::gui::mesh::ContactShadows::default());
+    let mut with = without.clone();
+    with.ssr = Some(crate::host::gui::mesh::Ssr::default());
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &card);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, scene) in [("without :ssr", &without), (":ssr", &with)] {
+            // (each read-back waits for the card, so a frame a few later finds its stamps)
+            for _ in 0..6 {
+                gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!("{label}: scene {:.0} us", newest.scene_us));
+        }
+        eprintln!("SSR COST {name}: {}", report.join("; "));
+    }
+}
+
+/// ADR-898's scene: a white floor (albedo 0.75) a metre under a camera turned 30° down, lit by a
+/// grey sky and ground of 0.25 alone, and a red unlit card 1.2 m wide standing on it 2.5 m ahead
+/// (three metres tall, its top above the picture); with `behind`, a second red card 3 m wide
+/// standing 0.4 m behind the camera, out of the picture; `:ssgi` given.
+fn white_floor_before_a_red_card(
+    side: u32,
+    ssgi: Option<crate::host::gui::mesh::Ssgi>,
+    behind: bool,
+) -> Scene {
+    let mut scene = from_above(side);
+    scene.view_proj = looking_down(30.0f32.to_radians());
+    scene.eye = [0.0, 0.0, 0.0];
+    scene.sky = [0.25; 3];
+    scene.ground = [0.25; 3];
+    scene.ssgi = ssgi;
+    let floor = Material {
+        color: [0.75, 0.75, 0.75, 1.0],
+        specular: 0.0,
+        double_sided: true,
+        ..Material::default()
+    };
+    let card = Material {
+        unlit: true,
+        double_sided: true,
+        color: [1.0, 0.0, 0.0, 1.0],
+        ..Material::default()
+    };
+    scene.draws = vec![flat_draw(1, floor, 0.0), flat_draw(2, card.clone(), 0.0)];
+    if behind {
+        scene.draws.push(flat_draw(3, card, 0.0));
+    }
+    scene
+}
+
+#[test]
+fn ssgi_tints_a_white_floor_red_beside_a_red_card_falling_off_with_distance_and_not_from_off_screen_on_the_gpu()
+ {
+    // ADR-898: a white floor before a red card standing on it, lit by its sky alone. With `:ssgi`
+    // the floor in front of the card's foot goes red, the more the nearer (5, 15, 40 and 80 cm
+    // out), and 1.6 m out, past the radius of 1 m, it is as without the key; so is the floor 1.9 m
+    // to the card's side. The first frame, holding no last frame, is the picture without it. A
+    // red card behind the camera, out of the picture, sends the floor at the picture's foot (0.75
+    // m from it) nothing: the screen holds no light from it
+    let side = 256u32;
+    let floor = Arc::new(square(-1.0, 8.0));
+    let card = Arc::new(upright_card(0.6, -1.0, 2.0, -2.5));
+    let behind_card = Arc::new(upright_card(1.5, -1.0, 2.0, 0.4));
+    let view_proj = looking_down(30.0f32.to_radians());
+    let outs = [0.05f32, 0.15, 0.4, 0.8, 1.6];
+    let in_front: Vec<(u32, u32)> = outs
+        .iter()
+        .map(|out| pixel_of(&view_proj, side, [0.0, -1.0, -2.5 + out]))
+        .collect();
+    let aside = pixel_of(&view_proj, side, [2.5, -1.0, -2.4]);
+    let foot = pixel_of(&view_proj, side, [0.0, -1.0, -0.35]);
+    let ssgi = Some(crate::host::gui::mesh::Ssgi::default());
+    // (each scene drawn twice running: the second gathers what the first left)
+    let twice = |ssgi, behind| {
+        let scene = white_floor_before_a_red_card(side, ssgi, behind);
+        [scene.clone(), scene]
+    };
+    let scenes: Vec<Scene> = [
+        twice(None, false),
+        twice(ssgi, false),
+        twice(ssgi, true),
+        twice(None, true),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let rgb = |pixels: &[u8], (column, row): (u32, u32)| {
+        let at = (row * side + column) as usize * 3;
+        [
+            i32::from(pixels[at]),
+            i32::from(pixels[at + 1]),
+            i32::from(pixels[at + 2]),
+        ]
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_on_every_gpu(side, &[(1, &floor), (2, &card), (3, &behind_card)], &scenes)
+    {
+        let at = |picture: usize, place| rgb(&pictures[picture], place);
+        let without: Vec<[i32; 3]> = in_front.iter().map(|place| at(1, *place)).collect();
+        let first: Vec<[i32; 3]> = in_front.iter().map(|place| at(2, *place)).collect();
+        let with: Vec<[i32; 3]> = in_front.iter().map(|place| at(3, *place)).collect();
+        eprintln!(
+            "{name}: in front of the card without {without:?}, first frame {first:?}, with \
+             {with:?}; aside without {:?} with {:?}; at the foot, the card behind, without {:?} \
+             with {:?}, no card behind with {:?}",
+            at(1, aside),
+            at(3, aside),
+            at(7, foot),
+            at(5, foot),
+            at(3, foot),
+        );
+        let near = |left: [i32; 3], right: [i32; 3], room: i32| {
+            left.iter()
+                .zip(&right)
+                .all(|(one, other)| (one - other).abs() <= room)
+        };
+        // (how much redder than green a pixel is)
+        let tint = |pixel: [i32; 3]| pixel[0] - pixel[1];
+        if without
+            .iter()
+            .any(|pixel| tint(*pixel).abs() > 1 || pixel[1] < 40)
+        {
+            failures.push(format!(
+                "{name}: without :ssgi the floor is not its grey {without:?}"
+            ));
+        }
+        if !first
+            .iter()
+            .zip(&without)
+            .all(|(one, other)| near(*one, *other, 1))
+        {
+            failures.push(format!(
+                "{name}: the first frame moved {without:?} → {first:?}"
+            ));
+        }
+        let tints: Vec<i32> = with.iter().map(|pixel| tint(*pixel)).collect();
+        // (Intel RPL-S and RTX 5060 alike: red less green 40 45 35 4 0 at 5, 15, 40, 80 and 160
+        // cm, the floor's grey 144. At the foot the read of the grid beside the card's
+        // silhouette weighs in a texel or two of the card's own, which found less: the first two
+        // are held to a floor, the rest to falling off)
+        if !(tints[0] >= 20
+            && tints[1] >= 20
+            && tints[0].max(tints[1]) >= tints[2]
+            && tints[2] >= tints[3]
+            && tints[3] > tints[4])
+        {
+            failures.push(format!(
+                "{name}: the floor is not tinted red falling off from the card {with:?}"
+            ));
+        }
+        if !near(with[4], without[4], 2) {
+            failures.push(format!(
+                "{name}: past the radius the floor moved {:?} → {:?}",
+                without[4], with[4]
+            ));
+        }
+        if !near(at(3, aside), at(1, aside), 2) {
+            failures.push(format!(
+                "{name}: beside the card the floor moved {:?} → {:?}",
+                at(1, aside),
+                at(3, aside)
+            ));
+        }
+        // the card behind the camera: nothing from it, the floor at the foot as with no card
+        // there, and as without the key
+        if !(near(at(5, foot), at(3, foot), 1) && near(at(5, foot), at(7, foot), 2)) {
+            failures.push(format!(
+                "{name}: the card off the screen moved the floor at the foot {:?} → {:?} (no \
+                 card behind {:?})",
+                at(7, foot),
+                at(5, foot),
+                at(3, foot)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-898: what `:ssgi` costs a frame: `white_floor_before_a_red_card` at 1024², with
+/// `:contact-shadows` in both so the camera's depth view is drawn either way and the difference is
+/// the seen light's copy, the gather, its blur and the colour pass's read alone.
+/// `cargo test -p brood --features gui-gpu --lib -- --ignored ssgi_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn ssgi_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let side = 1024u32;
+    let floor = Arc::new(square(-1.0, 8.0));
+    let card = Arc::new(upright_card(0.6, -1.0, 2.0, -2.5));
+    let mut without = white_floor_before_a_red_card(side, None, false);
+    without.contact_shadows = Some(crate::host::gui::mesh::ContactShadows::default());
+    let mut with = without.clone();
+    with.ssgi = Some(crate::host::gui::mesh::Ssgi::default());
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &card);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, scene) in [("without :ssgi", &without), (":ssgi", &with)] {
+            // (each read-back waits for the card, so a frame a few later finds its stamps)
+            for _ in 0..6 {
+                gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!("{label}: scene {:.0} us", newest.scene_us));
+        }
+        eprintln!("SSGI COST {name}: {}", report.join("; "));
+    }
+}
+
+/// A flat card with one corner at `corner` and its sides along `along` and `up`, both faces
+/// drawn: a pole, a long wall, a floor.
+fn card(corner: [f32; 3], along: [f32; 3], up: [f32; 3]) -> Mesh {
+    let at = |first: f32, second: f32| -> [f32; 3] {
+        std::array::from_fn(|axis| corner[axis] + along[axis] * first + up[axis] * second)
+    };
+    let positions: Vec<f32> = [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)].concat();
+    let normal = {
+        let cross = [
+            along[1] * up[2] - along[2] * up[1],
+            along[2] * up[0] - along[0] * up[2],
+            along[0] * up[1] - along[1] * up[0],
+        ];
+        let length = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+        cross.map(|axis| axis / length)
+    };
+    let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+        .iter()
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&normal.repeat(4)),
+        indices,
+        ..MeshParts::default()
+    })
+    .expect("a whole card")
+}
+
+/// The near and far poles on the long floor (ADR-899): their left side's x and their z, and how
+/// far toward the camera of each its shadow's edge is measured.
+const NEAR_POLE: [f32; 2] = [-0.8, -8.0];
+const FAR_POLE: [f32; 2] = [-4.8, -44.0];
+const ACROSS_SHADOW: f32 = 2.0;
+/// The long floor's picture's side in pixels.
+const LONG_SIDE: u32 = 512;
+
+/// ADR-899's long floor: 40 m wide and 84 m long (z 4 … −80), seen from 6 m up at z 4 looking
+/// down it, a 60° view; a sun from behind the far end, 43° up, travelling toward +z and a little
+/// toward −x. Two poles 6 m tall and 0.6 m wide, facing the camera (x −0.8 … −0.2 at z −8, and
+/// x −4.8 … −4.2 at z −44, out from behind the first), lay their shadows toward the camera,
+/// whose edges run nearly along z, so the floor's red read across x (`edge_width`) passes each
+/// one's left edge 2 m in front of its pole, 0.8 m left of the pole's own;
+/// a wall 2 m tall at x 3 the whole way along casts a strip x 2.2 … 3 that crosses every
+/// cascade's boundary. The sun's shadow in `cascades` maps of 2048; `turn` turns the camera
+/// (radians about the vertical) for the timing's frames.
+fn long_floor(cascades: u32, turn: f32) -> (Scene, Vec<Arc<Mesh>>) {
+    let meshes = vec![
+        Arc::new(card([-20.0, 0.0, 4.0], [40.0, 0.0, 0.0], [0.0, 0.0, -84.0])),
+        Arc::new(card(
+            [NEAR_POLE[0], 0.0, NEAR_POLE[1]],
+            [0.6, 0.0, 0.0],
+            [0.0, 6.0, 0.0],
+        )),
+        Arc::new(card(
+            [FAR_POLE[0], 0.0, FAR_POLE[1]],
+            [0.6, 0.0, 0.0],
+            [0.0, 6.0, 0.0],
+        )),
+        Arc::new(card([3.0, 0.0, 4.0], [0.0, 0.0, -82.0], [0.0, 2.0, 0.0])),
+    ];
+    let mut scene = self::scene();
+    scene.w = LONG_SIDE as f32;
+    scene.h = LONG_SIDE as f32;
+    scene.eye = [0.0, 6.0, 4.0];
+    let forward = [turn.sin() * 0.95, -0.3, -turn.cos() * 0.95];
+    scene.view_proj =
+        crate::host::gui::mesh::perspective_view(scene.eye, forward, 0.577, 0.1, 200.0);
+    let mut sun = Light::directional([-0.4, -1.0, 1.0], [2.0, 2.0, 2.0]);
+    sun.shadow = Some(Shadow {
+        cascades,
+        resolution: 2048,
+        ..Shadow::default()
+    });
+    scene.lights = vec![sun];
+    scene.sky = [0.1; 3];
+    scene.ground = [0.1; 3];
+    let material = Material {
+        double_sided: true,
+        specular: 0.0,
+        color: [0.5, 0.5, 0.5, 1.0],
+        ..Material::default()
+    };
+    scene.draws = (1..=meshes.len() as u32)
+        .map(|mesh| Draw {
+            loose: None,
+            mesh,
+            model: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: None,
+            morphs: vec![],
+            material: material.clone(),
+        })
+        .collect();
+    (scene, meshes)
+}
+
+/// The red of the floor at world `(x, z)` in a long-floor picture.
+fn floor_red(scene: &Scene, pixels: &[u8], x: f32, z: f32) -> i32 {
+    let clip = crate::host::gui::mesh::transform(&scene.view_proj, [x, 0.0, z], 1.0);
+    let side = LONG_SIDE as f32;
+    let column = ((clip[0] / clip[3] * 0.5 + 0.5) * side).clamp(0.0, side - 1.0) as u32;
+    let row = ((0.5 - clip[1] / clip[3] * 0.5) * side).clamp(0.0, side - 1.0) as u32;
+    i32::from(pixels[(row * LONG_SIDE + column) as usize * 3])
+}
+
+/// How wide a pole's shadow's left edge is on the floor `ACROSS_SHADOW` in front of the pole
+/// `[left, z]` (metres along x), with the lit floor's red and the shadow's: where the floor's red,
+/// read every 5 mm from 0.7 m left of the edge to 0.3 m right of it, passes from nine tenths to a
+/// tenth of the way from the shadow's to the lit floor's.
+fn edge_width(scene: &Scene, pixels: &[u8], [left, pole]: [f32; 2]) -> (f32, i32, i32) {
+    let z = pole + ACROSS_SHADOW;
+    let start = left - 0.4 * ACROSS_SHADOW - 0.7;
+    let samples: Vec<(f32, i32)> = (0..=200)
+        .map(|step| {
+            let x = start + step as f32 * 0.005;
+            (x, floor_red(scene, pixels, x, z))
+        })
+        .collect();
+    let lit = samples[0].1;
+    let dark = samples[samples.len() - 1].1;
+    let level = |share: f32| dark as f32 + (lit - dark) as f32 * share;
+    // (from the lit side: the last sample still above nine tenths, the first below one tenth)
+    let begins = samples
+        .iter()
+        .rposition(|(_, red)| *red as f32 >= level(0.9))
+        .map_or(start, |index| samples[index].0);
+    let ends = samples
+        .iter()
+        .position(|(_, red)| (*red as f32) <= level(0.1))
+        .map_or(start + 1.0, |index| samples[index].0);
+    ((ends - begins).abs(), lit, dark)
+}
+
+/// Where the wall's strip's edge lies on the floor at `z`: the x, read every 5 mm from 1.7 to 2.7,
+/// where the floor's red first falls halfway from the lit floor's to the strip's.
+fn strip_edge(scene: &Scene, pixels: &[u8], z: f32) -> f32 {
+    let lit = floor_red(scene, pixels, 1.7, z);
+    let dark = floor_red(scene, pixels, 2.7, z);
+    (0..=200)
+        .map(|step| 1.7 + step as f32 * 0.005)
+        .find(|x| floor_red(scene, pixels, *x, z) * 2 <= lit + dark)
+        .unwrap_or(2.7)
+}
+
+/// The cascade a floor point is read from, as the shader's `cascade_pick` finds it unblended.
+fn cascade_at(plan: &crate::host::gui::mesh::ShadowPlan, point: [f32; 3]) -> usize {
+    let (first, count) = plan.lights[0];
+    (0..count as usize)
+        .find(|cascade| {
+            let view = &plan.views[first as usize + cascade];
+            let clip = crate::host::gui::mesh::transform(&view.view_proj, point, 1.0);
+            let inside =
+                1.0 - 2.0 * crate::host::gui::mesh::CASCADE_MARGIN_TEXELS / view.resolution as f32;
+            clip[0].abs().max(clip[1].abs()) < inside
+        })
+        .unwrap_or(count as usize)
+}
+
+#[test]
+fn a_suns_cascades_keep_near_and_far_shadows_sharp_with_no_seam_on_the_gpu() {
+    // ADR-899: a sun over an 84 m floor, its shadow in one map of 2048 and in four cascades
+    use crate::host::gui::mesh::{draw_bounds, shadow_plan, union};
+    if hardware_adapters().is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let (cut, meshes) = long_floor(4, 0.0);
+    let (single, _) = long_floor(1, 0.0);
+    // where the cascades' boundaries cross the floor's lines, as the plan cuts them
+    let world = cut
+        .draws
+        .iter()
+        .zip(&meshes)
+        .fold(None, |bounds, (draw, mesh)| {
+            union(bounds, draw_bounds(&cut, draw, &mesh.bounds))
+        });
+    let plan = shadow_plan(&cut, world);
+    assert_eq!(plan.lights[0].1, 4, "four cascades planned");
+    let mut failures = Vec::new();
+    for adapter in &hardware_adapters() {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, LONG_SIDE, LONG_SIDE) else {
+            continue;
+        };
+        for (handle, mesh) in meshes.iter().enumerate() {
+            gpu.upload_mesh(handle as u32 + 1, mesh);
+        }
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut draw = |scene: &Scene| {
+            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            gpu.read_pixels()
+        };
+        let cut_pixels = draw(&cut);
+        let single_pixels = draw(&single);
+        let (near_cut, near_lit, near_dark) = edge_width(&cut, &cut_pixels, NEAR_POLE);
+        let (far_cut, far_lit, far_dark) = edge_width(&cut, &cut_pixels, FAR_POLE);
+        let (near_single, ..) = edge_width(&single, &single_pixels, NEAR_POLE);
+        let (far_single, ..) = edge_width(&single, &single_pixels, FAR_POLE);
+        eprintln!(
+            "{name}: the near pole's edge {near_cut:.3} m in cascades, {near_single:.3} m in one \
+             map (lit {near_lit} shadow {near_dark}); the far pole's {far_cut:.3} m and \
+             {far_single:.3} m (lit {far_lit} shadow {far_dark})"
+        );
+        // both poles' shadows there, dark against the lit floor
+        for (pole, lit, dark) in [("near", near_lit, near_dark), ("far", far_lit, far_dark)] {
+            if dark + 40 > lit {
+                failures.push(format!(
+                    "{name}: the {pole} pole's shadow {dark} against {lit}"
+                ));
+            }
+        }
+        // sharp at both distances: the near edge within 6 cm (one map of the floor: 15 cm or so)
+        // and the far within 30 cm, a few of the picture's pixels there
+        if near_cut > 0.06 || near_cut * 2.0 > near_single {
+            failures.push(format!(
+                "{name}: the near edge {near_cut:.3} m in cascades, {near_single:.3} m in one map"
+            ));
+        }
+        if far_cut > 0.3 {
+            failures.push(format!("{name}: the far edge {far_cut:.3} m"));
+        }
+        // no seam: each boundary along the lit floor (x 1) and the wall's strip (x 2.6) read
+        // a few pixels either side, within 3 levels (both GPUs: equal)
+        let mut crossings = 0;
+        let mut previous = cascade_at(&plan, [1.0, 0.0, 0.0]);
+        let mut z = 0.0f32;
+        while z > -76.0 {
+            let next_z = z - 0.01;
+            let cascade = cascade_at(&plan, [1.0, 0.0, next_z]);
+            if cascade != previous && cascade < 4 {
+                crossings += 1;
+                let gap = 0.15f32.max(0.03 * -next_z);
+                for line in [1.0f32, 2.6] {
+                    let before = floor_red(&cut, &cut_pixels, line, z + gap);
+                    let after = floor_red(&cut, &cut_pixels, line, next_z - gap);
+                    eprintln!(
+                        "{name}: cascade {previous} → {cascade} at z {next_z:.2}, x {line}: {before} | {after}"
+                    );
+                    if (before - after).abs() > 3 {
+                        failures.push(format!(
+                            "{name}: a seam at z {next_z:.2} on x {line}: {before} against {after}"
+                        ));
+                    }
+                }
+                // and the strip's edge, sharper in the nearer cascade, where it was: within one
+                // of the picture's pixels there
+                let (before, after) = (
+                    strip_edge(&cut, &cut_pixels, z + gap),
+                    strip_edge(&cut, &cut_pixels, next_z - gap),
+                );
+                let pixel = 2.0 * 0.577 * (36.0 + (next_z - 4.0).powi(2)).sqrt() / LONG_SIDE as f32;
+                eprintln!(
+                    "{name}: the strip's edge at x {before:.3} | {after:.3} (a pixel {pixel:.3} m)"
+                );
+                if (before - after).abs() > pixel {
+                    failures.push(format!(
+                        "{name}: the strip's edge steps at z {next_z:.2}: {before:.3} to {after:.3}"
+                    ));
+                }
+            }
+            previous = cascade;
+            z = next_z;
+        }
+        if crossings < 2 {
+            failures.push(format!(
+                "{name}: only {crossings} cascade boundaries crossed the floor"
+            ));
+        }
+        // the shadow passes' time (ADR-801), the camera turning a little each frame so the
+        // cascades are drawn again each time (as one map, ADR-883 would keep, is not)
+        if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            use crate::host::gui::scene_gpu_times::scene_gpu_times;
+            let mut report = Vec::new();
+            for (label, count) in [("one map", 1), ("four cascades", 4)] {
+                let mut shadow = Vec::new();
+                for frame in 0..8 {
+                    let (scene, _) = long_floor(count, 0.02 * frame as f32);
+                    let mut scene = scene;
+                    // (one map kept by ADR-883 unless something moves: the wall, a tenth of a
+                    // millimetre a frame)
+                    scene.draws[3].model[12] = 1e-4 * frame as f32;
+                    draw(&scene);
+                    if frame >= 4
+                        && let Some(newest) = scene_gpu_times().last()
+                    {
+                        shadow.push(newest.shadow_us);
+                    }
+                }
+                let mean = shadow.iter().sum::<f64>() / shadow.len().max(1) as f64;
+                report.push(format!("{label}: shadow passes {mean:.0} us"));
+            }
+            eprintln!("CASCADES COST {name}: {}", report.join("; "));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-900's room: a camera at the origin looking along −z (90° across), a wall six metres ahead
+/// in two halves, the left `:unlit` of `left` light and the right a matte standard surface of
+/// albedo `right` (lit by the scene's sky and ground alone), a floor two metres down as the left
+/// half (mesh 3, `square(-2.0, 6.0)`); with `spot`, a spot light 2.5 m to
+/// the left at the wall's middle depth less three metres, shining toward +x through a 20° cone
+/// (15° inner) with its shadow, and a black card in its cone a metre from it, over the cone's
+/// upper half (y 0.1 … 0.6 m, z ±0.6 m about the light). `:fog` given.
+fn foggy_room(
+    side: u32,
+    left: f32,
+    right: f32,
+    ambient: f32,
+    spot: bool,
+    fog: Option<crate::host::gui::mesh::Fog>,
+) -> Scene {
+    let mut scene = from_above(side);
+    scene.view_proj = looking_along_minus_z();
+    scene.eye = [0.0, 0.0, 0.0];
+    scene.sky = [ambient; 3];
+    scene.ground = [ambient; 3];
+    scene.fog = fog;
+    let wall_left = unlit_material([left, left, left, 1.0], false);
+    let wall_right = Material {
+        color: [right, right, right, 1.0],
+        specular: 0.0,
+        cast_shadow: false,
+        double_sided: true,
+        ..Material::default()
+    };
+    scene.draws = vec![
+        flat_draw(1, wall_left.clone(), -5.0),
+        flat_draw(1, wall_right, 5.0),
+        // (a floor two metres down, as the wall's left half: depths from two metres to six)
+        flat_draw(3, wall_left, 0.0),
+    ];
+    if spot {
+        scene.lights = vec![Light {
+            shadow: Some(Shadow::default()),
+            ..Light::spot(
+                [-2.5, 0.0, -3.0],
+                [1.0, 0.0, 0.0],
+                [80.0, 80.0, 80.0],
+                0.0,
+                [15.0f32.to_radians(), 20.0f32.to_radians()],
+            )
+        }];
+        let blocker = Material {
+            color: [0.0, 0.0, 0.0, 1.0],
+            specular: 0.0,
+            double_sided: true,
+            ..Material::default()
+        };
+        // (the card turned to face along x, at x −1.5 and the light's depth)
+        let mut turned = flat_draw(2, blocker, 0.0);
+        turned.model = [
+            0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.5, 0.0, -3.0, 1.0,
+        ];
+        scene.draws.push(turned);
+    }
+    scene
+}
+
+/// The exposed light the finish pass shows as grey `byte` (the middle of the lights it rounds
+/// to that byte): `shown_grey` undone.
+fn light_of_grey(byte: i32) -> f32 {
+    let (mut low, mut high) = (0.0f32, 8.0f32);
+    for _ in 0..40 {
+        let middle = 0.5 * (low + high);
+        if shown_grey(middle) as f32 >= byte as f32 - 0.5 + 1e-3 {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    let bottom = low;
+    let (mut low, mut high) = (bottom, 8.0f32);
+    for _ in 0..40 {
+        let middle = 0.5 * (low + high);
+        if shown_grey(middle) as f32 > byte as f32 + 0.5 - 1e-3 {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    0.5 * (bottom + low)
+}
+
+#[test]
+fn fog_lights_a_spots_cone_in_the_air_leaves_its_blockers_shadow_dark_and_dims_a_far_wall_by_its_transmittance_on_the_gpu()
+ {
+    // ADR-900: a room through fog. A medium that only absorbs (albedo 0, 0.15 a metre) dims the
+    // far wall by exp(−0.15 × its distance), the unlit half and the lit half alike, at the
+    // picture's middle and off it, where the way to the wall is longer; and up the floor, from two
+    // metres off to six, the grey falls off smoothly, never in steps a froxel or a slice wide. A medium that scatters (albedo
+    // 1, 0.2 a metre) in the dark room shows the spot's cone in the air, bright where the light
+    // passes the blocker, dark in the blocker's shadow behind it and beside the cone; without fog
+    // the room is black there; and resolved over time the cone settles near what it is drawn once
+    use crate::host::gui::mesh::Fog;
+    let side = 256u32;
+    let wall = Arc::new(upright_card(5.0, -10.0, 10.0, -6.0));
+    let blocker = Arc::new(upright_card(0.6, 0.1, 0.6, 0.0));
+    let floor = Arc::new(square(-2.0, 6.0));
+    let view_proj = looking_along_minus_z();
+    let absorbing = Fog {
+        density: 0.15,
+        albedo: [0.0; 3],
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let scattering = Fog {
+        density: 0.2,
+        albedo: [1.0; 3],
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let mut scenes = vec![
+        foggy_room(side, 0.5, 0.8, 0.5, false, None),
+        foggy_room(side, 0.5, 0.8, 0.5, false, Some(absorbing)),
+        foggy_room(side, 0.0, 0.0, 0.0, true, None),
+        foggy_room(side, 0.0, 0.0, 0.0, true, Some(scattering)),
+    ];
+    // (eight frames resolved over time: each froxel lit at a point moved through it frame by
+    // frame and kept over the last ones)
+    let mut settled = foggy_room(side, 0.0, 0.0, 0.0, true, Some(scattering));
+    settled.temporal = true;
+    scenes.extend(std::iter::repeat_n(settled, 8));
+    let wall_points = [
+        [-0.5, 0.0, -6.0],
+        [-4.0, 3.0, -6.0],
+        [0.5, 0.0, -6.0],
+        [4.0, 3.0, -6.0],
+    ];
+    let lit = pixel_of(&view_proj, side, [0.5, -0.4, -3.0]);
+    let shadowed = pixel_of(&view_proj, side, [0.5, 0.7, -3.0]);
+    let beside = pixel_of(&view_proj, side, [0.5, 1.6, -3.0]);
+    let grey = |pixels: &[u8], (column, row): (u32, u32)| {
+        i32::from(pixels[(row * side + column) as usize * 3 + 1])
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_on_every_gpu(side, &[(1, &wall), (2, &blocker), (3, &floor)], &scenes)
+    {
+        // the far wall: each point's light through the fog over its light without, against
+        // exp(−0.15 × its distance from the eye)
+        for point in wall_points {
+            let place = pixel_of(&view_proj, side, point);
+            let distance = point.iter().map(|part| part * part).sum::<f32>().sqrt();
+            let expected = (-absorbing.density * distance).exp();
+            let without = light_of_grey(grey(&pictures[0], place));
+            let with = light_of_grey(grey(&pictures[1], place));
+            let through = with / without;
+            eprintln!(
+                "{name}: wall at {point:?} ({distance:.2} m) grey {} → {}, let through {through:.3}, \
+                 exp(−σd) {expected:.3}",
+                grey(&pictures[0], place),
+                grey(&pictures[1], place)
+            );
+            // (a grey byte is half a percent of the light or so; 3 % of room)
+            if (through - expected).abs() > 0.03 * expected {
+                failures.push(format!(
+                    "{name}: the wall at {point:?} lets through {through:.3}, not exp(−σd) {expected:.3}"
+                ));
+            }
+        }
+        // up the floor from the picture's foot (two metres off) to just short of the wall (six):
+        // each row's grey the floor's 0.5 let through by exp(−0.15 × its distance), to a grey,
+        // and never falling toward the eye: no step a froxel or a slice wide
+        let column = side / 4;
+        let foot = pixel_of(&view_proj, side, [-1.0, -2.0, -2.05]).1;
+        let back = pixel_of(&view_proj, side, [-1.0, -2.0, -5.8]).1;
+        let rows: Vec<u32> = (back..=foot.min(side - 1)).collect();
+        let up: Vec<i32> = rows
+            .iter()
+            .map(|row| grey(&pictures[1], (column, *row)))
+            .collect();
+        let expected: Vec<i32> = rows
+            .iter()
+            .map(|row| {
+                let across = (column as f32 + 0.5) / side as f32 * 2.0 - 1.0;
+                let down = 1.0 - (*row as f32 + 0.5) / side as f32 * 2.0;
+                let distance = -2.0 / down * (across * across + down * down + 1.0).sqrt();
+                shown_grey(0.5 * (-absorbing.density * distance).exp())
+            })
+            .collect();
+        let off = up
+            .iter()
+            .zip(&expected)
+            .map(|(seen, wanted)| (seen - wanted).abs())
+            .max()
+            .unwrap_or(0);
+        let falls = up.windows(2).any(|pair| pair[1] < pair[0]);
+        eprintln!(
+            "{name}: up the floor {} → {}, at most {off} off exp(−σd)",
+            up[0],
+            up[up.len() - 1]
+        );
+        if off > 1 || falls {
+            failures.push(format!(
+                "{name}: up the floor the fog is {off} off exp(−σd) or falls toward the eye \
+                 ({falls}): {up:?} against {expected:?}"
+            ));
+        }
+        // the spot's cone in the air
+        let at = |picture: usize, place| grey(&pictures[picture], place);
+        let settled_at = pictures.len() - 1;
+        eprintln!(
+            "{name}: the cone lit {} shadowed {} beside {} (without fog {} {} {}); resolved over \
+             time lit {} shadowed {} beside {}",
+            at(3, lit),
+            at(3, shadowed),
+            at(3, beside),
+            at(2, lit),
+            at(2, shadowed),
+            at(2, beside),
+            at(settled_at, lit),
+            at(settled_at, shadowed),
+            at(settled_at, beside),
+        );
+        if [lit, shadowed, beside]
+            .iter()
+            .any(|place| at(2, *place) > 1)
+        {
+            failures.push(format!("{name}: without fog the dark room is not black"));
+        }
+        // (Intel RPL-S and RTX 5060 alike: lit 117, shadowed 0, beside 0)
+        if !(at(3, lit) >= 90 && at(3, beside) <= 2 && at(3, shadowed) <= 10) {
+            failures.push(format!(
+                "{name}: the cone does not show: lit {} shadowed {} beside {}",
+                at(3, lit),
+                at(3, shadowed),
+                at(3, beside)
+            ));
+        }
+        // (resolved over time each froxel's light is its whole volume's, not its middle's: the
+        // shadowed point, a froxel and a half from the shadow's edge, takes a little of the lit
+        // side; 117 → 112 lit, 0 → 9 shadowed, 0 → 0 beside on Intel RPL-S and RTX 5060 alike)
+        let settled_lit = at(settled_at, lit);
+        if !((settled_lit - at(3, lit)).abs() <= at(3, lit) / 10
+            && at(settled_at, shadowed) <= settled_lit / 4
+            && at(settled_at, beside) <= 2)
+        {
+            failures.push(format!(
+                "{name}: resolved over time the cone moved: lit {} → {}, shadowed {} → {}, beside {} → {}",
+                at(3, lit),
+                at(settled_at, lit),
+                at(3, shadowed),
+                at(settled_at, shadowed),
+                at(3, beside),
+                at(settled_at, beside)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-900: what `:fog` costs a frame: `foggy_room`'s lit cone at 1024² (a 128 × 128 × 64
+/// grid), without and with the key; the difference is the light pass, the integration and the
+/// colour pass's reads.
+/// `cargo test -p brood --features gui-gpu --lib -- --ignored fog_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn fog_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let side = 1024u32;
+    let wall = Arc::new(upright_card(5.0, -10.0, 10.0, -6.0));
+    let blocker = Arc::new(upright_card(0.6, 0.1, 0.6, 0.0));
+    let without = foggy_room(side, 0.0, 0.0, 0.0, true, None);
+    let mut with = without.clone();
+    with.fog = Some(crate::host::gui::mesh::Fog {
+        density: 0.2,
+        ..crate::host::gui::mesh::Fog::default()
+    });
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &wall);
+        gpu.upload_mesh(2, &blocker);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, scene) in [("without :fog", &without), (":fog", &with)] {
+            // (each read-back waits for the card, so a frame a few later finds its stamps)
+            for _ in 0..6 {
+                gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                    .expect("painted");
+                gpu.read_pixels();
+            }
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!("{label}: scene {:.0} us", newest.scene_us));
+        }
+        eprintln!("FOG COST {name}: {}", report.join("; "));
+    }
+}
+
+/// How many frames the upscale tests (ADR-901) draw a still scene for before they measure it:
+/// four rounds of the 32 phases the jitter takes at half size, about three and a half times the
+/// history's reach there (`temporal::UPSCALE_MOST_WEIGHT` over the 0.29 a frame gathers).
+const UPSCALE_FRAMES: usize = 128;
+
+/// A flat draw of `mesh` over the ground plane, `width` across and `length` along, turned
+/// `degrees` about the vertical and moved to `(x, z)`.
+fn turned_draw(
+    mesh: u32,
+    material: Material,
+    (width, length): (f32, f32),
+    degrees: f32,
+    (x, z): (f32, f32),
+) -> Draw {
+    let (sine, cosine) = degrees.to_radians().sin_cos();
+    let mut draw = flat_draw(mesh, material, 0.0);
+    // (column-major: the square's x turned and stretched to its width, its z to its length)
+    draw.model = [
+        cosine * width,
+        0.0,
+        -sine * width,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        sine * length,
+        0.0,
+        cosine * length,
+        0.0,
+        x,
+        0.0,
+        z,
+        1.0,
+    ];
+    draw
+}
+
+/// The still scene the upscale tests rebuild (ADR-901), from above at `side` pixels over black
+/// (16 pixels a metre at 128): a grey square turned 30°, whose edges cross the pixels at every
+/// slope, and above it (mesh 2) a white line one picture pixel wide turned 3°, which so crosses
+/// every place within a pixel down its length.
+fn upscale_scene(side: u32) -> Scene {
+    let mut scene = from_above(side);
+    scene.background = [0.0, 0.0, 0.0, 1.0];
+    let pixel = 8.0 / side as f32;
+    scene.draws = vec![
+        turned_draw(
+            1,
+            unlit_material([0.3, 0.3, 0.3, 1.0], false),
+            (3.0, 3.0),
+            30.0,
+            (-1.5, 0.5),
+        ),
+        turned_draw(
+            2,
+            unlit_material([1.0, 1.0, 1.0, 1.0], false),
+            (pixel, 6.0),
+            3.0,
+            (1.75, 0.0),
+        ),
+    ];
+    scene
+}
+
+/// The mean of the bytes' differences of two pictures, and their peak signal to noise in dB.
+fn picture_error(picture: &[u8], reference: &[u8]) -> (f64, f64) {
+    let count = picture.len().min(reference.len()).max(1) as f64;
+    let (absolute, squared) = picture.iter().zip(reference).fold(
+        (0.0f64, 0.0f64),
+        |(absolute, squared), (here, there)| {
+            let difference = f64::from(*here) - f64::from(*there);
+            (
+                absolute + difference.abs(),
+                squared + difference * difference,
+            )
+        },
+    );
+    let mean_squared = (squared / count).max(1e-9);
+    (
+        absolute / count,
+        10.0 * (255.0f64 * 255.0 / mean_squared).log10(),
+    )
+}
+
+/// The top left `small` × `small` of a `side`-wide RGB picture stretched bilinearly to `side`
+/// square: a picture drawn at that size and scaled up, the plain answer the rebuild must beat.
+fn stretched(picture: &[u8], side: usize, small: usize) -> Vec<u8> {
+    let texel = |column: usize, row: usize, channel: usize| {
+        f64::from(picture[(row.min(small - 1) * side + column.min(small - 1)) * 3 + channel])
+    };
+    let mut out = Vec::with_capacity(side * side * 3);
+    for row in 0..side {
+        for column in 0..side {
+            let place = |at: usize| ((at as f64 + 0.5) * small as f64 / side as f64 - 0.5).max(0.0);
+            let (x, y) = (place(column), place(row));
+            let (left, top) = (x.floor() as usize, y.floor() as usize);
+            let (across, down) = (x - x.floor(), y - y.floor());
+            for channel in 0..3 {
+                let upper = texel(left, top, channel) * (1.0 - across)
+                    + texel(left + 1, top, channel) * across;
+                let lower = texel(left, top + 1, channel) * (1.0 - across)
+                    + texel(left + 1, top + 1, channel) * across;
+                out.push((upper * (1.0 - down) + lower * down).round() as u8);
+            }
+        }
+    }
+    out
+}
+
+/// Along each row from `rows`, the white line's brightest red within ±6 columns of where it
+/// lies in `reference`, and the red summed there as light (decoded from sRGB, a level 1 … 255):
+/// the line's peak and its whole light, row by row.
+fn line_profile(
+    picture: &[u8],
+    reference: &[u8],
+    side: usize,
+    rows: std::ops::Range<usize>,
+) -> Vec<(i32, i32)> {
+    let light = |level: i32| {
+        (crate::host::gui::mesh::srgb_to_linear(level as f32 / 255.0) * 255.0).round() as i32
+    };
+    let red =
+        |source: &[u8], column: usize, row: usize| i32::from(source[(row * side + column) * 3]);
+    rows.map(|row| {
+        // (the line's column in the reference: its brightest right of the middle)
+        let centre = (side / 2..side)
+            .max_by_key(|&column| red(reference, column, row))
+            .unwrap_or(side / 2);
+        let span = centre.saturating_sub(6)..(centre + 7).min(side);
+        let peak = span
+            .clone()
+            .map(|column| red(picture, column, row))
+            .max()
+            .unwrap_or(0);
+        let sum = span.map(|column| light(red(picture, column, row))).sum();
+        (peak, sum)
+    })
+    .collect()
+}
+
+// ADR-901: a still scene resolved over time at half its picture's size (`:temporal {:scale 0.5}`)
+// settles on the picture `:temporal true` settles on at full size, much nearer it than the same
+// scene drawn at half size and stretched; its one-pixel line keeps its light and its peak down its
+// length, and once settled a frame hardly differs from the one before.
+#[test]
+fn drawn_at_half_size_a_still_scene_rebuilds_the_full_size_picture_on_the_gpu() {
+    let side = 128u32;
+    let square = Arc::new(square(1.0, 0.5));
+    let above = Arc::new(self::square(1.5, 0.5));
+    let full = Scene {
+        temporal: true,
+        ..upscale_scene(side)
+    };
+    let half = Scene {
+        temporal_scale: 0.5,
+        ..full.clone()
+    };
+    let two_thirds = Scene {
+        temporal_scale: 2.0 / 3.0,
+        ..full.clone()
+    };
+    let small = Scene {
+        w: side as f32 / 2.0,
+        h: side as f32 / 2.0,
+        ..upscale_scene(side)
+    };
+    let mut scenes = vec![full.clone(); UPSCALE_FRAMES];
+    scenes.extend(std::iter::repeat_n(half, UPSCALE_FRAMES));
+    scenes.push(small);
+    scenes.extend(std::iter::repeat_n(two_thirds, UPSCALE_FRAMES));
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &square), (2, &above)], &scenes) {
+        let reference = &pictures[UPSCALE_FRAMES - 1];
+        let rebuilt = &pictures[2 * UPSCALE_FRAMES - 1];
+        let before = &pictures[2 * UPSCALE_FRAMES - 2];
+        let plain = stretched(
+            &pictures[2 * UPSCALE_FRAMES],
+            side as usize,
+            side as usize / 2,
+        );
+        let (rebuilt_mean, rebuilt_psnr) = picture_error(rebuilt, reference);
+        let (plain_mean, plain_psnr) = picture_error(&plain, reference);
+        let (still_mean, _) = picture_error(rebuilt, before);
+        let (reference_still, _) = picture_error(reference, &pictures[UPSCALE_FRAMES - 2]);
+        let (thirds_mean, thirds_psnr) = picture_error(&pictures[pictures.len() - 1], reference);
+        let rows = 16..side as usize - 16;
+        let wanted = line_profile(reference, reference, side as usize, rows.clone());
+        let got = line_profile(rebuilt, reference, side as usize, rows.clone());
+        let stretched_line = line_profile(&plain, reference, side as usize, rows);
+        let ratios = |profile: &[(i32, i32)]| {
+            let peaks: Vec<f64> = profile
+                .iter()
+                .zip(&wanted)
+                .map(|((peak, _), (wanted_peak, _))| {
+                    f64::from(*peak) / f64::from((*wanted_peak).max(1))
+                })
+                .collect();
+            let light: f64 = profile.iter().map(|(_, sum)| f64::from(*sum)).sum::<f64>()
+                / wanted
+                    .iter()
+                    .map(|(_, sum)| f64::from(*sum))
+                    .sum::<f64>()
+                    .max(1.0);
+            let lowest = peaks.iter().copied().fold(f64::MAX, f64::min);
+            let mean = peaks.iter().sum::<f64>() / peaks.len().max(1) as f64;
+            (lowest, mean, light)
+        };
+        let (lowest_peak, mean_peak, light) = ratios(&got);
+        let (stretched_lowest, stretched_mean, stretched_light) = ratios(&stretched_line);
+        eprintln!(
+            "{name}: at half size rebuilt over {UPSCALE_FRAMES} frames against full size: {rebuilt_mean:.2} levels apart on average, PSNR {rebuilt_psnr:.1} dB (drawn at half size and stretched: {plain_mean:.2}, {plain_psnr:.1} dB); the last two frames {still_mean:.3} apart (at full size {reference_still:.3}); the line's peak at least {lowest_peak:.2} of full size's, {mean_peak:.2} on average, its light {light:.2} (stretched: {stretched_lowest:.2}, {stretched_mean:.2}, {stretched_light:.2}); at two thirds {thirds_mean:.2} levels apart, {thirds_psnr:.1} dB"
+        );
+        if !(thirds_psnr > 30.0 && thirds_mean < 1.4) {
+            failures.push(format!(
+                "{name}: at two thirds rebuilt {thirds_mean:.2} levels apart, {thirds_psnr:.1} dB"
+            ));
+        }
+        if !(rebuilt_psnr > 29.0 && rebuilt_mean < 1.4) {
+            failures.push(format!(
+                "{name}: rebuilt {rebuilt_mean:.2} levels apart, {rebuilt_psnr:.1} dB"
+            ));
+        }
+        if rebuilt_psnr < plain_psnr + 3.5 {
+            failures.push(format!(
+                "{name}: rebuilt {rebuilt_psnr:.1} dB, no better than stretched {plain_psnr:.1} dB"
+            ));
+        }
+        if !(lowest_peak > 0.7 && mean_peak > 0.9 && (0.8..1.2).contains(&light)) {
+            failures.push(format!(
+                "{name}: the line's peak {lowest_peak:.2} at least, {mean_peak:.2} on average, its light {light:.2}"
+            ));
+        }
+        if still_mean > 0.8 {
+            failures.push(format!(
+                "{name}: settled, a frame differs from the one before by {still_mean:.3}"
+            ));
+        }
+        checked += 1;
+    }
+    eprintln!("checked on {checked} GPU(s)");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// ADR-901: drawn at half size a texture is read a mip level finer (`SceneU::temporal.w`), so
+// stripes two texels wide, one texel off the mip chain's blocks (its first level all grey), keep
+// their contrast as at full size; read at the drawn size's level they would fade to grey.
+#[test]
+fn drawn_at_half_size_a_texture_keeps_the_detail_of_the_full_size_picture_on_the_gpu() {
+    let side = 128u32;
+    // a quad over the whole picture, its UVs once across it: a texel a picture pixel
+    let quad = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&[
+                -4.0f32, 1.0, 4.0, 4.0, 1.0, 4.0, 4.0, 1.0, -4.0, -4.0, 1.0, -4.0,
+            ]),
+            normals: bytes_of(&[0.0f32, 1.0, 0.0].repeat(4)),
+            uvs: bytes_of(&[0.0f32, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+            indices: [0u16, 1, 2, 0, 2, 3]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a quad"),
+    );
+    let texture_side = side;
+    let stripes: Vec<u8> = (0..texture_side * texture_side)
+        .flat_map(|texel| {
+            if matches!(texel % texture_side % 4, 1 | 2) {
+                [230u8, 230, 230, 255]
+            } else {
+                [30u8, 30, 30, 255]
+            }
+        })
+        .collect();
+    // and a texel of noise a picture pixel, which only samples landing all over each pixel
+    // average to what full size shows (a hash of the texel's place, so the same each run)
+    let noise: Vec<u8> = (0..texture_side * texture_side)
+        .flat_map(|texel| {
+            let hashed = texel.wrapping_mul(2_654_435_761).rotate_left(13) ^ 0x5bd1_e995;
+            let level = (hashed.wrapping_mul(0x27d4_eb2d) >> 24) as u8;
+            [level, level, level, 255]
+        })
+        .collect();
+    let mut scene = from_above(side);
+    scene.background = [0.0, 0.0, 0.0, 1.0];
+    scene.temporal = true;
+    scene.draws = vec![flat_draw(
+        1,
+        Material {
+            base: Some(11),
+            ..unlit_material([1.0, 1.0, 1.0, 1.0], false)
+        },
+        0.0,
+    )];
+    let half = Scene {
+        temporal_scale: 0.5,
+        ..scene.clone()
+    };
+    let noisy = |scene: &Scene| {
+        let mut noisy = scene.clone();
+        noisy.draws[0].material.base = Some(12);
+        noisy
+    };
+    let (noisy_full, noisy_half) = (noisy(&scene), noisy(&half));
+    let mut scenes = vec![scene; UPSCALE_FRAMES / 2];
+    scenes.extend(std::iter::repeat_n(half, UPSCALE_FRAMES));
+    scenes.extend(std::iter::repeat_n(noisy_full, UPSCALE_FRAMES / 2));
+    scenes.extend(std::iter::repeat_n(noisy_half, UPSCALE_FRAMES));
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_with_textures_on_every_gpu(
+        side,
+        &[(1, &quad)],
+        &[
+            (
+                11,
+                &stripes,
+                texture_side,
+                crate::host::gui::TextureFilter::Smooth,
+            ),
+            (
+                12,
+                &noise,
+                texture_side,
+                crate::host::gui::TextureFilter::Smooth,
+            ),
+        ],
+        &scenes,
+    ) {
+        let contrast = |picture: &[u8]| {
+            // the deviation of the red along the middle rows
+            let values: Vec<f64> = (side as usize / 4..side as usize * 3 / 4)
+                .flat_map(|row| {
+                    (8..side as usize - 8)
+                        .map(move |column| f64::from(picture[(row * side as usize + column) * 3]))
+                })
+                .collect();
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            (values
+                .iter()
+                .map(|value| (value - mean).powi(2))
+                .sum::<f64>()
+                / values.len() as f64)
+                .sqrt()
+        };
+        let full = contrast(&pictures[UPSCALE_FRAMES / 2 - 1]);
+        let rebuilt = contrast(&pictures[UPSCALE_FRAMES * 3 / 2 - 1]);
+        let noise_at = UPSCALE_FRAMES * 3 / 2;
+        let (noise_mean, noise_psnr) = picture_error(
+            &pictures[pictures.len() - 1],
+            &pictures[noise_at + UPSCALE_FRAMES / 2 - 1],
+        );
+        eprintln!(
+            "{name}: the stripes' deviation {full:.1} at full size, {rebuilt:.1} rebuilt from half size; the noise rebuilt {noise_mean:.2} levels from full size's, {noise_psnr:.1} dB"
+        );
+        if noise_psnr < 22.0 {
+            failures.push(format!(
+                "{name}: the noise rebuilt {noise_mean:.2} levels from full size's, {noise_psnr:.1} dB"
+            ));
+        }
+        if !(full > 30.0 && rebuilt > 0.6 * full) {
+            failures.push(format!(
+                "{name}: the stripes faded: {rebuilt:.1} rebuilt against {full:.1} at full size"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-901: what drawing smaller saves a frame: `foggy_room`'s lit room at womanblend's face's
+/// 900 × 1000, its surfaces lit and glossy, with `:gtao` and `:ssr` and `:temporal`, at scale 1,
+/// ⅔ and ½: the GPU's stamps on the shadow passes (the camera's depth view, the occlusion's and
+/// the reflections' passes among them) and the colour pass, and the wall time of a frame read
+/// back (the resolve, the finish and the read-back in it too), ten frames each.
+/// `cargo test -p brood --features gui-gpu --lib -- --ignored upscale_cost --nocapture`
+#[test]
+#[ignore = "a timing, run by hand"]
+fn upscale_cost_on_the_gpu() {
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let (width, height) = (900u32, 1000u32);
+    let wall = Arc::new(upright_card(5.0, -10.0, 10.0, -6.0));
+    let blocker = Arc::new(upright_card(0.6, 0.1, 0.6, 0.0));
+    let mut scene = foggy_room(width, 0.0, 0.0, 0.1, true, None);
+    scene.w = width as f32;
+    scene.h = height as f32;
+    for draw in &mut scene.draws {
+        draw.material.unlit = false;
+        draw.material.roughness = 0.2;
+        draw.material.color = [0.6, 0.6, 0.6, 1.0];
+    }
+    scene.gtao = Some(Gtao::default());
+    scene.ssr = Some(crate::host::gui::mesh::Ssr::default());
+    scene.temporal = true;
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, width, height) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &wall);
+        gpu.upload_mesh(2, &blocker);
+        gpu.upload_mesh(3, &wall);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for scale in [1.0f32, 2.0 / 3.0, 0.5] {
+            let frame = [Op::Scene(Arc::new(Scene {
+                temporal_scale: scale,
+                ..scene.clone()
+            }))];
+            for _ in 0..4 {
+                gpu.paint(&frame, &mut renderer).expect("painted");
+                gpu.read_pixels();
+            }
+            let rounds = 10;
+            let start = std::time::Instant::now();
+            for _ in 0..rounds {
+                gpu.paint(&frame, &mut renderer).expect("painted");
+                std::hint::black_box(gpu.read_pixels());
+            }
+            let wall_ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(rounds);
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!(
+                "scale {scale:.2}: shadow passes {:.0} us, colour pass {:.0} us, frame {wall_ms:.2} ms",
+                newest.shadow_us, newest.scene_us
+            ));
+        }
+        eprintln!("UPSCALE COST {name}: {}", report.join("; "));
+    }
 }

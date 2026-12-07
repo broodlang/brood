@@ -193,15 +193,40 @@ fn fs_seen(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 // each weighed by its coverage over 1 + its luminance (Karis's tone-aware resolve, which ADR-859's
 // toning of each sample is exact for), so a bright sample at an edge does not alias once the
 // curve folds it; the coverage averaged plainly
+// ADR-901: drawn smaller than its picture (`flags.z` 1 here), the target is twice the drawn
+// picture's width and height and each of its texels holds one quarter of a pixel: the samples
+// that lie in that quarter (of the standard four, one each; of the eight, two each, `QUARTERS`),
+// so the resolve rebuilds the picture from each quarter as a sample at its place (the mean of a
+// pixel's samples is its whole area, a box two picture pixels wide no rebuild can sharpen)
+fn quarter_samples(quarter: u32) -> vec2<u32> {
+    if (SAMPLES == 8u) {
+        return array<vec2<u32>, 4>(vec2<u32>(3u, 5u), vec2<u32>(0u, 7u), vec2<u32>(1u, 4u), vec2<u32>(2u, 6u))[quarter];
+    }
+    return vec2<u32>(quarter, quarter);
+}
+
 @fragment
 fn fs_seen_weighted(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(floor(at.xy));
+    var pixel = vec2<i32>(floor(at.xy));
+    var count = SAMPLES;
+    var samples = vec2<u32>(0u, 1u);
+    let quartered = finish.flags.z > 0.5 && (SAMPLES == 4u || SAMPLES == 8u);
+    if (quartered) {
+        let quarter = u32(pixel.x & 1) + 2u * u32(pixel.y & 1);
+        pixel = pixel >> vec2<u32>(1u);
+        samples = quarter_samples(quarter);
+        count = select(1u, 2u, SAMPLES == 8u);
+    }
     let fibres = fibres_at(pixel);
     let gained = scattering_gained(pixel);
     var shown = vec3<f32>(0.0);
     var weights = 0.0;
     var covered = 0.0;
-    for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
+    for (var index = 0u; index < count; index = index + 1u) {
+        var sample = index;
+        if (quartered) {
+            sample = select(samples.x, samples.y, index == 1u);
+        }
         let here = fibres.over + (textureLoad(light, pixel, i32(sample)) + gained) * fibres.through;
         if (here.a > 1e-6) {
             let surface = max(here.rgb, vec3<f32>(0.0)) / here.a;
@@ -211,7 +236,7 @@ fn fs_seen_weighted(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> 
             covered = covered + here.a;
         }
     }
-    let alpha = clamp(covered / f32(SAMPLES), 0.0, 1.0);
+    let alpha = clamp(covered / f32(count), 0.0, 1.0);
     if (weights <= 1e-12) {
         return vec4<f32>(0.0);
     }

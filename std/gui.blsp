@@ -134,7 +134,7 @@
   (%gui-latency-histogram id))
 
 (defn scene-gpu-times ()
-  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
+  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), and `:environment`, the passes that make a captured environment the card does not have yet (once a map, 0 on every other frame, ADR-895), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
 
     (gui/scene-gpu-times)   ;~> [{:shadow 0.41 :scene 2.9 :scenes 1} …]
     (vector? (gui/scene-gpu-times))   ;=> true"
@@ -851,7 +851,26 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; of its taps, what it takes given back by the surface's own colour, never a light's; and every
 ;; light's contact shadow on its own with `:contact-shadows {:reach m}`, or `true` for 3 cm, which
 ;; with `:subsurface` also shades skin by whatever lies on it, a hand on a thigh, the chin over the
-;; neck; both off by default, refused when malformed, the GPU painter's alone, ADR-885), an
+;; neck; both off by default, refused when malformed, the GPU painter's alone, ADR-885), glossy
+;; surfaces reflecting the scene itself with `:ssr {:roughness-cutoff r :reach m :steps n}`, or
+;; `true` for `{:roughness-cutoff 0.4 :reach 4 :steps 32}`: each reflection marched through the
+;; camera's depth and read from the last frame's picture where it lands, the environment's where
+;; it leaves the picture or finds nothing, a lobe fading out toward the cutoff (off by default,
+;; refused when malformed, the GPU painter's alone, ADR-897), the light the scene's surfaces
+;; on screen throw onto each other with `:ssgi {:radius m :strength s}`, or `true` for `{:radius 1
+;; :strength 1}`: round each point, what the camera's depth shows within the radius is read from
+;; the last frame's picture and taken in place of the ambient's and probes' light it blocks, a red
+;; dress lighting an arm red; nothing off the picture bounces (off by default, refused when
+;; malformed, the GPU painter's alone, ADR-898), air that scatters and absorbs light with `:fog
+;; {:density d :albedo [r g b] :anisotropy g :height m :falloff f :emission [r g b]}`, or `true`
+;; for `{:density 0.05 :albedo [1 1 1] :anisotropy 0.2 :height 0 :falloff 0 :emission [0 0 0]}`: d
+;; of the light lost a metre (0 … 10), the albedo's share of it scattered, by g (−0.95 … 0.95,
+;; above 0 forward) toward the eye, every light lit through its shadows so a lamp's light shows as
+;; a cone and a window's light in shafts, the ambient light scattered too; above `:height` the
+;; density falls by e^(−f × metres above), and it glows by `:emission` a metre; every surface,
+;; hair, fibre and the environment's backdrop seen through it, dimmed by e^(−d × distance); a
+;; plain `:background` colour is not (off by default, refused when malformed, the GPU painter's
+;; alone, ADR-900), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
@@ -878,8 +897,13 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; by part of a pixel and its soft shadows' taps turned, and mixed into the frames before it where
 ;; what it shows was there, found by each surface's motion, so edges, hair and the shadows' grain
 ;; settle over about ten frames; a frame then depends on the frames drawn before it, so a still
-;; wants `:accumulate`, which turns it off; off by default, refused unless true or false; the GPU
-;; painter's alone, ADR-884), a `:background`
+;; wants `:accumulate`, which turns it off; off by default; the GPU painter's alone, ADR-884; or
+;; `:temporal {:scale s}`, s 0.5 … 1: drawn at s of its width and height, the camera's depth view,
+;; the occlusion, the reflections' march, the fibres, the skin's scattering and the fog's froxels
+;; with it, and the whole picture rebuilt over time from where each frame's samples land, its
+;; textures read finer to keep their detail; the bloom, the local exposure and the tone run at the
+;; picture's size after it; at 0.5 a still settles in about a hundred frames; refused when
+;; malformed, ADR-901), a `:background`
 ;; ([r g b a], transparent by default), the skeletons' joint
 ;; `:palettes` (16 numbers a joint, or f32 bytes), and the `:draws` — each `{:mesh handle
 ;; :model [16] :palette i :morphs [[target weight] …] :material {…}}`, and on a `:deform` draw
@@ -994,8 +1018,8 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; bounced light changes continuously; the mix is a uniform, and each grid goes to the card only
 ;; when its numbers change.
 ;; CAPTURED SURROUNDINGS (ADR-892): `:environment {:width w :height h :rgb bytes :intensity i
-;; :rotation radians}` is an equirectangular HDR map of the light arriving from every way, the
-;; scene's whole ambient in place of :sky/:ground and `:ambient-sh` (refused beside any of them):
+;; :rotation radians :background roughness}` is an equirectangular HDR map of the light
+;; arriving from every way, the scene's whole ambient in place of :sky/:ground and `:ambient-sh` (refused beside any of them):
 ;; `:width` a power of two 16 … 2048, `:height` half of it, `:rgb` its texels as little-endian
 ;; f32 bytes, linear, three a texel, row by row from straight up to straight down, the middle
 ;; column looking along −z and a quarter of the way right of it along +x, so a room's panorama
@@ -1003,12 +1027,19 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; vertical, counter-clockwise seen from above. Every surface's diffuse ambient (and a cloth's
 ;; sheen, a `:fibres` strand's sky) is its irradiance, nine SH coefficients the GPU projects from
 ;; it; every reflection of the surroundings reads it prefiltered by the lobe's roughness (six
-;; levels, a mirror's the map itself), under the same occlusion as before. A `:probes` grid
+;; levels, a mirror's the map itself; on a curved surface no sharper than a pixel resolves, by
+;; the mesh's curvature, so a far chrome ball or a wet eye does not sparkle, ADR-894), under the
+;; same occlusion as before. A `:probes` grid
 ;; still stands in for it, diffuse and reflections alike, inside its reach. The card makes it
 ;; once, the first frame it is drawn, and keeps it while the same bytes come; read a .hdr or
-;; .exr file into the bytes in Brood (no decoder is built in). It is not drawn where nothing is
-;; (`:background` is). Refused when malformed. The GPU painter's and gui/path-trace's (which
-;; draws rays toward it by its light); the CPU painter draws :sky/:ground.
+;; .exr file into the bytes in Brood (no decoder is built in). With `:background r` (ADR-893; 0
+;; … 1, none by default) it is drawn where nothing of the scene is, in place of the scene's
+;; `:background`, along the way each pixel looks, prefiltered as a lobe of roughness r would
+;; gather it (0 the map itself, 0.3 a soft backdrop), exposed and toned as the surfaces are and
+;; moved with them under `:temporal`; without it the scene's `:background` shows there. Refused
+;; when malformed. The GPU painter's and gui/path-trace's (which draws rays toward it by its
+;; light, and shows it where its camera's rays leave the scene with `:background`); the CPU
+;; painter draws :sky/:ground.
 ;;
 ;; REFLECTIONS (ADR-795). Every surface but :hair and :strands reflects its surroundings, a
 ;; specular lobe at a time: the ambient light's radiance along the reflection of the view (the
@@ -1028,6 +1059,13 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; and range window. A mirror shows the shape sharply; a rougher lobe shows it blurred over the
 ;; lobe's width, and a shape far smaller than the lobe is the Blinn-Phong highlight exactly, so
 ;; giving a light a shape changes how its highlight is drawn, never how bright it is.
+;; The GPU painter lights and reflects a shape by its polygon (ADR-896, linearly transformed
+;; cosines): a shaped light's diffuse is its radiance over the shape as the surface sees it, cut
+;; at the surface's horizon (a softbox near a wall lights it as a softbox does, not as a point at
+;; its middle), and every shape's image is the GGX lobe of the layer's roughness integrated over
+;; it, Fresnel by the fit's own table; a sphere is the disc of its outline, a disc a 12-gon of
+;; its area. Skin, an iris and a cloth's sheen take its light from the way it comes on the
+;; whole; hair and fibres from its middle, as before. The CPU painter keeps ADR-795's box lobe.
 ;; `:emitters [{:shape :rect :position [x y z] :direction [x y z] :up [x y z] :extent [w h]
 ;; :radiance [r g b]} …]` are shapes seen ONLY in reflections (a window, a bounce card): they
 ;; light nothing and cast nothing. `:disc` and `:sphere` take `:size` (a diameter) for `:up`
@@ -1091,6 +1129,14 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; light — rendered every frame from the posed, morphed meshes and filtered 3×3; at most four
 ;; shadowed lights a scene. A `:cutout`, `:blend` or `:hair` surface casts where its alpha
 ;; reaches `:cutoff`.
+;; CASCADES (ADR-899, GPU painter): a directional light's `:cascades n` (1 … 4, default 1: one
+;; map as above) cuts its shadow into n maps of `:resolution` along the camera's view, the
+;; nearest smallest and sharpest, for a sun over a long view: `:split` (0 even … 1 logarithmic,
+;; default 0.75) says where, `:distance` (metres) how far they reach (default: the scene's
+;; farthest corner from the eye). Each fragment reads the cascade that holds it, blended into
+;; the next near its edge; past the last the shadow fades to lit. Not with `:extent` or
+;; `:center`. Cascades follow the camera, so they are drawn again when it moves by a texel or
+;; turns (each counts against the shadow-texel limit); the other lights' maps are kept.
 ;; SOFT SHADOWS (ADR-788, ADR-793): a shadow's `:softness` (metres at the receiver, 0 or more)
 ;; filters it over a disc of 32 taps that radius wide, turned per pixel. A light's size — a
 ;; point or spot light's `:size` (its diameter, metres), a directional light's `:angle` (its

@@ -14,8 +14,9 @@ use crate::host::gui::scene_gpu_times::{SceneGpuSample, record};
 /// How many scenes a frame are timed; any more are drawn untimed.
 pub(super) const TIMED_SCENES: usize = 4;
 /// Two stamps round the shadow passes, two round the colour pass, two round the contact pass
-/// (ADR-844) and two round the fibres' passes (ADR-887), a scene.
-const PASS_QUERIES: u32 = 8 * TIMED_SCENES as u32;
+/// (ADR-844) and two round the fibres' passes (ADR-887), a scene; and two a frame round the
+/// passes that make its new environments (ADR-895).
+const PASS_QUERIES: u32 = 8 * TIMED_SCENES as u32 + 2;
 /// Under `BROOD_GUI_GPU_TIMES=draws`, a stamp before each draw of a colour pass and one after
 /// its last, at most this many a frame: past it the rest of the frame's draws go untimed.
 const DRAW_QUERIES: u32 = 1024;
@@ -41,6 +42,9 @@ struct SceneStamps {
     /// stamp after the last is `draws_end`.
     draws: Vec<DrawStamp>,
     draws_end: Option<u32>,
+    /// The frame's environment passes (ADR-892, ADR-895), kept with its first scene's stamps:
+    /// they run once, ahead of every scene.
+    environment: Option<(u32, u32)>,
 }
 
 /// One draw of a colour pass as `BROOD_GUI_GPU_TIMES=draws` tells it: its mesh handle, its
@@ -264,6 +268,14 @@ impl SceneTimer {
         pair
     }
 
+    /// The stamps round the frame's environment passes (ADR-895), taken only on a frame that
+    /// makes a map.
+    pub(super) fn environment_stamps(&mut self) -> Option<(u32, u32)> {
+        let pair = self.take();
+        self.scene_entry(0).environment = pair;
+        pair
+    }
+
     /// The contact pass's timestamp writes: its start and end index into the query set.
     pub(super) fn compute_writes(&self, pair: (u32, u32)) -> wgpu::ComputePassTimestampWrites<'_> {
         wgpu::ComputePassTimestampWrites {
@@ -405,6 +417,7 @@ fn measure(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<SceneGp
         scene_us: stamps.iter().map(|scene| span(scene.colour)).sum(),
         contacts_us: stamps.iter().map(|scene| span(scene.contacts)).sum(),
         fibres_us: stamps.iter().map(|scene| span(scene.fibres)).sum(),
+        environment_us: stamps.iter().map(|scene| span(scene.environment)).sum(),
         scenes: timed as u32,
     })
 }
@@ -433,7 +446,16 @@ mod tests {
         assert_eq!(sample.shadow_us, 2.0);
         assert_eq!(sample.scene_us, 6.0 + 1.0);
         assert_eq!(sample.fibres_us, 0.0);
+        assert_eq!(sample.environment_us, 0.0);
         assert_eq!(sample.scenes, 2);
+        // a frame that made a map: its passes' span, apart from the scenes'
+        let made = [SceneStamps {
+            colour: Some((0, 1)),
+            environment: Some((2, 3)),
+            ..SceneStamps::default()
+        }];
+        let sample = measure(&made, &[0, 1_000, 1_000, 9_000], 1.0).expect("timed");
+        assert_eq!((sample.scene_us, sample.environment_us), (1.0, 8.0));
     }
 
     #[test]

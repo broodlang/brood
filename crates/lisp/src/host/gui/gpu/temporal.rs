@@ -34,6 +34,33 @@
 //! the bloom, the local exposure and the tone (ADR-860), which read what this pass writes into
 //! the scene's seen light, so the glow and the eye's adaptation see the settled picture.
 //!
+//! **Drawn smaller and rebuilt whole** (`:temporal {:scale s}`, ADR-901; Unreal's TSR, AMD's
+//! FSR 2). Under a scale below 1 every pass tied to the picture (the colour pass, the camera's
+//! depth view and what reads it, the fibres, the skin's scattering, the fog's froxels) runs at s
+//! of the picture's width and height, and `fs_upscale` in this pass's place writes the history
+//! and the seen light at the picture's own size, so the bloom, the local exposure and the finish
+//! pass run there after it. The jitter takes `jitter_phases(s)` Halton points (8 / s²), so every
+//! picture pixel has a sample land near it within the cycle. For each picture pixel the 3 × 3 of
+//! drawn pixels round where it falls gives this frame's guess at it (each sample weighed by a
+//! narrow Gaussian of its distance from the pixel's centre in picture pixels, `GUESS_SHARPNESS`,
+//! as Unreal's TAA weighs them, clamped to the 3 × 3's extremes) and how
+//! sure that guess is (the main lobe of Lanczos 2 by the same distances in picture pixels, summed:
+//! a sample landing on the pixel counts fully, one a pixel away not at all). The history, read at
+//! the picture's size by the dilated motion, is clamped to the 3 × 3's box by how sure the frame is
+//! (a box of drawn pixels none of which landed near this one does not know what it shows, a lash
+//! a picture pixel wide, and moving it does: then the clip is whole), and mixed with the guess by
+//! its sureness over the sureness the history has gathered (kept beside its distance, at most
+//! `UPSCALE_MOST_WEIGHT`), so a still picture settles on what samples landing on each pixel showed.
+//! The motion is the nearest surface's in any sample of the 3 × 3, and the history keeps each
+//! pixel's nearest sample's distance, so a surface a quarter shows is tested for having been there
+//! though one sample missed it; a disocclusion (its distance then not among the history's) empties
+//! what the history gathered. Where no sample of the 3 × 3 holds a surface there is nothing to
+//! test, and the history is held within the 3 × 3's extremes whatever the sureness, so what a
+//! moving surface left on the background goes (a line over the background lies in some quarter
+//! round it, so the extremes keep it). A history the clip pulls far loses part of what it gathered
+//! (the reactive term). Textures are read `log2 s` mip levels finer (`SceneU::temporal.w`), so a
+//! texture keeps the detail of the picture's size, not the drawn one's.
+//!
 //! The CPU painter draws none of it (frozen, ADR-818).
 
 use super::finish::light_texture;
@@ -44,6 +71,8 @@ use super::scenes::LIGHT_FORMAT;
 pub(super) const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The history's distances, one a pixel: full floats, compared to a few per cent.
 const HISTORY_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// … and drawn smaller (ADR-901), each distance with the sureness the history has gathered.
+const HISTORY_GATHERED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 /// How many frames the jitter takes to come round: Halton's first eight points in bases 2 and 3,
 /// as Unreal's TAA takes them; with `HISTORY_WEIGHT` 0.9 a pixel's result is about ten frames.
@@ -56,15 +85,29 @@ const CLIP_GAMMA: f32 = 1.0;
 /// farthest the history kept round where it was and still count as having been there.
 const DEPTH_SLACK: f32 = 0.03;
 
+/// The most sureness a pixel's history gathers drawn smaller (ADR-901): a sample landing on a
+/// picture pixel adds 1 and its neighbours less, so at scale 1 a pixel gathers about 1.15 a frame
+/// and keeps about the share `HISTORY_WEIGHT` does; at 0.5 about 0.29 a frame, about 35 frames of
+/// them, longer than the 32 the jitter takes to come round.
+pub(super) const UPSCALE_MOST_WEIGHT: f32 = 10.0;
+
+/// How sharply this frame's guess at a picture pixel favours the sample nearest it (ADR-901): its
+/// samples weighed by `exp(−k d²)`, d in picture pixels.
+const GUESS_SHARPNESS: f32 = 2.0;
+/// How far from a picture pixel's centre, in its pixels, a sample still counts toward how sure the
+/// frame is of it (ADR-901): Lanczos 2's main lobe stretched to this reach.
+const LANDING_REACH: f32 = 1.0;
+
 /// The least motion, in pixels, the resolve follows: under it a pixel is taken as still. About
 /// two and a half times the rasterizer's subpixel snapping (1/256 px), so its noise never moves a
 /// still picture's history; a surface moving this slowly (0.6 px a second at 60 frames) lags its
 /// history by under a tenth of a pixel, the history's weight keeping about nine frames of it.
 const MOTION_FLOOR: f32 = 0.01;
 
-/// The resolve's uniform: the picture's size and the jitter, then whether the history holds a
-/// frame and its weight.
-const UNIFORM_BYTES: u64 = 32;
+/// The resolve's uniform: the drawn picture's size and the jitter, then whether the history holds
+/// a frame and its weight, then the picture's own size and the drawn pixels a picture pixel spans.
+/// … and where each quarter of a drawn pixel's light lies in it (`quarter_places`).
+const UNIFORM_BYTES: u64 = 80;
 
 const TEMPORAL_BODY: &str = r#"
 // this frame's seen light (`fs_seen_weighted`): its samples, the fibres and the skin's spread
@@ -86,6 +129,12 @@ struct Temporal {
     size_jitter: vec4<f32>,
     // x 1 when the history holds a frame of this scene, y the history's weight
     settings: vec4<f32>,
+    // drawn smaller (`fs_upscale`, ADR-901): the picture's width and height, and the drawn
+    // pixels one of its pixels spans each way (the scale)
+    output: vec4<f32>,
+    // … and where the light of each quarter of a drawn pixel lies in it (`quarter_places`): top
+    // left and top right, bottom left and bottom right
+    quarters: array<vec4<f32>, 2>,
 };
 @group(0) @binding(7) var<uniform> temporal: Temporal;
 
@@ -125,8 +174,7 @@ fn from_ycocg(ycocg: vec3<f32>) -> vec3<f32> {
 
 // the history at `uv` by Catmull-Rom, its sixteen taps folded into five bilinear ones (the
 // corners' share dropped, Jimenez's), never below zero
-fn history_at(uv: vec2<f32>) -> vec4<f32> {
-    let size = temporal.size_jitter.xy;
+fn history_at(uv: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
     let position = uv * size;
     let centre = floor(position - vec2<f32>(0.5)) + vec2<f32>(0.5);
     let part = position - centre;
@@ -204,8 +252,13 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
     let own = textureLoad(velocity, pixel, 0);
     let now = compress(textureLoad(current, pixel, 0));
     let now_colour = vec4<f32>(to_ycocg(now.rgb), now.a);
-    // where it was: the nearest surface's motion, or the hair's where hair covers most of it
+    // where it was: the nearest surface's motion, or the hair's where hair covers most of it;
+    // with no surface in the 3 × 3, the pixel's own (the environment drawn where nothing is moves
+    // with the camera's turn, ADR-893; 0 where nothing at all is drawn)
     var motion = moved.xy;
+    if (nearest >= FAR) {
+        motion = own.xy;
+    }
     var previous_distance = moved.z;
     var test_depth = nearest < FAR;
     let fibre_at = vec2<i32>(min(vec2<u32>(pixel), textureDimensions(fibre_velocity) - vec2<u32>(1u)));
@@ -265,7 +318,7 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
         // clamped, 0.08, and her eyes as an accumulated still draws them)
         let box_low = min(max(mean - CLIP_GAMMA * deviation, lowest), now_colour);
         let box_high = max(min(mean + CLIP_GAMMA * deviation, highest), now_colour);
-        let then = compress(history_at(uv));
+        let then = compress(history_at(uv, temporal.size_jitter.xy));
         let then_colour = clamp(vec4<f32>(to_ycocg(then.rgb), then.a), box_low, box_high);
         let mixed = mix(now_colour, then_colour, keep);
         result = vec4<f32>(from_ycocg(mixed.rgb), mixed.a);
@@ -273,21 +326,217 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
     let light = expand(vec4<f32>(result.rgb, clamp(result.a, 0.0, 1.0)));
     return Resolved(light, own.w, light);
 }
+
+// Lanczos 2 at `x`: sinc(x) sinc(x / 2) within two, none past
+fn lanczos2(x: f32) -> f32 {
+    let distance = abs(x);
+    if (distance < 1e-4) {
+        return 1.0;
+    }
+    if (distance >= 2.0) {
+        return 0.0;
+    }
+    let angle = 3.14159265 * distance;
+    return 2.0 * sin(angle) * sin(0.5 * angle) / (angle * angle);
+}
+
+struct Upscaled {
+    @location(0) history: vec4<f32>,
+    // the distance now, and the sureness the history has gathered
+    @location(1) kept: vec2<f32>,
+    @location(2) seen: vec4<f32>,
+};
+
+// ADR-901: a picture pixel rebuilt from the smaller drawn picture's samples round it and its
+// history at the picture's size (the module's doc tells the whole of it)
+@fragment
+fn fs_upscale(@builtin(position) at: vec4<f32>) -> Upscaled {
+    let drawn_size = temporal.size_jitter.xy;
+    let shift = temporal.size_jitter.zw;
+    let output_size = temporal.output.xy;
+    let ratio = temporal.output.zw;
+    let size = vec2<i32>(drawn_size);
+    // this pixel's centre in the drawn picture, and the drawn pixel whose sample (at its centre
+    // less the jitter, unjittered) lies nearest it
+    let centre = at.xy * ratio;
+    let base = vec2<i32>(floor(centre + shift));
+    var first = vec4<f32>(0.0);
+    var second = vec4<f32>(0.0);
+    var lowest = vec4<f32>(FAR);
+    var highest = vec4<f32>(-FAR);
+    var guess = vec4<f32>(0.0);
+    var guess_weight = 0.0;
+    var sure = 0.0;
+    var surest = 0.0;
+    var nearest = FAR;
+    var moved = vec4<f32>(0.0);
+    for (var row = -1; row <= 1; row = row + 1) {
+        for (var column = -1; column <= 1; column = column + 1) {
+            let place = base + vec2<i32>(column, row);
+            let there = clamp(place, vec2<i32>(0), size - vec2<i32>(1));
+            // its four quarters' light; where they differ (an edge, a strand crossing it) each is
+            // a sample at its own place, where they agree one at the pixel's centre, where it was
+            // shaded
+            var quarters: array<vec4<f32>, 4>;
+            var quarter_low = vec4<f32>(FAR);
+            var quarter_high = vec4<f32>(-FAR);
+            for (var quarter = 0; quarter < 4; quarter = quarter + 1) {
+                let light = compress(textureLoad(current, there * 2 + vec2<i32>(quarter & 1, quarter >> 1u), 0));
+                let colour = vec4<f32>(to_ycocg(light.rgb), light.a);
+                quarters[quarter] = colour;
+                quarter_low = min(quarter_low, colour);
+                quarter_high = max(quarter_high, colour);
+            }
+            let spread = quarter_high - quarter_low;
+            let edge = smoothstep(0.002, 0.02, max(max(spread.x, spread.y), max(spread.z, spread.w)));
+            for (var quarter = 0; quarter < 4; quarter = quarter + 1) {
+                let colour = quarters[quarter];
+                first = first + colour;
+                second = second + colour * colour;
+                lowest = min(lowest, colour);
+                highest = max(highest, colour);
+                let corner = temporal.quarters[quarter >> 1u];
+                let inside = select(corner.xy, corner.zw, (quarter & 1) == 1);
+                // where its sample fell (unjittered) from this pixel's centre, in its pixels
+                let fell = vec2<f32>(place) + mix(vec2<f32>(0.5), inside, edge) - shift;
+                let apart = length((fell - centre) / ratio);
+                // the guess: the samples by a narrow Gaussian over the picture's pixels, the
+                // nearest ruling; its sureness: Lanczos 2's main lobe over them
+                let weight = exp(-GUESS_SHARPNESS * apart * apart) + 1e-12;
+                guess = guess + colour * weight;
+                guess_weight = guess_weight + weight;
+                let landed = select(0.0, lanczos2(apart / LANDING_REACH), apart < LANDING_REACH);
+                sure = sure + landed;
+                surest = max(surest, landed);
+            }
+            // the nearest surface in any of its samples: a quarter that shows a surface has it
+            // tested for having been there, though the first sample missed it
+            for (var sample = 0u; sample < textureNumSamples(velocity); sample = sample + 1u) {
+                let motion = textureLoad(velocity, there, i32(sample));
+                if (motion.w > 0.0 && motion.w < nearest) {
+                    nearest = motion.w;
+                    moved = motion;
+                }
+            }
+        }
+    }
+    let base_at = clamp(base, vec2<i32>(0), size - vec2<i32>(1));
+    let own = textureLoad(velocity, base_at, 0);
+    // the distance kept for the next frame's test: the nearest of its samples, as the 3 × 3 is
+    // searched, so a surface found there now is found where it was
+    var own_distance = 0.0;
+    for (var sample = 0u; sample < textureNumSamples(velocity); sample = sample + 1u) {
+        let distance = textureLoad(velocity, base_at, i32(sample)).w;
+        if (distance > 0.0 && (own_distance <= 0.0 || distance < own_distance)) {
+            own_distance = distance;
+        }
+    }
+    let now_colour = clamp(guess / guess_weight, lowest, highest);
+    // where it was, in drawn pixels as the colour pass writes it (`fs_resolve`'s reasons)
+    var motion = moved.xy;
+    if (nearest >= FAR) {
+        motion = own.xy;
+    }
+    var previous_distance = moved.z;
+    var test_depth = nearest < FAR;
+    let fibre_at = vec2<i32>(min(vec2<u32>(base_at), textureDimensions(fibre_velocity) - vec2<u32>(1u)));
+    let transmit_at = vec2<i32>(min(vec2<u32>(base_at), textureDimensions(fibre_transmit) - vec2<u32>(1u)));
+    let fibre_motion = textureLoad(fibre_velocity, fibre_at, 0);
+    if (1.0 - textureLoad(fibre_transmit, transmit_at, 0).r > 0.5 && fibre_motion.z > 1e-5) {
+        motion = fibre_motion.xy / fibre_motion.z;
+        test_depth = false;
+    }
+    if (dot(motion, motion) < MOTION_FLOOR * MOTION_FLOOR) {
+        motion = vec2<f32>(0.0);
+    }
+    // … in the picture's pixels, where the history is
+    let motion_here = motion / ratio;
+    let previous_at = at.xy - motion_here;
+    let uv = previous_at / output_size;
+    let output_pixels = vec2<i32>(output_size);
+    var keep = temporal.settings.x > 0.5;
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+        keep = false;
+    }
+    // whether it was there: its distance then among the history's round where it was
+    var gathered = 0.0;
+    if (keep) {
+        let corner = vec2<i32>(floor(previous_at - vec2<f32>(0.5)));
+        var near = FAR;
+        var far = 0.0;
+        for (var corner_index = 0; corner_index < 4; corner_index = corner_index + 1) {
+            let there = clamp(corner + vec2<i32>(corner_index & 1, corner_index >> 1u), vec2<i32>(0), output_pixels - vec2<i32>(1));
+            let kept = textureLoad(history_depth, there, 0);
+            let distance = select(kept.r, FAR, kept.r <= 0.0);
+            near = min(near, distance);
+            far = max(far, distance);
+            gathered = max(gathered, kept.g);
+        }
+        if (test_depth) {
+            let slack = DEPTH_SLACK * previous_distance;
+            if (previous_distance <= 0.0 || previous_distance < near - slack || previous_distance > far + slack) {
+                keep = false;
+            }
+        }
+    }
+    var result = now_colour;
+    var total = sure;
+    if (keep) {
+        let mean = first / 36.0;
+        let deviation = sqrt(max(second / 36.0 - mean * mean, vec4<f32>(0.0)));
+        let box_low = min(max(mean - CLIP_GAMMA * deviation, lowest), now_colour);
+        let box_high = max(min(mean + CLIP_GAMMA * deviation, highest), now_colour);
+        let then = compress(history_at(uv, output_size));
+        let then_colour = vec4<f32>(to_ycocg(then.rgb), then.a);
+        let clipped = clamp(then_colour, box_low, box_high);
+        // the clip by how sure the frame is here, whole where the picture moves
+        let clip = max(smoothstep(0.05, 0.5, surest), clamp(length(motion_here), 0.0, 1.0));
+        let partly = mix(then_colour, clipped, clip);
+        // and where no surface is drawn in the 3 × 3 (nothing there now to test for having been
+        // there by its distance: what a moving surface left behind it on the background), held
+        // within the 3 × 3's extremes whatever the sureness: a line a picture pixel wide over the
+        // background lies in some quarter round it, so the extremes keep it, and the background
+        // alone pulls a ghost to itself
+        let bare = select(0.0, 1.0, nearest >= FAR);
+        let used = mix(partly, clamp(partly, lowest, highest), bare);
+        // a history the clip pulls a box's width or more keeps none of what it gathered
+        let width = length(box_high - box_low) + 0.02;
+        let pulled = clip * smoothstep(0.25, 1.0, length(then_colour - clipped) / width);
+        let emptied = smoothstep(0.25, 1.0, length(partly - used) / width);
+        let held = gathered * (1.0 - max(pulled, emptied));
+        total = min(held + sure, UPSCALE_MOST_WEIGHT);
+        var share = 1.0;
+        if (total > 1e-4) {
+            share = clamp(sure / total, 0.0, 1.0);
+        }
+        result = mix(used, now_colour, share);
+    }
+    let light = expand(vec4<f32>(from_ycocg(result.rgb), clamp(result.a, 0.0, 1.0)));
+    return Upscaled(light, vec2<f32>(own_distance, total), light);
+}
 "#;
 
 /// The resolve's WGSL: its constants, then `TEMPORAL_BODY`.
 pub(super) fn temporal_source() -> String {
     format!(
-        "const CLIP_GAMMA: f32 = {CLIP_GAMMA:?};\nconst DEPTH_SLACK: f32 = {DEPTH_SLACK:?};\nconst MOTION_FLOOR: f32 = {MOTION_FLOOR:?};\n{TEMPORAL_BODY}"
+        "const CLIP_GAMMA: f32 = {CLIP_GAMMA:?};\nconst DEPTH_SLACK: f32 = {DEPTH_SLACK:?};\nconst MOTION_FLOOR: f32 = {MOTION_FLOOR:?};\nconst UPSCALE_MOST_WEIGHT: f32 = {UPSCALE_MOST_WEIGHT:?};\nconst GUESS_SHARPNESS: f32 = {GUESS_SHARPNESS:?};\nconst LANDING_REACH: f32 = {LANDING_REACH:?};\n{TEMPORAL_BODY}"
     )
 }
 
-/// Frame `frame` of a scene with `:temporal`: how far its picture is moved, in pixels (each axis
-/// −½ … ½, Halton's bases 2 and 3 from their first point, `JITTER_PHASES` of them round and
-/// round), and the offset its soft shadows' per-pixel noise is read at (Jimenez's step, as an
-/// accumulated still's round turns it, ADR-869, over 64 frames).
-pub(super) fn jitter(frame: u32) -> ([f32; 2], f32) {
-    let (step, _) = super::scenes::still_round(1 + frame % JITTER_PHASES);
+/// How many frames the jitter of a scene drawn at `scale` of its picture's size takes to come
+/// round (ADR-901): `JITTER_PHASES` over the square of the scale, so each picture pixel has as
+/// many samples land in it as at full size (8 at 1, 18 at ⅔, 32 at ½).
+pub(super) fn jitter_phases(scale: f32) -> u32 {
+    let scale = scale.clamp(0.25, 1.0);
+    ((JITTER_PHASES as f32 / (scale * scale)).round() as u32).max(JITTER_PHASES)
+}
+
+/// Frame `frame` of a scene with `:temporal`: how far its picture is moved, in its drawn pixels
+/// (each axis −½ … ½, Halton's bases 2 and 3 from their first point, `phases` of them round and
+/// round, `jitter_phases`), and the offset its soft shadows' per-pixel noise is read at (Jimenez's
+/// step, as an accumulated still's round turns it, ADR-869, over 64 frames).
+pub(super) fn jitter(frame: u32, phases: u32) -> ([f32; 2], f32) {
+    let (step, _) = super::scenes::still_round(1 + frame % phases.max(1));
     let (_, turn) = super::scenes::still_round(1 + frame % 64);
     (step, turn)
 }
@@ -320,6 +569,9 @@ pub(super) struct SceneMotion {
     pub(super) turn: f32,
     /// The ground-truth occlusion's pattern's turns this frame (`occlusion_turns`).
     pub(super) occlusion_turns: [f32; 2],
+    /// The mip levels its textures are read finer by (`SceneU::temporal.w`): `log2 s` drawn at
+    /// s of its picture's size (ADR-901), 0 at full size.
+    pub(super) texture_bias: f32,
 }
 
 impl SceneMotion {
@@ -364,12 +616,29 @@ pub(super) fn draw_motion_bytes(model: &[f32; 16], words: [u32; 4]) -> Vec<u8> {
         .collect()
 }
 
-/// A scene's temporal buffers (ADR-884), at its picture's size, made the first frame it has
-/// `:temporal` and dropped the first it has not: the motion target, the frame's own seen light,
-/// two histories and their distances (written in turn), the fibres' motion while it has
-/// `:fibres`, the uniforms, how many frames it has resolved, and what it drew last frame.
+/// Where, within a drawn pixel (0 … 1 each way, y down), the samples `fs_seen_weighted` lays in
+/// each quarter of it lie on average, top left, top right, bottom left, bottom right (ADR-901):
+/// the standard four's one each, the standard eight's two each; the middle for any other count,
+/// whose quarters are each the whole pixel's mean.
+pub(super) fn quarter_places(samples: u32) -> [[f32; 2]; 4] {
+    let sixteenths = |places: [[f32; 2]; 4]| places.map(|[x, y]| [x / 16.0, y / 16.0]);
+    match samples {
+        4 => sixteenths([[6.0, 2.0], [14.0, 6.0], [2.0, 10.0], [10.0, 14.0]]),
+        8 => sixteenths([[3.0, 5.0], [12.0, 3.0], [5.0, 12.0], [12.0, 12.0]]),
+        _ => [[0.5, 0.5]; 4],
+    }
+}
+
+/// A scene's temporal buffers (ADR-884), made the first frame it has `:temporal` and dropped the
+/// first it has not: at its drawn size the motion target, the frame's own seen light and the
+/// fibres' motion while it has `:fibres`; at its picture's size (the same but drawn smaller,
+/// ADR-901) two histories and their distances (written in turn); the uniforms, how many frames it
+/// has resolved, and what it drew last frame.
 pub(super) struct TemporalTarget {
+    /// The size it is drawn at.
     pub(super) size: (u32, u32),
+    /// The picture's size, the histories': `size` but under `:temporal {:scale s}` (ADR-901).
+    pub(super) output: (u32, u32),
     pub(super) velocity: wgpu::TextureView,
     pub(super) current: wgpu::TextureView,
     histories: [wgpu::TextureView; 2],
@@ -383,11 +652,18 @@ pub(super) struct TemporalTarget {
     /// Frames resolved, this one counted once the scene's pass is encoded (`begin_frame`).
     pub(super) frame: u32,
     pub(super) drawn: Option<DrawnFrame>,
+    /// Where each quarter of a drawn pixel's light lies in it (`quarter_places`), for `fs_upscale`.
+    quarters: [[f32; 2]; 4],
 }
 
 impl TemporalTarget {
-    pub(super) fn new(device: &wgpu::Device, size: (u32, u32), samples: u32) -> TemporalTarget {
-        let texture = |label: &str, format, samples| {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        size: (u32, u32),
+        output: (u32, u32),
+        samples: u32,
+    ) -> TemporalTarget {
+        let texture = |label: &str, format, samples, size: (u32, u32)| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -414,24 +690,46 @@ impl TemporalTarget {
                 mapped_at_creation: false,
             })
         };
+        let depth_format = if size == output {
+            HISTORY_DEPTH_FORMAT
+        } else {
+            HISTORY_GATHERED_FORMAT
+        };
         TemporalTarget {
             size,
-            velocity: texture("scene motion", VELOCITY_FORMAT, samples),
-            current: light_texture(device, "scene light this frame", size, 1),
+            output,
+            velocity: texture("scene motion", VELOCITY_FORMAT, samples, size),
+            // (drawn smaller, a texel a quarter of a drawn pixel, ADR-901: `fs_seen_weighted`)
+            current: light_texture(
+                device,
+                "scene light this frame",
+                if size == output {
+                    size
+                } else {
+                    (size.0 * 2, size.1 * 2)
+                },
+                1,
+            ),
             histories: [
-                light_texture(device, "scene history", size, 1),
-                light_texture(device, "scene history", size, 1),
+                light_texture(device, "scene history", output, 1),
+                light_texture(device, "scene history", output, 1),
             ],
             history_depths: [
-                texture("scene history distances", HISTORY_DEPTH_FORMAT, 1),
-                texture("scene history distances", HISTORY_DEPTH_FORMAT, 1),
+                texture("scene history distances", depth_format, 1, output),
+                texture("scene history distances", depth_format, 1, output),
             ],
             fibre_velocity: None,
             uniform: uniform("scene temporal"),
             seen_uniform: uniform("scene seen light this frame"),
             frame: 0,
             drawn: None,
+            quarters: quarter_places(samples),
         }
+    }
+
+    /// Whether it is drawn smaller than its picture (ADR-901): resolved by `fs_upscale`.
+    pub(super) fn upscaled(&self) -> bool {
+        self.size != self.output
     }
 
     /// The fibres' motion target, made the first frame the scene has `:fibres` and dropped the
@@ -445,10 +743,12 @@ impl TemporalTarget {
     }
 }
 
-/// The resolve's pipeline, its layout, and the stand-ins for a scene without `:fibres`.
+/// The resolve's pipelines (at the picture's size, and drawn smaller, ADR-901), their layout, and
+/// the stand-ins for a scene without `:fibres`.
 pub(super) struct TemporalPasses {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    upscale_pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     no_transmit: wgpu::TextureView,
     no_fibre_velocity: wgpu::TextureView,
@@ -510,31 +810,35 @@ impl TemporalPasses {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("scene temporal resolve"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_full"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_resolve"),
-                compilation_options: Default::default(),
-                targets: &[
-                    target(LIGHT_FORMAT),
-                    target(HISTORY_DEPTH_FORMAT),
-                    target(LIGHT_FORMAT),
-                ],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let resolve = |entry_point, depth_format| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("scene temporal resolve"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_full"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        target(LIGHT_FORMAT),
+                        target(depth_format),
+                        target(LIGHT_FORMAT),
+                    ],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = resolve("fs_resolve", HISTORY_DEPTH_FORMAT);
+        let upscale_pipeline = resolve("fs_upscale", HISTORY_GATHERED_FORMAT);
         // one texel each: transmittance 1 (f16 1.0), no motion
         let one_texel = |label: &str, format: wgpu::TextureFormat, bytes: &[u8]| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -575,6 +879,7 @@ impl TemporalPasses {
         TemporalPasses {
             layout,
             pipeline,
+            upscale_pipeline,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("scene history"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -593,7 +898,8 @@ impl TemporalPasses {
     /// Resolve frame `target.frame` (counted from 1) of a scene: its own seen light
     /// (`target.current`, already drawn) mixed into the history written last frame, into the
     /// other history, its distances, and `seen` (what the bloom, the local exposure and the finish
-    /// pass then read). `fibre_transmit` is the fibres' transmittance where the scene has them;
+    /// pass then read; at the picture's size, rebuilt by `fs_upscale` from a smaller drawn
+    /// picture, ADR-901). `fibre_transmit` is the fibres' transmittance where the scene has them;
     /// `shift` the frame's jitter (`SceneMotion::shift`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
@@ -618,6 +924,18 @@ impl TemporalPasses {
             HISTORY_WEIGHT,
             0.0,
             0.0,
+            target.output.0 as f32,
+            target.output.1 as f32,
+            target.size.0 as f32 / target.output.0.max(1) as f32,
+            target.size.1 as f32 / target.output.1.max(1) as f32,
+            target.quarters[0][0],
+            target.quarters[0][1],
+            target.quarters[1][0],
+            target.quarters[1][1],
+            target.quarters[2][0],
+            target.quarters[2][1],
+            target.quarters[3][0],
+            target.quarters[3][1],
         ];
         let bytes: Vec<u8> = words.iter().flat_map(|value| value.to_le_bytes()).collect();
         queue.write_buffer(&target.uniform, 0, &bytes);
@@ -672,7 +990,11 @@ impl TemporalPasses {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if target.upscaled() {
+            &self.upscale_pipeline
+        } else {
+            &self.pipeline
+        });
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -687,7 +1009,9 @@ mod tests {
         // ADR-884: eight phases, each axis within ±½, never the same twice, their mean near 0
         // (Halton's first eight in bases 2 and 3 average 0.0625 and −0.0278 less ½'s offset),
         // and frame n and n + 8 the same; the noise's turn comes round every 64
-        let steps: Vec<[f32; 2]> = (0..JITTER_PHASES).map(|frame| jitter(frame).0).collect();
+        let steps: Vec<[f32; 2]> = (0..JITTER_PHASES)
+            .map(|frame| jitter(frame, JITTER_PHASES).0)
+            .collect();
         for step in &steps {
             assert!(step[0].abs() <= 0.5 && step[1].abs() <= 0.5, "{step:?}");
         }
@@ -704,11 +1028,14 @@ mod tests {
             })
             .map(|total| total / JITTER_PHASES as f32);
         assert!(mean[0].abs() < 0.1 && mean[1].abs() < 0.1, "{mean:?}");
-        assert_eq!(jitter(3).0, jitter(3 + JITTER_PHASES).0);
-        assert_eq!(jitter(5).1, jitter(5 + 64).1);
-        assert_ne!(jitter(0).1, jitter(1).1);
+        assert_eq!(
+            jitter(3, JITTER_PHASES).0,
+            jitter(3 + JITTER_PHASES, JITTER_PHASES).0
+        );
+        assert_eq!(jitter(5, JITTER_PHASES).1, jitter(5 + 64, JITTER_PHASES).1);
+        assert_ne!(jitter(0, JITTER_PHASES).1, jitter(1, JITTER_PHASES).1);
         // the first frame is moved too: a frame of a temporal scene never takes round 0's none
-        assert_ne!(jitter(0).0, [0.0, 0.0]);
+        assert_ne!(jitter(0, JITTER_PHASES).0, [0.0, 0.0]);
     }
 
     #[test]
@@ -719,6 +1046,7 @@ mod tests {
             step: [0.25, -0.125],
             turn: 0.0,
             occlusion_turns: [0.0, 0.0],
+            texture_bias: 0.0,
         };
         assert_eq!(motion.shift(), [0.25, 0.125]);
         let bytes = draw_motion_bytes(&[1.0; 16], [1, 2, 3, 4]);
@@ -744,12 +1072,38 @@ mod tests {
             );
         }
         for (frame, turn) in turns.iter().enumerate() {
-            let (step, _) = super::jitter(frame as u32);
+            let (step, _) = super::jitter(frame as u32, JITTER_PHASES);
             assert!(
                 (turn[0] - (step[0] + 0.5)).abs() > 1e-3
                     || (turn[1] - (step[1] + 0.5)).abs() > 1e-3,
                 "frame {frame}: {turn:?} against {step:?}"
             );
+        }
+    }
+
+    #[test]
+    fn drawn_smaller_the_jitter_comes_round_over_more_phases_and_lands_in_every_picture_pixel() {
+        // ADR-901: 8 phases at full size, 18 at two thirds, 32 at a half; at a half every one of
+        // the four picture pixels a drawn pixel covers takes as many samples as the others, to
+        // one either way (Halton's points fill the square evenly), none missed
+        assert_eq!(jitter_phases(1.0), JITTER_PHASES);
+        assert_eq!(jitter_phases(2.0 / 3.0), 18);
+        assert_eq!(jitter_phases(0.5), 32);
+        let phases = jitter_phases(0.5);
+        let mut quarters = [0u32; 4];
+        for frame in 0..phases {
+            let (step, _) = jitter(frame, phases);
+            let column = usize::from(step[0] >= 0.0);
+            let row = usize::from(step[1] >= 0.0);
+            quarters[row * 2 + column] += 1;
+        }
+        assert!(
+            quarters.iter().all(|count| (7..=9).contains(count)),
+            "{quarters:?}"
+        );
+        // and the first phases are full size's: a scale near 1 moves the picture as before
+        for frame in 0..JITTER_PHASES {
+            assert_eq!(jitter(frame, phases).0, jitter(frame, JITTER_PHASES).0);
         }
     }
 }

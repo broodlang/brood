@@ -146,6 +146,343 @@ fn the_gtao_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
 }
 
 #[test]
+fn the_ssr_shader_validates_and_the_mesh_shader_reads_its_light_as_it_is_kept() {
+    // ADR-897: the copy of the seen light and its halvings, apart from the mesh shader's group 0;
+    // the colour pass reads the kept light at binding 15, two words a texel, level after level
+    // each half the one before as the passes lay them, and `SceneU` carries the last frame's
+    // camera and the key only with the camera's depth view and a frame kept
+    use super::ssr::{History, MAX_LEVELS, SCENE_WORDS, SSR_SRC, level_sizes, levels, light_bytes};
+    use crate::host::gui::mesh::Ssr;
+    validate_wgsl(SSR_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(
+        MESH_SRC.contains("@group(0) @binding(15) var<storage, read> ssr_light: array<vec2<u32>>;")
+    );
+    assert!(MESH_SRC.contains("size = max(size / 2u, vec2<u32>(1u));"));
+    assert!(SSR_SRC.contains("size = max(size / 2u, vec2<u32>(1u));"));
+    assert_eq!(levels((1920, 1080)), MAX_LEVELS);
+    assert_eq!(levels((64, 64)), 7);
+    assert_eq!(levels((5, 300)), 3);
+    assert_eq!(levels((1, 1)), 1);
+    assert_eq!(
+        level_sizes((10, 3)),
+        vec![(10, 3), (5, 1)],
+        "halved, floored, never below one"
+    );
+    assert_eq!(light_bytes((10, 3)), (30 + 5) * 8);
+    let ssr = Some(Ssr::default());
+    let history = History {
+        view_proj: std::array::from_fn(|index| index as f32),
+        size: (640, 360),
+        levels: 7,
+    };
+    let held = super::ssr::scene_words(ssr, true, Some(history));
+    assert_eq!(held.len(), SCENE_WORDS);
+    let float = |words: &[u32], at: usize| f32::from_bits(words[at]);
+    assert_eq!(float(&held, 5), 5.0, "the last frame's camera first");
+    assert_eq!(
+        [
+            float(&held, 16),
+            float(&held, 17),
+            float(&held, 18),
+            float(&held, 19)
+        ],
+        [0.4, 4.0, 32.0, 1.0]
+    );
+    assert_eq!(held[20..24], [640, 360, 7, 0]);
+    // the first frame: the key, nothing held (w 0, no march); without the view or the key: zeros
+    let first = super::ssr::scene_words(ssr, true, None);
+    assert_eq!([float(&first, 17), float(&first, 19)], [4.0, 0.0]);
+    assert!(
+        super::ssr::scene_words(ssr, false, Some(history))
+            .iter()
+            .all(|word| *word == 0)
+    );
+    assert!(
+        super::ssr::scene_words(None, true, Some(history))
+            .iter()
+            .all(|word| *word == 0)
+    );
+    // the scene's reflection blends the screen's light into the environment's read, under the
+    // same Fresnel and occlusion, never added beside it
+    let mixed = MESH_SRC
+        .find("reflected_light = mix(reflected_light, colour,")
+        .expect("the screen's light mixed in");
+    let added = MESH_SRC
+        .find("out = out + reflected_light * surrounding;")
+        .expect("the reflection added once");
+    assert!(mixed < added);
+}
+
+#[test]
+fn the_ssgi_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built() {
+    // ADR-898: the gather and its blur, apart from the mesh shader's group 0; the colour pass
+    // reads the grid at binding 16 at the scale the passes build it, the passes' uniform is the
+    // size the shader's struct is, the grid is made open, and `SceneU` turns the read on only
+    // with the camera's depth view and a last frame's light kept
+    use super::ssgi::{
+        GRID_SCALE, OPEN_TEXEL, SCENE_WORDS, SSGI_SRC, THICKNESS, UNIFORM_BYTES, grid_side,
+        scene_words, uniform,
+    };
+    use crate::host::gui::mesh::Ssgi;
+    validate_wgsl(SSGI_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(
+        MESH_SRC
+            .contains("@group(0) @binding(16) var<storage, read> ssgi_light: array<vec2<u32>>;")
+    );
+    assert!(MESH_SRC.contains(&format!("const SSGI_GRID_SCALE: i32 = {GRID_SCALE};")));
+    assert!(SSGI_SRC.contains(&format!("const GRID_SCALE: i32 = {GRID_SCALE};")));
+    assert_eq!(
+        (grid_side(256), grid_side(257), grid_side(1920)),
+        (128, 129, 960)
+    );
+    // (the half floats 0 0 0 1, as the passes' `packed` writes them: 1.0 is the half 0x3c00)
+    assert_eq!(
+        u32::from_le_bytes(OPEN_TEXEL[4..8].try_into().expect("four")),
+        0x3c00 << 16
+    );
+    let identity: [f32; 16] = std::array::from_fn(|index| if index % 5 == 0 { 1.0 } else { 0.0 });
+    let held = super::ssr::History {
+        view_proj: std::array::from_fn(|index| index as f32),
+        size: (640, 360),
+        levels: 7,
+    };
+    let bytes = uniform(&identity, 1.0, 512, &held, [0.25, 0.75]).expect("the identity's inverse");
+    assert_eq!(bytes.len() as u64, UNIFORM_BYTES);
+    let float = |at: usize| f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"));
+    let word = |at: usize| u32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"));
+    assert_eq!(float(32 + 5), 5.0, "the kept light's camera third");
+    assert_eq!(
+        [float(48), float(49), float(50), float(51)],
+        [1.0, 512.0, 256.0, THICKNESS]
+    );
+    assert_eq!([float(52), float(53)], [0.25, 0.75]);
+    assert_eq!([word(56), word(57), word(58)], [640, 360, 7]);
+    assert!(uniform(&[0.0; 16], 1.0, 256, &held, [0.0, 0.0]).is_none());
+    let ssgi = Some(Ssgi {
+        radius: 1.0,
+        strength: 0.75,
+    });
+    let on = scene_words(ssgi, true, true);
+    assert_eq!(on.len(), SCENE_WORDS);
+    assert_eq!([f32::from_bits(on[0]), f32::from_bits(on[1])], [0.75, 1.0]);
+    for off in [
+        scene_words(ssgi, true, false),
+        scene_words(ssgi, false, true),
+        scene_words(None, true, true),
+    ] {
+        assert!(off.iter().all(|word| *word == 0));
+    }
+    // the light found is added to the ambient's diffuse before the skin's scattered light is
+    // taken from it, and its occlusion replaces the screen-space one there, never multiplies it
+    let replaced = MESH_SRC
+        .find("ambient_left = mapped * open;")
+        .expect("the ambient left by the gather's own occlusion");
+    let added = MESH_SRC
+        .find("var out = base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);")
+        .expect("the light found added to the ambient's");
+    let scattered = MESH_SRC
+        .find("scattering = out;")
+        .expect("the scattered light");
+    assert!(replaced < added && added < scattered);
+}
+
+#[test]
+fn the_fog_shaders_validate_and_the_colour_pass_reads_the_grid_as_it_is_built() {
+    // ADR-900: the integration apart from the mesh shader, the light pass in it; both read the
+    // same uniform, the size `fog::uniform` packs; the colour pass reads the grid at binding 17;
+    // the grid's slices run from the eye to the far depth by one ratio; `SceneU` carries it only
+    // with the key, and every way a fragment is drawn goes through the fog
+    use super::fog::{
+        FogGrid, HISTORY_WEIGHT, NEAR, SCENE_WORDS, SLICES, UNIFORM_BYTES, jitter, plan,
+        scene_words, uniform,
+    };
+    use super::shaders::FOG_SRC;
+    use crate::host::gui::mesh::Fog;
+    validate_wgsl(FOG_SRC, wgpu::naga::valid::Capabilities::default());
+    assert!(MESH_SRC.contains("fn cs_fog_light("));
+    assert!(
+        MESH_SRC
+            .contains("@group(0) @binding(17) var<storage, read> fog_volume: array<vec4<f32>>;")
+    );
+    // (the one struct, from the one macro, in both modules)
+    let struct_of = |source: &str| {
+        let start = source.find("struct FogU {").expect("FogU");
+        source[start..start + source[start..].find("};").expect("its end")].to_string()
+    };
+    assert_eq!(struct_of(FOG_SRC), struct_of(MESH_SRC));
+    let module = wgpu::naga::front::wgsl::parse_str(FOG_SRC).expect("parses");
+    let fog_type = module
+        .types
+        .iter()
+        .find(|(_, ty)| ty.name.as_deref() == Some("FogU"))
+        .map(|(handle, _)| handle)
+        .expect("FogU");
+    let mut layouter = wgpu::naga::proc::Layouter::default();
+    layouter.update(module.to_ctx()).expect("lays out");
+    assert_eq!(u64::from(layouter[fog_type].size), UNIFORM_BYTES);
+    // a camera 1.6 m up looking along −z, 90° across, a 256 × 128 picture, its draws 12 m deep
+    let mut scene = scenes::bare_scene();
+    scene.w = 256.0;
+    scene.h = 128.0;
+    scene.eye = [0.0, 1.6, 0.0];
+    let focal = 1.0f32;
+    let (near, far) = (0.05f32, 100.0f32);
+    scene.view_proj = [
+        focal / 2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        focal,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        far / (near - far),
+        -1.0,
+        0.0,
+        -1.6 * focal,
+        near * far / (near - far),
+        0.0,
+    ];
+    assert_eq!(plan(&scene, None), None, "no grid without the key");
+    scene.fog = Some(Fog::default());
+    let grid = plan(&scene, Some([[-3.0, 0.0, -12.0], [3.0, 3.0, 0.0]])).expect("a grid");
+    assert_eq!((grid.columns, grid.rows, grid.slices), (32, 16, SLICES));
+    assert!(
+        grid.forward[..3]
+            .iter()
+            .zip([0.0, 0.0, -1.0])
+            .all(|(one, other)| (one - other).abs() < 1e-5),
+        "{:?}",
+        grid.forward
+    );
+    assert!(grid.forward[3].abs() < 1e-5, "depths from the eye");
+    assert!((grid.depths[2] - 12.0).abs() < 1e-3, "{:?}", grid.depths);
+    assert_eq!(grid.depths[1], NEAR);
+    assert!((grid.depths[3] - (12.0f32 / NEAR).ln()).abs() < 1e-5);
+    // (the first slice's far depth one step of the ratio past NEAR, the last's the far depth)
+    let depth_of = |place: f32| {
+        if place <= 1.0 {
+            place * grid.depths[0]
+        } else {
+            grid.depths[1] * (place / SLICES as f32 * grid.depths[3]).exp()
+        }
+    };
+    assert!((depth_of(1.0) - grid.depths[0]).abs() < 1e-6);
+    assert!((depth_of(SLICES as f32) - 12.0).abs() < 1e-3);
+    // a long picture's grid held to its most columns; far held to its range
+    scene.w = 4000.0;
+    let wide = plan(&scene, Some([[-3.0, 0.0, -900.0], [3.0, 3.0, 0.0]])).expect("a grid");
+    assert_eq!(wide.columns, super::fog::MOST_COLUMNS);
+    assert_eq!(wide.depths[2], super::fog::FARTHEST);
+    // `SceneU`: the way, the grid's size and 1, its depths; zeros without
+    let words = scene_words(Some(&grid));
+    assert_eq!(words.len(), SCENE_WORDS);
+    assert_eq!(words[4..8], [32, 16, SLICES, 1]);
+    assert_eq!(f32::from_bits(words[10]), grid.depths[2]);
+    assert!(scene_words(None).iter().all(|word| *word == 0));
+    // the passes' uniform: the medium after the depths, the jitter and the history's weight, and
+    // last frame's grid only with one
+    let fog = Fog {
+        density: 0.25,
+        albedo: [0.5, 0.6, 0.7],
+        anisotropy: 0.3,
+        height: 2.0,
+        falloff: 0.5,
+        emission: [1.0, 2.0, 3.0],
+    };
+    let float = |bytes: &[u8], at: usize| {
+        f32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"))
+    };
+    let word = |bytes: &[u8], at: usize| {
+        u32::from_le_bytes(bytes[at * 4..at * 4 + 4].try_into().expect("four"))
+    };
+    let alone = uniform(fog, &grid, jitter(None), None);
+    assert_eq!(alone.len() as u64, UNIFORM_BYTES);
+    assert_eq!(
+        [
+            word(&alone, 20),
+            word(&alone, 21),
+            word(&alone, 22),
+            word(&alone, 23)
+        ],
+        [32, 16, SLICES, 0]
+    );
+    assert_eq!(
+        (28..40).map(|at| float(&alone, at)).collect::<Vec<_>>(),
+        [0.25, 0.3, 2.0, 0.5, 0.5, 0.6, 0.7, 0.0, 1.0, 2.0, 3.0, 0.0]
+    );
+    assert_eq!(
+        (40..44).map(|at| float(&alone, at)).collect::<Vec<_>>(),
+        [0.5, 0.5, 0.5, 1.0]
+    );
+    assert!((44..68).all(|at| float(&alone, at) == 0.0));
+    let before = FogGrid {
+        view_proj: [3.0; 16],
+        ..grid
+    };
+    let kept = uniform(fog, &grid, jitter(Some([0.25, 0.5])), Some(&before));
+    assert_eq!(word(&kept, 23), 1);
+    assert_eq!(
+        (40..44).map(|at| float(&kept, at)).collect::<Vec<_>>(),
+        [0.5, 0.75, 0.25, HISTORY_WEIGHT]
+    );
+    assert_eq!(float(&kept, 44), 3.0, "last frame's camera");
+    // every way a fragment is drawn goes through the fog: a lit surface (a hair, a fibre, a
+    // pane), an unlit one, the skin's scattered light, the environment's backdrop
+    assert_eq!(
+        MESH_SRC.matches("fog_before_point(fragment.world)").count(),
+        2
+    );
+    assert!(MESH_SRC.contains("    fog_through = air.a;\n    lit = fogged(lit, air);"));
+    assert!(
+        MESH_SRC.contains(
+            "exposed(diffuse_alone * alpha + reflected) * air.a + exposed(air.rgb) * alpha"
+        )
+    );
+    assert!(MESH_SRC.contains("exposed(scattering) * fog_through"));
+    assert!(MESH_SRC.contains("fogged(light, fog_before(pixel / scene.picture.xy, 1e30))"));
+    // (the fog read before a see-through draw is mixed toward what lies behind it, which is
+    // fogged already)
+    let fogged = MESH_SRC
+        .find("    lit = fogged(lit, air);")
+        .expect("the fog");
+    let mixed = MESH_SRC
+        .find("lit = mix(lit, behind, see_through);")
+        .expect("the mix");
+    assert!(fogged < mixed);
+}
+
+#[test]
+fn the_area_lights_fit_is_the_papers_and_the_mesh_shader_reads_it_as_it_is_laid_out() {
+    // ADR-896: the colour pass reads the fit at binding 14, 64 entries a side, the two tables one
+    // after the other, the roughness across; every emitter it reflects and every shaped light's
+    // diffuse go through the fit's polygon integral, and ADR-795's box lobe is gone from the GPU
+    use super::area_lights::{SIDE, TABLE, TABLE_BYTES, entry};
+    assert!(
+        MESH_SRC.contains("@group(0) @binding(14) var<storage, read> ltc_table: array<vec4<f32>>;")
+    );
+    assert!(MESH_SRC.contains(&format!("const LTC_SIDE: u32 = {SIDE}u;")));
+    assert_eq!(TABLE.len() as u64, TABLE_BYTES);
+    // (the authors' numbers, as `fit/results/ltc.js` prints them: the smoothest lobe head on is a
+    // cosine squashed flat; the roughest head on the cosine itself, scaled; the magnitude of the
+    // roughest lobe head on and its Fresnel share at roughness ½ grazing)
+    assert_eq!(entry(0, 0, 0), [1.0, 0.0, 0.0, 2e-05]);
+    assert_eq!(entry(0, SIDE - 1, 0)[..3], [1.0, 0.0, 0.0]);
+    assert_eq!(entry(1, SIDE - 1, 0)[0], 0.306974);
+    assert_eq!(entry(1, 32, SIDE - 1)[..2], [0.932982, 0.186807]);
+    assert_eq!(entry(0, 32, 40), [0.463726, -0.216704, 0.553422, 0.241616]);
+    assert!(!MESH_SRC.contains("emitter_coverage("));
+    assert!(MESH_SRC.contains(
+        "var covered = ltc_integral(emitter_polygon(emitter, world), world, across, beside, normal, inverse);"
+    ));
+    assert!(MESH_SRC.contains(
+        "area = area_light(slot, to_light, world, diffuse_normal, needs_way, spread_out);"
+    ));
+}
+
+#[test]
 fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_is_built() {
     // ADR-892: the chain, prefilter and projection passes, apart from the mesh shader's group 0;
     // the colour pass reads the buffer at binding 13 with the passes' level count, header and
@@ -200,22 +537,30 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     // every reflection reads it, and only through the ambient the fragment stands in, so the
     // probes still stand in for it inside their reach
     assert_eq!(MESH_SRC.matches("ambient_radiance(here, ").count(), 1);
-    assert!(
-        MESH_SRC.contains(
-            "out = out + ambient_radiance(here, reflected, lobe, roughness) * surrounding;"
-        )
-    );
+    assert!(MESH_SRC.contains(
+        "var reflected_light = ambient_radiance(here, reflected, lobe, roughness, reflection_turn) * reflection_open;"
+    ));
+    // (the screen's own light, ADR-897, may stand in for it; either goes out by the same terms)
+    assert!(MESH_SRC.contains("out = out + reflected_light * surrounding;"));
     assert!(MESH_SRC.contains(
         "    if (here.environment) {
-        return environment_radiance(direction, roughness);"
+        return environment_radiance(direction, footprint_roughness(roughness, turn));"
     ));
     assert!(MESH_SRC.contains("    // (inside the probes' reach they stand in for the environment too, its reflections as well)
     out.environment = false;"));
     assert!(MESH_SRC.contains("return sh_irradiance(here.sh, environment_way(normal));"));
     // the uniform: its intensity, the turn's cosine and sine, 1; its size. Zeros without
+    // (the backdrop's twenty words follow them, ADR-893)
     let mut scene = scenes::bare_scene();
     let none = scenes::scene_words_for_tests(&scene, None);
-    assert!(none[none.len() - 8..].iter().all(|word| *word == 0));
+    // (counted back from the screen reflections' 24 words, ADR-897, the screen-space global
+    // illumination's four, ADR-898, and the fog's twelve that end the uniform, ADR-900)
+    let ssr_words = 24 + super::ssgi::SCENE_WORDS + super::fog::SCENE_WORDS;
+    assert!(
+        none[none.len() - ssr_words - 28..]
+            .iter()
+            .all(|word| *word == 0)
+    );
     scene.environment = Some(crate::host::gui::mesh::Environment {
         width: 16,
         height: 8,
@@ -223,14 +568,78 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
         digest: [0; 32],
         intensity: 2.0,
         rotation: std::f32::consts::FRAC_PI_2,
+        background: None,
     });
     let words = scenes::scene_words_for_tests(&scene, None);
-    let tail = &words[words.len() - 8..];
+    let tail = &words[words.len() - ssr_words - 28..words.len() - ssr_words - 20];
     let floats: Vec<f32> = tail[..4].iter().map(|word| f32::from_bits(*word)).collect();
     assert_eq!(floats[0], 2.0);
     assert!(floats[1].abs() < 1e-6 && (floats[2] - 1.0).abs() < 1e-6);
     assert_eq!(floats[3], 1.0);
     assert_eq!(tail[4..], [16, 8, 0, 0]);
+    // ADR-893: drawn where nothing is, the camera's inverse (unjittered at round 0) and the
+    // roughness, 1; not drawn, or a camera with no inverse, zeros
+    assert!(
+        words[words.len() - ssr_words - 20..words.len() - ssr_words]
+            .iter()
+            .all(|word| *word == 0)
+    );
+    if let Some(environment) = scene.environment.as_mut() {
+        environment.background = Some(0.4);
+    }
+    let camera = [
+        2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, 0.0, 0.0, -0.2, 0.0,
+    ];
+    let singular = scenes::scene_words_for_tests(&scene, None);
+    assert!(
+        singular[singular.len() - ssr_words - 20..singular.len() - ssr_words]
+            .iter()
+            .all(|word| *word == 0)
+    );
+    assert!(!super::environment::draws_backdrop(&scene));
+    scene.view_proj = camera;
+    assert!(super::environment::draws_backdrop(&scene));
+    let drawn = scenes::scene_words_for_tests(&scene, None);
+    let backdrop: Vec<f32> = drawn[drawn.len() - ssr_words - 20..drawn.len() - ssr_words]
+        .iter()
+        .map(|word| f32::from_bits(*word))
+        .collect();
+    let inverse = super::subsurface::inverse(&camera).expect("an inverse");
+    assert_eq!(backdrop[..16], inverse);
+    assert_eq!(backdrop[16..], [0.4, 1.0, 0.0, 0.0]);
+    // drawn by its own pass, before the colour pass, which then loads it
+    assert!(
+        MESH_SRC.contains("out.near = scene.environment_unproject * vec4<f32>(corner, 0.0, 1.0);")
+    );
+    // (seen through the fog's whole grid, ADR-900: as it was without `:fog`)
+    assert!(
+        MESH_SRC.contains(
+            "let light = exposed(environment_radiance(way, scene.environment_backdrop.x));"
+        )
+    );
+    assert!(MESH_SRC.contains(
+        "return vec4<f32>(fogged(light, fog_before(pixel / scene.picture.xy, 1e30)), 1.0);"
+    ));
+}
+
+#[test]
+fn the_cascades_are_picked_in_the_shader_as_the_plan_fits_them() {
+    // ADR-899: the margin and the band the plan fits each cascade's map to are the ones the
+    // shader picks and blends by, and every reader of a light's map goes through the pick
+    use crate::host::gui::mesh::{CASCADE_BAND, CASCADE_MARGIN_TEXELS};
+    assert!(MESH_SRC.contains(&format!(
+        "const CASCADE_MARGIN: f32 = {CASCADE_MARGIN_TEXELS:.1};"
+    )));
+    assert!(MESH_SRC.contains(&format!("const CASCADE_BAND: f32 = {CASCADE_BAND:.1};")));
+    assert!(MESH_SRC.contains("return cascade_pick(light, world).view;"));
+    assert!(MESH_SRC.contains("let pick = cascade_pick(light, world);"));
+    // (no reader finds a light's view by its first one and a cube's face alone any more)
+    assert_eq!(
+        MESH_SRC
+            .matches("cube_face(world - light.position.xyz)")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -797,8 +1206,9 @@ fn the_mesh_shader_validates() {
     assert!(MESH_SRC.contains(
         "seen.iris_normal = safe_normalize(axis - slope * (right * across + up * above));"
     ));
+    // (`light_way`: the light's direction, a shaped light's on the whole, ADR-896)
     assert!(MESH_SRC.contains(
-        "falling = ratio * to_light + (sqrt(inside) - ratio * cosine) * under_cornea.xyz;"
+        "falling = ratio * light_way + (sqrt(inside) - ratio * cosine) * under_cornea.xyz;"
     ));
     assert!(MESH_SRC.contains("let_in = 1.0 - fresnel(head_on * head_on, cosine);"));
     // its clear shell is cut out of the picture and of the shadow maps, as a cutout's is
@@ -1283,9 +1693,13 @@ fn surroundings_ride_in_the_sheen_slot_of_a_surface_that_is_not_hair() {
         MESH_SRC
             .contains("fn bounced_occlusion(visibility: f32, albedo: vec3<f32>) -> vec3<f32> {")
     );
-    assert!(
-        MESH_SRC.contains("let not_hair = draw.flags.x != 4u && draw.flags.x != 5u;\n    if (not_hair && draw.sheen.w > 0.5) {")
-    );
+    // (and under the screen-space global illumination, ADR-898, they give back the map's share)
+    assert!(MESH_SRC.contains(
+        "} else if (not_hair && draw.sheen.w > 0.5) {\n        ambient_left = bounced_occlusion(occlusion, draw.sheen.rgb);"
+    ));
+    assert!(MESH_SRC.contains(
+        "        if (draw.sheen.w > 0.5) {\n            mapped = bounced_occlusion(occlusion_of_map, draw.sheen.rgb);"
+    ));
 }
 
 #[test]
@@ -1514,9 +1928,9 @@ fn a_stretched_knits_cover_rides_in_the_clamp_slots() {
     assert_eq!(read(368), 0.0, "a knit keeps to no clamp planes");
     assert!(MESH_SRC.contains("alpha = alpha * knit_alpha(fragment);"));
     assert!(MESH_SRC.contains("return 1.0 - pow(1.0 - cover, max(knit.y, 1.0));"));
-    assert!(
-        MESH_SRC.contains("textureSample(detail_texture, texture_sampler, detail_uv(fragment))")
-    );
+    assert!(MESH_SRC.contains(
+        "textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w)"
+    ));
 }
 
 #[test]
@@ -1691,8 +2105,8 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         .find(|member| member.name.as_deref() == Some("temporal"))
         .map(|member| member.offset)
         .expect("SceneU::temporal");
-    // only the `:keep-off` capsules (ADR-890) and the environment's two vec4s (ADR-892) follow it,
-    // to the struct's end
+    // only the `:keep-off` capsules (ADR-890), the environment's two vec4s (ADR-892) and its
+    // backdrop's matrix and vec4 (ADR-893) follow it, to the struct's end
     let keep_off_at = scene_members
         .iter()
         .find(|member| member.name.as_deref() == Some("keep_off_count"))
@@ -1713,10 +2127,54 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         environment_at as usize,
         "SceneU's environment follows its keep-off capsules"
     );
+    // … and the backdrop's camera inverse and settings (ADR-893) end it
+    let unproject_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("environment_unproject"))
+        .map(|member| member.offset)
+        .expect("SceneU::environment_unproject");
     assert_eq!(
         environment_at as usize + 32,
+        unproject_at as usize,
+        "SceneU's backdrop follows its environment"
+    );
+    // … then the screen reflections' last camera and settings (ADR-897) end it
+    let ssr_previous_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("ssr_previous"))
+        .map(|member| member.offset)
+        .expect("SceneU::ssr_previous");
+    assert_eq!(
+        unproject_at as usize + 80,
+        ssr_previous_at as usize,
+        "SceneU's screen reflections follow its backdrop"
+    );
+    // … then the screen-space global illumination's settings (ADR-898) end it
+    let ssgi_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("ssgi"))
+        .map(|member| member.offset)
+        .expect("SceneU::ssgi");
+    assert_eq!(
+        ssr_previous_at as usize + 64 + 16 + 16,
+        ssgi_at as usize,
+        "SceneU's screen-space global illumination follows its screen reflections"
+    );
+    // … then the fog's grid (ADR-900) ends it
+    let fog_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("fog_forward"))
+        .map(|member| member.offset)
+        .expect("SceneU::fog_forward");
+    assert_eq!(
+        ssgi_at as usize + 16,
+        fog_at as usize,
+        "SceneU's fog follows its screen-space global illumination"
+    );
+    assert_eq!(
+        fog_at as usize + super::fog::SCENE_WORDS * 4,
         *span as usize,
-        "SceneU ends in its environment"
+        "SceneU ends in its fog"
     );
     // a temporal scene's words, up to its capsules, end in last frame's camera, its eye and
     // the jitter in pixels down
@@ -1730,6 +2188,7 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         step: [0.25, 0.125],
         turn: 7.0,
         occlusion_turns: [0.0, 0.0],
+        texture_bias: -1.0,
     };
     let words = scenes::scene_words_for_tests(&scene, Some(&motion));
     let last: Vec<f32> = words[temporal_end - 24..temporal_end]
@@ -1738,7 +2197,8 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         .collect();
     assert_eq!(last[..16], [2.0; 16]);
     assert_eq!(last[16..20], [1.0, 2.0, 3.0, 1.0]);
-    assert_eq!(last[20..24], [0.25, -0.125, 1.0, 0.0]);
+    // (and the mip levels its textures are read finer by, drawn smaller, ADR-901)
+    assert_eq!(last[20..24], [0.25, -0.125, 1.0, -1.0]);
     let still = scenes::scene_words_for_tests(&scene, None);
     assert!(
         still[temporal_end - 24..temporal_end]
