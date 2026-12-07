@@ -244,6 +244,7 @@ fn fast_link_cold_outcome(
         base: call.stage_base,
         nslots: call.nslots,
         argc: call.argc,
+        rest: None,
         native_depth: call.native_depth,
         unwind: call.unwind,
     };

@@ -3852,3 +3852,17 @@ blocked their workers until the suspend latch fired. A `try` body is where a rec
 so its walk is strict (`try_bodies_may_receive`): what it cannot see through keeps the arm on the
 VM. 0/40 after. Also listed `LAST_ENVIRONMENT` (ADR-892's texel cache) in `process_wide_statics`,
 which reddened the suite from `0fad6598d`.
+
+2026-12-07. **Native code links straight to a `&` rest callee.** A call from native code to a
+function with a rest parameter took `jit_dispatch_call`'s slow path — `vm_apply`, a fresh
+`vm_run_bc`, `jit_tier` — only to reach the callee's own native code (`error`'s arm was native
+all along: the `(try (error …))` crossing above). The link now builds that frame itself: the
+arguments past the fixed ones folded into the rest list, as `push_frame` does
+(`CompiledArm::frame_links_from_args`; an omitted optional with a real default still takes the
+slow path), and a re-run after a deopt with no checkpoint unfolds the list back into the
+arguments (`NestedFrame::rest`). A native loop calling a two-shape rest function: −41%
+instructions (~700 a call). `raise` −2%: what is left of a raise is its map and string work, not
+the crossing. `crates/cli/tests/jit_rest_link.rs` compares the VM and native answers over the
+shapes (empty rest, many, an omitted optional beside the rest, captures, a raise, a deopt before
+any checkpoint) and from sixteen processes; reading the re-run's arguments as a fixed frame's,
+or leaving the rest slot unwritten, reddens it.
