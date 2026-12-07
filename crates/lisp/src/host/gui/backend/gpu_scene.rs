@@ -64,6 +64,7 @@ fn scene() -> Scene {
         probes: None,
         environment: None,
         exposure: 1.0,
+        physical_camera: None,
         local_exposure: None,
         bloom: None,
         show: 0,
@@ -9126,4 +9127,109 @@ fn motion_blur_cost_on_the_gpu() {
         }
         eprintln!("MOTION BLUR COST {name}: {}", report.join("; "));
     }
+}
+
+/// ADR-904: a grey card of radiance `radiance` (unlit) filling a `side`-pixel picture from above,
+/// through `camera` at `:exposure` `exposure`.
+fn metered_card(
+    side: u32,
+    radiance: f32,
+    camera: Option<crate::host::gui::mesh::PhysicalCamera>,
+    exposure: f32,
+) -> Scene {
+    let mut scene = from_above(side);
+    scene.background = [0.0, 0.0, 0.0, 1.0];
+    scene.exposure = exposure;
+    scene.physical_camera = camera;
+    scene.draws = vec![flat_draw(
+        1,
+        unlit_material([radiance, radiance, radiance, 1.0], false),
+        0.0,
+    )];
+    scene
+}
+
+#[test]
+fn a_physical_camera_exposes_by_its_ev100_on_the_gpu_and_in_the_path_tracer() {
+    // ADR-904: a card of known radiance seen through a physical camera is shown at that radiance
+    // times 1 / (1.2 × 2^EV100), EV100 = log₂(N² / t × 100 / ISO): the byte within one of the
+    // curve's and the EV100 read back from it within 0.03 stops, from f/1.4 at 1/30 s and ISO
+    // 1600 to a sunny f/16 at 1/1000 s and ISO 100 (a card of 92 000 nits). An explicit
+    // `:exposure` still scales the light (by 2 here, the byte that of twice the light). The path
+    // tracer shows the same byte.
+    use crate::host::gui::mesh::PhysicalCamera;
+    let side = 32u32;
+    let card = Arc::new(square(1.0, 4.0));
+    let cameras = [
+        (100.0, 1.0 / 60.0, 2.8),
+        (400.0, 1.0 / 125.0, 8.0),
+        (1600.0, 1.0 / 30.0, 1.4),
+        (100.0, 1.0 / 1000.0, 16.0),
+    ]
+    .map(|(iso, shutter, aperture)| PhysicalCamera {
+        iso,
+        shutter,
+        aperture,
+        frame_rate: 30.0,
+    });
+    // (each card shown at an exposed light of 0.3, about a stop over middle grey; the last pair
+    // the first camera with `:exposure 2`)
+    let formula = |camera: &PhysicalCamera| {
+        let ev100 =
+            (camera.aperture * camera.aperture / camera.shutter * 100.0 / camera.iso).log2();
+        1.0 / (1.2 * ev100.exp2())
+    };
+    let mut cases: Vec<(PhysicalCamera, f32, f32)> = cameras
+        .iter()
+        .map(|camera| (*camera, 0.3 / formula(camera), 1.0))
+        .collect();
+    cases.push((cameras[0], 0.3 / formula(&cameras[0]), 2.0));
+    let scenes: Vec<Scene> = cases
+        .iter()
+        .map(|(camera, radiance, exposure)| metered_card(side, *radiance, Some(*camera), *exposure))
+        .collect();
+    let middle = ((side / 2 * side + side / 2) * 3) as usize;
+    let mut failures = Vec::new();
+    // the path tracer's byte for each case
+    for ((camera, radiance, exposure), scene) in cases.iter().zip(&scenes) {
+        let wanted = shown_grey(radiance * exposure * formula(camera));
+        let traced = crate::host::gui::pathtrace::render(
+            scene,
+            &|handle| (handle == 1).then(|| card.clone()),
+            &|_| None,
+            1,
+            crate::host::gui::pathtrace::Settings {
+                seed: 1,
+                max_bounces: 0,
+                threads: 1,
+            },
+        )
+        .expect("an invertible camera")
+        .1;
+        let byte = i32::from(traced[((side / 2 * side + side / 2) * 4) as usize + 1]);
+        eprintln!("path tracer: {camera:?} × {exposure}: {byte}, the formula's {wanted}");
+        if (byte - wanted).abs() > 1 {
+            failures.push(format!(
+                "path tracer: {camera:?} × {exposure}: {byte}, not the formula's {wanted}"
+            ));
+        }
+    }
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &card)], &scenes) {
+        for ((camera, radiance, exposure), pixels) in cases.iter().zip(&pictures) {
+            let byte = i32::from(pixels[middle + 1]);
+            let wanted = shown_grey(radiance * exposure * formula(camera));
+            // (the EV100 the picture was exposed at, `:exposure` taking its stops off)
+            let measured_ev100 = (radiance / (1.2 * grey_light(byte))).log2();
+            let ev100 = camera.ev100() - exposure.log2();
+            eprintln!(
+                "{name}: {camera:?} × {exposure}: byte {byte} (the formula's {wanted}), EV100 {measured_ev100:.3} read back, {ev100:.3} given"
+            );
+            if (byte - wanted).abs() > 1 || (measured_ev100 - ev100).abs() > 0.03 {
+                failures.push(format!(
+                    "{name}: {camera:?} × {exposure}: byte {byte} (wanted {wanted}), EV100 {measured_ev100:.3} (wanted {ev100:.3})"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

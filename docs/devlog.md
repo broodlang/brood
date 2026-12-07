@@ -4048,6 +4048,20 @@ of the document in 81 of 192 runs: a real race, `handoff.md` item 3. The smoke (
 headless boot, the full suite) passed at `47585e90`; 15 full bedit runs at the old pin passed too,
 so the flake needs load to show.
 
+2026-12-07. **Physical exposure (ADR-904).** `:physical-camera {:iso n :shutter t :aperture f
+:frame-rate r}` (`true`: ISO 100, 1/60 s, f/2.8, 30 frames a second) exposes the light by EV100 =
+log₂(f² / t × 100 / ISO), 1 / (1.2 × 2^EV100) after Lagarde and de Rousiers, times `:exposure`,
+which keeps meaning a scale on the light (`Scene::light_exposure`, read by the colour pass's
+uniform, SSR's kept light and the path tracer's toning). Named so because `:camera` is the
+view-projection. The aperture is `:depth-of-field`'s and the shutter `:motion-blur`'s share (t × r),
+whichever key gives it; both giving different values, or a shutter longer than a frame under the
+blur, is refused. A card through four cameras from f/1.4 1/30 s ISO 1600 to a sunny f/16 1/1000 s
+ISO 100 shows the formula's byte on the RTX 5060 and Intel RPL-S and in the path tracer, the EV100
+read back within 0.005 stops. The shutter hand-over's first guard passed sabotaged (its case was
+the default share); now it is not. No cost on the card. Ran: the two tests, three guards sabotaged,
+CI's renderer step in its two halves, clippy on the lib with `gui-gpu`, `make check-desktop`,
+`scripts/banned-names.sh`. Not run: the full suites (CI).
+
 2026-12-07. **GC stress collects in native code; ADR-836/837 marked implemented.** Under
 `BROOD_GC_STRESS` the byte trigger was off (a pinned floor), and native code has no VM safepoint,
 so stress never collected inside a loop running natively: KI-420's red was that gap. Stress now
