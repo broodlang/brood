@@ -5947,8 +5947,6 @@ pub(super) fn bare_scene() -> Scene {
         view_proj: [0.0; 16],
         eye: [0.0; 3],
         lights: Vec::new(),
-        sky: [0.0; 3],
-        ground: [0.0; 3],
         ambient_sh: None,
         probes: None,
         environment: None,
@@ -6117,11 +6115,6 @@ fn scene_words(
             None => words.extend_from_slice(&[0; 20]),
         }
     }
-    floats(&mut words, &[scene.sky[0], scene.sky[1], scene.sky[2], 0.0]);
-    floats(
-        &mut words,
-        &[scene.ground[0], scene.ground[1], scene.ground[2], 0.0],
-    );
     floats(
         &mut words,
         &[
@@ -6188,7 +6181,7 @@ fn scene_words(
             shadows.casters.map_or(0.0, |view| (view + 1) as f32),
         ],
     );
-    // the picture's size in pixels, for a strand's pixel width (`mesh::strand_vertex`)
+    // the picture's size in pixels, for a strand's pixel width (the shader's `strand_vertex`)
     // … and how many emitters follow
     let (width, height) = scene.pixel_size();
     floats(

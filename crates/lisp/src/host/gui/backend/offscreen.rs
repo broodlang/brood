@@ -484,7 +484,6 @@ impl Painter {
                     #[cfg(feature = "gui-gpu")]
                     if let Some(gpu) = &mut window.gpu {
                         gpu.upload_texture(tex, &rgba, w, h, filter);
-                        window.renderer.forget_scene_pictures();
                         window.owe_paint();
                         return;
                     }
@@ -492,7 +491,6 @@ impl Painter {
                         .renderer
                         .textures
                         .insert(tex, CpuTexture::new(w, h, rgba, filter));
-                    window.renderer.forget_scene_pictures();
                 }
             }
             Request::TextureFree { id, tex } => {
@@ -502,7 +500,6 @@ impl Painter {
                         gpu.free_texture(tex);
                     }
                     window.renderer.textures.remove(&tex);
-                    window.renderer.forget_scene_pictures();
                     window.owe_paint();
                 }
             }
@@ -512,8 +509,8 @@ impl Painter {
                     if let Some(gpu) = &mut window.gpu {
                         gpu.upload_mesh(handle, &mesh);
                     }
-                    window.renderer.meshes.insert(handle, mesh);
-                    window.renderer.forget_scene_pictures();
+                    #[cfg(not(feature = "gui-gpu"))]
+                    let _ = (handle, mesh);
                     window.owe_paint();
                 }
             }
@@ -523,8 +520,8 @@ impl Painter {
                     if let Some(gpu) = &mut window.gpu {
                         gpu.free_mesh(handle);
                     }
-                    window.renderer.meshes.remove(handle);
-                    window.renderer.forget_scene_pictures();
+                    #[cfg(not(feature = "gui-gpu"))]
+                    let _ = handle;
                     window.owe_paint();
                 }
             }

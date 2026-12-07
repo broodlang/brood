@@ -1070,7 +1070,7 @@ fn the_mesh_shader_validates() {
         "SceneU is {declared} bytes, scene_uniform packs {packed}"
     );
     // ADR-794: a draw's uniform fits the slot each draw is given, and the shader reads the
-    // skin table at the size the CPU painter builds it, a texel a table entry
+    // skin table at the size `mesh::skin_table` builds it, a texel a table entry
     let draw_type = module
         .types
         .iter()
@@ -1108,7 +1108,7 @@ fn the_mesh_shader_validates() {
     );
     assert!(MESH_SRC.contains("@location(6) curvature: f32"));
     // ADR-797: `draw_uniform` packs exactly the struct the shader declares, the detail tile's
-    // settings four floats before an eye's optics; the shader's flat texel is the CPU painter's
+    // settings four floats before an eye's optics; the shader's flat texel is `mesh`'s
     use crate::host::gui::mesh::{DETAIL_FLAT, Draw, Material};
     let draw = Draw {
         loose: None,
@@ -1144,7 +1144,7 @@ fn the_mesh_shader_validates() {
     assert!(MESH_SRC.contains("@group(3) @binding(4) var detail_texture: texture_2d<f32>;"));
     // ADR-795: the scene uniform fits the slot each scene is given (`scene_uniform` pads to it,
     // and would cut a longer one short without a word), it holds as many emitters as the CPU
-    // plans, and the shader's numbers are the CPU painter's
+    // plans, and the shader's numbers are `mesh`'s
     use crate::host::gui::mesh::{COAT_F0, MAX_EMITTERS, MIN_ROUGHNESS, RESOLVED_EXPONENT};
     assert!(
         declared as u64 <= scenes::SCENE_BYTES,
@@ -1204,7 +1204,7 @@ fn the_mesh_shader_validates() {
     // (the coat's strength scaled by a skin region's oil, ADR-826; its roughness as given)
     assert!(MESH_SRC.contains("coat = vec2<f32>(draw.skin.y * region.w, draw.skin.z);"));
     // ADR-796: an eye's optics are `DrawU`'s last eight vec4s, zeros for any other surface; the
-    // shader's numbers are the CPU painter's; the vertices carry the eye's frame
+    // shader's numbers are `mesh`'s; the vertices carry the eye's frame
     use crate::host::gui::mesh::{CORNEA_EDGE, Eye, EyeAt, PUPIL_EDGE, Surface};
     let optics = Eye {
         eyes: vec![
@@ -1384,7 +1384,7 @@ fn the_mesh_shader_validates() {
     assert!(MESH_SRC.contains("let cornea = 1.0 - smoothstep(0.85, 1.0, entry_rim);"));
     assert!(MESH_SRC.contains("if (draw.flags.x == 6u && draw.eye_centres[0].w > 0.0) {"));
     assert!(MESH_SRC.contains("@location(5) eye_centre: vec4<f32>,"));
-    // the iris lit as a bowl, by light bent at the eye's front: the CPU painter's arithmetic
+    // the iris lit as a bowl, by light bent at the eye's front: `mesh`'s arithmetic
     assert!(MESH_SRC.contains(
         "seen.iris_normal = safe_normalize(axis - slope * (right * across + up * above));"
     ));

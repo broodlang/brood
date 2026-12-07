@@ -32,6 +32,21 @@ fn gpu_enabled() -> bool {
         .unwrap_or(true)
 }
 
+/// Why a window built now paints with the CPU painter, for `gui-draw`'s refusal of a
+/// `[:scene …]` op there (ADR-908).
+pub(super) fn cpu_painter_reason() -> String {
+    #[cfg(feature = "gui-gpu")]
+    if !gpu_enabled() {
+        return "BROOD_GUI_GPU=0 asked for the CPU painter".into();
+    }
+    #[cfg(feature = "gui-gpu")]
+    return "no GPU render target could be made for it (its window was sent a :degraded :gpu \
+            message saying why)"
+        .into();
+    #[cfg(not(feature = "gui-gpu"))]
+    return "this build has no GPU painter (built without the gui-gpu feature)".into();
+}
+
 fn cpu_backend(window: &Rc<Window>) -> Result<Backend, String> {
     let context =
         softbuffer::Context::new(window.clone()).map_err(|e| format!("softbuffer context: {e}"))?;

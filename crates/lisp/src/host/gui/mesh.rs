@@ -2,18 +2,19 @@
 //! nothing more. A mesh is uploaded once (`gui-mesh`): positions, normals,
 //! coordinates, optional tangents, the joints and weights that skin it to a skeleton, the
 //! triangles, and morph targets. A `[:scene …]` op draws meshes into a pixel rect of the
-//! frame: a camera (one view-projection matrix), a few directional lights over a sky/ground
-//! ambient, the skeleton's joint matrices for this frame (a PALETTE), and per draw the mesh,
+//! frame: a camera (one view-projection matrix), a few lights over an ambient (spherical
+//! harmonics, probes or a captured environment; none without them, ADR-908), the skeleton's joint matrices for this frame (a PALETTE), and per draw the mesh,
 //! its model matrix, its morph weights and a material from a FIXED shading model. Loading a
 //! glTF, posing a skeleton, a camera's maths, animation — all Brood policy above this.
 //!
 //! The shading model is fixed on purpose (ADR-413: a frame carries no shader code). It is
-//! written ONCE here for the CPU painter, which rasterises a scene in software
-//! ([`rasterize`]), and mirrored in WGSL for the GPU target (`gpu/shaders.rs`, `MESH_SRC`):
-//! pre-integrated subsurface scattering for skin (ADR-794: a table of the diffuse light by
+//! written in WGSL for the GPU target (`gpu/shaders.rs`, `MESH_SRC`), the one painter that
+//! draws a scene (the CPU painter's software rasteriser is gone, ADR-908); this module holds the
+//! scene's data, the posing and pressing the path tracer shares (`pose_in_world`), and the
+//! tables and plans the GPU uploads: pre-integrated subsurface scattering for skin (ADR-794: a table of the diffuse light by
 //! the light's angle and the surface's curvature, [`skin_table`]), Blinn-Phong specular
-//! normalised by its exponent with Schlick's Fresnel (two lobes for skin), a fresnel rim, a
-//! hemispherical or spherical-harmonic ambient times an occlusion map, shadow maps filtered
+//! normalised by its exponent with Schlick's Fresnel (two lobes for skin), a
+//! spherical-harmonic or environment ambient times an occlusion map, shadow maps filtered
 //! 3×3 or soft (ADR-793), a tangent-space normal map, a tiled detail normal over it whose
 //! cavity damps the specular (ADR-797), alpha cut out (lashes, brows) or blended (hair), ACES
 //! tone mapping and sRGB.
@@ -58,22 +59,6 @@ pub const CASCADE_MARGIN_TEXELS: f32 = 34.0;
 pub const CASCADE_BAND: f32 = 0.1;
 /// A spot or point light's shadow near plane, in metres, by default: nearer casters are clipped.
 pub const DEFAULT_SHADOW_NEAR: f32 = 0.05;
-/// The widest a soft shadow's penumbra grows, in shadow-map texels of radius, for a light with
-/// a `:size` (or `:angle`) and no `:softness` (ADR-793).
-pub const DEFAULT_SOFTNESS: f32 = 32.0;
-/// The narrowest a soft shadow's penumbra is, in texels of radius: at contact its filter is
-/// about the 3×3 one's width, so a touching shadow is crisp but not stair-stepped.
-pub const MIN_SOFTNESS: f32 = 1.0;
-/// How many depth-map reads a soft shadow takes: as many to look for blockers, then as many
-/// filtered comparisons (ADR-793).
-pub const SOFT_TAPS: u32 = 32;
-/// A hair's own shadow ([`hair_shadow`]): the reads of the depth map it takes, the radius of
-/// their disc in texels, the share of light lost a metre of hair (1/e in 2.5 cm), and how far
-/// the light that passes takes the hair's colour ([`hair_light`]).
-pub const HAIR_SHADOW_TAPS: u32 = 16;
-pub const HAIR_SHADOW_TEXELS: f32 = 6.0;
-pub const HAIR_ABSORPTION: f32 = 40.0;
-pub const HAIR_TINT: f32 = 0.45;
 /// A material's `:specular` times this is its reflectance at normal incidence, F0 (ADR-793):
 /// UE4's mapping, so the default 0.5 is 4 %, a common dielectric's, and skin's 2.8 % is 0.35.
 pub const SPECULAR_TO_F0: f32 = 0.08;
@@ -165,39 +150,16 @@ pub const NEAR_LIGHT: f32 = 0.01;
 const CUBE_MARGIN: f32 = 3.0;
 /// The largest side of a scene's picture, in pixels.
 pub const MAX_SCENE_SIDE: u32 = 4096;
-/// The taps the ambient occlusion reads a fragment: fixed points over the hemisphere its surface
-/// faces (the same set in both painters, so their pictures agree).
-pub const OCCLUSION_TAPS: usize = 16;
 /// The largest side, in texels, of the camera's depth view the ambient occlusion reads: it
 /// only needs the scene's shape, not its pixels.
 pub const MAX_OCCLUSION_SIDE: u32 = 2048;
 /// How far a `:hair` surface's two highlights are shifted along its normal, as a share of the
-/// strand direction (the first toward the root, the second toward the tip), and how much
-/// broader the second is (its exponent this share of the first's).
+/// strand direction (the first toward the root, the second toward the tip).
 pub const HAIR_SHIFT_PRIMARY: f32 = -0.08;
 pub const HAIR_SHIFT_SECONDARY: f32 = 0.12;
-pub const HAIR_SECONDARY_SHARPNESS: f32 = 0.25;
-/// The coverage each of a 2×2 block of CPU samples needs to be drawn by a `:hair` surface (an
-/// ordered dither, row by row; the GPU target's samples 0 … 3 in the same places).
 /// A `:strands` surface's width at the root and the tip by default, metres: a strand stands for
 /// a few hairs (a clump), so that at a few metres it covers part of a pixel rather than none.
 pub const DEFAULT_STRAND_WIDTH: [f32; 2] = [0.0005, 0.0002];
-/// The least of its width a `:strands` ribbon keeps when the strand runs straight at the eye
-/// ([`strand_vertex`]).
-pub const STRAND_END_ON: f32 = 0.3;
-/// The share of a pixel a `:strands` ribbon covers at or above which it counts as whole: its
-/// texture's alpha is then dithered in [`HAIR_COVERAGE_STEPS`], not at samples its position picks.
-pub const STRAND_WHOLE: f32 = 0.999;
-///
-/// Eight steps, as the GPU painter's eight samples a pixel take them (ADR-799; four on an
-/// adapter that cannot multisample 8×, the sets' every other step): the CPU painter has four
-/// sub-samples a pixel, so neighbouring pixels take alternate halves of the eight
-/// (`[parity][row][column]`), the same coverage on average and nine levels over two pixels
-/// where one pixel's four held five.
-pub const HAIR_COVERAGE_STEPS: [[[f32; 2]; 2]; 2] = [
-    [[0.0625, 0.5625], [0.8125, 0.3125]],
-    [[0.1875, 0.6875], [0.9375, 0.4375]],
-];
 
 /// The reach of the ambient occlusion, in metres, when `:ambient-occlusion` names none: the
 /// size of the folds it darkens (a mouth's corner, a crease beside the nose).
@@ -236,7 +198,7 @@ pub struct Morph {
 
 /// Each vertex `morphs` move (`(target, weight)` pairs; a target past `targets`, or of no
 /// weight, skipped), with the weight and that target's offsets to its position and normal:
-/// what both painters blend, touching only the vertices a target moves.
+/// what the blend reads, touching only the vertices a target moves.
 fn each_morphed(
     targets: &[Morph],
     morphs: &[(u32, f32)],
@@ -260,8 +222,8 @@ fn each_morphed(
     }
 }
 
-/// Adds `morphs` to `positions` and `normals`, one entry a vertex: the CPU painter's blend,
-/// onto the mesh's own.
+/// Adds `morphs` to `positions` and `normals`, one entry a vertex: the blend the path tracer
+/// poses with, onto the mesh's own.
 pub fn add_morphs(
     targets: &[Morph],
     morphs: &[(u32, f32)],
@@ -1247,9 +1209,7 @@ pub enum Surface {
     /// (Kajiya-Kay, as Scheuermann shifts it), over a diffuse that light partly passes
     /// through. Its alpha is coverage: past half its `cutoff` a texel covers part of the
     /// pixel, all of it at one and a half `cutoff`s — that many of the GPU target's 8 samples
-    /// (4 where the adapter has no 8×; its sample mask, ADR-799) or the CPU painter's 2×2
-    /// sub-samples (alternate halves of the eight steps in neighbouring pixels), each a step of
-    /// `HAIR_COVERAGE_STEPS` — so fine strands thin out instead of stair-stepping; it is opaque
+    /// (4 where the adapter has no 8×; its sample mask, ADR-799), each a step — so fine strands thin out instead of stair-stepping; it is opaque
     /// where it covers, writing depth, drawn with the solid surfaces.
     Hair,
     /// Hair as strands: a mesh of ribbons, two vertices a point along each strand (`uv`: side
@@ -1413,7 +1373,6 @@ pub struct Material {
     /// How large the detail tile is on the surface, in the mesh's units (`:detail-size`, ADR-865): laid
     /// at that one size on every UV island by the mesh's [`Mesh::uv_span`] in place of
     /// `detail_scale`'s repeats, whatever room its layout gives each part. None: `detail_scale`.
-    /// The GPU painter's alone: the CPU painter (frozen, ADR-818) reads `detail_scale`.
     pub detail_size: Option<f32>,
     /// What the detail normal's slope is multiplied by: 0 none, 1 as baked.
     pub detail_strength: f32,
@@ -1527,12 +1486,11 @@ pub struct Material {
     pub contact_shadows: bool,
     /// Drawn round the eye at the far plane (ADR-856, `:unlit` only): its model's turn and scale
     /// place it about the eye wherever the eye is, its translation is not used, and it is written
-    /// at the far plane's depth, behind everything and never clipped: a sky's dome. The CPU
-    /// painter, frozen (ADR-818), draws it where its model puts it.
+    /// at the far plane's depth, behind everything and never clipped: a sky's dome.
     pub distant: bool,
     /// A `:fibres` surface (ADR-813): a `:strands` mesh at its real width, its coverage of a
     /// pixel worked out exactly and blended, the three nearest layers a pixel lit (TressFX
-    /// ShortCut). The GPU painter alone draws it so; the CPU painter draws it as `:strands`.
+    /// ShortCut).
     pub fibres: bool,
     /// Planes its strands never pass (`:clamp-planes`, ADR-813): each `[nx ny nz offset]`,
     /// its unit normal toward the side the strands keep to and `normal · point` of a point on it,
@@ -1762,7 +1720,6 @@ pub struct Shadow {
     /// How many maps a directional light's shadow is cut into along the camera's view (ADR-899,
     /// cascades): 1 (the default) is one map over its `extent` or the scene, as before; 2 …
     /// [`MAX_CASCADES`] each cover a slice of the view, the nearest the smallest and sharpest.
-    /// The GPU painter's alone: the frozen CPU painter draws one map.
     pub cascades: u32,
     /// Where the cascades' slices end, from evenly spaced (0) to each as many times deeper as
     /// the one before (1): Zhang's practical split scheme's blend ([`cascade_splits`]).
@@ -1808,7 +1765,7 @@ pub struct AmbientOcclusion {
 /// in metres (under the chin, between an arm and the body: a fifth of a metre by default);
 /// `strength` how much of the occlusion found is kept, 0 … 1. What it leaves is given back by the
 /// surface's own colour, GTAO's multi-bounce fit, and lights are not touched: they have their
-/// shadows and contact shadows. The GPU painter's alone (the CPU painter is frozen, ADR-818).
+/// shadows and contact shadows. The GPU painter's alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gtao {
     pub radius: f32,
@@ -1861,7 +1818,7 @@ pub const CONTACT_REACH: f32 = 0.03;
 /// the ambient's) as without it. `roughness_cutoff` is the roughness past which a lobe reflects
 /// nothing of the screen (it fades in over the cutoff's lower half); `reach` how far the ray
 /// looks, in metres; `steps` how many steps it marches before refining a hit by halving. The GPU
-/// painter's alone (the CPU painter is frozen, ADR-818; the path tracer traces every reflection).
+/// painter's alone (the path tracer traces every reflection).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ssr {
     pub roughness_cutoff: f32,
@@ -1887,8 +1844,8 @@ impl Default for Ssr {
 /// that faces it, cosine-weighted; the colour pass takes that light in place of the ambient's and
 /// the probes' over the sectors it found covered, times the surface's own colour. `strength`
 /// (0 … 1) is how much of that replacement is made. Nothing off the screen bounces, and the first
-/// frame (holding no last frame) is drawn as without it. The GPU painter's alone (the CPU painter
-/// is frozen, ADR-818; the path tracer traces every bounce).
+/// frame (holding no last frame) is drawn as without it. The GPU painter's alone (the path
+/// tracer traces every bounce).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ssgi {
     pub radius: f32,
@@ -1913,7 +1870,7 @@ impl Default for Ssgi {
 /// its full density). The GPU painter draws it by a froxel grid (`gpu/fog.rs`): every scene light
 /// through its shadow maps, and the ambient light, scattered into each froxel, integrated front to
 /// back, and read by every surface, hair, fibre and the environment's backdrop at its depth. The
-/// GPU painter's alone (the CPU painter is frozen, ADR-818; the path tracer has no medium).
+/// GPU painter's alone (the path tracer has no medium).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
     pub density: f32,
@@ -2053,8 +2010,8 @@ impl Default for MotionBlur {
 /// its lens's 0.65 transmission). The camera's exposure multiplies the scene's `exposure`, which
 /// keeps its meaning (a scale on the light; 1 leaves the camera's). Its aperture is
 /// `:depth-of-field`'s and its shutter `:motion-blur`'s (the share `shutter × frame_rate`): one
-/// lens, read once ([`PhysicalCamera::shutter_share`]). The GPU painter's and the path tracer's; the CPU
-/// painter (frozen, ADR-818) draws at `exposure` alone.
+/// lens, read once ([`PhysicalCamera::shutter_share`]). The GPU painter's and the path tracer's; the
+/// scene's `exposure` multiplies it, as compensation (ADR-908).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhysicalCamera {
     pub iso: f32,
@@ -2218,7 +2175,7 @@ impl Default for LensFlare {
 /// that local average: the picture's `base` is moved toward middle grey by `highlights` above it
 /// and `shadows` below it (1: global toning), its detail about `base` kept by `detail`; `blur` is
 /// the wide Gaussian's share of `base` (against the grid's ringing on soft gradients). The GPU
-/// painter's alone: the CPU painter (frozen, ADR-818) tones every pixel at `exposure`.
+/// painter's alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocalExposure {
     pub highlights: f32,
@@ -2241,8 +2198,7 @@ impl Default for LocalExposure {
 /// A scene's bloom (`:bloom`, ADR-860): the light above `threshold` stops over middle grey (after
 /// `exposure`), let in by a soft `knee` (a share of the threshold either side of it), spread by
 /// a chain of ever wider blurs whose coarser levels count by `radius` (0 … 1: a tight glow … a
-/// wide one), and added to the light by `intensity` before it is toned. The GPU painter's alone:
-/// the CPU painter (frozen, ADR-818) draws none.
+/// wide one), and added to the light by `intensity` before it is toned. The GPU painter's alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bloom {
     pub threshold: f32,
@@ -2272,7 +2228,7 @@ pub const MAX_PROBES: usize = 8192;
 /// which way it faces. Probe `x + nx (y + ny z)` stands at `origin + (x, y, z) × spacing`, its
 /// coefficients at `sh[27 i ..]`, `r g b` each. A point inside `reach` (`[x0 y0 z0 x1 y1 z1]`)
 /// takes its eight probes' light ([`probe_coefficients`]); outside it, the scene's ambient as
-/// before. The GPU painter's alone: the CPU painter (frozen, ADR-818) draws `ambient_sh`.
+/// before. The GPU painter's alone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Probes {
     pub origin: [f32; 3],
@@ -2317,13 +2273,12 @@ pub const MIN_ENVIRONMENT_WIDTH: u32 = 16;
 /// +x, so a picture of a room seen from inside reads as it was taken (`map_direction`). It is the
 /// scene's ambient: every surface's diffuse ambient is its irradiance (nine SH coefficients the
 /// GPU projects from it, `:ambient-sh`'s basis), and every reflection of the surroundings reads it
-/// prefiltered by roughness, in place of `:sky`/`:ground`/`:ambient-sh`; a `:probes` grid still
-/// stands in for it inside its reach (ADR-861). `intensity` scales it, `rotation` turns it about
+/// prefiltered by roughness, in place of `:ambient-sh`; a `:probes` grid still stands in for it
+/// inside its reach (ADR-861). `intensity` scales it, `rotation` turns it about
 /// the vertical axis (radians, counter-clockwise seen from above). `digest` is the BLAKE3 hash of
 /// its bytes, by which the card knows it has it already. `background` (ADR-893) is the roughness
 /// it is drawn at where nothing of the scene is, in place of the scene's `:background` (0 the map
-/// itself, 1 its roughest level); `None`, not drawn. The GPU painter's and the path tracer's; the
-/// CPU painter (frozen, ADR-818) draws `:sky`/`:ground`.
+/// itself, 1 its roughest level); `None`, not drawn. The GPU painter's and the path tracer's.
 #[derive(Clone)]
 pub struct Environment {
     pub width: u32,
@@ -2645,7 +2600,7 @@ pub struct Draw {
 /// A draw's flesh lagging its bones (`:loose {:palette i :amount a}`, ADR-812): `palette` is
 /// one of the scene's palettes for the same skeleton as the draw's own, each joint where a damped
 /// follower of it is this frame (kept by the game, so the lag is stepped on its own clock, and
-/// both painters and a film drawn at chosen moments agree); a vertex of softness `s` is placed
+/// the GPU, the path tracer and a film drawn at chosen moments agree); a vertex of softness `s` is placed
 /// `s × amount` (held to 0 … 1) of the way from where the draw's own palette puts it to where this
 /// one does. Bone (softness 0) stays where its bones are; its normal is the draw's own.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2666,19 +2621,16 @@ pub struct Scene {
     /// The camera's position, for the specular and the rim.
     pub eye: [f32; 3],
     pub lights: Vec<Light>,
-    /// The ambient light from above and from below (linear).
-    pub sky: [f32; 3],
-    pub ground: [f32; 3],
     /// The ambient light as nine L2 spherical-harmonic coefficients of the light arriving from
-    /// every way (linear RGB each), used in place of `sky`/`ground` when given (ADR-793,
-    /// [`sh_irradiance`] for the convention).
+    /// every way (linear RGB each), if given (ADR-793, [`sh_irradiance`] for the convention).
+    /// With none of it, `probes` or `environment` the scene has no ambient light (ADR-908).
     pub ambient_sh: Option<[[f32; 3]; 9]>,
     /// The bounced light that varies over a room (`:probes`, ADR-861): inside its reach the
-    /// ambient comes from it in place of `ambient_sh` (or `sky`/`ground`). The GPU painter's alone.
+    /// ambient comes from it in place of `ambient_sh`. The GPU painter's alone.
     pub probes: Option<Probes>,
-    /// Its captured surroundings (`:environment`, ADR-892), in place of `sky`/`ground` and
-    /// `ambient_sh` for the diffuse ambient and every reflection; `probes` still stand in for it
-    /// inside their reach. The GPU painter's and the path tracer's.
+    /// Its captured surroundings (`:environment`, ADR-892), in place of `ambient_sh` for the
+    /// diffuse ambient and every reflection; `probes` still stand in for it inside their reach.
+    /// The GPU painter's and the path tracer's.
     pub environment: Option<Environment>,
     /// The ambient occlusion, if any (`:ambient-occlusion`).
     pub ambient_occlusion: Option<AmbientOcclusion>,
@@ -2702,12 +2654,13 @@ pub struct Scene {
     pub motion_blur: Option<MotionBlur>,
     /// Capsules its strands are kept out of (`:keep-off`, ADR-890), each `[from to radius]` in the
     /// world, at most [`KEEP_OFF_MOST`]: a `:strands` or `:fibres` point inside one is drawn on its
-    /// surface. The GPU painter's and the path tracer's ([`kept_off_strand`]); not the frozen CPU
-    /// painter's (ADR-818).
+    /// surface. The GPU painter's and the path tracer's ([`kept_off_strand`]).
     pub keep_off: Vec<[f32; 7]>,
     /// Shapes seen only in reflections (`:emitters`, ADR-795).
     pub emitters: Vec<Emitter>,
-    /// Scales the light before tone mapping.
+    /// Exposure compensation (`:exposure`, 1 by default): a multiplier on the
+    /// `physical_camera`'s exposure, or on 1 without one, before tone mapping. The camera says how
+    /// the light is exposed; this moves it (ADR-908).
     pub exposure: f32,
     /// Its physical camera, if any (`:physical-camera`, ADR-904): its exposure multiplies
     /// `exposure` ([`Scene::light_exposure`]). The GPU painter's and the path tracer's.
@@ -2784,15 +2737,13 @@ pub struct Scene {
     pub contact_garments: Vec<bool>,
 }
 
-/// How far outside a garment contact the push-out net leaves a garment's vertex, metres (ADR-839)
-pub const GARMENT_MARGIN: f32 = 0.0005;
 /// The most colliders a mesh carries for the push-out net (ADR-839).
 pub const MAX_PUSH_COLLIDERS: usize = 1024;
 
 /// The most contacts a scene presses its skin with (ADR-805). 64 since ADR-810: womanblend's
 /// room takes 4 and her two arms 42 (a forearm and twenty hand bones each), and at 16 the
 /// bones past the twelfth were dropped and pressed nothing. The cost is per contact a scene
-/// USES, not per slot: both painters loop over the scene's count, so a scene of 4 pays for 4.
+/// USES, not per slot: the GPU loops over the scene's count, so a scene of 4 pays for 4.
 /// The shader's three sizes follow this (`the_mesh_shader_validates` holds them to it).
 pub const MAX_CONTACTS: usize = 64;
 /// How far round a contact soft flesh rises, at the least (metres); the deeper the press, the
@@ -2848,8 +2799,7 @@ pub const CLAMP_HOLD: f32 = 0.0005;
 /// A strand's point `centre` and unit `direction` kept out of the scene's `:keep-off` capsules
 /// (ADR-890, `[from to radius]` each, the first [`KEEP_OFF_MOST`]): a point inside one is moved
 /// out to its surface along the way from its axis, its direction laid along the surface there. The
-/// GPU's `clamped_strand` does it first; of the CPU's poses only the path tracer's does
-/// ([`StrandPose::Centre`]: the CPU painter is frozen, ADR-818).
+/// GPU's `clamped_strand` does it first; the path tracer's pose too ([`pose_in_world`]).
 pub fn kept_off_strand(
     capsules: &[[f32; 7]],
     centre: [f32; 3],
@@ -2972,23 +2922,6 @@ impl Contact {
             }
         }
     }
-}
-
-/// How deep each contact presses into any of `points` (metres, 0 where it touches none): what
-/// sizes the ring round it ([`deform_by_contacts`]). The scene's every `:deform` draw's posed
-/// points together, so meshes that meet (a body and its face) rise alike at their seam.
-pub fn contact_depths<'p>(
-    contacts: &[Contact],
-    points: impl IntoIterator<Item = &'p [f32; 3]>,
-) -> Vec<f32> {
-    let mut depths = vec![0.0f32; contacts.len().min(MAX_CONTACTS)];
-    for point in points {
-        for (depth, contact) in depths.iter_mut().zip(contacts) {
-            let (distance, _) = contact.signed_distance(*point);
-            *depth = depth.max(-distance);
-        }
-    }
-    depths
 }
 
 /// A posed skin point and its unit normal, pressed by `contacts` whose deepest presses are
@@ -3170,12 +3103,6 @@ pub fn linear_to_srgb(channel: f32) -> f32 {
     }
 }
 
-/// The specular exponent for a roughness.
-pub fn shininess(roughness: f32) -> f32 {
-    let clamped = roughness.clamp(0.04, 1.0);
-    (2.0 / (clamped * clamped * clamped * clamped) - 2.0).clamp(1.0, 4096.0)
-}
-
 /// How much of a point or spot light's `:color` (the light 1 m away) arrives `distance` metres
 /// away: the inverse square, held below a centimetre, times the window that takes it smoothly
 /// to nothing at `range` — `clamp(1 − (d/r)⁴)²`, Frostbite's and UE4's — when `range` is above
@@ -3202,34 +3129,6 @@ pub fn cone_falloff(cos_angle: f32, cone: [f32; 2]) -> f32 {
 
 fn subtract(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
     [left[0] - right[0], left[1] - right[1], left[2] - right[2]]
-}
-
-/// The unit direction from `world` toward `light`, and how much of the light's colour arrives
-/// there (before any shadow): all of a directional light's; a point light's by
-/// [`distance_falloff`]; a spot's by that and [`cone_falloff`].
-pub fn light_arrival(light: &Light, world: [f32; 3]) -> ([f32; 3], f32) {
-    match light.kind {
-        LightKind::Directional => (
-            normalize([
-                -light.direction[0],
-                -light.direction[1],
-                -light.direction[2],
-            ]),
-            1.0,
-        ),
-        LightKind::Point | LightKind::Spot => {
-            let toward = subtract(light.position, world);
-            let distance = dot(toward, toward).sqrt();
-            let to_light = normalize(toward);
-            let mut amount = distance_falloff(distance, light.range);
-            if light.kind == LightKind::Spot {
-                let axis = normalize(light.direction);
-                let cos_angle = -dot(to_light, axis);
-                amount *= cone_falloff(cos_angle, light.cone);
-            }
-            (to_light, amount)
-        }
-    }
 }
 
 /// The irradiance arriving at a surface whose unit normal is `normal` from an environment
@@ -3272,21 +3171,6 @@ pub fn sh_irradiance(coefficients: &[[f32; 3]; 9], normal: [f32; 3]) -> [f32; 3]
     })
 }
 
-/// The ambient light a surface facing `normal` gets, before its colour and occlusion: the
-/// scene's `ambient_sh` irradiance when it has one, else `ground` blended to `sky` by how far
-/// the normal points up.
-pub fn ambient(scene: &Scene, normal: [f32; 3]) -> [f32; 3] {
-    match &scene.ambient_sh {
-        Some(coefficients) => sh_irradiance(coefficients, normal),
-        None => {
-            let up = normal[1] * 0.5 + 0.5;
-            [0, 1, 2].map(|channel| {
-                scene.ground[channel] + (scene.sky[channel] - scene.ground[channel]) * up
-            })
-        }
-    }
-}
-
 /// `amount` taken smoothly from 0 at `low` to 1 at `high` (Hermite): WGSL's `smoothstep`.
 pub fn smoothstep(low: f32, high: f32, amount: f32) -> f32 {
     let along = ((amount - low) / (high - low)).clamp(0.0, 1.0);
@@ -3303,136 +3187,10 @@ pub fn fresnel(f0: f32, view_dot_half: f32) -> f32 {
     f0 + ((50.0 * f0).min(1.0) - f0) * grazing
 }
 
-/// The specular reflection of `material`'s lobes for a normal and half vector meeting at the
-/// cosine `normal_dot_half`, before Fresnel and the light's angle: each lobe Blinn-Phong
-/// normalised to `(n + 8) / 8` (the `1/π` of the normalised BRDF folded into the light, as
-/// the diffuse term's is: a light's `:color` is π times its radiance), weighted by its mix.
-/// `turn` is how far the reflection turns across half a pixel there ([`highlight_exponent`]).
-pub fn specular_lobes(material: &Material, normal_dot_half: f32, turn: f32) -> f32 {
-    let [rough_a, rough_b, mix] = material.lobes();
-    let first = specular_lobe(material.roughness * rough_a, normal_dot_half, turn);
-    if mix >= 1.0 {
-        first
-    } else {
-        mix * first
-            + (1.0 - mix) * specular_lobe(material.roughness * rough_b, normal_dot_half, turn)
-    }
-}
-
-/// One Blinn-Phong lobe of `roughness`, normalised to `(n + 8) / 8` ([`specular_lobes`]).
-pub fn specular_lobe(roughness: f32, normal_dot_half: f32, turn: f32) -> f32 {
-    let exponent = highlight_exponent(roughness, turn);
-    (exponent + 8.0) / 8.0 * normal_dot_half.max(0.0).powf(exponent)
-}
-
-/// The specular exponent of a lobe of `roughness`, `2 / roughness⁴ − 2`, at least 1 and the
-/// roughness held to [`MIN_ROUGHNESS`] … 1 (so at most 781 248): what a reflection of the
-/// surroundings is as sharp as (ADR-795). [`shininess`] with no ceiling of 4096.
-pub fn lobe_exponent(roughness: f32) -> f32 {
-    let clamped = roughness.clamp(MIN_ROUGHNESS, 1.0);
-    (2.0 / (clamped * clamped * clamped * clamped) - 2.0).max(1.0)
-}
-
-/// The exponent of the highlight a light without a `:shape` makes on a lobe of `roughness`
-/// (ADR-795): [`lobe_exponent`]'s, which up to [`RESOLVED_EXPONENT`] (a roughness of about
-/// 0.149 and rougher) is what it always was. A sharper lobe is as sharp as its roughness asks
-/// on a flat surface, and on a curved one only as sharp as a pixel resolves, never under
-/// `RESOLVED_EXPONENT`: `turn` is how far (radians) the reflection turns across half a
-/// picture pixel there, twice the mesh's curvature times the metres the pixel spans, and a
-/// lobe of solid angle `8π / (n + 8)` narrower than `(2 turn)²` would be a point lighting one
-/// pixel in one frame and none in the next.
-pub fn highlight_exponent(roughness: f32, turn: f32) -> f32 {
-    let exponent = lobe_exponent(roughness);
-    if exponent <= RESOLVED_EXPONENT || turn <= 0.0 {
-        return exponent;
-    }
-    let resolved = 2.0 * std::f32::consts::PI / (turn * turn) - 8.0;
-    exponent.min(resolved.max(RESOLVED_EXPONENT))
-}
-
-/// The half-width, per metre travelled, of the square a specular lobe of `exponent` covers
-/// where its reflection lands (ADR-795): the lobe taken as a box of the solid angle
-/// `Ω = 8π / (n + 8)` — the one whose height is the Blinn-Phong lobe's peak `(n + 8) / 8π` —
-/// so `√Ω / 2`, and never under `turn` ([`highlight_exponent`]), the only anti-aliasing a
-/// sharp reflected edge gets on a curved surface.
-pub fn lobe_spread(exponent: f32, turn: f32) -> f32 {
-    ((8.0 * std::f32::consts::PI / (exponent + 8.0)).sqrt() * 0.5).max(turn)
-}
-
-/// The metres one of the picture's pixels spans at `world`, seen along `view` (the unit
-/// direction to the eye): where a centimetre across the line of sight lands, as
-/// [`strand_vertex`] measures a strand's pixel. 0 where it cannot be told (behind the eye).
-pub fn pixel_span(scene: &Scene, world: [f32; 3], view: [f32; 3]) -> f32 {
-    let (across, _) = basis(view);
-    let (pixel_width, pixel_height) = scene.pixel_size();
-    let near = transform(&scene.view_proj, world, 1.0);
-    let far = transform(
-        &scene.view_proj,
-        [0, 1, 2].map(|axis| world[axis] + across[axis] * 0.01),
-        1.0,
-    );
-    if near[3] > 1e-6 && far[3] > 1e-6 {
-        let x = (far[0] / far[3] - near[0] / near[3]) * pixel_width as f32 * 0.5;
-        let y = (far[1] / far[3] - near[1] / near[3]) * pixel_height as f32 * 0.5;
-        let pixels = (x * x + y * y).sqrt();
-        if pixels > 1e-6 {
-            return 0.01 / pixels;
-        }
-    }
-    0.0
-}
-
-/// The radiance arriving along the unit `direction` from an environment whose radiance has
-/// the SH coefficients `coefficients` ([`sh_irradiance`]'s convention), blurred over a
-/// specular lobe of `exponent` (ADR-795): band l scaled by `exp(−2 l² / n)` — Ramamoorthi and
-/// Hanrahan's `exp(−l² / 2s)` for a Phong lobe of exponent s about the reflection, a
-/// Blinn-Phong lobe of n being one of n / 4 — and held at 0. A uniform radiance comes back
-/// as itself at any exponent.
-pub fn sh_radiance(coefficients: &[[f32; 3]; 9], direction: [f32; 3], exponent: f32) -> [f32; 3] {
-    let [x, y, z] = direction;
-    let first = (-2.0 / exponent).exp();
-    let second = (-8.0 / exponent).exp();
-    let weights = [
-        0.282_095,
-        0.488_603 * y * first,
-        0.488_603 * z * first,
-        0.488_603 * x * first,
-        1.092_548 * x * y * second,
-        1.092_548 * y * z * second,
-        0.315_392 * (3.0 * z * z - 1.0) * second,
-        1.092_548 * x * z * second,
-        0.546_274 * (x * x - y * y) * second,
-    ];
-    [0, 1, 2].map(|channel| {
-        let radiance: f32 = weights
-            .iter()
-            .zip(coefficients)
-            .map(|(weight, coefficient)| weight * coefficient[channel])
-            .sum();
-        radiance.max(0.0)
-    })
-}
-
-/// The surroundings' radiance a specular lobe of `exponent` about the unit `direction`
-/// reflects (ADR-795): [`sh_radiance`] of the scene's `ambient_sh` when it has one, else
-/// `ground` blended to `sky` by how far the direction points up, that blend drawn toward the
-/// middle as band 1 is (`exp(−2 / n)`).
-pub fn ambient_radiance(scene: &Scene, direction: [f32; 3], exponent: f32) -> [f32; 3] {
-    match &scene.ambient_sh {
-        Some(coefficients) => sh_radiance(coefficients, direction, exponent),
-        None => {
-            let up = direction[1] * (-2.0 / exponent).exp() * 0.5 + 0.5;
-            [0, 1, 2].map(|channel| {
-                scene.ground[channel] + (scene.sky[channel] - scene.ground[channel]) * up
-            })
-        }
-    }
-}
-
 /// Karis's closed-form fit of the split-sum environment BRDF (`EnvBRDFApprox`, "Physically
 /// Based Shading on Mobile", 2014): `[scale, bias]`, a surface of `roughness` seen at the
 /// cosine `normal_dot_view` reflecting `F0 × scale + F90 × bias` of a uniform surrounding. No
-/// table: both painters evaluate it. `scale + bias` is `1 − 0.55 × roughness`, never above 1.
+/// table: the shader evaluates it as this does. `scale + bias` is `1 − 0.55 × roughness`, never above 1.
 pub fn environment_brdf(roughness: f32, normal_dot_view: f32) -> [f32; 2] {
     let rough = roughness.clamp(0.0, 1.0);
     let curve = [
@@ -3446,24 +3204,6 @@ pub fn environment_brdf(roughness: f32, normal_dot_view: f32) -> [f32; 2] {
     // chalk head on): held, so nothing reflects more than arrives or less than nothing
     let scale = (curve[2] - 1.04 * grazing).max(0.0);
     [scale, (curve[3] + 1.04 * grazing).clamp(0.0, 1.0 - scale)]
-}
-
-/// How much of a reflection reaches a point whose ambient light is `occlusion` (its map's
-/// times the scene's [`ambient_occlusion`]; 1 open) — Lagarde's specular occlusion ("Moving
-/// Frostbite to PBR", 2014): `clamp((n·v + ao)^(2^(−16 r − 1)) − 1 + ao)`. Exactly 1 for an
-/// open point and 0 for a fully occluded one; between, a smooth surface seen head on keeps
-/// more of its reflection than its diffuse keeps of the ambient.
-pub fn specular_occlusion(normal_dot_view: f32, occlusion: f32, roughness: f32) -> f32 {
-    let power = (-16.0 * roughness.clamp(0.0, 1.0) - 1.0).exp2();
-    ((normal_dot_view + occlusion).max(0.0).powf(power) - 1.0 + occlusion).clamp(0.0, 1.0)
-}
-
-/// How much of a reflection along the unit `reflected` is kept where a normal map (or a
-/// smoothed normal) has turned it under the surface whose own unit normal is
-/// `surface_normal`: `clamp(1 + r·n)²`, 1 for any reflection leaving the surface.
-pub fn horizon(reflected: [f32; 3], surface_normal: [f32; 3]) -> f32 {
-    let above = (1.0 + dot(reflected, surface_normal)).clamp(0.0, 1.0);
-    above * above
 }
 
 /// How an [`emitter_plan`]'s shape is tested.
@@ -3508,7 +3248,7 @@ pub struct PlannedEmitter {
     pub light: Option<usize>,
 }
 
-/// The shapes a scene's glossy surfaces show this frame, planned once for both painters as
+/// The shapes a scene's glossy surfaces show this frame, planned once for the GPU as
 /// [`shadow_plan`] plans the shadow maps: every shaped light, then the scene's `:emitters`,
 /// [`MAX_EMITTERS`] at most.
 #[derive(Clone, Debug, PartialEq)]
@@ -3602,51 +3342,6 @@ pub fn emitter_plan(scene: &Scene) -> EmitterPlan {
     plan
 }
 
-/// How much of the segment `offset ± reach` lies within `± half`: 0 … 1.
-pub fn overlap(offset: f32, half: f32, reach: f32) -> f32 {
-    (((offset + reach).min(half) - (offset - reach).max(-half)) / (2.0 * reach)).clamp(0.0, 1.0)
-}
-
-/// How much of a specular lobe leaving `world` along the unit `reflected` lands on `emitter`
-/// (ADR-795), 0 … 1; `spread` is the lobe's [`lobe_spread`]. The reflection is followed to the
-/// emitter's plane — a rectangle's or disc's own, a sphere's the one through its centre facing
-/// the point, a distant disc's a metre away — which it must reach from the lit side; there the
-/// lobe covers a square of half-width `distance × spread / √cos`, the cosine the one the
-/// reflection meets the plane at (so a small emitter seen aslant covers as little of the lobe
-/// as its solid angle is). A rectangle's coverage is the square's overlap with it along its
-/// width times along its height; a disc's or sphere's falls from 1 to 0 as the square leaves
-/// it, times `min(1, π a² / 4 reach²)`, the share of the square it can fill. A mirror's lobe
-/// inside the shape is covered exactly 1; a shape shrunk to a point covers `area / (distance²
-/// Ω)` of it, which times its radiance is the Blinn-Phong highlight's peak.
-pub fn emitter_coverage(
-    emitter: &PlannedEmitter,
-    world: [f32; 3],
-    reflected: [f32; 3],
-    spread: f32,
-) -> f32 {
-    let (centre, facing) = match emitter.shape {
-        PlannedShape::Sphere => (emitter.centre, normalize(subtract(world, emitter.centre))),
-        PlannedShape::Distant => (subtract(world, emitter.facing), emitter.facing),
-        PlannedShape::Disc | PlannedShape::Rect => (emitter.centre, emitter.facing),
-    };
-    let toward = -dot(reflected, facing);
-    let height = dot(subtract(world, centre), facing);
-    if toward.is_nan() || toward <= 1e-4 || height.is_nan() || height <= 0.0 {
-        return 0.0;
-    }
-    let distance = height / toward;
-    let reach = (distance * spread / toward.sqrt()).max(1e-9);
-    let hit = [0, 1, 2].map(|axis| world[axis] + reflected[axis] * distance - centre[axis]);
-    if emitter.shape == PlannedShape::Rect {
-        return overlap(dot(hit, emitter.right), emitter.half[0], reach)
-            * overlap(dot(hit, emitter.up), emitter.half[1], reach);
-    }
-    let radius = emitter.half[0];
-    let edge =
-        ((radius + reach - dot(hit, hit).sqrt()) / (2.0 * radius.min(reach))).clamp(0.0, 1.0);
-    edge * (std::f32::consts::PI * radius * radius / (4.0 * reach * reach)).min(1.0)
-}
-
 /// The curvature, per millimetre, that row `row` of the skin table holds: `(row / last)²` of
 /// [`SKIN_MAX_CURVATURE`], so [`skin_diffuse`] finds a curvature's row by a square root.
 pub fn skin_table_curvature(row: usize) -> f32 {
@@ -3658,8 +3353,7 @@ pub fn skin_table_curvature(row: usize) -> f32 {
 /// `:skin` surface gives back, red, green and blue, LINEAR, by the cosine between its normal
 /// and the light ([`SKIN_TABLE_WIDTH`] columns, −1 … 1) and its curvature
 /// ([`SKIN_TABLE_HEIGHT`] rows, [`skin_table_curvature`]), row by row. Built once, in Rust,
-/// and the same numbers for both painters: the CPU's reads this slice, the GPU target uploads
-/// it as a texture.
+/// and the GPU target uploads it as a texture.
 ///
 /// Each texel is Lambert's light blurred round a ring of the surface's radius r by the skin's
 /// diffusion profile: `D(θ) = ∫ max(cos(θ + x), 0) · R(2r·sin(x/2)) dx / ∫ R(2r·sin(x/2)) dx`,
@@ -3734,63 +3428,6 @@ fn build_skin_table() -> Vec<[f32; 3]> {
     table
 }
 
-/// The diffuse light, red, green and blue, a `:skin` surface gives back where its normal and
-/// the light meet at the cosine `facing` and it curves `curvature` per millimetre: `table`
-/// ([`skin_table`]) read between its four nearest texels — the columns evenly from −1 to 1,
-/// the rows by the square root of the curvature over [`SKIN_MAX_CURVATURE`]. The shader's
-/// `skin_diffuse` is the same arithmetic on the same texels (`textureLoad`, never a filtering
-/// sampler, whose weights are 8 bits).
-pub fn skin_diffuse(table: &[[f32; 3]], facing: f32, curvature: f32) -> [f32; 3] {
-    let across = (facing * 0.5 + 0.5).clamp(0.0, 1.0) * (SKIN_TABLE_WIDTH - 1) as f32;
-    let down = (curvature.clamp(0.0, SKIN_MAX_CURVATURE) / SKIN_MAX_CURVATURE).sqrt()
-        * (SKIN_TABLE_HEIGHT - 1) as f32;
-    let column = (across.floor() as usize).min(SKIN_TABLE_WIDTH - 2);
-    let row = (down.floor() as usize).min(SKIN_TABLE_HEIGHT - 2);
-    let across_share = across - column as f32;
-    let down_share = down - row as f32;
-    let texel = |column: usize, row: usize| table[row * SKIN_TABLE_WIDTH + column];
-    let corners = [
-        texel(column, row),
-        texel(column + 1, row),
-        texel(column, row + 1),
-        texel(column + 1, row + 1),
-    ];
-    [0, 1, 2].map(|channel| {
-        let upper =
-            corners[0][channel] + (corners[1][channel] - corners[0][channel]) * across_share;
-        let lower =
-            corners[2][channel] + (corners[3][channel] - corners[2][channel]) * across_share;
-        upper + (lower - upper) * down_share
-    })
-}
-
-/// A detail texel's tilt (ADR-797): its normal's x and y in the tangent frame, from the red
-/// and green channels about [`DETAIL_FLAT`]. Exactly `[0, 0]` for a flat texel (the byte 128).
-pub fn detail_tilt(texel: [f32; 4]) -> [f32; 2] {
-    [
-        (texel[0] - DETAIL_FLAT) * 2.0,
-        (texel[1] - DETAIL_FLAT) * 2.0,
-    ]
-}
-
-/// The tangent-space normal `surface` (the normal map's, or `[0, 0, 1]` without one) with a
-/// detail normal of `tilt` laid over it, its slope scaled by `strength` (ADR-797); not unit
-/// length. The partial-derivative blend: each normal is a height field's, and the two heights
-/// add, so their slopes do — `surface.xy / surface.z + strength × tilt / z`, the detail's z
-/// reconstructed from its tilt — here multiplied through by both z's, so nothing is divided.
-/// A detail that does not tilt gives `surface` back exactly, a flat surface the detail itself,
-/// and the detail's angle θ becomes `atan(strength × tan θ)`.
-pub fn detail_normal(surface: [f32; 3], tilt: [f32; 2], strength: f32) -> [f32; 3] {
-    let upright = (1.0 - tilt[0] * tilt[0] - tilt[1] * tilt[1])
-        .max(0.0)
-        .sqrt();
-    [
-        surface[0] * upright + tilt[0] * strength * surface[2],
-        surface[1] * upright + tilt[1] * strength * surface[2],
-        surface[2] * upright,
-    ]
-}
-
 /// A skin's flush (`:flush {:map h :weights [4] :color [r g b]}`, ADR-876): the blood that comes
 /// into a face and goes again. `map` is an RGBA mask on its UVs marking four zones (its red the
 /// first … its alpha the fourth), each texel how much of a zone's flush that skin takes. Each
@@ -3822,34 +3459,6 @@ pub struct Wrinkles {
     /// Which UV set its four textures are read by: 0 the mesh's first, 1 its second (`:uvs2`, a
     /// head's own layout, finer than a whole body's).
     pub uv: u32,
-}
-
-/// The tilt the wrinkle maps lay over a skin's normal at one texel ([`Wrinkles`], ADR-817): each
-/// zone's mask times its weight, summed apart for the compress map (weights above 0) and the
-/// stretch map (below), times each map's tilt ([`detail_tilt`]). Laid over the normal as the
-/// detail tile's is ([`detail_normal`], strength 1). The shader's `wrinkle_tilt` is the same.
-pub fn wrinkle_tilt(
-    compress: [f32; 4],
-    stretch: [f32; 4],
-    masks: [[f32; 4]; 2],
-    weights: &[f32; 8],
-) -> [f32; 2] {
-    let (mut pushed, mut drawn) = (0.0f32, 0.0f32);
-    for (zone, weight) in weights.iter().enumerate() {
-        let mask = masks[zone / 4][zone % 4];
-        pushed += mask * weight.max(0.0);
-        drawn += mask * (-weight).max(0.0);
-    }
-    let folds = detail_tilt(compress);
-    let smooth = detail_tilt(stretch);
-    [0, 1].map(|axis| folds[axis] * pushed + smooth[axis] * drawn)
-}
-
-/// How much of the specular (and the rim) a detail texel's `cavity` (its blue channel: 1 the
-/// open surface, 0 the bottom of a pore) leaves, a material's `:detail-cavity` being `amount`
-/// (ADR-797). 1 for an open texel or an amount of 0.
-pub fn detail_specular(cavity: f32, amount: f32) -> f32 {
-    (1.0 - amount * (1.0 - cavity)).clamp(0.0, 1.0)
 }
 
 /// An eye's frame in the world, as a vertex of an `:eye` surface carries it to its fragments
@@ -4089,267 +3698,6 @@ pub fn eye_seen(
     }
 }
 
-/// The light leaving a surface point toward the eye, linear and before exposure: `base` its
-/// linear colour, `normal` its unit normal facing the viewer's side, `view` the unit
-/// direction from it to the eye, `world` where it is, `occlusion` how much of the ambient
-/// reaches it (its occlusion map's times the scene's [`ambient_occlusion`], 1 for all of it),
-/// `visibility` how much of each light (by index) its shadow lets through — 1 for a light it
-/// holds no entry for — `strand` a `:hair` surface's unit strand direction (unused by the
-/// others), `curvature` how sharply the mesh curves there, 1 over its radius in the mesh's
-/// units ([`Mesh::curvature`]: a `:skin` surface's scattering, and how sharp a reflection a
-/// pixel resolves), `specular_kept` how much of the specular its detail tile's cavity leaves
-/// there ([`detail_specular`]; 1 without one, and not read by a `:hair` or `:strands`
-/// surface's highlights), `surface_normal` the surface's own unit normal, no normal map's (a
-/// reflection under it is faded out), `emitters` the scene's [`emitter_plan`], and
-/// `diffuse_normal` the unit normal the diffuse and the ambient light fall on: `normal` itself
-/// for every surface but an `:eye` under its cornea (ADR-796), whose highlights are the
-/// cornea's (`normal`) while the light falls on what is under it — bent on its way in and
-/// lessened by what the eye's front reflects when `under_cornea` says so
-/// ([`light_under_cornea`]; none for every other surface).
-///
-/// Every surface but `:hair` and `:strands` also reflects its surroundings (ADR-795), a lobe
-/// of its `:lobes` at a time and then its `:coat`: the ambient light's radiance along the
-/// reflection, blurred as the lobe is rough ([`ambient_radiance`]) and scaled by
-/// [`environment_brdf`]; and each planned emitter's radiance times the share of the lobe it
-/// covers ([`emitter_coverage`]) and Schlick's Fresnel at the normal — for a shaped light
-/// times its shadow, cone and range window too, its Blinn-Phong highlight skipped. Both are
-/// scaled by [`specular_occlusion`] and [`horizon`].
-///
-/// A `:skin` surface's diffuse light is [`skin_diffuse`]'s in place of Lambert's (ADR-794).
-/// A shadow multiplies the Lambert part of it; the rest — the light the scattering moved — is
-/// shadowed toward the terminator by `scattered_visibility`, the light's shadow looked up from the
-/// point lifted [`SCATTER_LIFT`] off the skin: a closed body shadows itself at its terminator in
-/// the maps (the light there came under the skin from the lit side), which the lift clears, while
-/// a hand's or an arm's shadow is still seen (ADR-793; ADR-815: unshadowed there, the red wrap
-/// shone in a cast shadow at grazing light, a red blotch at its edge). [`shade`] is the same with
-/// the two visibilities alike.
-///
-/// A light's `:color` is the irradiance it brings, π times its radiance, so the diffuse term
-/// is the albedo itself (Lambert's `albedo / π` times π) and the specular's normalised
-/// Blinn-Phong is `(n + 8) / 8` (its `(n + 8) / 8π` times π) — the two on one scale (ADR-793).
-#[allow(clippy::too_many_arguments)]
-pub fn shade(
-    scene: &Scene,
-    material: &Material,
-    base: [f32; 3],
-    normal: [f32; 3],
-    view: [f32; 3],
-    world: [f32; 3],
-    occlusion: f32,
-    visibility: &[f32],
-    strand: [f32; 3],
-    curvature: f32,
-    specular_kept: f32,
-    surface_normal: [f32; 3],
-    emitters: &EmitterPlan,
-    diffuse_normal: [f32; 3],
-    under_cornea: Option<&UnderCornea>,
-) -> [f32; 3] {
-    shade_scattered(
-        scene,
-        material,
-        base,
-        normal,
-        view,
-        world,
-        occlusion,
-        visibility,
-        visibility,
-        strand,
-        curvature,
-        specular_kept,
-        surface_normal,
-        emitters,
-        diffuse_normal,
-        under_cornea,
-    )
-}
-
-/// [`shade`] with the scattering's own visibility a light (`scattered_visibility`, the shadow
-/// looked up [`SCATTER_LIFT`] off the skin, ADR-815).
-#[allow(clippy::too_many_arguments)]
-pub fn shade_scattered(
-    scene: &Scene,
-    material: &Material,
-    base: [f32; 3],
-    normal: [f32; 3],
-    view: [f32; 3],
-    world: [f32; 3],
-    occlusion: f32,
-    visibility: &[f32],
-    scattered_visibility: &[f32],
-    strand: [f32; 3],
-    curvature: f32,
-    specular_kept: f32,
-    surface_normal: [f32; 3],
-    emitters: &EmitterPlan,
-    diffuse_normal: [f32; 3],
-    under_cornea: Option<&UnderCornea>,
-) -> [f32; 3] {
-    let ambient = ambient(scene, diffuse_normal);
-    // (and an eye's white, not under its cornea: light scattered in the sclera as in skin, a soft,
-    // slightly warm edge where it turns from the light, ADR-796)
-    let scatters = material.surface == Surface::Skin
-        || (material.surface == Surface::Eye && under_cornea.is_none());
-    let skin = scatters.then(|| (skin_table(), curvature * material.scatter_scale()));
-    let mut out = [0, 1, 2].map(|channel| base[channel] * ambient[channel] * occlusion);
-    let f0 = material.f0();
-    // a `:hair` surface's highlights: as sharp as its roughness asks
-    let exponent = shininess(material.roughness);
-    let reflects = !matches!(material.surface, Surface::Hair | Surface::Strands);
-    // how far the reflection turns across half a pixel: twice the curvature, times the pixel
-    let reflection_turn = if reflects && curvature > 0.0 {
-        2.0 * curvature * pixel_span(scene, world, view)
-    } else {
-        0.0
-    };
-    let coat = material.coat.filter(|coat| reflects && coat[0] > 0.0);
-    // per light: how much of its shape's image is left by its shadow, cone and range window
-    let mut shaping = [0.0f32; MAX_LIGHTS];
-    for (index, light) in scene.lights.iter().take(MAX_LIGHTS).enumerate() {
-        let (to_light, arriving) = light_arrival(light, world);
-        let seen = visibility.get(index).copied().unwrap_or(1.0);
-        // under a cornea the light is bent on its way in, and only some of it gets in (ADR-796)
-        let (falling, let_in) = match under_cornea {
-            Some(under) => light_under_cornea(under, to_light),
-            None => (to_light, 1.0),
-        };
-        let facing = dot(diffuse_normal, falling);
-        // the light past the terminator is light under the skin, which the body's own shadow
-        // there would cut off in a hard line: toward the terminator what the scattering moved
-        // takes the shadow seen from just off the skin, clear of that self-shadow but not of a
-        // hand's or an arm's (ADR-793, ADR-815)
-        let lifted = scattered_visibility.get(index).copied().unwrap_or(seen);
-        let scattered_seen = lifted + (seen - lifted) * smoothstep(0.0, 0.3, facing);
-        // (under a cornea, the share of the light that got in)
-        let lambert = match under_cornea {
-            Some(_) => facing.max(0.0) * let_in,
-            None => facing.max(0.0),
-        };
-        // the highlights' own: the reflecting normal's (the same number but under a cornea)
-        let mirror_lambert = dot(normal, to_light).max(0.0);
-        let half = normalize([
-            to_light[0] + view[0],
-            to_light[1] + view[1],
-            to_light[2] + view[2],
-        ]);
-        if matches!(material.surface, Surface::Hair | Surface::Strands) {
-            // across the strand, shifted along the normal: sin of its angle to the half vector,
-            // sharpened; on the lit side only, the diffuse wrapped (light passes through hair)
-            let highlight = |shift: f32, sharpness: f32| {
-                let shifted = normalize([0, 1, 2].map(|axis| strand[axis] + normal[axis] * shift));
-                let along = dot(shifted, half);
-                (1.0 - along * along).max(0.0).sqrt().powf(sharpness)
-            };
-            let primary = highlight(material.hair_shift[0], exponent);
-            let secondary = highlight(material.hair_shift[1], exponent * HAIR_SECONDARY_SHARPNESS);
-            // the second highlight's colour: the hair's own, or the material's `:sheen`
-            let sheen = material.sheen.unwrap_or(base);
-            let lit_side = (facing + 0.25).clamp(0.0, 1.0);
-            let diffuse = (0.25 + 0.75 * facing).clamp(0.0, 1.0);
-            // what the hair before it let through, in the hair's colour
-            let passed = hair_light(seen, base);
-            for channel in 0..3 {
-                let shine = material.specular * lit_side * (primary + secondary * sheen[channel]);
-                out[channel] += light.color[channel]
-                    * arriving
-                    * passed[channel]
-                    * (base[channel] * diffuse + shine);
-            }
-            continue;
-        }
-        // a pore reflects less than the open surface round it (ADR-797); the diffuse is not
-        // touched
-        // a shaped light's highlight is its shape's image, below: its inverse square is the
-        // image's size, so only its cone and range window are kept
-        let shaped = emitters.shaped[index];
-        if shaped {
-            let spread_out = match light.kind {
-                LightKind::Directional => 1.0,
-                LightKind::Point | LightKind::Spot => {
-                    let toward = subtract(light.position, world);
-                    dot(toward, toward).max(NEAR_LIGHT * NEAR_LIGHT)
-                }
-            };
-            shaping[index] = seen * arriving * spread_out;
-        }
-        let specular = if shaped {
-            0.0
-        } else {
-            let highlight = fresnel(f0, dot(view, half))
-                * specular_lobes(material, dot(normal, half), reflection_turn)
-                * mirror_lambert
-                * specular_kept;
-            match coat {
-                Some([strength, roughness]) => {
-                    highlight
-                        + strength
-                            * fresnel(COAT_F0, dot(view, half))
-                            * specular_lobe(roughness, dot(normal, half), reflection_turn)
-                            * mirror_lambert
-                }
-                None => highlight,
-            }
-        };
-        let scattered = skin.map(|(table, curved)| skin_diffuse(table, facing, curved));
-        for channel in 0..3 {
-            let diffuse = match scattered {
-                Some(light) => lambert * seen + (light[channel] - lambert) * scattered_seen,
-                None => lambert * seen,
-            };
-            out[channel] +=
-                light.color[channel] * arriving * (base[channel] * diffuse + specular * seen);
-        }
-    }
-    if !reflects {
-        return out;
-    }
-    // the surroundings, reflected (ADR-795): a layer at a time, each a weight, a roughness and
-    // a reflectance at normal incidence — the material's lobes (a pore reflecting less,
-    // ADR-797), then its coat
-    let facing_view = dot(normal, view);
-    let normal_dot_view = facing_view.clamp(0.0, 1.0);
-    let reflected = [0, 1, 2].map(|axis| 2.0 * facing_view * normal[axis] - view[axis]);
-    let kept = horizon(reflected, surface_normal);
-    let [rough_a, rough_b, mix] = material.lobes();
-    let [coat_strength, coat_roughness] = coat.unwrap_or([0.0, 0.0]);
-    let layers = [
-        (mix * specular_kept, material.roughness * rough_a, f0),
-        (
-            (1.0 - mix) * specular_kept,
-            material.roughness * rough_b,
-            f0,
-        ),
-        (coat_strength, coat_roughness, COAT_F0),
-    ];
-    for (weight, roughness, reflectance) in layers {
-        if weight <= 0.0 {
-            continue;
-        }
-        let exponent = lobe_exponent(roughness);
-        let open = weight * kept * specular_occlusion(normal_dot_view, occlusion, roughness);
-        let [scale, bias] = environment_brdf(roughness, normal_dot_view);
-        let around = ambient_radiance(scene, reflected, exponent);
-        let surrounding = open * (reflectance * scale + (50.0 * reflectance).min(1.0) * bias);
-        for channel in 0..3 {
-            out[channel] += around[channel] * surrounding;
-        }
-        let mirrored = open * fresnel(reflectance, normal_dot_view);
-        let spread = lobe_spread(exponent, reflection_turn);
-        for emitter in &emitters.emitters {
-            let left = emitter.light.map_or(1.0, |index| shaping[index]);
-            if left <= 0.0 {
-                continue;
-            }
-            let covered = emitter_coverage(emitter, world, reflected, spread);
-            for channel in 0..3 {
-                out[channel] += emitter.radiance[channel] * (mirrored * left * covered);
-            }
-        }
-    }
-    out
-}
-
 /// The terms `:show` can draw alone, each by its name and the number the shader takes it by
 /// (`scene.picture.w`): a surface's albedo; the normal it is shaded with and its mesh's own; the
 /// light alone (every diffuse term on a white surface: the lights, their shadows, the ambient);
@@ -4386,16 +3734,11 @@ pub fn shown_term(name: &str) -> Option<u32> {
         .map(|(_, number)| *number)
 }
 
-/// Linear light after `exposure`, tone mapped (ACES, Narkowicz's fit) and sRGB-encoded.
-pub fn tone(color: [f32; 3], exposure: f32) -> [f32; 3] {
-    color.map(|channel| linear_to_srgb(displayed(channel * exposure)))
-}
-
 /// Exposed light as linear display light, 0 … 1 a channel, by the GPU painter's curve (ADR-830):
 /// Narkowicz's ACES fit on the luminance alone (Rec. 709 weights), the colour scaled with it so
 /// its hue and chroma are the scene's, moved toward white only past the display's top. The
 /// finish pass's `tone` (`gpu/finish.rs`) is the same; the path tracer tones its stills by it
-/// (ADR-886). The CPU painter (frozen, ADR-818) still tones each channel apart ([`tone`]).
+/// (ADR-886).
 pub fn display_tone(exposed: [f32; 3]) -> [f32; 3] {
     const LUMINANCE_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
     let fit =
@@ -4414,21 +3757,7 @@ pub fn display_tone(exposed: [f32; 3]) -> [f32; 3] {
     mapped.map(|channel| channel.clamp(0.0, 1.0))
 }
 
-/// One channel of exposed light as displayed light (linear, 0 … 1): the curve of [`tone`].
-fn displayed(exposed: f32) -> f32 {
-    let exposed = exposed.max(0.0);
-    ((exposed * (2.51 * exposed + 0.03)) / (exposed * (2.43 * exposed + 0.59) + 0.14)).min(1.0)
-}
-
-/// The exposed light [`displayed`] shows as `shown` (linear, 0 … 1): the fit's quadratic solved
-/// (ADR-859: a colour given as displayed, the background, enters the canvas's light so).
-fn undisplayed(shown: f32) -> f32 {
-    let shown = shown.clamp(0.0, 1.0);
-    let (a, b, c) = (2.51 - 2.43 * shown, 0.03 - 0.59 * shown, -0.14 * shown);
-    (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a)
-}
-
-// --- shadow maps (ADR-788): planned here for both painters --------------------------------------
+// --- shadow maps (ADR-788): planned here for the GPU --------------------------------------------
 
 /// One shadow map a scene renders: the scene as a light sees it, depth only.
 #[derive(Clone, Debug, PartialEq)]
@@ -4514,19 +3843,6 @@ impl ShadowArrays {
     }
 }
 
-impl ShadowView {
-    /// The distance along its axis a clip depth (0 … 1) stands at: linear in depth for an
-    /// orthographic view, `near·far / (far − depth·(far − near))` for a perspective one.
-    pub fn distance(&self, depth: f32) -> f32 {
-        let [near, far] = self.depth_range;
-        if self.perspective {
-            near * far / (far - depth * (far - near)).max(1e-6)
-        } else {
-            near + depth * (far - near)
-        }
-    }
-}
-
 /// The shadow maps a scene renders this frame, and which belong to which light.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShadowPlan {
@@ -4548,7 +3864,7 @@ pub struct ShadowPlan {
 }
 
 /// Where `draw`'s vertices can be in the world this frame — morphed, skinned and moved — from
-/// its mesh's `bounds` alone: what both painters fit a shadow map to.
+/// its mesh's `bounds` alone: what the GPU fits a shadow map to.
 /// How wide on screen, in pixels, a `:strand-lod` strand must be before every one is drawn
 /// (ADR-881): below it the camera draws fewer, wider strands.
 pub const STRAND_LOD_PIXELS: f32 = 1.0;
@@ -4712,21 +4028,6 @@ const CUBE_FACES: [[f32; 3]; 6] = [
     [0.0, 0.0, 1.0],
     [0.0, 0.0, -1.0],
 ];
-
-/// Which of a point light's six views sees a point `offset` from the light: the one along its
-/// largest axis. The shader's `cube_face` is the same.
-pub fn cube_face(offset: [f32; 3]) -> usize {
-    let (across, up, deep) = (offset[0].abs(), offset[1].abs(), offset[2].abs());
-    if across >= up && across >= deep {
-        if offset[0] >= 0.0 { 0 } else { 1 }
-    } else if up >= deep {
-        if offset[1] >= 0.0 { 2 } else { 3 }
-    } else if offset[2] >= 0.0 {
-        4
-    } else {
-        5
-    }
-}
 
 /// The farthest a point of `world` is from `eye`, for a light with no `:range` to reach to.
 fn farthest(eye: [f32; 3], world: Option<Bounds>) -> Option<f32> {
@@ -5102,12 +4403,6 @@ pub fn shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
     plan_shadows(scene, world, true)
 }
 
-/// [`shadow_plan`] for the frozen CPU painter (ADR-818): a directional light's one map, its
-/// cascades not cut (ADR-899).
-fn single_map_shadow_plan(scene: &Scene, world: Option<Bounds>) -> ShadowPlan {
-    plan_shadows(scene, world, false)
-}
-
 /// [`shadow_plan`], with a directional light's cascades cut along the camera's view or not.
 fn plan_shadows(scene: &Scene, world: Option<Bounds>, cascaded: bool) -> ShadowPlan {
     let mut plan = ShadowPlan {
@@ -5221,475 +4516,9 @@ fn plan_shadows(scene: &Scene, world: Option<Bounds>, cascaded: bool) -> ShadowP
     plan
 }
 
-/// Where `point` falls in the depth map of `view`: its column and row in texels (0 … the
-/// view's resolution at the map's edges, continuous: a texel's centre is at its index + 0.5)
-/// and its clip depth, wherever it is — none only behind the view.
-fn project_raw(view: &ShadowView, point: [f32; 3]) -> Option<([f32; 2], f32)> {
-    let clip = transform(&view.view_proj, point, 1.0);
-    if clip[3] <= 1e-6 || !clip[3].is_finite() {
-        return None;
-    }
-    let side = view.resolution as f32;
-    Some((
-        [
-            (clip[0] / clip[3] * 0.5 + 0.5) * side,
-            (0.5 - clip[1] / clip[3] * 0.5) * side,
-        ],
-        clip[2] / clip[3],
-    ))
-}
+// --- textures and their mips -------------------------------------------------------------------
 
-/// [`project_raw`], or none when the point is outside the map or past its depth.
-fn project_into(view: &ShadowView, point: [f32; 3]) -> Option<([f32; 2], f32)> {
-    let (at, depth) = project_raw(view, point)?;
-    let side = view.resolution as f32;
-    let (span, unit) = (0.0..=side, 0.0..=1.0);
-    (unit.contains(&depth) && span.contains(&at[0]) && span.contains(&at[1])).then_some((at, depth))
-}
-
-/// The depth stored at texel `(column, row)` of `view`'s map: a read off the map's left or top
-/// edge reads the edge; off its right or bottom edge it reads the GPU target's layer, its
-/// map array's `map.side` texels (ADR-800), cleared to the far plane (1) where the view did
-/// not reach — as the GPU's clamped reads of that layer do.
-fn stored_depth(view: &ShadowView, depth_map: &[f32], column: i64, row: i64) -> f32 {
-    let side = view.resolution as i64;
-    // a view no plan placed is its own map
-    let last = i64::from(view.map.side.max(view.resolution).max(1)) - 1;
-    let (column, row) = (column.clamp(0, last), row.clamp(0, last));
-    if column >= side || row >= side {
-        1.0
-    } else {
-        depth_map[(row * side + column) as usize]
-    }
-}
-
-/// A bilinear percentage-closer tap: how lit a receiver at `depth` is at the continuous texel
-/// position `(across, down)` (texel centres at whole numbers here), its four neighbours'
-/// comparisons weighted by nearness. The shader's `bilinear_tap` is one comparison gather.
-fn bilinear_tap(view: &ShadowView, depth_map: &[f32], [across, down]: [f32; 2], depth: f32) -> f32 {
-    let (column, row) = (across.floor(), down.floor());
-    let (fraction_x, fraction_y) = (across - column, down - row);
-    let (column, row) = (column as i64, row as i64);
-    let lit = |step_x: i64, step_y: i64| {
-        let stored = stored_depth(view, depth_map, column + step_x, row + step_y);
-        if depth <= stored { 1.0 } else { 0.0 }
-    };
-    (lit(0, 0) * (1.0 - fraction_x) + lit(1, 0) * fraction_x) * (1.0 - fraction_y)
-        + (lit(0, 1) * (1.0 - fraction_x) + lit(1, 1) * fraction_x) * fraction_y
-}
-
-/// How much of a light a receiver at `point` gets past the depth map of `view` (`depth_map`,
-/// its `resolution`² texels, row 0 the top): a 3×3 percentage-closer filter of bilinear taps,
-/// read as the weights of a 4×4 block of plain comparisons — 1 lit … 0 in shadow. A point
-/// outside the map, or past its depth, is lit. Texel reads go through [`stored_depth`]. The
-/// shader's `shadow_sample` is the same, a comparison gather per 2×2 of the block.
-pub fn sample_shadow(view: &ShadowView, depth_map: &[f32], point: [f32; 3]) -> f32 {
-    let Some(([across, down], depth)) = project_into(view, point) else {
-        return 1.0;
-    };
-    let (across, down) = (across - 0.5, down - 0.5);
-    let (column, row) = (across.floor(), down.floor());
-    let (fraction_x, fraction_y) = (across - column, down - row);
-    let weights_x = [1.0 - fraction_x, 1.0, 1.0, fraction_x];
-    let weights_y = [1.0 - fraction_y, 1.0, 1.0, fraction_y];
-    let (column, row) = (column as i64 - 1, row as i64 - 1);
-    let mut lit = 0.0;
-    for (step_y, weight_y) in weights_y.iter().enumerate() {
-        for (step_x, weight_x) in weights_x.iter().enumerate() {
-            let stored = stored_depth(view, depth_map, column + step_x as i64, row + step_y as i64);
-            if depth <= stored {
-                lit += weight_x * weight_y;
-            }
-        }
-    }
-    lit / 9.0
-}
-
-/// Interleaved gradient noise (Jimenez 2014) at pixel `(column, row)` of the picture: 0 … 1,
-/// a different value at each of neighbouring pixels, which turns a soft shadow's taps a
-/// different way at each so their pattern becomes fine grain rather than banding. The
-/// shader's `pixel_noise` is the same, at the same pixel.
-pub fn pixel_noise(column: f32, row: f32) -> f32 {
-    let inner = (0.067_110_56 * column + 0.005_837_15 * row).fract();
-    (52.982_918 * inner).fract()
-}
-
-/// Tap `index` of [`SOFT_TAPS`] on a unit disc turned by `turn` radians: a Vogel (golden
-/// angle) spiral, as even over the disc as a Poisson disc and needing no table to keep the
-/// two painters in step. The shader's `disc_tap` is the same.
-pub fn disc_tap(index: u32, turn: f32) -> [f32; 2] {
-    const GOLDEN_ANGLE: f32 = 2.399_963;
-    let radius = ((index as f32 + 0.5) / SOFT_TAPS as f32).sqrt();
-    let angle = index as f32 * GOLDEN_ANGLE + turn;
-    [radius * angle.cos(), radius * angle.sin()]
-}
-
-/// How a soft shadow is filtered at one receiver ([`soft_shadow`]).
-pub struct SoftFilter {
-    /// The light's size: a point or spot light's diameter in metres, a directional light's
-    /// angle in radians; 0 filters over a fixed radius.
-    pub size: f32,
-    /// The filter's radius in texels — fixed, or with a size the most it grows to and how far
-    /// the blocker search reaches.
-    pub softness: f32,
-    /// How far the taps are turned (radians): the pixel's noise.
-    pub turn: f32,
-    /// How the receiver's own surface changes depth a texel across the map, each way
-    /// ([`receiver_slope`]): each tap compares against the receiver's plane where it reads.
-    pub slope: [f32; 2],
-}
-
-/// How the depth of the surface through `point` whose unit normal is `normal` changes a texel
-/// across the map of `view` (column, row): a receiver-plane depth bias, so a wide filter on a
-/// lit surface sloping away from the light does not read its own nearer texels as a shadow.
-/// Found from where two steps along the surface, and one away from the light, land in the map
-/// (no screen derivatives, so the two painters agree); held to the depth change of a surface
-/// four times as steep as the light's own direction (the slope bias's cap), and 0 for a surface
-/// edge-on to the light. The shader's `receiver_slope` is the same.
-pub fn receiver_slope(
-    view: &ShadowView,
-    point: [f32; 3],
-    normal: [f32; 3],
-    to_light: [f32; 3],
-) -> [f32; 2] {
-    let Some((origin, depth)) = project_raw(view, point) else {
-        return [0.0; 2];
-    };
-    let step = view.texel * transform(&view.view_proj, point, 1.0)[3].max(1e-6);
-    let along = |direction: [f32; 3]| {
-        let moved = [0, 1, 2].map(|axis| point[axis] + direction[axis] * step);
-        project_raw(view, moved)
-            .map(|(at, moved_depth)| [at[0] - origin[0], at[1] - origin[1], moved_depth - depth])
-    };
-    let (tangent, bitangent) = basis(normal);
-    let (Some(first), Some(second), Some(away)) = (
-        along(tangent),
-        along(bitangent),
-        along([-to_light[0], -to_light[1], -to_light[2]]),
-    ) else {
-        return [0.0; 2];
-    };
-    let determinant = first[0] * second[1] - first[1] * second[0];
-    if determinant.abs() < 1e-3 {
-        return [0.0; 2];
-    }
-    let cap = 4.0 * away[2].abs();
-    [
-        ((first[2] * second[1] - second[2] * first[1]) / determinant).clamp(-cap, cap),
-        ((second[2] * first[0] - first[2] * second[0]) / determinant).clamp(-cap, cap),
-    ]
-}
-
-/// A soft shadow (ADR-793): how much of a light a receiver at `point` gets past the depth map
-/// of `view`, filtered over a disc of [`SOFT_TAPS`] bilinear taps as `filter` says, each
-/// compared against the receiver's plane where it reads.
-///
-/// With no size the disc's radius is `softness` texels. With a size it is the penumbra the
-/// light casts there (percentage-closer soft shadows): the taps first look for blockers within
-/// `softness` texels, and the penumbra's half-width is the size times the gap from the
-/// blockers' mean distance to the receiver's, over the blockers' distance for a light at a
-/// point — so a contact shadow stays crisp and a far one softens — measured in texels where
-/// the receiver stands, held to [`MIN_SOFTNESS`] … `softness`. A receiver no blocker covers is
-/// lit. The shader's `soft_shadow` is the same.
-pub fn soft_shadow(
-    view: &ShadowView,
-    depth_map: &[f32],
-    point: [f32; 3],
-    filter: &SoftFilter,
-) -> f32 {
-    let Some((at, depth)) = project_into(view, point) else {
-        return 1.0;
-    };
-    let softness = filter.softness.max(MIN_SOFTNESS);
-    // the receiver's depth `offset` texels across the map, on its own plane
-    let plane =
-        |offset: [f32; 2]| depth + filter.slope[0] * offset[0] + filter.slope[1] * offset[1];
-    let mut radius = softness;
-    if filter.size > 0.0 {
-        let (mut blockers, mut found) = (0.0f32, 0u32);
-        for index in 0..SOFT_TAPS {
-            let offset = disc_tap(index, filter.turn).map(|axis| axis * softness);
-            let stored = stored_depth(
-                view,
-                depth_map,
-                (at[0] + offset[0]).floor() as i64,
-                (at[1] + offset[1]).floor() as i64,
-            );
-            if stored < plane(offset) {
-                blockers += view.distance(stored);
-                found += 1;
-            }
-        }
-        if found == 0 {
-            return 1.0;
-        }
-        let blocker = blockers / found as f32;
-        let receiver = view.distance(depth);
-        let gap = (receiver - blocker).max(0.0);
-        let (penumbra, texel) = if view.perspective {
-            (filter.size * gap / blocker.max(1e-4), view.texel * receiver)
-        } else {
-            (filter.size * gap, view.texel)
-        };
-        radius = (penumbra * 0.5 / texel.max(1e-9)).clamp(MIN_SOFTNESS, softness);
-    }
-    let mut lit = 0.0;
-    for index in 0..SOFT_TAPS {
-        let offset = disc_tap(index, filter.turn).map(|axis| axis * radius);
-        let tap = [at[0] - 0.5 + offset[0], at[1] - 0.5 + offset[1]];
-        lit += bilinear_tap(view, depth_map, tap, plane(offset));
-    }
-    lit / SOFT_TAPS as f32
-}
-
-/// How much of light `index` reaches `world`, whose surface's unit normal is `normal`, past
-/// its shadow — 1 for a light without one. The receiver is moved toward the light by the
-/// shadow's `bias` texels (times one plus the tangent of the light's angle to the surface,
-/// held at 4) and along its normal by `normal_bias` texels, both measured where it stands, so
-/// a lit surface does not shadow itself (acne) at any angle and a shadow starts where its
-/// caster touches the ground. Then it is filtered 3×3 ([`sample_shadow`]), or soft
-/// ([`soft_shadow`], turned by `turn` radians) when the light has a `size` or its shadow a
-/// `softness`. The shader's `shadow_visibility` is the same.
-pub fn shadow_visibility(
-    scene: &Scene,
-    plan: &ShadowPlan,
-    maps: &[Vec<f32>],
-    index: usize,
-    world: [f32; 3],
-    normal: [f32; 3],
-    turn: f32,
-) -> f32 {
-    let (first, count) = plan.lights.get(index).copied().unwrap_or((0, 0));
-    let (Some(light), true) = (scene.lights.get(index), count > 0) else {
-        return 1.0;
-    };
-    let Some(shadow) = &light.shadow else {
-        return 1.0;
-    };
-    let face = if count == 6 {
-        cube_face(subtract(world, light.position))
-    } else {
-        0
-    };
-    let at = first as usize + face;
-    let (Some(view), Some(depth_map)) = (plan.views.get(at), maps.get(at)) else {
-        return 1.0;
-    };
-    let texel = view.texel * transform(&view.view_proj, world, 1.0)[3].max(0.0);
-    let (to_light, _) = light_arrival(light, world);
-    let facing = dot(normal, to_light).abs().clamp(1e-3, 1.0);
-    let slope = ((1.0 - facing * facing).max(0.0).sqrt() / facing).min(4.0);
-    let toward = shadow.bias * texel * (1.0 + slope);
-    let along = shadow.normal_bias * texel;
-    let biased = [0, 1, 2].map(|axis| world[axis] + normal[axis] * along + to_light[axis] * toward);
-    match shadow_softness(light, texel) {
-        Some(softness) => soft_shadow(
-            view,
-            depth_map,
-            biased,
-            &SoftFilter {
-                size: light.size,
-                softness,
-                turn,
-                slope: receiver_slope(view, biased, normal, to_light),
-            },
-        ),
-        None => sample_shadow(view, depth_map, biased),
-    }
-}
-
-/// How much of light `index` reaches a hair at `world` through the hair before it (ADR-793
-/// follow-up): hair is no opaque wall, so a hair is not in or out of shadow but lit by what
-/// is left after the light's way through the hair in front. That way is how far `world` lies
-/// behind the shadow map's first surface, averaged over [`HAIR_SHADOW_TAPS`] taps of a disc
-/// [`HAIR_SHADOW_TEXELS`] texels round it (the hair's own strands in the map are a dotted
-/// surface: one tap would be noise), and the light left is `e^(−HAIR_ABSORPTION × way)`: all of
-/// it on the hair's lit surface, falling away smoothly into the hair, nearly none behind her
-/// head. After Yuksel & Keyser's deep opacity maps (2008) in what it gives, by Rünz's (2012)
-/// depth difference in how: no second pass, no layers, the one map every light already has.
-/// The shader's `hair_shadow` is the same.
-pub fn hair_shadow(
-    scene: &Scene,
-    plan: &ShadowPlan,
-    maps: &[Vec<f32>],
-    index: usize,
-    world: [f32; 3],
-    turn: f32,
-) -> f32 {
-    let (first, count) = plan.lights.get(index).copied().unwrap_or((0, 0));
-    let (Some(light), true) = (scene.lights.get(index), count > 0) else {
-        return 1.0;
-    };
-    let face = if count == 6 {
-        cube_face(subtract(world, light.position))
-    } else {
-        0
-    };
-    let at = first as usize + face;
-    let (Some(view), Some(depth_map)) = (plan.views.get(at), maps.get(at)) else {
-        return 1.0;
-    };
-    let Some((texel, depth)) = project_into(view, world) else {
-        return 1.0;
-    };
-    let receiver = view.distance(depth);
-    let mut way = 0.0f32;
-    for tap in 0..HAIR_SHADOW_TAPS {
-        let offset = disc_tap(tap * (SOFT_TAPS / HAIR_SHADOW_TAPS), turn)
-            .map(|axis| axis * HAIR_SHADOW_TEXELS);
-        let stored = stored_depth(
-            view,
-            depth_map,
-            (texel[0] + offset[0]).floor() as i64,
-            (texel[1] + offset[1]).floor() as i64,
-        );
-        way += (receiver - view.distance(stored)).max(0.0);
-    }
-    (-HAIR_ABSORPTION * way / HAIR_SHADOW_TAPS as f32).exp()
-}
-
-/// The light left of `seen` (a hair's [`hair_shadow`]) channel by channel: what passes through
-/// hair takes the hair's colour, so the more of `base` a channel has the less of it is lost
-/// ([`HAIR_TINT`] of the way to none). Hair in its own shade is a deeper copper or gold, not
-/// grey: the forward scattering of Zinke et al.'s dual scattering (2008), without its tables.
-pub fn hair_light(seen: f32, base: [f32; 3]) -> [f32; 3] {
-    let most = base[0].max(base[1]).max(base[2]).max(1e-3);
-    base.map(|channel| seen.max(0.0).powf(1.0 - HAIR_TINT * channel / most))
-}
-
-/// The radius a shadowed light's soft filter reaches, in texels where the receiver stands
-/// (`texel` metres a texel there): its shadow's `softness` (metres) over that, held to 1 …
-/// [`MAX_SOFT_SHADOW_TEXELS`], or [`DEFAULT_SOFTNESS`] texels for a light with a size and no
-/// softness — none (the 3×3 filter) for a light with neither, or no shadow. The shader's
-/// `shadow_softness` is the same.
-pub fn shadow_softness(light: &Light, texel: f32) -> Option<f32> {
-    let shadow = light.shadow.as_ref()?;
-    if shadow.softness > 0.0 && texel > 0.0 {
-        Some((shadow.softness / texel).clamp(1.0, MAX_SOFT_SHADOW_TEXELS))
-    } else if light.size > 0.0 {
-        Some(DEFAULT_SOFTNESS)
-    } else {
-        None
-    }
-}
-
-/// The distance along the view of a point at clip depth `depth` (0 … 1) in the view
-/// `view_proj` projects: its clip w, for a perspective view (whose clip depth is `a + b / w`);
-/// for an orthographic one (w is 1 everywhere) the depth over its row's length, a distance up
-/// to a constant — all the ambient occlusion compares. The shader's `view_distance` is the
-/// same.
-pub fn view_distance(view_proj: &[f32; 16], depth: f32) -> f32 {
-    let depth_row = [view_proj[2], view_proj[6], view_proj[10], view_proj[14]];
-    let w_row = [view_proj[3], view_proj[7], view_proj[11], view_proj[15]];
-    let w_length = dot(
-        [w_row[0], w_row[1], w_row[2]],
-        [w_row[0], w_row[1], w_row[2]],
-    );
-    if w_length < 1e-12 {
-        let depth_length = dot(
-            [depth_row[0], depth_row[1], depth_row[2]],
-            [depth_row[0], depth_row[1], depth_row[2]],
-        )
-        .sqrt();
-        return depth / depth_length.max(1e-12);
-    }
-    let slope = dot(
-        [depth_row[0], depth_row[1], depth_row[2]],
-        [w_row[0], w_row[1], w_row[2]],
-    ) / w_length;
-    let offset = depth_row[3] - slope * w_row[3];
-    let gap = depth - slope;
-    if gap.abs() < 1e-12 {
-        return f32::MAX;
-    }
-    offset / gap
-}
-
-/// Tap `index` of the ambient occlusion, in the frame of the surface (x and y across it, z
-/// along its normal), as a share of the radius: a golden-angle spiral over the hemisphere,
-/// denser toward the normal (cosine-weighted, as the ambient light arrives), the taps reaching
-/// further as they go round, from a fifth of the radius to all of it. The shader's
-/// `occlusion_tap` is the same.
-pub fn occlusion_tap(index: usize) -> [f32; 3] {
-    let share = (index as f32 + 0.5) / OCCLUSION_TAPS as f32;
-    let angle = index as f32 * 2.399_963;
-    let across = share.sqrt();
-    let reach = 0.2 + 0.8 * share * share;
-    [
-        angle.cos() * across * reach,
-        angle.sin() * across * reach,
-        (1.0 - share).sqrt() * reach,
-    ]
-}
-
-/// How much of the ambient light reaches `world`, whose surface's unit normal is `normal`:
-/// 1 without ambient occlusion. Each tap of the hemisphere the surface faces is a point
-/// `radius` round it at most; a tap behind what the camera's depth view (`plan.occlusion`)
-/// holds there is enclosed, counted fully when that surface is within the radius of the
-/// point, less the further it is in front (a near object far in front of a wall does not
-/// darken the wall). The shader's `ambient_occlusion` is the same.
-pub fn ambient_occlusion(
-    scene: &Scene,
-    plan: &ShadowPlan,
-    maps: &[Vec<f32>],
-    world: [f32; 3],
-    normal: [f32; 3],
-) -> f32 {
-    let (Some(settings), Some(at)) = (scene.ambient_occlusion, plan.occlusion) else {
-        return 1.0;
-    };
-    let (Some(view), Some(depth_map)) = (plan.views.get(at as usize), maps.get(at as usize)) else {
-        return 1.0;
-    };
-    let radius = settings.radius;
-    let clip = transform(&view.view_proj, world, 1.0);
-    if radius <= 0.0 || clip[3] <= 1e-6 {
-        return 1.0;
-    }
-    let distance = view_distance(&view.view_proj, clip[2] / clip[3]);
-    let helper = if normal[1].abs() < 0.99 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let across = normalize(cross(helper, normal));
-    let along = cross(normal, across);
-    let side = view.resolution as usize;
-    let mut occluded = 0.0;
-    for index in 0..OCCLUSION_TAPS {
-        let tap = occlusion_tap(index);
-        let point = [0, 1, 2].map(|axis| {
-            world[axis]
-                + (across[axis] * tap[0] + along[axis] * tap[1] + normal[axis] * tap[2]) * radius
-        });
-        let clip = transform(&view.view_proj, point, 1.0);
-        if clip[3] <= 1e-6 {
-            continue;
-        }
-        let across_unit = clip[0] / clip[3] * 0.5 + 0.5;
-        let down_unit = 0.5 - clip[1] / clip[3] * 0.5;
-        if !(0.0..1.0).contains(&across_unit) || !(0.0..1.0).contains(&down_unit) {
-            continue;
-        }
-        let column = ((across_unit * side as f32) as usize).min(side - 1);
-        let row = ((down_unit * side as f32) as usize).min(side - 1);
-        let stored = view_distance(&view.view_proj, depth_map[row * side + column]);
-        let reached = view_distance(&view.view_proj, clip[2] / clip[3]);
-        if stored < reached - radius * 0.05 {
-            occluded += (radius / (distance - stored).abs().max(1e-6)).min(1.0);
-        }
-    }
-    (1.0 - settings.strength * occluded / OCCLUSION_TAPS as f32).clamp(0.0, 1.0)
-}
-
-/// The widest a soft shadow's filter reaches for a `softness` in metres, in texels where the
-/// receiver stands: as wide as a sized light's default reach ([`DEFAULT_SOFTNESS`]), so a
-/// softness wider than the map can hold is clamped rather than breaking its taps apart.
-pub const MAX_SOFT_SHADOW_TEXELS: f32 = DEFAULT_SOFTNESS;
-
-// --- the CPU painter's rasteriser ---------------------------------------------------------------
-
-/// A texture as the rasteriser samples it: straight-alpha RGBA bytes.
+/// A texture as the path tracer samples it: straight-alpha RGBA bytes.
 pub struct TextureRef<'a> {
     pub w: u32,
     pub h: u32,
@@ -5719,8 +4548,8 @@ pub struct MipLevel {
 /// `:hair` surface's coverage reads. With a `coverage` cutoff (a `:coverage` texture, at
 /// [`COVERAGE_CUTOFF`]) each level's alpha is scaled so as many of its texels reach the cutoff,
 /// as a share, as at the texture's own size (Castaño's coverage-preserving mips): fine strands
-/// keep their density with distance instead of averaging into a faint, uniform sheet. Both
-/// painters sample these levels (the GPU target uploads them; ADR-786).
+/// keep their density with distance instead of averaging into a faint, uniform sheet. The GPU
+/// target uploads these levels (ADR-786).
 pub fn mip_chain(rgba: &[u8], w: u32, h: u32, coverage: Option<f32>) -> Vec<MipLevel> {
     mip_levels(rgba, w, h, coverage, false)
 }
@@ -5901,99 +4730,6 @@ pub(crate) fn sample(texture: &TextureRef, u: f32, v: f32) -> [f32; 4] {
         }
     }
     out
-}
-
-/// A texel trilinearly filtered at `(u, v)`: bilinear in the two levels of `texture`'s mip
-/// chain about `lod` (0 its own size, 1 the first level below, …), mixed premultiplied — as
-/// the GPU target's mesh sampler filters. Straight alpha out, still encoded.
-fn sample_lod(texture: &TextureRef, u: f32, v: f32, lod: f32) -> [f32; 4] {
-    let lod = lod.clamp(0.0, texture.levels.len() as f32);
-    let level = |index: usize| {
-        let texel = if index == 0 {
-            sample(texture, u, v)
-        } else {
-            let below = &texture.levels[index - 1];
-            sample(
-                &TextureRef {
-                    w: below.w,
-                    h: below.h,
-                    rgba: &below.rgba,
-                    levels: &[],
-                },
-                u,
-                v,
-            )
-        };
-        [
-            texel[0] * texel[3],
-            texel[1] * texel[3],
-            texel[2] * texel[3],
-            texel[3],
-        ]
-    };
-    let lower = lod.floor() as usize;
-    let fraction = lod - lower as f32;
-    let near = level(lower);
-    let mixed = if fraction > 0.0 && lower < texture.levels.len() {
-        let far = level(lower + 1);
-        [0, 1, 2, 3].map(|channel| near[channel] + (far[channel] - near[channel]) * fraction)
-    } else {
-        near
-    };
-    if mixed[3] > 1e-6 {
-        [
-            mixed[0] / mixed[3],
-            mixed[1] / mixed[3],
-            mixed[2] / mixed[3],
-            mixed[3],
-        ]
-    } else {
-        [0.0, 0.0, 0.0, 0.0]
-    }
-}
-
-/// The mip level a triangle samples `texture` at, the texture repeated `repeats` times across
-/// the UV square (`[1, 1]` but for a detail tile, which is read at its own scaled coordinates):
-/// half the base-2 logarithm of how many of its texels fall on one of the picture's pixels
-/// (`supersample` canvas pixels a side), 0 when it is magnified. One level for the whole
-/// triangle (the GPU target's sampler picks one a 2×2 block of pixels; on a mesh's small
-/// triangles they agree).
-fn triangle_lod(
-    corners: [&ClipVertex; 3],
-    texture: &TextureRef,
-    repeats: [f32; 2],
-    width: usize,
-    height: usize,
-    supersample: f32,
-) -> f32 {
-    if texture.levels.is_empty() {
-        return 0.0;
-    }
-    let pixel = |vertex: &ClipVertex| {
-        let inverse_w = 1.0 / vertex.clip[3];
-        [
-            (vertex.clip[0] * inverse_w * 0.5 + 0.5) * width as f32,
-            (0.5 - vertex.clip[1] * inverse_w * 0.5) * height as f32,
-        ]
-    };
-    let texel = |vertex: &ClipVertex| {
-        [
-            vertex.uv[0] * repeats[0] * texture.w as f32,
-            vertex.uv[1] * repeats[1] * texture.h as f32,
-        ]
-    };
-    let area = |points: [[f32; 2]; 3]| {
-        ((points[1][0] - points[0][0]) * (points[2][1] - points[0][1])
-            - (points[2][0] - points[0][0]) * (points[1][1] - points[0][1]))
-            .abs()
-            * 0.5
-    };
-    let screen = area(corners.map(pixel)) / (supersample * supersample);
-    let texels = area(corners.map(texel));
-    if screen <= 1e-9 || texels <= 1e-9 {
-        return 0.0;
-    }
-    (0.5 * (texels / screen).log2()).max(0.0)
 }
 
 pub(crate) fn transform(matrix: &[f32; 16], point: [f32; 3], w: f32) -> [f32; 4] {
@@ -6330,706 +5066,12 @@ struct ClipVertex {
     eye: EyeFrame,
 }
 
-fn lerp_vertex(from: &ClipVertex, to: &ClipVertex, amount: f32) -> ClipVertex {
-    let mix = |start: f32, end: f32| start + (end - start) * amount;
-    let mix_n = |start: &[f32], end: &[f32], out: &mut [f32]| {
-        for ((slot, begin), finish) in out.iter_mut().zip(start).zip(end) {
-            *slot = mix(*begin, *finish);
-        }
-    };
-    let mut vertex = *from;
-    mix_n(&from.clip, &to.clip, &mut vertex.clip);
-    mix_n(&from.world, &to.world, &mut vertex.world);
-    mix_n(&from.normal, &to.normal, &mut vertex.normal);
-    mix_n(
-        &from.tangent[..3],
-        &to.tangent[..3],
-        &mut vertex.tangent[..3],
-    );
-    mix_n(&from.uv, &to.uv, &mut vertex.uv);
-    mix_n(&from.uv2, &to.uv2, &mut vertex.uv2);
-    vertex.curvature = mix(from.curvature, to.curvature);
-    mix_n(&from.eye.centre, &to.eye.centre, &mut vertex.eye.centre);
-    mix_n(&from.eye.axis, &to.eye.axis, &mut vertex.eye.axis);
-    mix_n(&from.eye.up, &to.eye.up, &mut vertex.eye.up);
-    vertex.eye.index = mix(from.eye.index, to.eye.index);
-    vertex
-}
-
-/// The smallest clip `w` a vertex may have: the near plane the rasteriser clips at, as the GPU
-/// clips at depth 0.
-const NEAR_W: f32 = 1e-5;
-
-/// `triangle` clipped to the half-space in front of the camera (`w ≥ NEAR_W` and depth ≥ 0):
-/// none, or a convex polygon of three or four vertices — so a floor the camera stands on, or a
-/// room it is inside, keeps the part in front of it, as on the GPU.
-fn clip_near(triangle: [ClipVertex; 3]) -> Vec<ClipVertex> {
-    // the distance inside each plane: w − NEAR_W, and z (clip depth 0 … w)
-    let planes: [fn(&ClipVertex) -> f32; 2] =
-        [|vertex| vertex.clip[3] - NEAR_W, |vertex| vertex.clip[2]];
-    let mut polygon: Vec<ClipVertex> = triangle.to_vec();
-    for inside in planes {
-        if polygon.iter().all(|vertex| inside(vertex) >= 0.0) {
-            continue;
-        }
-        let mut clipped = Vec::with_capacity(polygon.len() + 1);
-        for (position, current) in polygon.iter().enumerate() {
-            let next = &polygon[(position + 1) % polygon.len()];
-            let (here, there) = (inside(current), inside(next));
-            if here >= 0.0 {
-                clipped.push(*current);
-            }
-            if (here >= 0.0) != (there >= 0.0) {
-                clipped.push(lerp_vertex(current, next, here / (here - there)));
-            }
-        }
-        polygon = clipped;
-        if polygon.len() < 3 {
-            return Vec::new();
-        }
-    }
-    polygon
-}
-
-/// A scene's colour and depth as the rasteriser fills them, at the supersampled size.
-struct Canvas {
-    width: usize,
-    height: usize,
-    /// Premultiplied light after `:exposure`, so what is laid over what adds light as on the GPU
-    /// (ADR-859); each sample toned, the samples averaged as displayed light and encoded once,
-    /// at the end.
-    color: Vec<[f32; 4]>,
-    depth: Vec<f32>,
-}
-
-/// One draw's state the fragments of its triangles read.
-struct DrawContext<'a> {
-    scene: &'a Scene,
-    material: &'a Material,
-    base_texture: Option<TextureRef<'a>>,
-    normal_texture: Option<TextureRef<'a>>,
-    occlusion_texture: Option<TextureRef<'a>>,
-    /// The material's detail tile (ADR-797), for its cavity; none for a hair surface.
-    detail_texture: Option<TextureRef<'a>>,
-    /// Whether the detail tile's normal tilts the surface's: only on a mesh with tangents.
-    detail_tilts: bool,
-    /// Its wrinkle maps (compress, stretch) and zone masks (ADR-817): on a skin with tangents.
-    wrinkle_textures: Option<[TextureRef<'a>; 4]>,
-    /// How many canvas pixels a side make one of the picture's: a soft shadow's noise is the
-    /// picture pixel's, as the GPU's is.
-    supersample: usize,
-    shadows: &'a ShadowPlan,
-    shadow_maps: &'a [Vec<f32>],
-    /// The shapes glossy surfaces show (ADR-795).
-    emitters: &'a EmitterPlan,
-}
-
-/// The pixels of a `width`×`height` picture whose centres `corners` (already clipped in front
-/// of the view) cover, each handed to `pixel` with its column, row, screen-space barycentric
-/// weights and depth (0 … 1; a pixel past either end of the depth range is left out). A
-/// triangle facing away (clockwise in normalised device coordinates) is skipped unless
-/// `keep_back`; `pixel` is told which way it faces.
-fn scan_triangle(
-    width: usize,
-    height: usize,
-    corners: [&ClipVertex; 3],
-    keep_back: bool,
-    mut pixel: impl FnMut(usize, usize, [f32; 3], f32, bool),
-) {
-    let to_device = |vertex: &ClipVertex| {
-        let inverse_w = 1.0 / vertex.clip[3];
-        [
-            vertex.clip[0] * inverse_w,
-            vertex.clip[1] * inverse_w,
-            vertex.clip[2] * inverse_w,
-        ]
-    };
-    let device = [
-        to_device(corners[0]),
-        to_device(corners[1]),
-        to_device(corners[2]),
-    ];
-    // counter-clockwise in normalised device coordinates faces the viewer (glTF's winding, and
-    // the GPU pipeline's front face)
-    let area = (device[1][0] - device[0][0]) * (device[2][1] - device[0][1])
-        - (device[2][0] - device[0][0]) * (device[1][1] - device[0][1]);
-    let front = area > 0.0;
-    if area == 0.0 || !area.is_finite() || (!front && !keep_back) {
-        return;
-    }
-    // screen space in f64: a triangle clipped just in front of the camera reaches hundreds of
-    // thousands of pixels off the picture, where f32 edge functions cancel to noise
-    let (width_f, height_f) = (width as f64, height as f64);
-    let to_screen = |point: [f32; 3]| {
-        [
-            (f64::from(point[0]) * 0.5 + 0.5) * width_f,
-            (0.5 - f64::from(point[1]) * 0.5) * height_f,
-            f64::from(point[2]),
-        ]
-    };
-    let screen = [
-        to_screen(device[0]),
-        to_screen(device[1]),
-        to_screen(device[2]),
-    ];
-    let span = |axis: usize, limit: f64| {
-        let low = screen
-            .iter()
-            .map(|point| point[axis])
-            .fold(f64::INFINITY, f64::min)
-            .floor()
-            .max(0.0) as usize;
-        let high = screen
-            .iter()
-            .map(|point| point[axis])
-            .fold(f64::NEG_INFINITY, f64::max)
-            .ceil()
-            .min(limit) as usize;
-        (low, high)
-    };
-    let (min_x, max_x) = span(0, width_f);
-    let (min_y, max_y) = span(1, height_f);
-    if min_x >= max_x || min_y >= max_y {
-        return;
-    }
-    let edge = |from: [f64; 3], to: [f64; 3], x: f64, y: f64| {
-        (to[0] - from[0]) * (y - from[1]) - (to[1] - from[1]) * (x - from[0])
-    };
-    let total = edge(screen[0], screen[1], screen[2][0], screen[2][1]);
-    if total.abs() < 1e-12 {
-        return;
-    }
-    for row in min_y..max_y {
-        for column in min_x..max_x {
-            let (x, y) = (column as f64 + 0.5, row as f64 + 0.5);
-            let first = edge(screen[1], screen[2], x, y) / total;
-            let second = edge(screen[2], screen[0], x, y) / total;
-            let third = 1.0 - first - second;
-            if first < 0.0 || second < 0.0 || third < 0.0 {
-                continue;
-            }
-            let depth =
-                (first * screen[0][2] + second * screen[1][2] + third * screen[2][2]) as f32;
-            if !(0.0..=1.0).contains(&depth) {
-                continue;
-            }
-            pixel(
-                column,
-                row,
-                [first as f32, second as f32, third as f32],
-                depth,
-                front,
-            );
-        }
-    }
-}
-
-/// Screen-space barycentric weights made perspective-correct for the attributes of
-/// `corners`.
-fn perspective_weights(corners: [&ClipVertex; 3], screen: [f32; 3]) -> [f32; 3] {
-    let weights = [
-        screen[0] / corners[0].clip[3],
-        screen[1] / corners[1].clip[3],
-        screen[2] / corners[2].clip[3],
-    ];
-    let sum = weights[0] + weights[1] + weights[2];
-    [weights[0] / sum, weights[1] / sum, weights[2] / sum]
-}
-
-fn blend_uv(corners: [&ClipVertex; 3], weights: [f32; 3]) -> [f32; 2] {
-    [
-        corners[0].uv[0] * weights[0]
-            + corners[1].uv[0] * weights[1]
-            + corners[2].uv[0] * weights[2],
-        corners[0].uv[1] * weights[0]
-            + corners[1].uv[1] * weights[1]
-            + corners[2].uv[1] * weights[2],
-    ]
-}
-
-/// Rasterise one triangle (already clipped in front of the camera) into `canvas`.
-fn fill_triangle(canvas: &mut Canvas, context: &DrawContext, corners: [&ClipVertex; 3]) {
-    let material = context.material;
-    let sign = if corners[0].tangent[3] < 0.0 {
-        -1.0
-    } else {
-        1.0
-    };
-    let blend = material.surface == Surface::Blend;
-    let scene = context.scene;
-    let lights = scene.lights.len().min(MAX_LIGHTS);
-    let (width, height) = (canvas.width, canvas.height);
-    // the mip level each texture is read at, for the whole triangle
-    let base_lod = context.base_texture.as_ref().map_or(0.0, |texture| {
-        triangle_lod(
-            corners,
-            texture,
-            [1.0, 1.0],
-            width,
-            height,
-            context.supersample as f32,
-        )
-    });
-    let normal_lod = context.normal_texture.as_ref().map_or(0.0, |texture| {
-        triangle_lod(
-            corners,
-            texture,
-            [1.0, 1.0],
-            width,
-            height,
-            context.supersample as f32,
-        )
-    });
-    // the detail tile's level follows its own, scaled coordinates: it fades into its average
-    // (flat, and the tile's mean cavity) as its repeats shrink under a pixel
-    let detail_lod = context.detail_texture.as_ref().map_or(0.0, |texture| {
-        triangle_lod(
-            corners,
-            texture,
-            material.detail_scale,
-            width,
-            height,
-            context.supersample as f32,
-        )
-    });
-    scan_triangle(
-        width,
-        height,
-        corners,
-        material.double_sided,
-        |column, row, screen, depth, front| {
-            let slot = row * canvas.width + column;
-            if depth >= canvas.depth[slot] {
-                return;
-            }
-            let weights = perspective_weights(corners, screen);
-            let blend3 = |pick: fn(&ClipVertex) -> [f32; 3]| {
-                let values = [pick(corners[0]), pick(corners[1]), pick(corners[2])];
-                [0, 1, 2].map(|axis| {
-                    values[0][axis] * weights[0]
-                        + values[1][axis] * weights[1]
-                        + values[2][axis] * weights[2]
-                })
-            };
-            let uv = blend_uv(corners, weights);
-            let texel = context.base_texture.as_ref().map_or([1.0; 4], |texture| {
-                sample_lod(texture, uv[0], uv[1], base_lod)
-            });
-            let mut alpha = texel[3] * material.color[3];
-            match material.surface {
-                // (an eye's clear shell is cut out the same way: ADR-796)
-                Surface::Cutout | Surface::Eye => {
-                    if alpha < material.cutoff {
-                        return;
-                    }
-                    alpha = 1.0;
-                }
-                Surface::Blend => {
-                    if alpha <= 0.002 {
-                        return;
-                    }
-                }
-                // coverage, past half the cutoff: drawn at this sample when it reaches its step of
-                // the 2×2 dither, then opaque (the GPU target's alpha-to-coverage)
-                Surface::Hair | Surface::Strands => {
-                    let mut coverage = ((alpha - 0.5 * material.cutoff)
-                        / material.cutoff.max(1e-6))
-                    .clamp(0.0, 1.0);
-                    // a strand thinner than a pixel covers only its share of one, at samples
-                    // its own position picks (`strand_sample_step`): strands overlapping in a
-                    // pixel fill different samples and add up, where one dither would have them
-                    // all cover the same few
-                    // … a strand as wide as a pixel or wider (a wisp: a ribbon with a texture
-                    // of hairs) has no such share to add up: its texture's alpha is dithered
-                    // as a card's is, in fixed steps, for clean edges with no speckle
-                    let share = if material.surface == Surface::Strands {
-                        corners[0].tangent[3] * weights[0]
-                            + corners[1].tangent[3] * weights[1]
-                            + corners[2].tangent[3] * weights[2]
-                    } else {
-                        1.0
-                    };
-                    let step = if share < STRAND_WHOLE {
-                        coverage *= share;
-                        strand_sample_step(
-                            blend3(|vertex| vertex.world),
-                            (row % 2) * 2 + column % 2,
-                        )
-                    } else {
-                        HAIR_COVERAGE_STEPS[(row / 2 + column / 2) % 2][row % 2][column % 2]
-                    };
-                    if coverage <= step {
-                        return;
-                    }
-                    alpha = 1.0;
-                }
-                Surface::Skin | Surface::Standard => alpha = 1.0,
-            }
-            let mut base = [
-                srgb_to_linear(texel[0]) * material.color[0],
-                srgb_to_linear(texel[1]) * material.color[1],
-                srgb_to_linear(texel[2]) * material.color[2],
-            ];
-            let world = blend3(|vertex| vertex.world);
-            let mut normal = normalize(blend3(|vertex| vertex.normal));
-            if !front {
-                normal = [-normal[0], -normal[1], -normal[2]];
-            }
-            // the shadow lookups move the receiver along the surface's own normal, not the
-            // normal map's
-            let surface_normal = normal;
-            let mapped = context.normal_texture.as_ref().map(|map| {
-                let texel = sample_lod(map, uv[0], uv[1], normal_lod);
-                [
-                    texel[0] * 2.0 - 1.0,
-                    texel[1] * 2.0 - 1.0,
-                    texel[2] * 2.0 - 1.0,
-                ]
-            });
-            // the detail tile (ADR-797), read at its own repeats: its normal laid over the
-            // normal map's (or the bare surface's) unless it is flat there, its cavity kept for
-            // the specular
-            let detail = context.detail_texture.as_ref().map(|tile| {
-                sample_lod(
-                    tile,
-                    uv[0] * material.detail_scale[0],
-                    uv[1] * material.detail_scale[1],
-                    detail_lod,
-                )
-            });
-            let tilt = detail
-                .filter(|_| context.detail_tilts)
-                .map(detail_tilt)
-                .filter(|tilt| tilt[0] != 0.0 || tilt[1] != 0.0);
-            let local = match tilt {
-                Some(tilt) => Some(detail_normal(
-                    mapped.unwrap_or([0.0, 0.0, 1.0]),
-                    tilt,
-                    material.detail_strength,
-                )),
-                None => mapped,
-            };
-            // her expression's wrinkles (ADR-817): the compress and stretch maps' tilts by the
-            // zones' masks and weights, laid over the rest
-            let local = match (
-                context.wrinkle_textures.as_ref(),
-                material.wrinkles.as_ref(),
-            ) {
-                (Some([compress, stretch, first, second]), Some(wrinkles)) => {
-                    // (`:data` textures, read raw at their own size)
-                    // (by the UV set it names: a head's own, finer than the body's, at `:uv 1`)
-                    let at = if wrinkles.uv == 1 {
-                        [0, 1].map(|axis| {
-                            corners[0].uv2[axis] * weights[0]
-                                + corners[1].uv2[axis] * weights[1]
-                                + corners[2].uv2[axis] * weights[2]
-                        })
-                    } else {
-                        uv
-                    };
-                    let read = |texture: &TextureRef| sample_raw(texture, at[0], at[1]);
-                    let tilt = wrinkle_tilt(
-                        read(compress),
-                        read(stretch),
-                        [read(first), read(second)],
-                        &wrinkles.weights,
-                    );
-                    if tilt[0] != 0.0 || tilt[1] != 0.0 {
-                        Some(detail_normal(local.unwrap_or([0.0, 0.0, 1.0]), tilt, 1.0))
-                    } else {
-                        local
-                    }
-                }
-                _ => local,
-            };
-            let specular_kept = detail.map_or(1.0, |texel| {
-                detail_specular(texel[2], material.detail_cavity)
-            });
-            if let Some(local) = local {
-                let tangent = normalize(blend3(|vertex| {
-                    [vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]]
-                }));
-                let bitangent = cross(normal, tangent);
-                normal = normalize([
-                    tangent[0] * local[0] + sign * bitangent[0] * local[1] + normal[0] * local[2],
-                    tangent[1] * local[0] + sign * bitangent[1] * local[1] + normal[1] * local[2],
-                    tangent[2] * local[0] + sign * bitangent[2] * local[1] + normal[2] * local[2],
-                ]);
-            }
-            let eye = scene.eye;
-            let view = normalize([eye[0] - world[0], eye[1] - world[1], eye[2] - world[2]]);
-            let mut curvature = corners[0].curvature * weights[0]
-                + corners[1].curvature * weights[1]
-                + corners[2].curvature * weights[2];
-            // an eye (ADR-796): the mesh says only which pixels it covers. Under the cornea the
-            // texture is read where the bent sight line meets the iris, the pupil is drawn
-            // there, and the highlights are the cornea's; the light, bent on its way in,
-            // falls on the iris as a shallow bowl
-            let mut diffuse_normal = normal;
-            let mut under_cornea = None;
-            let mut mirror_surface = surface_normal;
-            if let Some(optics) = material.eye_optics() {
-                let frame = EyeFrame {
-                    centre: blend3(|vertex| vertex.eye.centre),
-                    axis: blend3(|vertex| vertex.eye.axis),
-                    up: blend3(|vertex| vertex.eye.up),
-                    index: corners[0].eye.index * weights[0]
-                        + corners[1].eye.index * weights[1]
-                        + corners[2].eye.index * weights[2],
-                };
-                let seen = eye_seen(optics, &frame, world, view, uv, normal, curvature);
-                if seen.through {
-                    let under = context.base_texture.as_ref().map_or([1.0; 4], |texture| {
-                        sample_lod(texture, seen.uv[0], seen.uv[1], base_lod)
-                    });
-                    // (the pupil drawn, and the limbal ring at the iris's edge)
-                    let kept = (1.0 - seen.pupil) * seen.limbus;
-                    base = [
-                        srgb_to_linear(under[0]) * material.color[0] * kept,
-                        srgb_to_linear(under[1]) * material.color[1] * kept,
-                        srgb_to_linear(under[2]) * material.color[2] * kept,
-                    ];
-                    normal = seen.normal;
-                    mirror_surface = seen.normal;
-                    diffuse_normal = seen.iris_normal;
-                    under_cornea = Some(UnderCornea {
-                        axis: seen.axis,
-                        ratio: 1.0 / optics.ior.max(1.0),
-                    });
-                    curvature = seen.curvature;
-                } else {
-                    // the white: reflecting as the ball; the light still falls on the mesh's
-                    // normal (ADR-804)
-                    normal = seen.normal;
-                    mirror_surface = seen.normal;
-                    // (and the limbal ring's edge over the white beside the iris)
-                    base = base.map(|channel| channel * seen.limbus);
-                }
-            }
-            let occlusion = context
-                .occlusion_texture
-                .as_ref()
-                .map_or(1.0, |texture| sample(texture, uv[0], uv[1])[0]);
-            let turn = std::f32::consts::TAU
-                * pixel_noise(
-                    (column / context.supersample) as f32,
-                    (row / context.supersample) as f32,
-                );
-            let mut visibility = [1.0f32; MAX_LIGHTS];
-            // (and for the light under the skin, the shadow looked up just off it, ADR-815)
-            let mut scattered_visibility = [1.0f32; MAX_LIGHTS];
-            for (index, seen) in visibility.iter_mut().enumerate().take(lights) {
-                if context.shadows.lights[index].1 == 0 {
-                    continue;
-                }
-                if matches!(material.surface, Surface::Hair | Surface::Strands) {
-                    // hair shades hair by how much of it the light crossed, not in or out
-                    *seen = hair_shadow(
-                        scene,
-                        context.shadows,
-                        context.shadow_maps,
-                        index,
-                        world,
-                        turn,
-                    );
-                } else {
-                    // (the GPU adds contact shadows here, ADR-818; this painter, brood's
-                    // fallback, is frozen without them)
-                    *seen = shadow_visibility(
-                        scene,
-                        context.shadows,
-                        context.shadow_maps,
-                        index,
-                        world,
-                        surface_normal,
-                        turn,
-                    );
-                    if material.surface == Surface::Skin
-                        || (material.surface == Surface::Eye && under_cornea.is_none())
-                    {
-                        scattered_visibility[index] = shadow_visibility(
-                            scene,
-                            context.shadows,
-                            context.shadow_maps,
-                            index,
-                            [0, 1, 2].map(|axis| {
-                                world[axis] + surface_normal[axis] * material.scatter_lift()
-                            }),
-                            surface_normal,
-                            turn,
-                        );
-                    }
-                }
-            }
-            // a hair's strand: the bitangent, as its UV v runs, or a strand's own direction
-            let strand = if material.surface == Surface::Strands {
-                normalize(blend3(|vertex| {
-                    [vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]]
-                }))
-            } else if material.surface == Surface::Hair {
-                let tangent = normalize(blend3(|vertex| {
-                    [vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]]
-                }));
-                let bitangent = cross(surface_normal, tangent);
-                normalize([
-                    bitangent[0] * sign,
-                    bitangent[1] * sign,
-                    bitangent[2] * sign,
-                ])
-            } else {
-                [0.0; 3]
-            };
-            // the ambient's occlusion: its map's, times the scene's screen-space ambient occlusion
-            let occlusion = occlusion
-                * ambient_occlusion(
-                    scene,
-                    context.shadows,
-                    context.shadow_maps,
-                    world,
-                    surface_normal,
-                );
-            // lit by nothing (ADR-856): its colour times its texture, exposed; nothing shades it
-            if material.unlit {
-                let lit = base.map(|channel| (channel * scene.exposure).max(0.0));
-                let under = canvas.color[slot];
-                canvas.color[slot] = [
-                    lit[0] * alpha + under[0] * (1.0 - alpha),
-                    lit[1] * alpha + under[1] * (1.0 - alpha),
-                    lit[2] * alpha + under[2] * (1.0 - alpha),
-                    alpha + under[3] * (1.0 - alpha),
-                ];
-                if !blend {
-                    canvas.depth[slot] = depth;
-                }
-                return;
-            }
-            let shaded_with = |kept: f32| {
-                shade_scattered(
-                    scene,
-                    material,
-                    base,
-                    normal,
-                    view,
-                    world,
-                    occlusion,
-                    &visibility,
-                    &scattered_visibility,
-                    strand,
-                    curvature,
-                    kept,
-                    mirror_surface,
-                    context.emitters,
-                    diffuse_normal,
-                    under_cornea.as_ref(),
-                )
-            };
-            let shaded = shaded_with(specular_kept);
-            // what this fragment lays over what is under it, premultiplied by its coverage, as
-            // light after `:exposure` (ADR-859): a `:blend` surface its diffuse light over its
-            // coverage and what it reflects whole (its reflections: shaded again with them held
-            // back, the difference; ADR-853), anything else its light at its coverage
-            let exposed = |channel: f32| (channel * scene.exposure).max(0.0);
-            let laid = if blend {
-                let diffuse_alone = shaded_with(0.0);
-                [0, 1, 2].map(|channel| {
-                    exposed(
-                        diffuse_alone[channel] * alpha
-                            + (shaded[channel] - diffuse_alone[channel]).max(0.0),
-                    )
-                })
-            } else {
-                shaded.map(|channel| exposed(channel) * alpha)
-            };
-            let under = canvas.color[slot];
-            canvas.color[slot] = [
-                laid[0] + under[0] * (1.0 - alpha),
-                laid[1] + under[1] * (1.0 - alpha),
-                laid[2] + under[2] * (1.0 - alpha),
-                alpha + under[3] * (1.0 - alpha),
-            ];
-            if !blend {
-                canvas.depth[slot] = depth;
-            }
-        },
-    );
-}
-
-/// The coverage a `:strands` fragment at `world` needs to be drawn at sample `sample` (0 … 3:
-/// the GPU target's samples, the CPU painter's 2×2 sub-samples row by row): a hash of where it
-/// is and which sample, 0 … 1 (stochastic coverage). Overlapping strands thinner than a pixel
-/// then cover different samples and add up as hair does, where a fixed dither would have them
-/// all cover the same few. The shader's `strand_sample_step` is the same.
-pub fn strand_sample_step(world: [f32; 3], sample: usize) -> f32 {
-    let seed = (world[0] * 12.9898 + world[1] * 78.233 + world[2] * 37.719) * 1000.0
-        + sample as f32 * 7.31;
-    (seed.sin() * 43_758.547).rem_euclid(1.0)
-}
-
-/// A `:strands` ribbon's vertex: the strand's point `centre` (world) on the side `side` (−1 or 1)
-/// of a ribbon `width` metres wide turned to face the camera about the strand's unit
-/// `direction`. Never under one of the picture's pixels wide where the point stands: a thinner
-/// strand is drawn a pixel wide, its coverage the share it fills. Answers the vertex, its normal
-/// (a cylinder's, turned to that side) and the coverage. The shader's `strand_vertex` is the
-/// same. Seen end-on the ribbon narrows, by the sine of the angle between the strand and the
-/// line of sight but never under [`STRAND_END_ON`] of its width: a lock pointing at the eye
-/// shows its cross-section, and a full-width ribbon there is a plate whose side spins with every
-/// bend of the strand (wide strands, wisps of hair, broke into shingles where they ran at the
-/// camera).
-pub fn strand_vertex(
-    scene: &Scene,
-    centre: [f32; 3],
-    direction: [f32; 3],
-    side: f32,
-    width: f32,
-) -> ([f32; 3], [f32; 3], f32) {
-    let view = normalize(subtract(scene.eye, centre));
-    let along = dot(direction, view);
-    let width = width * (1.0 - along * along).max(0.0).sqrt().max(STRAND_END_ON);
-    let across = normalize(cross(direction, view));
-    let facing = normalize(cross(across, direction));
-    // the metres a picture pixel spans across the strand here: where a centimetre lands
-    let (pixel_width, pixel_height) = scene.pixel_size();
-    let near = transform(&scene.view_proj, centre, 1.0);
-    let far = transform(
-        &scene.view_proj,
-        [0, 1, 2].map(|axis| centre[axis] + across[axis] * 0.01),
-        1.0,
-    );
-    let pixel = if near[3] > 1e-6 && far[3] > 1e-6 {
-        let x = (far[0] / far[3] - near[0] / near[3]) * pixel_width as f32 * 0.5;
-        let y = (far[1] / far[3] - near[1] / near[3]) * pixel_height as f32 * 0.5;
-        let pixels = (x * x + y * y).sqrt();
-        if pixels > 1e-6 { 0.01 / pixels } else { width }
-    } else {
-        width
-    };
-    let drawn = width.max(pixel);
-    let coverage = if drawn > 0.0 {
-        (width / drawn).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let half = drawn * 0.5 * side;
-    let vertex = [0, 1, 2].map(|axis| centre[axis] + across[axis] * half);
-    let normal = normalize([0, 1, 2].map(|axis| across[axis] * side + facing[axis]));
-    (vertex, normal, coverage)
-}
-
-/// How a `:strands` draw's vertices are posed ([`pose_vertices`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StrandPose {
-    /// As ribbons turned to face the camera, never under a pixel wide: what a rasteriser draws.
-    FacingCamera,
-    /// At the strand's own point (kept out of the scene's `:keep-off` capsules, ADR-890, and laid
-    /// against its `:clamp-planes`), both of a point's vertices
-    /// on it, the normal and the tangent its direction: what a renderer that intersects the
-    /// strands as curves reads (the path tracer, ADR-886).
-    Centre,
-}
-
 /// The vertices of `mesh` drawn by `draw`: morphed, skinned, moved by the model matrix and seen
-/// through the scene's camera.
-fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw, strands: StrandPose) -> Vec<ClipVertex> {
+/// through the scene's camera. A `:strands` draw's vertices stay at the strand's own point (kept
+/// out of the scene's `:keep-off` capsules, ADR-890, and laid against its `:clamp-planes`), both
+/// of a point's vertices on it, the normal and the tangent its direction: what a renderer that
+/// intersects the strands as curves reads (the path tracer, ADR-886).
+fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw) -> Vec<ClipVertex> {
     let palette = scene.palette_of(draw);
     // morphed only where its targets move it (sparse: a face target is a few thousand vertices
     // of a body's seventy thousand)
@@ -7075,16 +5117,12 @@ fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw, strands: StrandPose) -
             let turned_normal = transform(&matrix, normal, 0.0);
             let turned_tangent = transform(&matrix, [tangent[0], tangent[1], tangent[2]], 0.0);
             if draw.material.surface == Surface::Strands {
-                // a ribbon turned to face the camera: its tangent the strand's direction (the
-                // mesh's normal), its fourth the coverage
+                // the strand's direction: the mesh's normal
                 let direction = normalize([turned_normal[0], turned_normal[1], turned_normal[2]]);
-                let [root, tip] = draw.material.strand_width;
                 let uv = mesh.uvs[index];
-                let width = tip + (root - tip) * uv[1].clamp(0.0, 1.0);
-                // (kept out of the scene's `:keep-off` capsules for the path tracer, as the GPU
-                // painter keeps them, ADR-890; not the frozen CPU painter's ribbons, ADR-818)
-                let (point, direction) = if strands == StrandPose::Centre && draw.material.keep_off
-                {
+                // (kept out of the scene's `:keep-off` capsules, as the GPU painter keeps them,
+                // ADR-890)
+                let (point, direction) = if draw.material.keep_off {
                     kept_off_strand(&scene.keep_off, [world[0], world[1], world[2]], direction)
                 } else {
                     ([world[0], world[1], world[2]], direction)
@@ -7092,28 +5130,14 @@ fn pose_vertices(scene: &Scene, mesh: &Mesh, draw: &Draw, strands: StrandPose) -
                 // (laid against its `:clamp-planes`, ADR-813: hair on glass)
                 let (centre, direction) =
                     clamped_strand(&draw.material.clamp_planes, point, direction);
-                if strands == StrandPose::Centre {
-                    return ClipVertex {
-                        clip: transform(&scene.view_proj, centre, 1.0),
-                        world: centre,
-                        normal: direction,
-                        tangent: [direction[0], direction[1], direction[2], 1.0],
-                        uv,
-                        uv2: uv,
-                        curvature: mesh.curvature[index],
-                        eye: EyeFrame::default(),
-                    };
-                }
-                let (vertex, ribbon_normal, coverage) =
-                    strand_vertex(scene, centre, direction, uv[0].signum(), width);
                 return ClipVertex {
-                    clip: transform(&scene.view_proj, vertex, 1.0),
-                    world: vertex,
-                    normal: ribbon_normal,
-                    tangent: [direction[0], direction[1], direction[2], coverage],
+                    clip: transform(&scene.view_proj, centre, 1.0),
+                    world: centre,
+                    normal: direction,
+                    tangent: [direction[0], direction[1], direction[2], 1.0],
                     uv,
                     uv2: uv,
-                    curvature: 0.0,
+                    curvature: mesh.curvature[index],
                     eye: EyeFrame::default(),
                 };
             }
@@ -7153,7 +5177,7 @@ pub fn pressed(draw: &Draw) -> bool {
 }
 
 /// `draw`'s lagging palette and how far its soft flesh goes toward it (ADR-812): only for a
-/// skinned `:deform` draw (whose skin both painters pose once a frame, [`pressed`]) with an
+/// skinned `:deform` draw (whose skin is posed once a frame, [`pressed`]) with an
 /// amount above 0 and a palette the scene has.
 pub fn loose_palette<'a>(scene: &'a Scene, draw: &Draw) -> Option<(&'a [f32], f32)> {
     let loose = draw.loose?;
@@ -7224,8 +5248,7 @@ fn press_posed(scene: &Scene, posed: &mut [Posed]) {
         return;
     }
     let contacts = &scene.contacts[..scene.contacts.len().min(MAX_CONTACTS)];
-    // (a garment's contacts push garments out on the GPU and press no skin here: the frozen CPU
-    // painter skips them, ADR-839)
+    // (a garment's contacts push garments out on the GPU and press no skin here, ADR-839)
     let garments = scene
         .contact_garments
         .iter()
@@ -7289,230 +5312,6 @@ fn press_posed(scene: &Scene, posed: &mut [Posed]) {
     }
 }
 
-/// The convex polygons `mesh`'s triangles leave in front of the view their `vertices` are seen
-/// through, each as a fan of triangles handed to `triangle`.
-fn each_clipped_triangle(
-    mesh: &Mesh,
-    vertices: &[ClipVertex],
-    mut triangle: impl FnMut([&ClipVertex; 3]),
-) {
-    for indices in mesh.indices.as_chunks::<3>().0 {
-        let corners = [
-            vertices[indices[0] as usize],
-            vertices[indices[1] as usize],
-            vertices[indices[2] as usize],
-        ];
-        let polygon = clip_near(corners);
-        // a convex polygon, as a fan from its first vertex
-        for fan in 1..polygon.len().saturating_sub(1) {
-            triangle([&polygon[0], &polygon[fan], &polygon[fan + 1]]);
-        }
-    }
-}
-
-/// The depth map of shadow `view`: every draw of `posed` that casts a shadow, rasterised as
-/// the light sees it, both faces, a `:cutout`, `:blend`, `:hair` or `:eye` surface only where its alpha
-/// reaches its `cutoff` — `resolution`² depths, row 0 the top, 1 where nothing is.
-fn render_shadow_map<'t>(
-    view: &ShadowView,
-    posed: &[Posed],
-    textures: &dyn Fn(u32) -> Option<TextureRef<'t>>,
-) -> Vec<f32> {
-    let side = view.resolution as usize;
-    let mut depth_map = vec![1.0f32; side * side];
-    for item in posed {
-        let material = &item.draw.material;
-        if !material.cast_shadow {
-            continue;
-        }
-        let alpha_tested = matches!(
-            material.surface,
-            Surface::Cutout | Surface::Blend | Surface::Hair | Surface::Strands | Surface::Eye
-        );
-        let base_texture = if alpha_tested {
-            material.base.and_then(textures)
-        } else {
-            None
-        };
-        if alpha_tested && base_texture.is_none() && material.color[3] < material.cutoff {
-            continue;
-        }
-        let seen: Vec<ClipVertex> = item
-            .vertices
-            .iter()
-            .map(|vertex| ClipVertex {
-                clip: transform(&view.view_proj, vertex.world, 1.0),
-                ..*vertex
-            })
-            .collect();
-        each_clipped_triangle(&item.mesh, &seen, |corners| {
-            scan_triangle(
-                side,
-                side,
-                corners,
-                true,
-                |column, row, screen, depth, _| {
-                    let slot = row * side + column;
-                    if depth >= depth_map[slot] {
-                        return;
-                    }
-                    if let Some(texture) = base_texture.as_ref() {
-                        let uv = blend_uv(corners, perspective_weights(corners, screen));
-                        if sample(texture, uv[0], uv[1])[3] * material.color[3] < material.cutoff {
-                            return;
-                        }
-                    }
-                    depth_map[slot] = depth;
-                },
-            );
-        });
-    }
-    depth_map
-}
-
-/// How many times finer than the picture the CPU painter rasterises a scene of at most
-/// `pixels` pixels and averages down: the anti-aliasing the GPU's 4× multisampling gives, for
-/// a scene small enough that four samples a pixel stay cheap; one sample for a bigger one, so
-/// a full-screen scene costs 20 bytes a pixel, not 80.
-fn supersample_for(pixels: usize) -> usize {
-    if pixels <= 1 << 20 { 2 } else { 1 }
-}
-
-/// `scene` rasterised in software: its picture, `w`×`h` straight-alpha RGBA bytes (sRGB),
-/// what the CPU painter draws where the op stands. `meshes` and `textures` look up handles;
-/// a draw naming a mesh that is not there draws nothing, a missing texture samples white.
-/// The scene's shadow maps are rasterised first, from the same posed vertices (ADR-788).
-pub fn rasterize<'t>(
-    scene: &Scene,
-    meshes: &dyn Fn(u32) -> Option<Arc<Mesh>>,
-    textures: &dyn Fn(u32) -> Option<TextureRef<'t>>,
-) -> (u32, u32, Vec<u8>) {
-    let (out_width, out_height) = scene.pixel_size();
-    let supersample = supersample_for(out_width as usize * out_height as usize);
-    let (width, height) = (
-        out_width as usize * supersample,
-        out_height as usize * supersample,
-    );
-    // (the canvas holds light, ADR-859: the background, a displayed colour, as the light the
-    // curve shows as it)
-    let background = scene.background;
-    let opacity = background[3].clamp(0.0, 1.0);
-    let light = |channel: usize| undisplayed(srgb_to_linear(background[channel].clamp(0.0, 1.0)));
-    let clear = [
-        light(0) * opacity,
-        light(1) * opacity,
-        light(2) * opacity,
-        opacity,
-    ];
-    let mut canvas = Canvas {
-        width,
-        height,
-        color: vec![clear; width * height],
-        depth: vec![1.0f32; width * height],
-    };
-    let mut posed: Vec<Posed> = scene
-        .draw_order()
-        .filter_map(|draw| {
-            let mesh = meshes(draw.mesh)?;
-            let vertices = pose_vertices(scene, &mesh, draw, StrandPose::FacingCamera);
-            Some(Posed {
-                draw,
-                mesh,
-                vertices,
-            })
-        })
-        .collect();
-    press_posed(scene, &mut posed);
-    let world = posed.iter().fold(None, |bounds, item| {
-        union(bounds, draw_bounds(scene, item.draw, &item.mesh.bounds))
-    });
-    let shadows = single_map_shadow_plan(scene, world);
-    let emitters = emitter_plan(scene);
-    let shadow_maps: Vec<Vec<f32>> = shadows
-        .views
-        .iter()
-        // (the casters' view, ADR-837, and the view beneath the cloth, ADR-842, are the GPU
-        // painter's alone: the frozen CPU painter never reads them, so they are not drawn)
-        .map(|view| {
-            if view.casters_only || view.beneath_only {
-                Vec::new()
-            } else {
-                render_shadow_map(view, &posed, textures)
-            }
-        })
-        .collect();
-    for item in &posed {
-        let material = &item.draw.material;
-        let context = DrawContext {
-            scene,
-            material,
-            base_texture: material.base.and_then(textures),
-            normal_texture: if item.mesh.tangents.is_some() {
-                material.normal.and_then(textures)
-            } else {
-                None
-            },
-            occlusion_texture: material.occlusion.and_then(textures),
-            detail_texture: material.detail_texture().and_then(textures),
-            detail_tilts: item.mesh.tangents.is_some(),
-            supersample,
-            // (its wrinkle maps and masks, on a skin with tangents, all four or none: ADR-817)
-            wrinkle_textures: material
-                .wrinkles
-                .as_ref()
-                .filter(|_| item.mesh.tangents.is_some() && material.surface == Surface::Skin)
-                .and_then(|wrinkles| {
-                    Some([
-                        textures(wrinkles.compress)?,
-                        textures(wrinkles.stretch)?,
-                        textures(wrinkles.masks[0])?,
-                        textures(wrinkles.masks[1])?,
-                    ])
-                }),
-            shadows: &shadows,
-            shadow_maps: &shadow_maps,
-            emitters: &emitters,
-        };
-        each_clipped_triangle(&item.mesh, &item.vertices, |corners| {
-            fill_triangle(&mut canvas, &context, corners)
-        });
-    }
-    // each sample toned as the surface it shows (its light over its coverage), averaged down to
-    // the picture's pixels as displayed light weighted by coverage, then encoded, straight alpha
-    // (ADR-859: as the GPU's finish pass)
-    let mut rgba = vec![0u8; out_width as usize * out_height as usize * 4];
-    let samples = (supersample * supersample) as f32;
-    for out_row in 0..out_height as usize {
-        for out_column in 0..out_width as usize {
-            let mut shown = [0.0f32; 3];
-            let mut covered = 0.0f32;
-            for sub_row in 0..supersample {
-                for sub_column in 0..supersample {
-                    let pixel = canvas.color[(out_row * supersample + sub_row) * width
-                        + out_column * supersample
-                        + sub_column];
-                    if pixel[3] > 1e-6 {
-                        for channel in 0..3 {
-                            shown[channel] += displayed(pixel[channel] / pixel[3]) * pixel[3];
-                        }
-                        covered += pixel[3];
-                    }
-                }
-            }
-            let alpha = covered / samples;
-            let start = (out_row * out_width as usize + out_column) * 4;
-            if alpha > 1e-6 {
-                for channel in 0..3 {
-                    rgba[start + channel] =
-                        (linear_to_srgb(shown[channel] / covered) * 255.0).round() as u8;
-                }
-            }
-            rgba[start + 3] = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-    }
-    (out_width, out_height, rgba)
-}
-
 /// One draw of a scene posed in the world, for a renderer that does not rasterise it (the path
 /// tracer, ADR-886): its index in the scene's `:draws`, its mesh and its vertices.
 pub struct WorldDraw {
@@ -7521,8 +5320,8 @@ pub struct WorldDraw {
     pub vertices: Vec<WorldVertex>,
 }
 
-/// A vertex posed in the world ([`pose_in_world`]): what the CPU painter's rasteriser
-/// interpolates over a triangle, without the camera's clip position.
+/// A vertex posed in the world ([`pose_in_world`]): what the path tracer interpolates over a
+/// triangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldVertex {
     pub world: [f32; 3],
@@ -7539,8 +5338,7 @@ pub struct WorldVertex {
     pub eye: EyeFrame,
 }
 
-/// Every draw of `scene` whose mesh `meshes` holds, posed exactly as the CPU painter poses it
-/// before it rasterises ([`rasterize`]): morphed, skinned (its centres turned by its joints'
+/// Every draw of `scene` whose mesh `meshes` holds, posed as the GPU's passes pose it: morphed, skinned (its centres turned by its joints'
 /// blended rotations, ADR-814), its soft flesh lagging (ADR-812), moved by its model matrix,
 /// and its skin pressed by the scene's contacts (ADR-805). A `:strands` draw's vertices stay
 /// on their strands' points (laid against its clamp planes) rather than turned into ribbons
@@ -7558,7 +5356,7 @@ pub fn pose_in_world(scene: &Scene, meshes: &dyn Fn(u32) -> Option<Arc<Mesh>>) -
         .filter_map(|draw_index| {
             let draw = &scene.draws[draw_index];
             let mesh = meshes(draw.mesh)?;
-            let vertices = pose_vertices(scene, &mesh, draw, StrandPose::Centre);
+            let vertices = pose_vertices(scene, &mesh, draw);
             indices.push(draw_index);
             Some(Posed {
                 draw,
@@ -7589,25 +5387,6 @@ pub fn pose_in_world(scene: &Scene, meshes: &dyn Fn(u32) -> Option<Arc<Mesh>>) -
             mesh: item.mesh,
         })
         .collect()
-}
-
-/// The meshes a window keeps, by handle — shared by both painters (the CPU one rasterises
-/// from them; a GPU window keeps them too, for `gui/capture`, which paints in software).
-#[derive(Default)]
-pub struct MeshBook {
-    meshes: HashMap<u32, Arc<Mesh>>,
-}
-
-impl MeshBook {
-    pub fn insert(&mut self, handle: u32, mesh: Arc<Mesh>) {
-        self.meshes.insert(handle, mesh);
-    }
-    pub fn remove(&mut self, handle: u32) {
-        self.meshes.remove(&handle);
-    }
-    pub fn get(&self, handle: u32) -> Option<Arc<Mesh>> {
-        self.meshes.get(&handle).cloned()
-    }
 }
 
 #[cfg(test)]
@@ -7698,8 +5477,6 @@ mod tests {
             view_proj: identity(),
             eye: [0.0, 0.0, -10.0],
             lights: vec![Light::directional([0.0, 0.0, -1.0], [1.0, 1.0, 1.0])],
-            sky: [0.1, 0.1, 0.1],
-            ground: [0.1, 0.1, 0.1],
             ambient_sh: None,
             probes: None,
             environment: None,
@@ -7749,10 +5526,6 @@ mod tests {
             morphs: vec![],
             material: Material::default(),
         }
-    }
-
-    fn alpha_at(rgba: &[u8], column: usize, row: usize) -> u8 {
-        rgba[(row * 16 + column) * 4 + 3]
     }
 
     #[test]
@@ -7805,273 +5578,6 @@ mod tests {
         assert!(
             Mesh::from_parts(ragged).is_err(),
             "two vertices make no triangle"
-        );
-    }
-
-    #[test]
-    fn a_facing_triangle_covers_the_middle_and_leaves_the_corners() {
-        let mesh = Arc::new(triangle());
-        let (width, height, rgba) = rasterize(&scene(draw()), &|_| Some(mesh.clone()), &|_| None);
-        assert_eq!((width, height), (16, 16));
-        assert_eq!(alpha_at(&rgba, 8, 9), 255, "the middle is covered");
-        assert_eq!(alpha_at(&rgba, 0, 0), 0, "a corner is the background");
-    }
-
-    #[test]
-    fn a_back_face_is_culled_unless_double_sided() {
-        let mesh = Arc::new(triangle());
-        let mut turned = draw();
-        // mirrored in x: the winding reverses, so the triangle faces away
-        turned.model[0] = -1.0;
-        let (_, _, rgba) = rasterize(&scene(turned.clone()), &|_| Some(mesh.clone()), &|_| None);
-        assert_eq!(alpha_at(&rgba, 8, 9), 0, "a back face draws nothing");
-        turned.material.double_sided = true;
-        let (_, _, rgba) = rasterize(&scene(turned), &|_| Some(mesh.clone()), &|_| None);
-        assert_eq!(alpha_at(&rgba, 8, 9), 255, "double-sided, it draws");
-    }
-
-    #[test]
-    fn a_triangle_crossing_the_camera_keeps_the_part_in_front() {
-        // a floor below the camera running behind it: one corner behind (w < 0 through a matrix
-        // that copies z into w). The GPU clips it and draws the floor's near part across the
-        // bottom of the picture, and so must the rasteriser — which once dropped it whole
-        let mesh = Arc::new(
-            Mesh::from_parts(MeshParts {
-                positions: bytes_of(&[-0.8, -0.25, 0.5, 0.8, -0.25, 0.5, 0.0, -0.25, -0.5]),
-                ..MeshParts::default()
-            })
-            .unwrap(),
-        );
-        let mut looking = scene(Draw {
-            material: Material {
-                double_sided: true,
-                ..Material::default()
-            },
-            ..draw()
-        });
-        // clip w = z, clip z = z / 2: depth 0.5 everywhere in front of the camera
-        looking.view_proj = [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0,
-        ];
-        let (_, _, rgba) = rasterize(&looking, &|_| Some(mesh.clone()), &|_| None);
-        assert_eq!(
-            alpha_at(&rgba, 8, 15),
-            255,
-            "the floor in front of the camera is drawn"
-        );
-        assert_eq!(alpha_at(&rgba, 8, 2), 0, "and nothing above the horizon");
-    }
-
-    #[test]
-    fn a_palette_moves_a_skinned_vertex_and_a_joint_past_it_is_skipped() {
-        let mut parts = MeshParts {
-            positions: bytes_of(&[-0.8, -0.8, 0.5, 0.8, -0.8, 0.5, 0.0, 0.8, 0.5]),
-            ..MeshParts::default()
-        };
-        parts.joints = vec![0; 12];
-        parts.weights = bytes_of(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
-        let mesh = Arc::new(Mesh::from_parts(parts).unwrap());
-        let mut moved = identity();
-        moved[12] = 5.0; // joint 0 translated far right: the triangle leaves the picture
-        let mut skinned = scene(Draw {
-            palette: Some(0),
-            ..draw()
-        });
-        skinned.palettes = vec![Arc::from(&moved[..])];
-        let (_, _, rgba) = rasterize(&skinned, &|_| Some(mesh.clone()), &|_| None);
-        assert!(
-            rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0),
-            "skinned off the picture"
-        );
-        // a palette with no joint draws the mesh rigid, where it stands
-        skinned.palettes = vec![Arc::from(&moved[..8])];
-        let (_, _, rgba) = rasterize(&skinned, &|_| Some(mesh.clone()), &|_| None);
-        assert_eq!(
-            alpha_at(&rgba, 8, 9),
-            255,
-            "a palette too short to hold a joint is rigid"
-        );
-    }
-
-    /// `material` lit by one white light whose direction meets `normal` at the cosine
-    /// `facing`, nothing else: its diffuse light on a white surface curving `curvature` per
-    /// mesh unit.
-    fn diffuse_alone(material: &Material, facing: f32, curvature: f32) -> [f32; 3] {
-        let mut lit = scene(draw());
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
-        let across = (1.0 - facing * facing).max(0.0).sqrt();
-        // the light travels against (across, 0, facing); the normal is +z
-        lit.lights = vec![Light::directional([-across, 0.0, -facing], [1.0; 3])];
-        let quiet = Material {
-            specular: 0.0,
-            ..material.clone()
-        };
-        shade(
-            &lit,
-            &quiet,
-            [1.0; 3],
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, 1.0],
-            [0.0; 3],
-            1.0,
-            &[],
-            [0.0; 3],
-            curvature,
-            1.0,
-            [0.0, 0.0, 1.0],
-            &emitter_plan(&lit),
-            [0.0, 0.0, 1.0],
-            None,
-        )
-    }
-
-    fn skin() -> Material {
-        Material {
-            surface: Surface::Skin,
-            ..Material::default()
-        }
-    }
-
-    #[test]
-    fn flat_skin_is_lambert_and_white() {
-        // ADR-794: the profile's weights sum to 1 a channel and a flat surface has no ring to
-        // blur round, so the table's first row is Lambert itself, the same in every channel
-        let table = skin_table();
-        assert_eq!(table.len(), SKIN_TABLE_WIDTH * SKIN_TABLE_HEIGHT);
-        for (column, texel) in table[..SKIN_TABLE_WIDTH].iter().enumerate() {
-            let cosine = column as f32 / (SKIN_TABLE_WIDTH - 1) as f32 * 2.0 - 1.0;
-            assert_eq!(*texel, [cosine.max(0.0); 3], "column {column}");
-        }
-        // read between the columns it is still Lambert: its one corner is a column
-        for step in 0..=400 {
-            let facing = step as f32 / 200.0 - 1.0;
-            let read = skin_diffuse(table, facing, 0.0);
-            for channel in read {
-                assert!(
-                    (channel - facing.max(0.0)).abs() < 1e-6,
-                    "facing {facing}: {read:?}"
-                );
-            }
-            // and through the shading: a flat skin, or a curved one with no scattering, is a
-            // standard surface's diffuse
-            let plain = diffuse_alone(&Material::default(), facing, 0.0);
-            let flat = diffuse_alone(&skin(), facing, 0.0);
-            let unscattered = diffuse_alone(
-                &Material {
-                    scatter: Some(0.0),
-                    ..skin()
-                },
-                facing,
-                400.0,
-            );
-            for channel in 0..3 {
-                assert!((flat[channel] - plain[channel]).abs() < 1e-6, "{flat:?}");
-                assert!((unscattered[channel] - plain[channel]).abs() < 1e-6);
-            }
-        }
-        // the first curved row (a radius near a metre) is the integral itself, and still
-        // Lambert and white to a thousandth: the profile, normalised, only moves light
-        let nearly_flat = skin_table_curvature(1);
-        for step in 0..=400 {
-            let facing = step as f32 / 200.0 - 1.0;
-            for channel in skin_diffuse(table, facing, nearly_flat) {
-                assert!((channel - facing.max(0.0)).abs() < 1e-3, "facing {facing}");
-            }
-        }
-        // a surface sharply curved does differ: the lookup is not Lambert whatever it is given
-        assert!(skin_diffuse(table, 0.0, 0.4)[0] > 0.05);
-    }
-
-    /// `light(angle)` summed over the angles 0 … π from the light, each weighted by
-    /// `measure(angle)`.
-    fn over_angles(light: impl Fn(f32) -> f32, measure: impl Fn(f32) -> f32) -> f32 {
-        let steps = 4000;
-        (0..steps)
-            .map(|index| {
-                let angle = (index as f32 + 0.5) / steps as f32 * std::f32::consts::PI;
-                light(angle) * measure(angle) * std::f32::consts::PI / steps as f32
-            })
-            .sum()
-    }
-
-    #[test]
-    fn skin_scattering_moves_light_and_adds_none() {
-        // the table blurs Lambert round a ring, so round the ring the light is Lambert's
-        // exactly (∫ max(cos, 0) over 0 … π is 1), each channel, whatever the curvature; over
-        // a sphere (each angle weighted by its sine; Lambert's is ½) it is Lambert's to within
-        // the little the ring's blur is not a sphere's: 1 % on a nose (a 10 mm radius), under
-        // 10 % at a 2.5 mm radius
-        let table = skin_table();
-        for (curvature, sphere_slack) in [(0.0125f32, 0.002), (0.1, 0.01), (0.4, 0.1)] {
-            for channel in 0..3 {
-                let read = |angle: f32| skin_diffuse(table, angle.cos(), curvature)[channel];
-                let ring = over_angles(read, |_| 1.0);
-                assert!(
-                    (ring - 1.0).abs() < 2e-3,
-                    "curvature {curvature} channel {channel}: {ring} round the ring"
-                );
-                let sphere = over_angles(read, f32::sin);
-                assert!(
-                    (sphere - 0.5).abs() < 0.5 * sphere_slack,
-                    "curvature {curvature} channel {channel}: {sphere} over the sphere"
-                );
-            }
-        }
-        // through the shading too, on a mesh in metres: a finger's 8 mm radius is 125 a metre
-        for channel in 0..3 {
-            let ring = over_angles(
-                |angle| diffuse_alone(&skin(), angle.cos(), 125.0)[channel],
-                |_| 1.0,
-            );
-            assert!((ring - 1.0).abs() < 2e-3, "channel {channel}: {ring}");
-        }
-    }
-
-    /// How far past the terminator (as the cosine to the light, 0 … 1 behind it) `channel` of
-    /// a skin surface curving `curvature` per metre still gives back over 1 % of the light.
-    fn band(curvature: f32, channel: usize) -> f32 {
-        (0..1000)
-            .map(|step| step as f32 / 1000.0)
-            .filter(|behind| diffuse_alone(&skin(), -behind, curvature)[channel] > 0.01)
-            .fold(0.0, f32::max)
-    }
-
-    #[test]
-    fn red_reaches_past_the_terminator_furthest_and_the_band_narrows_as_the_surface_flattens() {
-        // a finger (8 mm radius: 125 a metre): red light travels furthest under skin, so the
-        // terminator's band is red, then green, then blue
-        let finger = diffuse_alone(&skin(), -0.1, 125.0);
-        assert!(
-            finger[0] > 0.015 && finger[0] > 10.0 * finger[1] && finger[1] > finger[2],
-            "a finger just past the terminator: {finger:?}"
-        );
-        assert!(band(125.0, 0) > 0.15 && band(125.0, 0) > band(125.0, 2) + 0.15);
-        // the band narrows as the curvature falls: an ear's rim (2.5 mm), a finger, a nose
-        // (10 mm), a thigh (80 mm), where nothing shows past the terminator at all — the fault
-        // the wrapped diffuse had, which reddened a knee as much as a nostril
-        let bands = [400.0, 125.0, 100.0, 12.5].map(|curvature| band(curvature, 0));
-        assert!(
-            bands.windows(2).all(|pair| pair[0] > pair[1]),
-            "narrower as it flattens: {bands:?}"
-        );
-        assert_eq!(bands[3], 0.0, "a thigh has no band");
-        let thigh = diffuse_alone(&skin(), 0.0, 12.5);
-        assert!(thigh[0] < 0.006, "a thigh at the terminator: {thigh:?}");
-        // on the lit side the red it moved is missing: light is moved, not added
-        let lit = diffuse_alone(&skin(), 1.0, 400.0);
-        assert!(
-            lit[0] < 0.95 && lit[2] > 0.99,
-            "an ear's rim head on: {lit:?}"
-        );
-        // `:scatter` scales the curvature: twice the scattering on a nose is a 5 mm radius
-        let doubled = Material {
-            scatter: Some(2.0),
-            ..skin()
-        };
-        assert_eq!(
-            diffuse_alone(&doubled, -0.05, 100.0),
-            diffuse_alone(&skin(), -0.05, 200.0)
         );
     }
 
@@ -8145,49 +5651,6 @@ mod tests {
     }
 
     #[test]
-    fn a_painted_skin_sphere_scatters_by_its_own_curvature() {
-        // a unit sphere lit from −x, seen from −z: past the terminator (x > 0 on its face) a
-        // skin a metre in radius is as dark as a standard surface — no band — while the same
-        // sphere scattering 400 times as far (a 2.5 mm radius's skin) shows a red one, read
-        // from the curvature the mesh found for itself
-        let painted = |material: Material| {
-            let mut lit = scene(Draw {
-                material: Material {
-                    specular: 0.0,
-                    ..material
-                },
-                ..draw()
-            });
-            lit.w = 128.0;
-            lit.h = 128.0;
-            lit.view_proj = from_rows([
-                [1.0 / 1.5, 0.0, 0.0, 0.0],
-                [0.0, 1.0 / 1.5, 0.0, 0.0],
-                [0.0, 0.0, 0.25, 0.5],
-                [0.0, 0.0, 0.0, 1.0],
-            ]);
-            lit.sky = [0.0; 3];
-            lit.ground = [0.0; 3];
-            lit.lights = vec![Light::directional([1.0, 0.0, 0.0], [2.0; 3])];
-            paint(&lit, &HashMap::from([(1, Arc::new(sphere(48, 96)))]))
-        };
-        // the middle row, a quarter of the way past the terminator (world x 0.25)
-        let at = (64 * 128 + (64.0 + 0.25 / 1.5 * 64.0) as usize) * 4;
-        let pixel = |rgba: &[u8]| [rgba[at], rgba[at + 1], rgba[at + 2]];
-        let standard = pixel(&painted(Material::default()));
-        assert_eq!(standard, [0, 0, 0], "Lambert is dark past the terminator");
-        assert_eq!(pixel(&painted(skin())), standard, "and so is a 1 m skin");
-        let small = pixel(&painted(Material {
-            scatter: Some(400.0),
-            ..skin()
-        }));
-        assert!(
-            small[0] > 40 && small[0] > small[1] + 30 && small[1] >= small[2],
-            "a red band: {small:?}"
-        );
-    }
-
-    #[test]
     fn a_mip_level_averages_by_coverage_and_lets_no_transparent_colour_in() {
         // red opaque, a transparent green, blue opaque, white half covered
         let rgba = [
@@ -8246,452 +5709,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_fine_texture_seen_small_reads_as_its_average() {
-        // a 1-texel black and white checker, 61 texels across a quad drawn over a 16-pixel
-        // picture: nearly four texels to a pixel each way, read from its mip levels 1 and 2,
-        // where every texel is the checker's grey (without them it would alias into bands)
-        let side = 61usize;
-        let rgba: Vec<u8> = (0..side * side)
-            .flat_map(|index| {
-                let value = if (index / side + index % side).is_multiple_of(2) {
-                    255
-                } else {
-                    0
-                };
-                [value, value, value, 255]
-            })
-            .collect();
-        let levels = mip_chain(&rgba, side as u32, side as u32, None);
-        let mut parts = MeshParts {
-            positions: bytes_of(&[
-                -1.0, -1.0, 0.5, 1.0, -1.0, 0.5, 1.0, 1.0, 0.5, -1.0, 1.0, 0.5,
-            ]),
-            uvs: bytes_of(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]),
-            ..MeshParts::default()
-        };
-        parts.indices = [0u16, 1, 2, 0, 2, 3]
-            .iter()
-            .flat_map(|index| index.to_le_bytes())
-            .collect();
-        let mesh = Arc::new(Mesh::from_parts(parts).unwrap());
-        let mut seen = scene(Draw {
-            material: Material {
-                base: Some(3),
-                double_sided: true,
-                ..Material::default()
-            },
-            ..draw()
-        });
-        seen.lights = Vec::new();
-        seen.sky = [1.0; 3];
-        seen.ground = [1.0; 3];
-        let picture = rasterize(&seen, &|_| Some(mesh.clone()), &|handle| {
-            (handle == 3).then_some(TextureRef {
-                w: side as u32,
-                h: side as u32,
-                rgba: &rgba,
-                levels: &levels,
-            })
-        })
-        .2;
-        let reds = |picture: &[u8]| -> Vec<i32> {
-            (2..14)
-                .map(|column| i32::from(picture[(8 * 16 + column) * 4]))
-                .collect()
-        };
-        let row = reds(&picture);
-        let spread = row.iter().max().unwrap() - row.iter().min().unwrap();
-        assert!(spread <= 2, "an even grey across the picture: {row:?}");
-        assert!(
-            row.iter().all(|red| (60..200).contains(red)),
-            "grey, neither the checker's black nor its white: {row:?}"
-        );
-    }
-
-    #[test]
-    fn strand_samples_are_spread_evenly_and_differ_from_point_to_point() {
-        // over many points a strand of half coverage takes about half the samples, and two
-        // strands at different points take different ones (so overlapping strands add up)
-        let points: Vec<[f32; 3]> = (0..4000)
-            .map(|index| {
-                let index = index as f32;
-                [index * 0.000_37, 1.5 + index * 0.000_11, index * 0.000_23]
-            })
-            .collect();
-        let taken = points
-            .iter()
-            .flat_map(|point| (0..4).map(|sample| strand_sample_step(*point, sample)))
-            .filter(|step| *step < 0.5)
-            .count() as f32
-            / (points.len() * 4) as f32;
-        assert!(
-            (taken - 0.5).abs() < 0.04,
-            "half the samples at half coverage: {taken}"
-        );
-        let differ = points
-            .windows(2)
-            .filter(|pair| strand_sample_step(pair[0], 0) != strand_sample_step(pair[1], 0))
-            .count();
-        assert!(
-            differ > points.len() * 9 / 10,
-            "neighbouring points pick their own"
-        );
-    }
-
-    #[test]
-    fn a_strand_faces_the_camera_and_is_never_under_a_pixel_wide() {
-        // seen from z = −10 through the identity camera onto 16 pixels: a pixel is 2/16 = 0.125 wide
-        let seen = scene(draw());
-        let up = [0.0, 1.0, 0.0];
-        let wide = strand_vertex(&seen, [0.0, 0.0, 0.5], up, 1.0, 0.5);
-        assert!(
-            (wide.0[0] + 0.25).abs() < 1e-5,
-            "half its width to the side: {:?}",
-            wide.0
-        );
-        assert_eq!(wide.2, 1.0, "wider than a pixel: fully covered");
-        // turned to face the camera: its normal across the ribbon, toward the eye
-        assert!(wide.1[2] < 0.0 && wide.1[0] < 0.0, "{:?}", wide.1);
-        let thin = strand_vertex(&seen, [0.0, 0.0, 0.5], up, -1.0, 0.025);
-        assert!(
-            (thin.0[0] - 0.0625).abs() < 1e-5,
-            "drawn a pixel wide: {:?}",
-            thin.0
-        );
-        assert!(
-            (thin.2 - 0.2).abs() < 1e-4,
-            "covering its share of it: {}",
-            thin.2
-        );
-    }
-
-    #[test]
-    fn hair_is_shaded_by_how_much_hair_the_light_crossed() {
-        // a floor of hair under a card a metre up, the light 45° from straight down. In the
-        // card's shadow the light has a long way behind the map's first surface: dark. Away
-        // from it the floor IS the map's first surface, next to no way at all: lit nearly as with no
-        // shadow, and with no bias to keep it from shading itself. (The grading between, over
-        // centimetres of hair, is finer than this picture's 6 cm pixels: `hair_light` and the
-        // exponential below stand for it.)
-        let hair_floor = |shadow: bool| {
-            let light = if shadow {
-                shadowed(slanted())
-            } else {
-                slanted()
-            };
-            let (mut seen, meshes) = floor_and_card(light);
-            seen.draws[0].material.surface = Surface::Hair;
-            paint(&seen, &meshes)
-        };
-        let (unshadowed, shaded) = (hair_floor(false), hair_floor(true));
-        let (dark, lit) = (red_at(&shaded, -1.0, 0.0), red_at(&unshadowed, -1.0, 0.0));
-        assert!(
-            u16::from(dark) + 60 < u16::from(lit),
-            "{dark} against {lit}"
-        );
-        // (a floor aslant to the light lies a little behind its own nearer texels in the taps' disc:
-        // it keeps nine tenths and more)
-        let (away, open) = (red_at(&shaded, 2.0, 2.0), red_at(&unshadowed, 2.0, 2.0));
-        assert!(
-            away <= open && u16::from(away) + 16 >= u16::from(open),
-            "{away} against {open}"
-        );
-        // 2.5 cm of hair leaves 1/e of the light
-        assert!(((-HAIR_ABSORPTION * 0.025).exp() - (-1.0f32).exp()).abs() < 1e-6);
-        // and what passes takes the hair's colour: copper keeps its red longest, and in full
-        // light nothing is lost
-        let passed = hair_light(0.3, [0.8, 0.4, 0.1]);
-        assert!(passed[0] > passed[1] && passed[1] > passed[2], "{passed:?}");
-        assert!(passed[0] < 1.0 && passed[2] > 0.3 - 1e-6, "{passed:?}");
-        assert_eq!(hair_light(1.0, [0.8, 0.4, 0.1]), [1.0; 3]);
-    }
-
-    #[test]
-    fn a_strand_seen_end_on_narrows_but_keeps_a_share_of_its_width() {
-        // seen from z = −10: a strand across the view keeps its width; one leaning 60° toward
-        // the eye keeps half (the sine of the 30° left between it and the line of sight); one
-        // 10° off the line of sight keeps STRAND_END_ON of it, not the 0.17 its sine would leave
-        let seen = scene(draw());
-        let half_width = |direction: [f32; 3]| {
-            strand_vertex(&seen, [0.0, 0.0, 0.5], normalize(direction), 1.0, 0.5).0[0].abs()
-        };
-        assert!((half_width([0.0, 1.0, 0.0]) - 0.25).abs() < 1e-5);
-        let leaning = half_width([0.0, 0.5, -0.866_025_4]);
-        assert!((leaning - 0.125).abs() < 1e-3, "half its width: {leaning}");
-        let end_on = half_width([0.0, 0.173_648_2, -0.984_807_7]);
-        assert!(
-            (end_on - 0.25 * STRAND_END_ON).abs() < 1e-3,
-            "its least share: {end_on}"
-        );
-    }
-
-    #[test]
-    fn hair_shines_across_its_strands_and_not_along_them() {
-        let lit = scene(draw());
-        let hair = Material {
-            surface: Surface::Hair,
-            roughness: 0.3,
-            specular: 1.0,
-            ..Material::default()
-        };
-        // lit and seen straight on (half vector +z): a strand across it (along x) shines, one
-        // pointing along it does not
-        let normal = [0.0, 0.0, 1.0];
-        let shine = |strand: [f32; 3]| {
-            shade(
-                &lit,
-                &hair,
-                [0.2; 3],
-                normal,
-                normal,
-                [0.0; 3],
-                1.0,
-                &[],
-                strand,
-                0.0,
-                1.0,
-                normal,
-                &emitter_plan(&lit),
-                normal,
-                None,
-            )[0]
-        };
-        let across = shine([1.0, 0.0, 0.0]);
-        let along = shine(normalize([0.0, 0.08, 1.0]));
-        assert!(
-            across > along + 0.3,
-            "across its strands {across}, along them {along}"
-        );
-    }
-
-    #[test]
-    fn hair_covers_as_much_of_a_pixel_as_its_alpha() {
-        // a hair card whose alpha is the cutoff: coverage one half, so two of each pixel's
-        // 2×2 sub-samples are drawn and the picture is half covered
-        let mut half = scene(Draw {
-            material: Material {
-                surface: Surface::Hair,
-                cutoff: 0.5,
-                color: [1.0, 1.0, 1.0, 0.5],
-                ..Material::default()
-            },
-            ..draw()
-        });
-        half.background = [0.0; 4];
-        let mesh = Arc::new(triangle());
-        let (_, _, rgba) = rasterize(&half, &|_| Some(mesh.clone()), &|_| None);
-        let alpha = alpha_at(&rgba, 8, 9);
-        assert!(
-            (alpha as i32 - 128).abs() <= 1,
-            "half the samples covered: alpha {alpha}"
-        );
-        // past one and a half cutoffs, all of it
-        half.draws[0].material.color[3] = 0.8;
-        let (_, _, rgba) = rasterize(&half, &|_| Some(mesh.clone()), &|_| None);
-        assert_eq!(alpha_at(&rgba, 8, 9), 255, "fully covered");
-    }
-
-    #[test]
-    fn hair_coverage_takes_eight_steps_over_two_neighbouring_pixels() {
-        // (ADR-799) every step k/8 + 1/16 once, half of them a pixel's 2×2 sub-samples and the
-        // other half its neighbour's: a coverage between two of the old four steps now covers
-        // a share of samples between their two shares, on average over the pair
-        let mut steps: Vec<f32> = HAIR_COVERAGE_STEPS
-            .iter()
-            .flatten()
-            .flatten()
-            .copied()
-            .collect();
-        steps.sort_by(f32::total_cmp);
-        for (k, step) in steps.iter().enumerate() {
-            assert!(
-                (step - (k as f32 + 0.5) / 8.0).abs() < 1e-6,
-                "step {k}: {step}"
-            );
-        }
-        let covered = |coverage: f32, parity: usize| {
-            HAIR_COVERAGE_STEPS[parity]
-                .iter()
-                .flatten()
-                .filter(|step| coverage > **step)
-                .count()
-        };
-        // a coverage of 0.3: 2 of 8 over the pair (the four steps covered 1 of 4 or 2 of 4)
-        assert_eq!(covered(0.3, 0) + covered(0.3, 1), 2);
-        // a half: half of each pixel, as the GPU's samples (the parity test's case)
-        assert_eq!(covered(0.5, 0), 2);
-        assert_eq!(covered(0.5, 1), 2);
-    }
-
-    #[test]
-    fn a_hair_surface_says_its_highlights_shifts_and_its_second_highlights_colour() {
-        // (ADR-799) `:shift` moves where the highlights fall, `:sheen` colours the second one;
-        // unsaid, both are what they were
-        let lit = scene(draw());
-        let hair = Material {
-            surface: Surface::Hair,
-            roughness: 0.3,
-            specular: 1.0,
-            ..Material::default()
-        };
-        assert_eq!(hair.hair_shift, [HAIR_SHIFT_PRIMARY, HAIR_SHIFT_SECONDARY]);
-        assert_eq!(hair.sheen, None);
-        let normal = [0.0, 0.0, 1.0];
-        let shine = |material: &Material| {
-            shade(
-                &lit,
-                material,
-                [0.2, 0.1, 0.05],
-                normal,
-                normal,
-                [0.0; 3],
-                1.0,
-                &[],
-                [1.0, 0.0, 0.0],
-                0.0,
-                1.0,
-                normal,
-                &emitter_plan(&lit),
-                normal,
-                None,
-            )
-        };
-        let plain = shine(&hair);
-        let shifted = shine(&Material {
-            hair_shift: [0.4, 0.6],
-            ..hair.clone()
-        });
-        assert!(
-            (plain[0] - shifted[0]).abs() > 1e-3,
-            "a shift moves the highlight: {plain:?} {shifted:?}"
-        );
-        let blue = shine(&Material {
-            sheen: Some([0.0, 0.0, 1.0]),
-            ..hair.clone()
-        });
-        assert!(
-            blue[2] - blue[0] > plain[2] - plain[0],
-            "a blue sheen is bluer: {plain:?} {blue:?}"
-        );
-    }
-
-    #[test]
-    fn a_zero_light_direction_shades_as_the_shader_does() {
-        // the shader's `safe_normalize` turns a zero vector into +z, as `normalize` here does
-        let mut zero = scene(draw());
-        zero.lights[0].direction = [0.0, 0.0, 0.0];
-        let lit = shade(
-            &zero,
-            &Material::default(),
-            [1.0; 3],
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, 1.0],
-            [0.0; 3],
-            1.0,
-            &[],
-            [0.0; 3],
-            0.0,
-            1.0,
-            [0.0, 0.0, 1.0],
-            &emitter_plan(&zero),
-            [0.0, 0.0, 1.0],
-            None,
-        );
-        assert!(lit.iter().all(|channel| channel.is_finite()));
-    }
-
     // --- lights and shadows (ADR-788) -----------------------------------------------------------
-
-    /// A light of colour 1 on a white surface facing it, through `shade` with nothing else
-    /// lighting it: what arrives.
-    fn arriving(light: Light, world: [f32; 3], normal: [f32; 3]) -> f32 {
-        let mut lit = scene(draw());
-        lit.lights = vec![light];
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
-        let material = Material {
-            specular: 0.0,
-            ..Material::default()
-        };
-        shade(
-            &lit,
-            &material,
-            [1.0; 3],
-            normal,
-            normal,
-            world,
-            1.0,
-            &[],
-            [0.0; 3],
-            0.0,
-            1.0,
-            normal,
-            &emitter_plan(&lit),
-            normal,
-            None,
-        )[0]
-    }
-
-    #[test]
-    fn a_point_light_falls_off_with_the_square_of_the_distance_and_ends_at_its_range() {
-        let up = [0.0, 1.0, 0.0];
-        let unbounded = Light::point([0.0, 0.0, 0.0], [1.0; 3], 0.0);
-        // `:color` is the light 1 m away; at half a metre four times it, at 2 m a quarter
-        let at = |distance: f32| arriving(unbounded.clone(), [0.0, -distance, 0.0], up);
-        assert!((at(1.0) - 1.0).abs() < 1e-5, "1 m: {}", at(1.0));
-        assert!((at(0.5) - 4.0).abs() < 1e-4, "0.5 m: {}", at(0.5));
-        assert!((at(2.0) - 0.25).abs() < 1e-5, "2 m: {}", at(2.0));
-        // a range windows it: nearly the inverse square close in, nothing at or past the range
-        let ranged = Light::point([0.0, 0.0, 0.0], [1.0; 3], 4.0);
-        let near = arriving(ranged.clone(), [0.0, -0.5, 0.0], up);
-        assert!(
-            (near - 4.0).abs() < 0.01,
-            "close in, the window is ~1: {near}"
-        );
-        let toward_the_end = arriving(ranged.clone(), [0.0, -3.9, 0.0], up);
-        assert!(toward_the_end > 0.0 && toward_the_end < 0.25 / 3.9 / 3.9);
-        assert_eq!(arriving(ranged.clone(), [0.0, -4.0, 0.0], up), 0.0);
-        assert_eq!(arriving(ranged, [0.0, -9.0, 0.0], up), 0.0);
-        // a surface on the bulb is bright, not infinite
-        assert!(at(0.0).is_finite());
-    }
-
-    #[test]
-    fn a_spot_lights_its_inner_cone_fully_and_nothing_past_its_outer() {
-        // pointing straight down from 1 m up; inner 0.3 rad, outer 0.5 rad
-        let spot = Light::spot([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0; 3], 0.0, [0.3, 0.5]);
-        let point = Light::point([0.0, 1.0, 0.0], [1.0; 3], 0.0);
-        let at_angle = |light: &Light, angle: f32| {
-            // a point on the unit sphere about the light, its surface facing the light
-            let offset = [angle.sin(), -angle.cos(), 0.0];
-            let world = [offset[0], 1.0 + offset[1], 0.0];
-            arriving(light.clone(), world, [-offset[0], -offset[1], 0.0])
-        };
-        for inside in [0.0, 0.2, 0.299] {
-            let full = at_angle(&point, inside);
-            assert!(
-                (at_angle(&spot, inside) - full).abs() < 1e-4,
-                "inside the inner cone ({inside}) a spot is its point light"
-            );
-        }
-        let between = at_angle(&spot, 0.4);
-        assert!(
-            between > 0.05 && between < 0.95,
-            "between the cones: {between}"
-        );
-        assert!(
-            at_angle(&spot, 0.35) > at_angle(&spot, 0.45),
-            "falling outward"
-        );
-        for outside in [0.5, 0.6, 1.5, 3.0] {
-            assert_eq!(
-                at_angle(&spot, outside),
-                0.0,
-                "past the outer cone ({outside})"
-            );
-        }
-    }
 
     /// A quad of `corners` (counter-clockwise seen from where its normal points), its UVs
     /// running 0 … 1 from the first corner.
@@ -8756,82 +5774,14 @@ mod tests {
         ]);
         seen.eye = [0.0, 10.0, 0.0];
         seen.lights = vec![light];
-        seen.sky = [0.05; 3];
-        seen.ground = [0.05; 3];
         let meshes = HashMap::from([(1, Arc::new(floor)), (2, Arc::new(card))]);
         (seen, meshes)
-    }
-
-    fn paint(scene: &Scene, meshes: &HashMap<u32, Arc<Mesh>>) -> Vec<u8> {
-        rasterize(scene, &|handle| meshes.get(&handle).cloned(), &|_| None).2
-    }
-
-    fn red_at(rgba: &[u8], world_x: f32, world_z: f32) -> u8 {
-        let column = (64.0 + 16.0 * world_x) as usize;
-        let row = (64.0 + 16.0 * world_z) as usize;
-        rgba[(row * 128 + column) * 4]
-    }
-
-    fn shadowed(mut light: Light) -> Light {
-        light.shadow = Some(Shadow::default());
-        light
     }
 
     /// The light 45° from straight down, travelling toward −x: the card's shadow falls 1 m
     /// toward −x of it, on x −1.5 … −0.5.
     fn slanted() -> Light {
         Light::directional([-1.0, -1.0, 0.0], [1.0; 3])
-    }
-
-    #[test]
-    fn a_card_shadows_the_floor_under_a_directional_light() {
-        let (mut lit, meshes) = floor_and_card(shadowed(slanted()));
-        let with_shadow = paint(&lit, &meshes);
-        lit.lights[0].shadow = None;
-        let without = paint(&lit, &meshes);
-        let (dark, bright) = (red_at(&with_shadow, -1.0, 0.0), red_at(&without, -1.0, 0.0));
-        assert!(
-            u16::from(dark) + 60 < u16::from(bright),
-            "the floor in the card's shadow is dark: {dark} against {bright} unshadowed"
-        );
-        assert_eq!(
-            red_at(&with_shadow, 2.0, 2.0),
-            red_at(&without, 2.0, 2.0),
-            "the floor away from it is lit"
-        );
-    }
-
-    #[test]
-    fn a_soft_shadow_grades_its_edge_and_keeps_its_middle_dark_without_acne() {
-        // the card's shadow on x −1.5 … −0.5, its edges filtered over 0.3 m
-        let (mut scene, meshes) = floor_and_card(shadowed(slanted()));
-        let hard = paint(&scene, &meshes);
-        scene.lights[0].shadow.as_mut().expect("shadowed").softness = 0.3;
-        let soft = paint(&scene, &meshes);
-        scene.lights[0].shadow = None;
-        let without = paint(&scene, &meshes);
-        let red = |picture: &[u8], x: f32| i32::from(red_at(picture, x, 0.0));
-        // just inside its edge a soft shadow is lighter, just outside it darker, than a hard one
-        assert!(
-            red(&soft, -1.35) > red(&hard, -1.35) + 10,
-            "inside the edge: soft {} against hard {}",
-            red(&soft, -1.35),
-            red(&hard, -1.35)
-        );
-        assert!(
-            red(&soft, -1.65) + 5 < red(&hard, -1.65),
-            "outside the edge: soft {} against hard {}",
-            red(&soft, -1.65),
-            red(&hard, -1.65)
-        );
-        // still a shadow in its middle, and the floor well away from it lit as without one
-        assert!(
-            red(&soft, -1.0) + 40 < red(&without, -1.0),
-            "its middle stays dark"
-        );
-        // the edge filtered over 0.3 m as the light sees it lies across 0.3 × √2 of floor at 45°,
-        // and the slope bias (0.3 m toward the light) carries it ~0.2 m further
-        no_acne(&soft, &without, -1.5..-0.5, 0.75);
     }
 
     /// A shadowed light whose map is `resolution` texels a side.
@@ -8997,24 +5947,6 @@ mod tests {
     }
 
     #[test]
-    fn one_cascade_and_the_cpu_painter_plan_the_one_map_as_before() {
-        // ADR-899: `:cascades 1` is ADR-788's map over the scene, and the frozen CPU painter draws
-        // one map for any count
-        let eye = [0.0, 1.7, 0.0];
-        let (single, world) = cascaded_sun(1, eye, [0.0, -0.2, -1.0]);
-        let (cut, _) = cascaded_sun(4, eye, [0.0, -0.2, -1.0]);
-        let one = shadow_plan(&single, world);
-        assert_eq!(one.views.len(), 1);
-        assert_eq!(single_map_shadow_plan(&cut, world), one);
-        let forward = normalize(single.lights[0].direction);
-        let middle = [0.0, 1.0, 0.0];
-        let radius = 2f32.powf((20_001f32.sqrt().log2() * 4.0).ceil() / 4.0);
-        let mut placed = orthographic_view(forward, middle, radius, 1024, world, false);
-        placed.map = one.views[0].map;
-        assert_eq!(one.views[0], placed);
-    }
-
-    #[test]
     fn a_light_past_the_summed_limit_is_cut_and_a_smaller_one_after_it_kept() {
         // 4096² + 6 × 2048² ≈ 41.9 M texels: over; 4096² + 6 × 1024² ≈ 23 M: within
         let (mut scene, _) = floor_and_card(slanted());
@@ -9096,389 +6028,8 @@ mod tests {
     }
 
     #[test]
-    fn ambient_occlusion_darkens_the_floor_beside_a_low_card_and_nothing_open() {
-        // the floor lit by its ambient alone, a 1 m card lying 10 cm over its middle
-        // (most taps of a 0.3 m hemisphere rise above a card that low, and the tone curve presses
-        // the difference at this brightness: the floor beside it darkens by about 9 of 255)
-        let (mut scene, mut meshes) = floor_and_card(slanted());
-        meshes.insert(
-            2,
-            Arc::new(quad([
-                [-0.5, 0.1, 0.5],
-                [0.5, 0.1, 0.5],
-                [0.5, 0.1, -0.5],
-                [-0.5, 0.1, -0.5],
-            ])),
-        );
-        scene.lights = Vec::new();
-        scene.sky = [0.5; 3];
-        scene.ground = [0.5; 3];
-        let without = paint(&scene, &meshes);
-        scene.ambient_occlusion = Some(AmbientOcclusion {
-            radius: 0.3,
-            strength: 1.0,
-        });
-        let with = paint(&scene, &meshes);
-        let red = |picture: &[u8], x: f32| i32::from(red_at(picture, x, 0.0));
-        assert!(
-            red(&with, -0.55) + 5 < red(&without, -0.55),
-            "the floor tucked beside the card's edge darkens: {} against {}",
-            red(&with, -0.55),
-            red(&without, -0.55)
-        );
-        assert!(
-            red(&with, -0.55) < red(&with, -0.75),
-            "more the closer it is to the edge"
-        );
-        // open floor, a radius and more from the card, is the same as without: a flat surface
-        // does not occlude itself
-        for x in [-2.5f32, -1.5, 2.0] {
-            assert_eq!(red(&with, x), red(&without, x), "open floor at x {x}");
-        }
-        // the card's own top, open to the sky, is untouched too
-        assert_eq!(red(&with, 0.0), red(&without, 0.0), "the card's top");
-    }
-
-    /// Every floor pixel of `with_shadow` and `without` outside the card and its shadow (and a
-    /// band about them, `margin` metres, for the filter's softening) the same: no acne.
-    fn no_acne(with_shadow: &[u8], without: &[u8], shadow_x: std::ops::Range<f32>, margin: f32) {
-        let mut worst = 0;
-        for row in 0..128usize {
-            for column in 0..128usize {
-                let (world_x, world_z) = (
-                    (column as f32 + 0.5 - 64.0) / 16.0,
-                    (row as f32 + 0.5 - 64.0) / 16.0,
-                );
-                let near_card = world_x > shadow_x.start.min(-0.5) - margin
-                    && world_x < shadow_x.end.max(0.5) + margin
-                    && world_z.abs() < 0.5 + margin;
-                if near_card {
-                    continue;
-                }
-                let at = (row * 128 + column) * 4;
-                let difference = (i32::from(with_shadow[at]) - i32::from(without[at])).abs();
-                worst = worst.max(difference);
-            }
-        }
-        assert_eq!(
-            worst, 0,
-            "a lit floor pixel darkened by its own shadow (acne)"
-        );
-    }
-
-    #[test]
-    fn a_lit_floor_does_not_shadow_itself_at_any_angle_of_light() {
-        // from straight down to 80° off: the receiver's bias grows with the slope and its
-        // normal offset, so no lit texel falls behind its own depth
-        for degrees in [0.0f32, 30.0, 60.0, 80.0] {
-            let angle = degrees.to_radians();
-            let light = Light::directional([-angle.sin(), -angle.cos(), 0.0], [1.0; 3]);
-            let (mut lit, meshes) = floor_and_card(shadowed(light));
-            let with_shadow = paint(&lit, &meshes);
-            lit.lights[0].shadow = None;
-            let without = paint(&lit, &meshes);
-            let reach = angle.tan();
-            no_acne(&with_shadow, &without, -0.5 - reach..0.5 - reach, 0.25);
-        }
-    }
-
-    #[test]
-    fn a_key_spot_with_a_bigger_map_still_shadows_beside_a_point_cube_and_occlusion() {
-        // (ADR-800) a game's light set: a key spot whose map is bigger than the rest, a point
-        // lamp's cube of smaller maps, the camera's occlusion view: the key's shadow under the
-        // card must stay as dark as the key alone casts it, whatever else shares the arrays
-        let key = |resolution: u32| {
-            let mut light = shadowed(Light::spot(
-                [0.0, 2.0, 0.0],
-                [0.0, -1.0, 0.0],
-                [8.0; 3],
-                0.0,
-                [1.2, 1.4],
-            ));
-            light.shadow.as_mut().unwrap().resolution = resolution;
-            // (as the game's key: a softbox's size and a softness: the soft, contact-hardening
-            // read, `soft_shadow`)
-            light.shadow.as_mut().unwrap().softness = 0.12;
-            light.shadow.as_mut().unwrap().normal_bias = 2.0;
-            light.size = 1.3;
-            light
-        };
-        let lamp = {
-            let mut light = shadowed(Light::point([3.5, 1.5, 3.5], [0.0; 3], 0.0));
-            light.shadow.as_mut().unwrap().resolution = 1024;
-            light.shadow.as_mut().unwrap().softness = 0.03;
-            light
-        };
-        let (alone, meshes) = floor_and_card(key(2048));
-        let reference = red_at(&paint(&alone, &meshes), 0.75, 0.0);
-        let mut unlit = alone.clone();
-        unlit.lights[0].shadow = None;
-        let bright = red_at(&paint(&unlit, &meshes), 0.75, 0.0);
-        assert!(
-            u16::from(reference) + 60 < u16::from(bright),
-            "the key alone: {reference} against {bright}"
-        );
-        let mut with_lamp = alone.clone();
-        with_lamp.lights.push(lamp.clone());
-        let beside_lamp = red_at(&paint(&with_lamp, &meshes), 0.75, 0.0);
-        assert!(
-            (i16::from(beside_lamp) - i16::from(reference)).abs() <= 3,
-            "beside a point cube: {beside_lamp} against {reference}"
-        );
-        let mut with_occlusion = with_lamp.clone();
-        with_occlusion.ambient_occlusion = Some(AmbientOcclusion {
-            radius: 0.015,
-            strength: 0.6,
-        });
-        let beside_both = red_at(&paint(&with_occlusion, &meshes), 0.75, 0.0);
-        assert!(
-            u16::from(beside_both) + 60 < u16::from(bright),
-            "beside a point cube and occlusion: {beside_both} against {bright} lit"
-        );
-        // … and with the occlusion view BIGGER than the lamp's maps (the picture's size, as a
-        // game's picture is bigger than its lamp's 1024): the lamp's maps then sit in slots of
-        // the occlusion view's size
-        let mut small_lamp = with_occlusion.clone();
-        small_lamp.lights[1].shadow.as_mut().unwrap().resolution = 64;
-        let beside_small = red_at(&paint(&small_lamp, &meshes), 0.75, 0.0);
-        assert!(
-            u16::from(beside_small) + 60 < u16::from(bright),
-            "beside a lamp's maps smaller than the occlusion view: {beside_small} against {bright} lit"
-        );
-        // and the POINT lamp's own shadow, its cube's maps in the smaller array, beside a
-        // dark key with the bigger map: as dark as the lamp alone casts it
-        let lit_lamp = {
-            let mut light = shadowed(Light::point([0.0, 2.0, 0.0], [8.0; 3], 0.0));
-            light.shadow.as_mut().unwrap().resolution = 1024;
-            light.shadow.as_mut().unwrap().softness = 0.03;
-            light
-        };
-        let (lamp_alone, meshes) = floor_and_card(lit_lamp);
-        let lamp_reference = red_at(&paint(&lamp_alone, &meshes), 0.75, 0.0);
-        let mut dark_key = key(2048);
-        dark_key.color = [0.0; 3];
-        dark_key.position = [3.5, 2.0, 3.5];
-        let mut lamp_beside_key = lamp_alone.clone();
-        lamp_beside_key.lights.push(dark_key);
-        lamp_beside_key.ambient_occlusion = Some(AmbientOcclusion {
-            radius: 0.015,
-            strength: 0.6,
-        });
-        let lamp_shadow = red_at(&paint(&lamp_beside_key, &meshes), 0.75, 0.0);
-        assert!(
-            (i16::from(lamp_shadow) - i16::from(lamp_reference)).abs() <= 3,
-            "the lamp's shadow beside a bigger key map: {lamp_shadow} against {lamp_reference}"
-        );
-    }
-
-    #[test]
-    fn a_spot_and_a_point_light_shadow_the_floor_without_acne() {
-        // 2 m up over the floor's middle: the card at 1 m casts a shadow twice its size, x and z
-        // −1 … 1, seen past the card's own −0.5 … 0.5
-        let spot = shadowed(Light::spot(
-            [0.0, 2.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [8.0; 3],
-            0.0,
-            [1.2, 1.4],
-        ));
-        let point = shadowed(Light::point([0.0, 2.0, 0.0], [8.0; 3], 0.0));
-        for light in [spot, point] {
-            let (mut lit, meshes) = floor_and_card(light);
-            let with_shadow = paint(&lit, &meshes);
-            lit.lights[0].shadow = None;
-            let without = paint(&lit, &meshes);
-            let (dark, bright) = (red_at(&with_shadow, 0.75, 0.0), red_at(&without, 0.75, 0.0));
-            assert!(
-                u16::from(dark) + 60 < u16::from(bright),
-                "{:?}: shadowed {dark} against {bright}",
-                lit.lights[0].kind
-            );
-            // the point light's floor runs across five of its cube's faces, seams included
-            no_acne(&with_shadow, &without, -1.0..1.0, 0.6);
-        }
-    }
-
-    #[test]
-    fn a_shadow_starts_where_its_caster_stands() {
-        // a 1 m wall standing on the floor along z at x = 0, the light from +x at 45°: its
-        // shadow runs from the wall's foot to x = −1 — and must reach the foot (no
-        // peter-panning) within a few centimetres
-        let (mut lit, mut meshes) = floor_and_card(shadowed(slanted()));
-        meshes.insert(
-            2,
-            Arc::new(quad([
-                [0.0, 0.0, 1.0],
-                [0.0, 0.0, -1.0],
-                [0.0, 1.0, -1.0],
-                [0.0, 1.0, 1.0],
-            ])),
-        );
-        let with_shadow = paint(&lit, &meshes);
-        lit.lights[0].shadow = None;
-        let without = paint(&lit, &meshes);
-        // the pixel whose centre is 9 cm from the foot, and one well inside
-        for world_x in [-0.09, -0.5] {
-            let (dark, bright) = (
-                red_at(&with_shadow, world_x, 0.0),
-                red_at(&without, world_x, 0.0),
-            );
-            assert!(
-                u16::from(dark) + 60 < u16::from(bright),
-                "{world_x} m from the foot: {dark} against {bright}"
-            );
-        }
-        assert_eq!(
-            red_at(&with_shadow, 0.1, 0.0),
-            red_at(&without, 0.1, 0.0),
-            "the lit side of the wall"
-        );
-    }
-
-    #[test]
-    fn a_skinned_caster_shadows_where_its_pose_puts_it() {
-        // the card skinned to joint 0, which the palette carries 2 m toward +x and back 1 m in
-        // z: its shadow moves with it, to x 0.5 … 1.5, z 0.5 … 1.5
-        let (mut lit, mut meshes) = floor_and_card(shadowed(slanted()));
-        let card = &meshes[&2];
-        let mut parts = MeshParts {
-            positions: bytes_of(&card.positions.iter().flatten().copied().collect::<Vec<_>>()),
-            normals: bytes_of(&card.normals.iter().flatten().copied().collect::<Vec<_>>()),
-            indices: card
-                .indices
-                .iter()
-                .flat_map(|index| (*index as u16).to_le_bytes())
-                .collect(),
-            ..MeshParts::default()
-        };
-        parts.joints = vec![0; 16];
-        parts.weights = bytes_of(&[1.0, 0.0, 0.0, 0.0].repeat(4));
-        meshes.insert(2, Arc::new(Mesh::from_parts(parts).unwrap()));
-        let mut moved = identity();
-        moved[12] = 2.0;
-        moved[14] = 1.0;
-        lit.palettes = vec![Arc::from(&moved[..])];
-        lit.draws[1].palette = Some(0);
-        let with_shadow = paint(&lit, &meshes);
-        lit.lights[0].shadow = None;
-        let without = paint(&lit, &meshes);
-        let (dark, bright) = (red_at(&with_shadow, 1.0, 1.0), red_at(&without, 1.0, 1.0));
-        assert!(
-            u16::from(dark) + 60 < u16::from(bright),
-            "under the posed card: {dark} against {bright}"
-        );
-        assert_eq!(
-            red_at(&with_shadow, -1.0, 0.0),
-            red_at(&without, -1.0, 0.0),
-            "nothing where the card's bind pose would have cast"
-        );
-    }
-
-    #[test]
-    fn an_unlit_card_shows_its_own_light_whatever_lights_it_and_casts_nothing() {
-        // a card lit by nothing (ADR-856): its colour, toned, with the light on it or not, and the
-        // floor under it as lit as with no card at all (it casts no shadow unless it says so)
-        let (mut lit, meshes) = floor_and_card(shadowed(slanted()));
-        lit.draws[1].material.unlit = true;
-        lit.draws[1].material.cast_shadow = false;
-        lit.draws[1].material.color = [0.6, 0.3, 0.15, 1.0];
-        let expected = (255.0 * tone([0.6, 0.3, 0.15], lit.exposure)[0]).round() as i32;
-        let with_light = paint(&lit, &meshes);
-        let mut dark = lit.clone();
-        dark.lights.clear();
-        assert!((i32::from(red_at(&with_light, 0.0, 0.0)) - expected).abs() <= 1);
-        assert_eq!(
-            red_at(&with_light, 0.0, 0.0),
-            red_at(&paint(&dark, &meshes), 0.0, 0.0)
-        );
-        let mut bare = lit.clone();
-        bare.draws.truncate(1);
-        assert_eq!(
-            red_at(&with_light, 1.0, 1.0),
-            red_at(&paint(&bare, &meshes), 1.0, 1.0)
-        );
-    }
-
-    #[test]
-    fn a_blended_pane_reflects_whole_whatever_its_coverage() {
-        // a black pane over a black floor, no light but the sky: all the pane shows is the sky
-        // reflected, and glass at coverage 0.06 reflects as glass does at 1, not at 6 % (ADR-853)
-        let (mut lit, meshes) = floor_and_card(slanted());
-        lit.lights.clear();
-        lit.sky = [2.0; 3];
-        lit.ground = [0.0; 3];
-        lit.draws[0].material.color = [0.0, 0.0, 0.0, 1.0];
-        let pane = |alpha: f32| {
-            let mut scene = lit.clone();
-            scene.draws[1].material = Material {
-                surface: Surface::Blend,
-                color: [0.0, 0.0, 0.0, alpha],
-                roughness: 0.05,
-                specular: 1.0,
-                double_sided: true,
-                ..Material::default()
-            };
-            red_at(&paint(&scene, &meshes), 0.0, 0.0)
-        };
-        let (thin, whole) = (pane(0.06), pane(1.0));
-        assert!(whole > 20, "the sky is seen in the pane: {whole}");
-        assert!(
-            thin.abs_diff(whole) <= 2,
-            "the pane at coverage 0.06 reflects as at 1: {thin} against {whole}"
-        );
-    }
-
-    #[test]
-    fn a_draw_that_casts_no_shadow_leaves_the_floor_lit() {
-        let (mut lit, meshes) = floor_and_card(shadowed(slanted()));
-        lit.draws[1].material.cast_shadow = false;
-        let with_shadow = paint(&lit, &meshes);
-        lit.lights[0].shadow = None;
-        let without = paint(&lit, &meshes);
-        assert_eq!(with_shadow, without, ":cast-shadow false casts nothing");
-    }
-
-    #[test]
-    fn a_cutout_or_blended_card_casts_only_where_its_alpha_reaches_its_cutoff() {
-        // a texture opaque on its left half (u < 0.5) and clear on its right: the card's
-        // shadow is its left half's (x −1.5 … −1), not its right's (x −1 … −0.5)
-        let texture = [
-            255u8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 0,
-        ];
-        for surface in [Surface::Cutout, Surface::Blend] {
-            let (mut lit, meshes) = floor_and_card(shadowed(slanted()));
-            lit.draws[1].material.surface = surface;
-            lit.draws[1].material.base = Some(7);
-            let textures = |handle: u32| {
-                (handle == 7).then_some(TextureRef {
-                    w: 4,
-                    h: 1,
-                    rgba: &texture,
-                    levels: &[],
-                })
-            };
-            let paint_with = |scene: &Scene| {
-                rasterize(scene, &|handle| meshes.get(&handle).cloned(), &textures).2
-            };
-            let with_shadow = paint_with(&lit);
-            lit.lights[0].shadow = None;
-            let without = paint_with(&lit);
-            let (dark, bright) = (red_at(&with_shadow, -1.3, 0.0), red_at(&without, -1.3, 0.0));
-            assert!(
-                u16::from(dark) + 60 < u16::from(bright),
-                "{surface:?}: the opaque half casts"
-            );
-            assert_eq!(
-                red_at(&with_shadow, -0.7, 0.0),
-                red_at(&without, -0.7, 0.0),
-                "{surface:?}: the clear half does not"
-            );
-        }
-    }
-
-    #[test]
     fn a_fitted_directional_shadow_covers_every_posed_vertex() {
-        // the bounds both painters fit a directional map to hold the skinned and morphed
+        // the bounds the GPU fits a directional map to hold the skinned and morphed
         // vertices, however the palette turns them
         let mut parts = MeshParts {
             positions: bytes_of(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
@@ -9505,7 +6056,7 @@ mod tests {
         });
         posed.palettes = vec![Arc::from([identity(), turned].concat().as_slice())];
         let bounds = draw_bounds(&posed, &posed.draws[0], &mesh.bounds).unwrap();
-        for vertex in pose_vertices(&posed, &mesh, &posed.draws[0], StrandPose::FacingCamera) {
+        for vertex in pose_vertices(&posed, &mesh, &posed.draws[0]) {
             for axis in 0..3 {
                 assert!(
                     vertex.world[axis] >= bounds[0][axis] - 1e-5
@@ -9561,7 +6112,7 @@ mod tests {
             morphs: (0..count).map(|target| (target, 1.0)).collect(),
             ..draw()
         });
-        let vertices = pose_vertices(&morphed, &mesh, &morphed.draws[0], StrandPose::FacingCamera);
+        let vertices = pose_vertices(&morphed, &mesh, &morphed.draws[0]);
         assert!(
             (vertices[2].world[1] - (1.0 + 0.01 * count as f32)).abs() < 1e-5,
             "every target moved it: {:?}",
@@ -9570,245 +6121,6 @@ mod tests {
     }
 
     // --- soft shadows, SH ambient, Fresnel and lobes, occlusion (ADR-793) -----------------------
-
-    /// How many pixels of `rgba` along the floor line at `world_x`, z `from` … `to`, are
-    /// between the shadow's dark and the lit floor's bright (8 levels in from each): the
-    /// penumbra's width there, in pixels (16 a metre).
-    fn penumbra_across_z(rgba: &[u8], world_x: f32, from: f32, to: f32) -> usize {
-        let (dark, bright) = (red_at(rgba, world_x, 0.0), red_at(rgba, world_x, 2.0));
-        assert!(
-            u16::from(dark) + 60 < u16::from(bright),
-            "x {world_x}: a shadow ({dark}) to measure against the lit floor ({bright})"
-        );
-        let rows = ((to - from) * 16.0) as usize;
-        (0..rows)
-            .filter(|step| {
-                let red = red_at(rgba, world_x, from + *step as f32 / 16.0);
-                red > dark.saturating_add(8) && red < bright.saturating_sub(8)
-            })
-            .count()
-    }
-
-    /// The same along the floor line at `world_z`, x `from` … `to`.
-    fn penumbra_across_x(rgba: &[u8], world_z: f32, from: f32, to: f32) -> usize {
-        let (dark, bright) = (red_at(rgba, -1.0, world_z), red_at(rgba, -2.5, world_z));
-        assert!(u16::from(dark) + 60 < u16::from(bright));
-        let columns = ((to - from) * 16.0) as usize;
-        (0..columns)
-            .filter(|step| {
-                let red = red_at(rgba, from + *step as f32 / 16.0, world_z);
-                red > dark.saturating_add(8) && red < bright.saturating_sub(8)
-            })
-            .count()
-    }
-
-    #[test]
-    fn a_shadows_softness_widens_its_edge() {
-        // the card's shadow ends at x −1.5; the 3×3 filter's edge is a pixel or two, a softness
-        // of 21 cm (16 texels here) several
-        let (mut lit, meshes) = floor_and_card(shadowed(slanted()));
-        let hard = penumbra_across_x(&paint(&lit, &meshes), 0.0, -2.0, -1.0);
-        lit.lights[0].shadow.as_mut().unwrap().softness = 0.21; // 16 texels here
-        let soft = penumbra_across_x(&paint(&lit, &meshes), 0.0, -2.0, -1.0);
-        assert!(hard <= 2, "the 3×3 edge: {hard} px");
-        assert!(soft >= hard + 3, "a soft edge: {soft} px against {hard}");
-    }
-
-    #[test]
-    fn a_soft_shadow_leaves_a_lit_floor_lit_at_any_angle_of_light() {
-        // a 16-texel filter reaches far past what the receiver bias clears; each tap compares
-        // against the floor's own plane where it reads (`receiver_slope`), so the lit floor
-        // reads no shadow of itself — with a fixed radius and with a sized light alike
-        for size in [0.0, 0.2] {
-            for degrees in [0.0f32, 30.0, 60.0] {
-                let angle = degrees.to_radians();
-                let mut light = shadowed(Light::directional(
-                    [-angle.sin(), -angle.cos(), 0.0],
-                    [1.0; 3],
-                ));
-                light.size = size;
-                light.shadow.as_mut().unwrap().softness = 0.21; // 16 texels here
-                let (mut lit, meshes) = floor_and_card(light);
-                let with_shadow = paint(&lit, &meshes);
-                lit.lights[0].shadow = None;
-                let without = paint(&lit, &meshes);
-                let reach = angle.tan();
-                no_acne(&with_shadow, &without, -0.5 - reach..0.5 - reach, 0.6);
-            }
-        }
-    }
-
-    #[test]
-    fn a_sized_light_keeps_a_contact_shadow_crisp_and_softens_a_far_one() {
-        // a 2 m wall standing on the floor along z (x = 0, z −1 … 1), the light from +x at 45°
-        // with an apparent diameter of 0.4 rad, searching 24 texels (about 31 cm): the shadow's
-        // side edge at z = 1 is cast by the wall's foot at x = −0.1 (about 0.4 × 0.14 m = 6 cm
-        // wide, the blocker search averaging in some of the wall above: crisp) and by its upper
-        // part at x = −1.3 (about 0.4 × 1.84 m = 74 cm, held to the 24 texels' radius: some 10 px)
-        // — and the shadow's far end, cast by the top at x = −2, is away from both
-        let mut light = shadowed(slanted());
-        light.size = 0.4;
-        light.shadow.as_mut().unwrap().softness = 0.315; // 24 texels here
-        let (lit, mut meshes) = floor_and_card(light);
-        meshes.insert(
-            2,
-            Arc::new(quad([
-                [0.0, 0.0, 1.0],
-                [0.0, 0.0, -1.0],
-                [0.0, 2.0, -1.0],
-                [0.0, 2.0, 1.0],
-            ])),
-        );
-        let rgba = paint(&lit, &meshes);
-        let near = penumbra_across_z(&rgba, -0.1, 0.4, 1.6);
-        let far = penumbra_across_z(&rgba, -1.3, 0.4, 1.6);
-        assert!(near <= 3, "by the wall's foot the edge is crisp: {near} px");
-        assert!(
-            far >= near + 4,
-            "far from it, soft: {far} px against {near}"
-        );
-        // and the floor no blocker covers is lit exactly as without a shadow
-        let mut unshadowed = lit.clone();
-        unshadowed.lights[0].shadow = None;
-        let without = paint(&unshadowed, &meshes);
-        assert_eq!(red_at(&rgba, 2.0, 2.0), red_at(&without, 2.0, 2.0));
-    }
-
-    #[test]
-    fn a_uniform_sh_ambient_lights_as_the_same_sky_and_ground() {
-        let radiance = [0.2f32, 0.3, 0.4];
-        let mut coefficients = [[0.0f32; 3]; 9];
-        coefficients[0] = radiance.map(|channel| channel * 2.0 * std::f32::consts::PI.sqrt());
-        let mut sky = scene(draw());
-        sky.lights.clear();
-        sky.sky = radiance;
-        sky.ground = radiance;
-        let mut sh = sky.clone();
-        sh.sky = [9.0; 3];
-        sh.ground = [9.0; 3];
-        sh.ambient_sh = Some(coefficients);
-        let material = Material::default();
-        for normal in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.6, 0.0, 0.8]] {
-            let by_sky = shade(
-                &sky,
-                &material,
-                [1.0; 3],
-                normal,
-                normal,
-                [0.0; 3],
-                1.0,
-                &[],
-                [0.0; 3],
-                0.0,
-                1.0,
-                normal,
-                &emitter_plan(&sky),
-                normal,
-                None,
-            );
-            let by_sh = shade(
-                &sh,
-                &material,
-                [1.0; 3],
-                normal,
-                normal,
-                [0.0; 3],
-                1.0,
-                &[],
-                [0.0; 3],
-                0.0,
-                1.0,
-                normal,
-                &emitter_plan(&sh),
-                normal,
-                None,
-            );
-            for channel in 0..3 {
-                assert!(
-                    (by_sky[channel] - by_sh[channel]).abs() < 1e-4,
-                    "{normal:?}: {by_sh:?} against {by_sky:?}"
-                );
-            }
-        }
-        // light from above (L1−1, the y term) brightens what faces up and not what faces down,
-        // and an irradiance below 0 is held at 0
-        let mut above = [[0.0f32; 3]; 9];
-        above[0] = [1.0; 3];
-        above[1] = [1.0; 3];
-        let (up, down) = (
-            sh_irradiance(&above, [0.0, 1.0, 0.0]),
-            sh_irradiance(&above, [0.0, -1.0, 0.0]),
-        );
-        assert!(up[0] > 0.5 && down[0] == 0.0, "up {up:?}, down {down:?}");
-    }
-
-    /// A white light straight on a black surface seen along its normal, nothing else: its
-    /// specular alone.
-    fn specular_head_on(material: &Material) -> f32 {
-        let mut lit = scene(draw());
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
-        lit.lights = vec![Light::directional([0.0, 0.0, -1.0], [1.0; 3])];
-        let normal = [0.0, 0.0, 1.0];
-        shade(
-            &lit,
-            material,
-            [0.0; 3],
-            normal,
-            normal,
-            [0.0; 3],
-            1.0,
-            &[],
-            [0.0; 3],
-            0.0,
-            1.0,
-            normal,
-            &emitter_plan(&lit),
-            normal,
-            None,
-        )[0]
-    }
-
-    #[test]
-    fn specular_is_f0_at_normal_incidence_on_the_diffuse_scale_and_grows_at_grazing() {
-        // head on, Schlick's Fresnel is F0 (:specular × 0.08) and the normalised Blinn-Phong
-        // (n + 8)/8: the 1/π of both BRDFs folded into the light alike
-        let plain = Material {
-            roughness: 0.5,
-            ..Material::default()
-        };
-        let expected = 0.5 * SPECULAR_TO_F0 * (shininess(0.5) + 8.0) / 8.0;
-        let measured = specular_head_on(&plain);
-        assert!(
-            (measured - expected).abs() < 1e-3 * expected,
-            "{measured} against {expected}"
-        );
-        // at a grazing view the reflectance climbs toward 1; with :specular 0 it is nothing
-        assert!(fresnel(0.04, 0.05) > 0.5 && fresnel(0.04, 1.0) == 0.04);
-        assert_eq!(fresnel(0.0, 0.0), 0.0);
-        let none = Material {
-            specular: 0.0,
-            ..plain.clone()
-        };
-        assert_eq!(specular_head_on(&none), 0.0);
-        // skin's two lobes by default, UE4's: 0.85 of a sharper one, 0.15 of a broader one
-        let skin = Material {
-            surface: Surface::Skin,
-            roughness: 0.5,
-            specular: 0.35,
-            ..Material::default()
-        };
-        assert_eq!(skin.lobes(), SKIN_LOBES);
-        let lobe = |roughness: f32| (shininess(roughness) + 8.0) / 8.0;
-        let two = 0.35 * SPECULAR_TO_F0 * (0.85 * lobe(0.375) + 0.15 * lobe(0.65));
-        assert!((specular_head_on(&skin) - two).abs() < 1e-3 * two);
-        let one = Material {
-            lobes: Some([1.0, 1.0, 1.0]),
-            ..skin
-        };
-        let single = 0.35 * SPECULAR_TO_F0 * lobe(0.5);
-        assert!((specular_head_on(&one) - single).abs() < 1e-3 * single);
-    }
 
     #[test]
     fn show_names_each_term_once() {
@@ -9821,42 +6133,6 @@ mod tests {
         assert_eq!(shown_term("albedo"), Some(1));
         assert_eq!(shown_term("lobe-a"), Some(6));
         assert_eq!(shown_term("picture"), None);
-    }
-
-    #[test]
-    fn an_occlusion_map_darkens_the_ambient_and_not_the_lights() {
-        // no light: the triangle is its ambient, which a black occlusion map takes away; lit
-        // head on, the light stays
-        let mesh = Arc::new(triangle());
-        let black = [0u8, 0, 0, 255];
-        let textures = |handle: u32| {
-            (handle == 9).then_some(TextureRef {
-                w: 1,
-                h: 1,
-                rgba: &black,
-                levels: &[],
-            })
-        };
-        let red_middle = |scene: &Scene| {
-            rasterize(scene, &|_| Some(mesh.clone()), &textures).2[(9 * 16 + 8) * 4]
-        };
-        let occluded = Draw {
-            material: Material {
-                occlusion: Some(9),
-                double_sided: true,
-                ..Material::default()
-            },
-            ..draw()
-        };
-        let mut dark = scene(occluded.clone());
-        dark.lights.clear();
-        let mut open = dark.clone();
-        open.draws[0].material.occlusion = None;
-        assert!(red_middle(&open) > 40, "the ambient alone lights it");
-        assert_eq!(red_middle(&dark), 0, "occluded, it is black");
-        // `scene`'s own light, travelling −z onto the triangle's face
-        let lit = scene(occluded);
-        assert!(red_middle(&lit) > 100, "a light still lights it");
     }
 
     /// A unit sphere about the origin, `rings` × `segments`, its normals its positions, each
@@ -9918,592 +6194,10 @@ mod tests {
         .expect("a sphere")
     }
 
-    /// ADR-815: at a grazing point (its normal a little past square to the light) the light the
-    /// skin's scattering moved follows the light's shadow looked up just off the skin: where
-    /// that is lit (the body's own shadow, which the lift clears) the wrap shows; where a hand's
-    /// shadow covers it there too, it does not, as it once did whatever lay between.
-    #[test]
-    fn a_cast_shadow_darkens_the_skins_wrap_light_but_its_own_shadow_does_not() {
-        let skin = Material {
-            surface: Surface::Skin,
-            specular: 0.0,
-            ..Material::default()
-        };
-        let mut lit = scene(draw());
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
-        lit.lights = vec![Light::directional([1.0, 0.0, 0.0], [2.0; 3])];
-        // the normal turned a little past the terminator, away from the light (from -x)
-        let normal = normalize([0.1, 0.0, -1.0]);
-        let wrap = |seen: f32, lifted: f32| {
-            shade_scattered(
-                &lit,
-                &skin,
-                [0.8; 3],
-                normal,
-                [0.0, 0.0, -1.0],
-                [0.0; 3],
-                1.0,
-                &[seen],
-                &[lifted],
-                [0.0; 3],
-                30.0,
-                1.0,
-                normal,
-                &emitter_plan(&lit),
-                normal,
-                None,
-            )[0]
-        };
-        // its own shadow (the maps say shadowed, but not from just off the skin): the wrap shows
-        assert!(
-            wrap(0.0, 1.0) > 1e-4,
-            "the wrap past the terminator: {}",
-            wrap(0.0, 1.0)
-        );
-        // a hand's shadow, there from just off the skin too: dark
-        assert!(
-            wrap(0.0, 0.0) < wrap(0.0, 1.0) * 1e-3,
-            "a cast shadow darkens it: {} against {}",
-            wrap(0.0, 0.0),
-            wrap(0.0, 1.0)
-        );
-    }
-
-    #[test]
-    fn a_shadow_does_not_cut_the_skins_wrap_light_past_the_terminator() {
-        // a skin sphere lit from −x by a shadowed light, seen from −z: past the terminator
-        // (x > 0 on its face) the wrap light is light under the skin, and the sphere's own
-        // shadow there must not cut it off in a hard line — every pixel there paints as it does
-        // with the shadow off; on the lit side the shadow still applies (nothing casts on it)
-        let mut light = shadowed(Light::directional([1.0, 0.0, 0.0], [2.0; 3]));
-        light.shadow.as_mut().unwrap().resolution = 512;
-        let skin = Material {
-            surface: Surface::Skin,
-            // a 1 m sphere scattering as a 6.7 mm one does: a band to compare
-            scatter: Some(150.0),
-            specular: 0.0,
-            ..Material::default()
-        };
-        let mut lit = scene(Draw {
-            material: skin,
-            ..draw()
-        });
-        lit.w = 128.0;
-        lit.h = 128.0;
-        // x, y → clip / 1.5; depth (z + 2) / 4, the camera on −z looking along +z
-        lit.view_proj = from_rows([
-            [1.0 / 1.5, 0.0, 0.0, 0.0],
-            [0.0, 1.0 / 1.5, 0.0, 0.0],
-            [0.0, 0.0, 0.25, 0.5],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
-        lit.eye = [0.0, 0.0, -10.0];
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
-        lit.lights = vec![light];
-        let meshes = HashMap::from([(1, Arc::new(sphere(48, 96)))]);
-        let with_shadow = paint(&lit, &meshes);
-        let mut unshadowed = lit.clone();
-        unshadowed.lights[0].shadow = None;
-        let without = paint(&unshadowed, &meshes);
-        // the picture's column for world x (64 px a 1.5 m, centre 64)
-        let column = |world_x: f32| (64.0 + world_x / 1.5 * 64.0) as usize;
-        let mut band = 0;
-        for row in 40..88usize {
-            let world_y = (64.0 - row as f32 - 0.5) / 64.0 * 1.5;
-            for world_x in (1..20).map(|step| 0.04 * step as f32) {
-                // inside the disc, a little past the terminator and clear of the rim
-                if world_x * world_x + world_y * world_y > 0.8 {
-                    continue;
-                }
-                let at = (row * 128 + column(world_x)) * 4;
-                assert_eq!(
-                    with_shadow[at], without[at],
-                    "past the terminator at x {world_x}, y {world_y}: the shadow cut the wrap"
-                );
-                band += usize::from(without[at] > 10);
-            }
-        }
-        assert!(band > 50, "the wrap band is lit to compare: {band} pixels");
-    }
-
     // --- the detail tile (ADR-797) --------------------------------------------------------------
-
-    /// A quad filling the picture at depth 0.5, facing the viewer at −z: `normal` at every
-    /// vertex, its tangent +x (so its bitangent is −y) when `tangents`, its UVs 0 … 1 from
-    /// the bottom left. Picture column `c` is u `(c + 0.5) / 16`, row `r` is v
-    /// `1 − (r + 0.5) / 16`.
-    fn facing_quad(normal: [f32; 3], tangents: bool) -> Arc<Mesh> {
-        let normals: Vec<f32> = (0..4).flat_map(|_| normal).collect();
-        let tangent: Vec<f32> = (0..4).flat_map(|_| [1.0, 0.0, 0.0, 1.0]).collect();
-        Arc::new(
-            Mesh::from_parts(MeshParts {
-                positions: bytes_of(&[
-                    -1.0, -1.0, 0.5, 1.0, -1.0, 0.5, 1.0, 1.0, 0.5, -1.0, 1.0, 0.5,
-                ]),
-                normals: bytes_of(&normals),
-                uvs: bytes_of(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]),
-                tangents: if tangents {
-                    bytes_of(&tangent)
-                } else {
-                    Vec::new()
-                },
-                indices: [0u16, 1, 2, 0, 2, 3]
-                    .iter()
-                    .flat_map(|index| index.to_le_bytes())
-                    .collect(),
-                ..MeshParts::default()
-            })
-            .expect("a quad"),
-        )
-    }
-
-    /// `material` on `mesh`, lit head on by one white light and a faint ambient, seen from −z.
-    fn detail_scene(material: Material) -> Scene {
-        let mut seen = scene(Draw {
-            material: Material {
-                double_sided: true,
-                ..material
-            },
-            ..draw()
-        });
-        seen.lights = vec![Light::directional([0.0, 0.0, 1.0], [1.0; 3])];
-        seen
-    }
 
     /// The detail tile's handle in these tests, and a normal map's.
     const TILE: u32 = 21;
-    const NORMAL_MAP: u32 = 22;
-
-    /// `seen` painted, texture [`TILE`] being `tile` and [`NORMAL_MAP`] a 2×2 map of four
-    /// different normals.
-    fn paint_detailed(seen: &Scene, mesh: &Arc<Mesh>, tile: &TextureRef) -> Vec<u8> {
-        let bumps: [u8; 16] = [
-            150, 128, 250, 255, 128, 160, 248, 255, 100, 128, 247, 255, 128, 110, 252, 255,
-        ];
-        rasterize(seen, &|_| Some(mesh.clone()), &|handle| match handle {
-            TILE => Some(TextureRef {
-                w: tile.w,
-                h: tile.h,
-                rgba: tile.rgba,
-                levels: tile.levels,
-            }),
-            NORMAL_MAP => Some(TextureRef {
-                w: 2,
-                h: 2,
-                rgba: &bumps,
-                levels: &[],
-            }),
-            _ => None,
-        })
-        .2
-    }
-
-    /// A tile of one texel.
-    fn one_texel(rgba: &[u8; 4]) -> TextureRef<'_> {
-        TextureRef {
-            w: 1,
-            h: 1,
-            rgba,
-            levels: &[],
-        }
-    }
-
-    /// The most any byte of two pictures differs by.
-    fn furthest_apart(left: &[u8], right: &[u8]) -> i32 {
-        assert_eq!(left.len(), right.len());
-        left.iter()
-            .zip(right)
-            .map(|(one, other)| (i32::from(*one) - i32::from(*other)).abs())
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// How far two pictures are apart in all, a byte at a time.
-    fn apart_in_all(left: &[u8], right: &[u8]) -> i64 {
-        left.iter()
-            .zip(right)
-            .map(|(one, other)| i64::from((i32::from(*one) - i32::from(*other)).abs()))
-            .sum()
-    }
-
-    #[test]
-    fn a_flat_detail_tile_changes_nothing_at_all() {
-        // the byte 128 is no tilt and 255 an open surface, exactly: read through the sampler
-        // it is `DETAIL_FLAT` to the bit, so the tilt is 0 and the specular is kept whole
-        let flat = [128u8, 128, 255, 255];
-        let texel = sample_lod(&one_texel(&flat), 0.3, 0.7, 0.0);
-        assert_eq!(detail_tilt(texel), [0.0, 0.0]);
-        assert_eq!(detail_specular(texel[2], 1.0), 1.0);
-        // a tile that does not tilt gives the surface's own normal back, bit for bit
-        let bumped = [0.31f32, -0.12, 0.943];
-        assert_eq!(detail_normal(bumped, [0.0, 0.0], 3.0), bumped);
-        // so a picture is the same bytes with it as without: over a normal map, over a bare
-        // surface, and on a mesh without tangents; whatever its scale and strength
-        let detailed = |material: Material| Material {
-            detail: Some(TILE),
-            detail_scale: [7.0, 3.0],
-            detail_strength: 3.0,
-            ..material
-        };
-        let glossy = Material {
-            surface: Surface::Skin,
-            color: [0.4, 0.3, 0.25, 1.0],
-            roughness: 0.3,
-            ..Material::default()
-        };
-        let mapped = Material {
-            normal: Some(NORMAL_MAP),
-            ..glossy.clone()
-        };
-        for (material, tangents) in [(mapped, true), (glossy.clone(), true), (glossy, false)] {
-            let mesh = facing_quad([0.0, 0.0, -1.0], tangents);
-            let tile = one_texel(&flat);
-            let without = paint_detailed(&detail_scene(material.clone()), &mesh, &tile);
-            let with = paint_detailed(&detail_scene(detailed(material)), &mesh, &tile);
-            assert!(without.iter().any(|byte| *byte != 0), "something is drawn");
-            assert_eq!(with, without, "tangents: {tangents}");
-        }
-    }
-
-    #[test]
-    fn a_detail_normal_adds_its_slope_to_the_surfaces_scaled_by_its_strength() {
-        // over a flat surface it is the detail itself, its angle θ becoming atan(s·tan θ)
-        let angle = 0.3f32;
-        for strength in [0.0f32, 0.5, 1.0, 2.0, 4.0] {
-            let tilted = normalize(detail_normal([0.0, 0.0, 1.0], [angle.sin(), 0.0], strength));
-            let expected = (strength * angle.tan()).atan();
-            let measured = tilted[0].atan2(tilted[2]);
-            assert!(
-                (measured - expected).abs() < 1e-5,
-                "strength {strength}: {measured} against {expected}"
-            );
-            assert_eq!(tilted[1], 0.0);
-        }
-        // over a tilted surface the slopes add: 0.2 across and 0.1 up, plus the detail's
-        let surface = normalize([0.2, 0.1, 1.0]);
-        let detail = normalize([-0.3, 0.4, 1.0]);
-        let both = detail_normal(surface, [detail[0], detail[1]], 1.0);
-        let slopes = [both[0] / both[2], both[1] / both[2]];
-        assert!(
-            (slopes[0] + 0.1).abs() < 1e-5 && (slopes[1] - 0.5).abs() < 1e-5,
-            "{slopes:?}"
-        );
-        // a texel past the unit circle (the bytes allow it) is a normal lying flat, not a NaN
-        let flat_out = detail_normal([0.0, 0.0, 1.0], [-1.004, 0.3], 1.0);
-        assert!(flat_out.iter().all(|part| part.is_finite()) && flat_out[2] == 0.0);
-    }
-
-    #[test]
-    fn a_tilted_detail_tile_shades_as_a_mesh_tilted_by_the_same_angle() {
-        // one texel tilting 64 bytes along the tangent: sin θ = 2 · 64 / 255. The quad faces
-        // −z with its tangent +x, so its shaded normal is (sin θ', 0, −cos θ'), θ' the angle
-        // the strength makes of θ; a quad without the tile but with that normal at its
-        // vertices is the same picture
-        let tilting = [192u8, 128, 255, 255];
-        let sine = 2.0 * 64.0 / 255.0f32;
-        let angle = sine.asin();
-        // lit from 45° toward +x, so the light it takes grows with the tilt at once
-        let lit = |material: Material| {
-            let mut seen = detail_scene(Material {
-                color: [0.25, 0.25, 0.25, 1.0],
-                ..material
-            });
-            seen.lights = vec![Light::directional([-1.0, 0.0, 1.0], [1.0; 3])];
-            seen
-        };
-        let plain = paint_detailed(
-            &lit(Material::default()),
-            &facing_quad([0.0, 0.0, -1.0], true),
-            &one_texel(&tilting),
-        );
-        for strength in [1.0f32, 2.0, 0.5] {
-            let expected = (strength * angle.tan()).atan();
-            let detailed = paint_detailed(
-                &lit(Material {
-                    detail: Some(TILE),
-                    detail_scale: [5.0, 5.0],
-                    detail_strength: strength,
-                    ..Material::default()
-                }),
-                &facing_quad([0.0, 0.0, -1.0], true),
-                &one_texel(&tilting),
-            );
-            let tilted = paint_detailed(
-                &lit(Material::default()),
-                &facing_quad([expected.sin(), 0.0, -expected.cos()], false),
-                &one_texel(&tilting),
-            );
-            assert!(
-                furthest_apart(&detailed, &tilted) <= 1,
-                "strength {strength}: {} apart",
-                furthest_apart(&detailed, &tilted)
-            );
-            assert!(
-                furthest_apart(&detailed, &plain) > 4,
-                "strength {strength}: the tilt shows"
-            );
-        }
-        // without tangents there is no frame to tilt in: the tile's normal is skipped
-        let bare = facing_quad([0.0, 0.0, -1.0], false);
-        let skipped = paint_detailed(
-            &lit(Material {
-                detail: Some(TILE),
-                ..Material::default()
-            }),
-            &bare,
-            &one_texel(&tilting),
-        );
-        assert_eq!(skipped, plain);
-    }
-
-    #[test]
-    fn a_cavity_takes_the_specular_and_leaves_the_diffuse() {
-        // by the number: an open texel keeps it all, a closed one none, `:detail-cavity`
-        // saying how much of that is taken
-        assert_eq!(detail_specular(1.0, 1.0), 1.0);
-        assert_eq!(detail_specular(0.0, 1.0), 0.0);
-        assert_eq!(detail_specular(0.0, 0.0), 1.0);
-        assert!((detail_specular(0.25, 0.5) - 0.625).abs() < 1e-6);
-        // in `shade`: nothing kept is the same light as a material that reflects nothing
-        let shiny = Material {
-            color: [0.2, 0.2, 0.2, 1.0],
-            roughness: 0.4,
-            ..Material::default()
-        };
-        let matte = Material {
-            specular: 0.0,
-            ..shiny.clone()
-        };
-        let lit = detail_scene(shiny.clone());
-        let normal = [0.0, 0.0, -1.0];
-        let view = normalize([0.3, 0.0, -1.0]);
-        let shaded = |material: &Material, kept: f32| {
-            shade(
-                &lit,
-                material,
-                [0.2; 3],
-                normal,
-                view,
-                [0.0; 3],
-                1.0,
-                &[],
-                [0.0; 3],
-                0.0,
-                kept,
-                normal,
-                &emitter_plan(&lit),
-                normal,
-                None,
-            )
-        };
-        assert_eq!(shaded(&shiny, 0.0), shaded(&matte, 1.0));
-        assert!(shaded(&shiny, 1.0)[0] > shaded(&shiny, 0.5)[0]);
-        assert!(shaded(&shiny, 0.5)[0] > shaded(&shiny, 0.0)[0]);
-        // painted, with or without tangents: a tile of closed pores is the matte material's
-        // picture exactly (its diffuse untouched), and with `:detail-cavity` 0 the shiny one's
-        let closed = [128u8, 128, 0, 255];
-        for tangents in [true, false] {
-            let mesh = facing_quad(normal, tangents);
-            let paint = |material: Material| {
-                paint_detailed(&detail_scene(material), &mesh, &one_texel(&closed))
-            };
-            let pored = paint(Material {
-                detail: Some(TILE),
-                ..shiny.clone()
-            });
-            let ignored = paint(Material {
-                detail: Some(TILE),
-                detail_cavity: 0.0,
-                ..shiny.clone()
-            });
-            assert_eq!(pored, paint(matte.clone()), "tangents: {tangents}");
-            assert_eq!(ignored, paint(shiny.clone()), "tangents: {tangents}");
-            assert!(furthest_apart(&pored, &ignored) > 4, "the specular shows");
-        }
-    }
-
-    #[test]
-    fn a_detail_scale_repeats_the_tile() {
-        // a 2×2 tile, flat at (0, 0) and (1, 1) and tilting hard at the other two; a tilted
-        // texel takes less of the head-on light, so it is darker
-        let flat = [128u8, 128, 255, 255];
-        let steep = [238u8, 128, 255, 255];
-        let rgba: Vec<u8> = [flat, steep, steep, flat].concat();
-        let tile = TextureRef {
-            w: 2,
-            h: 2,
-            rgba: &rgba,
-            levels: &[],
-        };
-        let mesh = facing_quad([0.0, 0.0, -1.0], true);
-        let painted = |scale: [f32; 2]| {
-            paint_detailed(
-                &detail_scene(Material {
-                    color: [0.25, 0.25, 0.25, 1.0],
-                    specular: 0.0,
-                    detail: Some(TILE),
-                    detail_scale: scale,
-                    ..Material::default()
-                }),
-                &mesh,
-                &tile,
-            )
-        };
-        let red =
-            |picture: &[u8], column: usize, row: usize| i32::from(picture[(row * 16 + column) * 4]);
-        // what is flat is this much brighter than what tilts
-        let brighter = |picture: &[u8], flat_at: (usize, usize), steep_at: (usize, usize)| {
-            let gap = red(picture, flat_at.0, flat_at.1) - red(picture, steep_at.0, steep_at.1);
-            assert!(gap > 8, "{flat_at:?} over {steep_at:?}: {gap}");
-        };
-        // once across: the picture's bottom left and top right quarters are the flat texels
-        // (row 12 is v 0.22, row 4 is v 0.72)
-        let once = painted([1.0, 1.0]);
-        brighter(&once, (3, 12), (11, 12));
-        brighter(&once, (11, 4), (3, 4));
-        // twice along u only: four columns of texels across, still two rows
-        let twice_across = painted([2.0, 1.0]);
-        brighter(&twice_across, (1, 12), (5, 12));
-        brighter(&twice_across, (9, 12), (13, 12));
-        brighter(&twice_across, (5, 4), (1, 4));
-        // twice each way: the tile's four texels in each quarter of the picture (row 14 is v
-        // 0.09, row 10 is v 0.34)
-        let twice = painted([2.0, 2.0]);
-        brighter(&twice, (1, 14), (5, 14));
-        brighter(&twice, (9, 14), (13, 14));
-        brighter(&twice, (5, 10), (1, 10));
-        brighter(&twice, (9, 6), (9, 10));
-    }
-
-    #[test]
-    fn a_detail_tile_is_read_at_the_level_its_own_repeats_ask_for() {
-        // a 64-texel texture over a quad 16 pixels wide is four texels a pixel: level 2; every
-        // doubling of its repeats along one axis is half a level more, along both a whole one
-        let blank = vec![255u8; 64 * 64 * 4];
-        let levels = mip_chain(&blank, 64, 64, None);
-        let texture = TextureRef {
-            w: 64,
-            h: 64,
-            rgba: &blank,
-            levels: &levels,
-        };
-        let corner = |x: f32, y: f32, u: f32, v: f32| ClipVertex {
-            clip: [x, y, 0.5, 1.0],
-            world: [x, y, 0.5],
-            normal: [0.0, 0.0, -1.0],
-            tangent: [1.0, 0.0, 0.0, 1.0],
-            uv: [u, v],
-            uv2: [u, v],
-            curvature: 0.0,
-            eye: EyeFrame::default(),
-        };
-        let corners = [
-            corner(-1.0, -1.0, 0.0, 0.0),
-            corner(1.0, -1.0, 1.0, 0.0),
-            corner(1.0, 1.0, 1.0, 1.0),
-        ];
-        let level = |repeats: [f32; 2]| {
-            triangle_lod(
-                [&corners[0], &corners[1], &corners[2]],
-                &texture,
-                repeats,
-                16,
-                16,
-                1.0,
-            )
-        };
-        assert!(
-            (level([1.0, 1.0]) - 2.0).abs() < 1e-4,
-            "{}",
-            level([1.0, 1.0])
-        );
-        assert!(
-            (level([4.0, 4.0]) - 4.0).abs() < 1e-4,
-            "{}",
-            level([4.0, 4.0])
-        );
-        assert!(
-            (level([4.0, 1.0]) - 3.0).abs() < 1e-4,
-            "{}",
-            level([4.0, 1.0])
-        );
-        assert_eq!(level([0.125, 0.125]), 0.0, "magnified: its own size");
-    }
-
-    #[test]
-    fn a_detail_tile_far_away_fades_into_the_surface_without_it() {
-        // an 8×8 tile whose left half tilts one way and its right half the other, as much,
-        // half its pores closed: its mip chain averages it down to one texel that does not
-        // tilt (the byte 128 exactly, not renormalised, not treated as colour) and is half open
-        let side = 8usize;
-        let rgba: Vec<u8> = (0..side * side)
-            .flat_map(|index| {
-                let leftward = index % side < side / 2;
-                [
-                    if leftward { 228 } else { 28 },
-                    128,
-                    if leftward { 0 } else { 255 },
-                    255,
-                ]
-            })
-            .collect();
-        let levels = mip_chain(&rgba, side as u32, side as u32, None);
-        assert_eq!(levels.len(), 3);
-        assert_eq!(levels[2].rgba, vec![128, 128, 128, 255]);
-        assert_eq!(
-            &levels[0].rgba[..4],
-            &[228, 128, 0, 255],
-            "a level is plain averages"
-        );
-        let tile = TextureRef {
-            w: side as u32,
-            h: side as u32,
-            rgba: &rgba,
-            levels: &levels,
-        };
-        let mesh = facing_quad([0.0, 0.0, -1.0], true);
-        let shiny = Material {
-            color: [0.25, 0.25, 0.25, 1.0],
-            roughness: 0.4,
-            ..Material::default()
-        };
-        let painted = |repeats: f32, cavity: f32| {
-            paint_detailed(
-                &detail_scene(Material {
-                    detail: Some(TILE),
-                    detail_scale: [repeats; 2],
-                    detail_cavity: cavity,
-                    ..shiny.clone()
-                }),
-                &mesh,
-                &tile,
-            )
-        };
-        let without = paint_detailed(&detail_scene(shiny.clone()), &mesh, &tile);
-        // the quad is 16 pixels wide: `repeats` of the 8-texel tile are `repeats / 2` texels a
-        // pixel, level log2(repeats / 2). Up close (level 0) the tile shows; between its last
-        // two levels (2.5) it shows less; from its last level (3) on it is gone, bit for bit
-        let near = apart_in_all(&painted(1.0, 0.0), &without);
-        let fading = apart_in_all(&painted(2.0 * 2.5f32.exp2(), 0.0), &without);
-        assert!(near > fading && fading > 0, "near {near}, fading {fading}");
-        assert!(furthest_apart(&painted(16.0, 0.0), &without) <= 1);
-        assert_eq!(painted(64.0, 0.0), without);
-        // its cavity fades to the tile's mean, not to nothing: a surface of pores reflects
-        // less than one without at any distance
-        let half_open = [128u8, 128, 128, 255];
-        let mean = paint_detailed(
-            &detail_scene(Material {
-                detail: Some(TILE),
-                ..shiny.clone()
-            }),
-            &mesh,
-            &one_texel(&half_open),
-        );
-        assert_eq!(painted(64.0, 1.0), mean);
-        assert!(furthest_apart(&mean, &without) > 2, "the mean cavity shows");
-    }
 
     #[test]
     fn hair_reads_no_detail_tile() {
@@ -10536,8 +6230,8 @@ mod tests {
     /// targets each moving about 2,500 of them, scattered through the mesh as hers are), so a
     /// growing face or a new figure can be checked against it:
     /// `cargo test --release -p brood --features gui --lib -- --ignored morph_cost --nocapture`.
-    /// BLEND is what both painters do a frame (the GPU target then uploads the offsets and reads
-    /// one pair a vertex); POSE is the CPU painter's whole vertex pass (morph, skin, transform).
+    /// BLEND is what the GPU painter does a frame (it then uploads the offsets and reads one pair
+    /// a vertex); POSE is the path tracer's whole vertex pass (morph, skin, transform).
     #[test]
     #[ignore = "a timing, run by hand"]
     fn morph_cost_at_her_size() {
@@ -10580,12 +6274,7 @@ mod tests {
             let morphed = scene(Draw { morphs, ..draw() });
             let start = std::time::Instant::now();
             for _ in 0..rounds {
-                std::hint::black_box(pose_vertices(
-                    &morphed,
-                    &mesh,
-                    &morphed.draws[0],
-                    StrandPose::FacingCamera,
-                ));
+                std::hint::black_box(pose_vertices(&morphed, &mesh, &morphed.draws[0]));
             }
             eprintln!(
                 "MORPH COST {count} targets: BLEND {blend:.3} ms, POSE {:.2} ms",
@@ -10600,43 +6289,7 @@ mod tests {
     fn dark() -> Scene {
         let mut lit = scene(draw());
         lit.lights.clear();
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
         lit
-    }
-
-    /// What a black surface at the origin facing +z sends toward `view` in `lit`: its
-    /// reflections alone, `open` its ambient occlusion, `visibility` its lights' shadows.
-    fn reflecting(
-        lit: &Scene,
-        material: &Material,
-        view: [f32; 3],
-        open: f32,
-        visibility: &[f32],
-    ) -> [f32; 3] {
-        let normal = [0.0, 0.0, 1.0];
-        shade(
-            lit,
-            material,
-            [0.0; 3],
-            normal,
-            normalize(view),
-            [0.0; 3],
-            open,
-            visibility,
-            [0.0; 3],
-            0.0,
-            1.0,
-            normal,
-            &emitter_plan(lit),
-            normal,
-            None,
-        )
-    }
-
-    /// The view from which that surface's reflection lands at (x, y) on the plane 2 m above it.
-    fn landing(x: f32, y: f32) -> [f32; 3] {
-        [-x, -y, 2.0]
     }
 
     /// A white spot of `size` 2 m above the origin, shining straight down on it.
@@ -10663,519 +6316,6 @@ mod tests {
             (measured - expected).abs() <= 1e-3 * expected.abs().max(1e-5),
             "{measured} against {expected}"
         );
-    }
-
-    #[test]
-    fn a_shaped_light_shrunk_to_a_point_is_the_unshaped_highlight() {
-        // the lobe as a box of solid angle 8π / (n + 8), a shape of radiance π·color / area:
-        // a shape far smaller than the lobe gives the Blinn-Phong peak, (n + 8) / 8 × F0 × the
-        // light arriving (a quarter, 2 m away), whatever the shape and the roughness
-        let head_on = [0.0, 0.0, 1.0];
-        for roughness in [0.2f32, 0.35, 0.5, 0.8] {
-            let material = Material {
-                roughness,
-                ..Material::default()
-            };
-            let mut lit = dark();
-            lit.lights = vec![overhead(0.0)];
-            assert!(!emitter_plan(&lit).shaped[0]);
-            let point = reflecting(&lit, &material, head_on, 1.0, &[])[0];
-            near(
-                point,
-                material.f0() * (shininess(roughness) + 8.0) / 8.0 / 4.0,
-            );
-            for shape in [EmitterShape::Disc, EmitterShape::Sphere, EmitterShape::Rect] {
-                lit.lights = vec![shaped(overhead(1e-3), shape, [1e-3, 2e-3])];
-                assert!(emitter_plan(&lit).shaped[0]);
-                near(reflecting(&lit, &material, head_on, 1.0, &[])[0], point);
-            }
-            // a directional light's disc, as wide as its angle
-            let sun = Light::directional([0.0, 0.0, -1.0], [1.0; 3]);
-            lit.lights = vec![sun.clone()];
-            let far_point = reflecting(&lit, &material, head_on, 1.0, &[])[0];
-            near(far_point, point * 4.0);
-            lit.lights = vec![shaped(
-                Light { size: 1e-3, ..sun },
-                EmitterShape::Disc,
-                [0.0; 2],
-            )];
-            near(reflecting(&lit, &material, head_on, 1.0, &[])[0], far_point);
-        }
-        // a shape with no size stays a point, its highlight the lobe's
-        let mut lit = dark();
-        lit.lights = vec![shaped(overhead(0.0), EmitterShape::Disc, [0.0; 2])];
-        let plan = emitter_plan(&lit);
-        assert!(!plan.shaped[0] && plan.emitters.is_empty());
-    }
-
-    #[test]
-    fn a_mirror_shows_a_rectangle_at_its_radiance_keeps_its_aspect_and_shows_nothing_beside_it() {
-        let mirror = Material {
-            roughness: 0.0,
-            ..Material::default()
-        };
-        let color = [0.5f32, 0.4, 0.3];
-        let softbox = |up: [f32; 3]| {
-            let mut light = shaped(
-                Light {
-                    color,
-                    ..overhead(0.0)
-                },
-                EmitterShape::Rect,
-                [1.0, 0.5],
-            );
-            light.shape.as_mut().unwrap().up = up;
-            light
-        };
-        // π·color / area: a 1 m × 0.5 m box
-        let radiance = color.map(|channel| std::f32::consts::PI * channel / 0.5);
-        let mut lit = dark();
-        lit.lights = vec![softbox([0.0, 1.0, 0.0])];
-        assert_eq!(emitter_plan(&lit).emitters[0].radiance, radiance);
-        // its middle, seen head on: exactly F0 × its radiance
-        let middle = reflecting(&lit, &mirror, landing(0.0, 0.0), 1.0, &[]);
-        for channel in 0..3 {
-            near(middle[channel], 0.04 * radiance[channel]);
-        }
-        // … plus what the surroundings reflect, when there are any
-        lit.sky = [0.2; 3];
-        lit.ground = [0.2; 3];
-        let around = |view: [f32; 3]| {
-            let [scale, bias] = environment_brdf(0.0, normalize(view)[2]);
-            0.2 * (0.04 * scale + bias)
-        };
-        let middle = reflecting(&lit, &mirror, landing(0.0, 0.0), 1.0, &[]);
-        near(middle[0], 0.04 * radiance[0] + around(landing(0.0, 0.0)));
-        // beside it, only the surroundings
-        let beside = landing(0.9, 0.0);
-        near(
-            reflecting(&lit, &mirror, beside, 1.0, &[])[0],
-            around(beside),
-        );
-        // 1 m wide and half a metre high: 0.4 m along its width is on it, 0.4 m up is not
-        let (along, up) = (landing(0.4, 0.0), landing(0.0, 0.4));
-        let on_it = |view: [f32; 3]| fresnel(0.04, normalize(view)[2]) * radiance[0] + around(view);
-        near(reflecting(&lit, &mirror, along, 1.0, &[])[0], on_it(along));
-        near(reflecting(&lit, &mirror, up, 1.0, &[])[0], around(up));
-        // turned a quarter by its `:up`, the other way about
-        lit.lights = vec![softbox([1.0, 0.0, 0.0])];
-        near(reflecting(&lit, &mirror, along, 1.0, &[])[0], around(along));
-        near(reflecting(&lit, &mirror, up, 1.0, &[])[0], on_it(up));
-        // from behind it nothing: it shines one way
-        lit.lights = vec![softbox([0.0, 1.0, 0.0])];
-        lit.lights[0].position = [0.0, 0.0, -2.0];
-        lit.lights[0].direction = [0.0, 0.0, 1.0];
-        let behind = reflecting(&lit, &mirror, landing(0.0, 0.0), 1.0, &[])[0];
-        near(behind, around(landing(0.0, 0.0)));
-    }
-
-    #[test]
-    fn a_uniform_surrounding_reflects_by_the_environment_fit_and_never_brighter_than_itself() {
-        // L × (F0 × scale + F90 × bias), F90 min(50 F0, 1): the same from a sky and ground and
-        // from the same radiance as SH, at any roughness, angle and reflectance
-        let level = 0.3f32;
-        let mut by_sky = dark();
-        by_sky.sky = [level; 3];
-        by_sky.ground = [level; 3];
-        let mut by_sh = dark();
-        let mut coefficients = [[0.0f32; 3]; 9];
-        coefficients[0] = [level * 2.0 * std::f32::consts::PI.sqrt(); 3];
-        by_sh.ambient_sh = Some(coefficients);
-        for roughness in [0.0f32, 0.1, 0.25, 0.5, 0.75, 1.0] {
-            for specular in [0.0f32, 0.1, 0.25, 0.5, 2.0, 12.5] {
-                for view in [
-                    landing(0.0, 0.0),
-                    landing(1.0, 0.5),
-                    landing(8.0, 0.0),
-                    landing(60.0, 0.0),
-                ] {
-                    let material = Material {
-                        roughness,
-                        specular,
-                        ..Material::default()
-                    };
-                    let f0 = material.f0();
-                    let [scale, bias] = environment_brdf(roughness, normalize(view)[2]);
-                    assert!(scale >= 0.0 && bias >= 0.0 && scale + bias <= 1.0 + 1e-6);
-                    let expected = level * (f0 * scale + (50.0 * f0).min(1.0) * bias);
-                    let reflected = reflecting(&by_sky, &material, view, 1.0, &[])[0];
-                    assert!(
-                        (reflected - expected).abs() < 1e-6,
-                        "{roughness} {specular} {view:?}: {reflected} against {expected}"
-                    );
-                    assert!(reflected <= level, "{reflected} is brighter than {level}");
-                    let from_sh = reflecting(&by_sh, &material, view, 1.0, &[])[0];
-                    assert!(
-                        (from_sh - reflected).abs() < 1e-4,
-                        "{from_sh} against {reflected}"
-                    );
-                    if specular == 0.0 {
-                        assert_eq!(reflected, 0.0, ":specular 0 reflects nothing");
-                    }
-                }
-            }
-        }
-        // the surroundings blurred as the lobe is rough: light from above only is seen sharply
-        // by a mirror facing it or away from it, and as its mean by chalk
-        let mut above = [[0.0f32; 3]; 9];
-        above[0] = [1.0; 3];
-        above[1] = [1.0; 3];
-        let (up, down) = ([0.0, 1.0, 0.0], [0.0, -1.0, 0.0]);
-        let sharp = lobe_exponent(0.0);
-        assert!(sh_radiance(&above, up, sharp)[0] > 0.75);
-        assert_eq!(sh_radiance(&above, down, sharp)[0], 0.0);
-        let chalk = lobe_exponent(1.0);
-        let (lit_side, far_side) = (
-            sh_radiance(&above, up, chalk)[0],
-            sh_radiance(&above, down, chalk)[0],
-        );
-        assert!(
-            lit_side - far_side < 0.15 && far_side > 0.2,
-            "{lit_side} {far_side}"
-        );
-        // and a sky over a ground likewise
-        let mut split = dark();
-        split.sky = [1.0; 3];
-        assert!(ambient_radiance(&split, down, sharp)[0] < 1e-5);
-        assert!((ambient_radiance(&split, down, chalk)[0] - 0.5).abs() < 0.07);
-    }
-
-    #[test]
-    fn occlusion_a_shadow_and_no_specular_take_the_reflections() {
-        let mirror = Material {
-            roughness: 0.0,
-            ..Material::default()
-        };
-        let mut lit = dark();
-        lit.sky = [0.2; 3];
-        lit.ground = [0.2; 3];
-        let mut unlit = lit.clone();
-        lit.lights = vec![shaped(overhead(0.0), EmitterShape::Rect, [1.0, 0.5])];
-        let head_on = landing(0.0, 0.0);
-        let open = reflecting(&lit, &mirror, head_on, 1.0, &[])[0];
-        let surroundings = reflecting(&unlit, &mirror, head_on, 1.0, &[])[0];
-        assert!(surroundings > 0.0 && open > 10.0 * surroundings);
-        // a point no ambient light reaches reflects nothing, the shape neither
-        assert_eq!(reflecting(&lit, &mirror, head_on, 0.0, &[]), [0.0; 3]);
-        // half occluded, a mirror seen head on keeps more of its reflection than half, and
-        // chalk half of it (Lagarde's)
-        assert!(specular_occlusion(1.0, 0.5, 0.0) > 0.7);
-        assert!((specular_occlusion(1.0, 0.5, 1.0) - 0.5).abs() < 1e-3);
-        assert_eq!(specular_occlusion(0.3, 1.0, 0.5), 1.0);
-        assert_eq!(specular_occlusion(0.3, 0.0, 0.5), 0.0);
-        // in the light's shadow the shape is not reflected: the surroundings alone are left
-        assert_eq!(
-            reflecting(&lit, &mirror, head_on, 1.0, &[0.0])[0],
-            surroundings
-        );
-        // … nor outside its cone (the surface moved out from under it would be; here the cone
-        // is turned away)
-        lit.lights[0].direction = [1.0, 0.0, 0.0];
-        lit.lights[0].shape.as_mut().unwrap().shape = EmitterShape::Sphere;
-        lit.lights[0].size = 0.5;
-        assert_eq!(
-            reflecting(&lit, &mirror, head_on, 1.0, &[])[0],
-            surroundings
-        );
-        // :specular 0 reflects nothing of anything
-        let matte = Material {
-            specular: 0.0,
-            ..mirror.clone()
-        };
-        lit.lights = vec![shaped(overhead(0.0), EmitterShape::Rect, [1.0, 0.5])];
-        assert_eq!(reflecting(&lit, &matte, head_on, 1.0, &[]), [0.0; 3]);
-        // one of the scene's `:emitters` is reflected and lights nothing
-        unlit.emitters = vec![Emitter {
-            shape: EmitterShape::Rect,
-            position: [0.0, 0.0, 2.0],
-            direction: [0.0, 0.0, -1.0],
-            up: [0.0, 1.0, 0.0],
-            extent: [1.0, 0.5],
-            radiance: [3.0, 2.0, 1.0],
-        }];
-        let shown = reflecting(&unlit, &mirror, head_on, 1.0, &[]);
-        near(shown[0] - surroundings, 0.04 * 3.0);
-        near(shown[2] - surroundings, 0.04 * 1.0);
-        let white = Material {
-            specular: 0.0,
-            ..Material::default()
-        };
-        let plan = emitter_plan(&unlit);
-        let normal = [0.0, 0.0, 1.0];
-        let diffuse = |seen: &Scene, plan: &EmitterPlan| {
-            shade(
-                seen,
-                &white,
-                [1.0; 3],
-                normal,
-                normal,
-                [0.0; 3],
-                1.0,
-                &[],
-                [0.0; 3],
-                0.0,
-                1.0,
-                normal,
-                plan,
-                normal,
-                None,
-            )
-        };
-        let mut bare = unlit.clone();
-        bare.emitters.clear();
-        assert_eq!(diffuse(&unlit, &plan), diffuse(&bare, &emitter_plan(&bare)));
-        // a surface tilted by its normal map until the reflection runs under the surface
-        // itself reflects less by the horizon term, a reflection leaving the surface all
-        let tilted = normalize([0.6, 0.0, 0.8]);
-        let view = normalize([-0.6, 0.0, 0.8]);
-        let facing_view = dot(tilted, view);
-        let under = [0, 1, 2].map(|axis| 2.0 * facing_view * tilted[axis] - view[axis]);
-        assert!(under[2] < 0.0);
-        let kept = horizon(under, normal);
-        assert!(kept > 0.2 && kept < 0.6, "{kept}");
-        assert_eq!(horizon(under, tilted), 1.0);
-        let mapped = |surface: [f32; 3]| {
-            shade(
-                &bare,
-                &mirror,
-                [0.0; 3],
-                tilted,
-                view,
-                [0.0; 3],
-                1.0,
-                &[],
-                [0.0; 3],
-                0.0,
-                1.0,
-                surface,
-                &emitter_plan(&bare),
-                tilted,
-                None,
-            )[0]
-        };
-        near(mapped(normal), kept * mapped(tilted));
-    }
-
-    #[test]
-    fn a_roughness_under_the_old_ceiling_means_something_and_nothing_steps() {
-        // an eye at 0.12 and a tear line at 0.05 were one highlight (the exponent stopped at
-        // 4096, a roughness of about 0.149); now each is its own
-        let glossy = |roughness: f32| Material {
-            roughness,
-            ..Material::default()
-        };
-        let (eye, tear) = (
-            specular_head_on(&glossy(0.12)),
-            specular_head_on(&glossy(0.05)),
-        );
-        near(eye, 0.04 * (lobe_exponent(0.12) + 8.0) / 8.0);
-        near(tear, 0.04 * (lobe_exponent(0.05) + 8.0) / 8.0);
-        assert!(tear > 20.0 * eye, "{tear} against {eye}");
-        assert!(lobe_exponent(0.12) > 2.0 * RESOLVED_EXPONENT);
-        assert_eq!(lobe_exponent(0.0), lobe_exponent(MIN_ROUGHNESS));
-        // from the old ceiling up nothing changed, on a flat surface or a curved one
-        for step in 150..=1000 {
-            let roughness = step as f32 / 1000.0;
-            for turn in [0.0f32, 0.001, 0.05, 0.4] {
-                assert_eq!(highlight_exponent(roughness, turn), shininess(roughness));
-            }
-        }
-        // on a curved surface a sharper lobe is only as sharp as a pixel resolves, never
-        // under the old ceiling: a reflection turning 0.05 rad across half a pixel
-        let resolved = 2.0 * std::f32::consts::PI / (0.05 * 0.05) - 8.0;
-        assert_eq!(
-            highlight_exponent(0.0, 0.05),
-            RESOLVED_EXPONENT.max(resolved)
-        );
-        assert_eq!(highlight_exponent(0.0, 0.01), resolved_at(0.01));
-        assert_eq!(highlight_exponent(0.12, 1e-4), lobe_exponent(0.12));
-        // and a sweep of the roughness has no step in it: the exponent falls by under an
-        // eighth from one thousandth of roughness to the next, flat or curved, as do the
-        // highlight's peak and the width a shape's image is blurred to
-        for turn in [0.0f32, 0.004, 0.01, 0.05] {
-            let mut last = highlight_exponent(0.0, turn);
-            let mut last_spread = lobe_spread(lobe_exponent(0.0), turn);
-            for step in 1..=1000 {
-                let roughness = step as f32 / 1000.0;
-                let exponent = highlight_exponent(roughness, turn);
-                assert!(
-                    exponent <= last && exponent > last * 0.875,
-                    "{roughness} at {turn}: {exponent} after {last}"
-                );
-                let spread = lobe_spread(lobe_exponent(roughness), turn);
-                assert!(
-                    spread >= last_spread && spread >= turn && spread < last_spread * 1.07,
-                    "{roughness} at {turn}: {spread} after {last_spread}"
-                );
-                (last, last_spread) = (exponent, spread);
-            }
-        }
-    }
-
-    /// The exponent whose lobe is as wide as a reflection turning `turn` across half a pixel.
-    fn resolved_at(turn: f32) -> f32 {
-        2.0 * std::f32::consts::PI / (turn * turn) - 8.0
-    }
-
-    #[test]
-    fn a_reflection_crosses_a_shapes_edge_and_a_shape_shrinks_to_a_point_without_a_step() {
-        // the reflection swept across a rectangle's and a disc's edge a millimetre at a time,
-        // satin and mirror, the mirror on a flat surface and on one curved enough that the
-        // reflection turns a hundredth of a radian across half a pixel: the image fades in over
-        // the lobe's width, never by more than the millimetre's share of that width
-        let plan_of = |shape: EmitterShape| {
-            let mut lit = dark();
-            lit.lights = vec![shaped(overhead(2.0), shape, [2.0, 2.0])];
-            emitter_plan(&lit).emitters[0].clone()
-        };
-        for shape in [EmitterShape::Rect, EmitterShape::Disc, EmitterShape::Sphere] {
-            let emitter = plan_of(shape);
-            for (roughness, turn) in [(0.3f32, 0.0f32), (0.0, 0.0), (0.0, 0.01), (0.12, 0.05)] {
-                let spread = lobe_spread(lobe_exponent(roughness), turn);
-                let covered =
-                    |x: f32| emitter_coverage(&emitter, [0.0; 3], normalize([x, 0.0, 2.0]), spread);
-                assert_eq!(covered(0.0), 1.0, "{shape:?} {roughness}: its middle");
-                assert_eq!(covered(2.2), 0.0, "{shape:?} {roughness}: well beside it");
-                // the lobe's half-width where it lands, 2 m away: no narrower than this
-                let most = 0.001 / (2.0 * 2.0 * spread) * 1.5;
-                let mut last = 1.0f32;
-                for step in 1..=2200 {
-                    let here = covered(step as f32 * 0.001);
-                    assert!(
-                        (0.0..=1.0).contains(&here) && here <= last + 1e-4 && last - here <= most,
-                        "{shape:?} {roughness} {turn} at {step} mm: {here} after {last}"
-                    );
-                    last = here;
-                }
-            }
-        }
-        // a shape shrinking by a twentieth at a time, from a metre to a tenth of a millimetre:
-        // its image brightens as it shrinks inside the lobe, then holds at the point light's
-        // highlight; never a jump
-        for shape in [EmitterShape::Disc, EmitterShape::Sphere, EmitterShape::Rect] {
-            let material = Material {
-                roughness: 0.3,
-                ..Material::default()
-            };
-            let mut lit = dark();
-            lit.lights = vec![overhead(0.0)];
-            let point = reflecting(&lit, &material, landing(0.0, 0.0), 1.0, &[])[0];
-            let mut size = 1.0f32;
-            let mut last = None;
-            while size > 1e-4 {
-                lit.lights = vec![shaped(overhead(size), shape, [size, size])];
-                let here = reflecting(&lit, &material, landing(0.0, 0.0), 1.0, &[])[0];
-                if let Some(before) = last {
-                    assert!(
-                        here >= before * 0.999 && here <= before * 1.12,
-                        "{shape:?} at {size}: {here} after {before}"
-                    );
-                }
-                assert!(
-                    here <= point * 1.001,
-                    "{shape:?} at {size}: {here} over {point}"
-                );
-                last = Some(here);
-                size *= 0.95;
-            }
-            near(last.unwrap(), point);
-        }
-    }
-
-    #[test]
-    fn a_coat_adds_its_layer_and_nothing_without_it() {
-        let dry = Material {
-            roughness: 0.6,
-            ..Material::default()
-        };
-        let wet = Material {
-            coat: Some([1.0, 0.1]),
-            ..dry.clone()
-        };
-        let none = Material {
-            coat: Some([0.0, 0.1]),
-            ..dry.clone()
-        };
-        let head_on = landing(0.0, 0.0);
-        // under a point light: a second highlight at the coat's roughness and water's F0
-        let mut lit = dark();
-        lit.lights = vec![overhead(0.0)];
-        let under = reflecting(&lit, &dry, head_on, 1.0, &[])[0];
-        let coated = reflecting(&lit, &wet, head_on, 1.0, &[])[0];
-        near(
-            coated - under,
-            COAT_F0 * (lobe_exponent(0.1) + 8.0) / 8.0 / 4.0,
-        );
-        assert_eq!(reflecting(&lit, &none, head_on, 1.0, &[])[0], under);
-        // half a coat, half of it
-        let half = Material {
-            coat: Some([0.5, 0.1]),
-            ..dry.clone()
-        };
-        near(
-            reflecting(&lit, &half, head_on, 1.0, &[])[0] - under,
-            (coated - under) * 0.5,
-        );
-        // in the surroundings: their reflection by the coat's own fit, over the surface's
-        let mut around = dark();
-        around.sky = [0.3; 3];
-        around.ground = [0.3; 3];
-        let [scale, bias] = environment_brdf(0.1, 1.0);
-        let under = reflecting(&around, &dry, head_on, 1.0, &[])[0];
-        near(
-            reflecting(&around, &wet, head_on, 1.0, &[])[0] - under,
-            0.3 * (COAT_F0 * scale + bias),
-        );
-        assert_eq!(reflecting(&around, &none, head_on, 1.0, &[])[0], under);
-        // and a shape's image in it, sharp over the satin surface's blurred one
-        around.lights = vec![shaped(overhead(0.0), EmitterShape::Rect, [1.0, 0.5])];
-        let radiance = std::f32::consts::PI / 0.5;
-        let under = reflecting(&around, &dry, head_on, 1.0, &[])[0];
-        near(
-            reflecting(&around, &wet, head_on, 1.0, &[])[0] - under,
-            COAT_F0 * radiance + 0.3 * (COAT_F0 * scale + bias),
-        );
-    }
-
-    #[test]
-    fn hair_reflects_no_surroundings_and_has_no_coat() {
-        // hair keeps its own highlights: no reflection of the ambient or of a shape, no coat
-        for surface in [Surface::Hair, Surface::Strands] {
-            let hair = Material {
-                surface,
-                roughness: 0.1,
-                specular: 1.0,
-                ..Material::default()
-            };
-            let coated = Material {
-                coat: Some([1.0, 0.05]),
-                ..hair.clone()
-            };
-            let mut lit = dark();
-            lit.sky = [0.5; 3];
-            lit.ground = [0.5; 3];
-            assert_eq!(
-                reflecting(&lit, &hair, landing(1.0, 0.0), 1.0, &[]),
-                [0.0; 3]
-            );
-            lit.emitters = vec![Emitter {
-                shape: EmitterShape::Sphere,
-                position: [0.0, 0.0, 2.0],
-                direction: [0.0, -1.0, 0.0],
-                up: [0.0, 1.0, 0.0],
-                extent: [1.0, 1.0],
-                radiance: [5.0; 3],
-            }];
-            assert_eq!(
-                reflecting(&lit, &hair, landing(0.0, 0.0), 1.0, &[]),
-                [0.0; 3]
-            );
-            lit.lights = vec![overhead(0.0)];
-            assert_eq!(
-                reflecting(&lit, &coated, landing(0.2, 0.0), 1.0, &[]),
-                reflecting(&lit, &hair, landing(0.2, 0.0), 1.0, &[])
-            );
-        }
     }
 
     #[test]
@@ -11247,51 +6387,6 @@ mod tests {
         let (right, up) = emitter_frame([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
         assert!((dot(right, right) - 1.0).abs() < 1e-6 && (dot(up, up) - 1.0).abs() < 1e-6);
         assert!(dot(right, up).abs() < 1e-6 && dot(right, [0.0, 1.0, 0.0]).abs() < 1e-6);
-    }
-
-    #[test]
-    fn a_pixel_spans_what_the_camera_says_and_a_curved_mirror_blurs_by_it() {
-        // `scene`'s camera is the identity over 16 pixels: clip −1 … 1 is 2 m across, so a
-        // pixel is an eighth of a metre
-        let seen = scene(draw());
-        near(pixel_span(&seen, [0.0; 3], [0.0, 0.0, -1.0]), 0.125);
-        // a mirror ball of 1 m radius there: its reflection turns a quarter of a radian across
-        // half a pixel, so a shape's edge in it is blurred over a pixel and its point
-        // highlight is no sharper than a pixel shows, where a flat mirror keeps both sharp
-        let turn = 2.0 * 1.0 * 0.125;
-        assert_eq!(lobe_spread(lobe_exponent(0.0), turn), turn);
-        assert!(lobe_spread(lobe_exponent(0.0), 0.0) < 0.003);
-        let mirror = Material {
-            roughness: 0.0,
-            ..Material::default()
-        };
-        let mut lit = scene(draw());
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
-        lit.lights = vec![Light::directional([0.0, 0.0, 1.0], [1.0; 3])];
-        let normal = [0.0, 0.0, -1.0];
-        let highlight = |curvature: f32| {
-            shade(
-                &lit,
-                &mirror,
-                [0.0; 3],
-                normal,
-                normal,
-                [0.0; 3],
-                1.0,
-                &[],
-                [0.0; 3],
-                curvature,
-                1.0,
-                normal,
-                &emitter_plan(&lit),
-                normal,
-                None,
-            )[0]
-        };
-        near(highlight(0.0), 0.04 * (lobe_exponent(0.0) + 8.0) / 8.0);
-        near(highlight(1.0), 0.04 * (RESOLVED_EXPONENT + 8.0) / 8.0);
-        near(highlight(0.04), 0.04 * (resolved_at(0.01) + 8.0) / 8.0);
     }
 
     // --- an eye (ADR-796) ---------------------------------------------------------------------
@@ -11554,180 +6649,20 @@ mod tests {
         assert_eq!(an_eye().nearest([9.0, 9.0, 9.0]), 0);
     }
 
-    #[test]
-    fn the_highlights_follow_the_reflecting_normal_and_the_light_falls_on_the_other() {
-        let mut lit = scene(draw());
-        lit.lights = vec![Light::directional([0.0, 0.0, 1.0], [1.0; 3])];
-        let toward = [0.0, 0.0, -1.0];
-        let leaning = normalize([0.3, 0.0, -1.0]);
-        let shaded = |material: &Material, base: f32, normal: [f32; 3], diffuse: [f32; 3]| {
-            shade(
-                &lit,
-                material,
-                [base; 3],
-                normal,
-                toward,
-                [0.0; 3],
-                1.0,
-                &[],
-                [0.0; 3],
-                0.0,
-                1.0,
-                normal,
-                &emitter_plan(&lit),
-                diffuse,
-                None,
-            )
-        };
-        // no specular: only the normal the light falls on matters
-        let matte = Material {
-            specular: 0.0,
-            ..Material::default()
-        };
-        assert_eq!(
-            shaded(&matte, 1.0, toward, leaning),
-            shaded(&matte, 1.0, leaning, leaning)
-        );
-        assert!(shaded(&matte, 1.0, toward, leaning)[0] < shaded(&matte, 1.0, toward, toward)[0]);
-        // a black surface: only the reflecting normal matters
-        let glossy = Material {
-            roughness: 0.3,
-            coat: Some([1.0, 0.1]),
-            ..Material::default()
-        };
-        assert_eq!(
-            shaded(&glossy, 0.0, toward, leaning),
-            shaded(&glossy, 0.0, toward, toward)
-        );
-        assert!(shaded(&glossy, 0.0, toward, toward)[0] > shaded(&glossy, 0.0, leaning, toward)[0]);
-    }
-
-    /// A 64-texel texture for an eye: red, a blue ring 0.15 … 0.25 from its middle (the outer
-    /// two fifths of an iris whose edge is 0.25 away), clear where u is more than 0.3 from the
-    /// middle.
-    fn eye_texture() -> Vec<u8> {
-        let mut rgba = Vec::with_capacity(64 * 64 * 4);
-        for row in 0..64 {
-            for column in 0..64 {
-                let u = (column as f32 + 0.5) / 64.0 - 0.5;
-                let v = (row as f32 + 0.5) / 64.0 - 0.5;
-                let from_middle = (u * u + v * v).sqrt();
-                let ring = (0.15..0.25).contains(&from_middle);
-                let alpha = if u.abs() > 0.3 { 0 } else { 255 };
-                rgba.extend_from_slice(&[
-                    if ring { 0 } else { 255 },
-                    0,
-                    if ring { 255 } else { 0 },
-                    alpha,
-                ]);
+    /// How deep each contact presses into any of `points` (metres, 0 where it touches none):
+    /// what sizes the ring round it ([`deform_by_contacts`]), as `press_posed` finds it.
+    fn contact_depths<'p>(
+        contacts: &[Contact],
+        points: impl IntoIterator<Item = &'p [f32; 3]>,
+    ) -> Vec<f32> {
+        let mut depths = vec![0.0f32; contacts.len().min(MAX_CONTACTS)];
+        for point in points {
+            for (depth, contact) in depths.iter_mut().zip(contacts) {
+                let (distance, _) = contact.signed_distance(*point);
+                *depth = depth.max(-distance);
             }
         }
-        rgba
-    }
-
-    /// A square ±0.8 across the middle of the picture at z = 0.5, its texture [`eye_texture`],
-    /// drawn with `material`: an eye a hundred times life size behind it looks at the viewer,
-    /// its iris in the square's plane.
-    fn paint_eye(material: Material) -> Vec<u8> {
-        let mesh = Arc::new(quad([
-            [-0.8, -0.8, 0.5],
-            [0.8, -0.8, 0.5],
-            [0.8, 0.8, 0.5],
-            [-0.8, 0.8, 0.5],
-        ]));
-        let mut seen = scene(Draw {
-            material: Material {
-                base: Some(5),
-                double_sided: true,
-                specular: 0.0,
-                ..material
-            },
-            ..draw()
-        });
-        // the viewer on the side the square faces, the light coming from there
-        seen.eye = [0.0, 0.0, 10.0];
-        seen.lights = vec![Light::directional([0.0, 0.0, -1.0], [1.0; 3])];
-        let rgba = eye_texture();
-        let (_, _, painted) = rasterize(&seen, &|_| Some(mesh.clone()), &|handle| {
-            (handle == 5).then_some(TextureRef {
-                w: 64,
-                h: 64,
-                rgba: &rgba,
-                levels: &[],
-            })
-        });
-        painted
-    }
-
-    /// The eye [`paint_eye`]'s square stands for.
-    fn a_big_eye() -> Eye {
-        let big = Eye {
-            radius: 1.2,
-            iris_radius: 0.59,
-            cornea_radius: 0.78,
-            iris_depth: 0.33,
-            ..an_eye()
-        };
-        let (_, iris) = heights(&big);
-        Eye {
-            eyes: vec![EyeAt {
-                centre: [0.0, 0.0, 0.5 - iris],
-                axis: [0.0, 0.0, 1.0],
-                iris_uv: [0.5, 0.5],
-                pupil_scale: 1.0,
-                pupil_offset: [0.0, 0.0],
-                pupil_waves: Default::default(),
-            }],
-            ..big
-        }
-    }
-
-    #[test]
-    fn a_painted_eye_reads_its_iris_through_the_cornea_draws_its_pupil_and_cuts_its_shell_out() {
-        let pixel = |rgba: &[u8], column: usize, row: usize| {
-            let at = (row * 16 + column) * 4;
-            [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
-        };
-        let cutout = paint_eye(Material {
-            surface: Surface::Cutout,
-            ..Material::default()
-        });
-        let eye = paint_eye(Material {
-            surface: Surface::Eye,
-            eye: Some(a_big_eye()),
-            ..Material::default()
-        });
-        // the middle: the pupil, black, where the texture itself is red
-        assert_eq!(pixel(&eye, 8, 8), [0, 0, 0, 255]);
-        assert!(pixel(&cutout, 8, 8)[0] > 100);
-        // 0.44 from the middle, inside the cornea: the iris's outer ring, which the square's
-        // own coordinates put elsewhere (0.27 from the texture's middle, red). (The ring's pixel
-        // straddles its edge: its samples averaged as light since ADR-859, a red sample's share
-        // shows at its light, not at its encoded byte's: red 55 by blue 223, red still a quarter)
-        for row in [4, 11] {
-            let [red, _, blue, alpha] = pixel(&eye, 8, row);
-            assert!(
-                blue > 100 && red < 64 && alpha == 255,
-                "row {row}: {red} {blue}"
-            );
-            assert!(pixel(&cutout, 8, row)[0] > 100 && pixel(&cutout, 8, row)[2] < 40);
-        }
-        // 0.69 from the middle, past the cornea: the white, the very bytes a cutout draws
-        for row in [2, 13] {
-            assert_eq!(pixel(&eye, 8, row), pixel(&cutout, 8, row));
-            assert_eq!(pixel(&eye, 8, row)[3], 255);
-        }
-        // the clear texels are not drawn, in either
-        for column in [2, 3, 12, 13] {
-            assert_eq!(pixel(&eye, column, 8)[3], 0);
-            assert_eq!(pixel(&cutout, column, 8)[3], 0);
-        }
-        // an `:eye` surface without optics is a cutout
-        let bare = paint_eye(Material {
-            surface: Surface::Eye,
-            ..Material::default()
-        });
-        assert_eq!(bare, cutout);
+        depths
     }
 
     #[test]
@@ -11915,31 +6850,6 @@ mod tests {
     }
 
     #[test]
-    fn no_other_surface_reads_an_eye() {
-        // the same bytes with the optics as without, whatever the surface
-        for surface in [
-            Surface::Skin,
-            Surface::Standard,
-            Surface::Cutout,
-            Surface::Blend,
-            Surface::Hair,
-            Surface::Strands,
-        ] {
-            let plain = Material {
-                surface,
-                coat: Some([1.0, 0.1]),
-                ..Material::default()
-            };
-            let with_optics = Material {
-                eye: Some(a_big_eye()),
-                ..plain.clone()
-            };
-            assert!(with_optics.eye_optics().is_none());
-            assert_eq!(paint_eye(with_optics), paint_eye(plain), "{surface:?}");
-        }
-    }
-
-    #[test]
     fn light_under_a_cornea_is_bent_toward_the_axis_as_snell_says_and_none_comes_from_behind() {
         let under = UnderCornea {
             axis: [0.0, 0.0, 1.0],
@@ -11978,95 +6888,6 @@ mod tests {
         assert_eq!(all, 1.0);
     }
 
-    #[test]
-    fn the_iris_is_lit_as_a_bowl_the_side_away_from_a_side_light_the_brighter() {
-        // an index of 1 for the sight line, so a point of the iris's plane is seen where it is
-        let eye = Eye {
-            ior: 1.0,
-            pupil: 0.0,
-            ..an_eye()
-        };
-        let (_, iris) = heights(&eye);
-        let seen_across = |eye: &Eye, share: f32| {
-            let world = [share * DEFAULT_IRIS_RADIUS, 0.0, iris];
-            seen_at(eye, &at_rest(), world, [0.0, 0.0, 1.0])
-        };
-        // the bowl's normal: the axis in the middle, leaning toward it by the concavity times
-        // the way out, and no further past the iris's edge
-        assert_eq!(seen_across(&eye, 0.0).iris_normal, [0.0, 0.0, 1.0]);
-        let half_way = seen_across(&eye, 0.5).iris_normal;
-        near(-half_way[0] / half_way[2], 0.5 * DEFAULT_IRIS_CONCAVITY);
-        let other_side = seen_across(&eye, -0.5).iris_normal;
-        near(other_side[0] / other_side[2], 0.5 * DEFAULT_IRIS_CONCAVITY);
-        assert_eq!(seen_across(&eye, 0.5).axis, [0.0, 0.0, 1.0]);
-        let flat = Eye {
-            concavity: 0.0,
-            limbus: 0.0,
-            limbus_width: DEFAULT_LIMBUS_WIDTH,
-            pupil_ruff: crate::host::gui::mesh::DEFAULT_PUPIL_RUFF,
-            ..eye.clone()
-        };
-        assert_eq!(seen_across(&flat, 0.7).iris_normal, [0.0, 0.0, 1.0]);
-        // a light 60° to the +x side of the axis, on a white iris with no highlights
-        let mut lit = scene(draw());
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
-        let outside = 60f32.to_radians();
-        lit.lights = vec![Light::directional(
-            [-outside.sin(), 0.0, -outside.cos()],
-            [1.0; 3],
-        )];
-        let matte = Material {
-            surface: Surface::Eye,
-            specular: 0.0,
-            ..Material::default()
-        };
-        let under = UnderCornea {
-            axis: [0.0, 0.0, 1.0],
-            ratio: 1.0 / DEFAULT_EYE_IOR,
-        };
-        let lit_at = |eye: &Eye, share: f32, under: Option<&UnderCornea>| {
-            shade(
-                &lit,
-                &matte,
-                [1.0; 3],
-                [0.0, 0.0, 1.0],
-                [0.0, 0.0, 1.0],
-                [0.0; 3],
-                1.0,
-                &[],
-                [0.0; 3],
-                0.0,
-                1.0,
-                [0.0, 0.0, 1.0],
-                &emitter_plan(&lit),
-                seen_across(eye, share).iris_normal,
-                under,
-            )[0]
-        };
-        // the far side faces the light the bowl's slope more, the near side less
-        let (near_side, middle, far_side) = (
-            lit_at(&eye, 0.8, Some(&under)),
-            lit_at(&eye, 0.0, Some(&under)),
-            lit_at(&eye, -0.8, Some(&under)),
-        );
-        assert!(far_side > middle * 1.1 && middle > near_side * 1.1);
-        // the middle: the cosine of the BENT light, times what got in
-        let inside = (outside.sin() / DEFAULT_EYE_IOR).asin();
-        let head_on = ((DEFAULT_EYE_IOR - 1.0) / (DEFAULT_EYE_IOR + 1.0)).powi(2);
-        near(
-            middle,
-            inside.cos() * (1.0 - fresnel(head_on, outside.cos())),
-        );
-        // … brighter than the bare disc's cosine of 60°: a side light reaches under a cornea
-        near(lit_at(&flat, 0.0, None), outside.cos());
-        assert!(middle > 1.4 * outside.cos());
-        // flat, it is lit evenly
-        assert_eq!(
-            lit_at(&flat, 0.8, Some(&under)),
-            lit_at(&flat, -0.8, Some(&under))
-        );
-    }
     #[test]
     fn a_strand_meshs_value_and_bake_ride_in_its_curvature_and_tangent_slots() {
         // ADR-813: `_STRAND` in the curvature slot, the baked self-shadow in the tangent
@@ -12555,35 +7376,6 @@ mod tests {
         assert_eq!(mesh.indices, expected);
     }
 
-    #[test]
-    fn wrinkles_lay_each_zones_map_by_its_mask_and_weight() {
-        let flat = [DETAIL_FLAT; 4];
-        // the compress map tilted along +u, the stretch along −v
-        let compress = [DETAIL_FLAT + 0.25, DETAIL_FLAT, 1.0, 1.0];
-        let stretch = [DETAIL_FLAT, DETAIL_FLAT - 0.25, 1.0, 1.0];
-        let zone_one = [[1.0, 0.0, 0.0, 0.0], [0.0; 4]];
-        let mut weights = [0.0f32; 8];
-        weights[0] = 0.5;
-        let folded = wrinkle_tilt(compress, stretch, zone_one, &weights);
-        assert!(
-            (folded[0] - 0.25).abs() < 1e-6 && folded[1].abs() < 1e-6,
-            "{folded:?}"
-        );
-        weights[0] = -1.0;
-        let smoothed = wrinkle_tilt(compress, stretch, zone_one, &weights);
-        assert!(
-            smoothed[0].abs() < 1e-6 && (smoothed[1] + 0.5).abs() < 1e-6,
-            "{smoothed:?}"
-        );
-        // the weight is zone one's; a texel only in zone two's mask is untouched
-        let zone_two = [[0.0, 1.0, 0.0, 0.0], [0.0; 4]];
-        assert_eq!(
-            wrinkle_tilt(compress, stretch, zone_two, &weights),
-            [0.0, 0.0]
-        );
-        assert_eq!(wrinkle_tilt(flat, flat, zone_one, &[1.0; 8]), [0.0, 0.0]);
-    }
-
     /// A grid of `counts` probes a metre apart from the origin, probe `i`'s every coefficient
     /// `light(i)` grey (L00 only when `l00_only`).
     fn probe_grid(counts: [u32; 3], light: impl Fn(usize) -> f32, l00_only: bool) -> Probes {
@@ -12673,21 +7465,6 @@ mod tests {
         assert!(probe_coefficients(&probes, [1.45, 0.0, 0.0], [0.0, 1.0, 0.0]).is_some());
         assert!(probe_coefficients(&probes, [1.55, 0.0, 0.0], [0.0, 1.0, 0.0]).is_none());
         assert!(probe_coefficients(&probes, [0.5, 0.45, 0.0], [0.0, 1.0, 0.0]).is_none());
-    }
-
-    #[test]
-    fn the_cpu_painter_draws_a_probed_scene_by_its_ambient_sh() {
-        // ADR-861: the CPU painter is frozen (ADR-818): a scene's probes change nothing in it
-        let mesh = Arc::new(triangle());
-        let mut plain = scene(draw());
-        plain.ambient_sh = Some([
-            [0.2; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3],
-            [0.0; 3],
-        ]);
-        let mut probed = plain.clone();
-        probed.probes = Some(probe_grid([2, 2, 2], |index| index as f32, false));
-        let drawn = |seen: &Scene| rasterize(seen, &|_| Some(mesh.clone()), &|_| None).2;
-        assert_eq!(drawn(&plain), drawn(&probed));
     }
 
     #[test]

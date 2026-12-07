@@ -18,8 +18,7 @@
 //! (`local_exposure.rs`) and the bloom made (`bloom.rs`), this frame; then each sample here has
 //! the glow added and is moved by the grid's gain before it is toned.
 //!
-//! The CPU painter keeps its canvas in light as well (frozen, ADR-818: no local exposure, no
-//! bloom), tones each sub-sample and encodes once at the end.
+//! The CPU painter draws no scene (ADR-908).
 
 use super::bloom::BloomTarget;
 use super::local_exposure::LocalExposureTarget;

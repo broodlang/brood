@@ -2380,11 +2380,12 @@ const MAX_ACCUMULATE: i64 = 256;
 /// A `[:scene x y w h spec]` op's spec read into a `mesh::Scene` (ADR-786): `:camera` (16
 /// numbers, a column-major view-projection with clip depth 0 … 1 — required), `:eye [x y z]`,
 /// `:lights` (up to `MAX_LIGHTS`, each directional, point or spot — [`light_spec`], ADR-788),
-/// `:sky` / `:ground [r g b]` (the ambient from above and below) or `:ambient-sh` (nine
-/// `[r g b]` spherical-harmonic coefficients, ADR-793), `:probes` (a grid of such coefficients
-/// that lights a room by where a surface stands, ADR-861 — [`probes_spec`]), `:environment` (an
-/// equirectangular HDR map, the scene's whole ambient, ADR-892 — [`environment_spec`]),
-/// `:exposure`, `:background
+/// `:ambient-sh` (nine `[r g b]` spherical-harmonic coefficients, ADR-793), `:probes` (a grid of
+/// such coefficients that lights a room by where a surface stands, ADR-861 — [`probes_spec`]),
+/// `:environment` (an equirectangular HDR map, the scene's whole ambient, ADR-892 —
+/// [`environment_spec`]; with none of the three the scene has no ambient light, and `:sky` /
+/// `:ground` are refused, ADR-908), `:exposure` (compensation: a multiplier on the
+/// `:physical-camera`'s exposure, or on 1 with none, ADR-908), `:background
 /// [r g b a]` (0 … 1, transparent by default), `:ambient-occlusion {:radius m :strength s}`
 /// (or `true`: folds and corners darken the ambient light — off by default), `:local-exposure
 /// {:highlights c :shadows c :detail d :blur b}` (or `true`: each pixel's exposure moved by the
@@ -3210,6 +3211,17 @@ fn scene_spec(
     let temporal_scale = temporal_scale.unwrap_or(1.0);
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
+    // the flat sky-and-ground ambient is gone (ADR-908): a scene's ambient is its
+    // `:environment` (or `:ambient-sh`, `:probes`), and a spec still naming the old keys is
+    // refused, not lit by something else without a word
+    for retired in ["sky", "ground"] {
+        if get(map, retired).is_some() {
+            return Err(format!(
+                ":{retired} is gone (ADR-908): give the scene its surroundings as :environment \
+                 (an equirectangular HDR map), or its ambient as :ambient-sh"
+            ));
+        }
+    }
     let ambient_sh = match get(map, "ambient-sh") {
         None | Some(Value::Nil) => None,
         Some(given) => {
@@ -3239,17 +3251,13 @@ fn scene_spec(
     // scene's whole ambient (ADR-892). Refused when malformed, and beside another ambient: which
     // of the two lit the scene would be a guess
     let environment = environment_spec(heap, get(map, "environment"), num)?;
-    if environment.is_some() {
-        for other in ["sky", "ground", "ambient-sh"] {
-            if !matches!(get(map, other), None | Some(Value::Nil)) {
-                return Err(format!(
-                    ":environment is the scene's ambient; it takes no :{other} beside it"
-                ));
-            }
-        }
+    if environment.is_some() && !matches!(get(map, "ambient-sh"), None | Some(Value::Nil)) {
+        return Err(
+            ":environment is the scene's ambient; it takes no :ambient-sh beside it".into(),
+        );
     }
     // `:ambient-occlusion {:radius metres :strength 0 … 1}` (or `true` for the defaults): the
-    // ambient light darkened in folds and corners (`mesh::ambient_occlusion`); off without it
+    // ambient light darkened in folds and corners (the shader's `ambient_occlusion`); off without it
     let ambient_occlusion = match get(map, "ambient-occlusion") {
         Some(Value::Bool(true)) => Some(AmbientOcclusion {
             radius: DEFAULT_OCCLUSION_RADIUS,
@@ -3692,8 +3700,6 @@ fn scene_spec(
         view_proj,
         eye: three(get(map, "eye"), [0.0, 0.0, 0.0]),
         lights,
-        sky: three(get(map, "sky"), [0.3, 0.32, 0.36]),
-        ground: three(get(map, "ground"), [0.1, 0.08, 0.06]),
         ambient_sh,
         probes,
         environment,
@@ -6339,6 +6345,52 @@ mod gui_scene_light_tests {
     }
 
     #[test]
+    fn render_frame_refuses_a_scene_naming_the_gpu_painter() {
+        // ADR-908: the CPU painter draws no 3D; a frame holding a scene, at its top or inside a
+        // block, is refused before anything is painted
+        let scene = Op::Scene(std::sync::Arc::new(lights("[]").expect("a scene")));
+        let inside = Op::AboveSeam {
+            ops: vec![scene.clone()],
+        };
+        for ops in [vec![scene], vec![inside]] {
+            let error = crate::host::gui::render_frame(ops, Default::default())
+                .expect_err("a scene on the CPU painter");
+            assert!(
+                error.contains("needs the GPU painter") && error.contains("ADR-908"),
+                "{error}"
+            );
+        }
+        assert!(!crate::host::gui::holds_scene(&[Op::Clear]));
+    }
+
+    #[test]
+    fn the_flat_sky_and_ground_are_refused_naming_the_environment() {
+        // ADR-908: the hemisphere ambient is gone; a spec still naming it is refused, pointing to
+        // `:environment`, not drawn with no ambient without a word
+        for retired in ["sky", "ground"] {
+            for value in ["[0.3 0.3 0.3]", "nil"] {
+                let error =
+                    scene_keyed("[]", "{}", &format!(":{retired} {value}")).expect_err(retired);
+                assert!(
+                    error.contains(&format!(":{retired} is gone (ADR-908)"))
+                        && error.contains(":environment"),
+                    "{retired} {value}: {error}"
+                );
+            }
+        }
+        let bare = scene_keyed("[]", "{}", "").expect("a scene with no ambient");
+        assert_eq!(
+            (
+                bare.ambient_sh,
+                bare.probes.is_none(),
+                bare.environment.is_none()
+            ),
+            (None, true, true),
+            "no ambient given: none"
+        );
+    }
+
+    #[test]
     fn every_light_kind_reads_and_the_old_form_still_does() {
         let scene = lights(
             "[{:direction [0 -1 0] :color [1 1 1]}
@@ -6878,7 +6930,10 @@ mod gui_scene_light_tests {
             material.f0()
         );
         let plain = lights("[]").expect("a scene");
-        assert_eq!(plain.ambient_sh, None, "no :ambient-sh: the sky and ground");
+        assert_eq!(
+            plain.ambient_sh, None,
+            "no :ambient-sh: no ambient light (ADR-908)"
+        );
         let default = &plain.draws[0].material;
         assert_eq!(
             (default.lobes(), default.occlusion),
@@ -8561,7 +8616,7 @@ mod gui_scene_light_tests {
         for (malformed, says) in [
             (
                 format!(":environment {{:width 16 :height 8 :rgb {bytes}}} :sky [1 1 1]"),
-                "it takes no :sky beside it".to_string(),
+                ":sky is gone (ADR-908)".to_string(),
             ),
             (
                 format!(

@@ -16,7 +16,7 @@
 //! 5. the scene's finish pass (`finish.rs`, ADR-859): the fibres' mean colour laid over each
 //!    sample of the scene's light by (1 − `transmit`), before the sample is toned.
 //!
-//! The CPU painter draws `:fibres` as `:strands`; this module is the GPU painter's alone.
+//! The GPU painter's alone (the path tracer draws fibres its own way).
 
 use super::scenes::DEPTH_FORMAT;
 
