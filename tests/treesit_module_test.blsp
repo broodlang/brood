@@ -1502,8 +1502,10 @@
 (when (and (os/which "cc")
         (file/exists? (str tsm-grammar-dir "libtree-sitter-json.so"))
         (file/exists? (str tsm-grammar-dir "libtree-sitter-toml.so")))
+  ;; `:serial`: both tests load a library under `:tsswap`, and the grammar registry is the
+  ;; process's, so run side by side one read the other's entry (KI-419).
   (describe "a grammar replaced at the same path and loaded again"
-    (test "the new build is the one in use, and a held tree of it parses afresh"
+    :serial (test "the new build is the one in use, and a held tree of it parses afresh"
       (let (root (temp-dir "brood-grammarpin-")
             library (path/join root "libtree-sitter-tsswap.so")
             built-json (path/join root "json.so")

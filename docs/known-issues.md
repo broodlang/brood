@@ -68,46 +68,6 @@ the scheduler, dist, GC or the JIT — run it repeatedly.
 
 (An open entry's `## KI-N` section goes here until it is resolved.)
 
-## KI-419 — `treesit_module_test` "a read-only grammar directory falls back to the cache" fails under load 👀 open 2026-12-06
-
-**Symptom.** `tests/treesit_module_test.blsp`, describe "a grammar replaced at the same path and
-loaded again", test "a read-only grammar directory falls back to the cache" failed in 2 of 5
-many-file local runs on 2026-11-27 and passed when the file was run alone, twice. The failing
-runs' output was not kept, so which assertion failed is not known: `(:loaded-via info)` against
-`:cache`, `(:source info)` against the library, or `:object` among the named kinds. It has not
-been seen in CI since.
-
-**Cause.** Not established. Three candidates, likeliest first:
-
-1. **Two parallel tests register one name.** The describe's two tests, "the new build is the one
-   in use…" and this one, both load a library under `:tsswap` (`%tree-sitter-load-grammar
-   library :tsswap`) and read it back with `grammar-info :tsswap`. A file's tests run in parallel
-   unless marked `:serial` (docs/testing.md, "Execution model"), and the language registry is the
-   process's, so a load of the other test's library between this test's load and its
-   `grammar-info` reads the other's entry: `:loaded-via :beside` (its directory is writable),
-   another `:source`, and after its rebuild `:table` named, not `:object`. It needs the two to
-   overlap, which a loaded many-file run makes likelier; it fits all three possible failures.
-2. **The vetting child timed out.** A never-vetted library is vetted in a child first
-   (`vet::admit`, ADR-660); a child that reports nothing for `DEFAULT_TIMEOUT_MS` (10 s,
-   `host/treesit/vet.rs`) counts as hung. A loaded machine could stall it that long. That would
-   fail the load itself, not an assertion.
-3. **The cache copy failed.** `open_library` (`host/treesit/grammar.rs`) tries a copy beside the
-   original (refused: the directory is 555), then one in `grammar_cache_dir()`, then the path
-   itself as `:in-place`. A cache copy that fails under load (a full or contended cache
-   directory) gives `:in-place`. The copy's name carries the process id, so two runs do not
-   collide on it.
-
-**Why it survived.** It passes alone and in most full runs; CI has not failed on it since it was
-seen. Nobody kept a failing run's output.
-
-**Fix.** None yet. First run the file repeatedly under load on a machine that is not someone's
-desktop (`nest test tests/treesit_module_test.blsp` in a loop beside other suites) and keep the
-failing output; it says which candidate. If it is (1), the describe takes `:serial`, or the
-second test loads under a name of its own (`:tsswap2`); if (2) or (3), the failure output names
-the error.
-
-**Guard.** None yet. Once the cause is known, a test that fails without the fix, sabotage-verified.
-
 ## KI-413 — the mur forge's pool and connection processes stopped running, alive, for a week ⚠️ watching 2026-11-26
 
 **Symptom.** mur.fly.dev (Brood 1383f37, one shared vCPU, 512 MB with ~80 MB free, 2 workers,
@@ -204,7 +164,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
-| KI-419 | **`treesit_module_test` "a read-only grammar directory falls back to the cache" failed in 2 of 5 loaded many-file runs** — not reproduced on demand yet; likeliest cause: the describe's two tests both register `:tsswap` and run in parallel | 👀 open 2026-12-06 — run the file repeatedly under load and keep the failing output |
+| KI-419 | **`treesit_module_test` "a read-only grammar directory falls back to the cache" failed in 2 of 5 loaded many-file runs** — not reproduced on demand yet; likeliest cause: the describe's two tests both register `:tsswap` and run in parallel | ✅ **FIXED 2026-12-07** — the two tests read each other's `:tsswap` entry when they shared a wave (4 of 360 loaded runs); the describe is `:serial`. Was: 👀 open 2026-12-06 |
 | KI-418 | **A leaf- or self-inlined arm made its own tail calls as nested calls** — the splicers copied the caller's body with `shift_slots`, which demotes every call it copies (right for a body spliced into an operand position, wrong for the caller): `%require-await`'s tail call to `%require-await-loop` ran under its native frame, whose `receive` blocked the worker (`lazy_load_wait_parks` 9/80 under load after KI-417's layout change sped the first await up; 40/80 on `origin/main` booted from source) | ✅ **FIXED 2026-12-06** — the caller is copied with its tail calls kept (`copy_keeping_tails`). Guards: `a_leaf_spliced_arm_keeps_its_tail_calls`, `a_self_inlined_body_keeps_its_own_tail_calls`, each red with its half of the fix removed |
 | KI-417 | **Every native global read stalled on store forwarding, 11 days unseen** — `wordcount` +22% and `persistent-map` +9% wall against the 2026-11-24 column at an unchanged instruction count; bisected to `b03617718` (ADR-803 flip), which made `jit_resolve_global_ic` return `Result<Value, i64>` | ✅ **FIXED 2026-12-06** — the inline-cache hit is copied from the cache entry straight into the caller's slot (`Heap::vm_global_ic_probe_into`): `wordcount` −16.9%, `reduce` −8.7%, `persistent-map` −7.2%, `nbody` −5.4% (`ab-bench --floor`, floors 0.0%). No CI guard can see a store-forward stall; the argument is by construction (no `Value` temporary on the hit path) |
 | KI-412 | **A preempt through a `count` re-tiered as a call panicked the driver** — ADR-811 lowers `count` of a record as a real call once it has declined four times, but the arm counted as `unwindable` (ADR-401) only by its bytecode `Call`s: an arm whose one call was that `count` wrote no in-call journal for it, while the `count` it called was still told it may unwind. A preempt at `count`'s entry unwound through a frame nobody could rebuild: `an unwound caller left no in-call journal (ADR-401)`, a worker panic, in bedit's file-save tests (`editor/buffer/buffer-length` → `count`) on the downstream smoke, ~1 run in 6 under `BROOD_J=2` | ✅ **FIXED 2026-11-26** — the re-tiered `count` makes the arm unwindable like any non-tail call, so its call site journals. Guard: `preemption_shapes::an_unwound_count_call_returns_the_same_value` (the exact panic with the old predicate) |
