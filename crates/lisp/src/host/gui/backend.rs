@@ -446,7 +446,7 @@ struct WinHandle {
     /// Why the window paints with the CPU painter (`BROOD_GUI_HEADLESS=paint`,
     /// `BROOD_GUI_GPU=0`, a build or a machine without the GPU painter), `None` when the GPU
     /// paints it or nothing does (plain headless): `gui-draw` refuses a `[:scene …]` op for a
-    /// CPU-painted window, naming this (ADR-908).
+    /// CPU-painted window, naming this (ADR-909).
     cpu_painter: Option<String>,
 }
 

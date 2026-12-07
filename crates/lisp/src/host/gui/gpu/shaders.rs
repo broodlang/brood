@@ -640,7 +640,7 @@ fn fs_particle(in: ParticleOut) -> @location(0) vec4<f32> {
 "#;
 
 /// The mesh shader (ADR-786, ADR-788, ADR-793, ADR-794): morph, skin and transform a vertex; shade a
-/// fragment with the fixed shading model (the one painter that draws a scene, ADR-908;
+/// fragment with the fixed shading model (the one painter that draws a scene, ADR-909;
 /// `host::gui::mesh` keeps the tables, plans and posing it reads, and the small functions its
 /// tests and the path tracer share: `sh_irradiance`, `environment_brdf`, `display_tone`, `skin_table`,
 /// `eye_frame`, `eye_seen`), shaped lights and emitters lit and reflected by linearly transformed
@@ -3178,7 +3178,7 @@ fn hair_light(seen: f32, base: vec3<f32>) -> vec3<f32> {
 }
 
 // the ambient light a fragment stands in: nine SH coefficients and whether it is SH at all (else
-// none, ADR-908), found once a fragment by `ambient_here` (ADR-861)
+// none, ADR-909), found once a fragment by `ambient_here` (ADR-861)
 struct AmbientLight {
     sh: array<vec4<f32>, 9>,
     harmonic: bool,
@@ -3355,7 +3355,7 @@ fn ambient(here: AmbientLight, normal: vec3<f32>) -> vec3<f32> {
     if (here.harmonic) {
         return sh_irradiance(here.sh, normal);
     }
-    // (no ambient light given: none, ADR-908)
+    // (no ambient light given: none, ADR-909)
     return vec3<f32>(0.0);
 }
 
@@ -5359,7 +5359,7 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         arriving = arriving + light.color.rgb * (arrival.amount * visibility * fog_phase(dot(arrival.to_light, way), fog.medium.y));
     }
     // the ambient light's mean radiance: its SH's first coefficient (the probes' or the
-    // environment's where they light the point), else none (ADR-908)
+    // environment's where they light the point), else none (ADR-909)
     let here = ambient_here(world, vec3<f32>(0.0, 1.0, 0.0));
     var ambient_mean = vec3<f32>(0.0);
     if (here.harmonic) {

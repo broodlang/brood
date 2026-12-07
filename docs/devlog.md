@@ -4144,7 +4144,7 @@ of a single-term type tests it in place instead of cloning it into a one-element
 −10%). Output identical on brood (both gates), b3d and bedit; `ScopeTypes` has a model test against
 a plain map and a folded-`never` case, both red with either half of the `never` bookkeeping removed.
 
-2026-12-07. **The old scene ways retired (ADR-908), a breaking change to the gui API.** With every
+2026-12-07. **The old scene ways retired (ADR-909), a breaking change to the gui API.** With every
 b3d project on the environment, SSGI and the physical camera, the CPU painter's 3D went: its
 rasteriser, shading, shadow and hair passes in `mesh.rs` (12,750 lines to 7,540), the CPU
 renderer's scene pictures and mesh book. A frame holding a `[:scene …]` op is refused at

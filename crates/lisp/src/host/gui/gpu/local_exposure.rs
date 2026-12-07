@@ -18,7 +18,7 @@
 //!    `:blur`, which is the base its exposure is moved by, before it is toned. No camera is
 //!    reprojected and nothing lags: the grid is this frame's.
 //!
-//! The GPU painter's alone (the CPU painter draws no scene, ADR-908).
+//! The GPU painter's alone (the CPU painter draws no scene, ADR-909).
 
 /// The grid's cells across and down the picture, and its bins of level: *Tsushima*'s 64 × 32
 /// over the picture whatever its size.

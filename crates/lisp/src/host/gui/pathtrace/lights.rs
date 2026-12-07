@@ -18,7 +18,7 @@
 //!
 //! The scene's ambient is the environment, seen wherever a ray leaves the scene: with
 //! `:ambient-sh` the radiance whose nine coefficients those are (its irradiance is then exactly
-//! the painters' `sh_irradiance`); with neither, black (ADR-908). `:emitters`, which the painters
+//! the painters' `sh_irradiance`); with neither, black (ADR-909). `:emitters`, which the painters
 //! show only in reflections, are here what they stand for: shapes of that radiance, which light
 //! the scene too, found only by rays a surface scatters (not sampled toward, not seen by the
 //! camera). `:probes` are the GPU painter's stand-in for bounced light, which a path tracer has
@@ -361,7 +361,7 @@ fn sphere_distance(origin: Vector, direction: Vector, centre: Vector, radius: f3
 /// The scene's ambient as the radiance arriving from every way.
 #[derive(Clone, Debug)]
 pub enum Environment {
-    /// No ambient light given (ADR-908).
+    /// No ambient light given (ADR-909).
     None,
     Harmonic([[f32; 3]; 9]),
     /// A captured map (`:environment`, ADR-892), drawn toward by its light.

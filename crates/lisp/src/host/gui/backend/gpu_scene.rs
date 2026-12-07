@@ -1,5 +1,5 @@
 //! `[:scene …]` ops drawn by the GPU painter on a real device with no window, each checked
-//! against what it should draw (the CPU painter draws no scene, ADR-908; a few against the path
+//! against what it should draw (the CPU painter draws no scene, ADR-909; a few against the path
 //! tracer, ADR-886).
 //!
 //! Morph targets are kept sparse and blended on the CPU into one offset a vertex, which the GPU
@@ -61,7 +61,7 @@ fn scene() -> Scene {
         eye: [0.0, 0.0, -10.0],
         lights: vec![Light::directional([0.0, 0.0, 1.0], [1.0, 1.0, 1.0])],
         // a dim uniform ambient (what `:sky [0.1 0.1 0.1] :ground [0.1 0.1 0.1]` drew before
-        // ADR-908)
+        // ADR-909)
         ambient_sh: Some(uniform_ambient(0.1)),
         probes: None,
         environment: None,
@@ -121,7 +121,7 @@ fn uniform_ambient(level: f32) -> [[f32; 3]; 9] {
 
 /// `:ambient-sh` of the radiance `(sky + ground)/2 + ¾ (sky − ground) y`, whose irradiance is the
 /// ground blended to the sky by how far a surface faces up, `mix(ground, sky, ½ + ½ n_y)`: what
-/// the flat `:sky` and `:ground` lit by before ADR-908.
+/// the flat `:sky` and `:ground` lit by before ADR-909.
 fn hemisphere_ambient(sky: f32, ground: f32) -> [[f32; 3]; 9] {
     let mut coefficients = [[0.0; 3]; 9];
     coefficients[0] = [std::f32::consts::PI.sqrt() * (sky + ground); 3];
