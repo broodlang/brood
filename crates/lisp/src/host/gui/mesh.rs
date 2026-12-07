@@ -1824,8 +1824,10 @@ impl Default for Gtao {
     }
 }
 
-/// The most `:keep-off` capsules a scene takes (ADR-890).
-pub const KEEP_OFF_MOST: usize = 48;
+/// The most `:keep-off` capsules a scene takes (ADR-890): 128 since a face's guards joined a
+/// hair rig's body (41 capsules), some 20 small balls a side that hug a laughing cheek within a
+/// few millimetres; at 48 there was room for three a side, too big to follow it.
+pub const KEEP_OFF_MOST: usize = 128;
 
 /// A scene's contact shadows (`:contact-shadows`, ADR-885): every light's march through the
 /// camera's depth view toward it (ADR-818), `reach` metres long, made whether or not the scene
