@@ -4210,3 +4210,14 @@ does, read through `int_slot`/`len_slot`; a normalisation keeps the stored slot 
 canonical already, so it allocates nothing. A compile-time assertion holds the size. b3d's
 `nest check`: 109.7 → 104.8 billion instructions (−4.5%), cycles −5.5%; output identical on
 brood, b3d and bedit; memory copies fall from ~10% of a check to ~5%.
+
+2026-12-07. **A GPU process ends without the C exit handlers (ADR-911).** `nest run --for 6s` under
+cage now and then died as it stopped, a SIGSEGV (addresses 24, 48) or `free(): chunks in smallbin
+corrupted` on `brood-gui`. Stopped at `exit` under gdb: two NVIDIA driver threads named `brood-gui`
+(named after the thread that made the device) in timed waits, beside `[vkcf]`, `[vkrt]` and `[vkps]`;
+ADR-858's gate holds our threads, not the driver's, and the exit's handlers and library destructors
+freed what those threads read. Once a GPU device is made, `cli_support::exit` and
+`run_on_main_stack`'s return now flush stdout, stderr and C stdio and `_exit`.
+`run_on_main_stack` takes a closure returning `()`. Ran: `cli_support::exit_handler_tests` (red with
+the fix removed), clippy `--all-features` on brood, nest and cli, fmt, and under cage and gdb the fixed GPU run ending through `_exit` with no exit handler run
+(status 0, output kept). Not run: the suites (CI); the crash is a race in the driver, so it was not looped here.
