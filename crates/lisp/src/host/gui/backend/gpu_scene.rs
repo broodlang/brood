@@ -7386,7 +7386,7 @@ fn a_suns_cascades_keep_near_and_far_shadows_sharp_with_no_seam_on_the_gpu() {
 /// albedo `right` (lit by the scene's sky and ground alone), a floor two metres down as the left
 /// half (mesh 3, `square(-2.0, 6.0)`); with `spot`, a spot light 2.5 m to
 /// the left at the wall's middle depth less three metres, shining toward +x through a 20° cone
-/// (15° inner) with its shadow, and a black card in its beam a metre from it, over the cone's
+/// (15° inner) with its shadow, and a black card in its cone a metre from it, over the cone's
 /// upper half (y 0.1 … 0.6 m, z ±0.6 m about the light). `:fog` given.
 fn foggy_room(
     side: u32,
@@ -7475,7 +7475,7 @@ fn fog_lights_a_spots_cone_in_the_air_leaves_its_blockers_shadow_dark_and_dims_a
     // far wall by exp(−0.15 × its distance), the unlit half and the lit half alike, at the
     // picture's middle and off it, where the way to the wall is longer; and up the floor, from two
     // metres off to six, the grey falls off smoothly, never in steps a froxel or a slice wide. A medium that scatters (albedo
-    // 1, 0.2 a metre) in the dark room shows the spot's cone in the air, bright where the beam
+    // 1, 0.2 a metre) in the dark room shows the spot's cone in the air, bright where the light
     // passes the blocker, dark in the blocker's shadow behind it and beside the cone; without fog
     // the room is black there; and resolved over time the cone settles near what it is drawn once
     use crate::host::gui::mesh::Fog;

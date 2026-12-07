@@ -1899,7 +1899,7 @@ impl Default for Ssgi {
 }
 
 /// A scene's participating medium (`:fog`, ADR-900): air that scatters and absorbs light, so a
-/// lamp's beam shows as a lit cone, a window's light falls in shafts and a far wall fades. A
+/// lamp's light shows as a lit cone, a window's light falls in shafts and a far wall fades. A
 /// uniform medium `density` per metre (its extinction), of which `albedo` (each channel 0 … 1) is
 /// scattered and the rest absorbed, by Henyey and Greenstein's phase with `anisotropy` (−1 back …
 /// 1 forward); above `height` metres its density falls off by `exp(−falloff × metres above)`

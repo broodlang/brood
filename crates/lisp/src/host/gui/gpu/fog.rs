@@ -1,5 +1,5 @@
 //! ADR-900: a scene's participating medium (`:fog`): air that scatters and absorbs light, so a
-//! lamp's beam is a lit cone, a window's light falls in shafts and a far wall fades. Drawn as the
+//! lamp's light is a lit cone, a window's light falls in shafts and a far wall fades. Drawn as the
 //! real-time engines draw it (Wronski's froxels, 2014; Hillaire's integration, 2015): a grid
 //! aligned with the camera's frustum, a column every `TILE` pixels of the picture (at most
 //! `MOST_COLUMNS` a side) and `SLICES` slices deep, each slice the same ratio deeper than the one

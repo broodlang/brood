@@ -865,7 +865,7 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; {:density d :albedo [r g b] :anisotropy g :height m :falloff f :emission [r g b]}`, or `true`
 ;; for `{:density 0.05 :albedo [1 1 1] :anisotropy 0.2 :height 0 :falloff 0 :emission [0 0 0]}`: d
 ;; of the light lost a metre (0 … 10), the albedo's share of it scattered, by g (−0.95 … 0.95,
-;; above 0 forward) toward the eye, every light lit through its shadows so a lamp's beam shows as
+;; above 0 forward) toward the eye, every light lit through its shadows so a lamp's light shows as
 ;; a cone and a window's light in shafts, the ambient light scattered too; above `:height` the
 ;; density falls by e^(−f × metres above), and it glows by `:emission` a metre; every surface,
 ;; hair, fibre and the environment's backdrop seen through it, dimmed by e^(−d × distance); a
