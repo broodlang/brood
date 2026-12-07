@@ -1082,7 +1082,9 @@ struct SceneU {
     // ADR-884 (`:temporal`, `temporal.rs`): last frame's camera, unjittered, and its eye, where
     // its draws were (`previous_clip_of`); this frame's jitter in pixels, x right and y down (how
     // far the picture was moved: a fragment's unjittered place is its own less this), z 1 when the
-    // scene keeps its motion; zeros without the key
+    // scene keeps its motion, w the mip levels its textures are read finer by (`log2 s` drawn at
+    // s of its picture's size, `:temporal {:scale s}`, ADR-901; 0 at full size); zeros without
+    // the key
     previous_view_proj: mat4x4<f32>,
     previous_eye: vec4<f32>,
     temporal: vec4<f32>,
@@ -5450,11 +5452,11 @@ fn fs_mesh(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragm
 fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     // every texture sampled before any branch (uniform control flow); a missing one is a
     // white or flat-normal pixel bound in its place
-    let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
-    let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
-    let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);
+    let base_texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
+    let normal_texel = straight(textureSampleBias(normal_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 8u) != 0u);
+    let occlusion_texel = straight(textureSampleBias(occlusion_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 32u) != 0u);
     // the detail tile at its own repeats, so its mip level follows them (the CPU's `detail_lod`)
-    let detail_texel = straight(textureSample(detail_texture, texture_sampler, detail_uv(fragment)), (draw.flags.y & 128u) != 0u);
+    let detail_texel = straight(textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w), (draw.flags.y & 128u) != 0u);
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     // a skin's regions (ADR-826, texture bit 2048): its roughness; its thickness, which scales the
     // scatter (thin skin, ears and nostrils, glows; the body's 0.7 is the material's own); the detail
@@ -5462,7 +5464,7 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     // body's 0.3 is the material's)
     if ((draw.flags.y & 2048u) != 0u) {
         // (un-premultiplied: its alpha is the oil, bit 4096)
-        let regions = straight(textureSample(regions_texture, texture_sampler, fragment.uv), (draw.flags.y & 4096u) != 0u);
+        let regions = straight(textureSampleBias(regions_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 4096u) != 0u);
         region = vec4<f32>(regions.x, max(1.0 + (0.7 - regions.y) * 1.5, 0.0), regions.z * 2.0, regions.w / 0.3);
     }
     // the texture's footprint at this pixel, for an eye's second read (taken before any branch)
@@ -5790,7 +5792,9 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     if (draw.flags.x == 6u && draw.eye_centres[0].w > 0.0) {
         let seen = eye_seen(fragment.eye_centre, fragment.eye_axis, fragment.eye_up, fragment.world, view, fragment.uv, normal, curvature, max(length(world_dx), length(world_dy)));
         if (seen.through) {
-            let under = straight(textureSampleGrad(base_texture, texture_sampler, seen.uv, uv_dx, uv_dy), (draw.flags.y & 2u) != 0u);
+            // (its footprint as fine as the picture's pixel, drawn smaller, ADR-901)
+            let finer = exp2(scene.temporal.w);
+            let under = straight(textureSampleGrad(base_texture, texture_sampler, seen.uv, uv_dx * finer, uv_dy * finer), (draw.flags.y & 2u) != 0u);
             let under_texel = select(vec4<f32>(1.0), under, (draw.flags.y & 1u) != 0u);
             base = srgb_to_linear(under_texel.rgb) * draw.color.rgb * (1.0 - seen.pupil) * (1.0 - 0.85 * seen.ruff) * seen.limbus;
             normal = seen.normal;
@@ -5883,7 +5887,7 @@ struct HairDepth {
 // `fs_mesh` decides them, written to depth alone, before the colour pass
 @fragment
 fn fs_hair_depth(fragment: VertexOut) -> HairDepth {
-    let texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
+    let texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
     let mask = hair_mask(select(vec4<f32>(1.0), texel, (draw.flags.y & 1u) != 0u), fragment);
     if (mask == 0u) {
         discard;
@@ -5901,10 +5905,10 @@ fn fs_hair_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @lo
 
 // `fs_hair_front`'s work, for it and `fs_hair_front_scattered`
 fn hair_front(fragment: VertexOut, front: bool) -> vec4<f32> {
-    let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
-    let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
-    let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);
-    let detail_texel = straight(textureSample(detail_texture, texture_sampler, detail_uv(fragment)), (draw.flags.y & 128u) != 0u);
+    let base_texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
+    let normal_texel = straight(textureSampleBias(normal_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 8u) != 0u);
+    let occlusion_texel = straight(textureSampleBias(occlusion_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 32u) != 0u);
+    let detail_texel = straight(textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w), (draw.flags.y & 128u) != 0u);
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);
@@ -6015,10 +6019,10 @@ fn fs_fibre_front_moving(fragment: VertexOut, @builtin(front_facing) front: bool
 
 // `fs_fibre_front`'s work, for it and `fs_fibre_front_moving`
 fn fibre_front(fragment: VertexOut, front: bool) -> vec4<f32> {
-    let base_texel = straight(textureSample(base_texture, texture_sampler, fragment.uv), (draw.flags.y & 2u) != 0u);
-    let normal_texel = straight(textureSample(normal_texture, texture_sampler, fragment.uv), (draw.flags.y & 8u) != 0u);
-    let occlusion_texel = straight(textureSample(occlusion_texture, texture_sampler, fragment.uv), (draw.flags.y & 32u) != 0u);
-    let detail_texel = straight(textureSample(detail_texture, texture_sampler, detail_uv(fragment)), (draw.flags.y & 128u) != 0u);
+    let base_texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
+    let normal_texel = straight(textureSampleBias(normal_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 8u) != 0u);
+    let occlusion_texel = straight(textureSampleBias(occlusion_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 32u) != 0u);
+    let detail_texel = straight(textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w), (draw.flags.y & 128u) != 0u);
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);

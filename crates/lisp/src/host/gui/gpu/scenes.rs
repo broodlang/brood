@@ -388,7 +388,10 @@ fn mesh_ring(mesh: &Mesh) -> Option<MeshRing> {
 
 /// What one scene renders into, at one size.
 pub(super) struct SceneTarget {
+    /// The size it is drawn at: its picture's, but under `:temporal {:scale s}` (ADR-901).
     size: (u32, u32),
+    /// Its picture's size: of `picture`, the seen light and what is made from it.
+    output: (u32, u32),
     /// Its light, multisampled (ADR-859), kept for the finish pass to read sample by sample.
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -2400,17 +2403,18 @@ impl MeshGpu {
         device: &wgpu::Device,
         index: usize,
         size: (u32, u32),
+        output: (u32, u32),
         tex_layout: &wgpu::BindGroupLayout,
         smooth: &wgpu::Sampler,
     ) {
         if self
             .targets
             .get(index)
-            .is_some_and(|target| target.size == size)
+            .is_some_and(|target| target.size == size && target.output == output)
         {
             return;
         }
-        let texture = |label: &str, format, samples, usage| {
+        let texture = |label: &str, format, samples, usage, size: (u32, u32)| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -2435,6 +2439,7 @@ impl MeshGpu {
             LIGHT_FORMAT,
             self.samples,
             attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            size,
         );
         // (readable: the fibres' passes take its nearest sample, ADR-813)
         let depth = texture(
@@ -2442,12 +2447,15 @@ impl MeshGpu {
             DEPTH_FORMAT,
             self.samples,
             attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            size,
         );
+        // (at the picture's size, drawn smaller or not, ADR-901)
         let picture = texture(
             "scene picture",
             super::finish::PICTURE_FORMAT,
             1,
             attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+            output,
         );
         let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene picture"),
@@ -2465,6 +2473,7 @@ impl MeshGpu {
         });
         let target = SceneTarget {
             size,
+            output,
             color,
             depth,
             picture,
@@ -2648,6 +2657,17 @@ impl MeshGpu {
         smooth: &wgpu::Sampler,
         round: u32,
     ) {
+        // each scene's picture's size, and the scene as it is drawn: under `:temporal {:scale s}`
+        // (ADR-901), in a frame that resolves it over time, its width and height s of the
+        // picture's, so every pass tied to the picture (the camera's depth view and what reads it,
+        // the colour pass, the fibres, the skin's scattering, the fog's froxels) runs at that size
+        // and the resolve rebuilds the picture's own (`temporal::TemporalPasses::encode`)
+        let outputs: Vec<(u32, u32)> = scenes.iter().map(|scene| scene.pixel_size()).collect();
+        let drawn_scenes: Vec<std::sync::Arc<Scene>> = scenes
+            .iter()
+            .map(|scene| drawn_smaller(scene, round))
+            .collect();
+        let scenes = &drawn_scenes[..];
         // every scene's uniform, every draw's, every palette: one buffer each, offsets apart
         let mut scene_bytes = Vec::new();
         let mut draw_bytes = Vec::new();
@@ -2688,19 +2708,25 @@ impl MeshGpu {
             let kept = self
                 .targets
                 .get(scene_index)
-                .filter(|target| target.size == scene.pixel_size())
+                .filter(|target| {
+                    target.size == scene.pixel_size() && target.output == outputs[scene_index]
+                })
                 .and_then(|target| target.temporal.as_ref())
                 .filter(|_| temporal_now);
             let last = kept.and_then(|temporal| temporal.drawn.as_ref());
             let motion = temporal_now.then(|| {
                 let frame = kept.map_or(0, |temporal| temporal.frame);
-                let (step, turn) = super::temporal::jitter(frame);
+                // (drawn smaller, over more phases, ADR-901)
+                let phases =
+                    super::temporal::jitter_phases(drawn_scale(scene, outputs[scene_index]));
+                let (step, turn) = super::temporal::jitter(frame, phases);
                 super::temporal::SceneMotion {
                     previous_view_proj: last.map_or(scene.view_proj, |drawn| drawn.view_proj),
                     previous_eye: last.map_or(scene.eye, |drawn| drawn.eye),
                     step,
                     turn,
                     occlusion_turns: super::temporal::occlusion_turns(frame),
+                    texture_bias: drawn_scale(scene, outputs[scene_index]).log2(),
                 }
             });
             let world = scene.draws.iter().fold(None, |bounds, draw| {
@@ -2748,7 +2774,9 @@ impl MeshGpu {
             let reflected = self
                 .targets
                 .get(scene_index)
-                .filter(|target| target.size == scene.pixel_size())
+                .filter(|target| {
+                    target.size == scene.pixel_size() && target.output == outputs[scene_index]
+                })
                 .and_then(|target| target.ssr.as_ref())
                 .and_then(|ssr| ssr.held.get());
             scene_bytes.extend(scene_uniform(
@@ -3249,7 +3277,14 @@ impl MeshGpu {
             queue.write_buffer(&self.palette_buffer, 0, &palette_bytes);
         }
         for (index, scene) in scenes.iter().enumerate() {
-            self.target(device, index, scene.pixel_size(), tex_layout, smooth);
+            self.target(
+                device,
+                index,
+                scene.pixel_size(),
+                outputs[index],
+                tex_layout,
+                smooth,
+            );
             let shadows = &shadow_plans[index];
             self.shadow_target(device, index, shadows.arrays, shadows.views.len() as u32);
             // the casters' pyramid (ADR-837), at the casters' view's size while there is one
@@ -3344,8 +3379,10 @@ impl MeshGpu {
                 }
             }
             // its fibre buffers (ADR-813): only for a scene that draws `:fibres`, so a scene without
-            // hair costs nothing for them
+            // hair costs nothing for them (at the size it is drawn at; what the picture's size
+            // follows, `output`, the seen light and what reads it, ADR-901)
             let size = scene.pixel_size();
+            let output = outputs[index];
             let target = &mut self.targets[index];
             if plans[index].iter().any(|draw| draw.fibres) {
                 if target
@@ -3397,11 +3434,12 @@ impl MeshGpu {
                 || scene.ssr.is_some()
                 || scene.ssgi.is_some()
             {
+                // (at the picture's size: drawn smaller, the resolve rebuilds it there, ADR-901)
                 if target.seen.is_none() {
                     target.seen = Some(super::finish::light_texture(
                         device,
                         "scene seen light",
-                        size,
+                        output,
                         1,
                     ));
                 }
@@ -3414,7 +3452,7 @@ impl MeshGpu {
                     target.summed = Some(super::finish::light_texture(
                         device,
                         "accumulated still's sum",
-                        size,
+                        output,
                         1,
                     ));
                 }
@@ -3458,8 +3496,9 @@ impl MeshGpu {
             if (scene.ssr.is_some() || scene.ssgi.is_some())
                 && shadow_plans[index].occlusion.is_some()
             {
-                if target.ssr.as_ref().is_none_or(|ssr| ssr.size != size) {
-                    target.ssr = Some(super::ssr::SsrTarget::new(device, size));
+                // (the seen light's size, the picture's, ADR-901)
+                if target.ssr.as_ref().is_none_or(|ssr| ssr.size != output) {
+                    target.ssr = Some(super::ssr::SsrTarget::new(device, output));
                 }
                 if self.ssr_pipelines.is_none() {
                     self.ssr_pipelines = Some(super::ssr::SsrPipelines::new(device));
@@ -3493,11 +3532,12 @@ impl MeshGpu {
                     if target
                         .temporal
                         .as_ref()
-                        .is_none_or(|temporal| temporal.size != size)
+                        .is_none_or(|temporal| temporal.size != size || temporal.output != output)
                     {
                         target.temporal = Some(super::temporal::TemporalTarget::new(
                             device,
                             size,
+                            output,
                             self.samples,
                         ));
                     }
@@ -3558,23 +3598,31 @@ impl MeshGpu {
             }
             match (&target.seen, scene.local_exposure) {
                 (Some(seen), Some(_)) => {
-                    if target.local.as_ref().is_none_or(|local| local.size != size) {
+                    if target
+                        .local
+                        .as_ref()
+                        .is_none_or(|local| local.size != output)
+                    {
                         let passes = self
                             .local_passes
                             .get_or_insert_with(|| LocalExposurePasses::new(device));
-                        target.local = Some(LocalExposureTarget::new(device, passes, size, seen));
+                        target.local = Some(LocalExposureTarget::new(device, passes, output, seen));
                     }
                 }
                 _ => target.local = None,
             }
             match (&target.seen, scene.bloom) {
                 (Some(seen), Some(_)) => {
-                    if target.bloom.as_ref().is_none_or(|bloom| bloom.size != size) {
+                    if target
+                        .bloom
+                        .as_ref()
+                        .is_none_or(|bloom| bloom.size != output)
+                    {
                         let passes = self
                             .bloom_passes
                             .get_or_insert_with(|| super::bloom::BloomPasses::new(device));
                         target.bloom =
-                            Some(super::bloom::BloomTarget::new(device, passes, size, seen));
+                            Some(super::bloom::BloomTarget::new(device, passes, output, seen));
                     }
                 }
                 _ => target.bloom = None,
@@ -5105,9 +5153,15 @@ impl MeshGpu {
                 queue.write_buffer(
                     &temporal.seen_uniform,
                     0,
+                    // (z: drawn smaller, the samples at each pixel's centre alone, ADR-901)
                     &super::finish::uniform_bytes(
                         [0.0; 4],
-                        [0.0, 0.0, 0.0, if scattered.is_some() { 1.0 } else { 0.0 }],
+                        [
+                            0.0,
+                            0.0,
+                            if temporal.upscaled() { 1.0 } else { 0.0 },
+                            if scattered.is_some() { 1.0 } else { 0.0 },
+                        ],
                     ),
                 );
                 self.finish.encode_seen(
@@ -5635,6 +5689,7 @@ pub(super) fn bare_scene() -> Scene {
         accumulate: 1,
         subsurface: false,
         temporal: false,
+        temporal_scale: 1.0,
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
@@ -5949,7 +6004,8 @@ fn scene_words(
             let eye = motion.previous_eye;
             floats(&mut words, &[eye[0], eye[1], eye[2], 1.0]);
             let shift = motion.shift();
-            floats(&mut words, &[shift[0], shift[1], 1.0, 0.0]);
+            // (w: the mip levels its textures are read finer by, drawn smaller, ADR-901)
+            floats(&mut words, &[shift[0], shift[1], 1.0, motion.texture_bias]);
         }
         None => words.extend_from_slice(&[0; 24]),
     }
@@ -6034,6 +6090,33 @@ pub(super) fn still_round(round: u32) -> ([f32; 2], f32) {
         // (the step Jimenez's noise is offset by a frame, wrapping every 64)
         5.588238 * (round % 64) as f32,
     )
+}
+
+/// `scene` as it is drawn in frame round `round` (ADR-901): under `:temporal {:scale s}`, in a
+/// frame that resolves it over time (no accumulated still's rounds), its width and height s of its
+/// picture's, rounded to whole pixels; else itself. Its camera is the picture's: the same view in
+/// fewer pixels.
+pub(super) fn drawn_smaller(scene: &std::sync::Arc<Scene>, round: u32) -> std::sync::Arc<Scene> {
+    let resolved = scene.temporal && scene.accumulate <= 1 && round == 0;
+    if !resolved || scene.temporal_scale >= 1.0 {
+        return scene.clone();
+    }
+    let (width, height) = scene.pixel_size();
+    let side = |extent: u32| (extent as f32 * scene.temporal_scale).round().max(1.0);
+    let mut drawn = Scene::clone(scene);
+    drawn.w = side(width);
+    drawn.h = side(height);
+    std::sync::Arc::new(drawn)
+}
+
+/// The scale a scene drawn as `drawn` is to its picture of `output` pixels (ADR-901): its
+/// `:temporal {:scale s}` where it is drawn smaller, else 1.
+pub(super) fn drawn_scale(drawn: &Scene, output: (u32, u32)) -> f32 {
+    if drawn.pixel_size() == output {
+        1.0
+    } else {
+        drawn.temporal_scale
+    }
 }
 
 /// `view_proj` with its picture moved by `step` pixels of a `size` picture: clip x and y shifted

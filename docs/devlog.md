@@ -3943,3 +3943,23 @@ exp(−σd) 0.405 (0.308 against 0.310 off-centre); a spot's cone in a dark room
 shadow 0, beside 0; +51 µs on the RTX 5060 at 1024². Ran: the new GPU test (sabotaged four ways), the shader and layout tests,
 the parse, CI's renderer step (`--lib gui`), clippy on the lib with `gui-gpu`. Not run: the full
 suites (CI).
+
+2026-12-07. **Temporal upscaling (ADR-901).** `:temporal {:scale s}` (0.5 … 1; `true` is 1) draws
+the scene at s of its picture's width and height (the colour pass, the depth view, GTAO, SSR's
+march, SSGI, fibres, skin scattering, fog) and rebuilds the picture's own pixels over time in
+`fs_upscale` (`gpu/temporal.rs`), as TSR and FSR 2 do; the bloom, local exposure and finish run at
+the picture's size after it. The jitter takes 8 / s² Halton points; the drawn picture's seen light
+keeps each quarter of a pixel as a sample at its place; the guess weighs the 3 × 3's 36 quarters by
+a narrow Gaussian of their distance in picture pixels, the sureness by Lanczos 2's main lobe; the
+history (dilated motion over every sample, Catmull-Rom at the picture's size) is clipped by that
+sureness and mixed by sureness gathered (at most 10); a disocclusion empties it; where no surface is
+drawn round a pixel it is held within the 3 × 3's extremes. Textures read log2 s mips finer.
+Finished from an interrupted session: its moving-card test at ½ was red (a ghost of 192 behind the
+card, no surface to test on the background and the motion read from one sample); fixed by the
+background's clamp, the motion searched in every sample and the history's distance the nearest
+sample's. At ½ a still settles 0.87 levels / 31.9 dB from full size (stretched 26.0 dB), a line one
+picture pixel wide keeps 0.86 of its peak at least; colour pass 2692 → 1245 → 726 µs at 1 / ⅔ / ½ on
+the RTX 5060 at 900 × 1000 with GTAO and SSR. Not in the path tracer. Ran: the three upscale GPU
+tests and the ghost test at ½ (sabotaged five ways), the parse and jitter tests, CI's renderer step
+(`--lib gui`), clippy on the lib with `gui-gpu`, the statics test, `make check-desktop`. Not run:
+the full suites (CI).

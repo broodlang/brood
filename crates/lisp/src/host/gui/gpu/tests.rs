@@ -1928,9 +1928,9 @@ fn a_stretched_knits_cover_rides_in_the_clamp_slots() {
     assert_eq!(read(368), 0.0, "a knit keeps to no clamp planes");
     assert!(MESH_SRC.contains("alpha = alpha * knit_alpha(fragment);"));
     assert!(MESH_SRC.contains("return 1.0 - pow(1.0 - cover, max(knit.y, 1.0));"));
-    assert!(
-        MESH_SRC.contains("textureSample(detail_texture, texture_sampler, detail_uv(fragment))")
-    );
+    assert!(MESH_SRC.contains(
+        "textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w)"
+    ));
 }
 
 #[test]
@@ -2188,6 +2188,7 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         step: [0.25, 0.125],
         turn: 7.0,
         occlusion_turns: [0.0, 0.0],
+        texture_bias: -1.0,
     };
     let words = scenes::scene_words_for_tests(&scene, Some(&motion));
     let last: Vec<f32> = words[temporal_end - 24..temporal_end]
@@ -2196,7 +2197,8 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         .collect();
     assert_eq!(last[..16], [2.0; 16]);
     assert_eq!(last[16..20], [1.0, 2.0, 3.0, 1.0]);
-    assert_eq!(last[20..24], [0.25, -0.125, 1.0, 0.0]);
+    // (and the mip levels its textures are read finer by, drawn smaller, ADR-901)
+    assert_eq!(last[20..24], [0.25, -0.125, 1.0, -1.0]);
     let still = scenes::scene_words_for_tests(&scene, None);
     assert!(
         still[temporal_end - 24..temporal_end]

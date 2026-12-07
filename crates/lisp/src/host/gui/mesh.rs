@@ -2449,6 +2449,10 @@ pub struct Scene {
     /// was there, by each surface's motion; edges, hair and the shadows' grain settle over about
     /// ten frames. The GPU painter's alone.
     pub temporal: bool,
+    /// The share of its picture's width and height it is drawn at while `temporal` resolves it
+    /// (`:temporal {:scale s}`, ADR-901): 0.5 … 1, 1 by default. Under 1 every pass tied to the
+    /// picture runs at that size and the resolve rebuilds the whole picture from it over time.
+    pub temporal_scale: f32,
     /// What the rect shows where no mesh is: straight RGBA 0 … 1, transparent by default.
     pub background: [f32; 4],
     /// Joint matrices (column-major, 16 floats each), one list per skeleton.
@@ -7397,6 +7401,7 @@ mod tests {
             accumulate: 1,
             subsurface: false,
             temporal: false,
+            temporal_scale: 1.0,
             ambient_occlusion: None,
             gtao: None,
             contact_shadows: None,
