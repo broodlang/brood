@@ -1,13 +1,15 @@
-//! A morphed `[:scene …]` on the GPU against the CPU painter, on a real device with no window.
+//! `[:scene …]` ops drawn by the GPU painter on a real device with no window, each checked
+//! against what it should draw (the CPU painter draws no scene, ADR-909; a few against the path
+//! tracer, ADR-886).
 //!
 //! Morph targets are kept sparse and blended on the CPU into one offset a vertex, which the GPU
 //! target uploads each frame and its vertex shader reads (`mesh::add_morphs`); nothing in the
-//! pure tests creates the pipelines or binds that buffer, so this draws a triangle that ten
-//! targets (more than the old cap of eight) move across the picture, on both painters, and
-//! checks it landed where all ten put it. A pipeline whose layouts do not match the shader, or
-//! a bind group that does not match its layout, fails here as wgpu's validation error.
+//! pure tests creates the pipelines or binds that buffer, so the first draws a triangle that ten
+//! targets (more than the old cap of eight) move across the picture and checks it landed where
+//! all ten put it. A pipeline whose layouts do not match the shader, or a bind group that does
+//! not match its layout, fails here as wgpu's validation error.
 //!
-//! A machine without a GPU (CI) runs the CPU half, and says it skipped the GPU one.
+//! A machine without a hardware GPU (CI) skips them, and says so.
 
 use std::sync::Arc;
 
@@ -17,7 +19,7 @@ use crate::host::gui::Op;
 use crate::host::gui::gpu::{GpuWindow, hardware_adapters};
 use crate::host::gui::mesh::{
     AmbientOcclusion, Bloom, Draw, Gtao, Light, LocalExposure, Material, Mesh, MeshParts, Scene,
-    Shadow, Surface, rasterize,
+    Shadow, Surface,
 };
 
 const SIDE: u32 = 64;
@@ -58,9 +60,9 @@ fn scene() -> Scene {
         view_proj: identity,
         eye: [0.0, 0.0, -10.0],
         lights: vec![Light::directional([0.0, 0.0, 1.0], [1.0, 1.0, 1.0])],
-        sky: [0.1, 0.1, 0.1],
-        ground: [0.1, 0.1, 0.1],
-        ambient_sh: None,
+        // a dim uniform ambient (what `:sky [0.1 0.1 0.1] :ground [0.1 0.1 0.1]` drew before
+        // ADR-909)
+        ambient_sh: Some(uniform_ambient(0.1)),
         probes: None,
         environment: None,
         exposure: 1.0,
@@ -112,6 +114,47 @@ fn scene() -> Scene {
     }
 }
 
+/// `:ambient-sh` of a uniform surrounding radiance `level`: L00 alone, 2√π times it.
+fn uniform_ambient(level: f32) -> [[f32; 3]; 9] {
+    hemisphere_ambient(level, level)
+}
+
+/// `:ambient-sh` of the radiance `(sky + ground)/2 + ¾ (sky − ground) y`, whose irradiance is the
+/// ground blended to the sky by how far a surface faces up, `mix(ground, sky, ½ + ½ n_y)`: what
+/// the flat `:sky` and `:ground` lit by before ADR-909.
+fn hemisphere_ambient(sky: f32, ground: f32) -> [[f32; 3]; 9] {
+    let mut coefficients = [[0.0; 3]; 9];
+    coefficients[0] = [std::f32::consts::PI.sqrt() * (sky + ground); 3];
+    coefficients[1] = [0.75 * (sky - ground) / 0.488_603; 3];
+    coefficients
+}
+
+/// `scenes` drawn on `adapter` into `side`×`side` pictures over black, `meshes` uploaded under
+/// their handles: each picture's RGB bytes, or `None` where the adapter makes no offscreen window.
+fn gpu_frames(
+    adapter: &wgpu::Adapter,
+    side: u32,
+    meshes: &[(u32, &Arc<Mesh>)],
+    scenes: &[&Scene],
+) -> Option<Vec<Vec<u8>>> {
+    let mut gpu = GpuWindow::offscreen(adapter, side, side).ok()?;
+    for (handle, mesh) in meshes {
+        gpu.upload_mesh(*handle, mesh);
+    }
+    Some(
+        scenes
+            .iter()
+            .map(|scene| {
+                let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+                renderer.set_bg(Some([0, 0, 0]));
+                gpu.paint(&[Op::Scene(Arc::new((*scene).clone()))], &mut renderer)
+                    .expect("an offscreen frame is never skipped");
+                gpu.read_pixels()
+            })
+            .collect(),
+    )
+}
+
 /// Where the triangle was (x −0.5) and where its morphs put it (x +0.3), a quarter of the way
 /// up from the bottom: as `(column, row)` in the picture.
 const WAS: (u32, u32) = (16, 40);
@@ -122,19 +165,9 @@ fn red(pixels: &[u8], stride: usize, (column, row): (u32, u32)) -> u8 {
 }
 
 #[test]
-fn a_morphed_scene_draws_where_every_target_puts_it_on_both_painters() {
+fn a_morphed_scene_draws_where_every_target_puts_it_on_the_gpu() {
     let mesh = Arc::new(mesh());
     let scene = scene();
-    let (_, _, cpu) = rasterize(&scene, &|_| Some(mesh.clone()), &|_| None);
-    assert!(
-        red(&cpu, 4, IS) > 80,
-        "the CPU painter draws it where its morphs put it"
-    );
-    assert!(
-        red(&cpu, 4, WAS) < 30,
-        "the CPU painter leaves where it was"
-    );
-
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -286,12 +319,12 @@ fn square(height: f32, half: f32) -> Mesh {
 }
 
 #[test]
-fn a_soft_shadow_draws_on_the_gpu_as_on_the_cpu() {
-    soft_shadow_on_both_painters(Vec::new());
+fn a_soft_shadow_grades_its_edge_and_keeps_its_middle_dark_on_the_gpu() {
+    soft_shadow_on_the_gpu(Vec::new());
 }
 
 #[test]
-fn a_soft_shadow_from_the_smaller_map_array_draws_on_the_gpu_as_on_the_cpu() {
+fn a_soft_shadow_from_the_smaller_map_array_grades_its_edge_on_the_gpu() {
     // ADR-800: a dark light with a bigger map takes array 0, so the card's light's 1024 map is
     // kept and read in array 1
     let mut bigger = Light::directional([1.0, -1.0, 0.0], [0.0, 0.0, 0.0]);
@@ -299,11 +332,12 @@ fn a_soft_shadow_from_the_smaller_map_array_draws_on_the_gpu_as_on_the_cpu() {
         resolution: 2048,
         ..Shadow::default()
     });
-    soft_shadow_on_both_painters(vec![bigger]);
+    soft_shadow_on_the_gpu(vec![bigger]);
 }
 
-/// The soft shadow parity scene, with `more` lights after the one that casts it.
-fn soft_shadow_on_both_painters(more: Vec<Light>) {
+/// The soft shadow scene, with `more` lights after the one that casts it: dark in its middle,
+/// lighter toward its edge and lighter again past it, the open floor lit.
+fn soft_shadow_on_the_gpu(more: Vec<Light>) {
     // seen from above: a 1 m card a metre over an 8 m floor, lit at 45° toward −x, so its
     // shadow lies on x −1.5 … −0.5, its edges filtered over 0.3 m
     let side = 128u32;
@@ -341,23 +375,12 @@ fn soft_shadow_on_both_painters(more: Vec<Light>) {
         material: material.clone(),
     };
     scene.draws = vec![draw(1), draw(2)];
-    let meshes = |handle: u32| match handle {
-        1 => Some(floor.clone()),
-        2 => Some(card.clone()),
-        _ => None,
-    };
-    let (_, _, cpu) = rasterize(&scene, &meshes, &|_| None);
     let at = |x: f32| (((64.0 + 16.0 * x) as u32), 64u32);
     let red_at = |pixels: &[u8], stride: usize, x: f32| {
         let (column, row) = at(x);
         i32::from(pixels[(row * side + column) as usize * stride])
     };
     let points = [-1.0f32, -1.35, -1.65, 2.5];
-    let cpu_reds: Vec<i32> = points.iter().map(|x| red_at(&cpu, 4, *x)).collect();
-    assert!(
-        cpu_reds[0] + 40 < cpu_reds[3],
-        "the CPU painter's shadow is dark in its middle: {cpu_reds:?}"
-    );
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -378,14 +401,14 @@ fn soft_shadow_on_both_painters(more: Vec<Light>) {
             .expect("an offscreen frame is never skipped");
         let pixels = gpu.read_pixels();
         let gpu_reds: Vec<i32> = points.iter().map(|x| red_at(&pixels, 3, *x)).collect();
-        eprintln!("{name}: soft shadow reds cpu {cpu_reds:?} gpu {gpu_reds:?}");
-        // the same filter, turned by the same hash: within the grain of the two painters
-        if cpu_reds
-            .iter()
-            .zip(&gpu_reds)
-            .any(|(cpu, gpu)| (cpu - gpu).abs() > 20)
-        {
-            failures.push(format!("{name}: GPU {gpu_reds:?} against CPU {cpu_reds:?}"));
+        eprintln!("{name}: soft shadow reds {gpu_reds:?}");
+        // dark in its middle, graded toward its edge and past it (within the filter's grain)
+        let graded = gpu_reds.windows(2).all(|pair| pair[0] <= pair[1] + 3);
+        if gpu_reds[0] + 40 >= gpu_reds[3] || !graded {
+            failures.push(format!(
+                "{name}: the shadow's middle, inside and outside its edge, and the open floor \
+                 {gpu_reds:?}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -394,8 +417,8 @@ fn soft_shadow_on_both_painters(more: Vec<Light>) {
 #[test]
 fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
     // seen from above under a light: an unlit card 1 m over a grey floor shows its own colour
-    // toned, as the CPU painter draws it (a grey: the CPU's curve by channel and the GPU's by
-    // luminance agree on a grey, ADR-830), and the same with the light off; a distant plane (drawn round the eye at the far plane,
+    // toned (`mesh::display_tone`, ADR-830), and the same with the light off; a distant plane
+    // (drawn round the eye at the far plane,
     // ADR-856) shows its colour where nothing stands, and the floor wins over it though the plane
     // is nearer the eye
     let side = 128u32;
@@ -448,12 +471,6 @@ fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
         draw(1, grey.clone()),
         draw(3, unlit([0.0, 0.0, 0.9, 1.0], true)),
     ]);
-    let meshes = |handle: u32| match handle {
-        1 => Some(floor.clone()),
-        2 => Some(card.clone()),
-        3 => Some(plane.clone()),
-        _ => None,
-    };
     let middle = |pixels: &[u8], stride: usize| {
         let at = (64 * side + 64) as usize * stride;
         [
@@ -462,7 +479,9 @@ fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
             i32::from(pixels[at + 2]),
         ]
     };
-    let cpu_card = middle(&rasterize(&card_scene, &meshes, &|_| None).2, 4);
+    // its grey (a linear colour) as light, toned and encoded
+    let toned = crate::host::gui::mesh::display_tone([0.3 * scene.light_exposure(); 3]);
+    let expected = (crate::host::gui::mesh::linear_to_srgb(toned[0]) * 255.0).round() as i32;
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -497,15 +516,11 @@ fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
             ));
         }
         eprintln!(
-            "{name}: unlit card cpu {cpu_card:?} gpu {card:?}; distant sky {sky:?}, with the floor {floored:?}"
+            "{name}: unlit card {card:?} (toned {expected}); distant sky {sky:?}, with the floor {floored:?}"
         );
-        if card
-            .iter()
-            .zip(&cpu_card)
-            .any(|(gpu, cpu)| (gpu - cpu).abs() > 3)
-        {
+        if card.iter().any(|channel| (channel - expected).abs() > 3) {
             failures.push(format!(
-                "{name}: the unlit card {card:?} against the CPU's {cpu_card:?}"
+                "{name}: the unlit card {card:?}, its grey toned {expected}"
             ));
         }
         if !(sky[2] > 150 && sky[0] < 10) {
@@ -1018,9 +1033,9 @@ fn without_local_exposure_or_at_its_neutral_setting_a_scene_draws_as_before_on_t
 }
 
 #[test]
-fn a_blended_pane_reflects_whole_on_the_gpu_as_on_the_cpu() {
+fn a_blended_pane_reflects_whole_on_the_gpu() {
     // seen from above, no light but the sky: a black pane 1 m over a black floor, all it shows the
-    // sky reflected, the same at coverage 0.06 as at 1 (ADR-853), on the GPU as on the CPU
+    // sky reflected, the same at coverage 0.06 as at 1 (ADR-853)
     let side = 128u32;
     let floor = Arc::new(square(0.0, 4.0));
     let pane = Arc::new(square(1.0, 0.5));
@@ -1033,8 +1048,7 @@ fn a_blended_pane_reflects_whole_on_the_gpu_as_on_the_cpu() {
     ];
     scene.eye = [0.0, 10.0, 0.0];
     scene.lights = vec![];
-    scene.sky = [2.0, 2.0, 2.0];
-    scene.ground = [0.0, 0.0, 0.0];
+    scene.ambient_sh = Some(hemisphere_ambient(2.0, 0.0));
     let draw = |mesh: u32, material: Material| Draw {
         loose: None,
         mesh,
@@ -1064,18 +1078,8 @@ fn a_blended_pane_reflects_whole_on_the_gpu_as_on_the_cpu() {
         seen.draws = vec![draw(1, black.clone()), draw(2, glass(alpha))];
         seen
     };
-    let meshes = |handle: u32| match handle {
-        1 => Some(floor.clone()),
-        2 => Some(pane.clone()),
-        _ => None,
-    };
     let middle =
         |pixels: &[u8], stride: usize| i32::from(pixels[(64 * side + 64) as usize * stride]);
-    let cpu = [0.06f32, 1.0].map(|alpha| middle(&rasterize(&with(alpha), &meshes, &|_| None).2, 4));
-    assert!(
-        cpu[1] > 20 && (cpu[0] - cpu[1]).abs() <= 2,
-        "the CPU painter: {cpu:?}"
-    );
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -1097,18 +1101,16 @@ fn a_blended_pane_reflects_whole_on_the_gpu_as_on_the_cpu() {
                 .expect("an offscreen frame is never skipped");
             middle(&gpu.read_pixels(), 3)
         });
-        eprintln!(
-            "{name}: a blended pane's reflection, coverage 0.06 and 1: cpu {cpu:?} gpu {gpu_reds:?}"
-        );
-        if (gpu_reds[0] - gpu_reds[1]).abs() > 2 || (gpu_reds[1] - cpu[1]).abs() > 12 {
-            failures.push(format!("{name}: cpu {cpu:?} gpu {gpu_reds:?}"));
+        eprintln!("{name}: a blended pane's reflection, coverage 0.06 and 1: {gpu_reds:?}");
+        if gpu_reds[1] <= 20 || (gpu_reds[0] - gpu_reds[1]).abs() > 2 {
+            failures.push(format!("{name}: {gpu_reds:?}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
-fn ambient_occlusion_draws_on_the_gpu_as_on_the_cpu() {
+fn ambient_occlusion_darkens_the_floor_beside_a_low_card_on_the_gpu() {
     // seen from above, lit by its ambient alone: a 1 m card lying 10 cm over an 8 m floor, the
     // floor beside its edges darkened over 0.3 m, open floor untouched
     let side = 128u32;
@@ -1128,8 +1130,7 @@ fn ambient_occlusion_draws_on_the_gpu_as_on_the_cpu() {
     ];
     scene.eye = [0.0, 10.0, 0.0];
     scene.lights = vec![];
-    scene.sky = [0.5, 0.5, 0.5];
-    scene.ground = [0.5, 0.5, 0.5];
+    scene.ambient_sh = Some(uniform_ambient(0.5));
     scene.ambient_occlusion = Some(AmbientOcclusion {
         radius: 0.3,
         strength: 1.0,
@@ -1145,22 +1146,11 @@ fn ambient_occlusion_draws_on_the_gpu_as_on_the_cpu() {
         material: material.clone(),
     };
     scene.draws = vec![draw(1), draw(2)];
-    let meshes = |handle: u32| match handle {
-        1 => Some(floor.clone()),
-        2 => Some(card.clone()),
-        _ => None,
-    };
-    let (_, _, cpu) = rasterize(&scene, &meshes, &|_| None);
     let red_at = |pixels: &[u8], stride: usize, x: f32| {
         let (column, row) = ((64.0 + 16.0 * x) as u32, 64u32);
         i32::from(pixels[(row * side + column) as usize * stride])
     };
     let points = [-0.55f32, -0.75, 0.0, -2.5];
-    let cpu_reds: Vec<i32> = points.iter().map(|x| red_at(&cpu, 4, *x)).collect();
-    assert!(
-        cpu_reds[0] + 5 < cpu_reds[3],
-        "the CPU painter darkens the floor beside the card: {cpu_reds:?}"
-    );
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -1181,14 +1171,12 @@ fn ambient_occlusion_draws_on_the_gpu_as_on_the_cpu() {
             .expect("an offscreen frame is never skipped");
         let pixels = gpu.read_pixels();
         let gpu_reds: Vec<i32> = points.iter().map(|x| red_at(&pixels, 3, *x)).collect();
-        eprintln!("{name}: ambient occlusion reds cpu {cpu_reds:?} gpu {gpu_reds:?}");
-        // the same taps against the same depth view: within the two painters' rounding
-        if cpu_reds
-            .iter()
-            .zip(&gpu_reds)
-            .any(|(cpu, gpu)| (cpu - gpu).abs() > 12)
-        {
-            failures.push(format!("{name}: GPU {gpu_reds:?} against CPU {cpu_reds:?}"));
+        eprintln!("{name}: ambient occlusion reds {gpu_reds:?}");
+        // the floor beside the card darker than the open floor, less so further off
+        if gpu_reds[0] + 5 >= gpu_reds[3] || gpu_reds[0] > gpu_reds[1] + 2 {
+            failures.push(format!(
+                "{name}: beside the card, further off, its top and the open floor {gpu_reds:?}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -1219,12 +1207,10 @@ fn floor_beside_a_box(gtao: Option<Gtao>, lit: bool, points: &[f32]) -> Vec<(Str
     if lit {
         // a light straight down and no ambient: what the occlusion must leave alone
         scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [0.6, 0.6, 0.6])];
-        scene.sky = [0.0; 3];
-        scene.ground = [0.0; 3];
+        scene.ambient_sh = None;
     } else {
         scene.lights = vec![];
-        scene.sky = [0.6, 0.6, 0.6];
-        scene.ground = [0.6, 0.6, 0.6];
+        scene.ambient_sh = Some(uniform_ambient(0.6));
     }
     scene.gtao = gtao;
     let draw = |mesh: u32| Draw {
@@ -1331,10 +1317,10 @@ fn gtao_darkens_the_floor_toward_a_box_and_leaves_the_open_floor_and_the_light_a
 }
 
 #[test]
-fn hair_covers_and_shines_on_the_gpu_as_on_the_cpu() {
+fn hair_covers_and_shines_on_the_gpu() {
     // seen from above: a 1 m hair card over nothing, half covered (alpha at its cutoff) and
     // fully covered, lit and seen straight down, its strands running along z (UV v): what
-    // reaches the picture over black, both painters
+    // reaches the picture over black
     let side = 128u32;
     let card = Arc::new(square(0.0, 0.5));
     let mut scene = self::scene();
@@ -1363,29 +1349,18 @@ fn hair_covers_and_shines_on_the_gpu_as_on_the_cpu() {
             ..Material::default()
         },
     };
-    let meshes = |handle: u32| (handle == 1).then(|| card.clone());
-    let centre = ((64 * side + 64) * 4) as usize;
     // a byte as light, and whether `half` is half the light of `whole` (within 4 %): coverage
     // mixes light since ADR-859, so half covered over black is half the light, not half the byte
     let light = |byte: i32| crate::host::gui::mesh::srgb_to_linear(byte as f32 / 255.0);
     let halved = |half: i32, whole: i32| (light(half) * 2.0 / light(whole) - 1.0).abs() < 0.04;
-    let mut cases = Vec::new();
-    for opacity in [0.5f32, 1.0] {
-        scene.draws = vec![hair(opacity)];
-        let (_, _, cpu) = rasterize(&scene, &meshes, &|_| None);
-        // straight alpha over black, laid as the GPU frame lays a scene, in linear light
-        let red = (crate::host::gui::mesh::linear_to_srgb(
-            light(i32::from(cpu[centre])) * f32::from(cpu[centre + 3]) / 255.0,
-        ) * 255.0)
-            .round() as i32;
-        cases.push((opacity, scene.clone(), red));
-    }
-    assert!(
-        halved(cases[0].2, cases[1].2),
-        "half covered is half the light over black: {} against {}",
-        cases[0].2,
-        cases[1].2
-    );
+    let cases: Vec<(f32, Scene)> = [0.5f32, 1.0]
+        .into_iter()
+        .map(|opacity| {
+            let mut seen = scene.clone();
+            seen.draws = vec![hair(opacity)];
+            (opacity, seen)
+        })
+        .collect();
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -1396,7 +1371,7 @@ fn hair_covers_and_shines_on_the_gpu_as_on_the_cpu() {
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
         let mut gpu_reds = Vec::new();
-        for (opacity, scene, cpu_red) in &cases {
+        for (opacity, scene) in &cases {
             let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
                 continue;
             };
@@ -1407,13 +1382,10 @@ fn hair_covers_and_shines_on_the_gpu_as_on_the_cpu() {
                 .expect("an offscreen frame is never skipped");
             let pixels = gpu.read_pixels();
             let gpu_red = i32::from(pixels[((64 * side + 64) * 3) as usize]);
-            eprintln!("{name}: hair at opacity {opacity}: cpu {cpu_red} gpu {gpu_red}");
+            eprintln!("{name}: hair at opacity {opacity}: {gpu_red}");
             gpu_reds.push(gpu_red);
         }
-        // the GPU covers as the CPU does: half covered is half the light over black, and fully
-        // covered it is lit. (Not the CPU's value itself: the GPU's tone curve is on luminance
-        // since ADR-830, the frozen CPU painter's on each channel, so a bright saturated colour
-        // differs by design: 255 against 242 here)
+        // half covered is half the light over black, and fully covered it is lit
         if let [half, whole] = gpu_reds[..]
             && (!halved(half, whole) || whole < 128)
         {
@@ -1476,10 +1448,10 @@ fn a_scene_is_timed_on_the_gpu_a_few_frames_late() {
 }
 
 /// ADR-805: a soft slab facing the camera with a ball pressed 5 cm into it. Its skin is laid onto
-/// the ball (a bowl, facing into it) and rises in a ring round it, on both painters alike; the
-/// same slab unpressed (no contacts, or not `:deform`) is drawn as before.
+/// the ball (a bowl, facing into it) and rises in a ring round it; the same slab unpressed (no
+/// contacts, or not `:deform`) is drawn as before.
 #[test]
-fn a_ball_pressed_into_soft_skin_dents_it_alike_on_both_painters() {
+fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
     use crate::host::gui::mesh::Contact;
     let side = 96u32;
     // a 1 × 1 slab at z = 0.5 facing the camera (−z), 48 × 48 squares, all soft
@@ -1546,7 +1518,6 @@ fn a_ball_pressed_into_soft_skin_dents_it_alike_on_both_painters() {
         centre: [0.0, 0.0, 0.35],
         radius: 0.2,
     };
-    let meshes = |handle: u32| (handle == 1).then(|| slab.clone());
     let shoot = |deform: bool, contacts: Vec<Contact>| {
         let mut scene = scene.clone();
         scene.draws = vec![draw(deform)];
@@ -1558,23 +1529,16 @@ fn a_ball_pressed_into_soft_skin_dents_it_alike_on_both_painters() {
     pressed.contact_drags = vec![[0.02, 0.0, 0.0]];
     let plain = shoot(true, vec![]);
     let not_deformed = shoot(false, vec![ball]);
-    let (_, _, cpu_pressed) = rasterize(&pressed, &meshes, &|_| None);
-    let (_, _, cpu_plain) = rasterize(&plain, &meshes, &|_| None);
-    let (_, _, cpu_not) = rasterize(&not_deformed, &meshes, &|_| None);
-    let difference = |a: &[u8], b: &[u8], stride: usize| -> u64 {
-        a.chunks(stride)
-            .zip(b.chunks(stride))
+    // ADR-816: the same ball acting only where x > 0 (`:within`): its left half drawn as the
+    // unpressed slab
+    let mut half = pressed.clone();
+    half.contact_withins = vec![[1.0, 0.0, 0.0, 0.0]];
+    let difference = |a: &[u8], b: &[u8]| -> u64 {
+        a.chunks(3)
+            .zip(b.chunks(3))
             .map(|(x, y)| u64::from(x[0].abs_diff(y[0])))
             .sum()
     };
-    assert_eq!(
-        cpu_plain, cpu_not,
-        "the CPU painter: no contacts and no :deform draw the same"
-    );
-    assert!(
-        difference(&cpu_pressed, &cpu_plain, 4) > 500,
-        "the CPU painter dents the slab"
-    );
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -1585,7 +1549,7 @@ fn a_ball_pressed_into_soft_skin_dents_it_alike_on_both_painters() {
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
         let mut frames = Vec::new();
-        for scene in [&pressed, &plain, &not_deformed] {
+        for scene in [&pressed, &plain, &not_deformed, &half] {
             let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
                 continue;
             };
@@ -1596,75 +1560,38 @@ fn a_ball_pressed_into_soft_skin_dents_it_alike_on_both_painters() {
                 .expect("an offscreen frame is never skipped");
             frames.push(gpu.read_pixels());
         }
-        if frames.len() < 3 {
+        if frames.len() < 4 {
             continue;
         }
-        let dent = difference(&frames[0], &frames[1], 3);
-        let unchanged = difference(&frames[1], &frames[2], 3);
-        // the GPU's dent against the CPU's, pixel by pixel in red, over the whole picture
-        let cpu_red: Vec<u8> = cpu_pressed.chunks(4).map(|pixel| pixel[0]).collect();
-        let gpu_red: Vec<u8> = frames[0].chunks(3).map(|pixel| pixel[0]).collect();
-        let apart = cpu_red
-            .iter()
-            .zip(&gpu_red)
-            .filter(|(a, b)| a.abs_diff(**b) > 24)
+        let dent = difference(&frames[0], &frames[1]);
+        let unchanged = difference(&frames[1], &frames[2]);
+        // the far side of the `:within` unpressed, its near side pressed
+        let left_apart = (0..side as usize)
+            .flat_map(|row| (0..side as usize / 3).map(move |column| row * side as usize + column))
+            .filter(|at| frames[3][at * 3].abs_diff(frames[1][at * 3]) > 4)
             .count();
+        let near_dent = difference(&frames[3], &frames[1]);
         eprintln!(
-            "{name}: dent {dent}, unpressed apart {unchanged}, pixels apart from the CPU {apart} of {}",
-            gpu_red.len()
+            "{name}: dent {dent}, unpressed apart {unchanged}; within: far side {left_apart} \
+             pixels apart, near side dent {near_dent}"
         );
-        if dent < 500 || unchanged > 0 || apart > gpu_red.len() / 50 {
-            failures.push(format!("{name}: dent {dent}, unpressed apart {unchanged}, {apart} pixels apart from the CPU"));
-        }
-    }
-    // ADR-816: the same ball acting only where x > 0 (`:within`): its left half drawn as the
-    // unpressed slab, and both painters alike
-    let mut half = pressed.clone();
-    half.contact_withins = vec![[1.0, 0.0, 0.0, 0.0]];
-    let (_, _, cpu_half) = rasterize(&half, &meshes, &|_| None);
-    let left_apart = (0..side as usize)
-        .flat_map(|row| (0..side as usize / 3).map(move |column| row * side as usize + column))
-        .filter(|at| cpu_half[at * 4].abs_diff(cpu_plain[at * 4]) > 4)
-        .count();
-    assert!(
-        left_apart < 20,
-        "the far side unpressed: {left_apart} pixels apart"
-    );
-    assert!(
-        difference(&cpu_half, &cpu_plain, 4) > 100,
-        "the near side pressed"
-    );
-    for adapter in &adapters {
-        let info = adapter.get_info();
-        let name = format!("{} ({:?})", info.name, info.backend);
-        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
-            continue;
-        };
-        gpu.upload_mesh(1, &slab);
-        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
-        renderer.set_bg(Some([0, 0, 0]));
-        gpu.paint(&[Op::Scene(Arc::new(half.clone()))], &mut renderer)
-            .expect("an offscreen frame is never skipped");
-        let pixels = gpu.read_pixels();
-        let apart = (0..(side * side) as usize)
-            .filter(|at| pixels[at * 3].abs_diff(cpu_half[at * 4]) > 24)
-            .count();
-        eprintln!("{name}: within, pixels apart from the CPU {apart}");
-        if apart > (side * side / 50) as usize {
-            failures.push(format!("{name}: within, {apart} pixels apart from the CPU"));
+        if dent < 500 || unchanged > 0 || left_apart >= 20 || near_dent <= 100 {
+            failures.push(format!(
+                "{name}: dent {dent}, unpressed apart {unchanged}; within: far side \
+                 {left_apart} pixels apart, near side dent {near_dent}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// ADR-805/810: contacts past the sixteenth, alike on both painters. A soft slab with 21
-/// contacts: a ball pressing and dragging it at slot 4, and twenty far balls that press nothing,
-/// among them an `:only` at 17 and at 20 and a `:within` at 19. The CPU painter's skip mask was
-/// 16 bits until 1f94bcc89: slot 20's `:only` wrapped onto slot 4 and the slab was never
-/// pressed there. Drawn, the 21 must be the ball alone, on both painters (press and drag; not
-/// the contact shadows, the CPU painter being frozen at ADR-818).
+/// ADR-805/810: contacts past the sixteenth. A soft slab with 21 contacts: a ball pressing and
+/// dragging it at slot 4, and twenty far balls that press nothing, among them an `:only` at 17
+/// and at 20 and a `:within` at 19. A skip mask of 16 bits (the CPU painter's, until 1f94bcc89)
+/// wraps slot 20's `:only` onto slot 4, and the slab is never pressed there. Drawn, the 21 must
+/// be the ball alone.
 #[test]
-fn contacts_past_sixteen_press_and_drag_alike_on_both_painters() {
+fn contacts_past_sixteen_press_and_drag_on_the_gpu() {
     use crate::host::gui::mesh::Contact;
     let side = 96u32;
     let cells = 48usize;
@@ -1766,36 +1693,21 @@ fn contacts_past_sixteen_press_and_drag_alike_on_both_painters() {
         })
         .collect();
     let plain = scene.clone();
-    let meshes = |handle: u32| (handle == 1).then(|| slab.clone());
-    let (_, _, cpu_alone) = rasterize(&alone, &meshes, &|_| None);
-    let (_, _, cpu_many) = rasterize(&many, &meshes, &|_| None);
-    let (_, _, cpu_plain) = rasterize(&plain, &meshes, &|_| None);
-    let apart = |a: &[u8], a_stride: usize, b: &[u8], b_stride: usize| -> usize {
-        a.chunks(a_stride)
-            .zip(b.chunks(b_stride))
+    let apart = |a: &[u8], b: &[u8]| -> usize {
+        a.chunks(3)
+            .zip(b.chunks(3))
             .filter(|(x, y)| x[0].abs_diff(y[0]) > 24)
             .count()
     };
     // (red summed over the picture, as the ball's test measures a dent: a dent shades many pixels
     // a little)
-    let difference = |a: &[u8], a_stride: usize, b: &[u8], b_stride: usize| -> u64 {
-        a.chunks(a_stride)
-            .zip(b.chunks(b_stride))
+    let difference = |a: &[u8], b: &[u8]| -> u64 {
+        a.chunks(3)
+            .zip(b.chunks(3))
             .map(|(x, y)| u64::from(x[0].abs_diff(y[0])))
             .sum()
     };
     let pixels = (side * side) as usize;
-    let dent = difference(&cpu_alone, 4, &cpu_plain, 4);
-    let many_from_alone = difference(&cpu_many, 4, &cpu_alone, 4);
-    eprintln!("CPU: the ball's dent {dent}; the 21 from the ball alone {many_from_alone}");
-    assert!(
-        dent > 500,
-        "the ball alone dents the slab on the CPU painter ({dent})"
-    );
-    assert_eq!(
-        many_from_alone, 0,
-        "the CPU painter: the 21 contacts draw as the ball alone: slot 4 pressed and dragged past slot 16's :only and :within"
-    );
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -1805,23 +1717,21 @@ fn contacts_past_sixteen_press_and_drag_alike_on_both_painters() {
     for adapter in &adapters {
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
-        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+        let Some(frames) = gpu_frames(adapter, side, &[(1, &slab)], &[&alone, &many, &plain])
+        else {
             continue;
         };
-        gpu.upload_mesh(1, &slab);
-        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
-        renderer.set_bg(Some([0, 0, 0]));
-        gpu.paint(&[Op::Scene(Arc::new(many.clone()))], &mut renderer)
-            .expect("an offscreen frame is never skipped");
-        let gpu_many = gpu.read_pixels();
-        let from_cpu = apart(&gpu_many, 3, &cpu_many, 4);
-        let dented = difference(&gpu_many, 3, &cpu_plain, 4);
+        let dent = difference(&frames[0], &frames[2]);
+        let from_alone = apart(&frames[1], &frames[0]);
+        let dented = difference(&frames[1], &frames[2]);
         eprintln!(
-            "{name}: 21 contacts: {from_cpu} pixels apart from the CPU's of {pixels}, dented {dented} from the unpressed slab"
+            "{name}: the ball's dent {dent}; 21 contacts: {from_alone} pixels apart from the ball \
+             alone's of {pixels}, dented {dented} from the unpressed slab"
         );
-        if from_cpu > pixels / 50 || dented <= 500 {
+        if dent <= 500 || from_alone > pixels / 50 || dented <= 500 {
             failures.push(format!(
-                "{name}: 21 contacts: {from_cpu} pixels apart from the CPU, dented {dented} from unpressed"
+                "{name}: the ball's dent {dent}; 21 contacts: {from_alone} pixels apart from the \
+                 ball alone, dented {dented} from unpressed"
             ));
         }
     }
@@ -1830,10 +1740,10 @@ fn contacts_past_sixteen_press_and_drag_alike_on_both_painters() {
 
 /// ADR-812: a slab skinned to one joint, its left half bone (softness 0) and its right half soft
 /// (1), drawn `:loose` toward a lagging palette 10 cm above its own at amount 0.5: its right half
-/// is drawn 5 cm up and its left where it was, alike on both painters; without `:loose` (or at
-/// amount 0) it is drawn as its own palette puts it.
+/// is drawn 5 cm up and its left where it was; without `:loose` (or at amount 0) it is drawn as
+/// its own palette puts it.
 #[test]
-fn loose_flesh_follows_its_lagging_bones_alike_on_both_painters() {
+fn loose_flesh_follows_its_lagging_bones_on_the_gpu() {
     use crate::host::gui::mesh::Loose;
     let side = 96u32;
     let cells = 48usize;
@@ -1914,13 +1824,8 @@ fn loose_flesh_follows_its_lagging_bones_alike_on_both_painters() {
         palette: 1,
         amount: 0.0,
     }));
-    let meshes = |handle: u32| (handle == 1).then(|| slab.clone());
-    let (_, _, cpu_loose) = rasterize(&loose, &meshes, &|_| None);
-    let (_, _, cpu_plain) = rasterize(&plain, &meshes, &|_| None);
-    let (_, _, cpu_still) = rasterize(&still, &meshes, &|_| None);
-    assert_eq!(cpu_plain, cpu_still, "the CPU painter: amount 0 is no lag");
     // the left third of the picture (bone) unmoved, the right third moved
-    let third = |pixels: &[u8], stride: usize, right: bool| -> Vec<u8> {
+    let third = |pixels: &[u8], right: bool| -> Vec<u8> {
         (0..side as usize)
             .flat_map(|row| {
                 let columns = if right {
@@ -1928,21 +1833,17 @@ fn loose_flesh_follows_its_lagging_bones_alike_on_both_painters() {
                 } else {
                     0..side as usize / 3
                 };
-                columns.map(move |column| (row * side as usize + column) * stride)
+                columns.map(move |column| (row * side as usize + column) * 3)
             })
             .map(|at| pixels[at])
             .collect()
     };
-    assert_eq!(
-        third(&cpu_loose, 4, false),
-        third(&cpu_plain, 4, false),
-        "the CPU painter: bone stays where its bones are"
-    );
-    assert_ne!(
-        third(&cpu_loose, 4, true),
-        third(&cpu_plain, 4, true),
-        "the CPU painter: soft flesh goes toward the lagging bones"
-    );
+    let apart = |a: &[u8], b: &[u8]| {
+        a.iter()
+            .zip(b)
+            .filter(|(x, y)| x.abs_diff(**y) > 24)
+            .count()
+    };
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -1952,40 +1853,23 @@ fn loose_flesh_follows_its_lagging_bones_alike_on_both_painters() {
     for adapter in &adapters {
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
-        let mut frames = Vec::new();
-        for scene in [&loose, &plain, &still] {
-            let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
-                continue;
-            };
-            gpu.upload_mesh(1, &slab);
-            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
-            renderer.set_bg(Some([0, 0, 0]));
-            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
-                .expect("an offscreen frame is never skipped");
-            frames.push(gpu.read_pixels());
-        }
-        if frames.len() < 3 {
+        let Some(frames) = gpu_frames(adapter, side, &[(1, &slab)], &[&loose, &plain, &still])
+        else {
             continue;
-        }
-        let red = |pixels: &[u8], stride: usize| -> Vec<u8> {
-            pixels.chunks(stride).map(|pixel| pixel[0]).collect()
         };
-        let apart = |a: &[u8], b: &[u8]| {
-            a.iter()
-                .zip(b)
-                .filter(|(x, y)| x.abs_diff(**y) > 24)
-                .count()
-        };
-        let from_cpu = apart(&red(&frames[0], 3), &red(&cpu_loose, 4));
-        let moved = apart(&red(&frames[0], 3), &red(&frames[1], 3));
-        let still_apart = apart(&red(&frames[2], 3), &red(&frames[1], 3));
+        let bone_moved = apart(&third(&frames[0], false), &third(&frames[1], false));
+        let flesh_moved = apart(&third(&frames[0], true), &third(&frames[1], true));
+        let still_apart = apart(&frames[2], &frames[1]);
         eprintln!(
-            "{name}: moved {moved}, amount 0 apart {still_apart}, pixels apart from the CPU {from_cpu} of {}",
-            side * side
+            "{name}: bone moved {bone_moved}, soft flesh moved {flesh_moved}, amount 0 apart \
+             {still_apart}"
         );
-        if moved < 100 || still_apart > 0 || from_cpu > (side * side) as usize / 50 {
+        // (5 cm is about two rows of the picture: the soft third's top and bottom edges move,
+        // about 32 columns each)
+        if bone_moved > 0 || flesh_moved < 20 || still_apart > 0 {
             failures.push(format!(
-                "{name}: moved {moved}, amount 0 apart {still_apart}, {from_cpu} apart from the CPU"
+                "{name}: bone moved {bone_moved}, soft flesh moved {flesh_moved}, amount 0 apart \
+                 {still_apart}"
             ));
         }
     }
@@ -2092,10 +1976,9 @@ fn a_fibre_strand_covers_its_pixel_by_its_real_width() {
 
 /// ADR-813: a strand along z, seen from above, with glass at z = 1 facing back along it
 /// (`:clamp-planes`). Its part past the glass is laid onto it, so nothing of it is drawn beyond
-/// z = 1 and it is drawn as before short of it, alike on both painters (a plain `:strands`
-/// surface, which both draw the same way); without the plane it reaches z = 2.
+/// z = 1 and it is drawn as before short of it; without the plane it reaches z = 2.
 #[test]
-fn a_strand_is_laid_on_its_clamp_plane_alike_on_both_painters() {
+fn a_strand_is_laid_on_its_clamp_plane_on_the_gpu() {
     let side = 128u32;
     let strand = Arc::new(
         Mesh::from_parts(MeshParts {
@@ -2145,24 +2028,7 @@ fn a_strand_is_laid_on_its_clamp_plane_alike_on_both_painters() {
     // the glass: normal −z (the strand keeps to z < 1), −z · (0, 0, 1) = −1
     let clamped = shoot(vec![[0.0, 0.0, -1.0, -1.0]]);
     let free = shoot(vec![]);
-    let meshes = |handle: u32| (handle == 1).then(|| strand.clone());
-    let red = |pixels: &[u8], stride: usize, row: u32| {
-        i32::from(pixels[((row * side + 64) * stride as u32) as usize])
-    };
-    let (_, _, cpu_clamped) = rasterize(&clamped, &meshes, &|_| None);
-    let (_, _, cpu_free) = rasterize(&free, &meshes, &|_| None);
-    assert!(
-        red(&cpu_free, 4, 88) > 40,
-        "the CPU painter: the free strand reaches z = 1.5"
-    );
-    assert!(
-        red(&cpu_clamped, 4, 88) < 3,
-        "the CPU painter: nothing past the glass"
-    );
-    assert!(
-        red(&cpu_clamped, 4, 72) > 40,
-        "the CPU painter: the strand short of the glass"
-    );
+    let red = |pixels: &[u8], row: u32| i32::from(pixels[((row * side + 64) * 3) as usize]);
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -2172,32 +2038,21 @@ fn a_strand_is_laid_on_its_clamp_plane_alike_on_both_painters() {
     for adapter in &adapters {
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
-        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+        let Some(frames) = gpu_frames(adapter, side, &[(1, &strand)], &[&clamped, &free]) else {
             continue;
         };
-        gpu.upload_mesh(1, &strand);
-        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
-        renderer.set_bg(Some([0, 0, 0]));
-        gpu.paint(&[Op::Scene(Arc::new(clamped.clone()))], &mut renderer)
-            .expect("an offscreen frame is never skipped");
-        let pixels = gpu.read_pixels();
-        let apart = (0..side * side)
-            .filter(|at| pixels[(*at * 3) as usize].abs_diff(cpu_clamped[(*at * 4) as usize]) > 24)
-            .count();
-        eprintln!(
-            "{name}: past the glass {}, short of it {}, pixels apart from the CPU {apart} of {}",
-            red(&pixels, 3, 88),
-            red(&pixels, 3, 72),
-            side * side
+        let (past, short, free_past) = (
+            red(&frames[0], 88),
+            red(&frames[0], 72),
+            red(&frames[1], 88),
         );
-        if red(&pixels, 3, 88) >= 3
-            || red(&pixels, 3, 72) <= 40
-            || apart > (side * side / 100) as usize
-        {
+        eprintln!(
+            "{name}: past the glass {past}, short of it {short}, the free strand {free_past}"
+        );
+        if past >= 3 || short <= 40 || free_past <= 40 {
             failures.push(format!(
-                "{name}: past {} short {} apart {apart}",
-                red(&pixels, 3, 88),
-                red(&pixels, 3, 72)
+                "{name}: past the glass {past}, short of it {short}, the free strand there \
+                 {free_past}"
             ));
         }
     }
@@ -2205,10 +2060,10 @@ fn a_strand_is_laid_on_its_clamp_plane_alike_on_both_painters() {
 }
 
 /// ADR-814: a tube bent 90° at its joint, seen side on, its vertices turning about their centres
-/// of rotation: drawn alike on both painters, and fuller at the bend than the same tube with its
-/// joints' matrices blended (which collapses there).
+/// of rotation: fuller at the bend than the same tube with its joints' matrices blended (which
+/// collapses there).
 #[test]
-fn a_bent_tube_turns_about_its_centres_alike_on_both_painters() {
+fn a_bent_tube_turns_about_its_centres_on_the_gpu() {
     let side = 96u32;
     let (rings, sides) = (21usize, 16usize);
     let mut positions = Vec::new();
@@ -2293,22 +2148,6 @@ fn a_bent_tube_turns_about_its_centres_alike_on_both_painters() {
     }];
     let covered =
         |pixels: &[u8], stride: usize| pixels.chunks(stride).filter(|pixel| pixel[0] > 8).count();
-    let shoot_cpu = |mesh: &Arc<Mesh>| {
-        let mesh = mesh.clone();
-        let meshes = move |handle: u32| (handle == 1).then(|| mesh.clone());
-        rasterize(&scene, &meshes, &|_| None).2
-    };
-    let cpu_blended = shoot_cpu(&blended);
-    let cpu_turning = shoot_cpu(&turning);
-    eprintln!(
-        "CPU: covered blended {}, turning {}",
-        covered(&cpu_blended, 4),
-        covered(&cpu_turning, 4)
-    );
-    assert!(
-        covered(&cpu_turning, 4) > covered(&cpu_blended, 4) + 40,
-        "turning about its centres, the bend keeps its fullness"
-    );
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -2318,25 +2157,19 @@ fn a_bent_tube_turns_about_its_centres_alike_on_both_painters() {
     for adapter in &adapters {
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
-        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+        let (Some(blended), Some(turning)) = (
+            gpu_frames(adapter, side, &[(1, &blended)], &[&scene]),
+            gpu_frames(adapter, side, &[(1, &turning)], &[&scene]),
+        ) else {
             continue;
         };
-        gpu.upload_mesh(1, &turning);
-        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
-        renderer.set_bg(Some([0, 0, 0]));
-        gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
-            .expect("an offscreen frame is never skipped");
-        let pixels = gpu.read_pixels();
-        let apart = (0..(side * side) as usize)
-            .filter(|at| pixels[at * 3].abs_diff(cpu_turning[at * 4]) > 24)
-            .count();
-        eprintln!(
-            "{name}: covered {}, pixels apart from the CPU {apart} of {}",
-            covered(&pixels, 3),
-            side * side
-        );
-        if apart > (side * side / 50) as usize {
-            failures.push(format!("{name}: {apart} pixels apart from the CPU"));
+        let (blended, turning) = (covered(&blended[0], 3), covered(&turning[0], 3));
+        eprintln!("{name}: covered blended {blended}, turning {turning}");
+        // turning about its centres, the bend keeps its fullness
+        if turning <= blended + 40 {
+            failures.push(format!(
+                "{name}: covered turning {turning} against blended {blended}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -2344,10 +2177,10 @@ fn a_bent_tube_turns_about_its_centres_alike_on_both_painters() {
 
 /// ADR-817: a skin quad facing the camera, lit from the side, with a hand-made compress map
 /// tilted along +u, a flat stretch map and a mask marking zone one: at zone one's weight 1 the
-/// tilt turns its shading, alike on both painters; at weight 0 it is drawn as without wrinkles.
+/// tilt turns its shading; at weight 0 it is drawn as without wrinkles.
 #[test]
-fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
-    use crate::host::gui::mesh::{TextureRef, Wrinkles};
+fn wrinkles_turn_the_skins_normal_on_the_gpu() {
+    use crate::host::gui::mesh::Wrinkles;
     let side = 64u32;
     let positions = [
         -0.5f32, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5,
@@ -2415,43 +2248,16 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
         }];
         scene
     };
-    let meshes = |handle: u32| (handle == 1).then(|| quad.clone());
-    let textures = |handle: u32| -> Option<TextureRef<'_>> {
-        let rgba: &[u8] = match handle {
-            11 => &compress,
-            12 => &stretch,
-            13 => &first,
-            14 => &second,
-            15 => &hollow,
-            _ => return None,
-        };
-        Some(TextureRef {
-            w: 4,
-            h: 4,
-            rgba,
-            levels: &[],
-        })
-    };
     let folded = shoot(11, 1.0);
     let still = shoot(11, 0.0);
     // (under the sky alone: a fold's shade is occlusion, which a light's direct light does not take)
     let under_sky = |compress: u32, weight: f32| {
         let mut scene = shoot(compress, weight);
         scene.lights = vec![];
-        scene.sky = [0.6, 0.6, 0.6];
-        scene.ground = [0.6, 0.6, 0.6];
+        scene.ambient_sh = Some(uniform_ambient(0.6));
         scene
     };
     let (shaded, open, plain) = (under_sky(15, 1.0), under_sky(15, 0.0), under_sky(11, 0.0));
-    let (_, _, cpu_folded) = rasterize(&folded, &meshes, &textures);
-    let (_, _, cpu_still) = rasterize(&still, &meshes, &textures);
-    let centre = ((side / 2 * side + side / 2) * 4) as usize;
-    assert!(
-        cpu_folded[centre].abs_diff(cpu_still[centre]) > 8,
-        "the CPU painter: the wrinkle turns the light: {} against {}",
-        cpu_folded[centre],
-        cpu_still[centre]
-    );
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -2487,15 +2293,17 @@ fn wrinkles_turn_the_skins_normal_alike_on_both_painters() {
         }
         let at = ((side / 2 * side + side / 2) * 3) as usize;
         eprintln!(
-            "{name}: centre red folded {} still {}; CPU folded {} still {}",
-            frames[0][at], frames[1][at], cpu_folded[centre], cpu_still[centre]
+            "{name}: centre red folded {} still {}",
+            frames[0][at], frames[1][at]
         );
-        if frames[0][at].abs_diff(cpu_folded[centre]) > 6
-            || frames[1][at].abs_diff(cpu_still[centre]) > 6
-        {
-            failures.push(format!("{name}: GPU apart from the CPU at the centre"));
+        // the wrinkle turns the light
+        if frames[0][at].abs_diff(frames[1][at]) <= 8 {
+            failures.push(format!(
+                "{name}: the wrinkle does not turn the light: {} against {}",
+                frames[0][at], frames[1][at]
+            ));
         }
-        // the shade inside a fold (ADR-874, the GPU painter only): folded, the flat map's alpha
+        // the shade inside a fold (ADR-874): folded, the flat map's alpha
         // of a quarter closes the skin to the sky, darker by far and never black (the skin's own
         // colour bounces some back, ADR-831); at rest it is drawn as a map with no alpha
         eprintln!(
@@ -2662,8 +2470,7 @@ fn a_contact_shadow_darkens_what_lies_just_under_a_near_edge_on_the_gpu() {
     ];
     scene.eye = [0.0, 10.0, 0.0];
     scene.lights = vec![light];
-    scene.sky = [0.0, 0.0, 0.0];
-    scene.ground = [0.0, 0.0, 0.0];
+    scene.ambient_sh = None;
     let draw = |mesh: u32| Draw {
         loose: None,
         mesh,
@@ -2919,8 +2726,7 @@ fn a_see_through_draw_shows_what_is_behind_it_never_another_garment_on_the_gpu()
     ];
     scene.eye = [0.0, 10.0, 0.0];
     scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [1.0, 1.0, 1.0])];
-    scene.sky = [0.0, 0.0, 0.0];
-    scene.ground = [0.0, 0.0, 0.0];
+    scene.ambient_sh = None;
     let draw = |mesh: u32, color: [f32; 4], see_through: f32| Draw {
         loose: None,
         mesh,
@@ -3057,8 +2863,7 @@ fn one_term_of_the_shading_is_drawn_alone_on_the_gpu() {
     ];
     scene.eye = [0.0, 10.0, 0.0];
     scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [0.5, 0.5, 0.5])];
-    scene.sky = [0.0, 0.0, 0.0];
-    scene.ground = [0.0, 0.0, 0.0];
+    scene.ambient_sh = None;
     scene.draws = vec![Draw {
         loose: None,
         mesh: 1,
@@ -3200,8 +3005,7 @@ fn a_cloths_stretch_is_shown_live_red_where_drawn_wider_than_made_on_the_gpu() {
     ];
     scene.eye = [0.0, 10.0, 0.0];
     scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [1.0, 1.0, 1.0])];
-    scene.sky = [0.0, 0.0, 0.0];
-    scene.ground = [0.0, 0.0, 0.0];
+    scene.ambient_sh = None;
     let widened = |across: f32, along: f32, fitted: bool| {
         let mut scene = scene.clone();
         scene.draws = vec![Draw {
@@ -3337,8 +3141,7 @@ fn a_knit_lets_through_only_what_it_lies_on_on_the_gpu() {
     ];
     scene.eye = [0.0, 10.0, 0.0];
     scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [1.0, 1.0, 1.0])];
-    scene.sky = [0.0, 0.0, 0.0];
-    scene.ground = [0.0, 0.0, 0.0];
+    scene.ambient_sh = None;
     scene.ambient_occlusion = Some(AmbientOcclusion {
         radius: 0.01,
         strength: 0.0,
@@ -3762,14 +3565,14 @@ fn a_press_ring_rises_beside_the_dent_measured_along_the_skin_on_the_gpu() {
 }
 
 #[test]
-fn eight_influences_skin_on_the_gpu_as_on_the_cpu() {
+fn eight_influences_skin_on_the_gpu_as_the_path_tracer_poses_them() {
     // (the posed and displacement read-backs are one per process: tests that ask for them take turns)
     let _turn = READBACK_TURN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // ADR-845: a vertex on eight joints, its weights spread over both sets of four and turned about
     // its centre of rotation (ADR-814), posed by the GPU's compute passes (read back, ADR-841) as
-    // `skin_matrix` poses it on the CPU
+    // `skin_matrix` poses it for the path tracer (`mesh::pose_in_world`)
     use crate::host::gui::mesh::{JointRotations, joint_rotations, skin_matrix, transform};
     use crate::host::gui::scene_posed;
     let positions: Vec<f32> = vec![0.0, 0.0, 0.5, 0.1, 0.0, 0.5, 0.0, 0.1, 0.5];
@@ -3882,7 +3685,7 @@ fn eight_influences_skin_on_the_gpu_as_on_the_cpu() {
                 .fold(0.0f32, f32::max);
             if off > 1e-5 {
                 failures.push(format!(
-                    "{name}: vertex {index} at {have:?}, the CPU's {want:?}"
+                    "{name}: vertex {index} at {have:?}, `skin_matrix`'s {want:?}"
                 ));
             }
         }
@@ -3978,7 +3781,7 @@ fn drawn_on_every_gpu(
 }
 
 #[test]
-fn a_blend_and_an_edge_are_mixed_as_light_on_both_painters() {
+fn a_blend_and_an_edge_are_mixed_as_light_on_the_gpu() {
     // ADR-859. A half-covering black veil over a white plane lets half its light through: the
     // finish pass shows that light, not half the plane's displayed bytes (the encoded blend gave
     // about 116). A white card's edge through the middle of a pixel, over black, averages the
@@ -4003,26 +3806,11 @@ fn a_blend_and_an_edge_are_mixed_as_light_on_both_painters() {
         unlit_material([1.0, 1.0, 1.0, 1.0], false),
         1.0 / 16.0,
     )];
-    let meshes = |handle: u32| match handle {
-        1 => Some(plane.clone()),
-        2 => Some(card.clone()),
-        _ => None,
-    };
     let at = |pixels: &[u8], stride: usize, column: u32| {
         i32::from(pixels[(32 * side + column) as usize * stride])
     };
     let (white, half) = (shown_grey(1.0), shown_grey(0.5));
     assert!(white > 225 && half > 200, "{white} {half}");
-    // the CPU painter (its curve by channel: the same on a grey)
-    let cpu = [&bare, &veiled, &edged].map(|seen| rasterize(seen, &meshes, &|_| None).2);
-    let cpu_seen = [
-        at(&cpu[0], 4, 32),
-        at(&cpu[1], 4, 32),
-        at(&cpu[2], 4, 32),
-        at(&cpu[2], 4, 36),
-        at(&cpu[2], 4, 28),
-    ];
-    eprintln!("cpu: plane, veiled, card, its two halved edges {cpu_seen:?}");
     let mut failures = Vec::new();
     let mut judge = |name: &str, seen: [i32; 5]| {
         let wanted = [white, half, 255, 188, 188];
@@ -4034,7 +3822,6 @@ fn a_blend_and_an_edge_are_mixed_as_light_on_both_painters() {
             failures.push(format!("{name}: {seen:?}, wanted {wanted:?}"));
         }
     };
-    judge("cpu", cpu_seen);
     for (name, pictures) in drawn_on_every_gpu(
         side,
         &[(1, &plane), (2, &card)],
@@ -4064,8 +3851,7 @@ fn a_faint_reflection_over_a_bright_view_adds_its_light_on_the_gpu() {
     let plane = Arc::new(square(0.0, 4.0));
     let pane = Arc::new(square(1.0, 0.5));
     let mut base = from_above(side);
-    base.sky = [1.0, 1.0, 1.0];
-    base.ground = [0.0, 0.0, 0.0];
+    base.ambient_sh = Some(hemisphere_ambient(1.0, 0.0));
     base.exposure = 2.5;
     let glass = Material {
         surface: Surface::Blend,
@@ -4094,11 +3880,6 @@ fn a_faint_reflection_over_a_bright_view_adds_its_light_on_the_gpu() {
         let at = (32 * side + 32) as usize * stride;
         [0, 1, 2].map(|channel| i32::from(pixels[at + channel]))
     };
-    let meshes = |handle: u32| match handle {
-        1 => Some(plane.clone()),
-        2 => Some(pane.clone()),
-        _ => None,
-    };
     let mut failures = Vec::new();
     let mut judge = |name: &str, seen: [[i32; 3]; 3]| {
         let [reflected, bare, through] = seen;
@@ -4113,10 +3894,6 @@ fn a_faint_reflection_over_a_bright_view_adds_its_light_on_the_gpu() {
             failures.push(format!("{name}: {seen:?}"));
         }
     };
-    let cpu = scenes
-        .clone()
-        .map(|seen| middle(&rasterize(&seen, &meshes, &|_| None).2, 4));
-    judge("cpu", cpu);
     for (name, pictures) in drawn_on_every_gpu(side, &[(1, &plane), (2, &pane)], &scenes) {
         judge(
             &name,
@@ -4713,8 +4490,7 @@ fn a_skins_relief_shades_its_red_softest_and_its_blue_sharpest_on_the_gpu() {
     let mut scene = self::scene();
     scene.w = side as f32;
     scene.h = side as f32;
-    scene.sky = [0.0; 3];
-    scene.ground = [0.0; 3];
+    scene.ambient_sh = None;
     scene.lights = vec![Light::directional([0.7, 0.0, 0.7], [1.0, 1.0, 1.0])];
     let with = |scatter: f32, color: [f32; 4]| {
         let mut seen = scene.clone();
@@ -4779,8 +4555,7 @@ fn a_thin_skin_lets_red_light_through_from_behind_and_a_thick_one_none_on_the_gp
     let mut light = Light::directional([0.0, 1.0, 0.0], [3.0, 3.0, 3.0]);
     light.shadow = Some(Shadow::default());
     let mut scene = from_above(side);
-    scene.sky = [0.0; 3];
-    scene.ground = [0.0; 3];
+    scene.ambient_sh = None;
     scene.lights = vec![light];
     let skin = |surface: Surface| Material {
         surface,
@@ -4855,8 +4630,7 @@ fn a_point_under_a_blocker_the_sparse_search_steps_over_is_still_shaded_on_the_g
     scene.view_proj = [
         33.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -33.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
     ];
-    scene.sky = [0.0; 3];
-    scene.ground = [0.0; 3];
+    scene.ambient_sh = None;
     scene.lights = vec![light];
     let matte = Material {
         double_sided: true,
@@ -4922,8 +4696,7 @@ fn a_blocker_beside_the_lights_disc_does_not_widen_a_near_shadow_on_the_gpu() {
     open.view_proj = [
         33.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -33.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
     ];
-    open.sky = [0.0; 3];
-    open.ground = [0.0; 3];
+    open.ambient_sh = None;
     open.lights = vec![light];
     let matte = Material {
         double_sided: true,
@@ -4999,8 +4772,7 @@ fn a_pressed_skin_lays_its_detail_tile_at_its_true_size_as_an_unpressed_one_on_t
     let mut scene = self::scene();
     scene.w = side as f32;
     scene.h = side as f32;
-    scene.sky = [0.0; 3];
-    scene.ground = [0.0; 3];
+    scene.ambient_sh = None;
     scene.lights = vec![Light::directional([0.7, 0.0, 0.7], [1.0, 1.0, 1.0])];
     scene.contacts = vec![Contact::Sphere {
         centre: [0.0, 0.0, -10.0],
@@ -5915,8 +5687,7 @@ fn a_mirror_reflects_the_environment_where_it_lies_turned_by_its_rotation_on_the
     };
     let seen = |rotation: f32, eye: [f32; 3]| {
         let mut scene = from_above(side);
-        scene.sky = [0.0; 3];
-        scene.ground = [0.0; 3];
+        scene.ambient_sh = None;
         scene.eye = eye;
         scene.environment = Some(environment_of(64, rotation, patch));
         scene.draws = vec![flat_draw(1, mirror.clone(), 0.0)];
@@ -5991,8 +5762,7 @@ fn a_matte_surface_takes_the_environments_irradiance_through_its_rotation_on_the
         let environment = environment_of(64, rotation, light);
         let coefficients = environment_sh(&environment);
         let mut lit = from_above(side);
-        lit.sky = [0.0; 3];
-        lit.ground = [0.0; 3];
+        lit.ambient_sh = None;
         lit.environment = Some(environment);
         lit.draws = vec![flat_draw(1, matte.clone(), 0.0)];
         let mut harmonic = lit.clone();
@@ -6081,8 +5851,7 @@ fn the_environment_is_drawn_where_nothing_is_along_each_pixels_way_on_the_gpu() 
         let mut scene = from_above(side);
         scene.view_proj = looking_along_minus_z();
         scene.eye = [0.0, 0.0, 0.0];
-        scene.sky = [0.0; 3];
-        scene.ground = [0.0; 3];
+        scene.ambient_sh = None;
         scene.temporal = temporal;
         let mut environment = environment_of(64, rotation, light);
         environment.background = background;
@@ -6233,8 +6002,7 @@ fn a_far_curved_mirror_reads_the_environment_no_finer_than_its_pixels_and_a_near
     let sphere = Arc::new(unit_sphere(96, 192));
     let floor = Arc::new(square(-1.0, 4.0));
     let mut far = from_above(side);
-    far.sky = [0.0; 3];
-    far.ground = [0.0; 3];
+    far.ambient_sh = None;
     far.environment = Some(environment_of(64, 0.0, bands));
     far.draws = vec![flat_draw(1, mirror.clone(), 0.0)];
     let mut near = far.clone();
@@ -6311,8 +6079,7 @@ fn environment_cost_on_the_gpu() {
     let mut lit = from_above(side);
     lit.view_proj = looking_along_minus_z();
     lit.eye = [0.0, 0.0, 0.0];
-    lit.sky = [0.0; 3];
-    lit.ground = [0.0; 3];
+    lit.ambient_sh = None;
     lit.draws = (0..25)
         .map(|index| {
             let mut draw = flat_draw(1, glossy.clone(), 0.0);
@@ -6379,8 +6146,7 @@ fn floor_under_a_rect_light(side: u32, material: &Material, colour: f32) -> Scen
     let mut scene = from_above(side);
     scene.view_proj = looking_along_minus_z();
     scene.eye = [0.0, 0.0, 0.0];
-    scene.sky = [0.0; 3];
-    scene.ground = [0.0; 3];
+    scene.ambient_sh = None;
     let mut light = Light::spot(
         [0.0, -0.4, -2.5],
         [0.0, -1.0, 0.0],
@@ -6611,8 +6377,7 @@ fn a_small_far_shaped_light_lights_every_surface_as_its_point_does_on_the_gpu() 
     for (_, material) in &materials {
         for (_, light) in &lights {
             let mut scene = from_above(side);
-            scene.sky = [0.0; 3];
-            scene.ground = [0.0; 3];
+            scene.ambient_sh = None;
             scene.lights = vec![light.clone()];
             scene.draws = vec![flat_draw(1, material.clone(), 0.0)];
             scenes.push(scene);
@@ -6718,8 +6483,7 @@ fn floor_before_a_card(
     let mut scene = from_above(side);
     scene.view_proj = looking_down(30.0f32.to_radians());
     scene.eye = [0.0, 0.0, 0.0];
-    scene.sky = [0.0; 3];
-    scene.ground = [0.0; 3];
+    scene.ambient_sh = None;
     scene.environment = Some(environment_of(64, 0.0, |_| [0.25; 3]));
     scene.ssr = ssr;
     let floor = Material {
@@ -6911,8 +6675,7 @@ fn white_floor_before_a_red_card(
     let mut scene = from_above(side);
     scene.view_proj = looking_down(30.0f32.to_radians());
     scene.eye = [0.0, 0.0, 0.0];
-    scene.sky = [0.25; 3];
-    scene.ground = [0.25; 3];
+    scene.ambient_sh = Some(uniform_ambient(0.25));
     scene.ssgi = ssgi;
     let floor = Material {
         color: [0.75, 0.75, 0.75, 1.0],
@@ -7180,8 +6943,7 @@ fn long_floor(cascades: u32, turn: f32) -> (Scene, Vec<Arc<Mesh>>) {
         ..Shadow::default()
     });
     scene.lights = vec![sun];
-    scene.sky = [0.1; 3];
-    scene.ground = [0.1; 3];
+    scene.ambient_sh = Some(uniform_ambient(0.1));
     let material = Material {
         double_sided: true,
         specular: 0.0,
@@ -7425,8 +7187,7 @@ fn foggy_room(
     let mut scene = from_above(side);
     scene.view_proj = looking_along_minus_z();
     scene.eye = [0.0, 0.0, 0.0];
-    scene.sky = [ambient; 3];
-    scene.ground = [ambient; 3];
+    scene.ambient_sh = Some(uniform_ambient(ambient));
     scene.fog = fog;
     let wall_left = unlit_material([left, left, left, 1.0], false);
     let wall_right = Material {
@@ -8189,8 +7950,7 @@ fn lens_scene(
     scene.view_proj = lens_camera();
     scene.eye = [0.0; 3];
     scene.background = [0.0, 0.0, 0.0, 1.0];
-    scene.sky = [0.0; 3];
-    scene.ground = [0.0; 3];
+    scene.ambient_sh = None;
     scene.draws = draws
         .iter()
         .map(|(mesh, material)| flat_draw(*mesh, material.clone(), 0.0))

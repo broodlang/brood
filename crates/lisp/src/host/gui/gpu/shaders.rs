@@ -640,16 +640,11 @@ fn fs_particle(in: ParticleOut) -> @location(0) vec4<f32> {
 "#;
 
 /// The mesh shader (ADR-786, ADR-788, ADR-793, ADR-794): morph, skin and transform a vertex; shade a
-/// fragment with the fixed model `host::gui::mesh` writes for the CPU painter (`shade`, `tone`,
-/// `ambient`, `sh_irradiance`, `fresnel`, `specular_lobes`, `light_arrival`,
-/// `shadow_visibility`, `sample_shadow`, `soft_shadow`, `receiver_slope`, `bilinear_tap`,
-/// `stored_depth`, `pixel_noise`, `disc_tap`, `skin_diffuse`, `detail_tilt`, `detail_normal`,
-/// `detail_specular`, and ADR-795's `lobe_exponent`, `highlight_exponent`, `lobe_spread`,
-/// `pixel_span`, `sh_radiance`, `ambient_radiance`, `environment_brdf`, `specular_occlusion`,
-/// `horizon`, and ADR-796's `eye_frame` (in `vs_mesh`) and
-/// `eye_seen`) — keep the two in step, but for the shaped lights and the emitters, lit and
-/// reflected here by linearly transformed cosines (ADR-896) where the frozen CPU painter keeps
-/// ADR-795's box lobe (`overlap`, `emitter_coverage`). Writes
+/// fragment with the fixed shading model (the one painter that draws a scene, ADR-909;
+/// `host::gui::mesh` keeps the tables, plans and posing it reads, and the small functions its
+/// tests and the path tracer share: `sh_irradiance`, `environment_brdf`, `display_tone`, `skin_table`,
+/// `eye_frame`, `eye_seen`), shaped lights and emitters lit and reflected by linearly transformed
+/// cosines (ADR-896). Writes
 /// premultiplied linear light after `:exposure` (ADR-859), which the scene's finish pass moves by
 /// the local exposure (ADR-860), adds its bloom to, tones and encodes (`finish.rs`).
 /// `vs_shadow` / `fs_shadow` render a shadow map: the same posing, seen through the shadow
@@ -1056,8 +1051,6 @@ struct SceneU {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     lights: array<Light, 8>,
-    sky: vec4<f32>,
-    ground: vec4<f32>,
     params: vec4<f32>,          // exposure, light count, spare (ADR-800: each view's `map` has its side), ambient is SH (0 or 1)
     ambient_sh: array<vec4<f32>, 9>,    // L00, L1-1, L10, L11, L2-2, L2-1, L20, L21, L22 (rgb)
     shadows: array<ShadowView, 24>,
@@ -1263,7 +1256,7 @@ const RING_LIFT: f32 = 0.35;
 // The press's ring measured along the skin (ADR-849): a press marks its patch and the ring's height
 // and width there; passes over the skin's rings carry each point's distance along the skin from
 // the nearest pressed patch; a last pass lifts each vertex by the ring at that distance. Measured
-// straight to the contact (as it still is for a mesh with no rings, the CPU painter's way), the ring
+// straight to the contact (as it still is for a mesh with no rings), the ring
 // of a seat 2 cm deep reached ~20 cm and lifted both walls of the fold where her bottom meets the
 // backs of her thighs into each other (womanblend, 2026-11-28).
 // its width: `RING_WIDTH` plus this much a metre of the press's depth, by the skin's softness
@@ -1341,7 +1334,7 @@ fn contact_garment(slot: u32) -> bool {
     return contact_list.shapes[slot * 6u + 2u].w > 0.5;
 }
 
-// `mesh::GARMENT_MARGIN`: how far outside a garment contact the push-out net leaves a garment's
+// `GARMENT_MARGIN`: how far outside a garment contact the push-out net leaves a garment's
 // vertex, metres (ADR-839)
 const GARMENT_MARGIN: f32 = 0.0005;
 
@@ -2091,7 +2084,7 @@ fn surface_roughness() -> f32 {
 // a skin's flush map (ADR-876): four zones, each texel how much of a zone's flush it takes
 @group(3) @binding(17) var flush_map: texture_2d<f32>;
 
-// `mesh::wrinkle_tilt`: each zone's mask times its weight, summed apart for the compress map
+// `wrinkle_tilt`: each zone's mask times its weight, summed apart for the compress map
 // (weights above 0) and the stretch map (below), times each map's tilt
 fn wrinkle_tilt(compress: vec4<f32>, stretch: vec4<f32>, first: vec4<f32>, second: vec4<f32>) -> vec2<f32> {
     let low = draw.wrinkles[0];
@@ -2497,7 +2490,7 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
     return out;
 }
 
-// `mesh::strand_sample_step`: the coverage a strand's fragment at `world` needs at `sample`
+// `strand_sample_step`: the coverage a strand's fragment at `world` needs at `sample`
 // the samples a pixel the scene is drawn with: 8 where the adapter can, else 4 (ADR-799;
 // `scenes::scene_samples` sets it when the pipeline is made)
 override SAMPLES: u32 = 4u;
@@ -2513,9 +2506,9 @@ var<private> fibre_roughness_scale: f32 = 1.0;
 // are widened by, so a lobe narrower than the pixel's spread of tangents does not sparkle
 var<private> fibre_turn: f32 = 0.0;
 
-// a `:hair` surface's coverage step at `sample`, as `mesh::HAIR_COVERAGE_STEPS` holds them:
+// a `:hair` surface's coverage step at `sample`, as `HAIR_COVERAGE_STEPS` holds them:
 // eight, (k + 0.5) / 8 in an order that spreads them; with four samples the four of them that
-// cover a pixel's steps evenly, as the CPU's alternate halves average to
+// cover a pixel's steps evenly
 fn hair_step(sample: u32) -> f32 {
     var eight = array<f32, 8>(0.0625, 0.5625, 0.8125, 0.3125, 0.1875, 0.6875, 0.9375, 0.4375);
     var four = array<f32, 4>(0.125, 0.625, 0.875, 0.375);
@@ -2538,8 +2531,8 @@ struct StrandVertex {
     pixels: vec2<f32>,
 };
 
-// `mesh::strand_vertex`: a strand's point on its ribbon's side `uv.x`, the ribbon `widths`
-// (root, tip; `uv.y` 1 at the root) wide but never under a pixel, turned to face the camera
+// `strand_vertex`: a strand's point on its ribbon's side `uv.x`, the ribbon `widths` (root, tip;
+// `uv.y` 1 at the root) wide but never under a pixel, turned to face the camera
 const CLAMP_BAND: f32 = 0.008;
 const CLAMP_HOLD: f32 = 0.0005;
 
@@ -2597,7 +2590,7 @@ fn clamped_strand(centre_given: vec3<f32>, direction_given: vec3<f32>) -> Clampe
 
 fn strand_vertex(centre: vec3<f32>, direction: vec3<f32>, uv: vec2<f32>, widths: vec2<f32>) -> StrandVertex {
     let view = safe_normalize(scene.eye.xyz - centre);
-    // seen end-on it narrows, never under `mesh::STRAND_END_ON` of its width
+    // seen end-on it narrows, never under 0.3 of its width
     let along = dot(direction, view);
     let width = (widths.y + (widths.x - widths.y) * clamp(uv.y, 0.0, 1.0))
         * max(sqrt(max(1.0 - along * along, 0.0)), 0.3);
@@ -2632,7 +2625,7 @@ fn strand_vertex(centre: vec3<f32>, direction: vec3<f32>, uv: vec2<f32>, widths:
     return out;
 }
 
-// `vector` made unit length, or +z when it has none: the CPU's `normalize`, never NaN
+// `vector` made unit length, or +z when it has none, never NaN
 fn safe_normalize(vector: vec3<f32>) -> vec3<f32> {
     let length_squared = dot(vector, vector);
     if (length_squared > 1e-24) {
@@ -2657,8 +2650,7 @@ fn shininess(roughness: f32) -> f32 {
     return clamp(2.0 / (clamped * clamped * clamped * clamped) - 2.0, 1.0, 4096.0);
 }
 
-// the inverse square, held below a centimetre, windowed to nothing at the range: the CPU's
-// `distance_falloff`
+// the inverse square, held below a centimetre, windowed to nothing at the range
 fn distance_falloff(distance: f32, range: f32) -> f32 {
     let inverse_square = 1.0 / max(distance * distance, 1e-4);
     if (range > 0.0) {
@@ -2669,7 +2661,7 @@ fn distance_falloff(distance: f32, range: f32) -> f32 {
     return inverse_square;
 }
 
-// the CPU's `cone_falloff`, given the cosines of the half-angles
+// `cone_falloff`, given the cosines of the half-angles
 fn cone_falloff(cos_angle: f32, cos_inner: f32, cos_outer: f32) -> f32 {
     let amount = clamp((cos_angle - cos_outer) / max(cos_inner - cos_outer, 1e-4), 0.0, 1.0);
     return amount * amount * (3.0 - 2.0 * amount);
@@ -2680,7 +2672,7 @@ struct Arrival {
     amount: f32,
 };
 
-// the CPU's `light_arrival`
+// `light_arrival`
 fn light_arrival(light: Light, world: vec3<f32>) -> Arrival {
     if (light.shadow.x == 0u) {
         return Arrival(safe_normalize(-light.direction.xyz), 1.0);
@@ -2695,7 +2687,7 @@ fn light_arrival(light: Light, world: vec3<f32>) -> Arrival {
     return Arrival(to_light, amount);
 }
 
-// the CPU's `cube_face`: which of a point light's six views sees `offset` from it
+// `cube_face`: which of a point light's six views sees `offset` from it
 fn cube_face(offset: vec3<f32>) -> u32 {
     let magnitude = abs(offset);
     if (magnitude.x >= magnitude.y && magnitude.x >= magnitude.z) {
@@ -2707,7 +2699,7 @@ fn cube_face(offset: vec3<f32>) -> u32 {
     return select(5u, 4u, offset.z >= 0.0);
 }
 
-// the CPU's `project_raw`: where `point` falls in shadow view `view`'s map, as texels (a
+// `project_raw`: where `point` falls in shadow view `view`'s map, as texels (a
 // texel's centre at its index + 0.5) and clip depth, wherever it is; `inside` false only
 // behind the view
 struct Projected {
@@ -2725,7 +2717,7 @@ fn project_raw(view: ShadowView, point: vec3<f32>) -> Projected {
     return Projected(unit * view.info.y, clip.z / clip.w, true);
 }
 
-// the CPU's `project_into`: `inside` false outside the map or past its depth too
+// `project_into`: `inside` false outside the map or past its depth too
 fn project_into(view: ShadowView, point: vec3<f32>) -> Projected {
     var projected = project_raw(view, point);
     let side = view.info.y;
@@ -2753,7 +2745,7 @@ fn map_load(map: vec4<f32>, texel: vec2<i32>) -> f32 {
     return textureLoad(shadow_maps, texel, layer, 0);
 }
 
-// the CPU's `sample_shadow`: a 3×3 filter of bilinear taps is a 4×4 block of comparisons
+// `sample_shadow`: a 3×3 filter of bilinear taps is a 4×4 block of comparisons
 // weighted (1 − f, 1, 1, f) each way, gathered here 2×2 at a time
 fn shadow_sample(view_index: u32, point: vec3<f32>) -> f32 {
     let view = scene.shadows[view_index];
@@ -2787,7 +2779,7 @@ fn shadow_sample(view_index: u32, point: vec3<f32>) -> f32 {
     return lit / 9.0;
 }
 
-// the CPU's `stored_depth`: a texel of view `view_index`'s map, reads off its left or top edge
+// `stored_depth`: a texel of view `view_index`'s map, reads off its left or top edge
 // clamped to it, off its right or bottom edge reading the layer (cleared to the far plane) up
 // to its array's side
 fn stored_depth(view_index: u32, texel: vec2<f32>) -> f32 {
@@ -2796,7 +2788,7 @@ fn stored_depth(view_index: u32, texel: vec2<f32>) -> f32 {
     return map_load(map, vec2<i32>(clamped));
 }
 
-// the CPU's `bilinear_tap`: a receiver at `depth` compared with the four texels about `at`
+// `bilinear_tap`: a receiver at `depth` compared with the four texels about `at`
 // (texel centres at whole numbers here), weighted by nearness — one gather where they meet
 fn bilinear_tap(view_index: u32, at: vec2<f32>, depth: f32) -> f32 {
     let corner = floor(at);
@@ -2807,19 +2799,19 @@ fn bilinear_tap(view_index: u32, at: vec2<f32>, depth: f32) -> f32 {
     return mix(mix(gathered.w, gathered.z, fraction.x), mix(gathered.x, gathered.y, fraction.x), fraction.y);
 }
 
-// the CPU's `pixel_noise`: interleaved gradient noise at a pixel of the picture
+// `pixel_noise`: interleaved gradient noise at a pixel of the picture
 fn pixel_noise(pixel: vec2<f32>) -> f32 {
     return fract(52.982918 * fract(0.06711056 * pixel.x + 0.00583715 * pixel.y));
 }
 
-// the CPU's `disc_tap`: tap `index` of 32 on a golden-angle spiral over the unit disc, turned
+// `disc_tap`: tap `index` of 32 on a golden-angle spiral over the unit disc, turned
 fn disc_tap(index: u32, turn: f32) -> vec2<f32> {
     let radius = sqrt((f32(index) + 0.5) / 32.0);
     let angle = f32(index) * 2.399963 + turn;
     return radius * vec2<f32>(cos(angle), sin(angle));
 }
 
-// the CPU's `ShadowView::distance`: a clip depth back to a distance along the view's axis
+// `ShadowView::distance`: a clip depth back to a distance along the view's axis
 fn view_distance(view: ShadowView, perspective: bool, depth: f32) -> f32 {
     let near = view.info.z;
     let far = view.info.w;
@@ -2829,13 +2821,13 @@ fn view_distance(view: ShadowView, perspective: bool, depth: f32) -> f32 {
     return near + depth * (far - near);
 }
 
-// the CPU's `basis`: a right and an up square to the unit vector `forward`
+// `basis`: a right and an up square to the unit vector `forward`
 fn right_of(forward: vec3<f32>) -> vec3<f32> {
     let hint = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(forward.y) > 0.99);
     return safe_normalize(cross(forward, hint));
 }
 
-// the CPU's `receiver_slope`: how the receiver's plane changes depth a texel across the map
+// `receiver_slope`: how the receiver's plane changes depth a texel across the map
 fn receiver_slope(view: ShadowView, point: vec3<f32>, normal: vec3<f32>, to_light: vec3<f32>) -> vec2<f32> {
     let origin = project_raw(view, point);
     if (!origin.inside) {
@@ -2876,7 +2868,7 @@ fn light_cone(size: f32, perspective: bool, receiver: f32, blocker: f32, texel: 
     return across * 0.5 / max(texel, 1e-9);
 }
 
-// the CPU's `soft_shadow`: a disc of 32 bilinear taps, its radius `softness` texels, or with a
+// `soft_shadow`: a disc of 32 bilinear taps, its radius `softness` texels, or with a
 // light `size` the penumbra its blockers cast there (percentage-closer soft shadows), each tap
 // compared against the receiver's plane where it reads
 fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, softness_given: f32, turn: f32, slope: vec2<f32>) -> f32 {
@@ -2982,7 +2974,7 @@ fn cascade_pick(light: Light, world: vec3<f32>) -> CascadePick {
     return CascadePick(light.shadow.y + count - 1u, 1.0);
 }
 
-// the CPU's `shadow_visibility`: the receiver moved toward the light and along its surface's
+// `shadow_visibility`: the receiver moved toward the light and along its surface's
 // normal by the light's biases, in texels where it stands, then filtered 3×3 or soft; a
 // directional light with cascades (ADR-899) read from the one that holds the point, blended
 // toward the next in its band, each with its own texel's biases and filter widths, so a soft
@@ -3012,7 +3004,7 @@ fn shadow_visibility_in(light: Light, at: u32, world: vec3<f32>, surface_normal:
     let toward = light.cone.z * texel * (1.0 + slope);
     let along = light.cone.w * texel;
     let biased = world + surface_normal * along + to_light * toward;
-    // the CPU's `shadow_softness`: the softness in metres as texels where the receiver stands,
+    // `shadow_softness`: the softness in metres as texels where the receiver stands,
     // held to 1 … 32, or 32 for a light with a size and no softness
     var softness = 0.0;
     if (light.color.w > 0.0 && texel > 0.0) {
@@ -3027,7 +3019,7 @@ fn shadow_visibility_in(light: Light, at: u32, world: vec3<f32>, surface_normal:
     return shadow_sample(at, biased);
 }
 
-// `mesh::hair_shadow`: the light left for a hair at `world` after its way through the hair
+// `hair_shadow`: the light left for a hair at `world` after its way through the hair
 // before it: how far it lies behind the map's first surface, a mean of HAIR_SHADOW_TAPS (16)
 // taps of a disc HAIR_SHADOW_TEXELS (6) texels round it, absorbed at HAIR_ABSORPTION (40) a metre
 fn hair_shadow(light: Light, world: vec3<f32>, turn: f32) -> f32 {
@@ -3178,7 +3170,7 @@ fn hair_transmittance(light: Light, view_index: u32, world: vec3<f32>) -> f32 {
     return mix(through, hair_level_through(view_index, place, i32(lower) + 1, distance), between);
 }
 
-// `mesh::hair_light`: that light channel by channel, taking the hair's colour as it passes
+// `hair_light`: that light channel by channel, taking the hair's colour as it passes
 // (HAIR_TINT 0.45)
 fn hair_light(seen: f32, base: vec3<f32>) -> vec3<f32> {
     let most = max(max(base.r, base.g), max(base.b, 1e-3));
@@ -3186,7 +3178,7 @@ fn hair_light(seen: f32, base: vec3<f32>) -> vec3<f32> {
 }
 
 // the ambient light a fragment stands in: nine SH coefficients and whether it is SH at all (else
-// the scene's sky and ground), found once a fragment by `ambient_here` (ADR-861)
+// none, ADR-909), found once a fragment by `ambient_here` (ADR-861)
 struct AmbientLight {
     sh: array<vec4<f32>, 9>,
     harmonic: bool,
@@ -3335,7 +3327,7 @@ fn ambient_here(world: vec3<f32>, normal: vec3<f32>) -> AmbientLight {
     return out;
 }
 
-// the CPU's `sh_irradiance`: Ramamoorthi and Hanrahan's irradiance from nine coefficients, held
+// `sh_irradiance`: Ramamoorthi and Hanrahan's irradiance from nine coefficients, held
 // at 0, over π
 fn sh_irradiance(sh: array<vec4<f32>, 9>, normal: vec3<f32>) -> vec3<f32> {
     let c1 = 0.429043;
@@ -3354,7 +3346,7 @@ fn sh_irradiance(sh: array<vec4<f32>, 9>, normal: vec3<f32>) -> vec3<f32> {
     return max(irradiance, vec3<f32>(0.0)) / 3.14159265;
 }
 
-// the CPU's `ambient`, from the light the fragment stands in (`ambient_here`)
+// `ambient`, from the light the fragment stands in (`ambient_here`)
 fn ambient(here: AmbientLight, normal: vec3<f32>) -> vec3<f32> {
     if (here.environment) {
         // (the environment's coefficients are in its own frame, ADR-892)
@@ -3363,22 +3355,23 @@ fn ambient(here: AmbientLight, normal: vec3<f32>) -> vec3<f32> {
     if (here.harmonic) {
         return sh_irradiance(here.sh, normal);
     }
-    return mix(scene.ground.rgb, scene.sky.rgb, normal.y * 0.5 + 0.5);
+    // (no ambient light given: none, ADR-909)
+    return vec3<f32>(0.0);
 }
 
-// the CPU's `fresnel`: Schlick's, its grazing reflectance min(50 F0, 1)
+// `fresnel`: Schlick's, its grazing reflectance min(50 F0, 1)
 fn fresnel(f0: f32, view_dot_half: f32) -> f32 {
     let grazing = pow(1.0 - clamp(view_dot_half, 0.0, 1.0), 5.0);
     return f0 + (min(50.0 * f0, 1.0) - f0) * grazing;
 }
 
-// `mesh::lobe_exponent`: `shininess` with no ceiling of 4096, the roughness held to 0.04 … 1
+// `lobe_exponent`: `shininess` with no ceiling of 4096, the roughness held to 0.04 … 1
 fn lobe_exponent(roughness: f32) -> f32 {
     let clamped = clamp(roughness, 0.04, 1.0);
     return max(2.0 / (clamped * clamped * clamped * clamped) - 2.0, 1.0);
 }
 
-// `mesh::highlight_exponent`: past 4096 only as sharp as a pixel resolves where the
+// `highlight_exponent`: past 4096 only as sharp as a pixel resolves where the
 // reflection turns `turn` radians across half of one
 fn highlight_exponent(roughness: f32, turn: f32) -> f32 {
     let exponent = lobe_exponent(roughness);
@@ -3389,12 +3382,12 @@ fn highlight_exponent(roughness: f32, turn: f32) -> f32 {
     return min(exponent, max(resolved, 4096.0));
 }
 
-// `mesh::lobe_spread`: half the side of the box a lobe of solid angle 8π / (n + 8) is
+// `lobe_spread`: half the side of the box a lobe of solid angle 8π / (n + 8) is
 fn lobe_spread(exponent: f32, turn: f32) -> f32 {
     return max(sqrt(8.0 * 3.14159265 / (exponent + 8.0)) * 0.5, turn);
 }
 
-// `mesh::pixel_span`: the metres a picture pixel spans at `world`
+// `pixel_span`: the metres a picture pixel spans at `world`
 fn pixel_span(world: vec3<f32>, view: vec3<f32>) -> f32 {
     let across = right_of(view);
     let near = scene.view_proj * vec4<f32>(world, 1.0);
@@ -3415,7 +3408,7 @@ fn specular_lobe(roughness: f32, normal_dot_half: f32, turn: f32) -> f32 {
     return (exponent + 8.0) / 8.0 * pow(max(normal_dot_half, 0.0), exponent);
 }
 
-// the CPU's `specular_lobes`
+// `specular_lobes`
 fn specular_lobes(normal_dot_half: f32, turn: f32) -> f32 {
     let first = specular_lobe(surface_roughness() * draw.lobes.x, normal_dot_half, turn);
     if (draw.lobes.z >= 1.0) {
@@ -3424,7 +3417,7 @@ fn specular_lobes(normal_dot_half: f32, turn: f32) -> f32 {
     return draw.lobes.z * first + (1.0 - draw.lobes.z) * specular_lobe(surface_roughness() * draw.lobes.y, normal_dot_half, turn);
 }
 
-// `mesh::sh_radiance`: nine coefficients along `direction`, band l scaled by exp(−2 l² / n),
+// `sh_radiance`: nine coefficients along `direction`, band l scaled by exp(−2 l² / n),
 // held at 0
 fn sh_radiance(sh: array<vec4<f32>, 9>, direction: vec3<f32>, exponent: f32) -> vec3<f32> {
     let x = direction.x;
@@ -3440,7 +3433,7 @@ fn sh_radiance(sh: array<vec4<f32>, 9>, direction: vec3<f32>, exponent: f32) -> 
     return max(radiance, vec3<f32>(0.0));
 }
 
-// `mesh::ambient_radiance`, from the light the fragment stands in (`ambient_here`): where its
+// `ambient_radiance`, from the light the fragment stands in (`ambient_here`): where its
 // probes light it, the rough reflections show the room round it too; under the scene's
 // `:environment` the environment itself, prefiltered by the lobe's roughness (ADR-892) widened by
 // the pixel's footprint, the reflection turning `turn` across half of one (ADR-894): a sharp
@@ -3453,7 +3446,7 @@ fn ambient_radiance(here: AmbientLight, direction: vec3<f32>, exponent: f32, rou
     if (here.harmonic) {
         return sh_radiance(here.sh, direction, exponent);
     }
-    return mix(scene.ground.rgb, scene.sky.rgb, direction.y * exp(-2.0 / exponent) * 0.5 + 0.5);
+    return vec3<f32>(0.0);
 }
 
 // `mesh::environment_brdf`: Karis's EnvBRDFApprox, (scale, bias)
@@ -3461,18 +3454,18 @@ fn environment_brdf(roughness: f32, normal_dot_view: f32) -> vec2<f32> {
     let rough = clamp(roughness, 0.0, 1.0);
     let curve = vec4<f32>(1.0 - rough, 0.0425 - 0.0275 * rough, 1.04 - 0.572 * rough, 0.022 * rough - 0.04);
     let grazing = min(curve.x * curve.x, exp2(-9.28 * normal_dot_view)) * curve.x + curve.y;
-    // held to 0 … 1 together, as the CPU holds them
+    // held to 0 … 1 together, as `mesh::environment_brdf` holds them
     let scale = max(curve.z - 1.04 * grazing, 0.0);
     return vec2<f32>(scale, clamp(curve.w + 1.04 * grazing, 0.0, 1.0 - scale));
 }
 
-// `mesh::specular_occlusion`: Lagarde's
+// `specular_occlusion`: Lagarde's
 fn specular_occlusion(normal_dot_view: f32, occlusion: f32, roughness: f32) -> f32 {
     let power = exp2(-16.0 * clamp(roughness, 0.0, 1.0) - 1.0);
     return clamp(pow(max(normal_dot_view + occlusion, 0.0), power) - 1.0 + occlusion, 0.0, 1.0);
 }
 
-// `mesh::horizon`
+// `horizon`
 fn horizon(reflected: vec3<f32>, surface_normal: vec3<f32>) -> f32 {
     let above = clamp(1.0 + dot(reflected, surface_normal), 0.0, 1.0);
     return above * above;
@@ -3722,7 +3715,7 @@ fn area_light(slot: u32, to_light: vec3<f32>, world: vec3<f32>, diffuse_normal: 
     return AreaLight(vector / size, size * scale, lambert);
 }
 
-// `mesh::view_distance` (the CPU's name): how far along the camera's view a clip depth lies
+// `view_distance`: how far along the camera's view a clip depth lies
 fn camera_distance(view_proj: mat4x4<f32>, depth: f32) -> f32 {
     let depth_row = vec4<f32>(view_proj[0].z, view_proj[1].z, view_proj[2].z, view_proj[3].z);
     let w_row = vec4<f32>(view_proj[0].w, view_proj[1].w, view_proj[2].w, view_proj[3].w);
@@ -3739,7 +3732,7 @@ fn camera_distance(view_proj: mat4x4<f32>, depth: f32) -> f32 {
     return offset / gap;
 }
 
-// `mesh::occlusion_tap`: a golden-angle spiral over the hemisphere, as a share of the radius
+// `occlusion_tap`: a golden-angle spiral over the hemisphere, as a share of the radius
 fn occlusion_tap(index: u32) -> vec3<f32> {
     let share = (f32(index) + 0.5) / 16.0;
     let angle = f32(index) * 2.399963;
@@ -3748,7 +3741,7 @@ fn occlusion_tap(index: u32) -> vec3<f32> {
     return vec3<f32>(cos(angle) * across * reach, sin(angle) * across * reach, sqrt(1.0 - share) * reach);
 }
 
-// `mesh::ambient_occlusion`: how much of the ambient light reaches `world` past what the
+// `ambient_occlusion`: how much of the ambient light reaches `world` past what the
 // camera's depth view (scene.occlusion.z, one past its index; 0 without) holds round it
 // how much of what lies behind a knit on an opaque garment shows through it here (ADR-842): its
 // opened cover's open share (`knit_alpha`), only where the camera's view beneath the cloth
@@ -4296,13 +4289,13 @@ fn ssr_light_at(unit: vec2<f32>, level: f32) -> vec4<f32> {
     return mix(below, ssr_level(min(lower + 1u, u32(last)), unit), share);
 }
 
-// a `:hair` highlight (`mesh::shade`): across the strand shifted along the normal, sharpened
+// a `:hair` highlight (`shade`): across the strand shifted along the normal, sharpened
 fn hair_highlight(strand: vec3<f32>, normal: vec3<f32>, half_vector: vec3<f32>, shift: f32, sharpness: f32) -> f32 {
     let along = dot(safe_normalize(strand + normal * shift), half_vector);
     return pow(sqrt(max(1.0 - along * along, 0.0)), sharpness);
 }
 
-// `mesh::skin_diffuse`: the skin table read between its four nearest texels, 65 columns for
+// `skin_diffuse`: the skin table read between its four nearest texels, 65 columns for
 // the cosine to the light (−1 … 1), 32 rows by the square root of the curvature per millimetre
 const SKIN_TABLE_LAST = vec2<f32>(64.0, 31.0);
 
@@ -4352,19 +4345,19 @@ fn diffuse_ambient(here: AmbientLight, single: vec3<f32>) -> vec3<f32> {
 // `mesh::DETAIL_FLAT`: the byte 128, a detail texel that does not tilt
 const DETAIL_FLAT = 128.0 / 255.0;
 
-// `mesh::detail_tilt`
+// `detail_tilt`
 fn detail_tilt(texel: vec4<f32>) -> vec2<f32> {
     return (texel.rg - vec2<f32>(DETAIL_FLAT)) * 2.0;
 }
 
-// `mesh::detail_normal`: the partial-derivative blend, both z's multiplied through; not unit
+// `detail_normal`: the partial-derivative blend, both z's multiplied through; not unit
 // length
 fn detail_normal(surface: vec3<f32>, tilt: vec2<f32>, strength: f32) -> vec3<f32> {
     let upright = sqrt(max(1.0 - tilt.x * tilt.x - tilt.y * tilt.y, 0.0));
     return vec3<f32>(surface.xy * upright + tilt * strength * surface.z, surface.z * upright);
 }
 
-// `mesh::detail_specular`: how much of the specular and the rim a cavity leaves
+// `detail_specular`: how much of the specular and the rim a cavity leaves
 fn detail_specular(cavity: f32, amount: f32) -> f32 {
     return clamp(1.0 - amount * (1.0 - cavity), 0.0, 1.0);
 }
@@ -5031,7 +5024,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             scattered_here = diffuse;
             diffuse = diffuse + skin_through(light, world, surface_normal, light_way, hair_through) * area.amount;
         } else if (draw.flags.x == 0u || (draw.flags.x == 6u && under_cornea.w == 0.0)) {
-            // the CPU's: the light under the skin in place of Lambert's; toward the terminator
+            // the light under the skin in place of Lambert's; toward the terminator
             // what the scattering moved takes the light's shadow looked up just off the skin
             // (`mesh::SCATTER_LIFT`), clear of the body's own shadow there but not of a hand's or
             // an arm's (ADR-815: unshadowed, the red wrap shone in a cast shadow). Each colour at
@@ -5095,7 +5088,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         return out;
     }
     // the surroundings, reflected (ADR-795): a layer at a time, each a weight, a roughness and
-    // a reflectance at normal incidence — the material's lobes, then its coat (`mesh::shade`)
+    // a reflectance at normal incidence — the material's lobes, then its coat (`shade`)
     let facing_view = dot(normal, view);
     let normal_dot_view = clamp(facing_view, 0.0, 1.0);
     let reflected = 2.0 * facing_view * normal - view;
@@ -5256,7 +5249,7 @@ fn untone(displayed: vec3<f32>) -> vec3<f32> {
 }
 
 // the samples a `:hair` or `:strands` fragment covers (each a step of
-// `mesh::HAIR_COVERAGE_STEPS`: `hair_step`), from its texel's alpha: what `fs_mesh` writes
+// `HAIR_COVERAGE_STEPS`: `hair_step`), from its texel's alpha: what `fs_mesh` writes
 // as its sample mask and the hair's depth pass writes to depth (ADR-802)
 fn hair_mask(texel: vec4<f32>, fragment: VertexOut) -> u32 {
     var coverage = clamp((texel.a * draw.color.a - 0.5 * draw.material.w) / max(draw.material.w, 1e-6), 0.0, 1.0);
@@ -5267,8 +5260,8 @@ fn hair_mask(texel: vec4<f32>, fragment: VertexOut) -> u32 {
         }
     }
     // a strand thinner than a pixel covers only its share of one, at samples its own
-    // position picks, so overlapping strands add up (`mesh::strand_sample_step`)
-    // (a strand as wide as a pixel, a wisp, keeps the fixed steps above: `mesh::STRAND_WHOLE`)
+    // position picks, so overlapping strands add up (`strand_sample_step`)
+    // (a strand as wide as a pixel, a wisp, keeps the fixed steps above: `STRAND_WHOLE`)
     if (draw.flags.x == 5u && fragment.tangent.w < 0.999) {
         coverage = coverage * fragment.tangent.w;
         mask = 0u;
@@ -5366,9 +5359,9 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         arriving = arriving + light.color.rgb * (arrival.amount * visibility * fog_phase(dot(arrival.to_light, way), fog.medium.y));
     }
     // the ambient light's mean radiance: its SH's first coefficient (the probes' or the
-    // environment's where they light the point), else the sky's and the ground's halves
+    // environment's where they light the point), else none (ADR-909)
     let here = ambient_here(world, vec3<f32>(0.0, 1.0, 0.0));
-    var ambient_mean = (scene.sky.rgb + scene.ground.rgb) * 0.5;
+    var ambient_mean = vec3<f32>(0.0);
     if (here.harmonic) {
         ambient_mean = max(here.sh[0].rgb * 0.28209479, vec3<f32>(0.0));
     }
@@ -5443,7 +5436,7 @@ fn fogged(lit: vec3<f32>, air: vec4<f32>) -> vec3<f32> {
 struct MeshFragment {
     @location(0) color: vec4<f32>,
     // the samples it covers: all of them, but a `:hair` surface's coverage of its `SAMPLES`
-    // (each a step of `mesh::HAIR_COVERAGE_STEPS`: `hair_step`)
+    // (each a step of `HAIR_COVERAGE_STEPS`: `hair_step`)
     @builtin(sample_mask) mask: u32,
 };
 
@@ -5459,7 +5452,7 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     let base_texel = straight(textureSampleBias(base_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 2u) != 0u);
     let normal_texel = straight(textureSampleBias(normal_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 8u) != 0u);
     let occlusion_texel = straight(textureSampleBias(occlusion_texture, texture_sampler, fragment.uv, scene.temporal.w), (draw.flags.y & 32u) != 0u);
-    // the detail tile at its own repeats, so its mip level follows them (the CPU's `detail_lod`)
+    // the detail tile at its own repeats, so its mip level follows them
     let detail_texel = straight(textureSampleBias(detail_texture, texture_sampler, detail_uv(fragment), scene.temporal.w), (draw.flags.y & 128u) != 0u);
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     // a skin's regions (ADR-826, texture bit 2048): its roughness; its thickness, which scales the
@@ -5699,7 +5692,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // the shadow lookups move the receiver along the surface's own normal, not the normal map's
     let surface_normal = normal;
     // the normal map's normal, and the detail tile's laid over it (or over the bare surface)
-    // unless it is flat there: the CPU's `fill_triangle`
+    // unless it is flat there
     var local = vec3<f32>(0.0, 0.0, 1.0);
     var framed = (draw.flags.y & 4u) != 0u;
     if (framed) {
@@ -5712,7 +5705,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
             framed = true;
         }
     }
-    // her expression's wrinkles (ADR-817, the CPU's `fill_triangle`): the compress and stretch
+    // her expression's wrinkles (ADR-817): the compress and stretch
     // maps' tilts by the zones' masks and weights, laid over the rest
     var wrinkle = vec2<f32>(0.0);
     var fold_open = 1.0;
@@ -5782,7 +5775,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         }
     }
     let view = safe_normalize(scene.eye.xyz - fragment.world);
-    // an eye (ADR-796), as the CPU's `fill_triangle`: under the cornea the texture is read where
+    // an eye (ADR-796): under the cornea the texture is read where
     // the bent sight line meets the iris, the pupil is drawn there, and the highlights are the
     // cornea's; the light still falls on the surface's own normal
     var curvature = fragment.curvature;
@@ -5822,7 +5815,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     occlusion_of_map = occlusion_mapped;
     // the map alone, as the shadow of the lights with no shadow map (ADR-871, bit 262144)
     let unshadowed = select(1.0, occlusion_mapped, (draw.flags.y & 262144u) != 0u);
-    // a soft shadow's taps turned by the pixel's noise, the CPU painter's at the same pixel
+    // a soft shadow's taps turned by the pixel's noise
     let turn = 6.28318531 * pixel_noise(floor(fragment.clip.xy) + bitcast<f32>(scene.still.y));
     // a hair's strand: the bitangent, as its UV v runs
     var strand = safe_normalize(cross(surface_normal, safe_normalize(fragment.tangent.xyz)) * select(1.0, -1.0, fragment.tangent.w < 0.0));
@@ -6081,7 +6074,7 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
     var out: ShadowOut;
     var world = (posed.matrix * vec4<f32>(posed.position, 1.0)).xyz;
     if (draw.flags.x == 5u) {
-        // the ribbon as the camera sees it, as the CPU painter's posed vertices are
+        // the ribbon as the camera sees it
         let clamped = clamped_strand(world, safe_normalize((posed.matrix * vec4<f32>(posed.normal, 0.0)).xyz));
         // (a `:fibres` strand standing for `clamp_info.z` of them, as many times as wide)
         world = strand_vertex(clamped.centre, clamped.direction, input.uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
@@ -6093,7 +6086,7 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
 }
 
 // a `:cutout`, `:blend` or `:hair` surface casts only where its alpha (read at the texture's
-// own size, not a mip level) reaches its cutoff, as the CPU's `render_shadow_map` tests it
+// own size, not a mip level) reaches its cutoff
 @fragment
 fn fs_shadow(fragment: ShadowOut) {
     let base_texel = straight(textureSampleLevel(base_texture, texture_sampler, fragment.uv, 0.0), (draw.flags.y & 2u) != 0u);

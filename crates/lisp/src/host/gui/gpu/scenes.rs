@@ -2698,9 +2698,15 @@ impl MeshGpu {
         // a scene's picture's first after a cut (`:cut`, ADR-907): what its target kept from the
         // frames before dropped, as on its first frame: the temporal history and what it drew (its
         // resolve then starts over and its motion is none), and the light its screen-space
-        // reflections and global illumination read; its auto exposure snaps below
+        // reflections and global illumination read; its auto exposure snaps below. On its first
+        // round alone: an accumulated still's later rounds each gather the light the round before
+        // kept. And every ACCUMULATED still starts so, cut or not: a still is the same picture
+        // however it was reached, so its first round never reads light kept from a frame drawn
+        // before it (a film drawn every update and the same film drawn only at its moments kept
+        // other light, and their stills differed, womanblend's film server)
         for (index, scene) in scenes.iter().enumerate() {
-            if scene.cut
+            if (scene.cut || scene.accumulate > 1)
+                && round == 0
                 && let Some(target) = self.targets.get_mut(index)
             {
                 if let Some(temporal) = target.temporal.as_mut() {
@@ -5944,8 +5950,6 @@ pub(super) fn bare_scene() -> Scene {
         view_proj: [0.0; 16],
         eye: [0.0; 3],
         lights: Vec::new(),
-        sky: [0.0; 3],
-        ground: [0.0; 3],
         ambient_sh: None,
         probes: None,
         environment: None,
@@ -6114,11 +6118,6 @@ fn scene_words(
             None => words.extend_from_slice(&[0; 20]),
         }
     }
-    floats(&mut words, &[scene.sky[0], scene.sky[1], scene.sky[2], 0.0]);
-    floats(
-        &mut words,
-        &[scene.ground[0], scene.ground[1], scene.ground[2], 0.0],
-    );
     floats(
         &mut words,
         &[
@@ -6185,7 +6184,7 @@ fn scene_words(
             shadows.casters.map_or(0.0, |view| (view + 1) as f32),
         ],
     );
-    // the picture's size in pixels, for a strand's pixel width (`mesh::strand_vertex`)
+    // the picture's size in pixels, for a strand's pixel width (the shader's `strand_vertex`)
     // … and how many emitters follow
     let (width, height) = scene.pixel_size();
     floats(

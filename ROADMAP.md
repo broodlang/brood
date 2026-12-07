@@ -3310,6 +3310,10 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
   - ✅ **Film grain, chromatic aberration, vignette and lens flare** (ADR-906, 2026-12-07) —
     `:film-grain`, `:chromatic-aberration`, `:vignette`, `:lens-flare`, each in the finish pass and
     off by default; the flare's ghosts and halo are read from the bloom's glow.
+  - ✅ **The old scene ways retired** (ADR-909, 2026-12-07) — the CPU painter draws no 3D (a
+    scene it would paint is refused at `gui/draw` and `gui/render-frame`, naming the GPU
+    painter); `:sky`/`:ground` are refused, pointing to `:environment`, and a scene with no
+    ambient key has none; `:exposure` is compensation on the `:physical-camera`'s exposure.
 - ✅ **Rounded quads and pixel-sized text** (ADR-832, ADR-833, 2026-11-27) — `:quad` takes an
   optional radius (anti-aliased, a pill or disc) and outline; a text-px face's `:px` draws a run
   at that pixel size, laid out by the font. GPU painter only.

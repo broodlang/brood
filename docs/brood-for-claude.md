@@ -988,9 +988,10 @@ code paints to a terminal or a GUI window unchanged.
   falloff), spot `{:position :direction :range :cone [inner outer]}` — and `:shadow true` (or
   `{:resolution :bias :normal-bias :softness …}`, `:softness` a soft edge's radius in metres)
   on up to 4 of them for PCF shadow maps (ADR-788) — soft, contact-hardening ones for a light
-  with a `:size` (`:angle` when directional) (ADR-793) — a `:sky`/`:ground` or
+  with a `:size` (`:angle` when directional) (ADR-793) — an `:environment` HDR map (ADR-892) or
   nine-coefficient `:ambient-sh` ambient (lit by where a surface stands with a `:probes` grid,
-  ADR-861; darkened in folds with `:ambient-occlusion`), the
+  ADR-861; darkened in folds with `:ambient-occlusion`; with none of them no ambient, and
+  `:sky`/`:ground` are refused, ADR-909), the
   skeletons' joint palettes and a fixed material model (`:skin`, `:standard`, `:cutout`,
   `:blend`, `:hair`; Fresnel specular with F0 = `:specular` × 0.08, `:lobes`, `:occlusion`,
   `:cast-shadow`; a `:skin` surface scatters light under it by the mesh's curvature, `:scatter`
@@ -1003,8 +1004,10 @@ code paints to a terminal or a GUI window unchanged.
   eyeball by optics from `:eye {:eyes [{:centre :axis :iris-uv} …] :iris-uv-radius r}`, its
   eyes in the mesh at rest — the iris read through the cornea's refraction, the pupil drawn
   (`:pupil`), the highlights the cornea's — and is refused without it, ADR-796), composited in op order — 2D
-  before it is behind, after it in front (ADR-786). A malformed light raises from `gui/draw`. Both window painters draw it;
-  the browser tab does not yet.
+  before it is behind, after it in front (ADR-786). A malformed light raises from `gui/draw`. The GPU painter alone draws it:
+  `gui/draw` into a CPU-painted window (`BROOD_GUI_GPU=0`, `BROOD_GUI_HEADLESS=paint`, no GPU)
+  and `gui/render-frame` refuse a frame holding one (ADR-909); draw it headless under
+  `BROOD_GUI_HEADLESS=gpu`. The browser tab does not draw it.
 - **A picture** (a page, a photo) = `(editor/display/image row col w h source opts)`: PNG / JPEG
   bytes in a cell block, painted at full pixel resolution by both window painters and in
   half-block cells by a terminal (pixels through the kitty graphics protocol where the terminal

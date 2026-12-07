@@ -6,7 +6,7 @@
 //! BSDF driven by the same melanin, eyes by the same cornea.
 //!
 //! The pipeline, each stage a module written so a GPU or wavefront tracer can take it over:
-//! [`prepare`] poses the scene through the CPU painter's own posing
+//! [`prepare`] poses the scene through `mesh`'s posing, as the GPU's passes pose it
 //! ([`crate::host::gui::mesh::pose_in_world`]) and flattens it into triangles and strand
 //! segments under [`bvh`] hierarchies; [`integrator`] traces each sample's path with
 //! next-event estimation and multiple importance sampling over [`lights`]; [`material`] reads the
