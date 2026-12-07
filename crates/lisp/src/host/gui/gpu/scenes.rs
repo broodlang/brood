@@ -40,8 +40,9 @@ const HAIR_PYRAMID_SIDE: u32 = HAIR_OPACITY_SIDE / 2;
 const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The `SceneU` uniform (each shadow view says where its map is kept, ADR-800, and where its hair
 /// can be, ADR-827; its `:keep-off` capsules last, ADR-890), padded to
-/// the dynamic-offset alignment (6400 since the fog's grid, ADR-900).
-pub(super) const SCENE_BYTES: u64 = 6400;
+/// the dynamic-offset alignment (6400 since the fog's grid, ADR-900; 8960 since a scene takes
+/// 128 capsules, `KEEP_OFF_MOST`).
+pub(super) const SCENE_BYTES: u64 = 8960;
 /// The most `:keep-off` capsules a scene's strands are kept out of (ADR-890; `SceneU::keep_off`).
 pub(super) const KEEP_OFF_MOST: usize = crate::host::gui::mesh::KEEP_OFF_MOST;
 /// The `DrawU` uniform (560 bytes since a `:fibres` surface's dye, ADR-880; past the 512 it had

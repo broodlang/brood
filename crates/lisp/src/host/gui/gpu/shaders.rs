@@ -1091,7 +1091,7 @@ struct SceneU {
     // ADR-890 (`:keep-off`): x how many capsules its strands are kept out of; each capsule two
     // of `keep_off`, its one end and its radius, then its other end
     keep_off_count: vec4<u32>,
-    keep_off: array<vec4<f32>, 96>,
+    keep_off: array<vec4<f32>, 256>,
     // ADR-892 (`:environment`, `environment.rs`): x its intensity, y z the cosine and sine of its
     // turn about the vertical, w 1 when the scene has one (0: none); its map's width and height
     environment: vec4<f32>,
@@ -2559,7 +2559,7 @@ fn clamped_strand(centre_given: vec3<f32>, direction_given: vec3<f32>) -> Clampe
     // planes then. A head's hair is kept off her body; her lashes, on her lids inside a capsule,
     // were pushed off them)
     let clamp_word = u32(draw.clamp_info.x + 0.5);
-    let capsules = select(0u, min(scene.keep_off_count.x, 48u), (clamp_word & 8u) != 0u);
+    let capsules = select(0u, min(scene.keep_off_count.x, 128u), (clamp_word & 8u) != 0u);
     for (var index = 0u; index < capsules; index = index + 1u) {
         let capsule_start = scene.keep_off[index * 2u];
         let along = scene.keep_off[index * 2u + 1u].xyz - capsule_start.xyz;
