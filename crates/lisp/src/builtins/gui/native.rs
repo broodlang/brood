@@ -3377,6 +3377,81 @@ fn scene_spec(
     // rate :darker rate}` (or `true` for the defaults): the picture's exposure adapted to the light
     // it shows (ADR-905, `mesh::AutoExposure`); none without it. Refused when malformed
     let auto_exposure = auto_exposure_spec(heap, num, get(map, "auto-exposure"))?;
+    // the film's and the lens's (ADR-906): `:film-grain {:intensity i :response r :size px}`,
+    // `:chromatic-aberration {:intensity px}`, `:vignette {:intensity k}` and `:lens-flare
+    // {:intensity i :ghosts n :halo h}`, each `true` for its defaults; none without them. Refused
+    // when malformed
+    let film_grain = settings_map(
+        heap,
+        num,
+        get(map, "film-grain"),
+        "film-grain",
+        &[
+            ("intensity", 0.0, 1.0),
+            ("response", 0.0, 1.0),
+            ("size", 1.0, 8.0),
+        ],
+        {
+            let defaults = crate::host::gui::mesh::FilmGrain::default();
+            [defaults.intensity, defaults.response, defaults.size]
+        },
+        "{:intensity i :response r :size px}",
+    )?
+    .map(
+        |[intensity, response, size]| crate::host::gui::mesh::FilmGrain {
+            intensity,
+            response,
+            size,
+        },
+    );
+    let chromatic_aberration = settings_map(
+        heap,
+        num,
+        get(map, "chromatic-aberration"),
+        "chromatic-aberration",
+        &[("intensity", 0.0, 32.0)],
+        [crate::host::gui::mesh::ChromaticAberration::default().intensity],
+        "{:intensity px}",
+    )?
+    .map(|[intensity]| crate::host::gui::mesh::ChromaticAberration { intensity });
+    let vignette = settings_map(
+        heap,
+        num,
+        get(map, "vignette"),
+        "vignette",
+        &[("intensity", 0.0, 4.0)],
+        [crate::host::gui::mesh::Vignette::default().intensity],
+        "{:intensity k}",
+    )?
+    .map(|[intensity]| crate::host::gui::mesh::Vignette { intensity });
+    let lens_flare = match settings_map(
+        heap,
+        num,
+        get(map, "lens-flare"),
+        "lens-flare",
+        &[
+            ("intensity", 0.0, 4.0),
+            ("ghosts", 0.0, 8.0),
+            ("halo", 0.0, 4.0),
+        ],
+        {
+            let defaults = crate::host::gui::mesh::LensFlare::default();
+            [defaults.intensity, defaults.ghosts as f32, defaults.halo]
+        },
+        "{:intensity i :ghosts n :halo h}",
+    )? {
+        Some([_, ghosts, _]) if ghosts.fract() != 0.0 => {
+            return Err(format!(
+                ":lens-flare's :ghosts is a whole number 0 … 8, not {ghosts}"
+            ));
+        }
+        Some([intensity, ghosts, halo]) => Some(crate::host::gui::mesh::LensFlare {
+            intensity,
+            ghosts: ghosts as u32,
+            halo,
+        }),
+        None => None,
+    };
     // `:keep-off [[fx fy fz tx ty tz radius] …]` (ADR-890): capsules, in the world, the scene's
     // strands are kept out of. Refused when malformed or too many: hair would pass through a
     // body without a word
@@ -3612,6 +3687,10 @@ fn scene_spec(
         exposure,
         physical_camera,
         auto_exposure,
+        film_grain,
+        chromatic_aberration,
+        vignette,
+        lens_flare,
         local_exposure,
         bloom,
         show,
@@ -8114,6 +8193,103 @@ mod gui_scene_light_tests {
                 ":low 0.6 is not below its :high 0.4",
             ),
             (":auto-exposure 1", ":auto-exposure is {:compensation"),
+        ] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_lens_and_film_keys_are_read_with_their_defaults_and_refused_when_malformed() {
+        // ADR-906: each absent, nil or false is none; `true` and `{}` its defaults; each key in
+        // its range, `:ghosts` a whole number; anything else refused, naming the key and what it
+        // takes
+        use crate::host::gui::mesh::{ChromaticAberration, FilmGrain, LensFlare, Vignette};
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let bare = keyed("").expect("a scene");
+        assert_eq!(
+            (
+                bare.film_grain,
+                bare.chromatic_aberration,
+                bare.vignette,
+                bare.lens_flare
+            ),
+            (None, None, None, None)
+        );
+        let off =
+            keyed(":film-grain false :chromatic-aberration nil :vignette false :lens-flare nil")
+                .expect("a scene");
+        assert_eq!(
+            (
+                off.film_grain,
+                off.chromatic_aberration,
+                off.vignette,
+                off.lens_flare
+            ),
+            (None, None, None, None)
+        );
+        let on = keyed(":film-grain true :chromatic-aberration {} :vignette true :lens-flare true")
+            .expect("a scene");
+        assert_eq!(on.film_grain, Some(FilmGrain::default()));
+        assert_eq!(
+            on.chromatic_aberration,
+            Some(ChromaticAberration::default())
+        );
+        assert_eq!(on.vignette, Some(Vignette::default()));
+        assert_eq!(on.lens_flare, Some(LensFlare::default()));
+        let given = keyed(
+            ":film-grain {:intensity 0.2 :response 0 :size 2} :chromatic-aberration {:intensity 6} \
+             :vignette {:intensity 1.5} :lens-flare {:intensity 1 :ghosts 8 :halo 0}",
+        )
+        .expect("a scene");
+        assert_eq!(
+            given.film_grain,
+            Some(FilmGrain {
+                intensity: 0.2,
+                response: 0.0,
+                size: 2.0
+            })
+        );
+        assert_eq!(
+            given.chromatic_aberration,
+            Some(ChromaticAberration { intensity: 6.0 })
+        );
+        assert_eq!(given.vignette, Some(Vignette { intensity: 1.5 }));
+        assert_eq!(
+            given.lens_flare,
+            Some(LensFlare {
+                intensity: 1.0,
+                ghosts: 8,
+                halo: 0.0
+            })
+        );
+        for (malformed, says) in [
+            (
+                ":film-grain {:amount 1}",
+                "has no :amount; it takes :intensity :response :size",
+            ),
+            (":film-grain {:intensity 2}", ":intensity is a number 0 … 1"),
+            (":film-grain {:size 0}", ":size is a number 1 … 8"),
+            (":film-grain 0.1", ":film-grain is {:intensity i"),
+            (
+                ":chromatic-aberration {:intensity 40}",
+                ":intensity is a number 0 … 32",
+            ),
+            (
+                ":chromatic-aberration 3",
+                ":chromatic-aberration is {:intensity px}",
+            ),
+            (":vignette {:intensity -1}", ":intensity is a number 0 … 4"),
+            (
+                ":vignette {:roundness 1}",
+                "has no :roundness; it takes :intensity",
+            ),
+            (":lens-flare {:ghosts 9}", ":ghosts is a number 0 … 8"),
+            (
+                ":lens-flare {:ghosts 2.5}",
+                ":ghosts is a whole number 0 … 8",
+            ),
+            (":lens-flare {:halo :wide}", ":halo is a number 0 … 4"),
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");

@@ -279,6 +279,55 @@ fn the_auto_exposure_shader_validates_and_its_uniform_and_state_are_the_finish_p
 }
 
 #[test]
+fn the_finish_passs_lens_and_film_validate_and_its_uniform_ends_in_them() {
+    // ADR-906: the finish pass (multisampled and one sample a pixel) validates with the grain,
+    // the chromatic aberration, the vignette and the flare in it; its uniform is the local
+    // exposure's settings, the flags, then `lens_words`: grain intensity, response, size,
+    // aberration; vignette, flare intensity, ghosts, halo; the frame's number, held under 2²⁴
+    use super::finish::{FINISH_UNIFORM_BYTES, lens_words, resolved_finish_source, uniform_bytes};
+    use crate::host::gui::mesh::{ChromaticAberration, FilmGrain, LensFlare, Scene, Vignette};
+    let capabilities = wgpu::naga::valid::Capabilities::default();
+    validate_wgsl(&finish::finish_source(), capabilities);
+    validate_wgsl(&resolved_finish_source(), capabilities);
+    for wanted in [
+        "grain_aberration: vec4<f32>,",
+        "vignette_flare: vec4<f32>,",
+        "frame: vec4<f32>,",
+    ] {
+        assert!(finish::finish_source().contains(wanted), "lacks `{wanted}`");
+    }
+    let scene = Scene {
+        film_grain: Some(FilmGrain {
+            intensity: 0.1,
+            response: 0.5,
+            size: 2.0,
+        }),
+        chromatic_aberration: Some(ChromaticAberration { intensity: 3.0 }),
+        vignette: Some(Vignette { intensity: 0.7 }),
+        lens_flare: Some(LensFlare {
+            intensity: 0.4,
+            ghosts: 6,
+            halo: 0.25,
+        }),
+        ..super::scenes::bare_scene()
+    };
+    let words = lens_words(&scene, (1 << 24) + 5);
+    assert_eq!(
+        words,
+        [0.1, 0.5, 2.0, 3.0, 0.7, 0.4, 6.0, 0.25, 5.0, 0.0, 0.0, 0.0]
+    );
+    let bare = lens_words(&super::scenes::bare_scene(), 9);
+    assert_eq!(
+        bare,
+        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 0.0, 0.0, 0.0]
+    );
+    let bytes = uniform_bytes([1.0; 4], [2.0; 4], words);
+    assert_eq!(bytes.len() as u64, FINISH_UNIFORM_BYTES);
+    assert_eq!(&bytes[32..36], &0.1f32.to_le_bytes());
+    assert_eq!(&bytes[64..68], &5.0f32.to_le_bytes());
+}
+
+#[test]
 fn the_ssr_shader_validates_and_the_mesh_shader_reads_its_light_as_it_is_kept() {
     // ADR-897: the copy of the seen light and its halvings, apart from the mesh shader's group 0;
     // the colour pass reads the kept light at binding 15, two words a texel, level after level

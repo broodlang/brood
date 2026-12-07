@@ -811,6 +811,8 @@ pub(super) struct MeshGpu {
     /// exposure's time step is a frame of the physical camera's frame rate, not the clock's
     /// (ADR-905).
     pub(super) offscreen: bool,
+    /// Frames (and an accumulated still's rounds) drawn: the film grain's seed (ADR-906).
+    frame: u32,
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
@@ -2148,6 +2150,7 @@ impl MeshGpu {
             motion_blur_pipelines: None,
             auto_exposure_passes: None,
             offscreen: false,
+            frame: 0,
             fibre_scene_layout,
             fibre_layers_pipelines,
             fibre_front_pipelines,
@@ -2689,6 +2692,8 @@ impl MeshGpu {
         // the colour pass, the fibres, the skin's scattering, the fog's froxels) runs at that size
         // and the resolve rebuilds the picture's own (`temporal::TemporalPasses::encode`)
         let outputs: Vec<(u32, u32)> = scenes.iter().map(|scene| scene.pixel_size()).collect();
+        // (a new grain every frame and every round, ADR-906)
+        self.frame = self.frame.wrapping_add(1);
         let drawn_scenes: Vec<std::sync::Arc<Scene>> = scenes
             .iter()
             .map(|scene| drawn_smaller(scene, round))
@@ -3485,6 +3490,7 @@ impl MeshGpu {
             if scene.local_exposure.is_some()
                 || scene.bloom.is_some()
                 || scene.auto_exposure.is_some()
+                || scene.lens_flare.is_some()
                 || motions[index].is_some()
                 || scene.ssr.is_some()
                 || scene.ssgi.is_some()
@@ -3705,7 +3711,7 @@ impl MeshGpu {
                 }
                 _ => target.local = None,
             }
-            match (&target.seen, scene.bloom) {
+            match (&target.seen, made_bloom(scene)) {
                 (Some(seen), Some(_)) => {
                     if target
                         .bloom
@@ -5278,6 +5284,7 @@ impl MeshGpu {
                             if temporal.upscaled() { 1.0 } else { 0.0 },
                             if scattered.is_some() { 1.0 } else { 0.0 },
                         ],
+                        [0.0; 12],
                     ),
                 );
                 self.finish.encode_seen(
@@ -5437,7 +5444,7 @@ impl MeshGpu {
                 passes.encode(encoder, local);
             }
             if let (Some(bloom), Some(passes), Some(settings)) =
-                (&target.bloom, &self.bloom_passes, &scene.bloom)
+                (&target.bloom, &self.bloom_passes, &made_bloom(scene))
             {
                 queue.write_buffer(
                     &bloom.settings,
@@ -5470,7 +5477,7 @@ impl MeshGpu {
                     light: resolved.unwrap_or(&target.color),
                     fibres: fibres.filter(|_| resolved.is_none()),
                     local: target.local.as_ref().zip(scene.local_exposure),
-                    bloom: target.bloom.as_ref().zip(scene.bloom),
+                    bloom: target.bloom.as_ref().zip(made_bloom(scene)),
                     uniform: &target.finish_uniform,
                     adding,
                     scattered: scattered.filter(|_| resolved.is_none()),
@@ -5479,6 +5486,7 @@ impl MeshGpu {
                         .auto_exposure
                         .as_ref()
                         .map(|auto_exposure| &auto_exposure.state),
+                    lens: super::finish::lens_words(scene, self.frame),
                 },
                 into,
             );
@@ -5494,6 +5502,18 @@ impl MeshGpu {
         }
         self.push_outs.end_frame();
     }
+}
+
+/// The bloom chain a scene's finish reads (ADR-860): its `:bloom`, or with `:lens-flare` alone a
+/// chain at the bloom's defaults whose glow is not itself added (intensity 0), for the flare's
+/// ghosts and halo (ADR-906).
+fn made_bloom(scene: &Scene) -> Option<crate::host::gui::mesh::Bloom> {
+    scene.bloom.or_else(|| {
+        scene.lens_flare.map(|_| crate::host::gui::mesh::Bloom {
+            intensity: 0.0,
+            ..crate::host::gui::mesh::Bloom::default()
+        })
+    })
 }
 
 /// A draw's texture bits (`DrawU::flags.y`): for its base, normal, occlusion and detail
@@ -5914,6 +5934,10 @@ pub(super) fn bare_scene() -> Scene {
         exposure: 1.0,
         physical_camera: None,
         auto_exposure: None,
+        film_grain: None,
+        chromatic_aberration: None,
+        vignette: None,
+        lens_flare: None,
         local_exposure: None,
         bloom: None,
         show: 0,

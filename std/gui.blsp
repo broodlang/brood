@@ -908,7 +908,19 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; when darker (0.01 … 100); the first frame and an `:accumulate` still snap; a window steps by
 ;; its clock, an offscreen frame by a frame of `:physical-camera`'s `:frame-rate` (30 without);
 ;; it multiplies the light after `:exposure` and the camera's, which stay what the light is drawn
-;; at (off by default, refused when malformed, the GPU painter's alone, ADR-905), an
+;; at (off by default, refused when malformed, the GPU painter's alone, ADR-905), the film's and
+;; the lens's marks: `:film-grain {:intensity i :response r :size px}`, or `true` for
+;; `{:intensity 0.05 :response 0.8 :size 1}`, the displayed light moved by a noise of mean 0 and
+;; standard deviation i of it (0 … 1), less toward white by r × its luminance (0 … 1), one noise a
+;; cell of px pixels (1 … 8), new every frame; `:chromatic-aberration {:intensity px}`, or `true`
+;; for 2, red drawn larger and blue smaller about the picture's middle, each px pixels at a corner
+;; (0 … 32) and less in proportion nearer the middle; `:vignette {:intensity k}`, or `true` for
+;; 0.6, the light falling off as cos⁴ of the angle whose tangent is k (0 … 4) times the distance
+;; from the middle over half the diagonal; `:lens-flare {:intensity i :ghosts n :halo h}`, or
+;; `true` for `{:intensity 0.2 :ghosts 4 :halo 0.5}`, what is past the bloom's threshold (`:bloom`'s,
+;; or its defaults, not itself added, without one) reflected through the middle as n tinted ghosts
+;; (0 … 8) and read round a ring as a halo by h (0 … 4), added to the light by i (0 … 4) (each off
+;; by default, refused when malformed, the GPU painter's alone, ADR-906), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle
