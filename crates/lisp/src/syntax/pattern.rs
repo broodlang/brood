@@ -168,7 +168,7 @@ impl Pattern {
 
     fn parse_at(heap: &Heap, pattern: Value) -> Pattern {
         match pattern {
-            Value::Sym(s) if value::symbol_is(s, "_") => Pattern::Wildcard,
+            Value::Sym(s) if crate::symbol_is!(s, "_") => Pattern::Wildcard,
             // A marker outside a list's element sequence is no binder.
             Value::Sym(s) if is_marker(s) => Pattern::Refused(pattern),
             Value::Sym(s) => Pattern::Bind(s),
@@ -243,7 +243,7 @@ impl Pattern {
                         Value::Str(_) => {}
                         Value::Pair(_) => match heap.list_items(item).as_deref() {
                             Some([Value::Sym(head), expression])
-                                if value::symbol_is(*head, kw::PIN) =>
+                                if crate::symbol_is!(*head, kw::PIN) =>
                             {
                                 pinned.push(*expression)
                             }
@@ -402,20 +402,20 @@ impl SeqPattern {
         while index < items.len() {
             let item = items[index];
             match item {
-                Value::Sym(s) if value::symbol_is(s, kw::AMP) => {
+                Value::Sym(s) if crate::symbol_is!(s, kw::AMP) => {
                     let [rest] = &items[index + 1..] else {
                         return None;
                     };
                     seq.rest = Some(Box::new(Pattern::parse(heap, *rest)));
                     break;
                 }
-                Value::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL) => {
+                Value::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL) => {
                     if optional {
                         return None;
                     }
                     optional = true;
                     let starts_a_slot = items.get(index + 1).is_some_and(
-                        |next| !matches!(next, Value::Sym(s) if value::symbol_is(*s, kw::AMP)),
+                        |next| !matches!(next, Value::Sym(s) if crate::symbol_is!(*s, kw::AMP)),
                     );
                     if !starts_a_slot {
                         return None;
@@ -461,8 +461,8 @@ impl MapPattern {
         let mut map = MapPattern::default();
         for (key, entry) in heap.map_entries(id) {
             match key {
-                Value::Keyword(k) if value::symbol_is(k, "as") => return None,
-                Value::Keyword(k) if value::symbol_is(k, "keys") => {
+                Value::Keyword(k) if crate::symbol_is!(k, "as") => return None,
+                Value::Keyword(k) if crate::symbol_is!(k, "keys") => {
                     map.keys = heap
                         .list_or_vector_items(entry)
                         .unwrap_or_default()
@@ -473,7 +473,7 @@ impl MapPattern {
                         })
                         .collect();
                 }
-                Value::Keyword(k) if value::symbol_is(k, "or") => {
+                Value::Keyword(k) if crate::symbol_is!(k, "or") => {
                     if let Value::Map(defaults) = entry {
                         map.defaults = heap.map_entries(defaults);
                     }
@@ -508,7 +508,7 @@ impl Segment {
         while index < items.len() {
             let item = items[index];
             let segment = match item {
-                Value::Sym(s) if value::symbol_is(s, kw::AMP) => {
+                Value::Sym(s) if crate::symbol_is!(s, kw::AMP) => {
                     let [Value::Sym(rest)] = &items[index + 1..] else {
                         return None;
                     };
@@ -551,10 +551,10 @@ impl Segment {
 
 /// `_` binds nothing.
 fn binder_of(name: Symbol) -> Option<Symbol> {
-    (!value::symbol_is(name, "_")).then_some(name)
+    (!crate::symbol_is!(name, "_")).then_some(name)
 }
 
 /// `&` and `&optional`: list-pattern markers, never binders.
 fn is_marker(s: Symbol) -> bool {
-    value::symbol_is(s, kw::AMP) || value::symbol_is(s, kw::AMP_OPTIONAL)
+    crate::symbol_is!(s, kw::AMP) || crate::symbol_is!(s, kw::AMP_OPTIONAL)
 }

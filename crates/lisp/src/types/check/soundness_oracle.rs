@@ -190,7 +190,7 @@ fn counted_length(heap: &Heap, v: Value) -> Option<i64> {
             let entries = heap.map_entries(id);
             if entries
                 .iter()
-                .any(|(k, _)| matches!(k, Value::Keyword(n) if value::symbol_is(*n, "__id__")))
+                .any(|(k, _)| matches!(k, Value::Keyword(n) if crate::symbol_is!(*n, "__id__")))
             {
                 return None;
             }

@@ -187,7 +187,7 @@ fn comp_stages(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Vec<Sig>> {
     let Some(&Value::Sym(head)) = items.first() else {
         return None;
     };
-    if !value::symbol_is(head, "comp") || ctx.is_local(head) || items.len() < 2 {
+    if !crate::symbol_is!(head, "comp") || ctx.is_local(head) || items.len() < 2 {
         return None;
     }
     items[1..]
@@ -335,12 +335,12 @@ pub(super) fn lambda_literal_arity(heap: &Heap, form: Value) -> Option<Arity> {
             // not a simple parameter, so not a shape we count here.
             return None;
         };
-        if value::symbol_is(sym, kw::AMP_OPTIONAL) {
+        if crate::symbol_is!(sym, kw::AMP_OPTIONAL) {
             if phase != Phase::Required {
                 return None;
             }
             phase = Phase::Optional;
-        } else if value::symbol_is(sym, kw::AMP) {
+        } else if crate::symbol_is!(sym, kw::AMP) {
             if phase == Phase::Rest {
                 return None;
             }
@@ -379,15 +379,12 @@ pub(super) fn callback_desc(arg: Value) -> String {
 /// (ansi-clear))` slip. Four lock-free `symbol_is` compares, only reached on
 /// the generic-call path (so no `symbol_name` allocation on the hot path).
 pub(super) fn is_output_sink(s: Symbol) -> bool {
-    crate::types::check::known_ops::is_one_of(s, crate::types::check::known_ops::OUTPUT_SINKS)
+    crate::symbol_in!(s, crate::types::check::known_ops::OUTPUT_SINKS)
 }
 
 /// The writers that put ONE space between their arguments (`io/puts`, `io/write`).
 pub(super) fn is_space_joining_sink(s: Symbol) -> bool {
-    crate::types::check::known_ops::is_one_of(
-        s,
-        crate::types::check::known_ops::SPACE_JOINING_SINKS,
-    )
+    crate::symbol_in!(s, crate::types::check::known_ops::SPACE_JOINING_SINKS,)
 }
 
 /// The **doubled-space** lint: a string literal passed to a space-joining writer that
@@ -402,7 +399,7 @@ pub(super) fn is_space_joining_sink(s: Symbol) -> bool {
 /// on purpose — the checker would rather miss than misfire.
 pub(super) fn doubled_space_literals(heap: &Heap, arguments: &[Value]) -> Vec<String> {
     let printed = match arguments {
-        [values @ .., Value::Keyword(keyword), _] if value::symbol_is(*keyword, "to") => values,
+        [values @ .., Value::Keyword(keyword), _] if crate::symbol_is!(*keyword, "to") => values,
         _ => arguments,
     };
     let mut messages = Vec::new();
@@ -607,7 +604,7 @@ fn fold_callback_seed(
     let Some(&Value::Sym(head)) = items.first() else {
         return None;
     };
-    let is_fold = value::symbol_is(head, "fold") || value::symbol_is(head, "reduce");
+    let is_fold = crate::symbol_is!(head, "fold") || crate::symbol_is!(head, "reduce");
     if !is_fold || items.len() < 3 {
         return None;
     }
@@ -904,7 +901,7 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
     // Narrow each branch by what the test guard asserts, mirroring `check_if` —
     // so `(if (int? x) x 0)` types the then-branch's `x` as `int`, not the
     // declared `number` (the precise return-check would otherwise false-positive).
-    if value::symbol_is(head, kw::IF) {
+    if crate::symbol_is!(head, kw::IF) {
         let test = items.get(1).copied().unwrap_or(Value::nil());
         let (then_ctx, else_ctx) = crate::types::check::guards::branch_scopes(heap, test, ctx);
         // A LITERAL condition selects its branch (only nil/false are falsy; every other
@@ -946,14 +943,14 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
         };
     }
     // `(do … last)` → gradual(last). Empty `(do)` → nil.
-    if value::symbol_is(head, kw::DO) {
+    if crate::symbol_is!(head, kw::DO) {
         return match items.last() {
             Some(&last) if items.len() > 1 => Some(gradual_of(heap, last, ctx)),
             _ => Some(GradualTy::stat(NIL_TY)),
         };
     }
     // `(when t body…)` → gradual(last) | nil.
-    if value::symbol_is(head, kw::WHEN) {
+    if crate::symbol_is!(head, kw::WHEN) {
         let &last = items.last()?;
         if items.len() < 3 {
             return Some(GradualTy::stat(NIL_TY));
@@ -962,7 +959,7 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
     }
     // `let`/`letrec` → gradual(last body), with each binding's RHS type
     // threaded into the scope (so a precise RHS makes its uses precise).
-    if value::symbol_is(head, kw::LET) || value::symbol_is(head, kw::LETREC) {
+    if crate::symbol_is!(head, kw::LET) || crate::symbol_is!(head, kw::LETREC) {
         let binds = bindings(heap, *items.get(1)?)?;
         if binds.len() % 2 != 0 || items.len() < 3 {
             return None;
@@ -1018,12 +1015,12 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
         return Some(gradual_of(heap, last, &scope));
     }
     // `(cond t1 r1 … else rN)` → join of the result positions (odd index ≥ 2).
-    if value::symbol_is(head, kw::COND) {
+    if crate::symbol_is!(head, kw::COND) {
         let results: Vec<Value> = items[2..].iter().step_by(2).copied().collect();
         return gradual_join(heap, &results, ctx);
     }
     // `(case key v1 r1 … [default])` → join of each pair's result + a lone default.
-    if value::symbol_is(head, kw::CASE) && items.len() >= 4 {
+    if crate::symbol_is!(head, kw::CASE) && items.len() >= 4 {
         let clauses = &items[2..];
         let mut results = Vec::new();
         let mut i = 0;
@@ -1039,18 +1036,18 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
         return gradual_join(heap, &results, ctx);
     }
     // `(match scrut pat1 body1 …)` → join of the arm bodies (even offset from 3).
-    if value::symbol_is(head, kw::MATCH) {
+    if crate::symbol_is!(head, kw::MATCH) {
         let bodies: Vec<Value> = items[3..].iter().step_by(2).copied().collect();
         return gradual_join(heap, &bodies, ctx);
     }
     // `(and …)` / `(or …)` → join of operands (any can be the short-circuit value).
-    if value::symbol_is(head, kw::AND) {
+    if crate::symbol_is!(head, kw::AND) {
         if items.len() == 1 {
             return Some(GradualTy::stat(Ty::of(value::Tag::Bool)));
         }
         return gradual_join(heap, &items[1..], ctx);
     }
-    if value::symbol_is(head, kw::OR) {
+    if crate::symbol_is!(head, kw::OR) {
         if items.len() == 1 {
             return Some(GradualTy::stat(NIL_TY));
         }
@@ -1100,8 +1097,5 @@ pub(super) fn gradual_join(heap: &Heap, forms: &[Value], ctx: &Ctx) -> Option<Gr
 ///
 /// [`known_ops::RETURN_INT_CLOSED`]: crate::types::check::known_ops::RETURN_INT_CLOSED
 pub(super) fn is_int_closed_op(head: Symbol) -> bool {
-    crate::types::check::known_ops::is_one_of(
-        head,
-        crate::types::check::known_ops::RETURN_INT_CLOSED,
-    )
+    crate::symbol_in!(head, crate::types::check::known_ops::RETURN_INT_CLOSED,)
 }

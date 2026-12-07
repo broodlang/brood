@@ -40,7 +40,7 @@ pub(super) fn check_matches(heap: &Heap, forms: &[Value], ctx: &Ctx, out: &mut V
     let mut namespace: Option<String> = None;
     for &form in forms {
         if let Some(items) = list_items(heap, form)
-            && matches!(items.first(), Some(&Value::Sym(h)) if value::symbol_is(h, "defmodule"))
+            && matches!(items.first(), Some(&Value::Sym(h)) if crate::symbol_is!(h, "defmodule"))
             && let Some(&Value::Sym(module)) = items.get(1)
         {
             namespace = Some(value::symbol_name(module));
@@ -288,7 +288,7 @@ fn analyze_match(
             // no pattern here to scope and nothing to walk.
             if let Some(clause_items) = list_items(heap, clause).filter(|items| !items.is_empty()) {
                 let guarded = matches!(clause_items.get(1),
-                    Some(&Value::Keyword(k)) if value::symbol_is(k, "when"));
+                    Some(&Value::Keyword(k)) if crate::symbol_is!(k, "when"));
                 let body_start = if guarded { 3 } else { 1 };
                 // The pattern's binders shadow the enclosing scope for the guard and body
                 // (`((record c {:x s}) (match s …))` matches the FIELD, not the outer `s`).
@@ -328,7 +328,7 @@ fn check_redundant_shapes(heap: &Heap, clauses: &[Value], out: &mut Vec<Finding>
             return;
         };
         let guarded = matches!(clause_items.get(1),
-            Some(&Value::Keyword(marker)) if value::symbol_is(marker, "when"));
+            Some(&Value::Keyword(marker)) if crate::symbol_is!(marker, "when"));
         let exact = exact_pattern_ty(
             heap,
             &Pattern::parse(heap, pattern),
@@ -470,7 +470,7 @@ fn check_coverage(
             return;
         };
         // A guard means the clause is not guaranteed to fire; reasoning past it is unsound.
-        if matches!(clause_items.get(1), Some(&Value::Keyword(k)) if value::symbol_is(k, "when")) {
+        if matches!(clause_items.get(1), Some(&Value::Keyword(k)) if crate::symbol_is!(k, "when")) {
             return;
         }
         if is_catch_all(pat) {
@@ -527,7 +527,7 @@ fn binds_nothing(heap: &Heap, ctx: &Ctx, head: Value) -> bool {
     };
     if NON_BINDING_HEADS
         .iter()
-        .any(|&name| value::symbol_is(head, name))
+        .any(|&name| crate::core::value::symbol_is(head, name))
     {
         return true;
     }

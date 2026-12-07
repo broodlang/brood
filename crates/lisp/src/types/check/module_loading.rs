@@ -12,7 +12,7 @@ pub(super) fn is_require_form(heap: &Heap, form: Value) -> bool {
     if let Value::Pair(p) = form {
         let (head, _) = heap.pair(p);
         if let Value::Sym(s) = head {
-            return crate::core::value::symbol_is(s, "require-one");
+            return crate::symbol_is!(s, "require-one");
         }
     }
     false
@@ -45,8 +45,8 @@ pub(super) fn is_load_path_form(heap: &Heap, form: Value) -> bool {
     if let Value::Pair(p) = form {
         let (head, _) = heap.pair(p);
         if let Value::Sym(s) = head {
-            return crate::core::value::symbol_is(s, "reflect/add-load-path")
-                || crate::core::value::symbol_is(s, "reflect/set-load-path");
+            return crate::symbol_is!(s, "reflect/add-load-path")
+                || crate::symbol_is!(s, "reflect/set-load-path");
         }
     }
     false
@@ -438,8 +438,8 @@ fn collect_unknown_qualified(
                 return;
             };
             if let Some(Value::Sym(head)) = items.first()
-                && (value::symbol_is(*head, crate::core::keywords::QUOTE)
-                    || value::symbol_is(*head, crate::core::keywords::QUASIQUOTE))
+                && (crate::symbol_is!(*head, crate::core::keywords::QUOTE)
+                    || crate::symbol_is!(*head, crate::core::keywords::QUASIQUOTE))
             {
                 return;
             }

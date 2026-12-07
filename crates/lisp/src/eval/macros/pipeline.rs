@@ -66,7 +66,8 @@ fn call_of(heap: &Heap, form: Value, names: &[&str], argc: usize) -> Option<Vec<
     let ValueRef::Sym(h) = items.first()?.unpack() else {
         return None;
     };
-    (names.iter().any(|n| value::symbol_is(h, n)) && items.len() == argc + 1).then_some(items)
+    (names.iter().any(|n| crate::core::value::symbol_is(h, n)) && items.len() == argc + 1)
+        .then_some(items)
 }
 
 /// A single-clause literal `(fn (p…) body…)` with plain params, no docstring and no
@@ -74,7 +75,7 @@ fn call_of(heap: &Heap, form: Value, names: &[&str], argc: usize) -> Option<Vec<
 fn plain_fn_literal(heap: &Heap, form: Value) -> Option<(Vec<value::Symbol>, Vec<Value>)> {
     let items = heap.list_items(form)?;
     if items.len() < 3
-        || !matches!(items[0].unpack(), ValueRef::Sym(s) if value::symbol_is(s, kw::FN))
+        || !matches!(items[0].unpack(), ValueRef::Sym(s) if crate::symbol_is!(s, kw::FN))
         || fn_is_arity_multi_clause(heap, &items)
     {
         return None;
@@ -83,7 +84,7 @@ fn plain_fn_literal(heap: &Heap, form: Value) -> Option<(Vec<value::Symbol>, Vec
     for &pv in &heap.list_or_vector_items(items[1])? {
         match pv.unpack() {
             ValueRef::Sym(s)
-                if !value::symbol_is(s, kw::AMP) && !value::symbol_is(s, kw::AMP_OPTIONAL) =>
+                if !crate::symbol_is!(s, kw::AMP) && !crate::symbol_is!(s, kw::AMP_OPTIONAL) =>
             {
                 params.push(s)
             }
@@ -111,7 +112,7 @@ fn substitute_symbol(heap: &mut Heap, form: Value, from: value::Symbol, to: Valu
                 return form;
             };
             if let Some(ValueRef::Sym(h)) = items.first().map(|v| v.unpack())
-                && value::symbol_is(h, kw::QUOTE)
+                && crate::symbol_is!(h, kw::QUOTE)
             {
                 return form;
             }
@@ -193,7 +194,7 @@ fn form_has_quote(heap: &Heap, form: Value, depth: usize) -> bool {
             .is_some_and(|xs| xs.iter().any(|&x| form_has_quote(heap, x, depth + 1)));
     };
     if let Some(ValueRef::Sym(h)) = items.first().map(|v| v.unpack())
-        && (value::symbol_is(h, kw::QUOTE) || value::symbol_is(h, kw::QUASIQUOTE))
+        && (crate::symbol_is!(h, kw::QUOTE) || crate::symbol_is!(h, kw::QUASIQUOTE))
     {
         return true;
     }
@@ -225,11 +226,11 @@ fn peel_stages(heap: &Heap, form: Value) -> Option<(Value, Vec<Stage>)> {
             break;
         };
         let f = items[2];
-        stages.push(if value::symbol_is(h, "seq/lmap") {
+        stages.push(if crate::symbol_is!(h, "seq/lmap") {
             Stage::Map(f)
-        } else if value::symbol_is(h, "seq/lfilter") {
+        } else if crate::symbol_is!(h, "seq/lfilter") {
             Stage::Filter(f)
-        } else if value::symbol_is(h, "seq/lreject") {
+        } else if crate::symbol_is!(h, "seq/lreject") {
             Stage::Reject(f)
         } else {
             Stage::Keep(f)
@@ -259,7 +260,7 @@ pub(super) fn form_has_call(
         return false;
     };
     if let Some(ValueRef::Sym(h)) = items.first().map(|v| v.unpack()) {
-        if value::symbol_is(h, kw::QUOTE) || value::symbol_is(h, kw::QUASIQUOTE) {
+        if crate::symbol_is!(h, kw::QUOTE) || crate::symbol_is!(h, kw::QUASIQUOTE) {
             return false;
         }
         if is_target(h, &items) {
@@ -319,11 +320,11 @@ pub(super) fn pipeline_walk(
         _ => return form,
     };
     if let ValueRef::Sym(h) = items[0].unpack() {
-        if value::symbol_is(h, kw::QUOTE) || value::symbol_is(h, kw::QUASIQUOTE) {
+        if crate::symbol_is!(h, kw::QUOTE) || crate::symbol_is!(h, kw::QUASIQUOTE) {
             return form;
         }
-        if value::symbol_is(h, "%lint-allow")
-            && matches!(items.get(1), Some(&Value::Keyword(k)) if value::symbol_is(k, "generated"))
+        if crate::symbol_is!(h, "%lint-allow")
+            && matches!(items.get(1), Some(&Value::Keyword(k)) if crate::symbol_is!(k, "generated"))
         {
             return form;
         }
@@ -465,7 +466,7 @@ fn pipeline_fuse_call(heap: &mut Heap, form: Value, items: &[Value]) -> Option<V
 /// `(reduce COLL INIT f)` is `(fold COLL INIT f)`. (Its two-argument form never has the
 /// four items the callers require.)
 pub(super) fn is_fold_head(h: value::Symbol) -> bool {
-    value::symbol_is(h, "fold") || value::symbol_is(h, "reduce")
+    crate::symbol_is!(h, "fold") || crate::symbol_is!(h, "reduce")
 }
 
 /// Rewrite every `(fold (range …) INIT (fn (acc x) BODY…))` in `form` — or the same

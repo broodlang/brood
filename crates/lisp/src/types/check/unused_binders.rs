@@ -63,9 +63,9 @@ fn lint_binders_walk(heap: &Heap, root: Value, root_lint: bool, out: &mut Vec<Fi
                 if let Some(&Value::Sym(head)) = items.first() {
                     binders_at = binder_list(heap, head, &items);
                     // Quoted/quasiquoted subtrees are data, and `comment` never runs.
-                    if value::symbol_is(head, kw::QUOTE)
-                        || value::symbol_is(head, kw::QUASIQUOTE)
-                        || value::symbol_is(head, kw::COMMENT)
+                    if crate::symbol_is!(head, kw::QUOTE)
+                        || crate::symbol_is!(head, kw::QUASIQUOTE)
+                        || crate::symbol_is!(head, kw::COMMENT)
                     {
                         continue;
                     }
@@ -78,7 +78,7 @@ fn lint_binders_walk(heap: &Heap, root: Value, root_lint: bool, out: &mut Vec<Fi
                     // where an unused one is frequently the contract: an ability impl, a
                     // callback of fixed shape, a dispatch arm. Only genuinely anonymous
                     // `fn`s are linted.
-                    if value::symbol_is(head, kw::DEF) && items.len() >= 3 {
+                    if crate::symbol_is!(head, kw::DEF) && items.len() >= 3 {
                         definition_value = Some(2);
                     }
                 }
@@ -194,7 +194,7 @@ fn lint_fn_pattern_clauses(heap: &Heap, items: &[Value], out: &mut Vec<Finding>)
         };
         if ps
             .iter()
-            .any(|p| matches!(p, Value::Keyword(k) if value::symbol_is(*k, "when")))
+            .any(|p| matches!(p, Value::Keyword(k) if crate::symbol_is!(*k, "when")))
             && let Some(pos) = heap.form_pos_only(clause)
         {
             out.push(Finding::new(
@@ -293,8 +293,8 @@ fn optional_defaults(heap: &Heap, plist: Value) -> Vec<Value> {
     let mut optional = false;
     for item in list_items(heap, plist).unwrap_or_default() {
         match item {
-            Value::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL) => optional = true,
-            Value::Sym(s) if value::symbol_is(s, kw::AMP) => optional = false,
+            Value::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL) => optional = true,
+            Value::Sym(s) if crate::symbol_is!(s, kw::AMP) => optional = false,
             _ if optional => {
                 if let Some(&[_, default]) = list_items(heap, item).as_deref() {
                     defaults.push(default);
@@ -322,14 +322,14 @@ fn collect_clause_binders(heap: &Heap, plist: Value, out: &mut Vec<Symbol>) {
     let mut items = items.into_iter();
     while let Some(item) = items.next() {
         if let Value::Sym(s) = item {
-            if value::symbol_is(s, crate::syntax::typed::ARROW) {
+            if crate::symbol_is!(s, crate::syntax::typed::ARROW) {
                 break;
             }
-            if value::symbol_is(s, kw::AMP_OPTIONAL) {
+            if crate::symbol_is!(s, kw::AMP_OPTIONAL) {
                 optional = true;
                 continue;
             }
-            if value::symbol_is(s, kw::AMP) {
+            if crate::symbol_is!(s, kw::AMP) {
                 optional = false;
                 continue;
             }
@@ -400,7 +400,7 @@ fn lint_binding_form(
                 };
                 // `receive`'s timeout clause, `(after ms body…)`, binds nothing.
                 if name == "receive"
-                    && matches!(pattern, Value::Sym(s) if value::symbol_is(s, "after"))
+                    && matches!(pattern, Value::Sym(s) if crate::symbol_is!(s, "after"))
                 {
                     continue;
                 }

@@ -2372,7 +2372,7 @@ fn a_letrec_loop_is_a_self_call_and_a_shadowed_name_is_not() {
         .eval_str("(letrec (lp (fn (i acc) (if (>= i 3) acc (let (lp (fn (a b) :inner)) (lp (+ i 1) acc))))) (lp 0 0))")
         .expect("run");
     assert!(
-        matches!(v.unpack(), crate::core::value::ValueRef::Keyword(k) if crate::core::value::symbol_is(k, "inner")),
+        matches!(v.unpack(), crate::core::value::ValueRef::Keyword(k) if crate::symbol_is!(k, "inner")),
         "the shadowing let must win: {v:?}"
     );
     // The loop runs to its answer with the captured bound.

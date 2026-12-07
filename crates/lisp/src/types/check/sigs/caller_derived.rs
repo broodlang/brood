@@ -248,8 +248,8 @@ impl Site {
                 Some([Value::Sym(head), Value::Sym(arg)]) => {
                     *arg == b
                         && !scope.is_lexical_local(*head)
-                        && (value::symbol_is(*head, "count")
-                            || value::symbol_is(*head, "%string-length"))
+                        && (crate::symbol_is!(*head, "count")
+                            || crate::symbol_is!(*head, "%string-length"))
                 }
                 _ => false,
             },
@@ -346,7 +346,7 @@ impl SiteCache {
                 let items = list_items(heap, form)?;
                 match (items.first(), items.get(1)) {
                     (Some(&Value::Sym(head)), Some(&Value::Sym(name)))
-                        if value::symbol_is(head, kw::DEF) && candidates.contains_key(&name) =>
+                        if crate::symbol_is!(head, kw::DEF) && candidates.contains_key(&name) =>
                     {
                         Some(name)
                     }
@@ -625,13 +625,13 @@ fn collect_form_sites(
             // The privacy expansion's own `(%mark-private 'name)` is bookkeeping, not a use —
             // and so is a `sig`'s registration of its properties (`(sig walk :total)`,
             // ADR-351), which quotes the name it describes.
-            if value::symbol_is(head, "%mark-private")
-                || value::symbol_is(head, "%register-sig-props")
-                || value::symbol_is(head, "%register-sig")
+            if crate::symbol_is!(head, "%mark-private")
+                || crate::symbol_is!(head, "%register-sig-props")
+                || crate::symbol_is!(head, "%register-sig")
             {
                 return;
             }
-            if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+            if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
                 for &it in &items[1..] {
                     self.escape_in_data(it);
                 }
@@ -648,7 +648,7 @@ fn collect_form_sites(
                 self.walk_args(form, &items, scope);
                 return;
             }
-            if value::symbol_is(head, kw::DEF) {
+            if crate::symbol_is!(head, kw::DEF) {
                 let name = match items.get(1) {
                     Some(&Value::Sym(n)) => Some(n),
                     _ => None,
@@ -662,7 +662,7 @@ fn collect_form_sites(
             // `(if (nil? j) nil (f j))` hands `f` a `nil | int` the walk knows is `int` —
             // and strict then reports every arithmetic on it inside `f`. Same guard rule
             // (`guards::branch_scopes`), same diverging-guard sequencing over a body.
-            if value::symbol_is(head, kw::IF) && (items.len() == 3 || items.len() == 4) {
+            if crate::symbol_is!(head, kw::IF) && (items.len() == 3 || items.len() == 4) {
                 self.walk(items[1], scope, None);
                 let (then_scope, else_scope) = super::guards::branch_scopes(heap, items[1], scope);
                 self.walk(items[2], &then_scope, None);
@@ -671,7 +671,7 @@ fn collect_form_sites(
                 }
                 return;
             }
-            if value::symbol_is(head, kw::DO) {
+            if crate::symbol_is!(head, kw::DO) {
                 let mut seq = scope.clone();
                 for &it in &items[1..] {
                     self.walk(it, &seq, None);
@@ -681,7 +681,7 @@ fn collect_form_sites(
                 }
                 return;
             }
-            if value::symbol_is(head, kw::LET) || value::symbol_is(head, kw::LETREC) {
+            if crate::symbol_is!(head, kw::LET) || crate::symbol_is!(head, kw::LETREC) {
                 let Some(binds) = items.get(1).and_then(|&b| super::walk::bindings(heap, b)) else {
                     for &it in &items[1..] {
                         self.walk(it, scope, None);
@@ -693,7 +693,7 @@ fn collect_form_sites(
                 // `fn`-valued ones (a closure resolves its own name by late lookup).
                 for pair in binds.chunks(2) {
                     if let (Some(&Value::Sym(n)), Some(&rhs)) = (pair.first(), pair.get(1))
-                        && (value::symbol_is(head, kw::LETREC)
+                        && (crate::symbol_is!(head, kw::LETREC)
                             || super::walk::fn_form_items(heap, rhs).is_some())
                     {
                         inner = inner.bind(n, None);
@@ -888,13 +888,13 @@ fn collect_form_sites(
             // recursion alone and reported `number` on `(- i 1)`.
             let prints = matches!(items[0], Value::Sym(s)
                 if !scope.is_lexical_local(s)
-                    && (value::symbol_is(s, "pr-str") || value::symbol_is(s, "str")));
+                    && (crate::symbol_is!(s, "pr-str") || crate::symbol_is!(s, "str")));
             for (i, &it) in items.iter().enumerate().skip(1) {
                 if prints
                     && list_items(self.heap, it)
                         .and_then(|l| l.first().copied())
                         .is_some_and(
-                            |h| matches!(h, Value::Sym(s) if value::symbol_is(s, kw::QUOTE)),
+                            |h| matches!(h, Value::Sym(s) if crate::symbol_is!(s, kw::QUOTE)),
                         )
                 {
                     continue;

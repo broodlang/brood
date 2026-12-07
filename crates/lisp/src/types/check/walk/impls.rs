@@ -30,7 +30,7 @@ pub(super) fn walk_impl_returns(heap: &Heap, form: Value, ctx: &Ctx, out: &mut V
             return;
         };
         if let Some(&Value::Sym(head)) = items.first() {
-            if value::symbol_is(head, kw::QUOTE) || value::symbol_is(head, kw::QUASIQUOTE) {
+            if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
                 return;
             }
             if head_name(head) == kw::REGISTER_IMPL {
@@ -84,7 +84,7 @@ pub(super) fn check_one_method_return(
         let v = list_items(heap, v)
             .filter(|it| {
                 it.len() == 2
-                    && matches!(it.first(), Some(&Value::Sym(h)) if value::symbol_is(h, kw::QUOTE))
+                    && matches!(it.first(), Some(&Value::Sym(h)) if crate::symbol_is!(h, kw::QUOTE))
             })
             .and_then(|it| it.get(1).copied())
             .unwrap_or(v);
@@ -124,7 +124,7 @@ pub(super) fn check_one_method_return(
             let v = list_items(heap, v)
                 .filter(|it| {
                     it.len() == 2
-                        && matches!(it.first(), Some(&Value::Sym(h)) if value::symbol_is(h, kw::QUOTE))
+                        && matches!(it.first(), Some(&Value::Sym(h)) if crate::symbol_is!(h, kw::QUOTE))
                 })
                 .and_then(|it| it.get(1).copied())
                 .unwrap_or(v);

@@ -32,7 +32,7 @@ fn typed_name(v: Value) -> Option<TypedName<'static>> {
 }
 
 fn is_sym(v: Value, name: &str) -> bool {
-    matches!(v.unpack(), ValueRef::Sym(s) if value::symbol_is(s, name))
+    matches!(v.unpack(), ValueRef::Sym(s) if crate::core::value::symbol_is(s, name))
 }
 
 /// Does `v` (a pattern) mention a typed symbol or the `->` marker anywhere inside it? A walk
@@ -189,7 +189,7 @@ pub(crate) fn defn_param_types(heap: &Heap, form: Value) -> Option<(Symbol, Vec<
     let ValueRef::Sym(head) = items.first()?.unpack() else {
         return None;
     };
-    if !value::symbol_is(head, "defn") && !value::symbol_is(head, "defn-") {
+    if !crate::symbol_is!(head, "defn") && !crate::symbol_is!(head, "defn-") {
         return None;
     }
     let ValueRef::Sym(name) = items.get(1)?.unpack() else {

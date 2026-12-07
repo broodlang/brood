@@ -423,7 +423,7 @@ pub(super) fn declared_sig(args: &[Value], _env: EnvId, heap: &mut Heap) -> Lisp
         return Ok(Value::nil());
     };
     let is_alias = heap.list_to_vec(form).ok().is_some_and(|items| {
-        matches!(items.first(), Some(Value::Sym(h)) if value::symbol_is(*h, crate::builtins::modules::TYPE_ALIAS_MARKER))
+        matches!(items.first(), Some(Value::Sym(h)) if crate::symbol_is!(*h, crate::builtins::modules::TYPE_ALIAS_MARKER))
     });
     // As written: the module-scoping of its type names (`type_scope`) undone.
     Ok(if is_alias {
@@ -496,7 +496,7 @@ pub(crate) fn alias_form_at(heap: &Heap, key: value::Symbol) -> Option<Value> {
     let items = heap.list_to_vec(form).ok()?;
     match items.as_slice() {
         [Value::Sym(head), inner]
-            if value::symbol_is(*head, crate::builtins::modules::TYPE_ALIAS_MARKER) =>
+            if crate::symbol_is!(*head, crate::builtins::modules::TYPE_ALIAS_MARKER) =>
         {
             Some(*inner)
         }
@@ -519,7 +519,7 @@ pub(super) fn type_aliases(_args: &[Value], _env: EnvId, heap: &mut Heap) -> Lis
         let [Value::Sym(head), inner] = items.as_slice() else {
             continue;
         };
-        if !value::symbol_is(*head, crate::builtins::modules::TYPE_ALIAS_MARKER) {
+        if !crate::symbol_is!(*head, crate::builtins::modules::TYPE_ALIAS_MARKER) {
             continue;
         }
         let sym = crate::builtins::modules::type_alias_name(sym);

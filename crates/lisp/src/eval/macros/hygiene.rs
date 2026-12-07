@@ -163,7 +163,7 @@ fn hyg_nested(
             };
             let inner_level = match items.first().map(|h| h.unpack()) {
                 Some(ValueRef::Sym(h))
-                    if items.len() == 2 && value::symbol_is(h, kw::QUASIQUOTE) =>
+                    if items.len() == 2 && crate::symbol_is!(h, kw::QUASIQUOTE) =>
                 {
                     level + 1
                 }
@@ -269,21 +269,21 @@ fn hyg_list(heap: &mut Heap, form: Value, scope: &[(value::Symbol, value::Symbol
         // `unquote`/`unquote-splicing` are caller code resolved in the caller's
         // scope (also where `~'it` — the anaphora opt-out — lands, emitting a
         // literal `it`).
-        if value::symbol_is(h, kw::QUOTE)
-            || value::symbol_is(h, kw::UNQUOTE)
-            || value::symbol_is(h, kw::UNQUOTE_SPLICING)
+        if crate::symbol_is!(h, kw::QUOTE)
+            || crate::symbol_is!(h, kw::UNQUOTE)
+            || crate::symbol_is!(h, kw::UNQUOTE_SPLICING)
         {
             return form;
         }
         // A nested template: only its holes back to this level are renamed.
-        if value::symbol_is(h, kw::QUASIQUOTE) && items.len() == 2 {
+        if crate::symbol_is!(h, kw::QUASIQUOTE) && items.len() == 2 {
             let held = hyg_nested(heap, items[1], scope, 2);
             return rebuild_list(heap, form, vec![items[0], held]);
         }
-        if value::symbol_is(h, kw::LET) || value::symbol_is(h, kw::LETREC) {
+        if crate::symbol_is!(h, kw::LET) || crate::symbol_is!(h, kw::LETREC) {
             return hyg_let(heap, form, &items, scope);
         }
-        if value::symbol_is(h, kw::FN) {
+        if crate::symbol_is!(h, kw::FN) {
             let mut out = vec![items[0]];
             out.extend(hyg_fn_parts(heap, &items[1..], scope));
             return rebuild_list(heap, form, out);
@@ -410,11 +410,11 @@ fn hyg_list_pattern(heap: &mut Heap, pattern: Value, scope: &mut HygScope, start
             let mut optional = false;
             for &p in &items {
                 match p.unpack() {
-                    ValueRef::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL) => {
+                    ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL) => {
                         optional = true;
                         out.push(p);
                     }
-                    ValueRef::Sym(s) if value::symbol_is(s, kw::AMP) => {
+                    ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP) => {
                         optional = false;
                         out.push(p);
                     }
@@ -519,7 +519,7 @@ fn hyg_let(
     scope: &[(value::Symbol, value::Symbol)],
 ) -> Value {
     let letrec = matches!(items.first().map(|v| v.unpack()),
-        Some(ValueRef::Sym(h)) if value::symbol_is(h, kw::LETREC));
+        Some(ValueRef::Sym(h)) if crate::symbol_is!(h, kw::LETREC));
     let binds_form = items.get(1).copied().unwrap_or(Value::nil());
     // A computed binding list (`(let ~bindings …)`) — can't see its binders; recurse
     // generically (the `~bindings` hole is left verbatim, the body under `scope`).
@@ -629,11 +629,11 @@ fn hyg_param_list(heap: &mut Heap, params: Value, inner: &mut HygScope) -> Value
     let mut optional = false;
     for p in elems {
         match p.unpack() {
-            ValueRef::Sym(s) if value::symbol_is(s, kw::AMP_OPTIONAL) => {
+            ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP_OPTIONAL) => {
                 optional = true;
                 out.push(p);
             }
-            ValueRef::Sym(s) if value::symbol_is(s, kw::AMP) => {
+            ValueRef::Sym(s) if crate::symbol_is!(s, kw::AMP) => {
                 optional = false;
                 out.push(p);
             }
@@ -933,16 +933,16 @@ fn template_introduces_binder_inner(heap: &Heap, v: Value) -> bool {
                 None => return false,
             };
             if let Some(ValueRef::Sym(h)) = items.first().map(|x| x.unpack()) {
-                if value::symbol_is(h, kw::QUOTE)
-                    || value::symbol_is(h, kw::UNQUOTE)
-                    || value::symbol_is(h, kw::UNQUOTE_SPLICING)
+                if crate::symbol_is!(h, kw::QUOTE)
+                    || crate::symbol_is!(h, kw::UNQUOTE)
+                    || crate::symbol_is!(h, kw::UNQUOTE_SPLICING)
                 {
                     return false;
                 }
-                if value::symbol_is(h, kw::LET)
-                    || value::symbol_is(h, kw::LETREC)
-                    || value::symbol_is(h, kw::FN)
-                    || value::symbol_is(h, kw::QUASIQUOTE)
+                if crate::symbol_is!(h, kw::LET)
+                    || crate::symbol_is!(h, kw::LETREC)
+                    || crate::symbol_is!(h, kw::FN)
+                    || crate::symbol_is!(h, kw::QUASIQUOTE)
                     || binding_shape(h).is_some()
                 {
                     return true;

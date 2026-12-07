@@ -178,12 +178,12 @@ pub(in crate::types::check) fn path_of(heap: &Heap, expr: Value) -> Option<(Symb
         let Some(&Value::Sym(head)) = items.first() else {
             return None;
         };
-        let (inner, key) = if value::symbol_is(head, "get") && items.len() == 3 {
+        let (inner, key) = if crate::symbol_is!(head, "get") && items.len() == 3 {
             let Value::Keyword(k) = items[2] else {
                 return None;
             };
             (items[1], PathKey::Field(k))
-        } else if (value::symbol_is(head, "nth") || value::symbol_is(head, "%vector-ref"))
+        } else if (crate::symbol_is!(head, "nth") || crate::symbol_is!(head, "%vector-ref"))
             && items.len() == 3
         {
             // `%vector-ref` is the `match` compiler's spelling of a positional read
@@ -191,17 +191,13 @@ pub(in crate::types::check) fn path_of(heap: &Heap, expr: Value) -> Option<(Symb
                 return None;
             };
             (items[1], PathKey::Index(usize::try_from(i).ok()?))
-        } else if value::symbol_is(head, "first") && items.len() == 2 {
+        } else if crate::symbol_is!(head, "first") && items.len() == 2 {
             (items[1], PathKey::Index(0))
-        } else if value::symbol_is(head, "second") && items.len() == 2 {
+        } else if crate::symbol_is!(head, "second") && items.len() == 2 {
             (items[1], PathKey::Index(1))
-        } else if value::symbol_is(head, "third") && items.len() == 2 {
+        } else if crate::symbol_is!(head, "third") && items.len() == 2 {
             (items[1], PathKey::Index(2))
-        } else if items.len() == 2
-            && DETERMINISTIC_UNARY
-                .iter()
-                .any(|name| value::symbol_is(head, name))
-        {
+        } else if items.len() == 2 && crate::symbol_in!(head, DETERMINISTIC_UNARY) {
             (items[1], PathKey::Call(head))
         } else {
             return None;
@@ -618,7 +614,7 @@ fn and_first_conjunct_guard(heap: &Heap, binding: Value, body: Value, ctx: &Ctx)
     let cond = bs[1];
     let body_items = list_items(heap, body)?;
     // `(if test then else)` — 4 items; test == g and else == g.
-    let is_if = matches!(body_items.first(), Some(&Value::Sym(s)) if value::symbol_is(s, kw::IF));
+    let is_if = matches!(body_items.first(), Some(&Value::Sym(s)) if crate::symbol_is!(s, kw::IF));
     if body_items.len() != 4 || !is_if {
         return None;
     }
@@ -643,7 +639,7 @@ fn and_first_conjunct_guard(heap: &Heap, binding: Value, body: Value, ctx: &Ctx)
 pub(super) fn chain_shape(heap: &Heap, test: Value, want_then_g: bool) -> Option<(Value, Value)> {
     let items = list_upto(heap, test, 3)?;
     if items.len() != 3
-        || !matches!(items.first(), Some(&Value::Sym(h)) if value::symbol_is(h, kw::LET))
+        || !matches!(items.first(), Some(&Value::Sym(h)) if crate::symbol_is!(h, kw::LET))
     {
         return None;
     }
@@ -654,7 +650,7 @@ pub(super) fn chain_shape(heap: &Heap, test: Value, want_then_g: bool) -> Option
     let Value::Sym(g) = bs[0] else { return None };
     let cond = bs[1];
     let body = list_upto(heap, items[2], 4)?;
-    let is_if = matches!(body.first(), Some(&Value::Sym(s)) if value::symbol_is(s, kw::IF));
+    let is_if = matches!(body.first(), Some(&Value::Sym(s)) if crate::symbol_is!(s, kw::IF));
     if body.len() != 4 || !is_if {
         return None;
     }
@@ -858,7 +854,7 @@ fn if_test_facts(
     let (Some(&Value::Sym(head)), 3..=4) = (items.first(), items.len()) else {
         return None;
     };
-    if !value::symbol_is(head, kw::IF) {
+    if !crate::symbol_is!(head, kw::IF) {
         return None;
     }
     let (cond, then_arm) = (items[1], items[2]);
@@ -915,7 +911,7 @@ fn absent_key_read(heap: &Heap, test: Value, ctx: &Ctx) -> Option<(Symbol, Symbo
     let [Value::Sym(head), Value::Sym(base), Value::Keyword(key)] = items[..] else {
         return None;
     };
-    if !value::symbol_is(head, "contains?")
+    if !crate::symbol_is!(head, "contains?")
         || ctx.is_lexical_local(head)
         || !ctx.is_lexical_local(base)
     {
@@ -933,7 +929,7 @@ fn negated_operand(heap: &Heap, test: Value, ctx: &Ctx) -> Option<Value> {
     let items = list_upto(heap, test, 2)?;
     match items.as_slice() {
         [Value::Sym(head), inner]
-            if value::symbol_is(*head, kw::NOT) && !ctx.is_lexical_local(*head) =>
+            if crate::symbol_is!(*head, kw::NOT) && !ctx.is_lexical_local(*head) =>
         {
             Some(*inner)
         }
@@ -1112,7 +1108,7 @@ pub(in crate::types::check) fn contains_key_narrowing(
     let [Value::Sym(head), Value::Sym(base), Value::Keyword(key)] = items[..] else {
         return None;
     };
-    if !value::symbol_is(head, "contains?")
+    if !crate::symbol_is!(head, "contains?")
         || ctx.is_lexical_local(head)
         || !ctx.is_lexical_local(base)
     {
@@ -1229,7 +1225,7 @@ fn type_of_eq_guard(heap: &Heap, ctx: &Ctx, a: Value, b: Value) -> Option<(Symbo
     let [Value::Sym(head), Value::Sym(sym)] = call[..] else {
         return None;
     };
-    if !value::symbol_is(head, "type-of") || ctx.is_lexical_local(head) || ctx.is_file_global(head)
+    if !crate::symbol_is!(head, "type-of") || ctx.is_lexical_local(head) || ctx.is_file_global(head)
     {
         return None;
     }
@@ -1313,7 +1309,7 @@ pub(super) fn match_failure_parts(heap: &Heap, raised: Value) -> Option<[Value; 
 /// Is `(head arg)` how a match failure is raised — `%raise`, or the `throw` it may be
 /// written as?
 pub(super) fn is_raise_head(head: value::Symbol) -> bool {
-    value::symbol_is(head, "%raise") || value::symbol_is(head, "throw")
+    crate::symbol_is!(head, "%raise") || crate::symbol_is!(head, "throw")
 }
 
 /// The coverage of the `match` a `(%raise (%match-error …))` shape belongs to — `None` when
@@ -1464,7 +1460,7 @@ pub(super) fn literal_eq_test_raw(heap: &Heap, test: Value) -> Option<(Symbol, V
     let Value::Sym(head) = *items.first()? else {
         return None;
     };
-    if items.len() != 3 || !value::symbol_is(head, kw::EQ_PRIM) {
+    if items.len() != 3 || !crate::symbol_is!(head, kw::EQ_PRIM) {
         return None;
     }
     literal_eq_raw(items[1], items[2]).or_else(|| literal_eq_raw(items[2], items[1]))
@@ -1521,7 +1517,7 @@ pub(super) fn find_redundant_clause(
         let Value::Sym(head) = items[0] else {
             return None;
         };
-        if !value::symbol_is(head, kw::IF) {
+        if !crate::symbol_is!(head, kw::IF) {
             return None;
         }
         let (test_sym, test_lit) = literal_eq_test_raw(heap, items[1])?;
@@ -1623,7 +1619,7 @@ pub(super) fn index_base_offset(heap: &Heap, form: Value, ctx: &Ctx) -> Option<(
             Value::Sym(local) if ctx.is_lexical_local(local) => Some(IndexBase::Local(local)),
             Value::Pair(_) => match list_items(heap, operand)?.as_slice() {
                 [Value::Sym(count_head), Value::Sym(collection)]
-                    if value::symbol_is(*count_head, "count")
+                    if crate::symbol_is!(*count_head, "count")
                         && !ctx.is_lexical_local(*count_head) =>
                 {
                     Some(IndexBase::CountOf(*collection))
@@ -1641,7 +1637,7 @@ pub(super) fn index_base_offset(heap: &Heap, form: Value, ctx: &Ctx) -> Option<(
         _ => return None,
     };
     // Every `let` binding asks: look at the head before reading the list.
-    if !matches!(head, Value::Sym(symbol) if ["inc", "dec", "+", "-"].iter().any(|name| value::symbol_is(symbol, name)))
+    if !matches!(head, Value::Sym(symbol) if ["inc", "dec", "+", "-"].iter().any(|name| crate::core::value::symbol_is(symbol, name)))
     {
         return None;
     }
@@ -1652,7 +1648,7 @@ pub(super) fn index_base_offset(heap: &Heap, form: Value, ctx: &Ctx) -> Option<(
     if ctx.is_lexical_local(head) {
         return None; // a local shadowing `+`/`-`/`inc`/`dec` is not this form
     }
-    let named = |name: &str| value::symbol_is(head, name);
+    let named = |name: &str| crate::core::value::symbol_is(head, name);
     match items[1..] {
         [operand] if named("inc") => Some((base(operand)?, 1)),
         [operand] if named("dec") => Some((base(operand)?, -1)),
@@ -1676,11 +1672,11 @@ pub(super) fn local_plus_offset(heap: &Heap, form: Value, ctx: &Ctx) -> Option<(
                 return None; // a local shadowing `+`/`inc` is not this form
             }
             match items[1..] {
-                [Value::Sym(i)] if value::symbol_is(head, "inc") && ctx.is_lexical_local(i) => {
+                [Value::Sym(i)] if crate::symbol_is!(head, "inc") && ctx.is_lexical_local(i) => {
                     Some((i, 1))
                 }
                 [Value::Sym(i), Value::Int(k)] | [Value::Int(k), Value::Sym(i)]
-                    if value::symbol_is(head, "+") && ctx.is_lexical_local(i) =>
+                    if crate::symbol_is!(head, "+") && ctx.is_lexical_local(i) =>
                 {
                     // A NEGATIVE offset is refused: the rule needs `i + b ≥ 0`, which the
                     // index's own interval decides, and `i - 1` under `i ≥ 0` is not it.
@@ -1707,7 +1703,7 @@ fn cmp_side(heap: &Heap, form: Value, ctx: &Ctx) -> Option<CmpSide> {
                 return local_plus_offset(heap, form, ctx).map(|(i, k)| CmpSide::Offset(i, k));
             };
             let counts =
-                value::symbol_is(head, "count") || value::symbol_is(head, "%string-length");
+                crate::symbol_is!(head, "count") || crate::symbol_is!(head, "%string-length");
             if counts && !ctx.is_lexical_local(head) && ctx.is_lexical_local(target) {
                 return Some(CmpSide::Count(target));
             }
@@ -1787,7 +1783,7 @@ pub(super) fn count_alias_target(heap: &Heap, rhs: Value, ctx: &Ctx) -> Option<S
     let [Value::Sym(head), Value::Sym(target)] = items[..] else {
         return None;
     };
-    let counts = value::symbol_is(head, "count") || value::symbol_is(head, "%string-length");
+    let counts = crate::symbol_is!(head, "count") || crate::symbol_is!(head, "%string-length");
     (counts && !ctx.is_lexical_local(head) && ctx.is_lexical_local(target)).then_some(target)
 }
 
@@ -1934,7 +1930,7 @@ fn test_comparison_facts_inner(heap: &Heap, test: Value, ctx: &Ctx) -> CmpFacts 
     };
     if let Some(&Value::Sym(head)) = items.first()
         && items.len() == 2
-        && value::symbol_is(head, kw::NOT)
+        && crate::symbol_is!(head, kw::NOT)
     {
         return test_comparison_facts(heap, items[1], ctx).swapped();
     }

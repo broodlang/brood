@@ -355,13 +355,13 @@ pub(super) fn register_meta(args: &[Value], _env: EnvId, heap: &mut Heap) -> Lis
             value::ValueRef::Str(id) => Some(heap.string(id).to_string()),
             _ => None,
         };
-        if value::symbol_is(k, "since") {
+        if crate::symbol_is!(k, "since") {
             meta.since = text(v);
-        } else if value::symbol_is(k, "deprecated") {
+        } else if crate::symbol_is!(k, "deprecated") {
             meta.deprecated = text(v);
-        } else if value::symbol_is(k, "beta") {
+        } else if crate::symbol_is!(k, "beta") {
             meta.beta = text(v);
-        } else if value::symbol_is(k, "use")
+        } else if crate::symbol_is!(k, "use")
             && let Value::Sym(s) = v
         {
             meta.use_instead = Some(s);

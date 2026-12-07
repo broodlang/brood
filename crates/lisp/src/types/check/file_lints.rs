@@ -54,19 +54,19 @@ fn lint_duplicate_defs_in_inner(
     let Some(&Value::Sym(head)) = items.first() else {
         return;
     };
-    if value::symbol_is(head, kw::DEFMODULE) {
+    if crate::symbol_is!(head, kw::DEFMODULE) {
         seen.clear();
         return;
     }
-    if value::symbol_is(head, kw::DO) {
+    if crate::symbol_is!(head, kw::DO) {
         for &it in &items[1..] {
             lint_duplicate_defs_in(heap, it, allowed, seen, out);
         }
         return;
     }
-    if value::symbol_is(head, "check-allow") || value::symbol_is(head, "%lint-allow") {
+    if crate::symbol_is!(head, "check-allow") || crate::symbol_is!(head, "%lint-allow") {
         let here = allowed
-            || matches!(items.get(1), Some(&Value::Keyword(k)) if value::symbol_is(k, "duplicate-def"));
+            || matches!(items.get(1), Some(&Value::Keyword(k)) if crate::symbol_is!(k, "duplicate-def"));
         // A bare `(check-allow)` has no forms (and is reported where it is expanded).
         for &it in items.get(2..).unwrap_or(&[]) {
             lint_duplicate_defs_in(heap, it, here, seen, out);
@@ -83,7 +83,7 @@ fn lint_duplicate_defs_in_inner(
         kw::DEFRECORD,
     ]
     .iter()
-    .any(|k| value::symbol_is(head, k));
+    .any(|k| crate::core::value::symbol_is(head, k));
     if !is_def {
         return;
     }

@@ -153,7 +153,7 @@ impl FileAllows {
             else {
                 continue;
             };
-            if !value::symbol_is(head, kw::DEFMODULE) {
+            if !crate::symbol_is!(head, kw::DEFMODULE) {
                 continue;
             }
             let start = heap.form_pos_only(form).map_or(0, |pos| pos.line);
@@ -162,7 +162,7 @@ impl FileAllows {
                 let Some(clause_items) = heap.list_items(clause) else {
                     continue;
                 };
-                if !matches!(clause_items.first(), Some(&Value::Keyword(k)) if value::symbol_is(k, "check-allow"))
+                if !matches!(clause_items.first(), Some(&Value::Keyword(k)) if crate::symbol_is!(k, "check-allow"))
                 {
                     continue;
                 }
