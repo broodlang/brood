@@ -9,8 +9,8 @@ use super::lights::{Environment, SceneEmitter, SceneLight};
 use super::subsurface::Profile;
 use super::vector::{Vector, inverse, project};
 use crate::host::gui::mesh::{
-    DEFAULT_SCATTER, Material, Mesh, Scene, Surface, TextureRef, WorldVertex, pose_in_world,
-    srgb_to_linear,
+    DEFAULT_SCATTER, DepthOfField, Material, Mesh, Scene, Surface, TextureRef, WorldVertex,
+    pose_in_world, srgb_to_linear,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -83,6 +83,101 @@ pub struct Camera {
     inverse: [f64; 16],
     pub width: u32,
     pub height: u32,
+    /// Its thin lens, with `:depth-of-field` (ADR-902): none, a pinhole.
+    pub lens: Option<Lens>,
+}
+
+/// A thin lens over the camera (`:depth-of-field`, ADR-902): a ray through a pixel leaves a point
+/// of the aperture, drawn round its centre (the camera's eye) across its axis, toward where the
+/// pinhole's ray through that pixel meets the plane of focus. What lies on that plane is sharp;
+/// the rest blurs to the aperture's shape, as `mesh::DepthOfField::blur_radius` says.
+#[derive(Clone, Debug)]
+pub struct Lens {
+    eye: Vector,
+    axis: Vector,
+    right: Vector,
+    up: Vector,
+    /// The aperture's radius (metres) and its blades (0: round).
+    radius: f32,
+    blades: u32,
+    /// The plane of focus's distance along the axis.
+    focus: f32,
+}
+
+impl Lens {
+    /// `scene`'s lens, focused at `focus` metres along the axis (its `Focus::Auto` is read by the
+    /// caller); none for a camera without a centre (an orthographic one).
+    fn new(scene: &Scene, inverse: &[f64; 16], focus: f32) -> Option<Lens> {
+        let lens = scene.depth_of_field?;
+        let view_proj = &scene.view_proj;
+        // (the eye is the point the view-projection sends to w 0: the inverse's third column)
+        let centre_w = inverse[11];
+        if centre_w.abs() < 1e-12 {
+            return None;
+        }
+        let eye = Vector::new(
+            (inverse[8] / centre_w) as f32,
+            (inverse[9] / centre_w) as f32,
+            (inverse[10] / centre_w) as f32,
+        );
+        let row = |index: usize| {
+            Vector::new(view_proj[index], view_proj[4 + index], view_proj[8 + index])
+        };
+        let axis = row(3).normalized();
+        let right = (row(0) - axis * row(0).dot(axis)).normalized();
+        let up = axis.cross(right).normalized();
+        let up = if up.dot(row(1)) < 0.0 { up * -1.0 } else { up };
+        Some(Lens {
+            eye,
+            axis,
+            right,
+            up,
+            radius: lens.aperture_diameter(view_proj) * 0.5,
+            blades: lens.blades,
+            focus: focus.max(1e-3),
+        })
+    }
+
+    /// A point of the unit aperture for the numbers `[0, 1)²`, evenly over its area: the disc, or
+    /// the polygon of its blades inscribed in it, a corner along the picture's x.
+    fn aperture_point(&self, numbers: [f32; 2]) -> (f32, f32) {
+        let [first, second] = numbers;
+        if self.blades < 3 {
+            let (sine, cosine) = (2.0 * std::f32::consts::PI * second).sin_cos();
+            let reach = first.sqrt();
+            return (reach * cosine, reach * sine);
+        }
+        // (one of its triangles from the centre, then a point evenly within it)
+        let count = self.blades as f32;
+        let sector = (second * count).floor().min(count - 1.0);
+        let across = second * count - sector;
+        let corner = |index: f32| {
+            let (sine, cosine) = (2.0 * std::f32::consts::PI * index / count).sin_cos();
+            (cosine, sine)
+        };
+        let (from, to) = (corner(sector), corner(sector + 1.0));
+        let reach = first.sqrt();
+        (
+            reach * (from.0 * (1.0 - across) + to.0 * across),
+            reach * (from.1 * (1.0 - across) + to.1 * across),
+        )
+    }
+
+    /// The pinhole ray `(origin, direction)` turned to leave the aperture at the point `numbers`
+    /// give and pass where it meets the plane of focus, from the same distance along the axis.
+    fn through(&self, origin: Vector, direction: Vector, numbers: [f32; 2]) -> (Vector, Vector) {
+        let along = direction.dot(self.axis);
+        if along <= 1e-6 {
+            return (origin, direction);
+        }
+        let start = (origin - self.eye).dot(self.axis);
+        let focused = origin + direction * ((self.focus - start) / along);
+        let (across, upward) = self.aperture_point(numbers);
+        let leaves = self.eye + (self.right * across + self.up * upward) * self.radius;
+        let way = (focused - leaves).normalized();
+        let way_along = way.dot(self.axis).max(1e-6);
+        (leaves + way * (start / way_along), way)
+    }
 }
 
 impl Camera {
@@ -96,6 +191,21 @@ impl Camera {
         let direction = far - near;
         (direction.length_squared() > 0.0 && near.is_finite())
             .then(|| (near, direction.normalized()))
+    }
+
+    /// [`Camera::ray`] through its lens (ADR-902), the aperture's point drawn from `numbers`;
+    /// the pinhole's ray without one, which then draws no numbers.
+    pub fn lens_ray(
+        &self,
+        column: f32,
+        row: f32,
+        numbers: impl FnOnce() -> [f32; 2],
+    ) -> Option<(Vector, Vector)> {
+        let (origin, direction) = self.ray(column, row)?;
+        Some(match &self.lens {
+            Some(lens) => lens.through(origin, direction, numbers()),
+            None => (origin, direction),
+        })
     }
 }
 
@@ -138,6 +248,7 @@ impl<'t> Prepared<'t> {
             inverse: inverse(&scene.view_proj)?,
             width,
             height,
+            lens: None,
         };
         let posed = pose_in_world(scene, meshes);
         let mut vertices = Vec::new();
@@ -210,7 +321,7 @@ impl<'t> Prepared<'t> {
             .collect();
         let opacity = scene.background[3].clamp(0.0, 1.0);
         let shown = |channel: usize| srgb_to_linear(scene.background[channel].clamp(0.0, 1.0));
-        Some(Prepared {
+        let mut prepared = Prepared {
             camera,
             triangle_hierarchy: Bvh::build(&triangle_bounds),
             segment_hierarchy: Bvh::build(&segment_bounds),
@@ -229,7 +340,26 @@ impl<'t> Prepared<'t> {
             } else {
                 1.0
             },
-        })
+        };
+        // the thin lens (ADR-902), focused where its `:focus` says or, `:auto`, on what the middle
+        // of the picture shows (nothing there: as far as can be)
+        if let Some(lens) = scene.depth_of_field {
+            let focus = lens.focus_distance(&scene.view_proj).unwrap_or_else(|| {
+                let camera = &prepared.camera;
+                camera
+                    .ray(camera.width as f32 * 0.5, camera.height as f32 * 0.5)
+                    .and_then(|(origin, direction)| {
+                        let hit = prepared.intersect(origin, direction, f32::INFINITY, None)?;
+                        Some(DepthOfField::axial_distance(
+                            &scene.view_proj,
+                            (origin + direction * hit.distance).to_array(),
+                        ))
+                    })
+                    .unwrap_or(1e9)
+            });
+            prepared.camera.lens = Lens::new(scene, &prepared.camera.inverse, focus);
+        }
+        Some(prepared)
     }
 
     /// The nearest surface along the ray within `(0, far)`, `skip` aside.

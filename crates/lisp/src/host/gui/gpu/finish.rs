@@ -408,7 +408,7 @@ pub(super) fn resolved_finish_source() -> String {
 
 /// A texture of the scene's light format at `size`, `samples` a pixel, drawn into and read: a
 /// scene's seen light (ADR-860), an accumulated still's sum (ADR-869), a skin's scattering
-/// light and its passes' targets (ADR-870).
+/// light and its passes' targets (ADR-870); one sample a pixel, it can be copied into (ADR-902).
 pub(super) fn light_texture(
     device: &wgpu::Device,
     label: &str,
@@ -427,7 +427,15 @@ pub(super) fn light_texture(
             sample_count: samples,
             dimension: wgpu::TextureDimension::D2,
             format: LIGHT_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // (one sample a pixel: copied into, as the depth of field's picture is into the seen
+            // light, ADR-902)
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | if samples == 1 {
+                    wgpu::TextureUsages::COPY_DST
+                } else {
+                    wgpu::TextureUsages::empty()
+                },
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default())

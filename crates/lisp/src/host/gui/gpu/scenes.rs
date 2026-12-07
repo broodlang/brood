@@ -434,6 +434,9 @@ pub(super) struct SceneTarget {
     ssr: Option<super::ssr::SsrTarget>,
     /// Its fog's froxels (ADR-900), while it has `:fog`, kept while its grid's size stays.
     fog: Option<super::fog::FogTarget>,
+    /// Its depth of field's fields and picture (ADR-902), while it has `:depth-of-field` and the
+    /// camera's depth view, at its picture's size.
+    depth_of_field: Option<super::depth_of_field::DepthOfFieldTarget>,
 }
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
@@ -792,6 +795,8 @@ pub(super) struct MeshGpu {
     /// first frame a scene has the key, so a game without it never compiles them.
     local_passes: Option<LocalExposurePasses>,
     bloom_passes: Option<super::bloom::BloomPasses>,
+    /// The depth of field's passes (ADR-902), made the first frame a scene has the key.
+    depth_of_field_pipelines: Option<super::depth_of_field::DepthOfFieldPipelines>,
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
@@ -2125,6 +2130,7 @@ impl MeshGpu {
             subsurface_passes: None,
             local_passes: None,
             bloom_passes: None,
+            depth_of_field_pipelines: None,
             fibre_scene_layout,
             fibre_layers_pipelines,
             fibre_front_pipelines,
@@ -2489,6 +2495,7 @@ impl MeshGpu {
             temporal: None,
             ssr: None,
             fog: None,
+            depth_of_field: None,
             local: None,
             bloom: None,
             probes: None,
@@ -3428,11 +3435,15 @@ impl MeshGpu {
             // (and with `:temporal`, which resolves into it, ADR-884)
             // (and with `:ssr`, whose next frame reflects it, ADR-897, and `:ssgi`, whose next
             // frame gathers it, ADR-898)
+            // (and with `:depth-of-field`, whose passes blur it in place, ADR-902)
+            let depth_of_field =
+                scene.depth_of_field.is_some() && shadow_plans[index].occlusion.is_some();
             if scene.local_exposure.is_some()
                 || scene.bloom.is_some()
                 || motions[index].is_some()
                 || scene.ssr.is_some()
                 || scene.ssgi.is_some()
+                || depth_of_field
             {
                 // (at the picture's size: drawn smaller, the resolve rebuilds it there, ADR-901)
                 if target.seen.is_none() {
@@ -3505,6 +3516,25 @@ impl MeshGpu {
                 }
             } else {
                 target.ssr = None;
+            }
+            // its depth of field's fields (ADR-902), at its picture's size while it has the key
+            // and the camera's depth view; the passes made the first time any scene has it
+            if depth_of_field {
+                if target
+                    .depth_of_field
+                    .as_ref()
+                    .is_none_or(|fields| fields.size != output)
+                {
+                    target.depth_of_field = Some(super::depth_of_field::DepthOfFieldTarget::new(
+                        device, output,
+                    ));
+                }
+                if self.depth_of_field_pipelines.is_none() {
+                    self.depth_of_field_pipelines =
+                        Some(super::depth_of_field::DepthOfFieldPipelines::new(device));
+                }
+            } else {
+                target.depth_of_field = None;
             }
             // its fog's froxels (ADR-900), at its grid's size while it has `:fog`; the passes made
             // the first time any scene has it
@@ -5195,7 +5225,7 @@ impl MeshGpu {
                     false,
                 );
             }
-            let resolved = temporal.map(|(_, seen)| seen);
+            let mut resolved = temporal.map(|(_, seen)| seen);
             // its seen light (resolved, with `:temporal`) kept for the next frame's screen-space
             // reflections (ADR-897), over its exposure, seen through its unjittered camera
             if let (Some(ssr), Some(seen), Some(pipelines)) =
@@ -5210,6 +5240,42 @@ impl MeshGpu {
                     scene.exposure,
                     &scene.view_proj,
                 );
+            }
+            // its depth of field (ADR-902): the seen light blurred in place by the thin lens, after
+            // the light is kept for the reflections (they show the scene sharp, as a mirror would)
+            // and before the bloom and the local exposure read it and the finish pass tones it,
+            // which then reads it one sample a pixel as it does a resolved scene's
+            if let (Some(fields), Some(seen), Some(pipelines), Some(lens)) = (
+                &target.depth_of_field,
+                &target.seen,
+                &self.depth_of_field_pipelines,
+                &scene.depth_of_field,
+            ) && let Some(shadow) = &target.shadow
+                && let Some(camera_view) = shadow_plans[index]
+                    .occlusion
+                    .and_then(|view| shadow_plans[index].views.get(view as usize))
+                && let Some(depth) = shadow
+                    .layers
+                    .get(camera_view.map.array as usize)
+                    .and_then(|layers| layers.get(camera_view.map.layer as usize))
+            {
+                let stamps = self
+                    .timer
+                    .as_mut()
+                    .and_then(|timer| timer.depth_of_field_stamps(index));
+                fields.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    seen,
+                    depth,
+                    camera_view.resolution,
+                    lens,
+                    &camera_view.view_proj,
+                    stamps.and_then(|pair| Some(self.timer.as_ref()?.compute_writes(pair))),
+                );
+                resolved = Some(seen);
             }
             if let (Some(local), Some(passes)) = (&target.local, &self.local_passes) {
                 passes.encode(encoder, local);

@@ -4917,7 +4917,7 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
 /// `(%gui-windows)` — the ids of the open windows, oldest first.
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
 /// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887),
-/// `:environment` (ADR-895), and `:scenes` timed.
+/// `:environment` (ADR-895), `:depth-of-field` (ADR-902), and `:scenes` timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -4937,6 +4937,10 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
             (
                 value::kw("environment"),
                 Value::float(sample.environment_us / 1000.0),
+            ),
+            (
+                value::kw("depth-of-field"),
+                Value::float(sample.depth_of_field_us / 1000.0),
             ),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
@@ -7609,7 +7613,9 @@ mod gui_scene_light_tests {
             None
         );
         assert_eq!(
-            keyed(":depth-of-field true").expect("a scene").depth_of_field,
+            keyed(":depth-of-field true")
+                .expect("a scene")
+                .depth_of_field,
             Some(DepthOfField::default())
         );
         assert_eq!(

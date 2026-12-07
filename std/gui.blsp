@@ -134,7 +134,7 @@
   (%gui-latency-histogram id))
 
 (defn scene-gpu-times ()
-  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), and `:environment`, the passes that make a captured environment the card does not have yet (once a map, 0 on every other frame, ADR-895), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
+  "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: `:shadow`, from the start of the first shadow-map pass to the end of the last, and `:scene`, the colour pass (rasterising, shading, the multisample resolve), and `:contacts`, the contact compute pass (posing, the relax, the press and its smoothing, ADR-844), and `:fibres`, the hair strands' own passes (their layers and their front pass, ADR-813, ADR-887), and `:environment`, the passes that make a captured environment the card does not have yet (once a map, 0 on every other frame, ADR-895), and `:depth-of-field`, the depth of field's passes (ADR-902), summed over the frame's scenes, with `:scenes`, how many were timed (at most 4). The card's own timestamp queries, read a few frames after the frame they measure, so nothing waits on them. Unlike a paint's phases in `gui/latency`, which are the CPU's, this is the card's. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, `BROOD_GUI_GPU_TIMES=0`. One log for the process; `BROOD_GUI_TRACE=1` prints the newest beside each paint line (ADR-801).
 
     (gui/scene-gpu-times)   ;~> [{:shadow 0.41 :scene 2.9 :scenes 1} …]
     (vector? (gui/scene-gpu-times))   ;=> true"
@@ -870,7 +870,16 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; density falls by e^(−f × metres above), and it glows by `:emission` a metre; every surface,
 ;; hair, fibre and the environment's backdrop seen through it, dimmed by e^(−d × distance); a
 ;; plain `:background` colour is not (off by default, refused when malformed, the GPU painter's
-;; alone, ADR-900), an
+;; alone, ADR-900), a thin lens's blur of what lies off its focus with `:depth-of-field {:focus f
+;; :aperture n :sensor mm :blades b}`, or `true` for `{:focus :auto :aperture 2.8 :sensor 36
+;; :blades 0}`: focused at f metres along the camera's axis, on a point `[x y z]`, or `:auto` on
+;; what the middle of the picture shows; an f-number n (0.7 … 64) of the focal length the field of
+;; view gives on a sensor mm wide (1 … 100); a point d metres away drawn as a disc of radius
+;; (f/n) × the projection's scale × width / 4 × |1/f − 1/d| pixels, round or of b blades (3 …
+;; 16), at most 32 pixels, a bright one keeping its light; a blurred foreground spreads over
+;; what is sharp behind it; read from the camera's depth, so what casts no shadow, and the
+;; fibres, count as nothing there (off by default, refused when malformed, the GPU painter's and
+;; the path tracer's, ADR-902), an
 ;; `:exposure` (moved pixel by pixel by the light round it, as an eye adapts locally, with
 ;; `:local-exposure {:highlights c :shadows c :detail d :blur b}`, or `true` for `{:highlights
 ;; 0.5 :shadows 0.85 :detail 1 :blur 0.6}`: the light round a pixel, in stops from middle

@@ -3875,6 +3875,19 @@ so its walk is strict (`try_bodies_may_receive`): what it cannot see through kee
 VM. 0/40 after. Also listed `LAST_ENVIRONMENT` (ADR-892's texel cache) in `process_wide_statics`,
 which reddened the suite from `0fad6598d`.
 
+2026-12-07. **Native code links straight to a `&` rest callee.** A call from native code to a
+function with a rest parameter took `jit_dispatch_call`'s slow path — `vm_apply`, a fresh
+`vm_run_bc`, `jit_tier` — only to reach the callee's own native code (`error`'s arm was native
+all along: the `(try (error …))` crossing above). The link now builds that frame itself: the
+arguments past the fixed ones folded into the rest list, as `push_frame` does
+(`CompiledArm::frame_links_from_args`; an omitted optional with a real default still takes the
+slow path), and a re-run after a deopt with no checkpoint unfolds the list back into the
+arguments (`NestedFrame::rest`). A native loop calling a two-shape rest function: −41%
+instructions (~700 a call). `raise` −2%: what is left of a raise is its map and string work, not
+the crossing. `crates/cli/tests/jit_rest_link.rs` compares the VM and native answers over the
+shapes (empty rest, many, an omitted optional beside the rest, captures, a raise, a deopt before
+any checkpoint) and from sixteen processes; reading the re-run's arguments as a fixed frame's,
+or leaving the rest slot unwritten, reddens it.
 2026-12-07. **Shaped lights by linearly transformed cosines (ADR-896).** The GPU lights a shaped
 light's diffuse by its polygon's clipped form factor (Lambert's), and reflects every shaped light
 and emitter by Heitz et al.'s GGX fit, its two 64 × 64 tables the authors' numbers
@@ -3963,3 +3976,24 @@ the RTX 5060 at 900 × 1000 with GTAO and SSR. Not in the path tracer. Ran: the 
 tests and the ghost test at ½ (sabotaged five ways), the parse and jitter tests, CI's renderer step
 (`--lib gui`), clippy on the lib with `gui-gpu`, the statics test, `make check-desktop`. Not run:
 the full suites (CI).
+
+2026-12-07. **Depth of field recorded (ADR-902); `main` green again.** `f7477aff6` committed the
+`:depth-of-field` read (`native::depth_of_field_spec`) and its lens (`mesh::DepthOfField`, `Focus`)
+citing ADR-902, which was never written, so `every_adr_reference_resolves_to_an_adr` reddened every
+CI run from it on. No session had the rest on disk; ADR-902 now records the design as written and
+its status plainly: the key is read and refused when malformed, and draws nothing until the GPU
+gather and the path tracer's lens sampling are written (listed in `handoff.md`). Ran: `doc_refs`.
+
+2026-12-07. **Depth of field drawn (ADR-902).** `:depth-of-field` now blurs the picture on the GPU:
+a gather after Jimenez's (far and near fields at half size, three levels, the near field's reach by
+tiles, rings of taps shaped by `:blades`, a median and tent fill, a composite by coverage) on the
+seen light after the temporal resolve and before the bloom and the finish; the path tracer samples
+the lens itself. The near field also gathers what lies behind it, so a blurred foreground's own
+edge shows the background, not its sharp self: without it the silhouette kept a step of 0.37 of its
+contrast a column, with it 0.10. Its GPU test had read the near edge in red, which the finish curve
+clips, and so failed while the blur was right; it reads green now. 0.69 ms at 1080p on the RTX 5060,
+20.6 ms on Intel's integrated card. Ran: the lens, path-tracer, cost, shader and parse tests (the
+hole fill sabotaged once), CI's renderer step (`--lib gui`, 539 tests, in two processes: in one
+the Vulkan loader segfaulted naming a new texture after 90 to 120 GPU tests, a different test each
+run, alone or on two threads, in tests this change does not touch), clippy on the lib with `gui-gpu`,
+`make check-desktop`, `scripts/banned-names.sh`. Not run: the full suites (CI).

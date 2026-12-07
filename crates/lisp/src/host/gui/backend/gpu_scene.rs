@@ -77,6 +77,7 @@ fn scene() -> Scene {
         ssr: None,
         ssgi: None,
         fog: None,
+        depth_of_field: None,
         keep_off: Vec::new(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
@@ -8131,5 +8132,465 @@ fn upscale_cost_on_the_gpu() {
             ));
         }
         eprintln!("UPSCALE COST {name}: {}", report.join("; "));
+    }
+}
+
+/// ADR-902: the focal scale of the lens tests' camera (a field of view of about 37°): a 54 mm lens
+/// on a full-frame sensor.
+const LENS_SCALE: f32 = 3.0;
+/// The lens tests' picture side.
+const LENS_SIDE: u32 = 256;
+
+/// `looking_along_minus_z`'s camera narrowed to `LENS_SCALE`.
+fn lens_camera() -> [f32; 16] {
+    let mut view_proj = looking_along_minus_z();
+    view_proj[0] = LENS_SCALE;
+    view_proj[5] = LENS_SCALE;
+    view_proj
+}
+
+/// The lens tests' lens: f/1 focused a metre ahead, round. A point 8 m away blurs to a radius
+/// of about 9 pixels, one half a metre away to about 10 before the focus.
+fn test_lens() -> crate::host::gui::mesh::DepthOfField {
+    crate::host::gui::mesh::DepthOfField {
+        focus: crate::host::gui::mesh::Focus::Distance(1.0),
+        aperture: 1.0,
+        sensor: 36.0,
+        blades: 0,
+    }
+}
+
+/// An unlit card's material of light `light`, drawn into the camera's depth view (it casts).
+fn lens_card(light: [f32; 3]) -> Material {
+    Material {
+        unlit: true,
+        cast_shadow: true,
+        double_sided: true,
+        color: [light[0], light[1], light[2], 1.0],
+        ..Material::default()
+    }
+}
+
+/// A scene through `lens_camera` over black, `LENS_SIDE` square, its draws `draws` (each a mesh
+/// handle and its material), with `lens` or none.
+fn lens_scene(
+    draws: &[(u32, Material)],
+    lens: Option<crate::host::gui::mesh::DepthOfField>,
+) -> Scene {
+    let mut scene = from_above(LENS_SIDE);
+    scene.view_proj = lens_camera();
+    scene.eye = [0.0; 3];
+    scene.background = [0.0, 0.0, 0.0, 1.0];
+    scene.sky = [0.0; 3];
+    scene.ground = [0.0; 3];
+    scene.draws = draws
+        .iter()
+        .map(|(mesh, material)| flat_draw(*mesh, material.clone(), 0.0))
+        .collect();
+    scene.depth_of_field = lens;
+    scene
+}
+
+/// The x in the world at `depth` metres ahead under the boundary before picture column `column`.
+fn lens_column_x(column: f32, depth: f32) -> f32 {
+    (column / LENS_SIDE as f32 * 2.0 - 1.0) * depth / LENS_SCALE
+}
+
+/// Each column's light (channel `channel`, `grey_light` of its byte) averaged over the middle
+/// sixteen rows of a `LENS_SIDE` picture.
+fn lens_row(pixels: &[u8], channel: usize) -> Vec<f32> {
+    let side = LENS_SIDE as usize;
+    (0..side)
+        .map(|column| {
+            let rows = side / 2 - 8..side / 2 + 8;
+            let count = rows.len() as f32;
+            rows.map(|row| grey_light(i32::from(pixels[(row * side + column) * 3 + channel])))
+                .sum::<f32>()
+                / count
+        })
+        .collect()
+}
+
+/// Where a falling `profile` (left bright, right dark) crosses `share` of its plateau `top`
+/// above its floor `bottom`, between columns.
+fn crossing(profile: &[f32], top: f32, bottom: f32, share: f32) -> f32 {
+    let level = bottom + share * (top - bottom);
+    for column in 1..profile.len() {
+        let (before, after) = (profile[column - 1], profile[column]);
+        if before >= level && after < level {
+            return column as f32 - 1.0 + (before - level) / (before - after).max(1e-9) + 0.5;
+        }
+    }
+    f32::NAN
+}
+
+/// The columns a falling edge takes from nine tenths of its plateau to one tenth.
+fn rise_width(profile: &[f32]) -> f32 {
+    let top = profile[8..24].iter().sum::<f32>() / 16.0;
+    let bottom = profile[profile.len() - 24..profile.len() - 8]
+        .iter()
+        .sum::<f32>()
+        / 16.0;
+    crossing(profile, top, bottom, 0.1) - crossing(profile, top, bottom, 0.9)
+}
+
+/// The same for an edge blurred by a disc of radius `radius`: the share `t` of the radius at
+/// which the disc's area left of a line is nine tenths, both ways.
+fn disc_rise_width(radius: f32) -> f32 {
+    let area_left = |share: f32| {
+        0.5 + (share * (1.0 - share * share).max(0.0).sqrt() + share.clamp(-1.0, 1.0).asin())
+            / std::f32::consts::PI
+    };
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..40 {
+        let middle = 0.5 * (low + high);
+        if area_left(middle) < 0.9 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    2.0 * low * radius
+}
+
+#[test]
+fn a_lens_keeps_its_focus_sharp_and_blurs_a_far_edge_a_bright_point_and_a_near_edge_by_the_thin_lens_on_the_gpu()
+ {
+    // ADR-902, f/1 at 54 mm focused a metre ahead (`test_lens`) through a 256² picture.
+    // 1. White stripes on a grey card at the focus, their edges on pixel boundaries: within a
+    //    byte or so of the picture without the lens, focused by distance or `:auto` alike.
+    // 2. A card 8 m off, white left of the middle and black right of it: without the lens the
+    //    edge rises within two columns; with it, over the width a disc of the thin lens's radius
+    //    there gives (9.1 px: 12.5 columns from nine tenths to one tenth).
+    // 3. A small bright card (2 × 2 px, light 30) 8 m off on black: a disc about the thin lens's
+    //    diameter across, keeping its light (the sum of the picture's light against the bare
+    //    card's drawn at 1/64 the exposure, so it does not clip).
+    // 4. A red card half a metre ahead covering the left half over a grey card at the focus: the
+    //    red spreads over the sharp grey beyond its silhouette, falling off over about the thin
+    //    lens's radius there (10.4 px), with no step a column wide; far from it the grey is as
+    //    without the lens. Read in green, which the grey has and the red card has none of (the
+    //    finish curve clips a red that saturated, so its red channel does not read back).
+    use crate::host::gui::mesh::{DepthOfField, Focus};
+    let side = LENS_SIDE;
+    let lens = test_lens();
+    let view_proj = lens_camera();
+    let far_radius = lens.blur_radius(&view_proj, side, 1.0, 8.0);
+    let near_radius = -lens.blur_radius(&view_proj, side, 1.0, 0.5);
+    // the meshes: the stripes' backing and its stripes, the far halves, the point, the near card
+    let stripe_columns: Vec<(f32, f32)> = (0..6)
+        .map(|index| (64.0 + 24.0 * index as f32, 72.0 + 24.0 * index as f32))
+        .collect();
+    let mut meshes: Vec<(u32, Arc<Mesh>)> = vec![(1, Arc::new(upright_card(2.0, -2.0, 2.0, -1.0)))];
+    for (index, (from, to)) in stripe_columns.iter().enumerate() {
+        let (left, right) = (lens_column_x(*from, 0.998), lens_column_x(*to, 0.998));
+        meshes.push((
+            10 + index as u32,
+            Arc::new(card_across(left, right, -0.2, 0.2, -0.998)),
+        ));
+    }
+    meshes.push((2, Arc::new(card_across(-4.0, 0.0, -4.0, 4.0, -8.0))));
+    meshes.push((3, Arc::new(card_across(0.0, 4.0, -4.0, 4.0, -8.0))));
+    // (the point two columns and two rows square round the middle, just before the black)
+    let (point_left, point_right) = (lens_column_x(127.0, 7.99), lens_column_x(129.0, 7.99));
+    meshes.push((
+        4,
+        Arc::new(card_across(
+            point_left,
+            point_right,
+            point_left,
+            point_right,
+            -7.99,
+        )),
+    ));
+    meshes.push((5, Arc::new(card_across(-2.0, 0.0, -2.0, 2.0, -0.5))));
+    let grey = lens_card([0.25, 0.25, 0.25]);
+    let white = lens_card([0.6, 0.6, 0.6]);
+    let mut stripes: Vec<(u32, Material)> = vec![(1, grey.clone())];
+    stripes.extend((0..6).map(|index| (10 + index, white.clone())));
+    let far_edge = [(2, lens_card([0.4, 0.4, 0.4])), (3, lens_card([0.0; 3]))];
+    let point = [
+        (3, lens_card([0.0; 3])),
+        (2, lens_card([0.0; 3])),
+        (4, lens_card([30.0; 3])),
+    ];
+    let near_edge = [(1, grey.clone()), (5, lens_card([0.8, 0.0, 0.0]))];
+    let mut bare_point = lens_scene(&point, None);
+    bare_point.exposure = 1.0 / 64.0;
+    let scenes = vec![
+        lens_scene(&stripes, None),
+        lens_scene(&stripes, Some(lens)),
+        lens_scene(
+            &stripes,
+            Some(DepthOfField {
+                focus: Focus::Auto,
+                ..lens
+            }),
+        ),
+        lens_scene(&far_edge, None),
+        lens_scene(&far_edge, Some(lens)),
+        bare_point,
+        lens_scene(&point, Some(lens)),
+        lens_scene(&near_edge, None),
+        lens_scene(&near_edge, Some(lens)),
+    ];
+    let uploads: Vec<(u32, &Arc<Mesh>)> = meshes
+        .iter()
+        .map(|(handle, mesh)| (*handle, mesh))
+        .collect();
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &uploads, &scenes) {
+        // 1. the focus
+        let differences = |one: &[u8], other: &[u8]| {
+            let mean = one
+                .iter()
+                .zip(other)
+                .map(|(left, right)| f64::from(left.abs_diff(*right)))
+                .sum::<f64>()
+                / one.len() as f64;
+            let worst = one
+                .iter()
+                .zip(other)
+                .map(|(left, right)| left.abs_diff(*right))
+                .max()
+                .unwrap_or(0);
+            (mean, worst)
+        };
+        let (focused_mean, focused_worst) = differences(&pictures[1], &pictures[0]);
+        let (auto_mean, auto_worst) = differences(&pictures[2], &pictures[0]);
+        // 2. the far edge
+        let bare_width = rise_width(&lens_row(&pictures[3], 0));
+        let far_width = rise_width(&lens_row(&pictures[4], 0));
+        let wanted_far = disc_rise_width(far_radius);
+        // 3. the point: its light summed, and its disc's width at half its middle's light
+        let summed = |pixels: &[u8]| -> f32 {
+            pixels
+                .chunks(3)
+                .map(|pixel| grey_light(i32::from(pixel[1])))
+                .sum()
+        };
+        let bare_light = summed(&pictures[5]) * 64.0;
+        let spread_light = summed(&pictures[6]);
+        let point_row = lens_row(&pictures[6], 1);
+        let middle = point_row[124..133].iter().sum::<f32>() / 9.0;
+        let disc_width = point_row
+            .iter()
+            .filter(|light| **light > 0.5 * middle)
+            .count() as f32;
+        let wanted_disc = 2.0 * far_radius;
+        // 4. the near edge, in green: the grey's beyond it, the red card's (none) well inside it
+        let bare_green = lens_row(&pictures[7], 1);
+        let green = lens_row(&pictures[8], 1);
+        let (card_green, grey_green) = (bare_green[100], bare_green[200]);
+        let spread_at =
+            |offset: usize| (green[128 + offset] - grey_green) / (card_green - grey_green);
+        let steepest = |profile: &[f32]| {
+            profile[96..170]
+                .windows(2)
+                .map(|pair| (pair[0] - pair[1]).abs())
+                .fold(0.0f32, f32::max)
+                / (card_green - grey_green).abs()
+        };
+        let far_grey = (green[230] - bare_green[230]).abs();
+        eprintln!(
+            "{name}: focus differs by {focused_mean:.3} (worst {focused_worst}), :auto {auto_mean:.3} (worst {auto_worst}); \
+             far edge {bare_width:.2} columns bare, {far_width:.2} with the lens against the disc's {wanted_far:.2}; \
+             point's light {spread_light:.1} against {bare_light:.1}, its disc {disc_width} columns against {wanted_disc:.1}; \
+             near edge's spread {:.2} at 3 columns out, {:.2} at 7, {:.3} at {}, steepest step {:.2} (bare {:.2}), far grey off by {far_grey:.4}",
+            spread_at(3),
+            spread_at(7),
+            spread_at(near_radius.ceil() as usize + 4),
+            near_radius.ceil() as usize + 4,
+            steepest(&green),
+            steepest(&bare_green),
+        );
+        if focused_mean > 0.25 || focused_worst > 4 || auto_mean > 0.25 || auto_worst > 4 {
+            failures.push(format!(
+                "{name}: the focus moved: {focused_mean:.3} / {focused_worst}, :auto {auto_mean:.3} / {auto_worst}"
+            ));
+        }
+        if bare_width > 2.0 || (far_width - wanted_far).abs() > 0.2 * wanted_far + 1.0 {
+            failures.push(format!(
+                "{name}: the far edge rises over {far_width:.2} columns (bare {bare_width:.2}), not the disc's {wanted_far:.2}"
+            ));
+        }
+        if (spread_light / bare_light - 1.0).abs() > 0.12
+            || (disc_width - wanted_disc).abs() > 0.15 * wanted_disc + 1.0
+        {
+            failures.push(format!(
+                "{name}: the point's light {spread_light:.1} against {bare_light:.1}, its disc {disc_width} against {wanted_disc:.1}"
+            ));
+        }
+        if spread_at(3) < 0.15
+            || spread_at(near_radius.ceil() as usize + 4).abs() > 0.03
+            || steepest(&green) > 0.3
+            || steepest(&bare_green) < 0.6
+            || far_grey > 0.004
+        {
+            failures.push(format!(
+                "{name}: the near edge spreads {:.2} at 3 columns out, {:.3} past its radius, its steepest step {:.2} (bare {:.2}), the far grey off by {far_grey:.4}",
+                spread_at(3),
+                spread_at(near_radius.ceil() as usize + 4),
+                steepest(&green),
+                steepest(&bare_green),
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-902: a card upright from `left` to `right` across x and `bottom` to `top` in y, at
+/// `depth` along z, facing +z.
+fn card_across(left: f32, right: f32, bottom: f32, top: f32, depth: f32) -> Mesh {
+    let positions = [
+        left, bottom, depth, right, bottom, depth, right, top, depth, left, top, depth,
+    ];
+    let normals: Vec<f32> = (0..4).flat_map(|_| [0.0, 0.0, 1.0]).collect();
+    let indices: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+        .iter()
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&normals),
+        indices,
+        ..MeshParts::default()
+    })
+    .expect("a whole card")
+}
+
+#[test]
+fn the_path_tracers_thin_lens_blurs_a_far_edge_as_the_gpu_does() {
+    // ADR-902: the far edge of the lens test (8 m off, white left, black right) traced through
+    // the path tracer's thin lens (the aperture sampled, 64 samples a pixel) rises over the
+    // width a disc of the thin lens's radius gives, and the GPU's gather over the same width
+    // within a fifth; drawn at ½ under `:temporal {:scale 0.5}` (40 frames), the GPU's too
+    let lens = test_lens();
+    let far_radius = lens.blur_radius(&lens_camera(), LENS_SIDE, 1.0, 8.0);
+    let wanted = disc_rise_width(far_radius);
+    let white = Arc::new(card_across(-4.0, 0.0, -4.0, 4.0, -8.0));
+    let black = Arc::new(card_across(0.0, 4.0, -4.0, 4.0, -8.0));
+    let scene = lens_scene(
+        &[(2, lens_card([0.4, 0.4, 0.4])), (3, lens_card([0.0; 3]))],
+        Some(lens),
+    );
+    let settings = crate::host::gui::pathtrace::Settings {
+        seed: 5,
+        max_bounces: 0,
+        threads: 4,
+    };
+    let traced = crate::host::gui::pathtrace::render(
+        &scene,
+        &|handle| match handle {
+            2 => Some(white.clone()),
+            3 => Some(black.clone()),
+            _ => None,
+        },
+        &|_| None,
+        64,
+        settings,
+    )
+    .expect("an invertible camera")
+    .0;
+    let side = LENS_SIDE as usize;
+    let traced_row: Vec<f32> = (0..side)
+        .map(|column| {
+            (side / 2 - 8..side / 2 + 8)
+                .map(|row| traced.light[row * side + column][0])
+                .sum::<f32>()
+                / 16.0
+        })
+        .collect();
+    let traced_width = rise_width(&traced_row);
+    eprintln!(
+        "path tracer: the far edge rises over {traced_width:.2} columns, the disc's {wanted:.2}"
+    );
+    let mut failures = Vec::new();
+    if (traced_width - wanted).abs() > 0.1 * wanted + 0.5 {
+        failures.push(format!(
+            "the path tracer's edge rises over {traced_width:.2}, not the disc's {wanted:.2}"
+        ));
+    }
+    let mut scenes = vec![scene.clone()];
+    let halved = Scene {
+        temporal: true,
+        temporal_scale: 0.5,
+        ..scene
+    };
+    scenes.extend(std::iter::repeat_n(halved, 40));
+    for (name, pictures) in drawn_on_every_gpu(LENS_SIDE, &[(2, &white), (3, &black)], &scenes) {
+        let drawn = rise_width(&lens_row(&pictures[0], 0));
+        let halved = rise_width(&lens_row(&pictures[pictures.len() - 1], 0));
+        eprintln!(
+            "{name}: the far edge rises over {drawn:.2} columns, {halved:.2} drawn at ½, the path tracer's {traced_width:.2}"
+        );
+        for (label, width) in [("drawn whole", drawn), ("drawn at ½", halved)] {
+            if (width - traced_width).abs() > 0.2 * traced_width + 1.0 {
+                failures.push(format!(
+                    "{name}: {label}, the edge rises over {width:.2}, the path tracer's {traced_width:.2}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn depth_of_field_cost_on_the_gpu() {
+    // ADR-902: the depth of field's passes timed by the card at 1920 × 1080 (a far card, a grey
+    // card at the focus and a red one before it, f/1), and the colour and shadow passes beside
+    // them (the camera's depth view is drawn for it); printed, not held to a number
+    use crate::host::gui::scene_gpu_times::scene_gpu_times;
+    let (width, height) = (1920u32, 1080u32);
+    let meshes = [
+        (1, Arc::new(card_across(-1.0, 1.0, -1.0, 1.0, -1.0))),
+        (2, Arc::new(card_across(-4.0, 0.0, -4.0, 4.0, -8.0))),
+        (3, Arc::new(card_across(0.0, 4.0, -4.0, 4.0, -8.0))),
+        (5, Arc::new(card_across(-2.0, 0.0, -2.0, 2.0, -0.5))),
+    ];
+    let mut scene = lens_scene(
+        &[
+            (2, lens_card([0.4, 0.4, 0.4])),
+            (3, lens_card([0.05, 0.05, 0.05])),
+            (1, lens_card([0.25, 0.25, 0.25])),
+            (5, lens_card([0.8, 0.0, 0.0])),
+        ],
+        Some(test_lens()),
+    );
+    scene.w = width as f32;
+    scene.h = height as f32;
+    for adapter in &hardware_adapters() {
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            continue;
+        }
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, width, height) else {
+            continue;
+        };
+        for (handle, mesh) in &meshes {
+            gpu.upload_mesh(*handle, mesh);
+        }
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        let mut report = Vec::new();
+        for (label, lens) in [
+            ("without", None),
+            ("with :depth-of-field", Some(test_lens())),
+        ] {
+            let frame = [Op::Scene(Arc::new(Scene {
+                depth_of_field: lens,
+                ..scene.clone()
+            }))];
+            for _ in 0..6 {
+                gpu.paint(&frame, &mut renderer).expect("painted");
+                gpu.read_pixels();
+            }
+            let newest = scene_gpu_times().last().copied().expect("timed");
+            report.push(format!(
+                "{label}: depth of field {:.0} us, colour {:.0} us, shadow {:.0} us",
+                newest.depth_of_field_us, newest.scene_us, newest.shadow_us
+            ));
+        }
+        eprintln!("DEPTH OF FIELD COST {name}: {}", report.join("; "));
     }
 }

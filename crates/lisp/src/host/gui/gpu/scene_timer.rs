@@ -14,9 +14,9 @@ use crate::host::gui::scene_gpu_times::{SceneGpuSample, record};
 /// How many scenes a frame are timed; any more are drawn untimed.
 pub(super) const TIMED_SCENES: usize = 4;
 /// Two stamps round the shadow passes, two round the colour pass, two round the contact pass
-/// (ADR-844) and two round the fibres' passes (ADR-887), a scene; and two a frame round the
-/// passes that make its new environments (ADR-895).
-const PASS_QUERIES: u32 = 8 * TIMED_SCENES as u32 + 2;
+/// (ADR-844), two round the fibres' passes (ADR-887) and two round the depth of field's
+/// (ADR-902), a scene; and two a frame round the passes that make its new environments (ADR-895).
+const PASS_QUERIES: u32 = 10 * TIMED_SCENES as u32 + 2;
 /// Under `BROOD_GUI_GPU_TIMES=draws`, a stamp before each draw of a colour pass and one after
 /// its last, at most this many a frame: past it the rest of the frame's draws go untimed.
 const DRAW_QUERIES: u32 = 1024;
@@ -38,6 +38,8 @@ struct SceneStamps {
     /// The fibres' passes (ADR-813), from their depth copy to the end of their front pass
     /// (ADR-887).
     fibres: Option<(u32, u32)>,
+    /// The depth of field's passes (ADR-902), its one compute pass.
+    depth_of_field: Option<(u32, u32)>,
     /// Each timed draw of the colour pass, in order, with the stamp written before it; the
     /// stamp after the last is `draws_end`.
     draws: Vec<DrawStamp>,
@@ -268,6 +270,16 @@ impl SceneTimer {
         pair
     }
 
+    /// Scene `scene`'s depth of field stamps (ADR-902), round its one compute pass.
+    pub(super) fn depth_of_field_stamps(&mut self, scene: usize) -> Option<(u32, u32)> {
+        if scene >= TIMED_SCENES {
+            return None;
+        }
+        let pair = self.take();
+        self.scene_entry(scene).depth_of_field = pair;
+        pair
+    }
+
     /// The stamps round the frame's environment passes (ADR-895), taken only on a frame that
     /// makes a map.
     pub(super) fn environment_stamps(&mut self) -> Option<(u32, u32)> {
@@ -418,6 +430,7 @@ fn measure(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<SceneGp
         contacts_us: stamps.iter().map(|scene| span(scene.contacts)).sum(),
         fibres_us: stamps.iter().map(|scene| span(scene.fibres)).sum(),
         environment_us: stamps.iter().map(|scene| span(scene.environment)).sum(),
+        depth_of_field_us: stamps.iter().map(|scene| span(scene.depth_of_field)).sum(),
         scenes: timed as u32,
     })
 }
