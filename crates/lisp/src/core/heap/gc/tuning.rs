@@ -63,13 +63,13 @@ pub(in crate::core::heap) fn gc_floor() -> usize {
 /// The object floor an explicit override pins, if one does: `BROOD_GC_STRESS` (0, a
 /// collection at every safepoint) or `BROOD_GC_FLOOR` (object count, K/M ok). Pinning
 /// bypasses the adaptive policy — used by the GC stress tests and honoured by the
-/// "non-default GC config" benchmark guard — and takes the byte trigger out of play too
-/// ([`nursery_byte_floor`]), so a pinned floor means what it says. Cached: the env is read
-/// once.
+/// "non-default GC config" benchmark guard. `BROOD_GC_FLOOR` takes the byte trigger out of
+/// play too ([`nursery_byte_floor`]), so a pinned floor means what it says; stress keeps it, at
+/// its smallest. Cached: the env is read once.
 fn pinned_gc_floor() -> Option<usize> {
     static OVERRIDE: OnceLock<Option<usize>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
-        if std::env::var_os("BROOD_GC_STRESS").is_some() {
+        if gc_stress() {
             Some(0)
         } else {
             gc_count_env("BROOD_GC_FLOOR")
@@ -77,12 +77,24 @@ fn pinned_gc_floor() -> Option<usize> {
     })
 }
 
+/// Is `BROOD_GC_STRESS` set? Cached: the env is read once.
+pub(in crate::core::heap) fn gc_stress() -> bool {
+    static STRESS: OnceLock<bool> = OnceLock::new();
+    *STRESS.get_or_init(|| std::env::var_os("BROOD_GC_STRESS").is_some())
+}
+
 /// Fresh-buffer bytes a process may allocate before a minor collection, at least — the
 /// byte twin of [`gc_floor`], and process-count-aware for the same reason: a fixed budget
 /// per process would let a wide fan-out buffer `processes × budget`. 32 MiB for a lone
-/// process, down to 1 MiB under heavy fan-out. `usize::MAX` when an override pins the
-/// object floor, which then decides alone.
+/// process, down to 1 MiB under heavy fan-out. `usize::MAX` when `BROOD_GC_FLOOR` pins the
+/// object floor, which then decides alone. Under `BROOD_GC_STRESS` one [`BUDGET_UNIT`], and the
+/// budget is not grown by what survives (`Heap::collect`): every fresh buffer spends it, so a
+/// builtin that makes one collects after it even where no VM safepoint follows — a loop
+/// running natively collects under stress as the VM does at each step (KI-420).
 pub(in crate::core::heap) fn nursery_byte_floor() -> usize {
+    if gc_stress() {
+        return BUDGET_UNIT;
+    }
     if pinned_gc_floor().is_some() {
         return usize::MAX;
     }
