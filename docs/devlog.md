@@ -4056,3 +4056,11 @@ next `collect_if_bytes_spent` collect. KI-420's case runs under stress again (12
 3000 collections each); `make gcstress-all` clean over 389 files; the Rust tests that set the flag
 pass. `BROOD_GC_FLOOR` still turns the byte trigger off. ADR-836 and ADR-837 said "proposed" though
 both shipped on 2026-11-27.
+
+2026-12-07. **bedit: a key typed into a restarted served loop landed at the end of the document.**
+`ed-served-fill-slot` read the buffer process's text with `buffer-sync`, which pairs it with its
+version, and dropped the version, so the slot's link kept the adopted one until the seed push. A
+key typed in between was based on it and rebased over every edit the dead loop made. bedit
+`b4b1a511` keeps the version, as `hosted-resync` does; `remote_test` types into the restarted loop
+at once again (43 of 96 loaded runs red with the fix removed, 0 of 192 with it, contracts armed
+too); the bedit smoke passed. `BEDIT_REF` → `b4b1a511`.

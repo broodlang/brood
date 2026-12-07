@@ -65,15 +65,11 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
 2. **The model test that fails right after an install, then passes** (reported from womanblend,
    b8). Not reproduced here: needs womanblend and its GLB. Suspect a project image stale across an
    install (the image is keyed by build id: `nest::image_slots`).
-3. **A key typed into a restarted served loop at once lands at the wrong place** (bedit, found
-   2026-12-07 fixing its served-session flake). After a loop dies and `serve` restarts it, a key
-   sent the moment the restarted loop's first frame shows was inserted at the END of the document
-   instead of at the restored point in 81 of 192 runs (24 at a time) of bedit's "the unsaved text
-   is auto-saved…" test; sent after 300 ms of quiet, it lands right. The text itself survives.
-   Not yet traced: whether the point is restored after the first frame (`ed-served-restore`,
-   `frames-adopt-registry`) or the snapshot (`ed-served-retain-step` → `serve-retain`) lags the
-   loop's death. The flake itself (`remote_test` timing out about 1 run in 10) was a 300 ms drain
-   read as "the session has drawn": fixed in bedit `47585e90`, `BEDIT_REF` moved to it.
+3. ~~A key typed into a restarted served loop at once lands at the wrong place~~ — fixed
+   2026-12-07 in bedit `b4b1a511`: `ed-served-fill-slot` dropped the version `buffer-sync` paired
+   with the text, so the first key was rebased over the dead loop's edits to the end of the
+   document. `remote_test` types into the restarted loop at once again (43 of 96 red without the
+   fix). `BEDIT_REF` moved to it.
 4. **Native↔VM crossings cost ~1 µs**, around every named function the `call-mediated-boxed`
    gate keeps on the VM. Measured again this session and the gate's verdict stands: admitting the
    refused arms made b3d's FK 20% and springs 12% slower (compute-frontier §7.1). `BROOD_PERF_MAP=1`
