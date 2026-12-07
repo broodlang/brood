@@ -399,9 +399,55 @@ fn write_stream(w: &mut impl std::io::Write, s: &str) {
 
 /// End the process with `code`: what every exit of the runtime and its binaries goes through
 /// instead of `std::process::exit` (clippy refuses that one, `clippy.toml`). [`before_exit`]
-/// first, then `std::process::exit`.
+/// first, then `std::process::exit` — or, once a GPU driver is loaded, the end that runs no C
+/// exit handler at all ([`forgo_exit_handlers`], ADR-911).
 pub fn exit(code: i32) -> ! {
     before_exit();
+    if EXIT_HANDLERS_FORGONE.load(std::sync::atomic::Ordering::SeqCst) {
+        end_without_exit_handlers(code);
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one door to it: `before_exit` ran"
+    )]
+    std::process::exit(code)
+}
+
+/// Set once a GPU driver is loaded into the process: from then on it ends without running any C
+/// exit handler (ADR-911).
+static EXIT_HANDLERS_FORGONE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// From now on the process ends without the C exit handlers: called once a GPU device is made
+/// (`close_at_exit`). The driver keeps threads of its own (NVIDIA's, named after the thread that
+/// made the device: `brood-gui`, `brood-offscreen`) that go on running outside any gate of ours,
+/// and its exit handlers and library destructors free the state those threads read. An exit that
+/// ran them raced those threads: the SIGSEGVs at small addresses and the `free(): chunks in
+/// smallbin corrupted` aborts on `brood-gui` as `nest run --for` stopped. Ending at once leaves
+/// the driver's state whole until the kernel takes the process down, threads and all.
+pub fn forgo_exit_handlers() {
+    EXIT_HANDLERS_FORGONE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// End the process now, running no C exit handler and no library destructor: what
+/// `std::process::exit` would have written is flushed first (Rust's stdout buffer, and C's
+/// stdio for a library that printed through it), then `_exit`.
+#[cfg(any(unix, windows))]
+fn end_without_exit_handlers(code: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    // SAFETY: `fflush(NULL)` flushes every open C stream and takes no pointer of ours;
+    // `_exit` ends the process and does not return.
+    unsafe {
+        libc::fflush(std::ptr::null_mut());
+        libc::_exit(code)
+    }
+}
+
+/// No C runtime to skip on this target: the ordinary exit.
+#[cfg(not(any(unix, windows)))]
+fn end_without_exit_handlers(code: i32) -> ! {
     #[expect(
         clippy::disallowed_methods,
         reason = "the one door to it: `before_exit` ran"
@@ -414,7 +460,9 @@ pub fn exit(code: i32) -> ! {
 /// works (NVIDIA's shader compiler, as it compiles), later than any handler of ours, so they
 /// run first: shutting the painters from an `atexit` handler alone came after the compiler's
 /// state was torn down under a painter still compiling. Called by [`exit`], and by
-/// [`run_on_main_stack`] as the runtime returns, for a `main` that then returns.
+/// [`run_on_main_stack`] as the runtime returns. Once a GPU driver is loaded the exit handlers
+/// do not run at all ([`forgo_exit_handlers`], ADR-911); the gate still keeps a painter from
+/// starting a frame the exit would cut in half.
 pub fn before_exit() {
     #[cfg(feature = "gui-gpu")]
     crate::host::gui::backend::shut_for_exit();
@@ -429,16 +477,14 @@ pub fn before_exit() {
 /// the root thread to `WORKER_STACK_BYTES` makes the guard behave identically on
 /// the root thread and inside spawned processes.
 ///
-/// `f` typically calls [`exit`] itself (the exit-code path), so
-/// the return value is usually unused — but it's threaded through for callers
-/// that return normally. `name` is the thread name (shown in panics / dumps).
-/// Each caller keeps its own unique pre-steps (the RUST_BACKTRACE default,
-/// `install_crash_dump`, `nest`'s bundle pre-check) at the call site, before
-/// this.
-pub fn run_on_main_stack<T, F>(name: &str, f: F) -> T
+/// `f` typically calls [`exit`] itself (the exit-code path); when it returns instead, the
+/// caller's `main` returns next, and the process ends with status 0. `name` is the thread
+/// name (shown in panics / dumps). Each caller keeps its own unique pre-steps (the
+/// RUST_BACKTRACE default, `install_crash_dump`, `nest`'s bundle pre-check) at the call site,
+/// before this.
+pub fn run_on_main_stack<F>(name: &str, f: F)
 where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
+    F: FnOnce() + Send + 'static,
 {
     let handle = std::thread::Builder::new()
         .name(name.to_string())
@@ -459,10 +505,13 @@ where
     // joins on our behalf and, on a platform that needs it, hosts the event loop right here
     // if a window is ever opened. Where a dedicated GUI thread is fine this is exactly the
     // `join` it replaces, and the no-gui build's stub is literally that.
-    let result = crate::host::gui::host_main_thread(handle, name);
-    // The runtime has returned and its caller's `main` returns next: the process is ending.
+    crate::host::gui::host_main_thread(handle, name);
+    // The runtime has returned and its caller's `main` returns next, with status 0: the
+    // process is ending, and with a GPU driver loaded it ends here (ADR-911).
     before_exit();
-    result
+    if EXIT_HANDLERS_FORGONE.load(std::sync::atomic::Ordering::SeqCst) {
+        end_without_exit_handlers(0);
+    }
 }
 
 /// Arm runtime contracts for this process when `BROOD_CONTRACTS` is unset — the `nest run` /
@@ -1434,5 +1483,86 @@ mod test_scratch_liveness_tests {
         );
         assert!(!old.exists(), "a lockless home older than an hour was kept");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod exit_handler_tests {
+    use super::*;
+    use std::io::Write;
+
+    /// What the child's own C exit handler writes, straight to fd 1: present in its stdout
+    /// exactly when the exit ran the handlers.
+    const HANDLER_RAN: &[u8] = b"[an exit handler ran]";
+
+    /// Set in the child this test file starts of itself: which exit to take.
+    const CHILD: &str = "EXIT_HANDLER_TESTS_CHILD";
+
+    /// Stands for a GPU driver's exit handler, registered after the driver is loaded, as
+    /// NVIDIA's are: the one that tore the driver's state down under its own threads.
+    extern "C" fn driver_teardown() {
+        // SAFETY: a write of a static buffer to fd 1; nothing else is touched.
+        unsafe {
+            libc::write(1, HANDLER_RAN.as_ptr().cast(), HANDLER_RAN.len());
+        }
+    }
+
+    /// In the child: register the stand-in handler, leave a line in Rust's stdout buffer, and
+    /// end through `exit` — after a GPU driver is loaded (`forgone`) or not.
+    fn child(forgone: bool) -> ! {
+        if forgone {
+            forgo_exit_handlers();
+        }
+        // SAFETY: `atexit` takes a plain `extern "C" fn()` that lives for the process.
+        unsafe {
+            libc::atexit(driver_teardown);
+        }
+        // no newline: it stays in the buffer until the exit flushes it
+        let _ = std::io::stdout().write_all(b"[the program's last words]");
+        exit(7)
+    }
+
+    /// Run this test again in a child process taking `ending`, and return its exit status and
+    /// stdout.
+    fn run_child(test: &str, ending: &str) -> (Option<i32>, String) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, ending)
+            .output()
+            .expect("start the child");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    }
+
+    /// Once a GPU driver is loaded, `exit` ends the process without running a C exit handler
+    /// (ADR-911): the driver's handlers freed the state its own threads, still running, read
+    /// (`nest run --for` dying on `brood-gui` as it stopped). The status and what the program
+    /// printed still come out.
+    #[test]
+    fn an_exit_after_a_gpu_driver_loaded_runs_no_exit_handler() {
+        const TEST: &str = "cli_support::exit_handler_tests::an_exit_after_a_gpu_driver_loaded_runs_no_exit_handler";
+        match std::env::var(CHILD).as_deref() {
+            Ok("forgone") => child(true),
+            Ok("ordinary") => child(false),
+            _ => {}
+        }
+        let (status, out) = run_child(TEST, "forgone");
+        assert_eq!(status, Some(7), "child stdout: {out}");
+        assert!(out.contains("[the program's last words]"), "lost: {out}");
+        assert!(
+            !out.contains("[an exit handler ran]"),
+            "the exit ran the C exit handlers: {out}"
+        );
+        // The probe sees a handler when one runs: with no driver loaded the exit is the
+        // ordinary one.
+        let (status, out) = run_child(TEST, "ordinary");
+        assert_eq!(status, Some(7), "child stdout: {out}");
+        assert!(out.contains("[the program's last words]"), "lost: {out}");
+        assert!(
+            out.contains("[an exit handler ran]"),
+            "no handler ran on the ordinary exit: {out}"
+        );
     }
 }

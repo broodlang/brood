@@ -126,9 +126,12 @@ pub(crate) fn shut_for_exit() {
 /// `cli_support::exit` (a C library's own `exit`). Registered once the GPU driver is
 /// loaded (a GPU window's device made), so it runs before the handlers the driver registered
 /// while loading — but after any it registers later, as it works: the brood exits shut the
-/// gate first themselves (`cli_support::before_exit`).
+/// gate first themselves (`cli_support::before_exit`). The brood exits also end the process
+/// without the driver's exit handlers from now on (`cli_support::forgo_exit_handlers`,
+/// ADR-911): its own threads would go on running under them.
 #[cfg(feature = "gui-gpu")]
 pub(crate) fn close_at_exit() {
+    crate::cli_support::forgo_exit_handlers();
     static REGISTERED: std::sync::Once = std::sync::Once::new();
     // `atexit` is the C runtime's on Windows as on Unix.
     REGISTERED.call_once(|| {
