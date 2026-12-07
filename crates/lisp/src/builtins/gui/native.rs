@@ -2392,7 +2392,9 @@ const MAX_ACCUMULATE: i64 = 256;
 /// :knee k :intensity i :radius r}` (or `true`: the light above the threshold scattered round it
 /// before it is toned, ADR-860 — off by default; refused when malformed), `:accumulate n` (a
 /// still drawn n times, its shadows' taps turned and the picture moved by part of a pixel each time,
-/// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:subsurface true` (a skin's
+/// and averaged, ADR-869 — 1 by default; refused unless 1 … 256), `:cut true` (the picture's first
+/// after a cut: its temporal history, kept light and adapted exposure from the frames before are not
+/// used, ADR-907 — off by default; refused unless true or false), `:subsurface true` (a skin's
 /// diffuse light scattered across the screen by the skin profile, ADR-870 — off by default;
 /// refused unless true or false), `:temporal true` (the picture resolved over time by each
 /// surface's motion, ADR-884 — off by default) or `:temporal {:scale s}` (drawn at s of its size,
@@ -3169,6 +3171,17 @@ fn scene_spec(
             ));
         }
     };
+    // `:cut true`: the picture's first after a cut, nothing kept from the frames before used (ADR-907)
+    let cut = match get(map, "cut") {
+        None | Some(Value::Nil) => false,
+        Some(Value::Bool(on)) => on,
+        Some(given) => {
+            return Err(format!(
+                ":cut is true or false, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
     // `:subsurface true`: the skin's diffuse light scattered across the screen (ADR-870)
     let subsurface = match get(map, "subsurface") {
         None | Some(Value::Nil) => false,
@@ -3695,6 +3708,7 @@ fn scene_spec(
         bloom,
         show,
         accumulate,
+        cut,
         subsurface,
         temporal,
         temporal_scale,
@@ -6514,6 +6528,17 @@ mod gui_scene_light_tests {
         }
         let error = scene_keyed("[]", "{}", ":temporal {:size 0.5}").expect_err("refused");
         assert!(error.contains(":temporal has no :size"), "{error}");
+    }
+
+    // ADR-907: `:cut true` marks the picture's first after a cut; false without it; refused unless
+    // true or false
+    #[test]
+    fn a_scenes_cut_is_read_and_a_wrong_one_is_refused() {
+        assert!(!scene_keyed("[]", "{}", "").expect("a scene").cut);
+        assert!(scene_keyed("[]", "{}", ":cut true").expect("a scene").cut);
+        assert!(!scene_keyed("[]", "{}", ":cut false").expect("a scene").cut);
+        let error = scene_keyed("[]", "{}", ":cut 1").expect_err(":cut 1");
+        assert!(error.contains(":cut is true or false"), "{error}");
     }
 
     // ADR-869: `:accumulate n` draws a still n times; 1 without it; refused unless 1 … 256

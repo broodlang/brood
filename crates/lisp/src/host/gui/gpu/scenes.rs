@@ -2695,6 +2695,23 @@ impl MeshGpu {
         let outputs: Vec<(u32, u32)> = scenes.iter().map(|scene| scene.pixel_size()).collect();
         // (a new grain every frame and every round, ADR-906)
         self.frame = self.frame.wrapping_add(1);
+        // a scene's picture's first after a cut (`:cut`, ADR-907): what its target kept from the
+        // frames before dropped, as on its first frame: the temporal history and what it drew (its
+        // resolve then starts over and its motion is none), and the light its screen-space
+        // reflections and global illumination read; its auto exposure snaps below
+        for (index, scene) in scenes.iter().enumerate() {
+            if scene.cut
+                && let Some(target) = self.targets.get_mut(index)
+            {
+                if let Some(temporal) = target.temporal.as_mut() {
+                    temporal.frame = 0;
+                    temporal.drawn = None;
+                }
+                if let Some(ssr) = target.ssr.as_ref() {
+                    ssr.held.set(None);
+                }
+            }
+        }
         let drawn_scenes: Vec<std::sync::Arc<Scene>> = scenes
             .iter()
             .map(|scene| drawn_smaller(scene, round))
@@ -5428,7 +5445,7 @@ impl MeshGpu {
                         settings,
                         scene.light_exposure(),
                         step,
-                        scene.accumulate > 1,
+                        scene.accumulate > 1 || scene.cut,
                     ),
                 );
                 let stamps = self
@@ -5943,6 +5960,7 @@ pub(super) fn bare_scene() -> Scene {
         bloom: None,
         show: 0,
         accumulate: 1,
+        cut: false,
         subsurface: false,
         temporal: false,
         temporal_scale: 1.0,

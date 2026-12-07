@@ -74,6 +74,7 @@ fn scene() -> Scene {
         bloom: None,
         show: 0,
         accumulate: 1,
+        cut: false,
         subsurface: false,
         temporal: false,
         temporal_scale: 1.0,
@@ -9391,6 +9392,63 @@ fn auto_exposure_meters_a_bright_and_a_dark_scene_to_middle_grey_snapping_first_
         if level > -0.3 {
             failures.push(format!(
                 "{name}: with :high 1 the bright patch did not pull the card down: {level:.3}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_cut_draws_the_new_scene_as_its_first_frame_on_the_gpu() {
+    // ADR-907: a window shows a dark card resolved over time and metered (`:temporal true`,
+    // `:auto-exposure true`) for three frames, then a bright card. With `:cut true` on the bright
+    // card's first frame it is drawn byte for byte as the bright card's first frame in a window of
+    // its own (its history and its adapted exposure dropped); without it, its picture differs
+    // (three stops over, and the dark card's history blended in), so the test can tell.
+    use crate::host::gui::mesh::AutoExposure;
+    let side = 32u32;
+    let card = Arc::new(square(1.0, 4.0));
+    let metered = |radiance: f32, cut: bool| Scene {
+        temporal: true,
+        auto_exposure: Some(AutoExposure::default()),
+        cut,
+        ..metered_card(side, radiance, None, 1.0)
+    };
+    let (dark, bright) = (0.1f32, 0.8f32);
+    let before = std::iter::repeat_n(metered(dark, false), 3);
+    let cut: Vec<Scene> = before.clone().chain([metered(bright, true)]).collect();
+    let uncut: Vec<Scene> = before.chain([metered(bright, false)]).collect();
+    let mut failures = Vec::new();
+    let alone = drawn_on_every_gpu(side, &[(1, &card)], &[metered(bright, false)]);
+    let after_cut = drawn_on_every_gpu(side, &[(1, &card)], &cut);
+    let after_switch = drawn_on_every_gpu(side, &[(1, &card)], &uncut);
+    for (((name, first), (_, with_cut)), (_, without)) in
+        alone.iter().zip(&after_cut).zip(&after_switch)
+    {
+        let first = &first[0];
+        let with_cut = with_cut.last().expect("the cut frame");
+        let without = without.last().expect("the switched frame");
+        let differing = |picture: &[u8]| {
+            first
+                .iter()
+                .zip(picture)
+                .filter(|(a, b)| a.abs_diff(**b) > 1)
+                .count()
+        };
+        eprintln!(
+            "{name}: bytes off the bright card's first frame: after a cut {}, switched without one {}",
+            differing(with_cut),
+            differing(without)
+        );
+        if differing(with_cut) > 0 {
+            failures.push(format!(
+                "{name}: the cut frame differs from a first frame in {} bytes",
+                differing(with_cut)
+            ));
+        }
+        if differing(without) == 0 {
+            failures.push(format!(
+                "{name}: switched without a cut it drew as a first frame: the test cannot tell"
             ));
         }
     }

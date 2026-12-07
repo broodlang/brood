@@ -98,6 +98,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         bloom: None,
         show: 0,
         accumulate: 1,
+        cut: false,
         subsurface: false,
         ambient_occlusion: None,
         gtao: None,

@@ -2735,6 +2735,11 @@ pub struct Scene {
     /// the soft shadows' taps and moves the picture by a part of a pixel, so the grain and the
     /// edges settle; 1 draws it once, as before. The GPU painter's alone.
     pub accumulate: u32,
+    /// The picture's first after a cut (`:cut`, ADR-907): what its target kept from the frames
+    /// before (the temporal history, the light the screen-space reflections and global
+    /// illumination read, the auto exposure's adapted state) is not used, as on a scene's first
+    /// frame. The GPU painter's alone; false by default.
+    pub cut: bool,
     /// Its skin's diffuse light scattered across the screen by the skin profile (`:subsurface`,
     /// ADR-870), in place of the table by curvature (ADR-794) and the diffuse normals by colour
     /// (ADR-863): what those leave sharp, a shadow's edge on skin, softened and reddened. The GPU
@@ -7709,6 +7714,7 @@ mod tests {
             bloom: None,
             show: 0,
             accumulate: 1,
+            cut: false,
             subsurface: false,
             temporal: false,
             temporal_scale: 1.0,
