@@ -36,20 +36,33 @@ library's bytes are quarantined after a crash.
 
 (defn call (lib:int name:string input out)
   "Call entry point `name` of `lib` with `input` passed as doubles, and answer the doubles it
-writes. `input` is a vector or list of numbers; or of vectors of numbers, flattened one level
-in order (sixteen-float matrices go in as they are); or `{:records rs :keys ks}`, each record
+writes. `input` is a vector or list of numbers; or of vectors and lists, flattened depth first
+to any depth (sixteen-float matrices go in as they are, and a structure of nested vectors
+crosses as it is held, a `{:records rs :keys ks}` inside it included, ADR-910); or
+`{:layout l :value v}`, `v` written by the layout `l` below; or `{:records rs :keys ks}`, each record
 (a map or a `defrecord` value) in `rs` contributing its values under `ks` in order, each a
 number or a vector of numbers — a pose crosses with no gathering in Brood (ADR-810). `out` is
 an int, for a flat vector of that many floats, or `[count size]`, for `count` vectors of
-`size` floats; or `[:bytes n]`, for `n` BYTES answered as a bytes value, from an entry point
+`size` floats; or `[:layout n l]`, for `n` floats read back by the layout `l`; or `[:bytes n]`,
+for `n` BYTES answered as a bytes value, from an entry point
 built to `int32_t name(const double *in, size_t in_count, uint8_t *out, size_t out_count)` (an
 image a kernel draws goes to `gui/texture` as it is). A nonzero return from the kernel raises
 an error naming it. Runs inline — for
 calls short enough not to hold a scheduler worker; see `call-blocking`.
 
+A LAYOUT (ADR-910) says how a structured value stands as doubles, the same both ways:
+`:number`; `:int` (read back as an int); `:bool` (written as its truthiness, read back as
+whether it is not 0); `:flat` (written as a plain input is, never read); `[:list l]` (a count,
+then the items); `[:maybe l]` (0 for nil, else 1 and the value); `[:tuple l …]` (each item by
+its own layout, no count); `[:fixed n l]` (`n` items, no count); `[:keys [k l] …]` (a map's
+or record's values under the keys, in order, a missing key as nil; read back as a map). A
+kernel's answer read past its `n` doubles, or a count that is not a whole number it holds, is
+an error.
+
     (native/call lib \"scale\" [1.0 2.0] 2)   ;~> [2.0 4.0], for a kernel that doubles each input
     (native/call lib \"world-matrices\" {:records pose :keys [:translation :rotation :scale]} [176 16])   ;~> 176 sixteen-float matrices
-    (native/call lib \"draw\" [256.0 128.0] [:bytes 131072])   ;~> a bytes value of 131072 bytes"
+    (native/call lib \"draw\" [256.0 128.0] [:bytes 131072])   ;~> a bytes value of 131072 bytes
+    (native/call lib \"step\" {:layout [:list [:keys [:points [:list [:fixed 3 :number]]]]] :value locks} [:layout 4096 [:list [:list [:fixed 3 :number]]]])   ;~> each lock's points, read back as vectors"
   (%native-call lib name input out))
 
 (defn call-blocking (lib:int name:string input out)

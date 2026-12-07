@@ -4165,3 +4165,16 @@ only in the current RUNTIME generation, under the promote lock, so the shared co
 60 frames 3 630 ms → 136 ms. Spawn rows unchanged inside noise. `%shared?` (dev-tools) for
 the tests; both contract modes, 15× under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1`, each guard
 red under its sabotage.
+
+2026-12-07. **A native kernel's input and answer cross by a layout (ADR-910); b3d-hair's kernels
+moved into b3d.** The owner's rule: 3D code goes to b3d, in Rust there. Moving `host/hair.rs` to
+b3d's `native/` put its four steps behind `native/call`, doubles in and out, and gathering a lock's
+maps into a list and splitting the answer back in Brood made the hair's frame 750 → 1 395 µs; the
+decode alone (0.55 µs a point) cost more than the kernel. `native/call` now takes `{:layout l
+:value v}` and answers `[:layout n l]`, `l` a small description of maps, lists, maybes, tuples,
+ints and bools as doubles, written and read natively; a plain input flattens to any depth, nested
+`{:records …}` included. b3d's `b3d-hair-native` calls the moved kernels with layouts and falls back
+to b3d-hair's Brood reference when the library is not built or predates them. Frame, 22 locks of 7
+bones: 779 → 786 µs mean of three, inside noise; per call `advance` 139 → 142 µs, `turned` 94 → 85,
+`linked` 61 → 72; the parity tests still apart 0.0, and now red when a library on disk is not used.
+The `%hair-*` primitives stay until womanblend's copy of b3d has advanced onto the move.
