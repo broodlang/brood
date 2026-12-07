@@ -70,7 +70,7 @@ fn sphere(rings: usize, segments: usize) -> Mesh {
 
 /// A `side`×`side` scene looking down +z at the unit sphere through an orthographic camera
 /// (world z −2 … 2 is depth 0 … 1, the sphere filling 0.6 of the picture), lit by `lights` and
-/// a uniform sky and ground of `ambient`.
+/// a uniform surrounding radiance of `ambient` (`:ambient-sh`'s L00 alone, 2√π times it).
 fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32) -> Scene {
     Scene {
         x: 0.0,
@@ -82,9 +82,11 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         ],
         eye: [0.0, 0.0, -10.0],
         lights,
-        sky: [ambient; 3],
-        ground: [ambient; 3],
-        ambient_sh: None,
+        ambient_sh: (ambient > 0.0).then(|| {
+            let mut coefficients = [[0.0; 3]; 9];
+            coefficients[0] = [2.0 * std::f32::consts::PI.sqrt() * ambient; 3];
+            coefficients
+        }),
         probes: None,
         environment: None,
         exposure: 1.0,
@@ -168,7 +170,7 @@ fn covered_light(picture: &Picture) -> (f32, f32, usize) {
 
 #[test]
 fn a_white_diffuse_sphere_in_a_white_furnace_comes_out_white() {
-    // a matte white sphere (no specular) under a uniform white sky and ground and no light: every
+    // a matte white sphere (no specular) in a uniform white surrounding and no light: every
     // point sees the furnace's radiance of 1 over its whole hemisphere and reflects all of it
     let material = Material {
         specular: 0.0,
@@ -215,7 +217,7 @@ fn environment_of(
 #[test]
 fn a_white_diffuse_sphere_in_a_white_environment_comes_out_white() {
     // ADR-892: the furnace again, its light a 64 × 32 `:environment` of radiance 1 drawn toward
-    // by its light in place of the sky and ground
+    // by its light in place of the uniform `:ambient-sh`
     let material = Material {
         specular: 0.0,
         roughness: 1.0,

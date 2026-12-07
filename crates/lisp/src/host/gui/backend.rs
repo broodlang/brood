@@ -414,6 +414,8 @@ struct OpenReply {
     key_repeat: Arc<AtomicBool>,
     latency: Arc<Mutex<LatencyLog>>,
     refresh_millihertz: Arc<AtomicU32>,
+    /// Why the window paints with the CPU painter, `None` when the GPU paints it ([`WinHandle`]).
+    cpu_painter: Option<String>,
 }
 
 /// What the Brood side keeps per open window (keyed by the id `open` returns) —
@@ -441,6 +443,11 @@ struct WinHandle {
     /// The monitor's refresh in millihertz, 0 when unknown (`Win::refresh_millihertz`),
     /// for `gui-refresh-hz`.
     refresh_millihertz: Arc<AtomicU32>,
+    /// Why the window paints with the CPU painter (`BROOD_GUI_HEADLESS=paint`,
+    /// `BROOD_GUI_GPU=0`, a build or a machine without the GPU painter), `None` when the GPU
+    /// paints it or nothing does (plain headless): `gui-draw` refuses a `[:scene …]` op for a
+    /// CPU-painted window, naming this (ADR-908).
+    cpu_painter: Option<String>,
 }
 
 /// The one GUI thread's event-loop proxy, started lazily on the first `open`.
@@ -815,6 +822,8 @@ impl GuiApp {
                     key_repeat: win.keyboard.received_repeat(),
                     latency: win.latency.clone(),
                     refresh_millihertz: win.refresh_millihertz.clone(),
+                    cpu_painter: matches!(win.backend, Backend::Cpu { .. })
+                        .then(cpu_painter_reason),
                 }));
                 self.ids.insert(id, wid);
                 self.wins.insert(wid, win);

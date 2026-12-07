@@ -1046,14 +1046,27 @@ pub enum Op {
         ops: Vec<Op>,
     },
     /// Meshes drawn in 3D into a pixel rect of the frame (`[:scene x y w h spec]`, ADR-786): a
-    /// camera, directional lights over a sky/ground ambient, the skeletons' joint palettes and
-    /// the draws — each a mesh `gui-mesh` uploaded, its model matrix, morph weights and a
-    /// material of the fixed shading model (`mesh::Scene`). Composited where the op stands as
-    /// a premultiplied picture, so the 2D ops before it are behind it and those after in front.
-    /// Rendered on the GPU target with a depth buffer and 4× multisampling; rasterised in
-    /// software by the CPU painter (`mesh::rasterize`). The terminal and the browser tab skip
-    /// it. Frame-global: a memoised fragment never carries one.
+    /// camera, lights in the scene's surroundings, the skeletons' joint palettes and the draws —
+    /// each a mesh `gui-mesh` uploaded, its model matrix, morph weights and a material of the
+    /// fixed shading model (`mesh::Scene`). Composited where the op stands as a premultiplied
+    /// picture, so the 2D ops before it are behind it and those after in front. Rendered by the
+    /// GPU painter alone (ADR-908): a frame holding one is refused for a window the CPU painter
+    /// paints ([`holds_scene`]). The terminal and the browser tab skip it. Frame-global: a
+    /// memoised fragment never carries one.
     Scene(std::sync::Arc<mesh::Scene>),
+}
+
+/// Whether `ops` hold a `[:scene …]` op anywhere, regions and fragments included: a frame the
+/// CPU painter is refused (ADR-908).
+pub fn holds_scene(ops: &[Op]) -> bool {
+    ops.iter().any(|op| match op {
+        Op::Scene(_) => true,
+        Op::ScrollRegion { ops, .. } | Op::CellRegion { ops, .. } | Op::AboveSeam { ops } => {
+            holds_scene(ops)
+        }
+        Op::Fragment(fragment) => holds_scene(&fragment.0),
+        _ => false,
+    })
 }
 
 /// `value + delta` as a grid coordinate, or `None` when that lands before the grid's first
@@ -1595,8 +1608,8 @@ pub(crate) mod backend;
 #[cfg(feature = "gui")]
 pub(crate) mod effects; // lighting, post-processing and particles, shared by both painters
 
-// 3D meshes and the `[:scene …]` op (ADR-786): the data and the CPU rasteriser, built always
-// because `Op` carries a scene whether or not a painter is compiled in
+// 3D meshes and the `[:scene …]` op (ADR-786): the data the GPU painter and the path tracer
+// draw, built always because `Op` carries a scene whether or not a painter is compiled in
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub mod mesh;
 
