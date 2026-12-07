@@ -3993,3 +3993,14 @@ sleep between a load and its read; `:serial` fixes both (720 of 720, and the sle
 The describe runs only where the JSON and TOML grammars are installed (`$BROOD_TEST_GRAMMARS`),
 which CI does not do, so CI never ran it. Ran: the probes above, the whole file with and without
 the bedit grammars and `treesit-grammars`, `doc_refs`.
+
+2026-12-07. **KI-420 fixed; ROADMAP and handoff caught up.** `full.yml` on 2026-12-06 failed only
+`gcstress-all`, on `gc_byte_trigger_test`'s native `str` build: a pinned GC floor turns the byte
+trigger off by design, so a loop the JIT had made native before it started collected once where
+the case asks for two. Reproduced 4 in 120 at 24 copies under stress (counts 1 or 13..99); the
+case now skips under a pinned floor. That stress never collects inside a native loop is left as a
+decision (`handoff.md` item 8). ROADMAP gained entries for ADR-799..902 (57, mostly the scene
+painter); the handoff's State is 2026-12-07's. The checker's widened-union give-ups in b3d
+measured: 17 distinct unions behind 524 reports, all data tables written as vector literals
+(`handoff.md` item 1). Ran: the gcstress loop above, the file under stress, armed and unarmed,
+`doc_refs`.

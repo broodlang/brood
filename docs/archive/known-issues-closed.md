@@ -5,6 +5,37 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-420 — `gc_byte_trigger_test` "a str build already running native collects too" failed under GC stress ✅ fixed 2026-12-07
+
+**Symptom.** `full.yml` run 47642933480 (2026-12-06, `f487e4670`), job "GC stress + verify":
+`gcstress-all: 1 of 389 files FAILED`, `tests/gc_byte_trigger_test.blsp:52: test failed: a
+collection is due on the bytes a process makes, not only its object count › a str build already
+running native collects too`, `assert failed: (>= (- after before) 2)`. It passed alone here;
+24 copies at a time under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1`, 4 of 120 runs failed. Counting
+the case's collections over 120 such runs: 115 saw 13 to 99, 5 saw exactly 1.
+
+**Cause.** A pinned floor — `BROOD_GC_STRESS`, or `BROOD_GC_FLOOR` — takes the byte trigger out
+of play by design (`pinned_gc_floor`; `nursery_byte_floor` returns `usize::MAX`), so
+`Heap::collect_if_bytes_spent` never fires. Under stress the VM collects at every safepoint, so a
+build the VM runs collects about a hundred times; native code has no VM safepoint, and with the
+byte trigger off a loop native from its first step collects once. The warm-up makes the loop
+native only once the JIT has compiled it, which it had by then in a loaded run, and not otherwise:
+the counts in between are runs where native code took over part way.
+
+**Why it survived.** The per-push gates run the file without stress, where the byte trigger is
+live; `gcstress-all` is nightly and `full.yml` only, and alone the case nearly always runs on the
+VM.
+
+**Fix.** The case is `:skip-unless (not (gc-floor-pinned?))`: what it checks is the byte trigger,
+which a pinned floor switches off. The file's other cases still run under stress. Not changed:
+the stress configuration itself. Under it, collections in native code come only from what the
+native code calls through the VM, so `gcstress` never collects inside a loop running natively —
+recorded in `handoff.md` as a decision for the owner.
+
+**Guard.** The case is reported skipped under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1` and passes
+without it, armed and unarmed (`BROOD_CONTRACTS=0`). The failure itself, under the 24-way loop
+above, is what stress can no longer reach.
+
 ## KI-419 — `treesit_module_test` "a read-only grammar directory falls back to the cache" failed under load ✅ fixed 2026-12-07
 
 **Symptom.** `tests/treesit_module_test.blsp`, describe "a grammar replaced at the same path and

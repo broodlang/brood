@@ -15,6 +15,10 @@
 (defn collections ()
   (get (dev/gc-stats) :collections))
 
+;; Is the collector's floor pinned by the environment? Then the byte trigger is off.
+(defn gc-floor-pinned? ()
+  (not (nil? (or (os/env "BROOD_GC_STRESS") (os/env "BROOD_GC_FLOOR")))))
+
 ;; n vectors of `size` elements, 24 bytes each, built and dropped; the total of their counts.
 ;; Built by the kernel append straight from a range, which makes the one vector and nothing
 ;; else: `vec` walks the range into a list first, and those cells alone would cross the
@@ -48,7 +52,12 @@
   ;; `Heap::collect_if_bytes_spent` ran after it, this build collected once where the VM
   ;; collects three times: a native loop never ran the byte trigger at all. Unarmed only
   ;; shows it (armed, `str` is a contract shim, whose VM frames collect): `make test-file`.
+  ;; A pinned floor (`BROOD_GC_STRESS`, `BROOD_GC_FLOOR`) takes the byte trigger out of play by
+  ;; design (`gc/tuning.rs`, `pinned_gc_floor`), so there a loop native from its first step
+  ;; collects once: `make gcstress-all` failed it whenever the JIT had the loop in time.
   (test "a str build already running native collects too"
+    :skip-unless (not (gc-floor-pinned?))
+    "a pinned GC floor turns the byte trigger off"
     (doseq (_ (range 20)) (str-build 200))
     (let (before (collections)
           built (str-build 3000)

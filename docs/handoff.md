@@ -10,31 +10,25 @@ option book in [`runtime-frontier.md`](runtime-frontier.md) and
 to 2026-11-06 moved, unedited, to the end of
 [`archive/perf-handoff.md`](archive/perf-handoff.md).
 
-## State (2026-11-19)
+## State (2026-12-07)
 
-- **The front is language features.** Performance, runtime and editor work wait, as ROADMAP's
-  design pass set out on 2026-10-28. Not close to a 1.0 rc: never tag one without being told.
-- **Released:** v0.56.0 (2026-11-19, tag on `1383f37c`): `defability` is the one contract
-  mechanism and `defbehaviour` / `(:implements …)` are gone (ADR-761); an `impl` is checked
-  against an ability from another module; checker false positives fixed. The package train
-  followed (store 0.9.8, hatch 0.32.0 — live views are ability values —, observe 0.2.7, mail
-  0.3.7, …, bedit 0.12.0), and hive and mur-forge were redeployed on it.
-- **Green:** per-push CI on `1383f37c`; `full.yml` passed every job on `94a29966` (run
-  44473989635) and was dispatched on `1383f37c` (run 44507391905). Per-push CI answers in about
-  12 minutes and leaves the sanitizers, Miri, GC stress, soaks and the three suite runs out;
-  dispatch `gh workflow run full.yml` and read it with `make green` before the next release.
-- **Swept on the test machine 2026-11-18 at `42d573b8`, all clean:** `make test-both`, the fuzz
-  differential over all 13 generators, `gcstress-all`, `stress`, `test-contracts`, the
-  distribution tests ×5, a 30-minute `runtime-soak`, the ASan kernel suite, and `green-all`'s
-  gates (`smoke-bedit` needs a `--features brood/treesit-grammars` nest at `BEDIT_REF`;
-  `wasm-test` needs `wasm-bindgen-cli` at the crate's pin).
-- **2026-11-23:** `full.yml` passed every job on `ff2e433c` (run 45157276947), the first full run
-  with KI-409's fix; on whklat `make gcstress` 3/3 and the fuzz differential over all 13
-  generators (200 each, `stale=0`) were clean. The tree-walker job's timeout on `258dc646` was
-  KI-409 too (devlog). The brood-benchmarks Brood column is current (0.57.0, smoke green).
-- **Known issues:** none open. Watching KI-397 (an Interp's parked waiters outlived its drop past
-  30 s, once under a full `make test`; the assertion now reports the counts) and KI-395 (a debug-only JIT fast-link mirror assertion, one
-  run in 59, cause unknown; the assertion is the armed diagnostic).
+- **Since 2026-11-26 the work has been b3d's renderer:** ADR-799..902 are almost all the scene
+  painter (skin, hair, cloth, shadows, GI, fog, temporal upscaling), driven by womanblend; ROADMAP
+  lists them under "3D meshes in a frame". The language-features front ROADMAP's design pass set
+  on 2026-10-28 is where it was. Not close to a 1.0 rc: never tag one without being told.
+- **Released:** v0.59.0 (2026-11-23, tag on `d91b7c43b`). Nothing released since.
+- **Green:** per-push CI was red from `f7477aff6` (it cited ADR-902, never written) until
+  `bc23ab1fd` wrote it; read `make green` for the verdict on the newest push. `full.yml` on
+  `f487e4670` (run 47642933480, 2026-12-06) failed only `gcstress-all`, on KI-420 (fixed
+  2026-12-07); every other job passed, the sanitizers, soaks and the three suite runs included.
+  Per-push CI answers in about 13 minutes; dispatch `gh workflow run full.yml` and read it with
+  `make green` before the next release.
+- **Known issues:** none open. Watching KI-413 (the mur forge's pools stopped running, alive),
+  KI-397 (an Interp's parked waiters outlived its drop past 30 s, once) and KI-395 (a debug-only
+  JIT fast-link mirror assertion, one run in 59).
+- **Tests that CI never runs:** `treesit_module_test`'s grammar-swap describe needs the JSON and
+  TOML grammars in `$BROOD_TEST_GRAMMARS` (KI-419 hid there); install them with
+  `editor/grammar-install/grammar-install` into a scratch directory to run it.
 - **bedit** is pinned by `BEDIT_REF` in `.github/workflows/ci.yml`, which moves often. Smoke with a
   grammar-enabled `nest`, or its mode tests fail on "no grammar", which is not a regression.
 - **Before pushing:** `make prepush`, and `git merge --ff-only origin/main` first if it moved.
@@ -50,16 +44,24 @@ to 2026-11-06 moved, unedited, to the end of
 A day of b3d performance and the bugs it surfaced; what shipped is in `devlog.md` (2026-11-26)
 and KI-412, 414, 415 and 416. Left open, most valuable first:
 
-**Check first.** CI on the session's last pushes (`1fe2d773f` KI-416, `0bf94146c` source-map) had
-not finished when the machine went off: `make ci-wait`, and read EVERY failure in a red log
-(`gh run view <id> --log-failed | grep -E "panicked|test failed"`) before calling one a flake.
+**Check first.** `make green`, and read EVERY failure in a red log (`gh run view <id>
+--log-failed | grep -E "panicked|test failed"`) before calling one a flake. Worked through
+2026-12-07: ADR-902 written (CI red since `f7477aff6`), KI-419 and KI-420 fixed, ROADMAP caught up
+to ADR-902.
 
 **brood**
 
-1. **The checker widens unions past 4 alternatives** (`MAX_TY_TERMS`): `b3d-gltf` reports 156
-   widened unions, its internals unchecked for it. Decide whether the cap rises, or records with
-   many optional keys get a cheaper representation. KI-416 fixed the OTHER give-up (a cycling
-   return); `b3d-mass` and `b3d-hair` now check fully.
+1. **The checker widens unions past 4 alternatives** (`MAX_TY_TERMS`). Measured 2026-12-07 on
+   b3d @ `54e9a17`: `b3d-gltf` reports 324, `b3d-dummy` 175, `b3d_dummy_test` 25 — but only 17
+   distinct unions, each counted again at every re-typing, and every one is a DATA TABLE written as
+   a vector literal: rows keyed by distinct literals (`[:positions :POSITION] [:normals :NORMAL]
+   …`, `b3d-gltf.blsp` ~line 300; bone-name pairs with float triples, `b3d-rig.blsp:27`). Each row's
+   first-slot keyword or string reads as a tag, so the fifth row is a "blind" merge. Not records
+   with optional keys, as first guessed. Raising the cap is refuted (eight took the match
+   compiler's own file from 0.6 s to past five minutes, `union_of_terms.rs`). Open decision:
+   count distinct widened unions rather than re-typings, and/or let a collection literal's element
+   type widen its rows to their shape (`(tuple keyword keyword)`) without calling that blind.
+   KI-416 fixed the OTHER give-up (a cycling return); `b3d-mass` and `b3d-hair` check fully.
 2. **The model test that fails right after an install, then passes** (reported from womanblend,
    b8). Not reproduced here: needs womanblend and its GLB. Suspect a project image stale across an
    install (the image is keyed by build id: `nest::image_slots`).
@@ -88,8 +90,11 @@ not finished when the machine went off: `make ci-wait`, and read EVERY failure i
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
    shared session shows no scenes, and a viewer lacking a feature draws nothing without a word
    (the attach identity's `:can` is where a `:scene` capability would go).
-8. **Docs behind.** ROADMAP has no entries for ADR-800..821, and the State section below is
-   2026-11-19's.
+8. **GC stress never collects inside a loop running natively** (found by KI-420). A pinned floor
+   (`BROOD_GC_STRESS`) turns the byte trigger off by design, and native code has no VM
+   safepoint, so `collect_if_bytes_spent`'s collection after a builtin is never stress-tested.
+   Decide whether stress keeps a small byte floor (every buffer allocation collecting), which
+   would stress that path and may surface real bugs in it.
 9. **`:depth-of-field` is read but drawn by nothing** (ADR-902, 2026-12-07). The key and its lens
    maths (`mesh::DepthOfField::blur_radius`) are in; the GPU gather (`gpu/depth_of_field.rs`, not
    yet written), the path tracer's lens sampling and their GPU tests are not. Finish it or take
