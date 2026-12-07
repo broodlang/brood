@@ -4203,3 +4203,10 @@ the trees' tests; her start not judged on a machine without a GPU), so `%hair-mo
 `%hair-advance`, `%hair-turned`, `%hair-linked` and `host/hair.rs` are deleted. `builtins/hair.rs`,
 which held the cords' two primitives as well, is `builtins/cords.rs`; the three matrix and
 quaternion helpers the cords took from `host/hair.rs` are `host/cords.rs`'s own.
+
+2026-12-07. **The checker's `Ty` is 128 bytes, not 176.** Its two interval slots (`int_range`,
+`len`; an `Option<Range>` is 32 bytes) live behind an `Arc` each, as every other refinement
+does, read through `int_slot`/`len_slot`; a normalisation keeps the stored slot when it is
+canonical already, so it allocates nothing. A compile-time assertion holds the size. b3d's
+`nest check`: 109.7 → 104.8 billion instructions (−4.5%), cycles −5.5%; output identical on
+brood, b3d and bedit; memory copies fall from ~10% of a check to ~5%.

@@ -381,13 +381,13 @@ pub struct Ty {
     /// canonical form), so the int member is `lit_int ∩ int_range` with either absent
     /// meaning "no constraint from that side". Unions take the hull (a widening, unlike
     /// the literal set's exact union); intersections meet; an empty meet drops the tag.
-    int_range: Option<Range>,
+    int_range: Option<Arc<Range>>,
     /// Refinement of the countable members ([`COUNT_BITS`]) to a LENGTH interval
     /// (ADR-350): `vector<int>[3]`, `list<string>[1..]`. `nil` is never in it (the empty
     /// list is its own tag, of length 0), and a `pair` is at least 1 whether or not this
     /// says so. What `(count xs)` reads, what `(= (count xs) 3)` and `(empty? xs)` narrow,
     /// and what `(nth xs 1)` consults to drop its `nil` arm.
-    len: Option<Range>,
+    len: Option<Arc<Range>>,
     /// **The self-reference of a recursive type** (ADR-349). A term with this
     /// set stands for the whole `Ty` whose [`mu`](Ty::mu) is set — `X` in `μX. nil |
     /// vector<X>`. Its tags are `UNIVERSE`, so a reader that does not resolve it sees
@@ -408,6 +408,10 @@ pub struct Ty {
 /// Equality is **set** equality, not field equality: a union's terms have no
 /// meaningful order (`A ∪ B` and `B ∪ A` are the same set), so a derived `PartialEq`
 /// would call them different and break every memo and cache keyed on a type.
+// Every `Ty` is moved by value through the checker, so its size is a cost of every step:
+// the rare refinements live behind one pointer each (the two intervals were 64 inline bytes).
+const _: () = assert!(std::mem::size_of::<Ty>() <= 128);
+
 impl PartialEq for Ty {
     fn eq(&self, other: &Ty) -> bool {
         if self.mu != other.mu {
@@ -535,14 +539,26 @@ impl Ty {
         self.alts.is_some().then(|| self.terms_vec())
     }
 
+    /// This term's stored int interval (the slot itself, not [`Ty::int_range`]'s effective
+    /// one). Kept behind an `Arc` because it is rare: inline, the two interval slots were 64
+    /// of the 176 bytes every `Ty` moves.
+    pub(super) fn int_slot(&self) -> Option<Range> {
+        self.int_range.as_deref().copied()
+    }
+
+    /// This term's stored length interval (the slot itself; see [`Ty::int_slot`]).
+    pub(super) fn len_slot(&self) -> Option<Range> {
+        self.len.as_deref().copied()
+    }
+
     /// The int interval's rendering, `[0..]`, for the renderer; empty without one.
     pub(crate) fn int_suffix(&self) -> String {
-        self.int_range.map_or_default(display::range_suffix)
+        self.int_slot().map_or_default(display::range_suffix)
     }
 
     /// The length's rendering, `[3]` / `[1..]`, for the renderer; empty without one.
     pub(crate) fn len_suffix(&self) -> String {
-        self.len.map_or_default(display::range_suffix)
+        self.len_slot().map_or_default(display::range_suffix)
     }
 
     /// The suffix for one tag of a term: its int interval for `int`, its length for a
@@ -568,7 +584,7 @@ impl Ty {
     /// A single term's length and the term without it, for `to_source`.
     pub(crate) fn len_for_source(&self) -> Option<(Range, Ty)> {
         let term = self.single()?;
-        let r = term.len?;
+        let r = term.len_slot()?;
         let mut without = term.clone();
         without.len = None;
         Some((r, without))
@@ -648,7 +664,7 @@ impl Ty {
                 continue;
             };
             let arity_excluded = self
-                .len
+                .len_slot()
                 .is_some_and(|len| !Range::subset(Range::point(positions.len() as i64), len));
             if self.tags & member == 0 || arity_excluded || positions.iter().any(Ty::is_never) {
                 self.tags &= !member;
@@ -667,7 +683,7 @@ impl Ty {
         // no such member — `vector<never>[2..7]` is no vector at all.
         if self.elem.as_deref().is_some_and(Ty::is_never)
             && self
-                .len
+                .len_slot()
                 .is_some_and(|len| !Range::subset(Range::point(0), len))
         {
             if self.tuple.is_none() {
@@ -699,7 +715,13 @@ impl Ty {
             self.arrow = None;
             self.overload = None;
         }
-        self.len = canon_len(self.tags, self.len);
+        // (the stored slot kept when canonical already, so a normalisation allocates nothing)
+        if let Some(len) = self.len_slot() {
+            let canonical = canon_len(self.tags, Some(len));
+            if canonical.as_deref() != Some(&len) {
+                self.len = canonical;
+            }
+        }
         let shaped = (self.tags & COUNT_BITS == VECTOR_BIT && self.tuple.is_some())
             || (self.tags & COUNT_BITS == PAIR_BIT && self.list_shape.is_some());
         if shaped {
@@ -709,7 +731,7 @@ impl Ty {
         // redundant or a FILTER on the set: keep the members it admits and drop it, so one
         // type has one representation (`"b"` from a meet and `"b"` from a literal are `==`).
         if self.tags & COUNT_BITS == STR_BIT
-            && let (Some(bound), Some(LitSet::In(set))) = (self.len, self.lit_str.as_deref())
+            && let (Some(bound), Some(LitSet::In(set))) = (self.len_slot(), self.lit_str.as_deref())
         {
             let kept: BTreeSet<String> = set
                 .iter()

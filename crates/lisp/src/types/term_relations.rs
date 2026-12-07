@@ -452,7 +452,7 @@ pub(super) fn member_positions(term: &Ty, member: u32, arity: usize) -> Option<V
     if term.tags & member == 0 || term.neg.is_some() || term.rec_ref || term.mu {
         return None;
     }
-    if let Some(len) = term.len
+    if let Some(len) = term.len_slot()
         && !Range::subset(Range::point(arity as i64), len)
     {
         return None;

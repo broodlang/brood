@@ -620,7 +620,7 @@ impl Ty {
             return Ty::int_lit(n);
         }
         Ty {
-            int_range: (!range.is_all()).then_some(range),
+            int_range: (!range.is_all()).then(|| Arc::new(range)),
             ..Ty::flat(INT_BIT)
         }
     }
@@ -727,7 +727,7 @@ impl Ty {
         let Range {
             lo: Some(lo),
             hi: Some(hi),
-        } = self.int_range?
+        } = self.int_slot()?
         else {
             return None;
         };
@@ -748,7 +748,7 @@ impl Ty {
         {
             return Range::new(Some(*lo), Some(*hi));
         }
-        self.int_range.unwrap_or(Range::ALL)
+        self.int_slot().unwrap_or(Range::ALL)
     }
 
     /// The interval `(count x)` lies in for every value of this type: the length of the
@@ -793,7 +793,7 @@ impl Ty {
     /// One term's effective length interval: the slot, else `[1, ∞)` when the only
     /// countable member is a `pair`, else everything.
     pub(super) fn len_eff(&self) -> Range {
-        if let Some(r) = self.len {
+        if let Some(r) = self.len_slot() {
             return r;
         }
         // A vector (or set) of `never` holds no element: it is the empty one, length 0.

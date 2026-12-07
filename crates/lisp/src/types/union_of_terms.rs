@@ -452,7 +452,7 @@ impl Ty {
             lit_bool: keep(tag_bit & BOOL_BIT != 0, &self.lit_bool),
             lit_str: keep(tag_bit & STR_BIT != 0, &self.lit_str),
             int_range: if tag_bit & INT_BIT != 0 {
-                self.int_range
+                self.int_range.clone()
             } else {
                 None
             },
@@ -463,7 +463,7 @@ impl Ty {
             // vector half of `(tuple 1 2) | "abcdefg"` read as `vector[2..7]`, outside a
             // `(len (vector int) 2 2)` it was in.
             len: if tag_bit & COUNT_BITS != 0 {
-                self.len
+                self.len.clone()
             } else {
                 None
             },
@@ -761,7 +761,7 @@ impl Ty {
             };
             // A side whose length slot excludes the shape's arity holds no such member.
             if [self, other].iter().any(|t| {
-                t.len
+                t.len_slot()
                     .is_some_and(|len| !Range::subset(Range::point(arity as i64), len))
             }) {
                 return true;
