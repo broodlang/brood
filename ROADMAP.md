@@ -3287,8 +3287,9 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
     4) with `:split` and `:distance`; the default 1 is the old single map.
   - ✅ **Fog and light shafts** (ADR-900, 2026-12-07) — `:fog`, a participating medium (density,
     albedo, anisotropy, height falloff, emission) lit and integrated in froxels.
-  - 🟡 **Depth of field** (ADR-902, 2026-12-07) — `:depth-of-field {:focus :aperture :sensor
-    :blades}` is read and checked and the thin lens modelled; ⬜ neither painter draws it yet.
+  - ✅ **Depth of field** (ADR-902, 2026-12-07) — `:depth-of-field {:focus :aperture :sensor
+    :blades}`, a thin lens: the GPU gathers far and near fields with bokeh shaped by the blades;
+    the path tracer samples the lens.
 - ✅ **Rounded quads and pixel-sized text** (ADR-832, ADR-833, 2026-11-27) — `:quad` takes an
   optional radius (anti-aliased, a pill or disc) and outline; a text-px face's `:px` draws a run
   at that pixel size, laid out by the font. GPU painter only.

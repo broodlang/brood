@@ -47,7 +47,7 @@ and KI-412, 414, 415 and 416. Left open, most valuable first:
 **Check first.** `make green`, and read EVERY failure in a red log (`gh run view <id>
 --log-failed | grep -E "panicked|test failed"`) before calling one a flake. Worked through
 2026-12-07: ADR-902 written (CI red since `f7477aff6`), KI-419 and KI-420 fixed, ROADMAP caught up
-to ADR-902.
+to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tracer's lens).
 
 **brood**
 
@@ -95,10 +95,6 @@ to ADR-902.
    safepoint, so `collect_if_bytes_spent`'s collection after a builtin is never stress-tested.
    Decide whether stress keeps a small byte floor (every buffer allocation collecting), which
    would stress that path and may surface real bugs in it.
-9. **`:depth-of-field` is read but drawn by nothing** (ADR-902, 2026-12-07). The key and its lens
-   maths (`mesh::DepthOfField::blur_radius`) are in; the GPU gather (`gpu/depth_of_field.rs`, not
-   yet written), the path tracer's lens sampling and their GPU tests are not. Finish it or take
-   the key out; a scene asking for it draws sharp without a word.
 
 **b3d** (`~/src/broodlang/b3d`; no tracker of its own, so listed here)
 
