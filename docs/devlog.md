@@ -3831,3 +3831,12 @@ What is left of `errors-deep` is the loop around the `try`: `loop` is refused by
 (`[jit-bail] arm=loop reason=chunk-outside-jit-subset`, the `TryEnter`), so every iteration's
 `try`, call and add run on the VM (`exec_chunk` ~14% of instructions). ADR-400 kept arms holding
 `try` off the JIT; lowering it is the next lever, for every hot function with a `try` in it.
+
+2026-12-07. **The environment drawn where nothing is (ADR-893).** `:environment`'s `:background r`
+(0 … 1, off by default) draws the map where nothing of the scene is, prefiltered to roughness r,
+by a pass of its own ahead of the colour pass (one triangle; the colour pass loads its light in
+place of the clear), its rays from the inverse of the jittered camera, exposed as surfaces are; with
+`:temporal` it writes the motion of a point at infinity and the resolve takes a pixel's own motion
+where no surface is in its 3 × 3. The path tracer's camera rays see it too. On the desktop the
+parse, shader-validation, path-tracer and environment GPU tests ran (each pixel to the byte on
+Intel and NVIDIA); the rest are CI's.

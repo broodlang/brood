@@ -195,6 +195,7 @@ fn environment_of(
         radiance: Arc::from(texels),
         intensity: 1.0,
         rotation,
+        background: None,
     }
 }
 
@@ -214,6 +215,35 @@ fn a_white_diffuse_sphere_in_a_white_environment_comes_out_white() {
     assert!(count > 200, "the sphere covers {count} pixels");
     assert!((mean - 1.0).abs() < 0.01, "the furnace's mean is {mean}");
     assert!(worst < 0.2, "a pixel is {worst} from 1");
+}
+
+#[test]
+fn a_camera_ray_that_leaves_the_scene_sees_the_environment_only_with_its_background() {
+    // ADR-893: the sphere's orthographic camera looks along +z; where its rays miss the sphere
+    // (the picture's corner) a map brightest along +z is seen, covering the pixel, as
+    // `radiance_from` reads it with `:background 0`, blurred by the roughest lobe at 1, and not at
+    // all without the key (the scene's background shows there)
+    let corner = |background: Option<f32>| {
+        let mut scene = sphere_scene(16.0, Material::default(), Vec::new(), 0.0);
+        let mut map = environment_of(64, 0.0, |way| 0.1 + 0.8 * way[2].max(0.0).powi(4));
+        map.background = background;
+        let ahead = map.radiance_from([0.0, 0.0, 1.0])[0];
+        scene.environment = Some(map);
+        let picture = render_sphere(&scene, 64);
+        (picture.light[0][0], picture.coverage[0], ahead)
+    };
+    let (sharp, sharp_coverage, ahead) = corner(Some(0.0));
+    assert_eq!(sharp_coverage, 1.0);
+    assert!((sharp - ahead).abs() < 1e-4, "{sharp}, not {ahead}");
+    assert!(ahead > 0.8, "the map's peak is {ahead}");
+    let (blurred, blurred_coverage, _) = corner(Some(1.0));
+    assert_eq!(blurred_coverage, 1.0);
+    assert!(
+        blurred > 0.1 && blurred < ahead - 0.1,
+        "blurred {blurred} from {ahead}"
+    );
+    let (none, none_coverage, _) = corner(None);
+    assert_eq!((none, none_coverage), (0.0, 0.0));
 }
 
 #[test]

@@ -5792,6 +5792,7 @@ fn environment_of(
         radiance: Arc::from(texels),
         intensity: 1.0,
         rotation,
+        background: None,
     }
 }
 
@@ -5997,6 +5998,138 @@ fn a_matte_surface_takes_the_environments_irradiance_through_its_rotation_on_the
         }
         if (shown[0] - shown[1]).abs() < 8 {
             failures.push(format!("{name}: the turn moved nothing {shown:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A camera at the origin looking along −z with a 90° field of view, square (clip depth 0 … 1,
+/// 0.1 … 100 m), as `[:scene]`'s `:camera` takes it, and the world's unit way the middle of
+/// pixel `column`, `row` of a `side`-square picture looks along through it.
+fn looking_along_minus_z() -> [f32; 16] {
+    let (near, far) = (0.1f32, 100.0f32);
+    [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        far / (near - far),
+        -1.0,
+        0.0,
+        0.0,
+        near * far / (near - far),
+        0.0,
+    ]
+}
+
+fn way_through_pixel(side: u32, column: u32, row: u32) -> [f32; 3] {
+    let across = (column as f32 + 0.5) / side as f32 * 2.0 - 1.0;
+    let up = 1.0 - (row as f32 + 0.5) / side as f32 * 2.0;
+    let length = (across * across + up * up + 1.0).sqrt();
+    [across / length, up / length, -1.0 / length]
+}
+
+#[test]
+fn the_environment_is_drawn_where_nothing_is_along_each_pixels_way_on_the_gpu() {
+    // ADR-893: a camera looking along −z at a black unlit floor a metre below it, under a 64 × 32
+    // environment whose grey rises toward +x and up. With `:background 0` each pixel above the
+    // floor shows the map along the way it looks, exposed and toned as a surface's light is, to
+    // the level `Environment::radiance_from` foretells (the same bilinear read), through its
+    // `:rotation`; the floor covers it; without `:background` the scene's background shows; with
+    // `:temporal` (its own pass's motion-writing pipeline) it is the same picture moved by the
+    // frame's jitter; at `:background 1` it is blurred toward the map's mean
+    let side = 64u32;
+    let floor = Arc::new(square(-1.0, 4.0));
+    let light = |way: [f32; 3]| [0.05 + 0.6 * way[0].max(0.0) + 0.2 * way[1].max(0.0); 3];
+    let black = unlit_material([0.0, 0.0, 0.0, 1.0], false);
+    let seen = |rotation: f32, background: Option<f32>, temporal: bool| {
+        let mut scene = from_above(side);
+        scene.view_proj = looking_along_minus_z();
+        scene.eye = [0.0, 0.0, 0.0];
+        scene.sky = [0.0; 3];
+        scene.ground = [0.0; 3];
+        scene.temporal = temporal;
+        let mut environment = environment_of(64, rotation, light);
+        environment.background = background;
+        scene.environment = Some(environment);
+        scene.draws = vec![flat_draw(1, black.clone(), 0.0)];
+        scene
+    };
+    let quarter = std::f32::consts::FRAC_PI_2;
+    // (each: the turn, `:background`, `:temporal`)
+    let cases = [
+        (0.0, Some(0.0), false),
+        (quarter, Some(0.0), false),
+        (0.0, None, false),
+        (0.0, Some(0.0), true),
+        (0.0, Some(1.0), false),
+    ];
+    let scenes: Vec<Scene> = cases
+        .iter()
+        .map(|(rotation, background, temporal)| seen(*rotation, *background, *temporal))
+        .collect();
+    // above the floor's far edge (its horizon is a quarter of the way down from the middle):
+    // looking left, ahead and right, a little up
+    let pixels = [(8u32, 16u32), (32, 16), (56, 16)];
+    let floor_pixel = (32u32, 58u32);
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor)], &scenes) {
+        let at =
+            |case: usize, (column, row): (u32, u32)| grey_at(&pictures[case], side, column, row);
+        for (case, (rotation, background, temporal)) in cases.iter().enumerate() {
+            let environment = scenes[case].environment.as_ref().expect("an environment");
+            let shown: Vec<i32> = pixels.iter().map(|pixel| at(case, *pixel)).collect();
+            let foretold: Vec<i32> = pixels
+                .iter()
+                .map(|(column, row)| {
+                    if background.is_none() {
+                        return 0;
+                    }
+                    shown_grey(environment.radiance_from(way_through_pixel(side, *column, *row))[0])
+                })
+                .collect();
+            let floor_shown = at(case, floor_pixel);
+            eprintln!(
+                "{name}: turned {rotation}, :background {background:?}, temporal {temporal}: {shown:?} (foretold {foretold:?}), the floor {floor_shown}"
+            );
+            if floor_shown > 1 {
+                failures.push(format!(
+                    "{name}: case {case}: the floor shows {floor_shown}"
+                ));
+            }
+            let slack = if *temporal { 3 } else { 2 };
+            let sharp = *background != Some(1.0);
+            if sharp
+                && shown
+                    .iter()
+                    .zip(&foretold)
+                    .any(|(shown, foretold)| (shown - foretold).abs() > slack)
+            {
+                failures.push(format!("{name}: case {case}: {shown:?}, not {foretold:?}"));
+            }
+            if !sharp {
+                // (blurred: the brightest way darker than sharp, the darkest brighter)
+                let crisp: Vec<i32> = pixels.iter().map(|pixel| at(0, *pixel)).collect();
+                if !(shown[2] < crisp[2] - 3 && shown[0] > crisp[0] + 3) {
+                    failures.push(format!(
+                        "{name}: :background 1 {shown:?} is not blurred from {crisp:?}"
+                    ));
+                }
+            }
+        }
+        // the turn moved it: a quarter counter-clockwise takes the bright +x to −z, ahead
+        if at(1, pixels[1]) < at(0, pixels[1]) + 20 {
+            failures.push(format!(
+                "{name}: the turn left ahead at {} (unturned {})",
+                at(1, pixels[1]),
+                at(0, pixels[1])
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

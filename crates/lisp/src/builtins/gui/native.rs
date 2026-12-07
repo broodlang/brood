@@ -1833,11 +1833,12 @@ fn probes_spec(
 type EnvironmentTexels = ([u8; 32], u32, u32, std::sync::Arc<[f32]>);
 static LAST_ENVIRONMENT: std::sync::Mutex<Option<EnvironmentTexels>> = std::sync::Mutex::new(None);
 
-/// A scene's `:environment {:width w :height h :rgb bytes :intensity i :rotation radians}` read
-/// (ADR-892): an equirectangular map `width` a power of two 16 … 2048 wide and half as high,
-/// `:rgb` its texels as little-endian f32 bytes, three a texel, row by row from straight up,
-/// each finite and 0 or more; `:intensity` (1) scales it and `:rotation` (0) turns it about the
-/// vertical. Absent or nil: none. Anything malformed is refused, naming the key and what it
+/// A scene's `:environment {:width w :height h :rgb bytes :intensity i :rotation radians
+/// :background roughness}` read (ADR-892): an equirectangular map `width` a power of two 16 …
+/// 2048 wide and half as high, `:rgb` its texels as little-endian f32 bytes, three a texel, row
+/// by row from straight up, each finite and 0 or more; `:intensity` (1) scales it and `:rotation`
+/// (0) turns it about the vertical; `:background` (ADR-893; absent or nil: not drawn) draws it
+/// where nothing is, prefiltered to that roughness 0 … 1. Absent or nil: none. Anything malformed is refused, naming the key and what it
 /// takes: a map read wrongly would light the whole scene wrongly without a word.
 fn environment_spec(
     heap: &Heap,
@@ -1845,7 +1846,8 @@ fn environment_spec(
     num: &dyn Fn(Value) -> f32,
 ) -> Result<Option<crate::host::gui::mesh::Environment>, String> {
     use crate::host::gui::mesh::{Environment, MAX_ENVIRONMENT_WIDTH, MIN_ENVIRONMENT_WIDTH};
-    const SHAPE: &str = "{:width w :height h :rgb f32-bytes :intensity i :rotation radians}";
+    const SHAPE: &str =
+        "{:width w :height h :rgb f32-bytes :intensity i :rotation radians :background roughness}";
     let settings = match given {
         None | Some(Value::Nil) => return Ok(None),
         Some(Value::Map(settings)) => settings,
@@ -1861,9 +1863,19 @@ fn environment_spec(
             Value::Keyword(symbol) => value::symbol_name_ref(symbol),
             _ => "",
         };
-        if !["width", "height", "rgb", "intensity", "rotation"].contains(&name) {
+        if ![
+            "width",
+            "height",
+            "rgb",
+            "intensity",
+            "rotation",
+            "background",
+        ]
+        .contains(&name)
+        {
             return Err(format!(
-                ":environment has no {}; it takes :width :height :rgb :intensity :rotation",
+                ":environment has no {}; it takes :width :height :rgb :intensity :rotation \
+                 :background",
                 crate::syntax::printer::print(heap, item_key)
             ));
         }
@@ -1937,6 +1949,17 @@ fn environment_spec(
     };
     let intensity = number("intensity", 1.0, 0.0, 1.0e6, "a number 0 … 1000000")?;
     let rotation = number("rotation", 0.0, -1.0e3, 1.0e3, "an angle in radians")?;
+    // (drawn where nothing is, ADR-893: the roughness it is prefiltered to; nil as absent)
+    let background = match get("background") {
+        None | Some(Value::Nil) => None,
+        Some(_) => Some(number(
+            "background",
+            0.0,
+            0.0,
+            1.0,
+            "a roughness 0 … 1 it is drawn at where nothing is (0 the map itself)",
+        )?),
+    };
     let digest = blob.digest();
     let mut last = LAST_ENVIRONMENT
         .lock()
@@ -1976,6 +1999,7 @@ fn environment_spec(
         digest,
         intensity,
         rotation,
+        background,
     }))
 }
 
@@ -7219,6 +7243,17 @@ mod gui_scene_light_tests {
             std::sync::Arc::ptr_eq(&read.radiance, &turned.radiance),
             "the same bytes are read once"
         );
+        // ADR-893: drawn where nothing is only when asked, at the roughness given
+        assert_eq!((read.background, turned.background), (None, None));
+        for (given, wanted) in [("0", Some(0.0)), ("0.25", Some(0.25)), ("nil", None)] {
+            let shown = keyed(&format!(
+                ":environment {{:width 16 :height 8 :rgb {bytes} :background {given}}}"
+            ))
+            .expect("a scene")
+            .environment
+            .expect("its environment");
+            assert_eq!(shown.background, wanted, ":background {given}");
+        }
         assert_eq!(keyed("").expect("a scene").environment, None);
         assert_eq!(
             keyed(":environment nil").expect("a scene").environment,
@@ -7273,6 +7308,16 @@ mod gui_scene_light_tests {
             (
                 ":environment true".to_string(),
                 ":environment is {:width w :height h :rgb f32-bytes".to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {bytes} :background 1.5}}"),
+                ":background is a roughness 0 … 1 it is drawn at where nothing is (0 the map \
+                 itself), not 1.5"
+                    .to_string(),
+            ),
+            (
+                format!(":environment {{:width 16 :height 8 :rgb {bytes} :background true}}"),
+                ":background is a roughness 0 … 1".to_string(),
             ),
         ] {
             let error = keyed(&malformed).expect_err(&malformed);
