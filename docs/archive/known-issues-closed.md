@@ -5,6 +5,37 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-419 — `treesit_module_test` "a read-only grammar directory falls back to the cache" failed under load ✅ fixed 2026-12-07
+
+**Symptom.** `tests/treesit_module_test.blsp`, describe "a grammar replaced at the same path and
+loaded again", test "a read-only grammar directory falls back to the cache" failed in 2 of 5
+many-file local runs on 2026-11-27 and passed alone. Reproduced 2026-12-07 with the describe's two
+tests alone in a file, 36 runs at a time: 4 of 360 runs failed, either test —
+`(assert= (:loaded-via info) :cache)` read `:beside` (3), and the other test's
+`(assert= (:loaded-via first-info) :beside)` read `:cache` (1).
+
+**Cause.** Both tests load a library under `:tsswap` (`%tree-sitter-load-grammar library
+:tsswap`) and read it back with `grammar-info :tsswap`; the grammar registry (`DYNAMIC`,
+`LOADED_FROM` in `host/treesit/grammar.rs`) is the OS process's, and a describe's tests run in
+parallel by default. When the two land in one wave of the runner's `test/*parallel-batch*` (4
+units, started together), a load by one between the other's load and its `grammar-info` hands it
+the other's entry. Sleeping 900 ms between the read-only test's load and its read, with the two
+tests alone in a file, failed every run with `actual: :beside`.
+
+**Why it survived.** The describe runs only where `$BROOD_TEST_GRAMMARS` (else
+`~/.config/bedit/grammars`) holds the JSON and TOML grammars: CI sets neither, so CI never ran
+these two tests, and "not seen in CI since" was no evidence. Where it does run, whether the two
+share a wave depends on how many units come before them; in the whole file as it stood on
+2026-12-07 they sat in adjacent waves (one started as the other ended), so 540 loaded runs of the
+file passed.
+
+**Fix.** The describe is `:serial`: its two tests run in one process, in sequence.
+
+**Guard.** The two tests themselves, where the grammars are installed. Sabotage-verified with the
+900 ms probe above: with `:serial` 3 of 3 runs passed, with it removed the run failed
+(`actual: :beside`). Without the probe, 720 loaded runs of the two-test file passed with `:serial`
+against 4 failures in 360 without it. CI still does not run them (no grammars installed there).
+
 ## KI-418 — a leaf- or self-inlined arm made its own tail calls as nested calls ✅ fixed 2026-12-06
 
 **Symptom.** `cli::lazy_load_wait_parks processes_racing_a_first_use_load_park_while_it_finishes`

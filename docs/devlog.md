@@ -3983,3 +3983,13 @@ citing ADR-902, which was never written, so `every_adr_reference_resolves_to_an_
 CI run from it on. No session had the rest on disk; ADR-902 now records the design as written and
 its status plainly: the key is read and refused when malformed, and draws nothing until the GPU
 gather and the path tracer's lens sampling are written (listed in `handoff.md`). Ran: `doc_refs`.
+
+2026-12-07. **KI-419 fixed: two grammar-swap tests read each other's `:tsswap`.** The describe "a
+grammar replaced at the same path and loaded again" loads a library under `:tsswap` in both its
+tests, and the grammar registry is the OS process's; a describe's tests run in parallel, so when
+the two shared one of the runner's waves of 4 one could read the other's entry. Reproduced on demand
+with the two tests alone in a file under load (4 of 360 runs, either test), and every run with a
+sleep between a load and its read; `:serial` fixes both (720 of 720, and the sleep probe passes).
+The describe runs only where the JSON and TOML grammars are installed (`$BROOD_TEST_GRAMMARS`),
+which CI does not do, so CI never ran it. Ran: the probes above, the whole file with and without
+the bedit grammars and `treesit-grammars`, `doc_refs`.
