@@ -4338,3 +4338,13 @@ its shadow pass 15 ms on one run, 45 on the next). The offscreen target now wait
 frame before it submits the next, as a window's swapchain does: 300 to 360 frames of 600 read
 back, mean 28.7 ms, p95 30.8. Ran: womanblend's room timing, both nests; fmt, clippy. Not run: the
 suites (CI).
+
+2026-12-08. **Skin centres move to b3d.** b3d's `native/src/centres.rs` is `host/gui/centres.rs`
+with the decoding `Mesh::from_parts` does before it, called as `b3d_skin_centres` through
+`native/call-blocking`; `b3d-gltf/with-centres` uses it. It has no Brood version (seconds for a
+body in Rust), so the owner chose: without the library a primitive with neither its own nor kept
+centres is skinned without them, said once a process. b3d's parity test (eight influences, u16
+joints, u32 indices) matches `gui/skin-centres` byte for byte and is red with the index decoding
+broken; the no-library path is held under `B3D_NATIVE=0`. `gui/skin-centres` stays until
+womanblend calls b3d's. Ran: b3d's gltf, cords and native tests, its kernel tests. Not run:
+brood's suites (nothing in brood changed but docs), womanblend.
