@@ -4331,3 +4331,10 @@ each drawn vertex once into the posed buffer, only those the frame's strand shar
 first-use order, kept at upload); the vertex stages read it. Her fibres' passes fell by half or
 more (face 40 → 20 ms, portrait 50 → 22), the same still within 7 levels. Ran: the new GPU test,
 the clamp-plane test, the strand GPU tests, the order test, fmt, clippy. Not run: the suites (CI).
+2026-12-08. **An offscreen target holds one frame on the card at a time (ADR-922).** A headless
+run submitted a frame every paint however far behind the card was; the scene timer then read back
+a dozen frames in 600 ticks, and a timing's mean was whichever dozen came back (womanblend's room:
+its shadow pass 15 ms on one run, 45 on the next). The offscreen target now waits for its last
+frame before it submits the next, as a window's swapchain does: 300 to 360 frames of 600 read
+back, mean 28.7 ms, p95 30.8. Ran: womanblend's room timing, both nests; fmt, clippy. Not run: the
+suites (CI).
