@@ -521,8 +521,7 @@ pub fn scatter(
             let uv = [1.0, root_share];
             let (colour, _) = base_colour(draw, uv);
             let (colour, roughness, tilt) = fibre_look(draw, colour, info.strand, root_share);
-            let absorption =
-                fibre_absorption_of(colour, roughness, draw.material.dye_color.is_some());
+            let absorption = fibre_absorption_of(colour, roughness, keeps_whole(draw));
             let shading = Shading {
                 point,
                 geometric: frame[2],
@@ -589,8 +588,7 @@ pub fn scatter(
                 let strand = normal.cross(tangent) * corners.sign;
                 let frame = super::geometry::fibre_frame(strand, direction);
                 let (colour, roughness, tilt) = fibre_look(draw, base, 0.5, corners.uv[1]);
-                let absorption =
-                    fibre_absorption_of(colour, roughness, draw.material.dye_color.is_some());
+                let absorption = fibre_absorption_of(colour, roughness, keeps_whole(draw));
                 return (
                     shading,
                     Scattering::Fibre(Box::new(FibreBsdf {
@@ -668,6 +666,13 @@ pub fn scatter(
             (shading, Scattering::Surface(Box::new(bsdf)))
         }
     }
+}
+
+/// Whether a fibre keeps the whole absorption of its colour instead of its two melanins' fit:
+/// a dyed one (ADR-918), and one with a melanin map, whose colour `pigmented_colour` made of its
+/// melanins already, keeping what they cannot make (ADR-880, ADR-920). The shader's `shade`.
+fn keeps_whole(draw: &DrawShading) -> bool {
+    draw.material.dye_color.is_some() || draw.melanin.is_some()
 }
 
 /// A fibre's colour, roughness and scale tilt (ADR-813, ADR-825, ADR-880): a `:fibres` strand's

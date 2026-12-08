@@ -86,10 +86,11 @@ pub fn melanin_absorption(colour: Vector, roughness: f32) -> Vector {
 }
 
 /// The absorption of a hair whose albedo is `colour`: its two melanins' ([`melanin_absorption`]),
-/// or, dyed (`:dye-color`), all of it, its melanins' and its dye's, which the melanins alone
-/// cannot make: the shader's `fibre_absorbed` in `shade`.
-pub fn fibre_absorption_of(colour: Vector, roughness: f32, dyed: bool) -> Vector {
-    if dyed {
+/// or, `whole`, all of it, what its melanins cannot make kept: a dyed fibre's (`:dye-color`,
+/// ADR-918) and one whose melanin map made its colour (ADR-920). The shader's `fibre_absorbed` in
+/// `shade`.
+pub fn fibre_absorption_of(colour: Vector, roughness: f32, whole: bool) -> Vector {
+    if whole {
         absorption_of_colour(colour, roughness)
     } else {
         melanin_absorption(colour, roughness)

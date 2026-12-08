@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use super::{drawn_on_every_gpu, hemisphere_ambient};
+use super::{drawn_on_every_gpu, drawn_with_textures_on_every_gpu, hemisphere_ambient};
 use crate::host::gui::mesh::{
     Draw, Light, Material, Mesh, MeshParts, Scene, Shadow, Surface, display_tone, linear_to_srgb,
     perspective_view,
@@ -847,6 +847,65 @@ fn a_dyed_fibre_keeps_its_dye_in_its_light_on_the_gpu() {
         if dyed <= 1.3 * undyed {
             failures.push(format!(
                 "{name}: a dyed fibre lost its dye: red against green {dyed}, undyed {undyed}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_fibre_with_a_melanin_map_keeps_what_its_melanins_cannot_make_on_the_gpu() {
+    // ADR-920: a fibre with a melanin map has its colour made of its melanins already by
+    // `fibre_pigmented`, which keeps what they cannot make (ADR-880); fitted to them again in
+    // `shade`, that went, and womanblend's ginger, asked brighter and redder than the melanins
+    // make, drew brown. A bright orange under the sky's light alone, its map neutral (a texel
+    // that changes nothing): with the map it draws far redder against its green than without,
+    // whose colour the melanins' fit made brown
+    let side = 128u32;
+    let strands = sheet_strands(24);
+    let to_light = [0.0f32, 0.35f32.sin(), 0.35f32.cos()];
+    let points: usize = strands.iter().map(Vec::len).sum();
+    let sheet = Arc::new(strand_mesh(
+        &strands,
+        Some(&vec![[1e-3, 0.0, 0.0, 0.0]; points]),
+        true,
+    ));
+    let neutral: Vec<u8> = [128u8, 128, 0, 128].repeat(16);
+    let orange = [0.6, 0.15, 0.015];
+    let lit = |map: Option<u32>| {
+        let mut scene = sheet_scene(side, to_light.map(|axis| -axis), orange, 0.035);
+        scene.lights.clear();
+        scene.ambient_sh = Some(super::uniform_ambient(1.0));
+        scene.draws[0].material.melanin_map = map;
+        scene
+    };
+    let scenes = [lit(None), lit(Some(31))];
+    let textures = [(
+        31u32,
+        neutral.as_slice(),
+        4u32,
+        crate::host::gui::TextureFilter::Data,
+    )];
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_with_textures_on_every_gpu(side, &[(2, &sheet)], &textures, &scenes)
+    {
+        let sums: Vec<[f32; 3]> = pictures
+            .iter()
+            .map(|pixels| {
+                let mut sum = [0.0f32; 3];
+                for (index, byte) in pixels.iter().enumerate() {
+                    sum[index % 3] += super::grey_light(i32::from(*byte));
+                }
+                sum
+            })
+            .collect();
+        let fitted = sums[0][0] / sums[0][1].max(1e-3);
+        let mapped = sums[1][0] / sums[1][1].max(1e-3);
+        eprintln!("{name}: red against green with no map {fitted}, with a neutral map {mapped}");
+        if mapped <= 1.3 * fitted {
+            failures.push(format!(
+                "{name}: a mapped fibre lost what its melanins cannot make: red against green {mapped}, unmapped {fitted}"
             ));
         }
     }

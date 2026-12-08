@@ -4874,12 +4874,15 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // hair of it could be that colour: a pink ginger, a grey dark brown. A dyed fibre
     // (`:dye-color`) keeps its whole absorption, its melanins' and its dye's (`fibre_pigmented`
     // added the dye's to its colour): fitted to the melanins alone, the dye's went, and a dyed
-    // ginger drew the brown of the melanin under it (ADR-918)
+    // ginger drew the brown of the melanin under it (ADR-918). So does a fibre with a melanin map:
+    // `fibre_pigmented` made its colour of its melanins already and kept, faded by its melanin,
+    // what they cannot make (ADR-880); fitted again, that went, and a ginger asked brighter than
+    // the melanins make drew brown (ADR-920)
     var fibre_absorbed = vec3<f32>(0.0);
     var lit_base = base;
     if ((draw.flags.y & 512u) != 0u) {
         fibre_absorbed = fibre_absorption(base);
-        if (draw.fibre_dye.w < 0.5) {
+        if (draw.fibre_dye.w < 0.5 && (draw.flags.y & 2048u) == 0u) {
             fibre_absorbed = melanin_fit(fibre_absorbed);
         }
         lit_base = fibre_colour(fibre_absorbed);
