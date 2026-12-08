@@ -808,7 +808,7 @@ fn local_exposure_draws_with_every_kind_of_pass_on_the_gpu() {
         Mesh::from_parts(MeshParts {
             positions: bytes_of(&[2.0, 1.6, -2.0, 2.0, 1.6, -2.0, 2.0, 1.6, 2.0, 2.0, 1.6, 2.0]),
             normals: bytes_of(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
-            uvs: bytes_of(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]),
+            uvs: bytes_of(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]),
             indices: [0u16, 1, 2, 1, 3, 2]
                 .iter()
                 .flat_map(|index| index.to_le_bytes())
@@ -1889,7 +1889,7 @@ fn a_fibre_strand_covers_its_pixel_by_its_real_width() {
         Mesh::from_parts(MeshParts {
             positions: bytes_of(&[0.0, 0.0, -2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0]),
             normals: bytes_of(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
-            uvs: bytes_of(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]),
+            uvs: bytes_of(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]),
             indices: [0u16, 1, 2, 1, 3, 2]
                 .iter()
                 .flat_map(|index| index.to_le_bytes())
@@ -1984,7 +1984,7 @@ fn a_strand_is_laid_on_its_clamp_plane_on_the_gpu() {
         Mesh::from_parts(MeshParts {
             positions: bytes_of(&[0.0, 0.0, -2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0]),
             normals: bytes_of(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
-            uvs: bytes_of(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]),
+            uvs: bytes_of(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]),
             indices: [0u16, 1, 2, 1, 3, 2]
                 .iter()
                 .flat_map(|index| index.to_le_bytes())
@@ -2541,7 +2541,7 @@ fn of_two_fibres_over_a_pixel_the_nearer_counts_more_on_the_gpu() {
                     0.0, height, -2.0, 0.0, height, -2.0, 0.0, height, 2.0, 0.0, height, 2.0,
                 ]),
                 normals: bytes_of(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
-                uvs: bytes_of(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]),
+                uvs: bytes_of(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]),
                 indices: [0u16, 1, 2, 1, 3, 2]
                     .iter()
                     .flat_map(|index| index.to_le_bytes())
@@ -5041,7 +5041,7 @@ fn a_floor_under_a_tress_takes_its_shadow_from_the_hairs_pyramid_on_the_gpu() {
         let x = 0.2 + 0.6 * ((strand * 37) % 128) as f32 / 128.0;
         positions.extend_from_slice(&[x, 0.5, -2.0, x, 0.5, -2.0, x, 0.5, 2.0, x, 0.5, 2.0]);
         normals.extend_from_slice(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
-        uvs.extend_from_slice(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]);
+        uvs.extend_from_slice(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]);
         indices.extend_from_slice(&[first, first + 1, first + 2, first + 1, first + 3, first + 2]);
     }
     let tress = Arc::new(
@@ -5192,7 +5192,7 @@ fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
             ]);
             normals
                 .extend_from_slice(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
-            uvs.extend_from_slice(&[-0.5, 1.0, 0.5, 1.0, -0.5, 0.0, 0.5, 0.0]);
+            uvs.extend_from_slice(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]);
             indices.extend_from_slice(&[
                 first,
                 first + 1,

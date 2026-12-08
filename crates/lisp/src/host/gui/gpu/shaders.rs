@@ -5954,9 +5954,12 @@ fn fs_hair_front_scattered_moving(fragment: VertexOut, @builtin(front_facing) fr
 @group(0) @binding(6) var<storage, read_write> fibre_layers: array<atomic<u32>>;
 
 // how much of its pixel a `:fibres` fragment covers: a pixel-wide box against the strand's real
-// width, from the fragment's distance off the strand's middle (in pixels), times its colour's alpha
+// width, from the fragment's distance off the strand's middle (in pixels), times its colour's alpha.
+// A ribbon's sides are `uv.x` −1 and 1 (`Surface::Strands`, b3d's meshes), so the drawn ribbon's
+// edge, half its width off the middle, is ±1 (ADR-912: read as ±½, every fragment's distance was
+// doubled, each strand covered half its real width and one between pixel centres none)
 fn fibre_coverage(fragment: VertexOut) -> f32 {
-    let off = fragment.uv.x * fragment.strand_px.y;
+    let off = 0.5 * fragment.uv.x * fragment.strand_px.y;
     let half = 0.5 * fragment.strand_px.x;
     let covered = clamp(min(off + 0.5, half) - max(off - 0.5, -half), 0.0, 1.0);
     return covered * draw.color.a;
