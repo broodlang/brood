@@ -93,6 +93,45 @@ fn a_lambda_is_walked_under_the_arrow_its_callee_declares() {
     );
 }
 
+// Every combinator that hands its callback the element alone seeds the callback's parameter
+// with the element type: under strict, an index from `(range 4)` stays `int` inside it. The
+// list had names that no longer exist (`all?`, `count-if`) and missed `every?` and six `seq/`
+// functions, so b3d's `(every? (range n) (fn (joint) (seq/subvec … (* 16 joint) …)))` read
+// `number` at `seq/subvec`.
+#[test]
+fn every_element_combinator_hands_its_callback_the_element() {
+    for combinator in [
+        "map",
+        "seq/mapv",
+        "every?",
+        "any?",
+        "seq/find",
+        "seq/filterv",
+        "seq/min-by",
+        "seq/max-by",
+        "seq/index-where",
+        "seq/distinct-by",
+        "seq/group-by",
+    ] {
+        let src = format!(
+            "(defmodule el)\n\
+             (defn use-it (items) ({combinator} (range 4) (fn (joint) (seq/subvec items (* 16 joint) 2))))\n\
+             (defn wrong () ({combinator} (range 4) (fn (joint) (%string-length joint))))"
+        );
+        let strict = file_warnings_mode(&src, true);
+        assert!(
+            !strict.iter().any(|w| w.contains("seq/subvec")),
+            "{combinator}: the element's int must reach the callback: {strict:?}"
+        );
+        assert!(
+            strict
+                .iter()
+                .any(|w| w.contains("%string-length: argument 1 expects string")),
+            "{combinator}: the seed is a real binding, so a misuse is reported: {strict:?}"
+        );
+    }
+}
+
 #[test]
 fn file_signatures_prefer_and_mark_a_declaration() {
     let sigs = signatures("(sig f (int -> string))\n(defn f (n) \"x\")");

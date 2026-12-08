@@ -4416,3 +4416,16 @@ directly. Proven exact by a build that computed both and marked any difference (
 the face scene or the café). Café 50 → 46 ms on the GPU at 1920 × 1080, room unchanged (the pass
 costs what the skip saves). Ran: the shader and shadow tests (52), fmt, `make check-desktop`.
 Not run: the suites (CI).
+
+2026-12-08. **Every element combinator seeds its callback (the checker).** A lambda handed to
+`map` and its siblings is walked with the element type as its parameter's; the list of those
+combinators named four functions that no longer exist (`all?`, `none?`, `count-if`) and missed
+`every?`, `seq/find`, `seq/filterv`, `seq/min-by`, `seq/max-by`, `seq/index-where`,
+`seq/distinct-by` and `seq/group-by`, so `(every? (range n) (fn (joint) (seq/subvec … (* 16
+joint) …)))` read `number` under `--strict`. b3d's strict warnings 233 → 217; the rest are
+unannotated parameters reaching integer-only calls (`math/rem`, `seq/subvec`, `bytes/at`), which
+only `sig`s would settle, and a `sig` is a contract armed under `nest run` (ADR-381): b3d's hot
+per-strand and per-vertex functions are left unsigned. The test is red for `every?` with its entry
+removed. Also b3d: every file through `nest format` (`a5a4977`, 76 files, the suite and its 247
+documented names unchanged), and womanblend's copy advanced onto it. Ran: the checker tests,
+`make prepush`, `make check-desktop`.
