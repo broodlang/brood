@@ -2745,6 +2745,18 @@ fn map_load(map: vec4<f32>, texel: vec2<i32>) -> f32 {
     return textureLoad(shadow_maps, texel, layer, 0);
 }
 
+// ADR-915: where the light leaves the first layer of what it meets, a texel of the exit map kept
+// in the second half of the same array (the nearest face turned away from the light, drawn by
+// its own pass): `map_load`'s texel there
+fn exit_load(map: vec4<f32>, texel: vec2<i32>) -> f32 {
+    if (map.y > 0.5) {
+        let layer = i32(map.z) + i32(textureNumLayers(smaller_shadow_maps)) / 2;
+        return textureLoad(smaller_shadow_maps, texel, layer, 0);
+    }
+    let layer = i32(map.z) + i32(textureNumLayers(shadow_maps)) / 2;
+    return textureLoad(shadow_maps, texel, layer, 0);
+}
+
 // `sample_shadow`: a 3×3 filter of bilinear taps is a 4×4 block of comparisons
 // weighted (1 − f, 1, 1, f) each way, gathered here 2×2 at a time
 fn shadow_sample(view_index: u32, point: vec3<f32>) -> f32 {
@@ -2786,6 +2798,12 @@ fn stored_depth(view_index: u32, texel: vec2<f32>) -> f32 {
     let map = scene.shadows[view_index].map;
     let clamped = clamp(texel, vec2<f32>(0.0), vec2<f32>(map.x - 1.0));
     return map_load(map, vec2<i32>(clamped));
+}
+// `stored_exit`: the same texel of the view's exit map (ADR-915)
+fn stored_exit(view_index: u32, texel: vec2<f32>) -> f32 {
+    let map = scene.shadows[view_index].map;
+    let clamped = clamp(texel, vec2<f32>(0.0), vec2<f32>(map.x - 1.0));
+    return exit_load(map, vec2<i32>(clamped));
 }
 
 // `bilinear_tap`: a receiver at `depth` compared with the four texels about `at`
@@ -4010,7 +4028,11 @@ const SKIN_PROFILE_WEIGHTS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
 // away from the light. An ear's rim or a nostril's wing, two or three millimetres through, glows red
 // against a light behind it; a hand or a body in the way is centimetres through and passes nothing.
 // The entry is the mean of the four nearest map texels that lie before the point (a texel past it,
-// off a silhouette's edge, is no entry; none: nothing comes through). Lights with a shadow map only
+// off a silhouette's edge, is no entry; none: nothing comes through). Lights with a shadow map only.
+// A texel counts only while the point lies within the first layer the light met there (ADR-915):
+// not past where the light left it (the exit map) by more than the depth the surface's slope
+// spans over a texel and a half, and a millimetre: a cheek in the shadow of a nose is beyond the
+// nose's far side, in its cast shadow, and the air between was counted as tissue
 fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, hair_through: f32) -> vec3<f32> {
     let behind = -dot(surface_normal, to_light);
     if (behind <= 0.0 || draw.skin.x <= 0.0 || light.shadow.z == 0u) {
@@ -4025,12 +4047,18 @@ fn skin_through(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_li
     }
     let here = view_distance(view, perspective, projected.depth);
     let corner = floor(projected.at - vec2<f32>(0.5));
+    // (a texel's width where the point stands, and the depth the skin's slope to the light spans
+    // over a texel and a half of it, its tangent held to 4: grazing, the exit's texels lie deeper)
+    let texel = view.info.x * select(1.0, here, perspective);
+    let slope = min(sqrt(max(1.0 - behind * behind, 0.0)) / behind, 4.0);
+    let allowance = 0.001 + 1.5 * texel * slope;
     var entered = 0.0;
     var entries = 0.0;
     for (var tap = 0u; tap < 4u; tap = tap + 1u) {
         let at = corner + vec2<f32>(f32(tap & 1u), f32(tap >> 1u));
         let entry = view_distance(view, perspective, stored_depth(view_index, at));
-        if (entry < here) {
+        let exit = view_distance(view, perspective, stored_exit(view_index, at));
+        if (entry < here && here <= exit + allowance) {
             entered = entered + entry;
             entries = entries + 1.0;
         }

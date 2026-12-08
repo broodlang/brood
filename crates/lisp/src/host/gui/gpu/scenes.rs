@@ -531,7 +531,8 @@ pub(super) fn contact_words(scene: &Scene) -> Vec<u8> {
 /// corner. Array 1 is absent when every view is of the largest size.
 struct ShadowTarget {
     arrays: ShadowArrays,
-    /// Each array's layers, for the passes that render them.
+    /// Each array's layers, for the passes that render them: a view's map at its layer, its exit
+    /// map (ADR-915) as many layers on, in the array's second half.
     layers: [Vec<wgpu::TextureView>; 2],
     /// Each whole array, for the colour pass to sample (none: array 1 has no layers).
     whole: [Option<wgpu::TextureView>; 2],
@@ -826,6 +827,8 @@ pub(super) struct MeshGpu {
     /// Depth only, both faces, alpha-tested: what renders a shadow map (ADR-788), of what is
     /// opaque (hair has its own maps).
     shadow_pipeline: wgpu::RenderPipeline,
+    /// The exit maps' (ADR-915): the faces turned away from the light alone.
+    shadow_exit_pipeline: wgpu::RenderPipeline,
     /// The hair's opacity maps (ADR-827): its nearest depth, then its density in slices behind
     /// it (its own scene group: the nearest depth read); and the nearest depths and the opacity
     /// pyramid (ADR-879) bound where a scene has no shadow view.
@@ -1738,39 +1741,46 @@ impl MeshGpu {
             bind_group_layouts: &shadow_layouts,
             immediate_size: 0,
         });
-        // both faces, no depth bias: the receiver is biased instead, as on the CPU painter
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh shadow"),
-            layout: Some(&shadow_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: std::slice::from_ref(&vertex_layout),
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_shadow"),
-                compilation_options: Default::default(),
-                targets: &[],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        // both faces, no depth bias: the receiver is biased instead, as on the CPU painter; and the
+        // exit maps' (ADR-915), the faces turned away from the light alone: where it leaves the
+        // first layer it met
+        let shadow_pipeline_culling = |label, cull_mode| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shadow_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_shadow"),
+                    compilation_options: Default::default(),
+                    buffers: std::slice::from_ref(&vertex_layout),
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_shadow"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shadow_pipeline = shadow_pipeline_culling("mesh shadow", None);
+        let shadow_exit_pipeline =
+            shadow_pipeline_culling("mesh shadow exit", Some(wgpu::Face::Front));
         // the hair's opacity maps (ADR-827): its nearest depth, every fragment kept, then its
         // density, each fragment added into the slices behind that depth it falls before
         let opacity_front_pipeline =
@@ -2158,6 +2168,7 @@ impl MeshGpu {
             fibre_full,
             finish: super::finish::FinishPass::new(device, queue, samples),
             shadow_pipeline,
+            shadow_exit_pipeline,
             shadow_scene_layout,
             opacity_front_pipeline,
             opacity_pipeline,
@@ -2614,10 +2625,11 @@ impl MeshGpu {
             }
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("scene shadow maps"),
+                // (and as many again behind them: each view's exit map, ADR-915)
                 size: wgpu::Extent3d {
                     width: side,
                     height: side,
-                    depth_or_array_layers: layer_count,
+                    depth_or_array_layers: 2 * layer_count,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -2627,7 +2639,7 @@ impl MeshGpu {
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
-            layers[array] = (0..layer_count)
+            layers[array] = (0..2 * layer_count)
                 .map(|layer| {
                     texture.create_view(&wgpu::TextureViewDescriptor {
                         label: Some("scene shadow map"),
@@ -4253,11 +4265,18 @@ impl MeshGpu {
                     .enumerate()
                     .filter(|(view_index, _)| redrawn[*view_index])
                     .filter_map(|(view_index, view)| {
-                        shadow
-                            .layers
-                            .get(view.map.array as usize)
-                            .and_then(|layers| layers.get(view.map.layer as usize))
-                            .map(|layer| (view_index, view, layer))
+                        let array = view.map.array as usize;
+                        let layers = shadow.layers.get(array)?;
+                        // (its exit map, ADR-915, as many layers on as the array has views; a
+                        // view of the contact casters alone has none: no skin reads it)
+                        let exit = (!view.casters_only)
+                            .then(|| {
+                                layers.get((view.map.layer + shadow.arrays.layers[array]) as usize)
+                            })
+                            .flatten();
+                        layers
+                            .get(view.map.layer as usize)
+                            .map(|layer| (view_index, view, layer, exit))
                     })
                     .collect();
                 // the span of the scene's shadow passes: the first one's start, the last one's
@@ -4267,7 +4286,14 @@ impl MeshGpu {
                     _ => None,
                 };
                 // (the span ends on the last hair opacity pass, below: they are shadow passes too)
-                for (order, (view_index, view, layer)) in drawn.into_iter().enumerate() {
+                let passes = drawn
+                    .into_iter()
+                    .flat_map(|(view_index, view, layer, exit)| {
+                        std::iter::once((view_index, view, layer, &self.shadow_pipeline)).chain(
+                            exit.map(|exit| (view_index, view, exit, &self.shadow_exit_pipeline)),
+                        )
+                    });
+                for (order, (view_index, view, layer, pipeline)) in passes.enumerate() {
                     let timestamp_writes = stamps.and_then(|(start, _)| {
                         self.timer
                             .as_ref()?
@@ -4290,7 +4316,7 @@ impl MeshGpu {
                     });
                     let side = view.resolution as f32;
                     pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
-                    pass.set_pipeline(&self.shadow_pipeline);
+                    pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
                     let instance = view_index as u32;
                     // (what is opaque: a `:fibres` mesh's shadow is its opacity maps', below)

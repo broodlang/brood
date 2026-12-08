@@ -4230,3 +4230,13 @@ neither (a sheet of 24 strands showed 16, the GPU's light of it about half the p
 `uv.x`; the six test meshes are written ±1. Ran: the six GPU tests that draw those meshes
 (`a_fibre_strand_covers_its_pixel_by_its_real_width` red with the fix removed), fmt. Not run: the
 suites (CI).
+
+2026-12-08. **Light through skin crosses the first layer it meets (ADR-915).** `skin_through`
+counted the air between a part and the skin in its cast shadow as tissue (the entry was the
+shadowing part's near side). Each shadow view now also keeps an exit map, the nearest face turned
+away from the light, in the second half of its own array, and a texel counts only while the point
+lies within that first layer. ADR-864's test drew two open squares 2 mm apart; it is on closed
+plates now, and a new test puts a plate over 8 mm of air above another, by a far light and by a
+spot. womanblend's side-lit red rims were thought to be this; with `skin_through` taken out they
+stay (ADR-815's lift, next). Ran: both GPU tests (the new one red with the exit test taken out),
+fmt, clippy, womanblend's face shots before and after. Not run: the suites (CI).
