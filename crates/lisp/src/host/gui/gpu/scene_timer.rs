@@ -16,8 +16,9 @@ pub(super) const TIMED_SCENES: usize = 4;
 /// Two stamps round the shadow passes, two round the colour pass, two round the contact pass
 /// (ADR-844), two round the fibres' passes (ADR-887), two round the depth of field's (ADR-902)
 /// and two round the motion blur's (ADR-903) and two round the auto exposure's (ADR-905), a scene;
-/// and two a frame round the passes that make its new environments (ADR-895).
-const PASS_QUERIES: u32 = 14 * TIMED_SCENES as u32 + 2;
+/// and two round its kept strands' light (ADR-926, counted with the fibres), a scene; and two a
+/// frame round the passes that make its new environments (ADR-895).
+const PASS_QUERIES: u32 = 16 * TIMED_SCENES as u32 + 2;
 /// Under `BROOD_GUI_GPU_TIMES=draws`, a stamp before each draw of a colour pass and one after
 /// its last, at most this many a frame: past it the rest of the frame's draws go untimed.
 const DRAW_QUERIES: u32 = 1024;
@@ -39,6 +40,8 @@ struct SceneStamps {
     /// The fibres' passes (ADR-813), from their depth copy to the end of their front pass
     /// (ADR-887).
     fibres: Option<(u32, u32)>,
+    /// The kept strands' points' light (ADR-926), its one compute pass: counted with the fibres.
+    fibres_lit: Option<(u32, u32)>,
     /// The depth of field's passes (ADR-902), its one compute pass.
     depth_of_field: Option<(u32, u32)>,
     /// The motion blur's passes (ADR-903), its one compute pass.
@@ -275,6 +278,16 @@ impl SceneTimer {
         pair
     }
 
+    /// Scene `scene`'s kept strands' light stamps (ADR-926), round its one compute pass.
+    pub(super) fn fibre_lit_stamps(&mut self, scene: usize) -> Option<(u32, u32)> {
+        if scene >= TIMED_SCENES {
+            return None;
+        }
+        let pair = self.take();
+        self.scene_entry(scene).fibres_lit = pair;
+        pair
+    }
+
     /// Scene `scene`'s depth of field stamps (ADR-902), round its one compute pass.
     pub(super) fn depth_of_field_stamps(&mut self, scene: usize) -> Option<(u32, u32)> {
         if scene >= TIMED_SCENES {
@@ -453,7 +466,10 @@ fn measure(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<SceneGp
         shadow_us: stamps.iter().map(|scene| span(scene.shadow)).sum(),
         scene_us: stamps.iter().map(|scene| span(scene.colour)).sum(),
         contacts_us: stamps.iter().map(|scene| span(scene.contacts)).sum(),
-        fibres_us: stamps.iter().map(|scene| span(scene.fibres)).sum(),
+        fibres_us: stamps
+            .iter()
+            .map(|scene| span(scene.fibres) + span(scene.fibres_lit))
+            .sum(),
         environment_us: stamps.iter().map(|scene| span(scene.environment)).sum(),
         depth_of_field_us: stamps.iter().map(|scene| span(scene.depth_of_field)).sum(),
         motion_blur_us: stamps.iter().map(|scene| span(scene.motion_blur)).sum(),

@@ -1384,7 +1384,7 @@ fn the_mesh_shader_validates() {
     // (the GPU's pupil edge is half a pixel, its ruff beyond it: ADR-835; `PUPIL_EDGE` the CPU's)
     assert!(MESH_SRC.contains("seen.pupil = 1.0 - smoothstep(edge - soft, edge + soft, reach);"));
     assert!(MESH_SRC.contains("let cornea = 1.0 - smoothstep(0.85, 1.0, entry_rim);"));
-    assert!(MESH_SRC.contains("if (draw.flags.x == 6u && draw.eye_centres[0].w > 0.0) {"));
+    assert!(MESH_SRC.contains("if (surface_kind() == 6u && draw.eye_centres[0].w > 0.0) {"));
     assert!(MESH_SRC.contains("@location(5) eye_centre: vec4<f32>,"));
     // the iris lit as a bowl, by light bent at the eye's front: `mesh`'s arithmetic
     assert!(MESH_SRC.contains(
@@ -1396,9 +1396,10 @@ fn the_mesh_shader_validates() {
     ));
     assert!(MESH_SRC.contains("let_in = 1.0 - fresnel(head_on * head_on, cosine);"));
     // its clear shell is cut out of the picture and of the shadow maps, as a cutout's is
-    assert!(MESH_SRC.contains("if (draw.flags.x == 2u || draw.flags.x == 6u) {"));
+    assert!(MESH_SRC.contains("if (surface_kind() == 2u || surface_kind() == 6u) {"));
     assert!(
-        MESH_SRC.contains("draw.flags.x == 5u || draw.flags.x == 6u) && alpha < draw.material.w")
+        MESH_SRC
+            .contains("surface_kind() == 5u || surface_kind() == 6u) && alpha < draw.material.w")
     );
 }
 
@@ -1916,8 +1917,8 @@ fn the_bounce_is_never_darker_than_the_occlusion_and_tinted_by_the_surroundings(
 fn a_light_without_a_shadow_map_still_has_its_contact_shadow() {
     // ADR-818, amended 2026-11-27: every light but on hair; skin takes its own branch first,
     // marching only the `:contact-caster` view (ADR-837)
-    assert!(MESH_SRC.contains("} else if (draw.flags.x == 0u) {"));
-    assert!(MESH_SRC.contains("} else if (draw.flags.x != 4u && draw.flags.x != 5u) {"));
+    assert!(MESH_SRC.contains("} else if (surface_kind() == 0u) {"));
+    assert!(MESH_SRC.contains("} else if (surface_kind() != 4u && surface_kind() != 5u) {"));
     // (unless the surface asks for no marches, `:contact-shadows false`, ADR-878)
     assert!(MESH_SRC.contains("            if (marches) {\n                contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);\n            }\n            seen = contact;"));
     assert!(MESH_SRC.contains("let marches = (draw.flags.y & 1048576u) == 0u;"));
@@ -1933,7 +1934,7 @@ fn an_occlusion_map_shadows_the_lights_without_a_shadow_map_only_where_asked() {
     assert!(MESH_SRC.contains("            seen = contact;\n"));
     assert_eq!(MESH_SRC.matches("seen = seen * unshadowed;").count(), 1);
     let branch = MESH_SRC
-        .find("} else if (draw.flags.x != 4u && draw.flags.x != 5u) {")
+        .find("} else if (surface_kind() != 4u && surface_kind() != 5u) {")
         .expect("the branch of a light with no shadow map");
     let scaled = MESH_SRC
         .find("seen = seen * unshadowed;")
@@ -1983,8 +1984,9 @@ fn a_cloths_sheen_rides_in_the_strand_slot_of_a_surface_that_is_not_hair() {
     });
     assert_eq!(ribbons[2..4], [-0.1, 0.2]);
     assert!(
-        MESH_SRC
-            .contains("return draw.flags.x >= 1u && draw.flags.x <= 3u && draw.strand.w > 0.0;")
+        MESH_SRC.contains(
+            "return surface_kind() >= 1u && surface_kind() <= 3u && draw.strand.w > 0.0;"
+        )
     );
 }
 
@@ -2065,7 +2067,7 @@ fn skin_marches_its_contact_shadow_through_the_casters_view_alone() {
             .contains("let marched_on_skin = share > 0.0 && share >= CONTACT_SHARE * brightest;")
     );
     assert!(MESH_SRC.contains("const CONTACT_SHARE: f32 = 0.02;"));
-    assert!(MESH_SRC.contains("} else if (draw.flags.x == 0u) {"));
+    assert!(MESH_SRC.contains("} else if (surface_kind() == 0u) {"));
 }
 
 #[test]

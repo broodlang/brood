@@ -1493,9 +1493,45 @@ fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let at = kept_strand_at(vertex);
     posed_out[at] = vec4<f32>(clamped.centre, input.tangent.x);
-    posed_out[at + 1u] = vec4<f32>(clamped.direction, 0.0);
-    posed_out[at + 2u] = vec4<f32>(moved, 0.0);
-    posed_out[at + 3u] = vec4<f32>((posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz, 0.0);
+    // (the `.w` of the other three: the first `KEPT_STRAND_LIT` shadowed lights' opaque shadow
+    // here, lit until `cs_strand_lit` reads it after the shadow passes, ADR-926)
+    posed_out[at + 1u] = vec4<f32>(clamped.direction, 1.0);
+    posed_out[at + 2u] = vec4<f32>(moved, 1.0);
+    posed_out[at + 3u] = vec4<f32>((posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz, 1.0);
+}
+
+// ADR-926: how many of the scene's shadowed lights a kept strand point carries its opaque shadow
+// for (the `.w` of its last three vec4s); a strand reads any further one per fragment
+const KEPT_STRAND_LIT: u32 = 3u;
+
+// ADR-926: what is opaque in a kept strand point's way toward each of the scene's first
+// `KEPT_STRAND_LIT` shadowed lights (her head, under her hair: `shade`'s `opaque` of a strand), read
+// once a point after the shadow passes. Each fibre fragment read it from the shadow maps for
+// itself, four gathers a light: in the face view, three lights, a third of the fibres' light. It
+// varies over centimetres along a strand (the maps' own softness), so the ribbon carries it
+// between its points as it carries the self-shadow's bake
+@compute @workgroup_size(64)
+fn cs_strand_lit(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= draw.deform.w) {
+        return;
+    }
+    let point = select(id.x, u32(mesh_vertices[id.x * 43u + 36u]), (draw.deform.z & 1u) != 0u);
+    let vertex = select(point, point * 2u, (draw.deform.z & 2u) != 0u);
+    let at = kept_strand_at(vertex);
+    let centre = posed_out[at].xyz;
+    let count = u32(scene.params.y);
+    var shadowed = 0u;
+    for (var slot = 0u; slot < count && shadowed < KEPT_STRAND_LIT; slot = slot + 1u) {
+        let light = scene.lights[slot];
+        if (light.shadow.z == 0u) {
+            continue;
+        }
+        // (as `shade` reads it: the opaque maps a centimetre toward the light)
+        let arrival = light_arrival(light, centre);
+        let opaque = shadow_sample(light_view(light, centre), centre + arrival.to_light * 0.01);
+        posed_out[at + 1u + shadowed].w = opaque;
+        shadowed = shadowed + 1u;
+    }
 }
 
 
@@ -2220,6 +2256,9 @@ struct VertexOut {
     // where this point was last frame, in last frame's clip space, unjittered (ADR-884,
     // `previous_clip_of`); zeros in a scene that keeps no motion
     @location(13) previous_clip: vec4<f32>,
+    // a kept strand's opaque shadow toward the scene's first three shadowed lights, and 1 in w
+    // (`cs_strand_lit`, ADR-926); 0 on everything else
+    @location(14) strand_opaque: vec4<f32>,
 };
 
 // the garment's stretch at this fragment (ADR-840, `:stretch-from-uv2`: its second UV set holds
@@ -2499,6 +2538,7 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         if ((draw.flags.y & 524288u) != 0u) {
             kept.visibility = vec4<f32>(centre.w, posed_vertices[at + 3u].xyz);
         }
+        kept.strand_opaque = vec4<f32>(posed_vertices[at + 1u].w, posed_vertices[at + 2u].w, posed_vertices[at + 3u].w, 1.0);
         if (draw.previous.x != 0u) {
             kept.previous_clip = scene.previous_view_proj * vec4<f32>(ribbon.world + posed_vertices[at + 2u].xyz, 1.0);
         }
@@ -2529,7 +2569,7 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
     out.eye_up = vec3<f32>(0.0);
     out.strand_px = vec2<f32>(0.0);
     out.visibility = vec4<f32>(0.0);
-    if (draw.flags.x == 6u && draw.eye_centres[0].w > 0.0) {
+    if (surface_kind() == 6u && draw.eye_centres[0].w > 0.0) {
         // `mesh::eye_frame`: the eye whose centre at rest is nearest, moved as this vertex is
         var index = 0u;
         let first = posed.position - draw.eye_centres[0].xyz;
@@ -2541,7 +2581,7 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         out.eye_axis = (posed.matrix * vec4<f32>(draw.eye_axes[index].xyz, 0.0)).xyz;
         out.eye_up = (posed.matrix * vec4<f32>(draw.eye_up.xyz, 0.0)).xyz;
     }
-    if (draw.flags.x == 5u) {
+    if (surface_kind() == 5u) {
         // a ribbon turned to face the camera: its tangent the strand's direction (the mesh's
         // normal), its fourth the coverage
         // (a strand draw not kept by `cs_strand_kept`: a pressed one, ADR-923)
@@ -2574,9 +2614,32 @@ override SAMPLES: u32 = 4u;
 // a trial of what hair costs (`BROOD_GUI_HAIR_TRIAL`): 0 drawn as ever, 1 its coverage
 // alone (lit by nothing: its base colour), 2 with no hair-on-hair shadow
 override HAIR_TRIAL: u32 = 0u;
+// ADR-926: true in the fibres' own pipelines (their layer and front passes), which draw only
+// `:fibres` strands: the surface's kind and its fibres bit are then known as the shader is made,
+// and every other surface's paths (skin, eyes, reflections, emitters, contact marches, a
+// see-through draw) leave it. Read at run time, all were compiled into the fibres' passes, and
+// what a GPU keeps in flight at once is what its longest path needs: the fibres ran with the
+// registers of the whole uber-shader
+override FIBRE_PASS: bool = false;
+
+// a draw's surface (`DrawU::flags.x`): a `:fibres` strand's in the fibres' own pipelines
+fn surface_kind() -> u32 {
+    if (FIBRE_PASS) {
+        return 5u;
+    }
+    return draw.flags.x;
+}
+
+// whether a draw is a `:fibres` strand (`DrawU::flags.y` bit 512, ADR-813): always in the fibres'
+// own pipelines
+fn fibre_draw() -> bool {
+    return FIBRE_PASS || (draw.flags.y & 512u) != 0u;
+}
 // a `:fibres` fragment's strand value and baked self-shadow, set by `mesh_lit` for `shade`
 var<private> fibre_strand: f32 = 0.0;
 var<private> fibre_visibility: vec4<f32> = vec4<f32>(0.0);
+// a kept strand fragment's opaque shadow toward the first three shadowed lights, w 1 (ADR-926)
+var<private> fibre_opaque: vec4<f32> = vec4<f32>(0.0);
 // a `:fibres` fragment's roughness scale from its melanin map (ADR-880), 1 without one
 var<private> fibre_roughness_scale: f32 = 1.0;
 // how far a `:fibres` strand's direction turns across its pixel (ADR-882): what its highlights
@@ -2686,7 +2749,7 @@ fn strand_vertex(centre: vec3<f32>, direction: vec3<f32>, uv: vec2<f32>, widths:
     var drawn = max(width, pixel);
     // a `:fibres` strand (ADR-813) is drawn at its real width and 0.7 of a pixel more each side: room for
     // its exact coverage, worked out in the fragment stage
-    if ((draw.flags.y & 512u) != 0u) {
+    if (fibre_draw()) {
         drawn = width + 1.4 * pixel;
     }
     var coverage = 0.0;
@@ -3847,7 +3910,7 @@ fn occlusion_tap(index: u32) -> vec3<f32> {
 fn knit_through(fragment: VertexOut, surface_normal: vec3<f32>) -> f32 {
     let knit = draw.clamps[0];
     let at = u32(scene.params.z);
-    if ((draw.flags.y & 16384u) == 0u || knit.x <= 0.0 || at == 0u || draw.flags.x == 3u) {
+    if ((draw.flags.y & 16384u) == 0u || knit.x <= 0.0 || at == 0u || surface_kind() == 3u) {
         return 0.0;
     }
     let view = scene.shadows[at - 1u];
@@ -4919,7 +4982,7 @@ fn sheen_albedo(r: f32, normal_dot_view: f32) -> f32 {
 // (a surface has a sheen when it is a standard, cutout or blended one with `:sheen-cloth`, carried in
 // `DrawU::strand`, which only hair reads: its colour, then its roughness above 0)
 fn has_sheen() -> bool {
-    return draw.flags.x >= 1u && draw.flags.x <= 3u && draw.strand.w > 0.0;
+    return surface_kind() >= 1u && surface_kind() <= 3u && draw.strand.w > 0.0;
 }
 // ADR-882: what a `:fibres` strand reflects of the sky. A strand reflects into a cone about its
 // own direction (R) and sends back a coloured second highlight (TRT); over every direction the
@@ -4959,7 +5022,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // the melanins make drew brown (ADR-920)
     var fibre_absorbed = vec3<f32>(0.0);
     var lit_base = base;
-    if ((draw.flags.y & 512u) != 0u) {
+    if (fibre_draw()) {
         fibre_absorbed = fibre_absorption(base);
         if (draw.fibre_dye.w < 0.5 && (draw.flags.y & 2048u) == 0u) {
             fibre_absorbed = melanin_fit(fibre_absorbed);
@@ -4974,7 +5037,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // (ADR-870): the occlusion takes light where it enters the skin, and the scattering spreads
     // what is left
     var ambient_left = vec3<f32>(occlusion);
-    let not_hair = draw.flags.x != 4u && draw.flags.x != 5u;
+    let not_hair = surface_kind() != 4u && surface_kind() != 5u;
     // the light the scene's own surfaces on screen throw here (`:ssgi`, ADR-898): over the share
     // of the sky its gather found covered, the light it found there in the ambient's and probes'
     // place, by the strength. Its occlusion stands in for the screen-space one (`:gtao`'s or the
@@ -5023,7 +5086,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // keep nearly all of it: the gaps between locks never went dark (her brown hair's shade
     // quartile L* 21 against a photograph's 13, womanblend-39)
     var ambient_passed = vec3<f32>(1.0);
-    if ((draw.flags.y & 512u) != 0u && dot(fibre_visibility, fibre_visibility) > 0.0) {
+    if (fibre_draw() && dot(fibre_visibility, fibre_visibility) > 0.0) {
         let crossed = draw.material.z * max(fibre_visibility.x, 0.0);
         ambient_passed = pow(fibre_passed(fibre_absorbed), vec3<f32>(crossed)) * exp(-0.03 * crossed);
         out = out * ambient_passed;
@@ -5031,7 +5094,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     let f0 = draw.lobes.w;
     // a `:hair` surface's highlights: as sharp as its roughness asks
     let exponent = shininess(surface_roughness());
-    let reflects = draw.flags.x != 4u && draw.flags.x != 5u;
+    let reflects = surface_kind() != 4u && surface_kind() != 5u;
     // how far the reflection turns across half a pixel: twice the curvature, times the pixel
     var reflection_turn = 0.0;
     if (reflects && curvature > 0.0) {
@@ -5049,7 +5112,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // runs only for a light giving at least `CONTACT_SHARE` of it
     var brightest = 0.0;
     let skin_curvature = curvature * draw.skin.x * region.y;
-    if (draw.flags.x == 0u) {
+    if (surface_kind() == 0u) {
         for (var slot = 0u; slot < count; slot = slot + 1u) {
             let light = scene.lights[slot];
             brightest = max(brightest, skin_share(light, light_arrival(light, world), diffuse_normal, skin_curvature));
@@ -5057,12 +5120,15 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     }
     // a `:fibres` strand shaded by its baked self-shadow (ADR-813; none on a strand without the
     // bit 524288, ADR-877)
-    let fibre_baked = (draw.flags.y & 512u) != 0u && dot(fibre_visibility, fibre_visibility) > 0.0;
+    let fibre_baked = fibre_draw() && dot(fibre_visibility, fibre_visibility) > 0.0;
     // whether it marches through the camera's depth view toward each light and along its
     // reflection (`:contact-shadows`, ADR-878: bit 1048576 says not)
     let marches = (draw.flags.y & 1048576u) == 0u;
     // every light's light arriving here, whatever stands in its way (ADR-875)
     var entering = vec3<f32>(0.0);
+    // (the shadowed lights met so far: a kept strand carries the first `KEPT_STRAND_LIT`'s opaque
+    // shadow, ADR-926)
+    var shadowed = 0u;
     for (var slot = 0u; slot < count; slot = slot + 1u) {
         let light = scene.lights[slot];
         let arrival = light_arrival(light, world);
@@ -5073,7 +5139,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         var share = 0.0;
         // (what the `:fibres` hair in the light's way lets through to this point: 1 with none)
         var hair_through = 1.0;
-        if (draw.flags.x == 0u) {
+        if (surface_kind() == 0u) {
             share = skin_share(light, arrival, diffuse_normal, skin_curvature);
         }
         let marched_on_skin = share > 0.0 && share >= CONTACT_SHARE * brightest;
@@ -5083,22 +5149,29 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // the `:fibres` hair in the way (ADR-827: its opacity maps; none, 1). Not read for a
             // strand shaded by its bake, which takes the bake in the maps' place (ADR-877)
             let view_index = light_view(light, world);
+            let shadowed_here = shadowed;
+            shadowed = shadowed + 1u;
             if (!fibre_baked) {
                 hair_through = hair_transmittance(light, view_index, world);
             }
-            if (draw.flags.x == 5u) {
+            if (surface_kind() == 5u) {
                 // a strand: the opaque maps a centimetre toward the light (its own scalp, under
-                // it, does not shadow it), and the hair before it
-                opaque = shadow_sample(view_index, world + arrival.to_light * 0.01);
+                // it, does not shadow it), and the hair before it; a kept strand's read at its
+                // points (ADR-926)
+                if (fibre_opaque.w > 0.5 && shadowed_here < KEPT_STRAND_LIT) {
+                    opaque = fibre_opaque[shadowed_here];
+                } else {
+                    opaque = shadow_sample(view_index, world + arrival.to_light * 0.01);
+                }
                 seen = opaque * hair_through;
-            } else if (draw.flags.x == 4u) {
+            } else if (surface_kind() == 4u) {
                 // hair shades hair by how much of it the light crossed, not in or out
                 seen = hair_shadow(light, world, turn) * hair_through;
             } else {
                 // (and the shadow of what is too near and small for its map, ADR-818)
                 // (never on skin: light travels millimetres under it, so its own creases never show
                 // shadows this sharp: on her neck and collarbones they drew hard dark lines)
-                if (draw.flags.x != 0u) {
+                if (surface_kind() != 0u) {
                     if (marches) {
                         contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
                     }
@@ -5107,13 +5180,13 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 }
                 seen = shadow_visibility(light, world, surface_normal, arrival.to_light, turn) * contact * hair_through;
             }
-        } else if (draw.flags.x == 0u) {
+        } else if (surface_kind() == 0u) {
             // skin under an unshadowed light: only what the casters' view holds (ADR-837)
             if (marched_on_skin) {
                 contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);
             }
             seen = contact;
-        } else if (draw.flags.x != 4u && draw.flags.x != 5u) {
+        } else if (surface_kind() != 4u && surface_kind() != 5u) {
             // a light with no shadow map still stops at what stands a few millimetres in its
             // way (ADR-818, amended 2026-11-27): her fill, unshadowed, lit the side teeth behind
             // her lips and cheeks with a third of all their light, the most of any source
@@ -5139,8 +5212,8 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         // under its cornea, a cloth's sheen) the way its light comes from on the whole and how
         // much of it, in the centre's place. Hair and fibres keep their own light (its centre)
         var area = AreaLight(to_light, 1.0, -1.0);
-        if (light.shadow.w != 0u && draw.flags.x != 4u && draw.flags.x != 5u && (draw.flags.y & 512u) == 0u) {
-            let needs_way = draw.flags.x == 0u || draw.flags.x == 6u || has_sheen();
+        if (light.shadow.w != 0u && surface_kind() != 4u && surface_kind() != 5u && !fibre_draw()) {
+            let needs_way = surface_kind() == 0u || surface_kind() == 6u || has_sheen();
             area = area_light(slot, to_light, world, diffuse_normal, needs_way, spread_out);
         }
         let light_way = area.way;
@@ -5162,7 +5235,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         }
         let facing = dot(diffuse_normal, falling);
         var lambert = max(facing, 0.0) * area.amount;
-        if (area.lambert >= 0.0 && under_cornea.w == 0.0 && draw.flags.x != 0u) {
+        if (area.lambert >= 0.0 && under_cornea.w == 0.0 && surface_kind() != 0u) {
             lambert = area.lambert;
         }
         if (under_cornea.w > 0.0) {
@@ -5172,7 +5245,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         let half_vector = safe_normalize(light_way + view);
         // a `:fibres` strand (ADR-813): Karis's three paths and his scattered light, all of it
         // under the hair's own shadow
-        if ((draw.flags.y & 512u) != 0u) {
+        if (fibre_draw()) {
             // its baked self-shadow where it has one (ADR-813): the hairs crossed toward this light, each
             // passing some of it as ITS OWN melanins let it on (`fibre_passed`) and scattering
             // a little away; the opacity maps' estimate otherwise. (A fixed ginger fibre once tinted
@@ -5193,7 +5266,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             out = out + light.color.rgb * arriving * through * karis_hair(base, fibre_absorbed, strand, view, to_light, shadowed, select(0.0, 1.0, light.shadow.z > 0u));
             continue;
         }
-        if (draw.flags.x == 4u || draw.flags.x == 5u) {
+        if (surface_kind() == 4u || surface_kind() == 5u) {
             // the two highlights' shifts (`:shift`, ADR-799) and the second one's colour
             // (`:sheen`, else the hair's own)
             let primary = hair_highlight(strand, normal, half_vector, draw.strand.z, exponent);
@@ -5222,7 +5295,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         if (scatters) {
             scattered_here = diffuse;
             diffuse = diffuse + skin_through(light, world, surface_normal, light_way, hair_through) * area.amount;
-        } else if (draw.flags.x == 0u || (draw.flags.x == 6u && under_cornea.w == 0.0)) {
+        } else if (surface_kind() == 0u || (surface_kind() == 6u && under_cornea.w == 0.0)) {
             // the light under the skin in place of Lambert's; toward the terminator
             // what the scattering moved takes the light's shadow where it came in: looked up one
             // red spread (`SKIN_SPREAD_MM`, times `:scatter` and the region's thickness) along the
@@ -5245,7 +5318,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             let scattered = skin_diffuse_by_channel(facings, curvature * draw.skin.x * region.y) * area.amount;
             diffuse = diffuse + (scattered - lamberts) * scattered_seen;
             // (and what comes through it from behind, ADR-864: its own shadow is the light's way in)
-            if (draw.flags.x == 0u) {
+            if (surface_kind() == 0u) {
                 diffuse = diffuse + skin_through(light, world, surface_normal, light_way, hair_through) * area.amount;
             }
         }
@@ -5280,12 +5353,12 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // cavity's walls, in their colour: the walls hold `cavity` of the light arriving at the
     // cavity, and the surface sees them over the share of its sky its occlusion closes. Deep
     // in her mouth a tooth is dim and warm, not black
-    if (draw.flags.x != 4u && draw.flags.x != 5u && draw.sheen.w > 1.0 && shown < 5u) {
+    if (surface_kind() != 4u && surface_kind() != 5u && draw.sheen.w > 1.0 && shown < 5u) {
         out = out + base * draw.sheen.rgb * ((draw.sheen.w - 1.0) * (1.0 - unshadowed)) * entering;
     }
     // a `:fibres` strand's highlights of the sky (ADR-882), through the hair round it as its
     // ambient comes
-    if ((draw.flags.y & 512u) != 0u) {
+    if (fibre_draw()) {
         out = out + fibre_sky(here, base, strand, view) * occlusion * ambient_passed;
     }
     if (!reflects) {
@@ -5305,7 +5378,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // along the reflected direction, as the depth view holds it: deep in her mouth her cheeks and
     // lips hide the room from her side teeth, which shone grey as chrome, ADR-818)
     var reflection_open = 1.0;
-    if (draw.flags.x != 0u && marches && scene.screen_shade.y > 0.0) {
+    if (surface_kind() != 0u && marches && scene.screen_shade.y > 0.0) {
         reflection_open = screen_blocked(world, reflected, REFLECTION_REACH, surface_normal, view);
     }
     // what the scene itself shows along the reflection (`:ssr`, ADR-897): the ray marched once
@@ -5432,7 +5505,7 @@ fn exposed(color: vec3<f32>) -> vec3<f32> {
 // table by curvature (ADR-794) and the diffuse normals by colour (ADR-863) are left out, so it is
 // spread once
 fn screen_scattered() -> bool {
-    return scene.still.z == 1u && draw.flags.x == 0u && draw.skin.x > 0.0;
+    return scene.still.z == 1u && surface_kind() == 0u && draw.skin.x > 0.0;
 }
 
 // ADR-859: the light the finish pass's curve shows as `displayed` (linear display light, each
@@ -5457,7 +5530,7 @@ fn hair_mask(texel: vec4<f32>, fragment: VertexOut) -> u32 {
     // a strand thinner than a pixel covers only its share of one, at samples its own
     // position picks, so overlapping strands add up (`strand_sample_step`)
     // (a strand as wide as a pixel, a wisp, keeps the fixed steps above: `STRAND_WHOLE`)
-    if (draw.flags.x == 5u && fragment.tangent.w < 0.999) {
+    if (surface_kind() == 5u && fragment.tangent.w < 0.999) {
         coverage = coverage * fragment.tangent.w;
         mask = 0u;
         for (var sample = 0u; sample < SAMPLES; sample = sample + 1u) {
@@ -5663,12 +5736,12 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);
     var alpha = texel.a * draw.color.a;
-    if (draw.flags.x == 2u || draw.flags.x == 6u) {
+    if (surface_kind() == 2u || surface_kind() == 6u) {
         if (alpha < draw.material.w) {
             discard;
         }
         alpha = 1.0;
-    } else if (draw.flags.x == 3u) {
+    } else if (surface_kind() == 3u) {
         // a stretched knit lets her skin show between its opened loops (ADR-840)
         alpha = alpha * knit_alpha(fragment);
         if (alpha <= 0.002) {
@@ -5678,7 +5751,7 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
         alpha = 1.0;
     }
     var mask = 0xFFFFFFFFu;
-    if (draw.flags.x == 4u || draw.flags.x == 5u) {
+    if (surface_kind() == 4u || surface_kind() == 5u) {
         mask = hair_mask(texel, fragment);
         if (mask == 0u) {
             discard;
@@ -5853,10 +5926,11 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // a `:fibres` strand (ADR-813): its own lightness (`_STRAND`, ±`:colour-spread`), darker toward its
     // root, its last third lighter toward its tip (`:tip-lighten`: sun and wear, ADR-825), and its
     // value and baked self-shadow handed to the light loop
-    let fibres = (draw.flags.y & 512u) != 0u;
+    let fibres = fibre_draw();
     if (fibres) {
         fibre_strand = fragment.curvature;
         fibre_visibility = fragment.visibility;
+        fibre_opaque = fragment.strand_opaque;
         let root = clamp(fragment.uv.y, 0.0, 1.0);
         // its pigment where its melanin map says (ADR-880; texture bit 2048 on a `:fibres` draw)
         if ((draw.flags.y & 2048u) != 0u) {
@@ -5943,7 +6017,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         // thickness), so pores and fine relief shade the diffuse as soft as real skin and only the
         // reflections, which leave from the surface, keep them sharp. A footprint already wider
         // than the spread (skin far off) reads the same texels as the sharp normal
-        if (draw.flags.x == 0u && draw.skin.x > 0.0 && !screen_scattered()) {
+        if (surface_kind() == 0u && draw.skin.x > 0.0 && !screen_scattered()) {
             let footprint = max(max(length(world_dx), length(world_dy)), 1e-12);
             let detail_dx = uv_dx * detail_repeats(fragment);
             let detail_dy = uv_dy * detail_repeats(fragment);
@@ -5981,7 +6055,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     }
     var under_cornea = vec4<f32>(0.0);
     var mirror_surface = surface_normal;
-    if (draw.flags.x == 6u && draw.eye_centres[0].w > 0.0) {
+    if (surface_kind() == 6u && draw.eye_centres[0].w > 0.0) {
         let seen = eye_seen(fragment.eye_centre, fragment.eye_axis, fragment.eye_up, fragment.world, view, fragment.uv, normal, curvature, max(length(world_dx), length(world_dy)));
         if (seen.through) {
             // (its footprint as fine as the picture's pixel, drawn smaller, ADR-901)
@@ -6015,7 +6089,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // a hair's strand: the bitangent, as its UV v runs
     var strand = safe_normalize(cross(surface_normal, safe_normalize(fragment.tangent.xyz)) * select(1.0, -1.0, fragment.tangent.w < 0.0));
     // a strand's own direction
-    if (draw.flags.x == 5u) {
+    if (surface_kind() == 5u) {
         strand = safe_normalize(fragment.tangent.xyz);
     }
     // (`:show`: one term alone. The light alone is every diffuse term on a white surface)
@@ -6048,7 +6122,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // `:fibres`): opaque, its colour mixed by the share toward what was drawn behind it at this
     // pixel before the see-through draws (never another of them: the colour pass is split), both
     // light (ADR-859); none while its stretch is shown
-    var see_through = select(draw.material.z, 0.0, (draw.flags.y & 512u) != 0u || stretch_view);
+    var see_through = select(draw.material.z, 0.0, fibre_draw() || stretch_view);
     // (and a knit's own: its opened loops over the skin it lies on, ADR-842)
     if (!stretch_view) {
         see_through = max(see_through, knit_through(fragment, surface_normal));
@@ -6062,7 +6136,7 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // added over that (ADR-853). Shaded again with its reflections held back (`specular_kept` 0:
     // the lobes' surroundings, emitters and highlights), the difference is what it reflects; a
     // pane at coverage 0.06 shows the room at its Fresnel, not at 6 % of it
-    if (draw.flags.x == 3u && shown == 0u && see_through <= 0.0) {
+    if (surface_kind() == 3u && shown == 0u && see_through <= 0.0) {
         let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea, unshadowed);
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
         // (through the fog as the rest: its light let through whole, the fog's over its coverage)
@@ -6282,7 +6356,7 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
     let posed = pose(input);
     var out: ShadowOut;
     var world = (posed.matrix * vec4<f32>(posed.position, 1.0)).xyz;
-    if (draw.flags.x == 5u) {
+    if (surface_kind() == 5u) {
         // the ribbon as the camera sees it
         let clamped = clamped_strand(world, safe_normalize((posed.matrix * vec4<f32>(posed.normal, 0.0)).xyz));
         // (a `:fibres` strand standing for `clamp_info.z` of them, as many times as wide)
@@ -6300,7 +6374,7 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
 fn fs_shadow(fragment: ShadowOut) {
     let base_texel = straight(textureSampleLevel(base_texture, texture_sampler, fragment.uv, 0.0), (draw.flags.y & 2u) != 0u);
     let alpha = select(1.0, base_texel.a, (draw.flags.y & 1u) != 0u) * draw.color.a;
-    if ((draw.flags.x == 2u || draw.flags.x == 3u || draw.flags.x == 4u || draw.flags.x == 5u || draw.flags.x == 6u) && alpha < draw.material.w) {
+    if ((surface_kind() == 2u || surface_kind() == 3u || surface_kind() == 4u || surface_kind() == 5u || surface_kind() == 6u) && alpha < draw.material.w) {
         discard;
     }
 }
