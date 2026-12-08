@@ -597,6 +597,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "the `:density` the hair bench draws its strands with, to try another than its own (ADR-913)",
     ),
     f(
+        "BROOD_HAIR_BENCH_BACK_SCATTER",
+        HOST,
+        "the `:back-scatter` the hair bench draws its strands with, to try another than its own (ADR-914)",
+    ),
+    f(
         "BROOD_TERM_GRAPHICS",
         HOST,
         "how the terminal display draws an `[:image …]` op: `kitty` (the kitty graphics protocol, pixels) or `cells` (half blocks), without asking the terminal; unset or `auto` asks it at `term-enter` (ADR-695)",
