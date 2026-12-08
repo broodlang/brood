@@ -4871,11 +4871,17 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // every light; and the colour a head of them shows under the sky, the albedo Chiang's
     // inversion gives back from it (ADR-914): what the melanins can make of the colour asked, as
     // the path tracer makes the hair (ADR-886). The colour asked lit the sky's share where no
-    // hair of it could be that colour: a pink ginger, a grey dark brown
+    // hair of it could be that colour: a pink ginger, a grey dark brown. A dyed fibre
+    // (`:dye-color`) keeps its whole absorption, its melanins' and its dye's (`fibre_pigmented`
+    // added the dye's to its colour): fitted to the melanins alone, the dye's went, and a dyed
+    // ginger drew the brown of the melanin under it (ADR-918)
     var fibre_absorbed = vec3<f32>(0.0);
     var lit_base = base;
     if ((draw.flags.y & 512u) != 0u) {
-        fibre_absorbed = melanin_fit(fibre_absorption(base));
+        fibre_absorbed = fibre_absorption(base);
+        if (draw.fibre_dye.w < 0.5) {
+            fibre_absorbed = melanin_fit(fibre_absorbed);
+        }
         lit_base = fibre_colour(fibre_absorbed);
     }
     // what of the ambient the occlusion leaves: given back in part by the colour of what surrounds
