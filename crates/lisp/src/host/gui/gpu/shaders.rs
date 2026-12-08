@@ -4548,26 +4548,29 @@ fn fibre_colour(absorption: vec3<f32>) -> vec3<f32> {
     return exp(-sqrt(max(absorption, vec3<f32>(0.0))) * chiang_denominator());
 }
 
-// one hair fibre's transmittance, crossed once through its middle (two radii), from its colour:
-// the absorption Chiang's inversion gives for a hair of that albedo, so a light hair passes much
-// and a dark one little, each its own hue
-fn fibre_transmittance(colour: vec3<f32>) -> vec3<f32> {
-    // (ADR-827) a fibre's absorption is its two melanins', whose spectra tie the channels
-    // together (d'Eon et al. 2011, as pbrt holds them): the absorption Chiang's inversion asks of
-    // each channel apart, fitted by least squares with neither amount below none. Each channel
-    // apart, a red hair's red was hardly absorbed at all (green 7.6 times red, where pheomelanin
-    // absorbs it 2.1 times), so light through her hair came out a pure, bright red
-    return exp(-2.0 * melanin_fit(fibre_absorption(colour)));
+// ADR-914: of the light a fibre of `absorption` (a radius, its melanins') is struck by, the share
+// it scatters on forward (`a_f`, into the half of the sphere ahead of it) and back (`a_b`): pbrt's
+// fibre (the path tracer's, ADR-886) integrated over the sphere at β 0.4, averaged over where it
+// is struck and the angle it is seen at, and fitted against its straight transmittance T: a_f ≈
+// 0.04 + 0.75 T, a_b ≈ 0.06 + 0.15 T² (within 0.03 from no absorption to a dark hair's). With no
+// absorption the two sum to one
+fn fibre_forward(absorption: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(0.04) + 0.75 * exp(-2.0 * absorption);
+}
+fn fibre_backward(absorption: vec3<f32>) -> vec3<f32> {
+    let straight = exp(-2.0 * absorption);
+    return vec3<f32>(0.06) + 0.15 * straight * straight;
 }
 
-// what one hair crossed passes on of the light (ADR-881): its transmittance straight through, and
-// of the rest, the share `:scatter-through` (`fibre_cut.w`) times its albedo scattered on through
-// the hair rather than absorbed. Absorbed alone (0, the default), light hair crossed many times went
-// as black as dark: the side of a head of fair hair away from its light lost its sky, though that
-// light is mostly scattered, not taken (Chiang's albedo is what scattering leaves of it)
-fn fibre_passed(colour: vec3<f32>) -> vec3<f32> {
-    let straight = fibre_transmittance(colour);
-    return straight + (vec3<f32>(1.0) - straight) * clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)) * draw.fibre_cut.w;
+// what one hair crossed passes on of the light toward where it was going (ADR-881, ADR-914): the
+// share it scatters forward (`fibre_forward`, dual scattering's a_f: its own straight
+// transmittance, R's and TRT's grazing share and TT's spread ahead), and of the rest, the share
+// `:scatter-through` (`fibre_cut.w`, 0 by default) times its albedo. Its straight transmittance
+// alone dimmed fair hair crossed a few times as fast as dark, where most of that light is scattered
+// on, not taken
+fn fibre_passed(absorption: vec3<f32>) -> vec3<f32> {
+    let forward = fibre_forward(absorption);
+    return forward + (vec3<f32>(1.0) - forward) * fibre_colour(absorption) * draw.fibre_cut.w;
 }
 
 // eumelanin's and pheomelanin's absorption a unit of each (d'Eon et al. 2011, as pbrt holds them)
@@ -4644,6 +4647,50 @@ fn hair_gaussian(width: f32, angle: f32) -> f32 {
     return exp(-0.5 * angle * angle / (width * width)) / (2.50662827 * width);
 }
 
+// ADR-914: d'Eon et al. 2011's longitudinal lobe, the path tracer's (`pathtrace/hair.rs`): of light
+// arriving at `sin_in` (along the strand) the share a path of `variance` scatters to `sin_out`, per
+// unit of sin θi; its peak where sin θi = −sin θo. Narrow, it is Karis's Gaussian in
+// sin θi + sin θo; where the light and the eye both run nearly along the strand (cos θ small) it
+// is a Gaussian in the angles, far narrower in their sines: Karis's put a hair lit from behind
+// along its crest at three times the path tracer's light, two bands of glow too far down it
+fn hair_longitudinal(cos_in: f32, cos_out: f32, sin_in: f32, sin_out: f32, variance: f32) -> f32 {
+    let first = cos_in * cos_out / variance;
+    let second = sin_in * sin_out / variance;
+    if (variance <= 0.1) {
+        return exp(hair_log_i0(first) - second - 1.0 / variance + 0.6931472 + log(0.5 / variance));
+    }
+    return exp(-second) * hair_i0(first) / (sinh(1.0 / variance) * 2.0 * variance);
+}
+// the modified Bessel function of the first kind, order 0, by its series (ten terms), and its log
+// (past 12 by its asymptote)
+fn hair_i0(value: f32) -> f32 {
+    var sum = 0.0;
+    var power = 1.0;
+    var divisor = 1.0;
+    let squared = value * value;
+    for (var index = 0; index < 10; index = index + 1) {
+        if (index > 0) {
+            divisor = divisor * 4.0 * f32(index * index);
+        }
+        sum = sum + power / divisor;
+        power = power * squared;
+    }
+    return sum;
+}
+fn hair_log_i0(value: f32) -> f32 {
+    if (value > 12.0) {
+        return value + 0.5 * (-1.837877 - log(value) + 1.0 / (8.0 * value));
+    }
+    return log(hair_i0(value));
+}
+// a lobe of `width` (√variance) along the strand toward `sin_in`, the eye's direction turned by
+// `shift` (a cuticle's tilt, toward the tip when positive)
+fn hair_lobe(width: f32, sin_in: f32, cos_in: f32, sin_out: f32, cos_out: f32, shift: f32) -> f32 {
+    let sin_turned = sin_out * cos(shift) + cos_out * sin(shift);
+    let cos_turned = abs(cos_out * cos(shift) - sin_out * sin(shift));
+    return hair_longitudinal(cos_in, cos_turned, sin_in, sin_turned, width * width);
+}
+
 // Schlick at hair's index, 1.55
 fn hair_fresnel(cosine: f32) -> f32 {
     return 0.0465 + 0.9535 * pow(1.0 - clamp(cosine, 0.0, 1.0), 5.0);
@@ -4682,20 +4729,20 @@ fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: 
     // the cuticle's tilt (2°), each strand's own ± a fifth (`_STRAND`; `:cuticle-tilt`; ± a half
     // moved neighbouring strands' highlights apart, sparkling, ADR-882). The scales lie toward the
     // tip, so R leans toward the root by 2α and TT and TRT toward the tip by α and 4α (Marschner;
-    // `tangent` runs root to tip): where the light and the eye's directions along the strand sum
-    // to that
+    // `tangent` runs root to tip): each path's lobe about the eye's direction turned by its tilt
     let tilt = draw.fibre_cut.x * (1.0 + 0.4 * (fract(fibre_strand) - 0.5));
     let index = 1.19 / cos_difference + 0.36 * cos_difference;
-    let along = sin_light + sin_view;
-    // `absorption`: the fibre's a radius, its two melanins' (`fibre_transmittance`'s); and the
+    // `absorption`: the fibre's a radius, its two melanins' (ADR-827's fit); and the
     // refracted ray's slant through it: what TT and TRT lose crossing it (ADR-913). Karis's
     // colour to a power took the hair's albedo for a fibre's transmittance; a fibre passes far
     // more than the albedo of a head of it (Chiang's albedo is what many scatterings leave),
     // ginger's blue 0.5 through the middle where the power gave 0.19
     let sin_inside = sin_view / 1.55;
     let slant = 1.0 / sqrt(max(1.0 - sin_inside * sin_inside, 0.05));
-    // R: Karis's (Marschner's smooth cylinder, ¼ cos ½φ of Fresnel at the half angle)
-    let reflected = hair_gaussian(width, along + 2.0 * tilt * cos_view)
+    // R: along the strand d'Eon's lobe (`hair_lobe`, ADR-914), as are TT's and TRT's; about it
+    // Karis's (Marschner's smooth cylinder, ¼ cos ½φ of Fresnel at the half angle)
+    let cos_light = sqrt(max(1.0 - sin_light * sin_light, 0.0));
+    let reflected = hair_lobe(width, sin_light, cos_light, sin_view, cos_view, 2.0 * tilt)
         * 0.25 * cos_half_phi
         * hair_fresnel(sqrt(clamp(0.5 + 0.5 * dot(view, to_light), 0.0, 1.0)));
     // TT: about straight on (φ = π), its spread over the azimuth the path tracer's averaged over the
@@ -4706,13 +4753,13 @@ fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: 
     let through = exp(-absorption * (2.0 * sqrt(clamp(1.0 - entry * entry * inverse * inverse, 0.0, 1.0)) * slant));
     let forward = 3.14159265 - phi;
     let tt_spread = 0.36 + 0.7 * beta;
-    let transmitted = hair_gaussian(width * 0.5, along - tilt * cos_view)
+    let transmitted = hair_lobe(width * 0.5, sin_light, cos_light, sin_view, cos_view, -tilt)
         * 0.8616 * hair_gaussian(tt_spread, forward) * through * known;
     // TRT: about straight back (φ = 0), a Gaussian of max(β, 0.35) whose whole is 0.056, the mean
     // of (1 − F)² F, through the fibre twice where it enters at √3/2 of its radius
     let inside_cosine = sqrt(max(1.0 - 0.75 * inverse * inverse, 0.0));
     let twice = exp(-absorption * (4.0 * inside_cosine * slant));
-    let second = hair_gaussian(width * 2.0, along - 4.0 * tilt * cos_view)
+    let second = hair_lobe(width * 2.0, sin_light, cos_light, sin_view, cos_view, -4.0 * tilt)
         * 0.0557 * hair_gaussian(max(beta, 0.35), phi) * twice;
     let colour = max(base, vec3<f32>(1e-4));
     // light scattered through many fibres
@@ -4725,22 +4772,30 @@ fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: 
     // crimson where real hair goes dark auburn, 39's photo patches)
     let tint = pow(colour, vec3<f32>(draw.fibre_look.y * (1.0 - clamp(seen, 0.0, 1.0))));
     let shine = vec3<f32>(reflected * draw.material.y * 2.0) + transmitted + second;
-    // ADR-882: dual scattering's backscatter (Zinke et al. 2008): of the light reaching the
-    // strand (its forward transmittance is `through`, outside), what the fibres behind it send
-    // back, `a_b a_f² / (1 − a_f²)` and the third-order `a_b³ a_f² / (1 − a_f²)³`, with `a_f` a
-    // fibre's pass (`fibre_passed`) and `a_b` its R and TRT backward (Fresnel 0.06 and TRT's
-    // 0.76 (1 − f)² f its colour twice), toward the light's side, `d_b` 0.7. Fair hair passes most
-    // and so sends most back: it glows where it is shaded, as Frostbite and UE add it
+    // ADR-882, ADR-914: dual scattering's local backscatter (Zinke et al. 2008): of the light
+    // reaching the strand, what the fibres behind it send back, A_b = a_b a_f² / (1 − a_f²) +
+    // a_b³ a_f² / (1 − a_f²)³, with a_f and a_b a fibre's forward and backward shares of its
+    // melanins (`fibre_forward`, `fibre_backward`: the path tracer's fibre integrated), toward the
+    // light's side, d_b 0.7, times `:back-scatter` (1 by default: as much as the fibres send).
+    // The body colour of fair hair under its light: ginger's 0.19, 0.09, 0.02 of it where its
+    // two melanins pass most and send most back; dark hair's a twentieth. (ADR-882's a_f, the
+    // straight pass held to 0.9, and a_b of its colour sent fair hair white at full strength)
     var back = vec3<f32>(0.0);
     if (draw.fibre_scatter.x > 0.0) {
-        // (held to 0.9: nearer 1 the sum runs away, and fair hair lit by it went white)
-        let passed = min(fibre_passed(colour), vec3<f32>(0.9));
-        let backward = vec3<f32>(0.06) + 0.051 * pow(colour, vec3<f32>(1.6));
+        let passed = fibre_forward(absorption);
+        let backward = fibre_backward(absorption);
         let squared = passed * passed;
         let open = vec3<f32>(1.0) - squared;
         let summed = backward * squared / open + backward * backward * backward * squared / (open * open * open);
         let toward_light = clamp(dot(facing, to_light) * 0.5 + 0.5, 0.0, 1.0);
-        back = draw.fibre_scatter.x * 0.7 * summed * toward_light;
+        // (only as far as there are fibres behind it to send it: the bake's hairs crossed away
+        // from the light, 1 − e⁻ⁿ of it. The sum is a deep head's; a strand alone over skin, at
+        // her hairline, has none behind it and glowed paler than the skin beside it)
+        var behind = 1.0;
+        if (dot(fibre_visibility, fibre_visibility) > 0.0) {
+            behind = 1.0 - exp(-max(0.0, fibre_visibility.x - dot(fibre_visibility.yzw, to_light)));
+        }
+        back = draw.fibre_scatter.x * 0.7 * summed * toward_light * behind;
     }
     return 3.14159265 * (shine + sqrt(colour) * scatter * tint) + back;
 }
@@ -4810,6 +4865,17 @@ fn fibre_sky(here: AmbientLight, base: vec3<f32>, tangent: vec3<f32>, view: vec3
 fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>, unshadowed: f32) -> vec3<f32> {
     // the ambient light where it stands: the scene's, or its probes' (ADR-861)
     let here = ambient_here(world, surface_normal);
+    // a `:fibres` strand's fibres' absorption a radius, their two melanins' (ADR-913), once for
+    // every light; and the colour a head of them shows under the sky, the albedo Chiang's
+    // inversion gives back from it (ADR-914): what the melanins can make of the colour asked, as
+    // the path tracer makes the hair (ADR-886). The colour asked lit the sky's share where no
+    // hair of it could be that colour: a pink ginger, a grey dark brown
+    var fibre_absorbed = vec3<f32>(0.0);
+    var lit_base = base;
+    if ((draw.flags.y & 512u) != 0u) {
+        fibre_absorbed = melanin_fit(fibre_absorption(base));
+        lit_base = fibre_colour(fibre_absorbed);
+    }
     // what of the ambient the occlusion leaves: given back in part by the colour of what surrounds
     // the surface where its material names it (ADR-831: inside her mouth the gums' red, so a
     // shadowed tooth goes dim and warm, not grey), else by its own colour where the scene has the
@@ -4840,7 +4906,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     } else if (not_hair && scene.screen_shade.x > 0.0) {
         ambient_left = bounced_occlusion(occlusion, base);
     }
-    var out = base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);
+    var out = lit_base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);
     let scatters = screen_scattered();
     scattering = vec3<f32>(0.0);
     scattering_reach = 0.0;
@@ -4869,7 +4935,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     var ambient_passed = vec3<f32>(1.0);
     if ((draw.flags.y & 512u) != 0u && dot(fibre_visibility, fibre_visibility) > 0.0) {
         let crossed = draw.material.z * max(fibre_visibility.x, 0.0);
-        ambient_passed = pow(fibre_passed(base), vec3<f32>(crossed)) * exp(-0.03 * crossed);
+        ambient_passed = pow(fibre_passed(fibre_absorbed), vec3<f32>(crossed)) * exp(-0.03 * crossed);
         out = out * ambient_passed;
     }
     let f0 = draw.lobes.w;
@@ -4902,11 +4968,6 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // a `:fibres` strand shaded by its baked self-shadow (ADR-813; none on a strand without the
     // bit 524288, ADR-877)
     let fibre_baked = (draw.flags.y & 512u) != 0u && dot(fibre_visibility, fibre_visibility) > 0.0;
-    // its fibres' absorption a radius, their two melanins' (ADR-913), once for every light
-    var fibre_absorbed = vec3<f32>(0.0);
-    if ((draw.flags.y & 512u) != 0u) {
-        fibre_absorbed = melanin_fit(fibre_absorption(base));
-    }
     // whether it marches through the camera's depth view toward each light and along its
     // reflection (`:contact-shadows`, ADR-878: bit 1048576 says not)
     let marches = (draw.flags.y & 1048576u) == 0u;
@@ -5023,7 +5084,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         // under the hair's own shadow
         if ((draw.flags.y & 512u) != 0u) {
             // its baked self-shadow where it has one (ADR-813): the hairs crossed toward this light, each
-            // passing some of it as ITS OWN colour lets it through (`fibre_transmittance`) and scattering
+            // passing some of it as ITS OWN melanins let it on (`fibre_passed`) and scattering
             // a little away; the opacity maps' estimate otherwise. (A fixed ginger fibre once tinted
             // every hair colour the same orange by the lamp and from behind: 39, 2026-11-26)
             // Either way under what is opaque in its way: the bake counts hair alone, so without
@@ -5036,7 +5097,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // crimson, G/R 0.10)
             if (fibre_baked) {
                 let crossed = draw.material.z * max(0.0, fibre_visibility.x + dot(fibre_visibility.yzw, to_light));
-                through = pow(fibre_passed(base), vec3<f32>(crossed)) * exp(-0.03 * crossed) * opaque;
+                through = pow(fibre_passed(fibre_absorbed), vec3<f32>(crossed)) * exp(-0.03 * crossed) * opaque;
             }
             let shadowed = select(dot(through, vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0, fibre_baked);
             out = out + light.color.rgb * arriving * through * karis_hair(base, fibre_absorbed, strand, view, to_light, shadowed, select(0.0, 1.0, light.shadow.z > 0u));
