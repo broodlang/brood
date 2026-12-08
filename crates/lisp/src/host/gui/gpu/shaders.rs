@@ -5143,6 +5143,21 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             share = skin_share(light, arrival, diffuse_normal, skin_curvature);
         }
         let marched_on_skin = share > 0.0 && share >= CONTACT_SHARE * brightest;
+        // (ADR-928: a light that gives this point nothing is not looked for: every term below is
+        // times `arriving`, so none where it does not reach (past its range, outside its cone);
+        // and a plain surface turned away from a light without a shape, both its normals behind
+        // it, takes neither its diffuse nor its highlight. Its shadow map and its contact march
+        // were read for nothing: a sixth of the room's colour pass, over a quarter of the café's)
+        let plain = surface_kind() != 0u && surface_kind() != 4u && surface_kind() != 5u && surface_kind() != 6u
+            && !fibre_draw() && under_cornea.w == 0.0 && !scatters && !has_sheen();
+        let turned_away = light.shadow.w == 0u && plain
+            && dot(diffuse_normal, arrival.to_light) <= 0.0 && dot(normal, arrival.to_light) <= 0.0;
+        if ((arriving <= 0.0 || turned_away) && shown == 0u) {
+            if (light.shadow.z > 0u) {
+                shadowed = shadowed + 1u;
+            }
+            continue;
+        }
         // what is opaque in a strand's way (ADR-827): her head shadows her hair
         var opaque = 1.0;
         if (light.shadow.z > 0u) {

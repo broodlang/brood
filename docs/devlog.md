@@ -4401,3 +4401,9 @@ body back after, since `grow` sets it and the loading process runs the documente
 (`b3d-bust/head-radius` read the bob's head, 103 for 112). The stance's `joint-world` target in
 the handoff is gone: a walking frame profiles flat. Ran: `make smoke-b3d` on `194335a14`, all four
 gates green (373 of 373 both ways).
+2026-12-08. **A light that gives a point nothing is not looked for (ADR-928).** An ablation at
+1920 × 1080 found `:contact-shadows` most of the room's and the café's colour pass; the march and
+the shadow map were read for every light at every pixel, also for lights past their reach and
+behind plain surfaces, whose terms are then zero. `shade` skips them first. Room 35 → 30 ms on
+the GPU, café 73 → 55, the same stills within 1/255. Ran: 131 GPU, shader and light tests, fmt,
+`make check-desktop`. Not run: the suites (CI).
