@@ -1498,6 +1498,92 @@ fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
     posed_out[at + 3u] = vec4<f32>((posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz, 0.0);
 }
 
+// ADR-925: a kept strand's segment is drawn as two, through a MIDDLE POINT on the centripetal
+// Catmull-Rom curve (Yuksel, Schaefer and Keyser 2011: no cusp, no loop within a segment) through
+// its strand's four kept points nearest, p-1, p, p+1 and p+2 (one mirrored past the strand's end
+// where it has none): drawn straight from point to point, a strand of 26 points showed its
+// pieces, sticks, at a face's distance. Its index (`scenes::smoothed_indices`): bit 31 a middle
+// point, bit 30 a point before the segment, bit 29 one after it, the rest the vertex of its side
+// at the segment's first point. Nothing more is posed or kept: the points stay `cs_strand_kept`'s.
+const SUB_POINT: u32 = 0x80000000u;
+const SUB_HAS_BEFORE: u32 = 0x40000000u;
+const SUB_HAS_AFTER: u32 = 0x20000000u;
+const SUB_VERTEX: u32 = 0x1fffffffu;
+
+struct KeptStrandPoint {
+    centre: vec3<f32>,
+    direction: vec3<f32>,
+    moved: vec3<f32>,
+    // the baked self-shadow's first word and its direction turned as it is (ADR-813, ADR-923)
+    visibility: vec4<f32>,
+    // how far along the segment (0 at a kept point, 0.5 at a middle one), for its attributes
+    along: f32,
+}
+
+// the curve through four points at knot `at` of knots `knots` (Barry and Goldman's pyramid)
+fn catmull_rom_at(points: array<vec3<f32>, 4>, knots: vec4<f32>, at: f32) -> vec3<f32> {
+    let first = mix(points[0], points[1], (at - knots.x) / max(knots.y - knots.x, 1.0e-6));
+    let second = mix(points[1], points[2], (at - knots.y) / max(knots.z - knots.y, 1.0e-6));
+    let third = mix(points[2], points[3], (at - knots.z) / max(knots.w - knots.z, 1.0e-6));
+    let near = mix(first, second, (at - knots.x) / max(knots.z - knots.x, 1.0e-6));
+    let far = mix(second, third, (at - knots.y) / max(knots.w - knots.y, 1.0e-6));
+    return mix(near, far, (at - knots.y) / max(knots.z - knots.y, 1.0e-6));
+}
+
+// the kept point an index of a kept strand draw names: a kept point as `cs_strand_kept` left it,
+// or a middle point (ADR-925)
+fn kept_strand_point(raw: u32) -> KeptStrandPoint {
+    let at = kept_strand_at(raw & SUB_VERTEX);
+    var point: KeptStrandPoint;
+    point.centre = posed_vertices[at].xyz;
+    point.direction = posed_vertices[at + 1u].xyz;
+    point.moved = posed_vertices[at + 2u].xyz;
+    point.visibility = vec4<f32>(posed_vertices[at].w, posed_vertices[at + 3u].xyz);
+    point.along = 0.0;
+    if ((raw & SUB_POINT) == 0u) {
+        return point;
+    }
+    let next = at + KEPT_STRAND_VEC4S;
+    let start = point.centre;
+    let end = posed_vertices[next].xyz;
+    var before = 2.0 * start - end;
+    if ((raw & SUB_HAS_BEFORE) != 0u) {
+        before = posed_vertices[at - KEPT_STRAND_VEC4S].xyz;
+    }
+    var after = 2.0 * end - start;
+    if ((raw & SUB_HAS_AFTER) != 0u) {
+        after = posed_vertices[next + KEPT_STRAND_VEC4S].xyz;
+    }
+    // (centripetal: each knot the square root of its piece's length past the last)
+    let first = sqrt(max(distance(before, start), 1.0e-6));
+    let second = first + sqrt(max(distance(start, end), 1.0e-6));
+    let knots = vec4<f32>(0.0, first, second, second + sqrt(max(distance(end, after), 1.0e-6)));
+    let points = array<vec3<f32>, 4>(before, start, end, after);
+    let middle = 0.5 * (knots.y + knots.z);
+    let step = 0.05 * (knots.z - knots.y);
+    point.centre = catmull_rom_at(points, knots, middle);
+    let tangent = catmull_rom_at(points, knots, middle + step) - catmull_rom_at(points, knots, middle - step);
+    point.direction = safe_normalize(select(point.direction + posed_vertices[next + 1u].xyz, tangent, dot(tangent, tangent) > 1.0e-14));
+    point.moved = 0.5 * (point.moved + posed_vertices[next + 2u].xyz);
+    point.along = 0.5;
+    return point;
+}
+
+// a smoothed strand mesh's vertex `raw` read from its vertices as storage (ADR-925): a middle
+// point's attributes halfway between its segment's two points, on its own side
+fn pulled_vertex(raw: u32) -> VertexIn {
+    var input = vertex_at(raw & SUB_VERTEX);
+    if ((raw & SUB_POINT) != 0u) {
+        let next = vertex_at((raw & SUB_VERTEX) + 2u);
+        input.position = mix(input.position, next.position, 0.5);
+        input.uv = mix(input.uv, next.uv, 0.5);
+        input.uv2 = mix(input.uv2, next.uv2, 0.5);
+        input.curvature = mix(input.curvature, next.curvature, 0.5);
+        input.uv_span = mix(input.uv_span, next.uv_span, 0.5);
+    }
+    return input;
+}
+
 
 
 // a pressed mesh's squeezed skin relaxed (ADR-822), from two buffers (the contact group may hold
@@ -2451,6 +2537,18 @@ fn previous_clip_of(input: VertexIn, world: vec3<f32>, now: Posed) -> vec4<f32> 
 
 @vertex
 fn vs_mesh(input: VertexIn) -> VertexOut {
+    return mesh_vertex(input, input.index);
+}
+
+// a smoothed strand mesh's (ADR-925): no vertex buffer, its vertices read as storage, its middle
+// points' indices past them
+@vertex
+fn vs_mesh_pulled(@builtin(vertex_index) raw: u32) -> VertexOut {
+    return mesh_vertex(pulled_vertex(raw), raw);
+}
+
+// `raw`: the index as drawn, for a kept strand's middle point (ADR-925); else `input.index`
+fn mesh_vertex(input: VertexIn, raw: u32) -> VertexOut {
     // a pressed draw (ADR-805): its vertex as the contact passes posed and pressed it
     if (draw.deform.x == 1u) {
         let at = (draw.deform.y + input.index) * POSED_STRIDE;
@@ -2477,10 +2575,9 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
     // a kept strand (ADR-923): its point as `cs_strand_kept` posed and kept it this frame, nothing
     // posed here
     if (draw.deform.x == 2u) {
-        let at = kept_strand_at(input.index);
-        let centre = posed_vertices[at];
-        let direction = posed_vertices[at + 1u].xyz;
-        let ribbon = strand_vertex(centre.xyz, direction, input.uv, draw.strand.xy);
+        let point = kept_strand_point(raw);
+        let direction = point.direction;
+        let ribbon = strand_vertex(point.centre, direction, input.uv, draw.strand.xy);
         var kept: VertexOut;
         kept.clip = scene.view_proj * vec4<f32>(ribbon.world, 1.0);
         kept.world = ribbon.world;
@@ -2497,10 +2594,10 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         kept.strand_px = ribbon.pixels;
         kept.visibility = vec4<f32>(0.0);
         if ((draw.flags.y & 524288u) != 0u) {
-            kept.visibility = vec4<f32>(centre.w, posed_vertices[at + 3u].xyz);
+            kept.visibility = point.visibility;
         }
         if (draw.previous.x != 0u) {
-            kept.previous_clip = scene.previous_view_proj * vec4<f32>(ribbon.world + posed_vertices[at + 2u].xyz, 1.0);
+            kept.previous_clip = scene.previous_view_proj * vec4<f32>(ribbon.world + point.moved, 1.0);
         }
         return kept;
     }
@@ -6260,6 +6357,16 @@ struct ShadowOut {
 
 @vertex
 fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> ShadowOut {
+    return shadow_vertex(input, input.index, view_index);
+}
+
+// a smoothed strand mesh's (ADR-925), as `vs_mesh_pulled`
+@vertex
+fn vs_shadow_pulled(@builtin(vertex_index) raw: u32, @builtin(instance_index) view_index: u32) -> ShadowOut {
+    return shadow_vertex(pulled_vertex(raw), raw, view_index);
+}
+
+fn shadow_vertex(input: VertexIn, raw: u32, view_index: u32) -> ShadowOut {
     // a pressed draw (ADR-805): its vertex as the contact passes posed and pressed it
     if (draw.deform.x == 1u) {
         var pressed: ShadowOut;
@@ -6271,8 +6378,8 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
     // a kept strand (ADR-921, ADR-923): its point and direction as `cs_strand_kept` kept them this
     // frame, nothing posed here (a `:fibres` strand standing for `clamp_info.z` of them, as below)
     if (draw.deform.x == 2u) {
-        let at = kept_strand_at(input.index);
-        let world = strand_vertex(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, input.uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
+        let point = kept_strand_point(raw);
+        let world = strand_vertex(point.centre, point.direction, input.uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
         var kept: ShadowOut;
         kept.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);
         kept.uv = input.uv;

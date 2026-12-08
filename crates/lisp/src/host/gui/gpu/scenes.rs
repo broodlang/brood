@@ -152,43 +152,116 @@ pub(super) struct GpuMesh {
     /// Two vertices a point, alike but for their side (`paired_points`, ADR-923): its reach and
     /// first-use order are of its points, and `cs_strand_kept` poses each point once.
     paired: bool,
+    /// Its segments drawn as two through a middle point (`smoothed_indices`, ADR-925): drawn by
+    /// the pulled pipelines, no vertex buffer bound.
+    smoothed: bool,
 }
 
 /// The steps of `GpuMesh::reach` (ADR-921).
 const REACH_STEPS: usize = 256;
 
+/// ADR-925: a kept strand's segment drawn as two, through a point between its two ends on the
+/// centripetal Catmull-Rom curve through its strand's four points nearest (`kept_strand_point`).
+/// The index of that middle point's vertex on either side: `SUB_POINT`, whether the strand has a
+/// point before the segment (`SUB_HAS_BEFORE`) and after it (`SUB_HAS_AFTER`), and the vertex
+/// of that side at the segment's first point (`SUB_VERTEX`). Nothing more is posed or kept for it:
+/// the vertex shader reads the segment's kept points.
+const SUB_POINT: u32 = 1 << 31;
+const SUB_HAS_BEFORE: u32 = 1 << 30;
+const SUB_HAS_AFTER: u32 = 1 << 29;
+const SUB_VERTEX: u32 = (1 << 29) - 1;
+
+/// A strand mesh of two vertices a point (`paired_points`) whose indices are b3d's, two
+/// triangles a segment `[v v+1 v+2 v+1 v+3 v+2]` from point `v / 2` to the next, each segment
+/// drawn as two through its middle point (ADR-925): twice the indices, the vertices as they are.
+/// `None` for indices of any other shape, or a mesh too big for `SUB_VERTEX`.
+fn smoothed_indices(indices: &[u32], vertex_count: usize) -> Option<Vec<u32>> {
+    if indices.is_empty() || !indices.len().is_multiple_of(6) || vertex_count > SUB_VERTEX as usize {
+        return None;
+    }
+    let points = vertex_count / 2;
+    let mut segment_from = vec![false; points];
+    for quad in indices.chunks_exact(6) {
+        let vertex = quad[0];
+        if !vertex.is_multiple_of(2)
+            || vertex as usize + 3 >= vertex_count
+            || quad != [vertex, vertex + 1, vertex + 2, vertex + 1, vertex + 3, vertex + 2]
+        {
+            return None;
+        }
+        segment_from[vertex as usize / 2] = true;
+    }
+    let mut smoothed = Vec::with_capacity(indices.len() * 2);
+    for quad in indices.chunks_exact(6) {
+        let vertex = quad[0];
+        let point = vertex as usize / 2;
+        let before = point > 0 && segment_from[point - 1];
+        let after = segment_from.get(point + 1).copied().unwrap_or(false);
+        let flags = SUB_POINT
+            | if before { SUB_HAS_BEFORE } else { 0 }
+            | if after { SUB_HAS_AFTER } else { 0 };
+        let (middle, middle_other) = (flags | vertex, flags | (vertex + 1));
+        smoothed.extend_from_slice(&[vertex, vertex + 1, middle, vertex + 1, middle_other, middle]);
+        smoothed.extend_from_slice(&[
+            middle,
+            middle_other,
+            vertex + 2,
+            middle_other,
+            vertex + 3,
+            vertex + 2,
+        ]);
+    }
+    Some(smoothed)
+}
+
+/// The points an index of a kept strand draw reads (ADR-923, ADR-925): with `paired`, its point,
+/// two vertices a point, and a middle point's segment's four (`SUB_POINT`); else its vertex.
+fn points_named(index: u32, paired: bool, named: &mut Vec<u32>) {
+    named.clear();
+    if !paired {
+        named.push(index);
+    } else if index & SUB_POINT == 0 {
+        named.push(index / 2);
+    } else {
+        let point = (index & SUB_VERTEX) / 2;
+        if index & SUB_HAS_BEFORE != 0 {
+            named.push(point - 1);
+        }
+        named.extend_from_slice(&[point, point + 1]);
+        if index & SUB_HAS_AFTER != 0 {
+            named.push(point + 2);
+        }
+    }
+}
+
 /// `indices`' vertices in the order they are first used (those no index names after them), and
 /// that order's reach, as `GpuMesh::reach` holds it (ADR-921): entry `k` how many of the order's
 /// vertices the leading `(k + 1) / REACH_STEPS` of the indices use. With `paired`, of their points,
-/// two vertices a point (ADR-923).
+/// two vertices a point (ADR-923), a middle point's index using its segment's four (ADR-925).
 fn first_use_order(indices: &[u32], vertex_count: usize, paired: bool) -> (Vec<u32>, Vec<u32>) {
-    let (indices, vertex_count): (Vec<u32>, usize) = if paired {
-        (
-            indices.iter().map(|index| index / 2).collect(),
-            vertex_count / 2,
-        )
-    } else {
-        (indices.to_vec(), vertex_count)
-    };
-    let indices = indices.as_slice();
-    let mut seen = vec![false; vertex_count];
-    let mut order = Vec::with_capacity(vertex_count);
+    let point_count = if paired { vertex_count / 2 } else { vertex_count };
+    let mut seen = vec![false; point_count];
+    let mut order = Vec::with_capacity(point_count);
     let mut reach = Vec::with_capacity(REACH_STEPS);
+    let mut named = Vec::with_capacity(4);
     let mut read = 0usize;
     for step in 0..REACH_STEPS {
         let end = (indices.len() * (step + 1)).div_ceil(REACH_STEPS);
         for &index in &indices[read..end] {
-            if let Some(was) = seen.get_mut(index as usize)
-                && !*was
-            {
-                *was = true;
-                order.push(index);
+            points_named(index, paired, &mut named);
+            for &point in &named {
+                if let Some(was) = seen.get_mut(point as usize)
+                    && !*was
+                {
+                    *was = true;
+                    order.push(point);
+                }
             }
         }
         read = end;
         reach.push(order.len() as u32);
     }
-    order.extend((0..vertex_count as u32).filter(|&index| !seen[index as usize]));
+    order.extend((0..point_count as u32).filter(|&point| !seen[point as usize]));
     (order, reach)
 }
 
@@ -920,7 +993,7 @@ pub(super) struct MeshGpu {
     moving_colour: Option<ColourPipelines>,
     scattered_moving_colour: Option<ColourPipelines>,
     fibre_layout: wgpu::PipelineLayout,
-    fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; 4]>,
     temporal_passes: Option<super::temporal::TemporalPasses>,
     /// The pass that draws a scene's environment where nothing is (ADR-893), made the first
     /// frame a scene has `:environment` with `:background`.
@@ -944,22 +1017,26 @@ pub(super) struct MeshGpu {
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
-    fibre_layers_pipelines: [wgpu::RenderPipeline; 2],
-    fibre_front_pipelines: [wgpu::RenderPipeline; 2],
+    /// Each indexed by `pulled as usize * 2 + double_sided as usize` (`pulled`: a smoothed strand
+    /// mesh's, ADR-925).
+    fibre_layers_pipelines: [wgpu::RenderPipeline; 4],
+    fibre_front_pipelines: [wgpu::RenderPipeline; 4],
     fibre_full: super::fibres::FibreFullScreen,
     /// The finish pass (ADR-859): each scene's light toned into its picture.
     finish: super::finish::FinishPass,
     scene_layout: wgpu::BindGroupLayout,
     /// Depth only, both faces, alpha-tested: what renders a shadow map (ADR-788), of what is
     /// opaque (hair has its own maps).
-    shadow_pipeline: wgpu::RenderPipeline,
+    /// Each of these four a vertex-buffer mesh's and a smoothed strand mesh's (ADR-925), indexed
+    /// by `GpuMesh::smoothed`.
+    shadow_pipeline: [wgpu::RenderPipeline; 2],
     /// The exit maps' (ADR-915): the faces turned away from the light alone.
-    shadow_exit_pipeline: wgpu::RenderPipeline,
+    shadow_exit_pipeline: [wgpu::RenderPipeline; 2],
     /// The hair's opacity maps (ADR-827): its nearest depth, then its density in slices behind
     /// it (its own scene group: the nearest depth read); and the nearest depths and the opacity
     /// pyramid (ADR-879) bound where a scene has no shadow view.
-    opacity_front_pipeline: wgpu::RenderPipeline,
-    opacity_pipeline: wgpu::RenderPipeline,
+    opacity_front_pipeline: [wgpu::RenderPipeline; 2],
+    opacity_pipeline: [wgpu::RenderPipeline; 2],
     opacity_scene_layout: wgpu::BindGroupLayout,
     no_opacity_front: wgpu::TextureView,
     no_hair_pyramid: wgpu::TextureView,
@@ -1289,13 +1366,40 @@ fn mesh_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
+/// A mesh pipeline's vertex stage: `entry` with the mesh's vertex buffer, or for a smoothed
+/// strand mesh (`pulled`, ADR-925) `entry`'s `_pulled` twin with none, its vertices read as
+/// storage and its middle points' indices past them.
+fn mesh_vertex_state<'a>(
+    module: &'a wgpu::ShaderModule,
+    pulled: bool,
+    entry: &'static str,
+    vertex_layout: &'a Option<wgpu::VertexBufferLayout<'static>>,
+) -> wgpu::VertexState<'a> {
+    wgpu::VertexState {
+        module,
+        entry_point: Some(match (pulled, entry) {
+            (true, "vs_mesh") => "vs_mesh_pulled",
+            (true, "vs_shadow") => "vs_shadow_pulled",
+            _ => entry,
+        }),
+        compilation_options: Default::default(),
+        buffers: if pulled {
+            &[]
+        } else {
+            std::slice::from_ref(vertex_layout)
+        },
+    }
+}
+
 /// The colour pass's pipelines: a mesh's four (its faces, whether it blends) and the hair's depth
 /// and front passes (ADR-802).
 pub(super) struct ColourPipelines {
-    /// Indexed by `double_sided as usize * 2 + blended as usize`.
-    pub(super) meshes: [wgpu::RenderPipeline; 4],
-    pub(super) hair_depth: [wgpu::RenderPipeline; 2],
-    pub(super) hair_front: [wgpu::RenderPipeline; 2],
+    /// Indexed by `pulled as usize * 4 + double_sided as usize * 2 + blended as usize`
+    /// (`pulled`: a smoothed strand mesh's, ADR-925).
+    pub(super) meshes: [wgpu::RenderPipeline; 8],
+    /// Indexed by `pulled as usize * 2 + double_sided as usize`.
+    pub(super) hair_depth: [wgpu::RenderPipeline; 4],
+    pub(super) hair_front: [wgpu::RenderPipeline; 4],
 }
 
 impl ColourPipelines {
@@ -1313,9 +1417,11 @@ impl ColourPipelines {
         moving: bool,
     ) -> ColourPipelines {
         let vertex_layout = Some(mesh_vertex_layout());
-        // a colour pipeline: its faces, whether it blends, and its fragment entry, depth state and
-        // colour writes (the hair's depth and front passes differ there, ADR-802)
-        let make_with = |double_sided: bool,
+        // a colour pipeline: whether its mesh's vertices are pulled (ADR-925), its faces, whether
+        // it blends, and its fragment entry, depth state and colour writes (the hair's depth and
+        // front passes differ there, ADR-802)
+        let make_with = |pulled: bool,
+                         double_sided: bool,
                          blended: bool,
                          entry: &str,
                          depth_write: bool,
@@ -1353,12 +1459,7 @@ impl ColourPipelines {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("mesh"),
                 layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs_mesh"),
-                    compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertex_layout),
-                },
+                vertex: mesh_vertex_state(module, pulled, "vs_mesh", &vertex_layout),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     front_face: wgpu::FrontFace::Ccw,
@@ -1397,8 +1498,9 @@ impl ColourPipelines {
                 cache: None,
             })
         };
-        let make = |double_sided: bool, blended: bool| {
+        let make = |pulled: bool, double_sided: bool, blended: bool| {
             make_with(
+                pulled,
                 double_sided,
                 blended,
                 "fs_mesh",
@@ -1409,9 +1511,10 @@ impl ColourPipelines {
         };
         // the hair's two passes, one-sided and double-sided (ADR-802): its coverage to depth alone,
         // then its colour where that depth is its own
-        let hair_depth = [false, true].map(|double_sided| {
+        let hair_depth = std::array::from_fn(|at| {
             make_with(
-                double_sided,
+                at >= 2,
+                at % 2 == 1,
                 false,
                 "fs_hair_depth",
                 true,
@@ -1419,9 +1522,10 @@ impl ColourPipelines {
                 wgpu::ColorWrites::empty(),
             )
         });
-        let hair_front = [false, true].map(|double_sided| {
+        let hair_front = std::array::from_fn(|at| {
             make_with(
-                double_sided,
+                at >= 2,
+                at % 2 == 1,
                 false,
                 "fs_hair_front",
                 false,
@@ -1430,12 +1534,7 @@ impl ColourPipelines {
             )
         });
         ColourPipelines {
-            meshes: [
-                make(false, false),
-                make(false, true),
-                make(true, false),
-                make(true, true),
-            ],
+            meshes: std::array::from_fn(|at| make(at >= 4, at % 4 >= 2, at % 2 == 1)),
             hair_depth,
             hair_front,
         }
@@ -1450,6 +1549,7 @@ fn fibre_pipeline(
     module: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     samples: u32,
+    pulled: bool,
     double_sided: bool,
     entry: &str,
     depth_compare: wgpu::CompareFunction,
@@ -1459,12 +1559,7 @@ fn fibre_pipeline(
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(entry),
         layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("vs_mesh"),
-            compilation_options: Default::default(),
-            buffers: std::slice::from_ref(&vertex_layout),
-        },
+        vertex: mesh_vertex_state(module, pulled, "vs_mesh", &vertex_layout),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
@@ -1779,6 +1874,18 @@ impl MeshGpu {
             ],
         });
         let mut material_entries = vec![
+            // the mesh's vertices as storage, for a smoothed strand mesh's vertex stage (ADR-925;
+            // the contact passes hold the same binding in this module)
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
             texture(0),
             texture(1),
             wgpu::BindGroupLayoutEntry {
@@ -1833,25 +1940,27 @@ impl MeshGpu {
             ],
             immediate_size: 0,
         });
-        let fibre_layers_pipelines = [false, true].map(|double_sided| {
+        let fibre_layers_pipelines = std::array::from_fn(|at| {
             fibre_pipeline(
                 device,
                 &module,
                 &fibre_layout,
                 samples,
-                double_sided,
+                at >= 2,
+                at % 2 == 1,
                 "fs_fibre_layers",
                 wgpu::CompareFunction::Less,
                 &[Some(super::fibres::transmit_target())],
             )
         });
-        let fibre_front_pipelines = [false, true].map(|double_sided| {
+        let fibre_front_pipelines = std::array::from_fn(|at| {
             fibre_pipeline(
                 device,
                 &module,
                 &fibre_layout,
                 samples,
-                double_sided,
+                at >= 2,
+                at % 2 == 1,
                 "fs_fibre_front",
                 wgpu::CompareFunction::LessEqual,
                 &[Some(super::fibres::accum_target())],
@@ -1872,16 +1981,11 @@ impl MeshGpu {
         // both faces, no depth bias: the receiver is biased instead, as on the CPU painter; and the
         // exit maps' (ADR-915), the faces turned away from the light alone: where it leaves the
         // first layer it met
-        let shadow_pipeline_culling = |label, cull_mode| {
+        let shadow_pipeline_culling = |label, cull_mode, pulled| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&shadow_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_shadow"),
-                    compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertex_layout),
-                },
+                vertex: mesh_vertex_state(&module, pulled, "vs_shadow", &vertex_layout),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     front_face: wgpu::FrontFace::Ccw,
@@ -1906,21 +2010,17 @@ impl MeshGpu {
                 cache: None,
             })
         };
-        let shadow_pipeline = shadow_pipeline_culling("mesh shadow", None);
-        let shadow_exit_pipeline =
-            shadow_pipeline_culling("mesh shadow exit", Some(wgpu::Face::Front));
+        let shadow_pipeline = [false, true].map(|pulled| shadow_pipeline_culling("mesh shadow", None, pulled));
+        let shadow_exit_pipeline = [false, true].map(|pulled| {
+            shadow_pipeline_culling("mesh shadow exit", Some(wgpu::Face::Front), pulled)
+        });
         // the hair's opacity maps (ADR-827): its nearest depth, every fragment kept, then its
         // density, each fragment added into the slices behind that depth it falls before
-        let opacity_front_pipeline =
+        let opacity_front_pipeline = [false, true].map(|pulled| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("hair nearest depth"),
                 layout: Some(&shadow_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_shadow"),
-                    compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertex_layout),
-                },
+                vertex: mesh_vertex_state(&module, pulled, "vs_shadow", &vertex_layout),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     front_face: wgpu::FrontFace::Ccw,
@@ -1943,7 +2043,8 @@ impl MeshGpu {
                 }),
                 multiview_mask: None,
                 cache: None,
-            });
+            })
+        });
         let opacity_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hair opacity"),
             bind_group_layouts: &[
@@ -1959,15 +2060,10 @@ impl MeshGpu {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        let opacity_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let opacity_pipeline = [false, true].map(|pulled| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hair opacity"),
             layout: Some(&opacity_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: std::slice::from_ref(&vertex_layout),
-            },
+            vertex: mesh_vertex_state(&module, pulled, "vs_shadow", &vertex_layout),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 front_face: wgpu::FrontFace::Ccw,
@@ -1991,7 +2087,7 @@ impl MeshGpu {
             }),
             multiview_mask: None,
             cache: None,
-        });
+        }));
         // what is bound for the hair's nearest depths and its pyramid (ADR-879) where a scene
         // has no shadow view: one layer each, which no receiver reads
         let empty_array = |label, format| {
@@ -2404,8 +2500,15 @@ impl MeshGpu {
         // (its vertices in the order its indices first use them, and that order's reach,
         // ADR-921; carried in the skin pairs' words, which a mesh without them leaves free)
         let paired = paired_points(mesh);
+        // (a strand mesh's segments each drawn as two through a middle point, ADR-925)
+        let smoothed = if paired {
+            smoothed_indices(&mesh.indices, count)
+        } else {
+            None
+        };
+        let drawn_indices: &[u32] = smoothed.as_deref().unwrap_or(&mesh.indices);
         let (first_use, reach) = if mesh.skin_pairs.is_empty() {
-            first_use_order(&mesh.indices, count, paired)
+            first_use_order(drawn_indices, count, paired)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -2413,7 +2516,7 @@ impl MeshGpu {
         // allows less leaves the mesh undrawn here rather than failing validation on this thread
         let limits = device.limits();
         let vertex_bytes = (count * VERTEX_FLOATS * 4) as u64;
-        let index_bytes = (mesh.indices.len() * 4) as u64;
+        let index_bytes = (drawn_indices.len() * 4) as u64;
         // its morph offsets, one frame's, are a storage binding of their own
         let morph_bytes = if mesh.morphs.is_empty() {
             0
@@ -2504,7 +2607,7 @@ impl MeshGpu {
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
         );
         queue.write_buffer(&vertex_buffer, 0, &vertices);
-        let indices = words_bytes(&mesh.indices);
+        let indices = words_bytes(drawn_indices);
         let index_buffer = buffer(
             device,
             "mesh indices",
@@ -2551,7 +2654,8 @@ impl MeshGpu {
             GpuMesh {
                 vertices: vertex_buffer,
                 indices: index_buffer,
-                index_count: mesh.indices.len() as u32,
+                index_count: drawn_indices.len() as u32,
+                smoothed: smoothed.is_some(),
                 vertex_count: count as u32,
                 morphs: mesh.morphs.clone(),
                 has_tangents: mesh.tangents.is_some(),
@@ -3866,13 +3970,14 @@ impl MeshGpu {
                     }
                     if fibres && self.fibre_front_moving_pipelines.is_none() {
                         self.fibre_front_moving_pipelines =
-                            Some([false, true].map(|double_sided| {
+                            Some(std::array::from_fn(|at| {
                                 fibre_pipeline(
                                     device,
                                     &self.mesh_module,
                                     &self.fibre_layout,
                                     self.samples,
-                                    double_sided,
+                                    at >= 2,
+                                    at % 2 == 1,
                                     "fs_fibre_front_moving",
                                     wgpu::CompareFunction::LessEqual,
                                     &[
@@ -4149,6 +4254,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 16,
                             resource: wgpu::BindingResource::TextureView(second_mask),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: mesh.vertices.as_entire_binding(),
                         },
                     ];
                     if self.flush_slot {
@@ -4507,7 +4616,6 @@ impl MeshGpu {
                     });
                     let side = view.resolution as f32;
                     pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
-                    pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
                     let instance = view_index as u32;
                     // (what is opaque: a `:fibres` mesh's shadow is its opacity maps', below)
@@ -4520,6 +4628,7 @@ impl MeshGpu {
                             continue;
                         }
                         let mesh = &self.meshes[&draw.mesh];
+                        pass.set_pipeline(&pipeline[mesh.smoothed as usize]);
                         pass.set_bind_group(
                             1,
                             &draw_group,
@@ -4647,9 +4756,10 @@ impl MeshGpu {
                                 .is_none_or(|bounds| seen_by(&view.view_proj, bounds, 0.05))
                         })
                         .collect();
-                    let draw_hair = |pass: &mut wgpu::RenderPass| {
+                    let draw_hair = |pass: &mut wgpu::RenderPass, pipeline: &[wgpu::RenderPipeline; 2]| {
                         for (draw, material) in &in_view {
                             let mesh = &self.meshes[&draw.mesh];
+                            pass.set_pipeline(&pipeline[mesh.smoothed as usize]);
                             pass.set_bind_group(
                                 1,
                                 &draw_group,
@@ -4688,9 +4798,8 @@ impl MeshGpu {
                         });
                         if !in_view.is_empty() {
                             pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
-                            pass.set_pipeline(&self.opacity_front_pipeline);
                             pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
-                            draw_hair(&mut pass);
+                            draw_hair(&mut pass, &self.opacity_front_pipeline);
                         }
                     }
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4718,9 +4827,8 @@ impl MeshGpu {
                     });
                     if !in_view.is_empty() {
                         pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
-                        pass.set_pipeline(&self.opacity_pipeline);
                         pass.set_bind_group(0, &opacity_scene_group, &[scene_offset]);
-                        draw_hair(&mut pass);
+                        draw_hair(&mut pass, &self.opacity_pipeline);
                     }
                 }
                 // the hair's pyramid (ADR-879): each such view's layer from its maps as drawn
@@ -5147,7 +5255,10 @@ impl MeshGpu {
                             continue;
                         }
                         let mesh = &self.meshes[&draw.mesh];
-                        pass.set_pipeline(&colour.hair_depth[draw.double_sided as usize]);
+                        pass.set_pipeline(
+                            &colour.hair_depth
+                                [mesh.smoothed as usize * 2 + draw.double_sided as usize],
+                        );
                         pass.set_bind_group(
                             1,
                             &draw_group,
@@ -5174,10 +5285,15 @@ impl MeshGpu {
                         pass.write_timestamp(timer.query_set(), query);
                     }
                     if prepass && is_hair(draw) {
-                        pass.set_pipeline(&colour.hair_front[draw.double_sided as usize]);
+                        pass.set_pipeline(
+                            &colour.hair_front
+                                [mesh.smoothed as usize * 2 + draw.double_sided as usize],
+                        );
                     } else {
                         pass.set_pipeline(
-                            &colour.meshes[draw.double_sided as usize * 2 + draw.blended as usize],
+                            &colour.meshes[mesh.smoothed as usize * 4
+                                + draw.double_sided as usize * 2
+                                + draw.blended as usize],
                         );
                     }
                     pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
@@ -5355,7 +5471,7 @@ impl MeshGpu {
                             view: &wgpu::TextureView,
                             clear: wgpu::Color,
                             motion_view: Option<&wgpu::TextureView>,
-                            pipelines: &[wgpu::RenderPipeline; 2],
+                            pipelines: &[wgpu::RenderPipeline; 4],
                             end: Option<u32>,
                             part: Option<bool>| {
                 // (`part`: the whole of each mesh's strands; or, ADR-889, its leading quarter
@@ -5383,7 +5499,9 @@ impl MeshGpu {
                 pass.set_bind_group(0, &fibre_scene_group, &[scene_offset]);
                 for (draw, material) in &fibre_draws {
                     let mesh = &self.meshes[&draw.mesh];
-                    pass.set_pipeline(&pipelines[draw.double_sided as usize]);
+                    pass.set_pipeline(
+                        &pipelines[mesh.smoothed as usize * 2 + draw.double_sided as usize],
+                    );
                     pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
                     pass.set_bind_group(2, &morph_group, &[]);
                     pass.set_bind_group(3, *material, &[]);
@@ -6873,5 +6991,28 @@ mod kept_strand_tests {
         let mut along = strand.clone();
         along.uvs[1][1] = 0.5;
         assert!(!paired_points(&along));
+    }
+
+    /// ADR-925: a strand mesh's segments each drawn as two through a middle point, whose index
+    /// says whether its strand goes on before and after the segment; the first-use order and
+    /// reach count the four points a middle point reads.
+    #[test]
+    fn a_strand_meshs_segments_are_drawn_through_their_middle_points() {
+        // two strands, of three points (vertices 0 … 5) and of two (6 … 9)
+        let indices = [0u32, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 6, 7, 8, 7, 9, 8];
+        let smoothed = smoothed_indices(&indices, 10).expect("b3d's segments");
+        assert_eq!(smoothed.len(), 2 * indices.len());
+        // (the first strand's first segment: nothing before it, a point after it)
+        let first = SUB_POINT | SUB_HAS_AFTER;
+        assert_eq!(&smoothed[..12], &[0, 1, first, 1, first | 1, first, first, first | 1, 2, first | 1, 3, 2]);
+        // (its second: a point before, none after; the second strand's one: neither)
+        assert_eq!(smoothed[14], SUB_POINT | SUB_HAS_BEFORE | 2);
+        assert_eq!(smoothed[26], SUB_POINT | 6);
+        // the leading half (the first strand's) reaches its three points and no other
+        let (order, reach) = first_use_order(&smoothed, 10, true);
+        assert_eq!(order, vec![0, 1, 2, 3, 4]);
+        assert_eq!(reach[REACH_STEPS * 2 / 3 - 1], 3);
+        // (a triangle not of b3d's segments: drawn as it is)
+        assert!(smoothed_indices(&[0, 1, 2, 1, 2, 3], 4).is_none());
     }
 }
