@@ -83,6 +83,7 @@ fn scene() -> Scene {
         subsurface: false,
         temporal: false,
         temporal_scale: 1.0,
+        skin_shadows: crate::host::gui::mesh::SkinShadows::default(),
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,

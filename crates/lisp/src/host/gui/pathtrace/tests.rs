@@ -123,6 +123,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         keep_off: Vec::new(),
         temporal: false,
         temporal_scale: 1.0,
+        skin_shadows: crate::host::gui::mesh::SkinShadows::default(),
         emitters: Vec::new(),
         background: [0.0, 0.0, 0.0, 0.0],
         palettes: vec![],

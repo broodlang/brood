@@ -1146,7 +1146,8 @@ struct SceneU {
     // the ground-truth occlusion and the contact shadows (ADR-885): x how much of the occlusion
     // `gtao.rs` finds is kept (`:gtao`'s strength; 0: none, the taps of `:ambient-occlusion` if
     // any); y how far the contact marches look toward a light (metres; 0: no marches); z 1 when a
-    // skin's march reads the whole camera view (`:contact-shadows` with `:subsurface`)
+    // skin's march reads the whole camera view (`:contact-shadows` with `:subsurface`); w a skin's
+    // soft-shadow taps, negative when its terminator's shadow is looked up again (ADR-930)
     screen_shade: vec4<f32>,
     // ADR-884 (`:temporal`, `temporal.rs`): last frame's camera, unjittered, and its eye, where
     // its draws were (`previous_clip_of`); this frame's jitter in pixels, x right and y down (how
@@ -3042,9 +3043,14 @@ fn pixel_noise(pixel: vec2<f32>) -> f32 {
     return fract(52.982918 * fract(0.06711056 * pixel.x + 0.00583715 * pixel.y));
 }
 
-// `disc_tap`: tap `index` of 32 on a golden-angle spiral over the unit disc, turned
+// `disc_tap`: tap `index` of `soft_taps` on a golden-angle spiral over the unit disc, turned
+// the taps a soft shadow's search and filter each take: 32, or on a skin `:skin-shadows`' (ADR-930,
+// `skin_shadow_taps`); `disc_tap` spreads that many over the disc. (Its loops keep their bound of
+// 32 and stop at the count: with the count as their bound, the mesh shader's pipelines took the
+// driver minutes to compile, and a picture drawn in a loop showed nothing)
+var<private> soft_taps: u32 = 32u;
 fn disc_tap(index: u32, turn: f32) -> vec2<f32> {
-    let radius = sqrt((f32(index) + 0.5) / 32.0);
+    let radius = sqrt((f32(index) + 0.5) / f32(soft_taps));
     let angle = f32(index) * 2.399963 + turn;
     return radius * vec2<f32>(cos(angle), sin(angle));
 }
@@ -3150,7 +3156,16 @@ fn shadow_range(view_index: u32, low: vec2<f32>, high: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(least, most);
 }
 
-// `soft_shadow`: a disc of 32 bilinear taps, its radius `softness` texels, or with a
+// ADR-930 (`:skin-shadows`, `SceneU::screen_shade.w`): a skin's soft-shadow taps, and whether the
+// shadow its scattered light takes at the terminator is the point's own
+fn skin_shadow_taps() -> u32 {
+    return u32(clamp(abs(scene.screen_shade.w), 4.0, 32.0));
+}
+fn skin_shadow_lifted() -> bool {
+    return scene.screen_shade.w >= 0.0;
+}
+
+// `soft_shadow`: a disc of `soft_taps` bilinear taps, its radius `softness` texels, or with a
 // light `size` the penumbra its blockers cast there (percentage-closer soft shadows), each tap
 // compared against the receiver's plane where it reads
 fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, softness_given: f32, turn: f32, slope: vec2<f32>) -> f32 {
@@ -3208,6 +3223,9 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
         var reach = 0.0;
         var nearer = 0u;
         for (var index = 0u; index < 32u; index = index + 1u) {
+            if (index >= soft_taps) {
+                break;
+            }
             let offset = disc_tap(index, turn) * softness;
             let stored = stored_depth(view_index, floor(projected.at + offset));
             if (stored < depth + dot(slope, offset)) {
@@ -3222,6 +3240,9 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
         if (nearer > 0u) {
             reach = clamp(reach, 1.0, softness);
             for (var index = 0u; index < 32u; index = index + 1u) {
+            if (index >= soft_taps) {
+                break;
+            }
                 let offset = disc_tap(index, turn) * reach;
                 let stored = stored_depth(view_index, floor(projected.at + offset));
                 if (stored < depth + dot(slope, offset)) {
@@ -3245,10 +3266,13 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
     }
     var lit = 0.0;
     for (var index = 0u; index < 32u; index = index + 1u) {
+            if (index >= soft_taps) {
+                break;
+            }
         let offset = disc_tap(index, turn) * radius;
         lit = lit + bilinear_tap(view_index, projected.at - vec2<f32>(0.5) + offset, depth + dot(slope, offset));
     }
-    return lit / 32.0;
+    return lit / f32(soft_taps);
 }
 
 // ADR-899: a directional light's cascades. A point is read from the first whose map holds it
@@ -5153,6 +5177,10 @@ fn fibre_sky(here: AmbientLight, base: vec3<f32>, tangent: vec3<f32>, view: vec3
 // (`diffuse_normal` is what the light falls on and `mirror_surface` the surface a reflection must
 // not go under: `normal` and `surface_normal` but for an `:eye` under its cornea, ADR-796)
 fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, surface_normal: vec3<f32>, occlusion: f32, turn: f32, strand: vec3<f32>, curvature: f32, specular_kept: f32, diffuse_normal: vec3<f32>, mirror_surface: vec3<f32>, under_cornea: vec4<f32>, unshadowed: f32) -> vec3<f32> {
+    // (a skin's soft shadows take `:skin-shadows`' taps, ADR-930)
+    if (draw.skin.x > 0.0) {
+        soft_taps = skin_shadow_taps();
+    }
     // the ambient light where it stands: the scene's, or its probes' (ADR-861)
     let here = ambient_here(world, surface_normal);
     // a `:fibres` strand's fibres' absorption a radius, their two melanins' (ADR-913), once for
@@ -5473,7 +5501,10 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             if (light.shadow.z > 0u && facing < 0.3) {
                 let along_skin = safe_normalize(arrival.to_light - surface_normal * dot(surface_normal, arrival.to_light));
                 let came_in = world + along_skin * (SKIN_SPREAD_MM.x * draw.skin.x * region.y);
-                lifted = contact * shadow_visibility(light, came_in, surface_normal, arrival.to_light, turn);
+                // (ADR-930: by default the point's own shadow, `:skin-shadows {:lifted true}`)
+                if (!skin_shadow_lifted()) {
+                    lifted = contact * shadow_visibility(light, came_in, surface_normal, arrival.to_light, turn);
+                }
             }
             let scattered_seen = mix(lifted, seen, smoothstep(0.0, 0.3, facing));
             let scattered = skin_diffuse_by_channel(facings, curvature * draw.skin.x * region.y) * area.amount;

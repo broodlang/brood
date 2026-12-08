@@ -4417,6 +4417,12 @@ the face scene or the café). Café 50 → 46 ms on the GPU at 1920 × 1080, roo
 costs what the skip saves). Ran: the shader and shadow tests (52), fmt, `make check-desktop`.
 Not run: the suites (CI).
 
+2026-12-08. **A skin's soft shadows take fewer taps, and its terminator's shadow is its own
+(ADR-930).** `:skin-shadows {:taps n :lifted bool}`, by default 16 taps and the point's own shadow
+for the light scattered under the skin at the terminator: the room 31 → 21 ms on the GPU at 1920 ×
+1080, her face within 11/255. A scene may ask for 4 … 32 taps and the old second lookup. Ran: the
+parse, uniform and shader tests (20), fmt, `make check-desktop`. Not run: the suites (CI).
+
 2026-12-08. **Every element combinator seeds its callback (the checker).** A lambda handed to
 `map` and its siblings is walked with the element type as its parameter's; the list of those
 combinators named four functions that no longer exist (`all?`, `none?`, `count-if`) and missed

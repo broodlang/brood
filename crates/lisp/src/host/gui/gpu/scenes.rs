@@ -6568,6 +6568,7 @@ pub(super) fn bare_scene() -> Scene {
         subsurface: false,
         temporal: false,
         temporal_scale: 1.0,
+        skin_shadows: crate::host::gui::mesh::SkinShadows::default(),
         ambient_occlusion: None,
         gtao: None,
         contact_shadows: None,
@@ -6875,7 +6876,18 @@ fn scene_words(
     let skin_whole_view = camera_depth && scene.contact_shadows.is_some() && scene.subsurface;
     floats(
         &mut words,
-        &[strength, reach, f32::from(u8::from(skin_whole_view)), 0.0],
+        &[
+            strength,
+            reach,
+            f32::from(u8::from(skin_whole_view)),
+            // a skin's soft-shadow taps, negative when its terminator's shadow is its own lookup
+            // and not lifted from the point's (ADR-930)
+            if scene.skin_shadows.lifted {
+                scene.skin_shadows.taps as f32
+            } else {
+                -(scene.skin_shadows.taps as f32)
+            },
+        ],
     );
     // last frame's camera, unjittered, and its eye; this frame's jitter in pixels down, and 1: the
     // scene keeps its motion (ADR-884); zeros without `:temporal`
