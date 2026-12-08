@@ -4358,3 +4358,11 @@ library loaded. b3d `9818663`: 373 of 373 with the library and without. `scripts
 (`make smoke-b3d`, in `green-all`) builds b3d's kernels and runs `nest check` and the suite both
 ways against this tree's `nest`: all four gates green (~2.5 min). Not yet in CI: b3d is private,
 and a job needs a credential to check it out.
+2026-12-08. **Every strand posed once a frame, a point at a time (ADR-923).** ADR-921 kept a
+strand's points once a frame, but each colour pass still posed every strand vertex twice (now and
+at last frame's palette, for its motion), and a strand mesh has two vertices a point. The kept
+pass now runs for every strand draw, a point at a time where the mesh's vertices are two a point,
+and stores its motion and self-shadow direction beside it; the vertex stages pose nothing.
+womanblend's face view 63.8 → 54.0 ms on the GPU, portrait 89.3 → 60.0, the same still within 2
+levels. Ran: the new test, the strand GPU and mesh tests, the shader validations, fmt, clippy. Not
+run: the suites (CI).
