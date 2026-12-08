@@ -577,6 +577,26 @@ pub const FLAGS: &[DebugFlag] = &[
         "run the GUI/display layer with no real window, and no audio — for a headless CI box; `=paint`: every window is painted in memory by the CPU painter, for `gui/capture` (ADR-609); `=gpu`: by the GPU painter into a texture on the machine's GPU, no display needed, read back by `gui/capture` and BROOD_GUI_DUMP (ADR-798)",
     ),
     f(
+        "BROOD_HAIR_BENCH_OUT",
+        HOST,
+        "the directory the hair bench (`hair_bench_sheet`, an ignored test run by hand) writes each case's GPU and path-traced pictures to; unset, it draws nothing (ADR-913)",
+    ),
+    f(
+        "BROOD_HAIR_BENCH_TRACE",
+        HOST,
+        "`=0`: the hair bench draws the GPU's pictures alone, without the path-traced ones (ADR-913)",
+    ),
+    f(
+        "BROOD_HAIR_BENCH_SAMPLES",
+        HOST,
+        "how many samples the hair bench's path tracer takes for each pixel, 128 unset (ADR-913)",
+    ),
+    f(
+        "BROOD_HAIR_BENCH_DENSITY",
+        HOST,
+        "the `:density` the hair bench draws its strands with, to try another than its own (ADR-913)",
+    ),
+    f(
         "BROOD_TERM_GRAPHICS",
         HOST,
         "how the terminal display draws an `[:image …]` op: `kitty` (the kitty graphics protocol, pixels) or `cells` (half blocks), without asking the terminal; unset or `auto` asks it at `term-enter` (ADR-695)",
