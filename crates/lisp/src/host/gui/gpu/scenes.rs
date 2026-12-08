@@ -970,6 +970,9 @@ pub(super) struct MeshGpu {
     contact_depth_pipeline: wgpu::ComputePipeline,
     /// A kept strand draw's points kept off the scene's capsules once a frame (ADR-921).
     strand_kept_pipeline: wgpu::ComputePipeline,
+    /// A kept strand draw's points' opaque shadow, read once a frame after the shadow passes
+    /// (ADR-926): the colour scene's group, so its shadow maps, in the contact layout's place 0.
+    strand_lit_pipeline: wgpu::ComputePipeline,
     contact_deform_pipeline: wgpu::ComputePipeline,
     /// The push-out net (ADR-839): a garment's vertices moved out of her skin's garment contacts.
     garment_push_out_pipeline: wgpu::ComputePipeline,
@@ -1462,7 +1465,11 @@ fn fibre_pipeline(
         vertex: wgpu::VertexState {
             module,
             entry_point: Some("vs_mesh"),
-            compilation_options: Default::default(),
+            // (the fibres' own: their surface known as the shader is made, ADR-926)
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("FIBRE_PASS", 1.0)],
+                ..Default::default()
+            },
             buffers: std::slice::from_ref(&vertex_layout),
         },
         primitive: wgpu::PrimitiveState {
@@ -1490,6 +1497,7 @@ fn fibre_pipeline(
                 constants: &[
                     ("SAMPLES", f64::from(samples)),
                     ("HAIR_TRIAL", f64::from(hair_trial())),
+                    ("FIBRE_PASS", 1.0),
                 ],
                 ..Default::default()
             },
@@ -1545,10 +1553,11 @@ impl MeshGpu {
             },
             count: None,
         };
-        // a shadow map array (ADR-788): the largest maps at binding 2, the smaller at 5 (ADR-800)
+        // a shadow map array (ADR-788): the largest maps at binding 2, the smaller at 5 (ADR-800);
+        // read in compute too, by `cs_strand_lit` (ADR-926)
         let shadow_maps = |binding| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Depth,
                 view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -1563,7 +1572,7 @@ impl MeshGpu {
             shadow_maps(2),
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                 count: None,
             },
@@ -2229,6 +2238,28 @@ impl MeshGpu {
         };
         let contact_depth_pipeline = contact_pipeline("cs_contact_depth");
         let strand_kept_pipeline = contact_pipeline("cs_strand_kept");
+        // (ADR-926: as the contact passes, but the scene group the colour pass binds, its lights'
+        // shadow maps drawn by then)
+        let strand_lit_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("cs_strand_lit"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("strands lit"),
+                        bind_group_layouts: &[
+                            Some(&scene_layout),
+                            Some(&draw_layout),
+                            Some(&contact_morph_layout),
+                            Some(&contact_layout),
+                        ],
+                        immediate_size: 0,
+                    }),
+                ),
+                module: &module,
+                entry_point: Some("cs_strand_lit"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
         let contact_deform_pipeline = contact_pipeline("cs_contact_deform");
         // (and the push-out net for garments, last, ADR-839)
         let garment_push_out_pipeline = contact_pipeline("cs_garment_push_out");
@@ -2264,6 +2295,7 @@ impl MeshGpu {
             contact_layout,
             contact_depth_pipeline,
             strand_kept_pipeline,
+            strand_lit_pipeline,
             contact_deform_pipeline,
             garment_push_out_pipeline,
             garment_carry_pipeline,
@@ -4180,6 +4212,9 @@ impl MeshGpu {
                     .as_ref()
                     .map_or(&self.no_posed, |contacts| &contacts.posed),
             );
+            // (the kept strand draws' contact groups, for their points' light after the shadow
+            // passes, ADR-926: where each draw's uniform is, how many points, its group)
+            let mut kept_lit: Vec<(usize, u32, wgpu::BindGroup)> = Vec::new();
             // its skin pressed by its contacts (ADR-805), before anything draws it: each pressed
             // vertex posed once, each contact's deepest press found over them all; then pressed
             if let Some(contacts) = &target.contacts {
@@ -4287,6 +4322,7 @@ impl MeshGpu {
                 pass.set_bind_group(2, &contact_morph_group, &[]);
                 for (at, vertex_count, _, group, kept) in &pressed {
                     if *kept {
+                        kept_lit.push((*at, *vertex_count, group.clone()));
                         pass.set_bind_group(1, &draw_group, &[(*at as u64 * DRAW_BYTES) as u32]);
                         pass.set_bind_group(3, group, &[]);
                         pass.dispatch_workgroups(vertex_count.div_ceil(64), 1, 1);
@@ -4996,6 +5032,28 @@ impl MeshGpu {
                     .iter()
                     .any(|draw| draw.see_through && !draw.fibres);
             let scene_group = scene_group_over(&self.no_behind);
+            // the kept strands' points' opaque shadow (ADR-926), now that the shadow maps are
+            // drawn: once a point, for every fragment of the ribbons between (timed with the
+            // fibres, `:fibres` in `gui/scene-gpu-times`)
+            if !kept_lit.is_empty() {
+                let lit_stamps = self
+                    .timer
+                    .as_mut()
+                    .and_then(|timer| timer.fibre_lit_stamps(index));
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("strands lit"),
+                    timestamp_writes: lit_stamps
+                        .and_then(|pair| Some(self.timer.as_ref()?.compute_writes(pair))),
+                });
+                pass.set_pipeline(&self.strand_lit_pipeline);
+                pass.set_bind_group(0, &scene_group, &[scene_offset]);
+                pass.set_bind_group(2, &contact_morph_group, &[]);
+                for (at, points, group) in &kept_lit {
+                    pass.set_bind_group(1, &draw_group, &[(*at as u64 * DRAW_BYTES) as u32]);
+                    pass.set_bind_group(3, group, &[]);
+                    pass.dispatch_workgroups(points.div_ceil(64), 1, 1);
+                }
+            }
             // (the background is a displayed colour: the light the finish pass shows as it)
             let clear = super::finish::background_light(scene.background, scene.tone);
             let colour_stamps = self

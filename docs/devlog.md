@@ -4366,3 +4366,11 @@ and stores its motion and self-shadow direction beside it; the vertex stages pos
 womanblend's face view 63.8 → 54.0 ms on the GPU, portrait 89.3 → 60.0, the same still within 2
 levels. Ran: the new test, the strand GPU and mesh tests, the shader validations, fmt, clippy. Not
 run: the suites (CI).
+
+2026-12-08. **The fibres' passes made for fibres alone; a kept strand's shadow read at its points
+(ADR-926).** Ablation builds showed the fibres' front pass paid for the code compiled into it, not
+the work it ran: `shade` is every surface's, behind run-time flag tests. An override `FIBRE_PASS`
+in the fibre pipelines makes the surface known when the shader is made; a compute pass after the
+shadow passes reads a kept strand's opaque shadow once a point for three shadowed lights, carried
+along the ribbon. Fibres in her face view 20.4 → 13.5 ms, portrait 19.6 → 13.3, room 3.3 → 2.4;
+pixels within 18/255 at the edge of her head's shadow.
