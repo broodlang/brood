@@ -427,15 +427,25 @@ impl PartialEq for Ty {
 impl Eq for Ty {}
 
 /// Hashing must agree with that equality, so it combines the terms' hashes with an
-/// order-independent XOR (the terms are distinct by construction).
+/// order-independent XOR (the terms are distinct by construction). The terms are hashed
+/// where they lie, as [`Ty::terms_vec`] would list them (a union's head term without its
+/// binder), not cloned into a list first; each with a fixed-seed foldhash, as a memo
+/// keyed on argument types hashes every type on every lookup (SipHash there was 2% of a
+/// check).
 impl std::hash::Hash for Ty {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        let mut combined: u64 = 0;
-        for term in self.terms_vec() {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            term.hash_term(&mut h);
-            combined ^= std::hash::Hasher::finish(&h);
+        fn term_hash(term: &Ty, mu: bool) -> u64 {
+            let mut hasher =
+                std::hash::BuildHasher::build_hasher(&foldhash::fast::FixedState::with_seed(0));
+            term.hash_term(&mut hasher, mu);
+            std::hash::Hasher::finish(&hasher)
         }
+        let combined = match &self.alts {
+            None => term_hash(self, self.mu),
+            Some(rest) => rest.iter().fold(term_hash(self, false), |acc, term| {
+                acc ^ term_hash(term, term.mu)
+            }),
+        };
         state.write_u64(combined);
         state.write_u8(u8::from(self.mu));
     }
@@ -489,8 +499,9 @@ impl Ty {
     }
 
     /// Hash one term's fields, ignoring `alts` — the counterpart of [`Ty::term_eq`],
-    /// destructured for the same compile-time reason.
-    fn hash_term<H: std::hash::Hasher>(&self, state: &mut H) {
+    /// destructured for the same compile-time reason. `mu` stands in for the term's own
+    /// binder flag, which a union's head term reads as unset.
+    fn hash_term<H: std::hash::Hasher>(&self, state: &mut H, mu: bool) {
         use std::hash::Hash;
         let Ty {
             tags,
@@ -508,7 +519,7 @@ impl Ty {
             alts: _,
             neg,
             rec_ref,
-            mu,
+            mu: _,
             int_range,
             len,
         } = self;
