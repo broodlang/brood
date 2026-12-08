@@ -132,8 +132,10 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
 - Measure with instruction counts (`perf stat -e instructions:u`, second runs) or wall-clock
   timers inside the function. `profile/run` over-charges small VM-bound functions several times
   over (it put `math/ceil` at 10% of springs; free, it saved 1%).
-- `b3d-gltf`'s 156 widened unions (item 1 above); `nest check --strict` reports ~89 more, mostly
-  `nth`-may-be-nil and `/`-may-be-ratio; every file fails `nest format --check` (never formatted).
+- ~~`b3d-gltf`'s widened unions, `nest check --strict`'s warnings, `nest format`~~ — done
+  2026-12-08: every file formatted (b3d `a5a4977`), and `nest check --strict` clean (`66b6413`,
+  217 → 0: sigs and small sig'd helpers where a parameter reached an int-only call, nil handled
+  where it is made; a sig on the hottest, `b3d-groom/hashed`, costs 0.1-0.3% of a grow).
 - The hair's `*carried*` setting moves it almost rigidly with her body (session 39 means to
   remove it).
 
