@@ -922,6 +922,37 @@ fn the_mesh_shader_without_the_flush_slot_validates() {
 /// ADR-929: a device without the slot the shadow maps' ranges take has the mesh shader with
 /// neither their binding nor their read, and that source is whole WGSL too; the ranges' own
 /// shader validates.
+// ADR-930: a skin's soft shadows reach the shader as one word of the uniform, its taps, negative
+// when its terminator's shadow is looked up again; the shader filters a skin's soft shadows with
+// that many taps and every other surface's with 32
+#[test]
+fn a_skins_soft_shadow_settings_are_one_word_of_the_uniform() {
+    use crate::host::gui::mesh::SkinShadows;
+    let mut scene = scenes::bare_scene();
+    let default = scenes::scene_words_for_tests(&scene, None);
+    scene.skin_shadows = SkinShadows {
+        taps: 32,
+        lifted: false,
+    };
+    let given = scenes::scene_words_for_tests(&scene, None);
+    assert_eq!(default.len(), given.len());
+    let differing: Vec<(f32, f32)> = default
+        .iter()
+        .zip(&given)
+        .filter(|(before, after)| before != after)
+        .map(|(before, after)| (f32::from_bits(*before), f32::from_bits(*after)))
+        .collect();
+    assert_eq!(differing, [(16.0, -32.0)]);
+    assert!(MESH_SRC.contains("return u32(clamp(abs(scene.screen_shade.w), 4.0, 32.0));"));
+    assert!(MESH_SRC.contains("return scene.screen_shade.w >= 0.0;"));
+    assert!(MESH_SRC.contains("var<private> soft_taps: u32 = 32u;"));
+    assert!(MESH_SRC.contains(
+        "    if (draw.skin.x > 0.0) {
+        soft_taps = skin_shadow_taps();
+    }"
+    ));
+}
+
 #[test]
 fn the_mesh_shader_without_the_shadow_ranges_slot_validates() {
     assert_eq!(MESH_SRC.matches(SHADOW_RANGE_BINDING).count(), 1);

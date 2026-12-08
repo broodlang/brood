@@ -1534,6 +1534,42 @@ fn emitter_spec(
 /// names read over its default. Refused (`Err`) when it names a key it does not take, a number is
 /// out of range or not a number, or it is another shape: a mistake would change the whole
 /// picture without a word. `shape` is its map as the refusal shows it.
+/// `:skin-shadows`' settings (ADR-930), or the default where the key is absent.
+fn skin_shadows_of(
+    heap: &Heap,
+    given: Option<Value>,
+) -> Result<crate::host::gui::mesh::SkinShadows, String> {
+    let mut read = crate::host::gui::mesh::SkinShadows::default();
+    let shape = ":skin-shadows is {:taps n :lifted bool} (n a whole number 4 … 32)";
+    let settings = match given {
+        None | Some(Value::Nil) => return Ok(read),
+        Some(Value::Map(settings)) => settings,
+        Some(given) => {
+            return Err(format!(
+                "{shape}, not {}",
+                crate::syntax::printer::print(heap, given)
+            ));
+        }
+    };
+    for (item_key, item) in heap.map_entries(settings) {
+        let key_name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        match (key_name, item) {
+            ("taps", Value::Int(taps)) if (4..=32).contains(&taps) => read.taps = taps as u32,
+            ("lifted", Value::Bool(lifted)) => read.lifted = lifted,
+            _ => {
+                return Err(format!(
+                    "{shape}, not {}",
+                    crate::syntax::printer::print(heap, Value::Map(settings))
+                ));
+            }
+        }
+    }
+    Ok(read)
+}
+
 fn settings_map<const COUNT: usize>(
     heap: &Heap,
     num: &dyn Fn(Value) -> f32,
@@ -3234,6 +3270,10 @@ fn scene_spec(
     .map(|[scale]| scale);
     let temporal = temporal_scale.is_some();
     let temporal_scale = temporal_scale.unwrap_or(1.0);
+    // `:skin-shadows {:taps n :lifted bool}`: a skin's soft shadows' taps (4 … 32, a whole
+    // number) and whether its terminator's shadow is lifted from the point's own (ADR-930);
+    // either left out keeps its default (16, true). Refused when malformed
+    let skin_shadows = skin_shadows_of(heap, get(map, "skin-shadows"))?;
     let background = numbers(get(map, "background"), 4)
         .map_or([0.0; 4], |color| [color[0], color[1], color[2], color[3]]);
     // the flat sky-and-ground ambient is gone (ADR-909): a scene's ambient is its
@@ -3744,6 +3784,7 @@ fn scene_spec(
         subsurface,
         temporal,
         temporal_scale,
+        skin_shadows,
         ambient_occlusion,
         gtao,
         contact_shadows,
@@ -6523,6 +6564,52 @@ mod gui_scene_light_tests {
         );
         let error = scene_keyed("[]", "{}", ":subsurface :on").expect_err("refused");
         assert!(error.contains(":subsurface is true or false"), "{error}");
+    }
+
+    // ADR-930: `:skin-shadows {:taps n :lifted bool}`, 16 taps and lifted by default, either key
+    // alone keeps the other's default, and anything else is refused
+    #[test]
+    fn a_scenes_skin_shadows_are_taps_and_lifted_and_anything_else_is_refused() {
+        use crate::host::gui::mesh::SkinShadows;
+        let plain = scene_keyed("[]", "{}", "").expect("a scene");
+        assert_eq!(
+            plain.skin_shadows,
+            SkinShadows {
+                taps: 16,
+                lifted: true
+            }
+        );
+        let given =
+            scene_keyed("[]", "{}", ":skin-shadows {:taps 32 :lifted false}").expect("a scene");
+        assert_eq!(
+            given.skin_shadows,
+            SkinShadows {
+                taps: 32,
+                lifted: false
+            }
+        );
+        let taps_alone = scene_keyed("[]", "{}", ":skin-shadows {:taps 8}").expect("a scene");
+        assert_eq!(
+            taps_alone.skin_shadows,
+            SkinShadows {
+                taps: 8,
+                lifted: true
+            }
+        );
+        for wrong in [
+            ":skin-shadows {:taps 3}",
+            ":skin-shadows {:taps 33}",
+            ":skin-shadows {:taps 16.0}",
+            ":skin-shadows {:lifted :yes}",
+            ":skin-shadows {:tap 16}",
+            ":skin-shadows 16",
+        ] {
+            let error = scene_keyed("[]", "{}", wrong).expect_err("refused");
+            assert!(
+                error.contains(":skin-shadows is {:taps n :lifted bool}"),
+                "{wrong}: {error}"
+            );
+        }
     }
 
     // ADR-884: `:temporal true` resolves the picture over time; off without it. ADR-901:

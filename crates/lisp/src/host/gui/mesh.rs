@@ -2705,6 +2705,8 @@ pub struct Scene {
     /// (`:temporal {:scale s}`, ADR-901): 0.5 … 1, 1 by default. Under 1 every pass tied to the
     /// picture runs at that size and the resolve rebuilds the whole picture from it over time.
     pub temporal_scale: f32,
+    /// How a skin's soft shadows are filtered (`:skin-shadows`, ADR-930).
+    pub skin_shadows: SkinShadows,
     /// What the rect shows where no mesh is: straight RGBA 0 … 1, transparent by default.
     pub background: [f32; 4],
     /// Joint matrices (column-major, 16 floats each), one list per skeleton.
@@ -3974,6 +3976,27 @@ pub fn display_untone(displayed: [f32; 3], tone: Tone) -> [f32; 3] {
         Tone::AcesLuminance => aces_luminance_inverse(shown),
         Tone::Agx => agx_inverse(shown),
         Tone::PbrNeutral => pbr_neutral_inverse(shown),
+    }
+}
+
+/// How a skin's soft shadows are filtered (`:skin-shadows {:taps n :lifted bool}`, ADR-930): the
+/// taps its soft shadow's search and filter each take (4 … 32), and whether the shadow its
+/// scattered light takes at the terminator, where that light came in, is the point's own (`lifted`
+/// true) rather than looked up again a red spread toward the light. Each is a trade of the user's
+/// (2026-12-08): 16 taps and `lifted` saved 9 ms of the room's 31 at 1920 × 1080 for at most
+/// 11/255 on her face. Every other surface keeps 32 taps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinShadows {
+    pub taps: u32,
+    pub lifted: bool,
+}
+
+impl Default for SkinShadows {
+    fn default() -> SkinShadows {
+        SkinShadows {
+            taps: 16,
+            lifted: true,
+        }
     }
 }
 
@@ -5716,6 +5739,7 @@ mod tests {
             subsurface: false,
             temporal: false,
             temporal_scale: 1.0,
+            skin_shadows: SkinShadows::default(),
             ambient_occlusion: None,
             gtao: None,
             contact_shadows: None,
