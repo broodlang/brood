@@ -96,6 +96,11 @@ pub(super) const DRAW_BYTES: u64 = 768;
 /// (ADR-876): one over wgpu's baseline of 16, asked of the adapter where it has it
 /// (`setup::request_device`); a device without it draws no flush (`shaders::mesh_source`).
 pub(crate) const MESH_SAMPLED_TEXTURES: u32 = 17;
+/// The storage buffers a fragment of the mesh pipeline reads with the shadow maps' ranges among
+/// them (ADR-929): one over wgpu's baseline of 8, asked of the adapter where it has it
+/// (`setup::request_device`); a device without it filters every soft shadow whole
+/// (`shaders::mesh_source`).
+pub(crate) const MESH_STORAGE_BUFFERS: u32 = 9;
 /// The samples a pixel the scene is drawn with where the adapter cannot do eight (ADR-799).
 const FALLBACK_SAMPLES: u32 = 4;
 /// The scene's light (ADR-859): linear, after `:exposure`, premultiplied by
@@ -678,6 +683,8 @@ struct ShadowTarget {
     hair_pyramid: HairPyramid,
     /// The casters' pyramid (ADR-837), while the scene has a `:contact-caster` view.
     caster_pyramid: Option<CasterPyramid>,
+    /// The maps' ranges (ADR-929).
+    ranges: ShadowRanges,
     /// The ground-truth occlusion's grid (ADR-885), while the scene has `:gtao` and the camera's
     /// depth view.
     gtao: Option<super::gtao::GtaoTarget>,
@@ -904,6 +911,68 @@ impl CasterPyramid {
     }
 }
 
+/// The side of a level-0 cell of the shadow maps' ranges, in texels (ADR-929,
+/// `SHADOW_RANGE_SRC`'s and `MESH_SRC`'s `SHADOW_RANGE_CELL`).
+pub(super) const SHADOW_RANGE_CELL: u32 = 8;
+/// How many levels of ranges a view has (`MESH_SRC`'s `SHADOW_RANGE_LEVELS`): the coarsest's cells
+/// 256 texels wide, wider than the widest square a soft shadow reads (twice its 32 and four).
+pub(super) const SHADOW_RANGE_LEVELS: u32 = 6;
+/// The bytes one step of the ranges' pass takes in its uniform buffer: a `RangeStep`, at the
+/// dynamic-offset alignment.
+const SHADOW_RANGE_STEP_BYTES: u64 = 256;
+
+/// Each level's cells a side for a map array of `side` texels (ADR-929): level 0 a cell each
+/// `SHADOW_RANGE_CELL`², each level after it a cell each 2×2 of the one before (rounded up).
+pub(super) fn shadow_range_cells(side: u32) -> Vec<u32> {
+    let mut cells = side.div_ceil(SHADOW_RANGE_CELL).max(1);
+    (0..SHADOW_RANGE_LEVELS)
+        .map(|_| {
+            let these = cells;
+            cells = cells.div_ceil(2);
+            these
+        })
+        .collect()
+}
+
+/// A scene's shadow maps' ranges (ADR-929): each view's map's least and most depth over squares
+/// of `SHADOW_RANGE_CELL` texels and every level of twice that above them, made after the
+/// shadow passes from each light view they drew, and read by `soft_shadow` to know a point fully
+/// lit or fully in shade without its taps. The buffer begins with a (start, cells) for each of
+/// `MAX_SHADOW_VIEWS` views ((-1, 0): none); view `n`'s levels follow at `n` slots on, a slot as
+/// large as the largest array's levels, so where a view's map lies never moves its ranges.
+struct ShadowRanges {
+    buffer: wgpu::Buffer,
+    /// The cells a slot holds.
+    slot: u32,
+    /// The pass's steps this frame, a `RangeStep` each (`SHADOW_RANGE_STEP_BYTES` apart).
+    steps: wgpu::Buffer,
+}
+
+impl ShadowRanges {
+    fn new(device: &wgpu::Device, largest_side: u32, views: u32) -> ShadowRanges {
+        let slot: u32 = shadow_range_cells(largest_side)
+            .iter()
+            .map(|cells| cells * cells)
+            .sum();
+        let cells = MAX_SHADOW_VIEWS as u64 + u64::from(views) * u64::from(slot);
+        ShadowRanges {
+            buffer: buffer(
+                device,
+                "shadow ranges",
+                cells * 8,
+                wgpu::BufferUsages::STORAGE,
+            ),
+            slot,
+            steps: buffer(
+                device,
+                "shadow range steps",
+                u64::from(views) * u64::from(SHADOW_RANGE_LEVELS) * SHADOW_RANGE_STEP_BYTES,
+                wgpu::BufferUsages::UNIFORM,
+            ),
+        }
+    }
+}
+
 /// The mesh pipelines and buffers, made the first time a mesh is uploaded.
 pub(super) struct MeshGpu {
     /// The samples a pixel its scenes are drawn with (`scene_samples`, ADR-799).
@@ -1032,6 +1101,11 @@ pub(super) struct MeshGpu {
     /// and what `fog_volume` reads in a scene without it: one texel.
     fog_pipelines: Option<super::fog::FogPipelines>,
     no_fog: wgpu::Buffer,
+    /// What `shadow_ranges` reads in a scene without shadow maps (ADR-929): every view none.
+    no_shadow_ranges: wgpu::Buffer,
+    /// The shadow maps' ranges' pass (ADR-929, `SHADOW_RANGE_SRC`) and its layout.
+    shadow_range_pipeline: wgpu::ComputePipeline,
+    shadow_range_layout: wgpu::BindGroupLayout,
     /// The scenes' environments on the card (ADR-892), each prefiltered once, and what
     /// `environment_map` reads in a scene without one.
     environments: super::environment::EnvironmentMaps,
@@ -1046,6 +1120,9 @@ pub(super) struct MeshGpu {
     material_layout: wgpu::BindGroupLayout,
     /// Whether the device has the slot a skin's flush map takes (ADR-876, `MESH_SAMPLED_TEXTURES`).
     flush_slot: bool,
+    /// Whether the device has the slot the shadow maps' ranges take (ADR-929,
+    /// `MESH_STORAGE_BUFFERS`).
+    range_slot: bool,
     scene_buffer: wgpu::Buffer,
     scene_capacity: u64,
     draw_buffer: wgpu::Buffer,
@@ -1516,10 +1593,14 @@ impl MeshGpu {
         // whether this device has the slot a skin's flush map takes (ADR-876)
         let flush_slot =
             device.limits().max_sampled_textures_per_shader_stage >= MESH_SAMPLED_TEXTURES;
+        // … and the slot the shadow maps' ranges take (ADR-929)
+        let range_slot =
+            device.limits().max_storage_buffers_per_shader_stage >= MESH_STORAGE_BUFFERS;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("brood gui meshes"),
             source: wgpu::ShaderSource::Wgsl(mesh_source(
                 flush_slot,
+                range_slot,
                 device
                     .features()
                     .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
@@ -1569,7 +1650,7 @@ impl MeshGpu {
             count: None,
         };
         // the colour passes read the scene's shadow maps; the passes that render them cannot
-        let scene_entries = [
+        let mut scene_entries = vec![
             uniform(0, true),
             storage(1),
             shadow_maps(2),
@@ -1709,6 +1790,19 @@ impl MeshGpu {
                 count: None,
             },
         ];
+        // the shadow maps' ranges (ADR-929), read by index, where the device has the slot
+        if range_slot {
+            scene_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 18,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+        }
         // the hair opacity pass's (ADR-827): the shadow passes' scene group, and the hair's
         // nearest depth it measures each fragment from
         let opacity_scene_layout =
@@ -2114,6 +2208,62 @@ impl MeshGpu {
         };
         let pyramid_first_pipeline = pyramid_pipeline(&pyramid_first_layout, "first");
         let pyramid_next_pipeline = pyramid_pipeline(&pyramid_next_layout, "next");
+        // the shadow maps' ranges (ADR-929): a step's numbers, the maps' array, the ranges
+        let shadow_range_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("shadow ranges"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: true,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: false },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let shadow_range_pipeline = {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("shadow ranges"),
+                source: wgpu::ShaderSource::Wgsl(SHADOW_RANGE_SRC.into()),
+            });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shadow ranges"),
+                bind_group_layouts: &[Some(&shadow_range_layout)],
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("shadow ranges"),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("cs_shadow_range"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
         // the hair's opacity pyramid (ADR-879): its own module too
         let hair_pyramid_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("hair opacity pyramid"),
@@ -2371,6 +2521,19 @@ impl MeshGpu {
             ),
             fog_pipelines: None,
             no_fog: buffer(device, "no fog", 16, wgpu::BufferUsages::STORAGE),
+            no_shadow_ranges: {
+                let none = [-1.0f32, 0.0].repeat(MAX_SHADOW_VIEWS);
+                let buffer = buffer(
+                    device,
+                    "no shadow ranges",
+                    (none.len() * 4) as u64,
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                );
+                queue.write_buffer(&buffer, 0, &floats_bytes(&none));
+                buffer
+            },
+            shadow_range_pipeline,
+            shadow_range_layout,
             ssgi_pipelines: None,
             no_ssgi: buffer(
                 device,
@@ -2400,6 +2563,7 @@ impl MeshGpu {
             morph_layout,
             material_layout,
             flush_slot,
+            range_slot,
             white: one_pixel(device, queue, [255, 255, 255, 255]),
             flat: one_pixel(device, queue, [128, 128, 255, 255]),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -2842,9 +3006,122 @@ impl MeshGpu {
             opacity_front,
             hair_pyramid,
             caster_pyramid: None,
+            ranges: ShadowRanges::new(device, arrays.sides[0], views),
             gtao: None,
             ssgi: None,
         });
+    }
+
+    /// ADR-929: the ranges of every light view of `plan` that `redrawn` says was drawn this
+    /// frame, and the buffer's head for every view (the views without a light: none).
+    fn encode_shadow_ranges(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        shadow: &ShadowTarget,
+        plan: &ShadowPlan,
+        redrawn: &[bool],
+    ) {
+        let ranges = &shadow.ranges;
+        let mut lit_views = vec![false; plan.views.len()];
+        for (first, count) in plan.lights {
+            for view in first..first + count {
+                if let Some(lit) = lit_views.get_mut(view as usize) {
+                    *lit = true;
+                }
+            }
+        }
+        let mut head = [-1.0f32, 0.0].repeat(MAX_SHADOW_VIEWS);
+        let mut steps: Vec<u8> = Vec::new();
+        // (a step: its view's map array, where it lies in `steps`, its cells a side)
+        let mut dispatches: Vec<(usize, u32, u32)> = Vec::new();
+        for (view_index, view) in plan.views.iter().enumerate() {
+            if !lit_views[view_index] || view_index >= MAX_SHADOW_VIEWS {
+                continue;
+            }
+            let array = view.map.array as usize;
+            if shadow.whole.get(array).is_none_or(|whole| whole.is_none()) {
+                continue;
+            }
+            let base = MAX_SHADOW_VIEWS as u32 + view_index as u32 * ranges.slot;
+            let levels = shadow_range_cells(view.map.side);
+            head[2 * view_index] = base as f32;
+            head[2 * view_index + 1] = levels[0] as f32;
+            if !redrawn.get(view_index).copied().unwrap_or(true) {
+                continue;
+            }
+            let mut from_base = 0;
+            let mut from_cells = 0;
+            let mut to_base = base;
+            for (level, cells) in levels.iter().enumerate() {
+                let step = [
+                    from_base,
+                    from_cells,
+                    to_base,
+                    *cells,
+                    view.map.layer,
+                    view.map.side,
+                    u32::from(level == 0),
+                    0,
+                ];
+                dispatches.push((array, steps.len() as u32, *cells));
+                steps.extend(words_bytes(&step));
+                steps.resize(
+                    steps
+                        .len()
+                        .next_multiple_of(SHADOW_RANGE_STEP_BYTES as usize),
+                    0,
+                );
+                from_base = to_base;
+                from_cells = *cells;
+                to_base += cells * cells;
+            }
+        }
+        queue.write_buffer(&ranges.buffer, 0, &floats_bytes(&head));
+        if dispatches.is_empty() {
+            return;
+        }
+        queue.write_buffer(&ranges.steps, 0, &steps);
+        let groups: Vec<Option<wgpu::BindGroup>> = (0..2)
+            .map(|array| {
+                let whole = shadow.whole[array].as_ref()?;
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("shadow ranges"),
+                    layout: &self.shadow_range_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &ranges.steps,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(32),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(whole),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: ranges.buffer.as_entire_binding(),
+                        },
+                    ],
+                }))
+            })
+            .collect();
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("shadow ranges"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.shadow_range_pipeline);
+        for (array, offset, cells) in dispatches {
+            let Some(group) = &groups[array] else {
+                continue;
+            };
+            pass.set_bind_group(0, group, &[offset]);
+            pass.dispatch_workgroups(cells.div_ceil(8), cells.div_ceil(8), 1);
+        }
     }
 
     /// After the encoder its passes were recorded in is submitted: the timestamps (ADR-801) and
@@ -4571,6 +4848,17 @@ impl MeshGpu {
                         pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
                     }
                 }
+                // the maps' ranges (ADR-929): each light view drawn just now, level by level
+                if self.range_slot {
+                    self.encode_shadow_ranges(
+                        device,
+                        queue,
+                        encoder,
+                        shadow,
+                        &shadow_plans[index],
+                        &redrawn,
+                    );
+                }
                 // the casters' pyramid (ADR-837): level 0 the casters' depth as drawn just now,
                 // each level after it the nearest of the 2×2 below
                 let casters_view = shadow_plans[index]
@@ -4935,6 +5223,11 @@ impl MeshGpu {
                         .map(|motion| motion.occlusion_turns),
                 );
             }
+            // the shadow maps' ranges (ADR-929), or every view none
+            let ranges_buffer = target
+                .shadow
+                .as_ref()
+                .map_or(&self.no_shadow_ranges, |shadow| &shadow.ranges.buffer);
             // the fog's integrated grid (ADR-900), or one texel
             let fog_buffer = target
                 .fog
@@ -4960,70 +5253,81 @@ impl MeshGpu {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("mesh scene"),
                     layout: &self.scene_layout,
-                    entries: &[
-                        scene_uniform_entry(),
-                        palette_entry(),
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(shadow_maps),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::TextureView(&self.skin_table),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: wgpu::BindingResource::TextureView(smaller_shadow_maps),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 7,
-                            resource: wgpu::BindingResource::TextureView(hair_nearest_maps),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 8,
-                            resource: wgpu::BindingResource::TextureView(hair_pyramid_maps),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 9,
-                            resource: wgpu::BindingResource::TextureView(caster_pyramid),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 10,
-                            resource: wgpu::BindingResource::TextureView(behind),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 11,
-                            resource: probe_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 12,
-                            resource: gtao_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 13,
-                            resource: environment_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 14,
-                            resource: self.area_light_table.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 15,
-                            resource: ssr_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 16,
-                            resource: ssgi_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 17,
-                            resource: fog_buffer.as_entire_binding(),
-                        },
-                    ],
+                    entries: &{
+                        // (the ranges' entry, last, only where the device has their slot: ADR-929)
+                        let mut entries = vec![
+                            scene_uniform_entry(),
+                            palette_entry(),
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(shadow_maps),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: wgpu::BindingResource::TextureView(&self.skin_table),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: wgpu::BindingResource::TextureView(smaller_shadow_maps),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 7,
+                                resource: wgpu::BindingResource::TextureView(hair_nearest_maps),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 8,
+                                resource: wgpu::BindingResource::TextureView(hair_pyramid_maps),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 9,
+                                resource: wgpu::BindingResource::TextureView(caster_pyramid),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 10,
+                                resource: wgpu::BindingResource::TextureView(behind),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 11,
+                                resource: probe_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 12,
+                                resource: gtao_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 13,
+                                resource: environment_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 14,
+                                resource: self.area_light_table.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 15,
+                                resource: ssr_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 16,
+                                resource: ssgi_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 17,
+                                resource: fog_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 18,
+                                resource: ranges_buffer.as_entire_binding(),
+                            },
+                        ];
+                        if !self.range_slot {
+                            entries.pop();
+                        }
+                        entries
+                    },
                 })
             };
             // the colour pass split where its see-through draws begin (ADR-842): everything else
@@ -5293,74 +5597,85 @@ impl MeshGpu {
             let fibre_scene_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fibre scene"),
                 layout: &self.fibre_scene_layout,
-                entries: &[
-                    scene_uniform_entry(),
-                    palette_entry(),
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(shadow_maps),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&self.skin_table),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(smaller_shadow_maps),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(hair_nearest_maps),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(hair_pyramid_maps),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: wgpu::BindingResource::TextureView(caster_pyramid),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::TextureView(&self.no_behind),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 11,
-                        resource: probe_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 12,
-                        resource: gtao_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 13,
-                        resource: environment_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 14,
-                        resource: self.area_light_table.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 15,
-                        resource: ssr_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 16,
-                        resource: ssgi_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 17,
-                        resource: fog_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: fibre_target.layers.as_entire_binding(),
-                    },
-                ],
+                entries: &{
+                    // (the ranges' entry, last, only where the device has their slot: ADR-929)
+                    let mut entries = vec![
+                        scene_uniform_entry(),
+                        palette_entry(),
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(shadow_maps),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(&self.skin_table),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(smaller_shadow_maps),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::TextureView(hair_nearest_maps),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(hair_pyramid_maps),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::TextureView(caster_pyramid),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::TextureView(&self.no_behind),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: probe_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 12,
+                            resource: gtao_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 13,
+                            resource: environment_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 14,
+                            resource: self.area_light_table.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 15,
+                            resource: ssr_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 16,
+                            resource: ssgi_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 17,
+                            resource: fog_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: fibre_target.layers.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 18,
+                            resource: ranges_buffer.as_entire_binding(),
+                        },
+                    ];
+                    if !self.range_slot {
+                        entries.pop();
+                    }
+                    entries
+                },
             });
             encoder.clear_buffer(&fibre_target.layers, 0, None);
             let depth_attachment = |load| {
