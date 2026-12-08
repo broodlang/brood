@@ -99,6 +99,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         probes: None,
         environment: None,
         exposure: 1.0,
+        tone: crate::host::gui::mesh::Tone::AcesLuminance,
         physical_camera: None,
         auto_exposure: None,
         film_grain: None,

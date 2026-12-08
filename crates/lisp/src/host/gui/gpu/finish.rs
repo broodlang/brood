@@ -28,9 +28,6 @@ use crate::host::gui::mesh::{Bloom, LocalExposure};
 /// The scene picture the textured pipeline draws: premultiplied, sRGB-encoded, 8 bits.
 pub(super) const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// The Rec. 709 luminance weights ADR-830's curve maps.
-const LUMINANCE_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
-
 /// The finish pass's shader (with the local exposure's grid numbers before it,
 /// `finish_source`): a full-screen triangle, the scene's light read sample by sample.
 const FINISH_BODY: &str = r#"
@@ -52,7 +49,8 @@ struct Finish {
     // `:vignette`'s `:intensity` (0: none), `:lens-flare`'s `:intensity` (0: none), `:ghosts`
     // and `:halo`
     vignette_flare: vec4<f32>,
-    // the frame's number, the grain's seed; spare
+    // the frame's number, the grain's seed; the curve it is shown by (`:tone`, ADR-917:
+    // `mesh::Tone::number`, `tone.wgsl`'s `tone_by`); spare
     frame: vec4<f32>,
 };
 @group(0) @binding(3) var<uniform> finish: Finish;
@@ -79,25 +77,6 @@ const LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 fn vs_full(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
     return vec4<f32>(corner * 2.0 - vec2<f32>(1.0), 0.0, 1.0);
-}
-
-fn aces_fit(x: vec3<f32>) -> vec3<f32> {
-    return (x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14));
-}
-
-// ADR-830: Narkowicz's ACES fit on the luminance alone, the colour scaled with it so its hue and
-// its chroma are the scene's, and moved toward white only past the display's top; of light
-// already exposed (ADR-859), to linear display light 0 … 1
-fn tone(exposed_given: vec3<f32>) -> vec3<f32> {
-    let exposed = max(exposed_given, vec3<f32>(0.0));
-    let luminance = dot(exposed, LUMINANCE_WEIGHTS);
-    let mapped_luminance = aces_fit(vec3<f32>(luminance)).x;
-    var mapped = exposed * (mapped_luminance / max(luminance, 1e-6));
-    let peak = max(mapped.r, max(mapped.g, mapped.b));
-    if (peak > 1.0) {
-        mapped = mix(mapped, vec3<f32>(mapped_luminance), clamp((peak - 1.0) / max(peak - mapped_luminance, 1e-6), 0.0, 1.0));
-    }
-    return clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
@@ -397,7 +376,7 @@ fn finished(at: vec4<f32>) -> vec4<f32> {
             if (finish.flags.x > 0.5) {
                 surface = surface * local_gain(uv, surface, adapted_level);
             }
-            shown = shown + tone(surface) * here.a;
+            shown = shown + tone_by(surface, u32(finish.frame.y)) * here.a;
             covered = covered + here.a;
         }
     }
@@ -459,39 +438,26 @@ pub(super) fn finish_source() -> String {
     use super::local_exposure::{GRID_DEPTH, GRID_HEIGHT, GRID_WIDTH};
     format!(
         "{}const LOCAL_GRID: vec3<i32> = vec3<i32>({GRID_WIDTH}, {GRID_HEIGHT}, {GRID_DEPTH});\n\
-         const MIDDLE_LEVEL: f32 = {:?};\n{FINISH_BODY}",
+         const MIDDLE_LEVEL: f32 = {:?};\n{FINISH_BODY}{TONE_SRC}",
         super::local_exposure::grid_constants(),
         0.18f32.log2()
     )
 }
 
-/// ADR-830's curve, as `FINISH_BODY`'s `tone`: light already exposed to linear display light.
-/// The CPU's one copy is `mesh::display_tone`, which the path tracer tones by (ADR-886).
+/// The curves (ADR-917), as the finish pass and the colour pass have them: `tone.wgsl`.
+pub(super) const TONE_SRC: &str = include_str!("tone.wgsl");
+
+/// The finish pass's `tone_by`: light already exposed to linear display light by `tone`. The
+/// CPU's one copy is `mesh::display_tone`, which the path tracer tones by (ADR-886).
 #[cfg(test)]
-pub(super) fn tone(exposed: [f32; 3]) -> [f32; 3] {
-    crate::host::gui::mesh::display_tone(exposed)
+pub(super) fn tone(exposed: [f32; 3], tone: crate::host::gui::mesh::Tone) -> [f32; 3] {
+    crate::host::gui::mesh::display_tone(exposed, tone)
 }
 
-fn luminance(color: [f32; 3]) -> f32 {
-    color[0] * LUMINANCE_WEIGHTS[0]
-        + color[1] * LUMINANCE_WEIGHTS[1]
-        + color[2] * LUMINANCE_WEIGHTS[2]
-}
-
-/// The light `tone` shows as `displayed` (linear display light, each channel 0 … 1): the curve's
-/// luminance inverted (the fit's quadratic), the colour scaled with it. Exact, since a displayed
-/// colour's peak is at most 1, where the curve never moves a colour toward white. `MESH_SRC`'s
-/// `untone` is the same.
-pub(super) fn untone(displayed: [f32; 3]) -> [f32; 3] {
-    let shown = displayed.map(|channel| channel.clamp(0.0, 1.0));
-    let wanted = luminance(shown);
-    if wanted <= 1e-6 {
-        // (the fit's slope at black: 0.03 / 0.14)
-        return shown.map(|channel| channel * (0.14 / 0.03));
-    }
-    let (a, b, c) = (2.51 - 2.43 * wanted, 0.03 - 0.59 * wanted, -0.14 * wanted);
-    let exposed = (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
-    shown.map(|channel| channel * (exposed / wanted))
+/// The light `tone` shows as `displayed` (`mesh::display_untone`; the colour pass's `untone_by`
+/// is the same).
+pub(super) fn untone(displayed: [f32; 3], tone: crate::host::gui::mesh::Tone) -> [f32; 3] {
+    crate::host::gui::mesh::display_untone(displayed, tone)
 }
 
 /// An sRGB-encoded channel (0 … 1) as linear light.
@@ -504,12 +470,15 @@ fn decode(channel: f64) -> f64 {
 }
 
 /// A scene's `:background` (sRGB-encoded, straight alpha) as the light its target is cleared to:
-/// premultiplied, the light the finish pass shows as that colour.
-pub(super) fn background_light(background: [f32; 4]) -> wgpu::Color {
+/// premultiplied, the light the finish pass shows as that colour by its curve `tone`.
+pub(super) fn background_light(
+    background: [f32; 4],
+    tone: crate::host::gui::mesh::Tone,
+) -> wgpu::Color {
     let opacity = background[3].clamp(0.0, 1.0);
     let displayed =
         [0, 1, 2].map(|channel| decode(f64::from(background[channel].clamp(0.0, 1.0))) as f32);
-    let light = untone(displayed);
+    let light = untone(displayed, tone);
     wgpu::Color {
         r: f64::from(light[0] * opacity),
         g: f64::from(light[1] * opacity),
@@ -538,7 +507,8 @@ pub(super) fn uniform_bytes(local: [f32; 4], flags: [f32; 4], lens: [f32; 12]) -
 /// A scene's lens and film in the finish uniform (ADR-906, `Finish`'s last three vec4s):
 /// `:film-grain`'s intensity, response and size and `:chromatic-aberration`'s intensity;
 /// `:vignette`'s intensity and `:lens-flare`'s intensity, ghosts and halo; the frame's number
-/// (the grain's seed, held under 2²⁴ so the float keeps it whole). Zeros for what it does not have.
+/// (the grain's seed, held under 2²⁴ so the float keeps it whole) and the curve it is shown by
+/// (`:tone`, ADR-917, `mesh::Tone::number`). Zeros for what it does not have.
 pub(super) fn lens_words(scene: &crate::host::gui::mesh::Scene, frame: u32) -> [f32; 12] {
     let grain = scene.film_grain;
     let flare = scene.lens_flare;
@@ -554,7 +524,8 @@ pub(super) fn lens_words(scene: &crate::host::gui::mesh::Scene, frame: u32) -> [
         flare.map_or(0.0, |flare| flare.ghosts as f32),
         flare.map_or(0.0, |flare| flare.halo),
         (frame % (1 << 24)) as f32,
-        0.0,
+        // the curve it is shown by (ADR-917)
+        scene.tone.number() as f32,
         0.0,
         0.0,
     ]

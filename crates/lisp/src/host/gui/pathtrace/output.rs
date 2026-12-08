@@ -1,21 +1,21 @@
 //! A render's pictures (ADR-886): its linear light as a float file, OpenEXR (uncompressed,
 //! scanline, 32-bit float RGBA) or PFM (RGB), and as the painters show it, through the GPU
-//! painter's exposure and tone curve (ADR-830, [`display_tone`]) with the scene's background
+//! painter's exposure and tone curve (ADR-917, [`display_tone`]) with the scene's background
 //! behind what nothing covers, as straight-alpha sRGB bytes for a PNG.
 
 use super::Picture;
-use crate::host::gui::mesh::{display_tone, linear_to_srgb};
+use crate::host::gui::mesh::{Tone, display_tone, linear_to_srgb};
 use std::io::Write;
 
 /// The picture as straight-alpha sRGB RGBA bytes: each pixel's light over its coverage exposed
-/// by `exposure` and toned, laid over `background` (linear display light and its alpha) by the
+/// by `exposure` and toned by `tone`, laid over `background` (linear display light and its alpha) by the
 /// share of its samples that met nothing.
-pub fn toned_rgba(picture: &Picture, exposure: f32, background: [f32; 4]) -> Vec<u8> {
+pub fn toned_rgba(picture: &Picture, exposure: f32, tone: Tone, background: [f32; 4]) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(picture.width as usize * picture.height as usize * 4);
     for (light, coverage) in picture.light.iter().zip(&picture.coverage) {
         let coverage = coverage.clamp(0.0, 1.0);
         let surface = if coverage > 0.0 {
-            display_tone(light.map(|channel| channel / coverage * exposure))
+            display_tone(light.map(|channel| channel / coverage * exposure), tone)
         } else {
             [0.0; 3]
         };

@@ -68,6 +68,7 @@ fn scene() -> Scene {
         probes: None,
         environment: None,
         exposure: 1.0,
+        tone: crate::host::gui::mesh::Tone::AcesLuminance,
         physical_camera: None,
         auto_exposure: None,
         film_grain: None,
@@ -570,7 +571,7 @@ fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
         ]
     };
     // its grey (a linear colour) as light, toned and encoded
-    let toned = crate::host::gui::mesh::display_tone([0.3 * scene.light_exposure(); 3]);
+    let toned = crate::host::gui::mesh::display_tone([0.3 * scene.light_exposure(); 3], scene.tone);
     let expected = (crate::host::gui::mesh::linear_to_srgb(toned[0]) * 255.0).round() as i32;
     let adapters = hardware_adapters();
     if adapters.is_empty() {
@@ -622,6 +623,88 @@ fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
             failures.push(format!(
                 "{name}: the distant plane showed over the floor: {floored:?}"
             ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn every_curve_draws_her_lit_cheek_on_the_gpu_as_the_cpu_tones_it() {
+    // ADR-917: an unlit card of her lit cheek's light (the brightest twentieth of Amy's skin
+    // under a hard side light, path traced: red 1.59, green 1.03, blue 0.74 at exposure 1; the
+    // card's colour times the scene's exposure) seen from above, each `:tone` in turn: the finish
+    // pass draws it as `mesh::display_tone` has it, to 2 of 255; ADR-830's clips its red, AgX and
+    // PBR Neutral keep it under the top
+    use crate::host::gui::mesh::{Tone, display_tone, linear_to_srgb};
+    let side = 128u32;
+    let card = Arc::new(square(1.0, 4.0));
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.view_proj = [
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    scene.exposure = 3.0;
+    let cheek = [1.589f32, 1.031, 0.744];
+    let colour = cheek.map(|channel| channel / 3.0);
+    scene.draws = vec![Draw {
+        loose: None,
+        mesh: 1,
+        model: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material: Material {
+            unlit: true,
+            cast_shadow: false,
+            double_sided: true,
+            color: [colour[0], colour[1], colour[2], 1.0],
+            ..Material::default()
+        },
+    }];
+    let expected = |tone: Tone| {
+        display_tone(colour.map(|channel| channel * scene.light_exposure()), tone)
+            .map(|channel| (linear_to_srgb(channel) * 255.0).round() as i32)
+    };
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &card);
+        for (tone_name, tone) in Tone::ALL {
+            let mut seen = scene.clone();
+            seen.tone = tone;
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(seen))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            let pixels = gpu.read_pixels();
+            let at = (64 * side + 64) as usize * 3;
+            let drawn = [0, 1, 2].map(|channel| i32::from(pixels[at + channel]));
+            let wanted = expected(tone);
+            eprintln!("{name} :{tone_name}: drawn {drawn:?}, the CPU's {wanted:?}");
+            if (0..3).any(|channel| (drawn[channel] - wanted[channel]).abs() > 2) {
+                failures.push(format!(
+                    "{name} :{tone_name}: drawn {drawn:?}, the CPU tones it {wanted:?}"
+                ));
+            }
+            let clipped = drawn[0] >= 254;
+            if clipped != (tone == Tone::AcesLuminance) {
+                failures.push(format!(
+                    "{name} :{tone_name}: its red {} (clipped: {clipped})",
+                    drawn[0]
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

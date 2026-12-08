@@ -1026,6 +1026,7 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
 );
 
 pub(super) const MESH_SRC: &str = concat!(
+    include_str!("tone.wgsl"),
     r#"
 struct Light {
     position: vec4<f32>,        // xyz, range (0: no window)
@@ -1065,7 +1066,8 @@ struct SceneU {
     probe_reach_high: vec4<f32>, // … and its high one
     // an accumulated still's round (ADR-869, `scenes::still_round`): x k; y (an f32's bits) the
     // offset the soft shadows' per-pixel noise is read at, 0 at k 0; z 1 when its skin's light
-    // scatters across the screen (`:subsurface`, ADR-870)
+    // scatters across the screen (`:subsurface`, ADR-870); w the curve the picture is shown by
+    // (`:tone`, ADR-917, `mesh::Tone::number`: `untone`)
     still: vec4<u32>,
     // the ground-truth occlusion and the contact shadows (ADR-885): x how much of the occlusion
     // `gtao.rs` finds is kept (`:gtao`'s strength; 0: none, the taps of `:ambient-occlusion` if
@@ -5345,21 +5347,12 @@ fn screen_scattered() -> bool {
     return scene.still.z == 1u && draw.flags.x == 0u && draw.skin.x > 0.0;
 }
 
-// ADR-859: the light the finish pass's curve (ADR-830, `finish.rs`) shows as `displayed` (linear
-// display light, each channel 0 … 1): what a colour given as displayed (a `:show` picture, the
-// hair trial's flat colour) is drawn into the light as. The fit's quadratic solved for the
-// luminance, the colour scaled with it; exact, as a displayed colour's peak is at most 1, where
-// the curve never moves it toward white (`finish::untone` is the same)
+// ADR-859: the light the finish pass's curve shows as `displayed` (linear display light, each
+// channel 0 … 1): what a colour given as displayed (a `:show` picture, the hair trial's flat
+// colour) is drawn into the light as. By the scene's own curve (`:tone`, ADR-917,
+// `scene.still.w`; `tone.wgsl`'s `untone_by`, `finish::untone` the same)
 fn untone(displayed: vec3<f32>) -> vec3<f32> {
-    let shown = clamp(displayed, vec3<f32>(0.0), vec3<f32>(1.0));
-    let wanted = dot(shown, LUMINANCE_WEIGHTS);
-    if (wanted <= 1e-6) {
-        return shown * (0.14 / 0.03);
-    }
-    let a = 2.51 - 2.43 * wanted;
-    let b = 0.03 - 0.59 * wanted;
-    let c = -0.14 * wanted;
-    return shown * ((-b + sqrt(b * b - 4.0 * a * c)) / (2.0 * a) / wanted);
+    return untone_by(displayed, scene.still.w);
 }
 
 // the samples a `:hair` or `:strands` fragment covers (each a step of

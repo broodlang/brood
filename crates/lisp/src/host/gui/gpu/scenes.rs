@@ -4806,7 +4806,7 @@ impl MeshGpu {
                     .any(|draw| draw.see_through && !draw.fibres);
             let scene_group = scene_group_over(&self.no_behind);
             // (the background is a displayed colour: the light the finish pass shows as it)
-            let clear = super::finish::background_light(scene.background);
+            let clear = super::finish::background_light(scene.background, scene.tone);
             let colour_stamps = self
                 .timer
                 .as_mut()
@@ -5980,6 +5980,7 @@ pub(super) fn bare_scene() -> Scene {
         probes: None,
         environment: None,
         exposure: 1.0,
+        tone: crate::host::gui::mesh::Tone::AcesLuminance,
         physical_camera: None,
         auto_exposure: None,
         film_grain: None,
@@ -6275,8 +6276,14 @@ fn scene_words(
         None => words.extend_from_slice(&[0; 20]),
     }
     // a still's round (ADR-869): k, and the turn it gives the soft shadows' taps
-    // (and whether its skin's light scatters across the screen, ADR-870)
-    words.extend_from_slice(&[round, turn.to_bits(), u32::from(scene.subsurface), 0]);
+    // (and whether its skin's light scatters across the screen, ADR-870; the curve the picture is
+    // shown by, ADR-917, which `untone` inverts)
+    words.extend_from_slice(&[
+        round,
+        turn.to_bits(),
+        u32::from(scene.subsurface),
+        scene.tone.number(),
+    ]);
     // the ground-truth occlusion and the contact shadows (ADR-885), each only with the camera's
     // depth view they read: `:gtao`'s strength (0: none); how far the contact marches look
     // (`:contact-shadows`' reach, else `:ambient-occlusion`'s 3 cm as before, else 0: none); and

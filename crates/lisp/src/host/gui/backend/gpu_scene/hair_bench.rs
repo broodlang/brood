@@ -489,7 +489,10 @@ pub(super) fn traced(scene: &Scene, head: &Arc<Mesh>, hair: &Arc<Mesh>, samples:
         .flat_map(|(light, coverage)| {
             let coverage = coverage.clamp(0.0, 1.0);
             let shown = if coverage > 0.0 {
-                display_tone(light.map(|channel| channel / coverage * scene.exposure))
+                display_tone(
+                    light.map(|channel| channel / coverage * scene.exposure),
+                    scene.tone,
+                )
             } else {
                 [0.0; 3]
             };
