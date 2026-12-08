@@ -483,6 +483,7 @@ impl GpuWindow {
             queue,
             config,
             configured: (w, h),
+            in_flight: None,
             retry: false,
             timeouts: 0,
             viewport_buffer,

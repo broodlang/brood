@@ -224,6 +224,11 @@ pub struct GpuWindow {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     configured: (u32, u32),
+    /// An offscreen target's last frame on the queue (ADR-922): the next waits for it before it
+    /// is submitted, as a window's swapchain (`desired_maximum_frame_latency` 1) holds the loop
+    /// to the card. Without it a headless loop handed the card a frame a tick however long each
+    /// took, the queue grew, and the scene timer's read-backs came back for one frame in forty.
+    in_flight: Option<wgpu::SubmissionIndex>,
     /// The last paint was skipped because the swapchain had no image in time (`Timeout`),
     /// not because the window is hidden: the frame is still owed, so the window asks for
     /// another paint ([`GpuWindow::take_retry`]). An occluded window owes nothing.
@@ -918,7 +923,17 @@ impl GpuWindow {
                 &fb.batches,
             ),
         };
-        self.queue.submit(std::iter::once(encoder.finish()));
+        // (offscreen, one frame on the card at a time, as a window's swapchain allows, ADR-922)
+        if let (Target::Offscreen { .. }, Some(before)) = (&self.target, self.in_flight.take()) {
+            let _ = self.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(before),
+                timeout: None,
+            });
+        }
+        let submitted = self.queue.submit(std::iter::once(encoder.finish()));
+        if matches!(self.target, Target::Offscreen { .. }) {
+            self.in_flight = Some(submitted);
+        }
         let t_submit = std::time::Instant::now();
         // the scene timestamps and read-backs this frame wrote: read at a later frame
         if let Some(scenes) = self.scenes.as_mut() {
