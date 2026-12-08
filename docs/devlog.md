@@ -4341,3 +4341,13 @@ joints, u32 indices) matches `gui/skin-centres` byte for byte and is red with th
 broken; the no-library path is held under `B3D_NATIVE=0`. `gui/skin-centres` stays until
 womanblend calls b3d's. Ran: b3d's gltf, cords and native tests, its kernel tests. Not run:
 brood's suites (nothing in brood changed but docs), womanblend.
+
+2026-12-08. **b3d green again, and `make smoke-b3d`.** b3d's suite had failed since a doc example
+of `b3d-hair/with-wind` still called `get-in` (ADR-506's rename), `nest check` warned three times,
+and under `B3D_NATIVE=0` "a bust's keep-off reaches her skin down her back" held the fitted
+keep-off's 3 mm bound, which only the library fits (its `a591532` keeps the old spheres without
+it, by design): held now where the library fitted it, red with `body-keep-off` disabled and the
+library loaded. b3d `9818663`: 373 of 373 with the library and without. `scripts/smoke-b3d.sh`
+(`make smoke-b3d`, in `green-all`) builds b3d's kernels and runs `nest check` and the suite both
+ways against this tree's `nest`: all four gates green (~2.5 min). Not yet in CI: b3d is private,
+and a job needs a credential to check it out.

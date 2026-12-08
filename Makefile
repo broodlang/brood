@@ -122,7 +122,7 @@ SYMBOLS_DIR := target/$(TARGET_SUBDIR)release-symbols
 	ci-wait enable-perf-check ensure-nextest fmt fuzz gcstress gcstress-all green green-all help hooks install \
 	install-features \
 	latency-gate loom miri mutants perf-brood perf-symbols prepush quickbench release release-brood repl \
-	rr-hunt runtime-soak shuttle smoke-bedit stress suite test test-both test-contracts test-eager test-file test-light tier-audit tsan \
+	rr-hunt runtime-soak shuttle smoke-b3d smoke-bedit stress suite test test-both test-contracts test-eager test-file test-light tier-audit tsan \
 	uninstall wasm-test
 
 help: ## Show this help
@@ -356,7 +356,7 @@ green: ## Answer one question honestly: is this tree green? (completed CI runs +
 ci-wait: ## Wait for CI's verdict on REF (default HEAD) — through cancellations, counting a later run that contains it — and name what failed
 	@./scripts/ci-wait.sh $(REF)
 
-green-all: check-examples check-stress check-imaged smoke-bedit tier-audit wasm-test test-contracts gcstress-all latency-gate ## `make green` plus clippy (CI's flags), the two slow .blsp corpus gates, the bedit smoke, the tier audit, the wasm behavioural suite, the suite with contracts armed, every test file under GC stress, and the latency gate
+green-all: check-examples check-stress check-imaged smoke-bedit smoke-b3d tier-audit wasm-test test-contracts gcstress-all latency-gate ## `make green` plus clippy (CI's flags), the two slow .blsp corpus gates, the bedit and b3d smokes, the tier audit, the wasm behavioural suite, the suite with contracts armed, every test file under GC stress, and the latency gate
 	@./scripts/green.sh --clippy
 	@echo "green-all: clippy, the .blsp gates, the bedit smoke, the tier audit, the wasm suite, the armed-contract suite, the whole-suite GC stress and the latency gate passed too. Still not run: make test, breakage, tree-walker differential."
 
@@ -372,6 +372,12 @@ wasm-test: ## Run the wasm32 cooperative scheduler BEHAVIOURALLY (build + wasm-b
 	# Needs: rustup target add wasm32-unknown-unknown; cargo install wasm-bindgen-cli
 	# --version <the pin in crates/playground/Cargo.toml>; node.
 	@./scripts/wasm-suite.sh
+
+smoke-b3d: ## Run b3d's gates (its kernels built, nest check, nest test with the library and under B3D_NATIVE=0) against THIS tree's nest
+	# b3d holds the 3D kernels moved out of the runtime, called through native/call; it has no CI.
+	# Uses ../b3d (or B3D_DIR) and the NEWEST nest under target/ (or NEST=...); a missing
+	# checkout is a note, not a failure.
+	@./scripts/smoke-b3d.sh $(ARGS)
 
 smoke-bedit: ## Run bedit's gates (nest check, --check-boot, nest test) against THIS tree's nest — the downstream smoke CI's `downstream-bedit` job runs
 	# bedit is where a brood regression surfaces first. Uses ../bedit (or BEDIT_DIR) and the
