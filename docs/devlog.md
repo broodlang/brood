@@ -4392,3 +4392,10 @@ womanblend's gate passed on whkbus (GPU), its landed-check here red only on the 
 bound by their pixels: 1024 maps, a texel half a millimetre at her head against strands drawn 3 mm
 wide. At 512 her face view's shadow passes 8.7-10.6 → 5.6 ms, the room's unchanged; pixels within
 24/255 (mean under 0.6), no edge softened. A test holds the shader's copy of the side to Rust's.
+
+2026-12-08. **A light that gives a point nothing is not looked for (ADR-928).** An ablation at
+1920 × 1080 found `:contact-shadows` most of the room's and the café's colour pass; the march and
+the shadow map were read for every light at every pixel, also for lights past their reach and
+behind plain surfaces, whose terms are then zero. `shade` skips them first. Room 35 → 30 ms on
+the GPU, café 73 → 55, the same stills within 1/255. Ran: 131 GPU, shader and light tests, fmt,
+`make check-desktop`. Not run: the suites (CI).
