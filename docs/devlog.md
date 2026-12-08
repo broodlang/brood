@@ -4435,3 +4435,10 @@ per-strand and per-vertex functions are left unsigned. The test is red for `ever
 removed. Also b3d: every file through `nest format` (`a5a4977`, 76 files, the suite and its 247
 documented names unchanged), and womanblend's copy advanced onto it. Ran: the checker tests,
 `make prepush`, `make check-desktop`.
+
+2026-12-09. **A strand is drawn as a curve through its points (ADR-931).** A `:fibres` strand
+mesh's segments are cut by how far the strand turns at their ends (1 … 4 pieces) and drawn as the
+Catmull-Rom curve through its kept points, where a segment is over 8 pixels on screen; tangents
+kept by the pass that already reads each point. Her wave crests no longer corners. Amy's hair at
+1920 × 1080: fibres +0.6 … +2.1 ms on the GPU. Ran: the strand and fibre tests (33), fmt, `make
+check-desktop`. Not run: the suites (CI).

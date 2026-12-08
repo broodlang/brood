@@ -953,6 +953,26 @@ fn a_skins_soft_shadow_settings_are_one_word_of_the_uniform() {
     ));
 }
 
+// ADR-931: a kept strand point is five vec4 in the shader and as the posed buffer's room is
+// counted; the curve's vertex stage reads no vertex of the mesh, only its segment's two points
+#[test]
+fn a_kept_strand_point_is_as_many_words_in_the_shader_as_its_room_counts() {
+    assert!(MESH_SRC.contains("const KEPT_STRAND_VEC4S: u32 = 5u;"));
+    assert!(
+        MESH_SRC.contains("bitcast<f32>(pack2x16unorm(vec2<f32>(input.uv.y, input.curvature)))")
+    );
+    let curve = MESH_SRC
+        .split("fn vs_fibre_curve(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("vs_fibre_curve");
+    assert!(!curve.contains("vertex_at(") && !curve.contains("input."));
+    assert!(
+        !curve.contains("KEPT_STRAND_VEC4S * 2u") && !curve.contains("first - KEPT_STRAND_VEC4S")
+    );
+    assert!(MESH_SRC.contains("    strand_curve_tangent(at);"));
+}
+
 #[test]
 fn the_mesh_shader_without_the_shadow_ranges_slot_validates() {
     assert_eq!(MESH_SRC.matches(SHADOW_RANGE_BINDING).count(), 1);
