@@ -456,11 +456,12 @@ fn the_ssgi_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
     }
     // the light found is added to the ambient's diffuse before the skin's scattered light is
     // taken from it, and its occlusion replaces the screen-space one there, never multiplies it
+    // (`lit_base` is the surface's own colour, a fibre's its melanins' since ADR-914)
     let replaced = MESH_SRC
         .find("ambient_left = mapped * open;")
         .expect("the ambient left by the gather's own occlusion");
     let added = MESH_SRC
-        .find("var out = base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);")
+        .find("var out = lit_base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);")
         .expect("the light found added to the ambient's");
     let scattered = MESH_SRC
         .find("scattering = out;")
