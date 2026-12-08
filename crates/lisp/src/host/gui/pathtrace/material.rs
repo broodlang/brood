@@ -499,7 +499,21 @@ pub fn scatter(
         HitKind::Segment(index, segment_hit) => {
             let segment = &prepared.segments[index as usize];
             let info = prepared.segment_info[index as usize];
-            let axis = segment.points[1] - segment.points[0];
+            // (+x toward the root, ADR-913: pbrt's scale tilt leans R toward +x by 2α, and the
+            // cuticle's scales, lying toward the tip, lean it toward the root. Taken as the
+            // segment's points came, R leaned to whichever end the mesh's winding listed first;
+            // turned, so is the place across the width, which the frame's +y measures)
+            let toward_root = info.root_share[1] >= info.root_share[0];
+            let axis = if toward_root {
+                segment.points[1] - segment.points[0]
+            } else {
+                segment.points[0] - segment.points[1]
+            };
+            let across = if toward_root {
+                segment_hit.across
+            } else {
+                -segment_hit.across
+            };
             let frame = super::geometry::fibre_frame(axis, direction);
             let point = origin + direction * segment_hit.distance;
             let root_share =
@@ -516,7 +530,7 @@ pub fn scatter(
                 shading,
                 Scattering::Fibre(Box::new(FibreBsdf {
                     frame,
-                    bsdf: HairBsdf::new(segment_hit.across, absorption, roughness, tilt),
+                    bsdf: HairBsdf::new(across, absorption, roughness, tilt),
                 })),
             )
         }
