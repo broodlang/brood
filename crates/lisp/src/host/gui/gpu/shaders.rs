@@ -1458,33 +1458,47 @@ fn cs_contact_depth(@builtin(global_invocation_id) id: vec3<u32>) {
 // `vs_shadow` in place of `clamped_strand`: that test, a vertex against every capsule (126 on a
 // head of hair), ran in each pass the strands are drawn in, the fibres' layer parts, their front
 // pass and every shadow view's two hair passes
-// (only the leading `deform.w` of its vertices in the order its indices first use them, which a
-// mesh without skin pairs holds in their words 36 (`deform.z` 1): at a distance a strand draw's
-// passes draw a leading share of its strands, ADR-881, and only their vertices are kept)
+// Every strand draw's points are posed ONCE a frame here (ADR-923), not in each pass that draws
+// them: a strand vertex was posed, and posed again at last frame's palette for its motion, in
+// each of the fibres' two geometry passes, and once more in each shadow view's two hair passes.
+// Each point (`deform.z` bit 2: the mesh's two vertices a point, b3d's strand mesh, kept once for
+// both; else each vertex) writes four vec4 from `draw.deform.y × POSED_STRIDE`: its centre with
+// its baked self-shadow's first word, its direction, how far it moved since last frame, and the
+// self-shadow's direction turned as it is. Only the leading `deform.w` of them in the order its
+// indices first use them (`deform.z` bit 1: the order in the mesh's words 36, which a mesh with no
+// skin pairs leaves free): at a distance a strand draw's passes draw a leading share of its
+// strands (ADR-881), and only their points are posed.
+const KEPT_STRAND_VEC4S: u32 = 4u;
+
+fn kept_strand_at(index: u32) -> u32 {
+    let point = select(index, index / 2u, (draw.deform.z & 2u) != 0u);
+    return draw.deform.y * POSED_STRIDE + point * KEPT_STRAND_VEC4S;
+}
+
 @compute @workgroup_size(64)
 fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= draw.deform.w) {
         return;
     }
-    let vertex = select(id.x, u32(mesh_vertices[id.x * 43u + 36u]), draw.deform.z == 1u);
+    let point = select(id.x, u32(mesh_vertices[id.x * 43u + 36u]), (draw.deform.z & 1u) != 0u);
+    let vertex = select(point, point * 2u, (draw.deform.z & 2u) != 0u);
     let input = vertex_at(vertex);
     let posed = pose(input);
     let world = (posed.matrix * vec4<f32>(posed.position, 1.0)).xyz;
     let clamped = clamped_strand(world, safe_normalize((posed.matrix * vec4<f32>(posed.normal, 0.0)).xyz));
-    let at = draw.deform.y * POSED_STRIDE + vertex * 2u;
-    posed_out[at] = vec4<f32>(clamped.centre, 1.0);
+    var moved = vec3<f32>(0.0);
+    if (draw.previous.x != 0u) {
+        let before = pose_previous(input);
+        moved = (before.matrix * vec4<f32>(before.position, 1.0)).xyz - world;
+    }
+    let at = kept_strand_at(vertex);
+    posed_out[at] = vec4<f32>(clamped.centre, input.tangent.x);
     posed_out[at + 1u] = vec4<f32>(clamped.direction, 0.0);
+    posed_out[at + 2u] = vec4<f32>(moved, 0.0);
+    posed_out[at + 3u] = vec4<f32>((posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz, 0.0);
 }
 
-// a strand vertex's point and direction as kept off and clamped: once a frame by
-// `cs_strand_kept` (ADR-921) when its draw has them there, else here
-fn strand_kept(input: VertexIn, world: vec3<f32>, direction: vec3<f32>) -> ClampedStrand {
-    if (draw.deform.x == 2u) {
-        let at = draw.deform.y * POSED_STRIDE + input.index * 2u;
-        return ClampedStrand(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz);
-    }
-    return clamped_strand(world, direction);
-}
+
 
 // a pressed mesh's squeezed skin relaxed (ADR-822), from two buffers (the contact group may hold
 // only eight storage buffers): its indices (the point and vertex counts, each vertex's point, each
@@ -2460,6 +2474,36 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         }
         return pressed;
     }
+    // a kept strand (ADR-923): its point as `cs_strand_kept` posed and kept it this frame, nothing
+    // posed here
+    if (draw.deform.x == 2u) {
+        let at = kept_strand_at(input.index);
+        let centre = posed_vertices[at];
+        let direction = posed_vertices[at + 1u].xyz;
+        let ribbon = strand_vertex(centre.xyz, direction, input.uv, draw.strand.xy);
+        var kept: VertexOut;
+        kept.clip = scene.view_proj * vec4<f32>(ribbon.world, 1.0);
+        kept.world = ribbon.world;
+        kept.normal = ribbon.normal;
+        kept.uv = input.uv;
+        kept.uv2 = input.uv2;
+        kept.made = input.position;
+        kept.uv_span = input.uv_span;
+        kept.tangent = vec4<f32>(direction, ribbon.coverage);
+        kept.curvature = input.curvature;
+        kept.eye_centre = vec4<f32>(0.0);
+        kept.eye_axis = vec3<f32>(0.0);
+        kept.eye_up = vec3<f32>(0.0);
+        kept.strand_px = ribbon.pixels;
+        kept.visibility = vec4<f32>(0.0);
+        if ((draw.flags.y & 524288u) != 0u) {
+            kept.visibility = vec4<f32>(centre.w, posed_vertices[at + 3u].xyz);
+        }
+        if (draw.previous.x != 0u) {
+            kept.previous_clip = scene.previous_view_proj * vec4<f32>(ribbon.world + posed_vertices[at + 2u].xyz, 1.0);
+        }
+        return kept;
+    }
     let posed = pose(input);
     let world = posed.matrix * vec4<f32>(posed.position, 1.0);
     var out: VertexOut;
@@ -2500,7 +2544,8 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
     if (draw.flags.x == 5u) {
         // a ribbon turned to face the camera: its tangent the strand's direction (the mesh's
         // normal), its fourth the coverage
-        let clamped = strand_kept(input, world.xyz, safe_normalize(out.normal));
+        // (a strand draw not kept by `cs_strand_kept`: a pressed one, ADR-923)
+        let clamped = clamped_strand(world.xyz, safe_normalize(out.normal));
         let direction = clamped.direction;
         let ribbon = strand_vertex(clamped.centre, direction, input.uv, draw.strand.xy);
         out.clip = scene.view_proj * vec4<f32>(ribbon.world, 1.0);
@@ -6223,10 +6268,10 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
         pressed.view = view_index;
         return pressed;
     }
-    // a kept strand (ADR-921): its point and direction as `cs_strand_kept` kept them this frame,
-    // nothing posed here (a `:fibres` strand standing for `clamp_info.z` of them, as below)
+    // a kept strand (ADR-921, ADR-923): its point and direction as `cs_strand_kept` kept them this
+    // frame, nothing posed here (a `:fibres` strand standing for `clamp_info.z` of them, as below)
     if (draw.deform.x == 2u) {
-        let at = draw.deform.y * POSED_STRIDE + input.index * 2u;
+        let at = kept_strand_at(input.index);
         let world = strand_vertex(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, input.uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
         var kept: ShadowOut;
         kept.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);

@@ -19,26 +19,46 @@ pub(super) const VERTEX_FLOATS: usize = 43;
 /// A posed vertex in a scene's posed buffer: five vec4 (place, normal, tangent as the contact
 /// passes leave them; place and normal as skinned, ADR-846), `POSED_STRIDE` in `MESH_SRC`.
 pub(super) const POSED_BYTES: u64 = 80;
-/// A kept strand vertex's words in the posed buffer (ADR-921): its centre and its direction, two
-/// vec4, in a range of whole posed vertices' room (`kept_strand_room`).
-const KEPT_STRAND_BYTES: u64 = 32;
+/// A kept strand point's words in the posed buffer (ADR-921, ADR-923): its centre (and its baked
+/// self-shadow's first word), its direction, how far it moved since last frame and its
+/// self-shadow's direction, four vec4 (`KEPT_STRAND_VEC4S` in the shader), in a range of whole
+/// posed vertices' room (`kept_strand_room`).
+const KEPT_STRAND_BYTES: u64 = 64;
 
-/// How many posed vertices' room `vertex_count` kept strand vertices take (ADR-921).
-fn kept_strand_room(vertex_count: u32) -> u32 {
-    (u64::from(vertex_count) * KEPT_STRAND_BYTES).div_ceil(POSED_BYTES) as u32
+/// How many posed vertices' room `points` kept strand points take (ADR-921).
+fn kept_strand_room(points: u32) -> u32 {
+    (u64::from(points) * KEPT_STRAND_BYTES).div_ceil(POSED_BYTES) as u32
 }
 
-/// Whether a draw of `material` in `scene` has its strands' points kept once a frame by
-/// `cs_strand_kept` (ADR-921): a strand surface that is kept off the scene's `:keep-off` capsules
-/// (it says `:keep-off true` and the scene has some) or keeps to `:clamp-planes`. Every other
-/// draw's strands, with nothing to keep them off, are posed in the vertex stage as before.
-fn kept_strands(
-    scene: &crate::host::gui::mesh::Scene,
-    material: &crate::host::gui::mesh::Material,
-) -> bool {
-    material.surface == Surface::Strands
-        && material.eye_optics().is_none()
-        && ((material.keep_off && !scene.keep_off.is_empty()) || !material.clamp_planes.is_empty())
+/// Whether a draw of `material` has its strands' points posed and kept once a frame by
+/// `cs_strand_kept` (ADR-921, ADR-923): every strand surface (an eye's optics excepted), kept off
+/// the scene's `:keep-off` capsules and laid against its `:clamp-planes` there when it has them.
+fn kept_strands(material: &crate::host::gui::mesh::Material) -> bool {
+    material.surface == Surface::Strands && material.eye_optics().is_none()
+}
+
+/// Whether `mesh` is a strand mesh of two vertices a point (b3d's: both at the point, the same in
+/// every attribute but the side the shader spreads them to, `uv.x`), so `cs_strand_kept` poses
+/// each pair once (ADR-923): vertex `2k` and `2k + 1` alike.
+fn paired_points(mesh: &Mesh) -> bool {
+    let count = mesh.positions.len();
+    let same = |a: usize, b: usize| {
+        mesh.positions[a] == mesh.positions[b]
+            && mesh.normals.get(a) == mesh.normals.get(b)
+            && mesh.uvs.get(a).map(|uv| uv[1]) == mesh.uvs.get(b).map(|uv| uv[1])
+            && mesh.joints.get(a) == mesh.joints.get(b)
+            && mesh.weights.get(a) == mesh.weights.get(b)
+            && mesh.joints1.get(a) == mesh.joints1.get(b)
+            && mesh.weights1.get(a) == mesh.weights1.get(b)
+            && mesh.centres.get(a) == mesh.centres.get(b)
+            && mesh.loose_weight.get(a) == mesh.loose_weight.get(b)
+            && mesh.tangents.as_ref().map(|tangents| tangents[a])
+                == mesh.tangents.as_ref().map(|tangents| tangents[b])
+    };
+    count >= 2
+        && count.is_multiple_of(2)
+        && mesh.morphs.is_empty()
+        && (0..count / 2).all(|point| same(point * 2, point * 2 + 1))
 }
 
 /// A `:fibres` mesh casts its shadow from one strand in this many (its triangles ordered by each
@@ -129,6 +149,9 @@ pub(super) struct GpuMesh {
     /// whose passes draw a leading part of it (ADR-881, ADR-813) has only those vertices kept.
     /// Empty for a mesh with skin pairs (every vertex kept).
     reach: Vec<u32>,
+    /// Two vertices a point, alike but for their side (`paired_points`, ADR-923): its reach and
+    /// first-use order are of its points, and `cs_strand_kept` poses each point once.
+    paired: bool,
 }
 
 /// The steps of `GpuMesh::reach` (ADR-921).
@@ -136,8 +159,18 @@ const REACH_STEPS: usize = 256;
 
 /// `indices`' vertices in the order they are first used (those no index names after them), and
 /// that order's reach, as `GpuMesh::reach` holds it (ADR-921): entry `k` how many of the order's
-/// vertices the leading `(k + 1) / REACH_STEPS` of the indices use.
-fn first_use_order(indices: &[u32], vertex_count: usize) -> (Vec<u32>, Vec<u32>) {
+/// vertices the leading `(k + 1) / REACH_STEPS` of the indices use. With `paired`, of their points,
+/// two vertices a point (ADR-923).
+fn first_use_order(indices: &[u32], vertex_count: usize, paired: bool) -> (Vec<u32>, Vec<u32>) {
+    let (indices, vertex_count): (Vec<u32>, usize) = if paired {
+        (
+            indices.iter().map(|index| index / 2).collect(),
+            vertex_count / 2,
+        )
+    } else {
+        (indices.to_vec(), vertex_count)
+    };
+    let indices = indices.as_slice();
     let mut seen = vec![false; vertex_count];
     let mut order = Vec::with_capacity(vertex_count);
     let mut reach = Vec::with_capacity(REACH_STEPS);
@@ -164,7 +197,7 @@ fn first_use_order(indices: &[u32], vertex_count: usize) -> (Vec<u32>, Vec<u32>)
 /// shadows the leading `FIBRE_SHADOW_SHARE`th (ADR-813); every other strand draw is drawn whole.
 fn kept_strand_reach(mesh: &GpuMesh, fibres: bool, casts: bool, strand_share: f32) -> u32 {
     if !fibres || mesh.index_count == 0 || mesh.reach.is_empty() {
-        return mesh.vertex_count;
+        return kept_points(mesh);
     }
     let colour = if strand_share < 1.0 {
         ((mesh.index_count as f32 * strand_share).ceil() as u32).max(3) / 3 * 3
@@ -182,8 +215,18 @@ fn kept_strand_reach(mesh: &GpuMesh, fibres: bool, casts: bool, strand_share: f3
     mesh.reach
         .get(step.saturating_sub(1).min(REACH_STEPS - 1))
         .copied()
-        .unwrap_or(mesh.vertex_count)
-        .min(mesh.vertex_count)
+        .unwrap_or(kept_points(mesh))
+        .min(kept_points(mesh))
+}
+
+/// How many points `cs_strand_kept` keeps of `mesh` at most: its vertices, or half of them when
+/// they are two a point (ADR-923).
+fn kept_points(mesh: &GpuMesh) -> u32 {
+    if mesh.paired {
+        mesh.vertex_count / 2
+    } else {
+        mesh.vertex_count
+    }
 }
 
 /// What a pressed mesh brings to its scene's ring (ADR-822, ADR-852), built once at upload: its
@@ -2360,8 +2403,9 @@ impl MeshGpu {
         let count = mesh.positions.len();
         // (its vertices in the order its indices first use them, and that order's reach,
         // ADR-921; carried in the skin pairs' words, which a mesh without them leaves free)
+        let paired = paired_points(mesh);
         let (first_use, reach) = if mesh.skin_pairs.is_empty() {
-            first_use_order(&mesh.indices, count)
+            first_use_order(&mesh.indices, count, paired)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -2527,6 +2571,7 @@ impl MeshGpu {
                     .then_some(mesh.skin_vertex_count)
                     .flatten(),
                 reach,
+                paired,
             },
         );
     }
@@ -3187,16 +3232,18 @@ impl MeshGpu {
                     && crate::host::gui::mesh::pressed(draw);
                 // (a strand draw kept off the scene's capsules or laid against its planes: its
                 // points kept so once a frame by `cs_strand_kept`, ADR-921)
-                let kept_strands = !pressed && kept_strands(scene, material);
+                let kept_strands = !pressed && kept_strands(material);
                 let mut deform = if kept_strands {
                     let start = pressed_vertices;
-                    pressed_vertices += kept_strand_room(mesh.vertex_count);
-                    // (`deform.z` 1: its vertices' first-use order is in their words 36)
+                    let points = kept_points(mesh);
+                    pressed_vertices += kept_strand_room(points);
+                    // (`deform.z` bit 1: its first-use order is in its vertices' words 36; bit 2:
+                    // two vertices a point, ADR-923)
                     [
                         2,
                         start,
-                        u32::from(!mesh.reach.is_empty()),
-                        mesh.vertex_count,
+                        u32::from(!mesh.reach.is_empty()) | (u32::from(mesh.paired) << 1),
+                        points,
                     ]
                 } else if pressed {
                     let start = pressed_vertices;
@@ -6781,7 +6828,7 @@ mod kept_strand_tests {
     #[test]
     fn a_leading_part_of_the_indices_reaches_the_leading_vertices_of_their_first_use_order() {
         let indices = [4u32, 5, 6, 5, 7, 6, 0, 1, 2, 1, 3, 2];
-        let (order, reach) = first_use_order(&indices, 9);
+        let (order, reach) = first_use_order(&indices, 9, false);
         assert_eq!(order, vec![4, 5, 6, 7, 0, 1, 2, 3, 8]);
         assert_eq!(reach.len(), REACH_STEPS);
         // (the first half of the indices, the second strand's: its four vertices)
@@ -6790,5 +6837,41 @@ mod kept_strand_tests {
         assert_eq!(reach[REACH_STEPS - 1], 8);
         // (a reach never falls as the part grows)
         assert!(reach.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    /// ADR-923: a strand mesh of two vertices a point (b3d's: both at the point, their sides
+    /// apart) is posed a point at a time, its first-use order and reach counted in points; a mesh
+    /// whose pair differs in anything but the side is not.
+    #[test]
+    fn a_strand_mesh_of_two_vertices_a_point_is_kept_a_point_at_a_time() {
+        let floats = |values: &[f32]| -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect()
+        };
+        // one strand of two points, root at the origin, tip a metre up: each point's two sides
+        let strand = Mesh::from_parts(crate::host::gui::mesh::MeshParts {
+            positions: floats(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
+            normals: floats(&[0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
+            uvs: floats(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]),
+            indices: [0u16, 1, 2, 1, 3, 2]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..crate::host::gui::mesh::MeshParts::default()
+        })
+        .expect("a strand of two points");
+        assert!(paired_points(&strand));
+        let (order, reach) = first_use_order(&strand.indices, 4, true);
+        assert_eq!(order, vec![0, 1]);
+        assert_eq!(reach[REACH_STEPS - 1], 2);
+        // (a pair apart, or two alike but for their length along the strand: not two sides)
+        let mut apart = strand.clone();
+        apart.positions[1][0] = 0.01;
+        assert!(!paired_points(&apart));
+        let mut along = strand.clone();
+        along.uvs[1][1] = 0.5;
+        assert!(!paired_points(&along));
     }
 }
