@@ -4289,6 +4289,7 @@ toward yellow on her lit skin) and is not offered. One WGSL file for the curves 
 (`gpu/tone.wgsl`), shared by the finish and colour passes; the CPU's copies in `mesh`. Ran: the
 four new tests (one on the GPU, Intel only), the lens test, the unlit-card test, fmt, clippy. Not run: the
 suites (CI).
+
 2026-12-08. **A dyed fibre keeps its dye (ADR-918).** ADR-914 fitted every fibre's absorption to
 its two melanins, which took a `:dye-color`'s absorption back out: womanblend's dyed ginger drew
 brown. A dyed fibre now keeps its whole absorption, on the GPU and in the path tracer; undyed hair
@@ -4301,3 +4302,33 @@ each drawn vertex once into the posed buffer, only those the frame's strand shar
 first-use order, kept at upload); the vertex stages read it. Her fibres' passes fell by half or
 more (face 40 → 20 ms, portrait 50 → 22), the same still within 7 levels. Ran: the new GPU test,
 the clamp-plane test, the strand GPU tests, the order test, fmt, clippy. Not run: the suites (CI).
+
+2026-12-08. **Bytes cross into a native kernel as they are (ADR-919).** The layout `:bytes` writes
+a bytes value as its byte count, then its bytes eight to a double (the last padded with zeros), so
+an image or a buffer crosses with no per-number walk; `native/written layout value` gives the
+doubles a layout writes as bytes, so input a kernel reads every call (a rest pose, a groom) is
+written once and kept. For b3d's cords and skin centres; no caller yet, nothing measured. Ran:
+`tests/native_kernel_test.blsp` in both contract modes (red with the padding dropped). Not run: the
+suites (CI).
+
+2026-12-08. **The cords' solve moves to b3d; a missing kernel entry says the loader's reason.**
+b3d's `native/src/cords.rs` is `host/cords.rs` with a copy of the mesh's f32 rotation-blending
+skin (`joint_rotations`, `skin_matrix`, the weights summed to one), called as `b3d_cords_solved`:
+`b3d-cords/cords-packed` writes the cords once with `native/written`, each frame passes them as
+`:bytes`, and the kernel keeps what it read while the same doubles come. b3d's parity tests gained
+a pivoted cord on two blended joints (to the bit), each red when the library is there but the
+kernel did not answer. `%cords-*` stays until womanblend's copy of b3d advances. Found on the way:
+libloading 0.9's error printed only `dlsym failed`, so b3d's `call-built` could not tell a library
+built before a kernel (which should fall back to Brood) from one that will not load, and raised;
+`native/call`'s errors now carry the loader's reasons (`undefined symbol: …`), held by
+`tests/native_kernel_test.blsp` (red with the reasons dropped). Ran: that file in both contract
+modes, b3d's cords, native and groom-native tests, b3d's kernel tests, both sabotages. Not run: the
+suites (CI), womanblend.
+2026-12-08. **A fibre with a melanin map keeps what its melanins cannot make (ADR-920).**
+ADR-914's refit in `shade` stripped what ADR-880's `fibre_pigmented` kept of a colour beyond the
+melanins, as it had a dye's (ADR-918): womanblend's Amy, asked a ginger redder than pheomelanin
+makes, drew brown. Such a fibre now keeps its whole absorption, on the GPU and in the path
+tracer; one with no map is fitted as before. Amy is ginger again, Krotua unchanged to under a
+thousandth of a level. Open: d'Eon's pheomelanin cannot reach a bright ginger (ADR-920). Ran: the
+new test (red without the change, both GPUs), ADR-918's and ADR-914's hair-bench tests, the
+fibres draw-packing test, fmt, clippy. Not run: the suites (CI).

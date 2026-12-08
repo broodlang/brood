@@ -121,8 +121,9 @@ int32_t name(const double *in, size_t in_count, double *out, size_t out_count);
 (`std/native.blsp`: `native/open`, `native/call`, `native/call-blocking`). A structured value
 crosses by a **layout** (ADR-910): `{:layout l :value v}` in, `[:layout n l]` out, where `l`
 says how maps, lists, optional values, ints and bools stand as doubles (`:number` `:int`
-`:bool` `:flat` `[:list l]` `[:maybe l]` `[:tuple l …]` `[:fixed n l]` `[:keys [k l] …]`), so
-neither gathering nor splitting happens in Brood. Row by row:
+`:bool` `:flat` `:bytes` `[:list l]` `[:maybe l]` `[:tuple l …]` `[:fixed n l]` `[:keys [k l] …]`), so
+neither gathering nor splitting happens in Brood. Input a kernel reads on every call is written
+once by `native/written` and crosses after that as `:bytes`, with no walk (ADR-919). Row by row:
 
 - **cross-kernel** — no Brood value crosses, so the library depends on nothing of the
   runtime's layout; a runtime upgrade never rebuilds it. It is still per-target, which is
