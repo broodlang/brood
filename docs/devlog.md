@@ -4221,3 +4221,12 @@ freed what those threads read. Once a GPU device is made, `cli_support::exit` an
 `run_on_main_stack` takes a closure returning `()`. Ran: `cli_support::exit_handler_tests` (red with
 the fix removed), clippy `--all-features` on brood, nest and cli, fmt, and under cage and gdb the fixed GPU run ending through `_exit` with no exit handler run
 (status 0, output kept). Not run: the suites (CI); the crash is a race in the driver, so it was not looped here.
+
+2026-12-08. **A `:fibres` ribbon's sides are ±1 (ADR-912).** `fibre_coverage` read a strand's distance
+off its middle as `uv.x` (its side) times the drawn width, the edge at ±½, as every test mesh was
+written; b3d's meshes and the documentation have the sides at ±1, so every strand of womanblend's
+hair covered half its real width, and one thinner than a pixel between two pixel centres covered
+neither (a sheet of 24 strands showed 16, the GPU's light of it about half the path tracer's). Now ½
+`uv.x`; the six test meshes are written ±1. Ran: the six GPU tests that draw those meshes
+(`a_fibre_strand_covers_its_pixel_by_its_real_width` red with the fix removed), fmt. Not run: the
+suites (CI).
