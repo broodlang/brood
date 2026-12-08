@@ -1655,13 +1655,6 @@ impl Material {
             / SKIN_MILLIMETRES_PER_UNIT
     }
 
-    /// How far off its skin, in the mesh's units, the light under it near the terminator looks up
-    /// a light's shadow ([`SCATTER_LIFT`] times its `:scatter`, ADR-815). The GPU's is the same
-    /// from `DrawU::skin.x`.
-    pub fn scatter_lift(&self) -> f32 {
-        SCATTER_LIFT * self.scatter_scale() * SKIN_MILLIMETRES_PER_UNIT
-    }
-
     /// The detail tile it is drawn with (ADR-797): its `:detail`, but none for a `:hair` or
     /// `:strands` surface, whose tangents are its strands and whose light is not this model's.
     /// Both painters ask here, so neither reads a tile the other does not.
@@ -2782,12 +2775,6 @@ pub fn within_weight(within: Option<&[f32; 4]>, point: [f32; 3]) -> f32 {
         _ => 1.0,
     }
 }
-
-/// How far off the skin a light's shadow is looked up for the light under the skin near the
-/// terminator, in the skin's own metres (times its `:scatter`, which scales how far the light
-/// travels under it: [`Material::scatter_lift`]), along the surface's normal (ADR-815): past the
-/// body's own shadow over the band the scattering lights, within a cast shadow's reach.
-pub const SCATTER_LIFT: f32 = 0.008;
 
 /// The most planes a strand material's `:clamp-planes` holds (ADR-813).
 pub const MAX_CLAMP_PLANES: usize = 4;

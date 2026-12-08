@@ -1268,10 +1268,6 @@ const EDGE_SPREAD: f32 = 0.5;
 const FIRM_INSET: f32 = 0.25;
 const FIRM_SOFTNESS: f32 = 0.5;
 const MAX_SQUASH: f32 = 0.02;
-// `mesh::SCATTER_LIFT`: how far off the skin (in its own metres, times `:scatter`: `skin.x` is
-// `:scatter` over 1000) the light under it near the terminator looks up its
-// light's shadow (ADR-815)
-const SCATTER_LIFT: f32 = 0.008;
 
 // `mesh::smooth_outside`: `distance`'s smooth maximum with 0 over `band`
 fn smooth_outside(distance: f32, band: f32) -> f32 {
@@ -5053,17 +5049,22 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             diffuse = diffuse + skin_through(light, world, surface_normal, light_way, hair_through) * area.amount;
         } else if (draw.flags.x == 0u || (draw.flags.x == 6u && under_cornea.w == 0.0)) {
             // the light under the skin in place of Lambert's; toward the terminator
-            // what the scattering moved takes the light's shadow looked up just off the skin
-            // (`mesh::SCATTER_LIFT`), clear of the body's own shadow there but not of a hand's or
-            // an arm's (ADR-815: unshadowed, the red wrap shone in a cast shadow). Each colour at
-            // its own normal's facing where a skin's diffuse is split by colour (ADR-863)
+            // what the scattering moved takes the light's shadow where it came in: looked up one
+            // red spread (`SKIN_SPREAD_MM`, times `:scatter` and the region's thickness) along the
+            // skin toward the light, clear of the body's own grazing shadow at the terminator but
+            // not of a hand's or an arm's or a nose's (ADR-815: unshadowed, the red wrap shone in a
+            // cast shadow; ADR-916: lifted 8 mm × `:scatter` along the normal, it looked out past
+            // a nose's shadow from the eye socket beside it). Each colour at its own normal's
+            // facing where a skin's diffuse is split by colour (ADR-863)
             // (a shaped light's from the way it comes from on the whole, as much as it gives, ADR-896)
             let facings = channel_facings(diffuse_normal, falling);
             let lamberts = max(facings, vec3<f32>(0.0)) * area.amount;
             diffuse = lamberts * seen;
             var lifted = seen;
             if (light.shadow.z > 0u && facing < 0.3) {
-                lifted = contact * shadow_visibility(light, world + surface_normal * (SCATTER_LIFT * 1000.0 * draw.skin.x * region.y), surface_normal, arrival.to_light, turn);
+                let along_skin = safe_normalize(arrival.to_light - surface_normal * dot(surface_normal, arrival.to_light));
+                let came_in = world + along_skin * (SKIN_SPREAD_MM.x * draw.skin.x * region.y);
+                lifted = contact * shadow_visibility(light, came_in, surface_normal, arrival.to_light, turn);
             }
             let scattered_seen = mix(lifted, seen, smoothstep(0.0, 0.3, facing));
             let scattered = skin_diffuse_by_channel(facings, curvature * draw.skin.x * region.y) * area.amount;

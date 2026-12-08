@@ -32,7 +32,7 @@ mod subsurface;
 mod vector;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use output::{exr_bytes, pfm_bytes, toned_rgba, write_light, write_png};
 pub use prepare::Prepared;

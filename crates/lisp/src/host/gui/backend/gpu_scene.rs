@@ -321,61 +321,67 @@ fn square(height: f32, half: f32) -> Mesh {
 /// A closed plate from `bottom` to `top` (metres up), `half` each way across: its six faces
 /// turned out, each with its own normal, as a body's skin is closed round it (ADR-915).
 fn slab(bottom: f32, top: f32, half: f32) -> Mesh {
+    closed_box([-half, bottom, -half], [half, top, half])
+}
+
+/// A closed box from corner `least` to corner `most`, its six faces turned out, each with its
+/// own normal.
+fn closed_box(least: [f32; 3], most: [f32; 3]) -> Mesh {
     // each face: its normal and its four corners counter-clockwise seen from outside
-    let (low, high) = (-half, half);
+    let ([low_x, bottom, low_z], [high_x, top, high_z]) = (least, most);
     let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
         (
             [0.0, 1.0, 0.0],
             [
-                [low, top, high],
-                [high, top, high],
-                [high, top, low],
-                [low, top, low],
+                [low_x, top, high_z],
+                [high_x, top, high_z],
+                [high_x, top, low_z],
+                [low_x, top, low_z],
             ],
         ),
         (
             [0.0, -1.0, 0.0],
             [
-                [low, bottom, low],
-                [high, bottom, low],
-                [high, bottom, high],
-                [low, bottom, high],
+                [low_x, bottom, low_z],
+                [high_x, bottom, low_z],
+                [high_x, bottom, high_z],
+                [low_x, bottom, high_z],
             ],
         ),
         (
             [1.0, 0.0, 0.0],
             [
-                [high, bottom, high],
-                [high, bottom, low],
-                [high, top, low],
-                [high, top, high],
+                [high_x, bottom, high_z],
+                [high_x, bottom, low_z],
+                [high_x, top, low_z],
+                [high_x, top, high_z],
             ],
         ),
         (
             [-1.0, 0.0, 0.0],
             [
-                [low, bottom, low],
-                [low, bottom, high],
-                [low, top, high],
-                [low, top, low],
+                [low_x, bottom, low_z],
+                [low_x, bottom, high_z],
+                [low_x, top, high_z],
+                [low_x, top, low_z],
             ],
         ),
         (
             [0.0, 0.0, 1.0],
             [
-                [low, bottom, high],
-                [high, bottom, high],
-                [high, top, high],
-                [low, top, high],
+                [low_x, bottom, high_z],
+                [high_x, bottom, high_z],
+                [high_x, top, high_z],
+                [low_x, top, high_z],
             ],
         ),
         (
             [0.0, 0.0, -1.0],
             [
-                [high, bottom, low],
-                [low, bottom, low],
-                [low, top, low],
-                [high, top, low],
+                [high_x, bottom, low_z],
+                [low_x, bottom, low_z],
+                [low_x, top, low_z],
+                [high_x, top, low_z],
             ],
         ),
     ];
@@ -397,7 +403,7 @@ fn slab(bottom: f32, top: f32, half: f32) -> Mesh {
         indices,
         ..MeshParts::default()
     })
-    .expect("a whole plate")
+    .expect("a whole box")
 }
 
 #[test]
@@ -4775,6 +4781,101 @@ fn skin_through_plates_lit(
             (name, colours)
         })
         .collect()
+}
+
+#[test]
+fn the_light_under_the_skin_at_its_terminator_takes_a_cast_shadow_from_within_its_reach_on_the_gpu()
+{
+    // ADR-916: seen from above, a skin ball 5 cm across (a cheek's curve) at `:scatter` 3, lit by
+    // a spot 45° up to its side, its terminator in view; a level card 2 mm thick, 3.4 cm by 2,
+    // 1.3 cm over its top on the light's side, its shadow over the terminator's band, as a nose's
+    // over the cheek beside it. Just past the terminator the light under the skin (the red wrap)
+    // took its shadow from a point lifted 8 mm × `:scatter` off the skin (ADR-815), 24 mm here, out
+    // past the card's shadow, and glowed red inside it (womanblend's eye sockets and nose folds
+    // under a hard side light). Looked up one red spread (`SKIN_SPREAD_MM`, times `:scatter`)
+    // along the skin toward the light, it is in the card's shadow and dark; with no card the wrap
+    // still shows there
+    let side = 128u32;
+    let light = {
+        let mut light = Light::spot(
+            [-0.3, 0.3, 0.0],
+            [
+                std::f32::consts::FRAC_1_SQRT_2,
+                -std::f32::consts::FRAC_1_SQRT_2,
+                0.0,
+            ],
+            [0.54, 0.54, 0.54],
+            6.0,
+            [0.3, 0.5],
+        );
+        light.shadow = Some(Shadow {
+            resolution: 2048,
+            ..Shadow::default()
+        });
+        light
+    };
+    let mut scene = from_above(side);
+    // (13 cm across the picture, a pixel a millimetre)
+    scene.view_proj = [
+        15.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -15.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.ambient_sh = None;
+    scene.lights = vec![light];
+    let ball = Arc::new(crate::host::gui::pathtrace::tests::sphere_of_radius(
+        0.025, 96, 192,
+    ));
+    let card = Arc::new(closed_box([-0.02, 0.038, -0.01], [0.014, 0.04, 0.01]));
+    let skin = Material {
+        surface: Surface::Skin,
+        scatter: Some(3.0),
+        specular: 0.0,
+        color: [0.8, 0.8, 0.8, 1.0],
+        ..Material::default()
+    };
+    let ball_draw = flat_draw(1, skin, 0.0);
+    let card_draw = flat_draw(
+        2,
+        Material {
+            double_sided: true,
+            specular: 0.0,
+            color: [0.8, 0.8, 0.8, 1.0],
+            ..Material::default()
+        },
+        0.0,
+    );
+    let with = |draws: Vec<Draw>| {
+        let mut seen = scene.clone();
+        seen.draws = draws;
+        seen
+    };
+    let scenes = [
+        with(vec![ball_draw.clone()]),
+        with(vec![ball_draw, card_draw]),
+    ];
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &ball), (2, &card)], &scenes) {
+        // (a millimetre past the terminator, which runs 17.7 mm from the ball's middle, away
+        // from the light: the card hides the ball nearer the light from the camera)
+        let at = |pixels: &[u8]| {
+            let start = ((64 * side + 82) * 3) as usize;
+            [pixels[start], pixels[start + 1], pixels[start + 2]].map(i32::from)
+        };
+        let (open, shadowed) = (at(&pictures[0]), at(&pictures[1]));
+        eprintln!(
+            "{name}: a millimetre past the terminator, rgb: open {open:?}, in the card's shadow {shadowed:?}"
+        );
+        if !(open[0] > 20 && open[0] > open[1]) {
+            failures.push(format!(
+                "{name}: no red wrap past an open terminator: {open:?}"
+            ));
+        }
+        if shadowed[0] * 4 > open[0] {
+            failures.push(format!(
+                "{name}: the red wrap shines in the card's shadow: {shadowed:?} against {open:?} open"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
