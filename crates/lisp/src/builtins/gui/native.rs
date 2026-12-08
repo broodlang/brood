@@ -6747,8 +6747,8 @@ mod gui_scene_light_tests {
         let pixels =
             scene_with("[]", "{:surface :fibres :strand-lod 2.5}").expect("a width in pixels");
         assert_eq!(pixels.draws[0].material.strand_lod, 2.5);
-        // `:back-scatter` (ADR-882): none unless asked, 0 … 2
-        assert_eq!(plain.draws[0].material.back_scatter, 0.0);
+        // `:back-scatter` (ADR-882): all the fibres send unless asked (ADR-914), 0 … 2
+        assert_eq!(plain.draws[0].material.back_scatter, 1.0);
         let scattered =
             scene_with("[]", "{:surface :fibres :back-scatter 1.2}").expect("a back-scatter");
         assert!((scattered.draws[0].material.back_scatter - 1.2).abs() < 1e-6);
