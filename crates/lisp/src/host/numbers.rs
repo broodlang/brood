@@ -234,6 +234,9 @@ pub(crate) fn chunked(
 /// - `:int` — a whole number (out: an int)
 /// - `:bool` — 1 or 0 (in: the value's truthiness; out: whether it is not 0)
 /// - `:flat` — in only: the value flattened as `native/call`'s input is (`flat_items`)
+/// - `:bytes` — in only: a bytes value, its byte count and then its bytes as they are, eight to
+///   a double (little-endian, the last padded with zeros): an image, a glTF buffer, or doubles a
+///   layout wrote once (`native/written`), crossing with no per-number walk
 /// - `[:list layout]` — a count, then that many items each by `layout` (in: a vector, a list
 ///   or nil; out: a vector)
 /// - `[:maybe layout]` — 0 for nil, else 1 and the value by `layout`
@@ -248,6 +251,7 @@ pub(crate) enum Layout {
     Int,
     Bool,
     Flat,
+    Bytes,
     List(Box<Layout>),
     Maybe(Box<Layout>),
     Tuple(Vec<Layout>),
@@ -263,7 +267,7 @@ impl Layout {
             LispError::wrong_type(
                 heap,
                 who,
-                "a layout (:number :int :bool :flat, or [:list l] [:maybe l] [:tuple l …] \
+                "a layout (:number :int :bool :flat :bytes, or [:list l] [:maybe l] [:tuple l …] \
                  [:fixed n l] [:keys [k l] …])",
                 spec,
             )
@@ -273,6 +277,7 @@ impl Layout {
             Value::Keyword(name) if crate::symbol_is!(name, "int") => Ok(Layout::Int),
             Value::Keyword(name) if crate::symbol_is!(name, "bool") => Ok(Layout::Bool),
             Value::Keyword(name) if crate::symbol_is!(name, "flat") => Ok(Layout::Flat),
+            Value::Keyword(name) if crate::symbol_is!(name, "bytes") => Ok(Layout::Bytes),
             Value::Vector(id) => {
                 let parts = heap.vector(id).to_vec();
                 let Some((&Value::Keyword(head), rest)) = parts.split_first() else {
@@ -326,6 +331,20 @@ impl Layout {
             Layout::Flat => {
                 for item in flat_items(heap, who, value)? {
                     out.push(layout_number(heap, who, item)?);
+                }
+            }
+            Layout::Bytes => {
+                let Value::Bytes(id) = value else {
+                    return Err(LispError::wrong_type(heap, who, "bytes", value));
+                };
+                let bytes = heap.bytes(id).as_bytes();
+                out.push(bytes.len() as f64);
+                let (whole, rest) = bytes.as_chunks::<8>();
+                out.extend(whole.iter().map(|chunk| f64::from_le_bytes(*chunk)));
+                if !rest.is_empty() {
+                    let mut last = [0u8; 8];
+                    last[..rest.len()].copy_from_slice(rest);
+                    out.push(f64::from_le_bytes(last));
                 }
             }
             Layout::List(each) => {
@@ -421,9 +440,9 @@ impl Layout {
                 Value::Int(double as i64)
             }
             Layout::Bool => Value::Bool(next(at)? != 0.0),
-            Layout::Flat => {
+            Layout::Flat | Layout::Bytes => {
                 return Err(LispError::runtime(format!(
-                    "{who}: :flat writes an input; it cannot read an output"
+                    "{who}: :flat and :bytes write an input; they cannot read an output"
                 )));
             }
             Layout::List(each) => {

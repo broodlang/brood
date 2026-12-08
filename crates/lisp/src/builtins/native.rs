@@ -31,6 +31,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         native_call,
     );
     primitives.def(
+        "%native-written",
+        Arity::exact(2),
+        Sig::new(vec![any, any], bytes_ty),
+        &[],
+        "",
+        native_written,
+    );
+    primitives.def(
         "%native-close",
         Arity::exact(1),
         Sig::new(vec![int], nil_ty),
@@ -80,6 +88,21 @@ pub(super) fn native_call(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
     let (out_count, row_size) = crate::host::numbers::out_shape(heap, who, arg(args, 3))?;
     let out = crate::host::native::call(token, &name, &input, out_count)?;
     Ok(crate::host::numbers::shaped_floats(heap, out, row_size))
+}
+
+/// `(%native-written layout value)` — the doubles layout `layout` writes for `value`, as a
+/// bytes value (little-endian, eight bytes a double): what a kernel reads again every call kept
+/// once, then passed by `:bytes` with no per-number walk.
+pub(super) fn native_written(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let who = "%native-written";
+    let layout = crate::host::numbers::Layout::parse(heap, who, arg(args, 0))?;
+    let mut doubles = Vec::with_capacity(1024);
+    layout.write(heap, who, arg(args, 1), &mut doubles)?;
+    let bytes: Vec<u8> = doubles
+        .iter()
+        .flat_map(|double| double.to_le_bytes())
+        .collect();
+    Ok(heap.alloc_bytes(crate::core::blob::SharedBlob::new(&bytes)))
 }
 
 /// The double count and layout of an `out` of `[:layout n layout]`, or None for any other `out`.
