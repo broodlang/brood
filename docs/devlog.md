@@ -4289,3 +4289,11 @@ toward yellow on her lit skin) and is not offered. One WGSL file for the curves 
 (`gpu/tone.wgsl`), shared by the finish and colour passes; the CPU's copies in `mesh`. Ran: the
 four new tests (one on the GPU, Intel only), the lens test, the unlit-card test, fmt, clippy. Not run: the
 suites (CI).
+
+2026-12-08. **Bytes cross into a native kernel as they are (ADR-919).** The layout `:bytes` writes
+a bytes value as its byte count, then its bytes eight to a double (the last padded with zeros), so
+an image or a buffer crosses with no per-number walk; `native/written layout value` gives the
+doubles a layout writes as bytes, so input a kernel reads every call (a rest pose, a groom) is
+written once and kept. For b3d's cords and skin centres; no caller yet, nothing measured. Ran:
+`tests/native_kernel_test.blsp` in both contract modes (red with the padding dropped). Not run: the
+suites (CI).
