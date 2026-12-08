@@ -93,8 +93,13 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    `native/src/cords.rs` (with a copy of the mesh's f32 rotation-blending skin) and
    `b3d_cords_solved`, the cords written once by `native/written` and passed as `:bytes`
    (ADR-919); `%cords-*`, `builtins/cords.rs` and `host/cords.rs` are to be deleted once
-   womanblend's copy of b3d has advanced onto it (`tools/deps.sh advance`). Left:
-   `gui/skin-centres` (`host/gui/centres.rs`) the same way.
+   womanblend's copy of b3d has advanced onto it (`tools/deps.sh advance`). **Skin centres:
+   moved 2026-12-08** — b3d's `native/src/centres.rs` (`b3d_skin_centres`, via
+   `native/call-blocking`) and `b3d-native/skin-centres`; there is no Brood version, so without
+   the library `b3d-gltf/with-centres` skins without centres (decided by the owner). Before
+   `gui/skin-centres` and `host/gui/centres.rs` can go: womanblend's `womanblend-clip` (and two
+   tools) still call `gui/skin-centres` directly and must call b3d's. The longer-term fix is the
+   build baking `_SKIN_CENTRE` into every skinned GLB, so nothing works centres out at run time.
 7. **Coverage gaps.** b3d has no CI and brood's CI does not build it (a downstream smoke like
    bedit's would); the GPU painter is tested on no machine but the owner's (CI has no adapter, and
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
