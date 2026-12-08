@@ -6,7 +6,8 @@
 //! rooted higher lying further out, each waving a little its own way; their self-shadow is baked
 //! as b3d's groom bakes it (hair counted on an 8 mm grid, the hairs crossed along 26 rays from
 //! each cell fitted by `a + b·L`). Two hairs: a light ginger and a dark brown, each with the keys
-//! womanblend's looks set (`:density`, `:shadow-keep`, `:scatter-through`, `:back-scatter`) and a
+//! womanblend's looks set (`:density`, `:shadow-keep`, `:scatter-through`), `:back-scatter` at its
+//! default (all the fibres send, ADR-914; womanblend's 0.4 was set against ADR-882's sum) and a
 //! neutral `:specular` (0.5, R's own strength: the path tracer has no such dial).
 //!
 //! [`hair_bench_sheet`] writes each case's two pictures (`BROOD_HAIR_BENCH_OUT`, a directory) as
@@ -386,7 +387,6 @@ pub(super) fn hair_material(hair: Hair) -> Material {
         fibre_shadow_keep: 0.35,
         fibre_look: [0.2, 0.5, 0.06, 0.0],
         fibre_cut: [0.035, 0.5, 40.0, 0.3],
-        back_scatter: 0.4,
         ..Material::default()
     }
 }
@@ -451,6 +451,11 @@ pub(super) fn bench_scene(side: u32, hair: Hair, lighting: Lighting) -> Scene {
                     .ok()
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(hair_material(hair).fibre_density),
+                // (and `BROOD_HAIR_BENCH_BACK_SCATTER` another `:back-scatter`)
+                back_scatter: std::env::var("BROOD_HAIR_BENCH_BACK_SCATTER")
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(hair_material(hair).back_scatter),
                 ..hair_material(hair)
             },
         },
@@ -611,8 +616,10 @@ fn sheet_scene(side: u32, direction: [f32; 3], color: [f32; 3], tilt: f32) -> Sc
             fibre_look: [0.0, 0.0, 0.0, 0.0],
             fibre_cut: [tilt, 0.0, 40.0, 0.0],
             // (none of its strands stands between the light and another: no cast shadow, which
-            // would shade each strand by its own share in the hair's opacity maps)
+            // would shade each strand by its own share in the hair's opacity maps; and no fibres
+            // behind any to send light back, ADR-914)
             cast_shadow: false,
+            back_scatter: 0.0,
             ..Material::default()
         },
     }];
@@ -678,12 +685,14 @@ fn a_fibres_shine_leans_toward_its_root_however_its_mesh_lists_its_points_in_the
 fn a_sheet_of_fibres_shines_and_glows_from_behind_as_the_path_tracer_draws_it_on_the_gpu() {
     // ADR-913: a ginger sheet under a light from the front, 0.35 rad above its strands' normal
     // (R and TRT), and under one from behind, 0.4 rad above (TT): the light the GPU draws within a
-    // factor of `FACTOR` of the path tracer's, each channel (Intel RPL-S and RTX 5060 alike: front
-    // 1.15, 1.24, 1.52 of it, behind 0.75, 0.77, 0.84; the front's blue, R's white too strong
-    // against TRT's colour, is the gap left). Karis's lobes, as wide as roughness², took nothing
-    // from the light behind (TT five widths off), and his colour to a power took the hair's albedo
-    // for a fibre's transmittance (blue 0.19 through a fibre whose melanins pass 0.5)
-    const FACTOR: f32 = 1.6;
+    // factor of `FACTOR` of the path tracer's, each channel (Intel RPL-S: front 1.34, 1.45, 1.74
+    // of it, behind 0.74, 0.76, 0.84). Karis's lobes, as wide as roughness², took nothing from
+    // the light behind (TT five widths off), and his colour to a power took the hair's albedo for
+    // a fibre's transmittance (blue 0.19 through a fibre whose melanins pass 0.5). (In front it
+    // drew 1.15, 1.24, 1.52 of it before ADR-914 gave each path d'Eon's lobe along the strand,
+    // which under these two lights is the path tracer's own within a twentieth, R, TT and TRT
+    // apart: what the front draws past the traced is not its lobes)
+    const FACTOR: f32 = 1.85;
     let side = 32u32;
     let fine = 4u32;
     let strands = sheet_strands(24);
@@ -720,6 +729,128 @@ fn a_sheet_of_fibres_shines_and_glows_from_behind_as_the_path_tracer_draws_it_on
                         drawn[channel], wanted[channel]
                     ));
                 }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_strand_with_no_hair_behind_it_takes_no_back_scatter_on_the_gpu() {
+    // ADR-914: dual scattering's backscatter is the light the fibres behind a strand send back,
+    // so a strand with none behind it takes none: the ginger sheet lit from the front, its bake
+    // saying no hair lies about it, draws the same at `:back-scatter` 1 and 0; with a bake saying
+    // twenty hairs lie behind it (none toward the light) it draws brighter, and redder. Before,
+    // the sum came whole however little hair lay behind: thin strands over her skin at her
+    // hairline drew paler than the hair beside them
+    let side = 128u32;
+    let strands = sheet_strands(24);
+    let to_light = [0.0f32, 0.35f32.sin(), 0.35f32.cos()];
+    let points: usize = strands.iter().map(Vec::len).sum();
+    let alone = Arc::new(strand_mesh(
+        &strands,
+        Some(&vec![[1e-3, 0.0, 0.0, 0.0]; points]),
+        true,
+    ));
+    let behind = to_light.map(|axis| -10.0 * axis);
+    let backed = Arc::new(strand_mesh(
+        &strands,
+        Some(&vec![[10.0, behind[0], behind[1], behind[2]]; points]),
+        true,
+    ));
+    let ginger = [0.32, 0.1, 0.035];
+    let lit = |mesh: u32, back_scatter: f32| {
+        let mut scene = sheet_scene(side, to_light.map(|axis| -axis), ginger, 0.035);
+        scene.draws[0].mesh = mesh;
+        scene.draws[0].material.back_scatter = back_scatter;
+        scene
+    };
+    let scenes = [lit(2, 0.0), lit(2, 1.0), lit(3, 0.0), lit(3, 1.0)];
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(2, &alone), (3, &backed)], &scenes) {
+        let sums: Vec<[f32; 3]> = pictures
+            .iter()
+            .map(|pixels| {
+                let mut sum = [0.0f32; 3];
+                for (index, byte) in pixels.iter().enumerate() {
+                    sum[index % 3] += super::grey_light(i32::from(*byte));
+                }
+                sum
+            })
+            .collect();
+        eprintln!(
+            "{name}: alone {:?} at 0, {:?} at 1; twenty hairs behind {:?} at 0, {:?} at 1",
+            sums[0], sums[1], sums[2], sums[3]
+        );
+        for channel in 0..3 {
+            if (sums[1][channel] - sums[0][channel]).abs() > 0.02 * sums[0][channel] + 0.5 {
+                failures.push(format!(
+                    "{name}: a strand with no hair behind it takes back-scatter: channel {channel} {} against {}",
+                    sums[1][channel], sums[0][channel]
+                ));
+            }
+        }
+        if !(sums[3][0] > 1.2 * sums[2][0] && sums[3][0] / sums[3][1] > sums[2][0] / sums[2][1]) {
+            failures.push(format!(
+                "{name}: twenty hairs behind a strand send it no red: {:?} against {:?}",
+                sums[3], sums[2]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn hair_lit_from_behind_glows_over_its_crest_and_fades_down_its_front_on_the_gpu() {
+    // ADR-914: the bench's hairs under the light from behind, seen from the front. Down the
+    // middle, where the hair leaves the crest and the light reaches it through more of it (rows
+    // 48 … 60 of 256, 41° … 46° from the top of the head) against the crest itself (rows 24 …
+    // 32): the path tracer's falls to about a tenth of it, ginger's and dark's. Karis's lobes
+    // along the strand, Gaussians in sin θi + sin θo, kept all of it (1.18 and 1.12): the light
+    // and the eye both run nearly along the strands there, where d'Eon's lobe, the path tracer's,
+    // is a Gaussian in the angles, far narrower in their sines. (Intel RPL-S: 0.51 and 0.11;
+    // ginger's is the light the bake lets through many hairs at `:density` 0.2, ADR-914)
+    let side = 256u32;
+    let head = Arc::new(head_mesh(48, 96));
+    let grown = strands(12_000);
+    let bake = baked(&grown, 0.5 * (WIDTHS[0] + WIDTHS[1]));
+    let hair = Arc::new(strand_mesh(&grown, Some(&bake), true));
+    let cases = [(Hair::Ginger, "ginger", 0.75f32), (Hair::Dark, "dark", 0.3)];
+    let scenes: Vec<Scene> = cases
+        .iter()
+        .map(|(hair, _, _)| bench_scene(side, *hair, Lighting::Behind))
+        .collect();
+    let band = |pixels: &[u8], rows: std::ops::Range<u32>| {
+        let mut sum = 0.0f32;
+        let mut count = 0u32;
+        for row in rows {
+            for column in 104..152u32 {
+                let at = ((row * side + column) * 3) as usize;
+                let light: f32 = [0.2126, 0.7152, 0.0722]
+                    .iter()
+                    .zip(&pixels[at..at + 3])
+                    .map(|(weight, byte)| weight * super::grey_light(i32::from(*byte)))
+                    .sum();
+                // (the pixels the hair covers)
+                if light > 1e-3 {
+                    sum += light;
+                    count += 1;
+                }
+            }
+        }
+        sum / count.max(1) as f32
+    };
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &head), (2, &hair)], &scenes) {
+        for ((_, hair, most), pixels) in cases.iter().zip(&pictures) {
+            let crest = band(pixels, 24..32);
+            let below = band(pixels, 48..60);
+            eprintln!("{name}: {hair}: the crest {crest}, below it {below}");
+            if !(crest > 0.5 && below < most * crest) {
+                failures.push(format!(
+                    "{name}: {hair}'s glow from behind reaches down its front: {below} against the \
+                     crest's {crest}"
+                ));
             }
         }
     }

@@ -4264,3 +4264,19 @@ the hair over the crest (the bake's fit, womanblend's `:density`), not the lobes
 draws 0.75 … 0.84 of the traced light from behind. Ran: both new tests (each red without its
 change), the six GPU tests that draw strand meshes, the bench before and after on Intel RPL-S,
 fmt, clippy. Not run: the suites (CI), the NVIDIA adapter (not offered this session), womanblend.
+
+2026-12-08. **A fibre's paths along it as d'Eon's; the hair round it passes and sends back what its
+melanins scatter (ADR-914).** ADR-913's backlit overshoot on the hair bench was not mostly the
+light through many fibres: over the crest the light and the eye both run nearly along the strands,
+where Karis's lobe (a Gaussian in sin θi + sin θo) drew 2.4 … 3.3 times pbrt's. Each path's lobe
+along the strand is now d'Eon's, the path tracer's own (`hair_longitudinal`). A fibre crossed
+passes dual scattering's forward share of its melanins (a_f ≈ 0.04 + 0.75 T), the backscatter is
+the fibres' own A_b (a_b ≈ 0.06 + 0.15 T²) weighted by the hairs the bake counts behind the strand
+and on by default (`:back-scatter` 1), and the sky lights a strand in its melanins' albedo. The
+bench, mean against traced, ADR-913 → ADR-914: ginger front 0.78 → 0.97, behind 2.37 → 1.72, crown
+0.70 → 0.90; dark front 0.70 → 0.76, behind 1.76 → 1.13, crown 0.97 → 1.09. Left: ginger from
+behind, where the bake counts half the hairs toward the light down the crest's far side (8 mm cells
+over a 1 cm layer) and `:density` 0.2 a fifth of that; b3d's bake is the cure. Ran: both new tests
+(each red without its change), ADR-913's two, the six GPU tests that draw strand meshes, the native
+material keys test, the bench on Intel RPL-S, fmt, clippy. Not run: the suites (CI), the NVIDIA
+adapter, the path tracer's references again (ADR-913's, 128 samples), womanblend.

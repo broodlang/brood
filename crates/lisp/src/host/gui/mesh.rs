@@ -1516,10 +1516,11 @@ pub struct Material {
     /// it scatters on through the hair, times its albedo, rather than absorbs (`fibre_cut[3]`).
     pub fibre_look: [f32; 4],
     pub fibre_cut: [f32; 4],
-    /// A `:fibres` surface's `:back-scatter` (ADR-882, 0 none … 2): how much of Zinke's dual
-    /// scattering's backscatter it adds, the light the hair round a strand sends back toward its
-    /// light, a strand's per-fibre pass and its R and TRT summed over the fibres behind it. Fair
-    /// and red hair glow in their shade with it; dark hair, passing little, hardly changes.
+    /// A `:fibres` surface's `:back-scatter` (ADR-882, 0 none … 2; 1 by default, ADR-914): how
+    /// much of Zinke's dual scattering's backscatter it adds, the light the fibres behind a strand
+    /// send back toward its light, each fibre's forward and backward shares of its melanins summed
+    /// over them; 1 is as much as they send. Fair and red hair take their body colour from it;
+    /// dark hair, passing little, hardly changes.
     pub back_scatter: f32,
     /// A `:fibres` surface's `:strand-lod` (ADR-881): drawn by the camera as a share of its strands
     /// each that much wider when they are thinner than this many pixels on screen
@@ -1618,7 +1619,7 @@ impl Default for Material {
             fibre_shadow_keep: DEFAULT_FIBRE_SHADOW_KEEP,
             fibre_look: [1.0, 0.5, 0.2, 0.0],
             fibre_cut: [0.035, 0.3, 40.0, 0.0],
-            back_scatter: 0.0,
+            back_scatter: 1.0,
             strand_lod: 0.0,
             keep_off: false,
             melanin_map: None,
