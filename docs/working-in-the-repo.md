@@ -35,6 +35,11 @@ boot-checks the binary it wrote and deletes it on failure; `--no-smoke` opts out
   examples and stress gates, and a `downstream-bedit` job (bedit at `BEDIT_REF`;
   `make smoke-bedit` is the same locally). `make green` prints **"no verdict"** rather than
   "green" when CI has concluded nothing recent (KI-68/KI-69).
+- **A change to `native/call`, its layouts, `native/written` or the loader: `make smoke-b3d`.**
+  b3d's kernels (the hair, cords and skin centres moved out of the runtime) are their callers,
+  and b3d has no CI and CI does not build it (it is private). The smoke builds them and runs
+  b3d's suite twice, with the library and under `B3D_NATIVE=0`, so a kernel and its Brood
+  reference cannot part silently (~2.5 min; in `make green-all`).
 - **Clippy: `--all-features` is load-bearing.** CI runs
   `cargo clippy --all-targets --all-features -- -D warnings`; a plain
   `cargo clippy --all-targets` passes code CI rejects. A failing clippy step skips every
