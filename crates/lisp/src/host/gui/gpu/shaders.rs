@@ -1218,7 +1218,7 @@ const SSGI_GRID_SCALE: i32 = 2;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
-const HAIR_OPACITY_SIDE: f32 = 1024.0;
+const HAIR_OPACITY_SIDE: f32 = 512.0;
 const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);
 // ADR-879: the pyramid's levels, and the metres behind the nearest hair its three shares are at
 const HAIR_PYRAMID_LEVELS: i32 = 5;

@@ -67,8 +67,11 @@ fn paired_points(mesh: &Mesh) -> bool {
 pub(super) const FIBRE_SHADOW_SHARE: u32 = 8;
 /// The side of a scene's hair opacity maps (ADR-827), one layer a shadow view whatever its own
 /// resolution: hair's density through the light is smooth, so it needs fewer texels than a
-/// depth does. Its four slices behind the nearest hair are `HAIR_SLICES` in the shader.
-pub(super) const HAIR_OPACITY_SIDE: u32 = 1024;
+/// depth does. Its four slices behind the nearest hair are `HAIR_SLICES` in the shader. 512
+/// (ADR-927): at 1024 a texel was about half a millimetre at her head against strands drawn some
+/// 3 mm wide into it, and the maps' passes, bound by their pixels, cost a close view 9 to 11 ms;
+/// at 512 they cost 5.6, and what she looks like moves by at most 24 of 255 in a channel.
+pub(super) const HAIR_OPACITY_SIDE: u32 = 512;
 const HAIR_OPACITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The hair's opacity pyramid (ADR-879, `HAIR_PYRAMID_SRC`): level 0 a texel each 2×2 of the
 /// opacity maps, `HAIR_PYRAMID_LEVELS` levels (the shader's constant of that name), the last one's
