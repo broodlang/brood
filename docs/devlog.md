@@ -4374,3 +4374,16 @@ in the fibre pipelines makes the surface known when the shader is made; a comput
 shadow passes reads a kept strand's opaque shadow once a point for three shadowed lights, carried
 along the ribbon. Fibres in her face view 20.4 → 13.5 ms, portrait 19.6 → 13.3, room 3.3 → 2.4;
 pixels within 18/255 at the edge of her head's shadow.
+
+2026-12-08. **The cords and skin centres leave brood.** womanblend calls `b3d-native/skin-centres`
+(its change 537ecd4b73c8, trunk ef33aaa7c7d2) and its copy of b3d has the cords kernel, so
+`%cords-*` (`builtins/cords.rs`, `host/cords.rs`), `gui/skin-centres`, `%gui-skin-centres` and
+`host/gui/centres.rs` are deleted. The GPU tube test that borrowed `centres::centres` builds its
+straight tube's centres itself. b3d's kernel test held the kernel to `gui/skin-centres` at run
+time; it now holds it to that function's centres for its strip pinned as numbers (b3d `ecefff9`,
+red with one changed by under a millionth). Ran: brood's related Rust tests (6 of 6; the tube's
+GPU half needs a GPU), `make check-desktop`, `make smoke-b3d` on this tree: kernels, `nest check`
+and the suite with the library green; under `B3D_NATIVE=0` four hair-rig tests time out at 120 s,
+as they do on the installed brood from before the deletion (511f819be), so not this change.
+womanblend's gate passed on whkbus (GPU), its landed-check here red only on the viewer's start
+(no GPU).

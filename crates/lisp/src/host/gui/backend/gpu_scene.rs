@@ -2381,15 +2381,21 @@ fn a_bent_tube_turns_about_its_centres_on_the_gpu() {
         ..MeshParts::default()
     };
     let blended = Arc::new(Mesh::from_parts(parts()).expect("a tube"));
-    let found = crate::host::gui::centres::centres(
-        &blended.positions,
-        &blended.indices,
-        &blended.joints,
-        &blended.weights,
-        &blended.joints1,
-        &blended.weights1,
-        2,
-    );
+    // (each vertex blended across the joint turns about its ring's point on the axis, so the ring
+    // turns whole; one on a single bone is its own centre: what Le & Hodgins' centres give a
+    // straight tube, the painter's part being only to turn each vertex about the one it is given)
+    let found: Vec<[f32; 3]> = blended
+        .positions
+        .iter()
+        .zip(&blended.weights)
+        .map(|(position, weights)| {
+            if weights[0] > 0.0 && weights[1] > 0.0 {
+                [0.0, position[1], 0.0]
+            } else {
+                *position
+            }
+        })
+        .collect();
     let turning = Arc::new(
         Mesh::from_parts(MeshParts {
             centres: bytes_of(&found.concat()),

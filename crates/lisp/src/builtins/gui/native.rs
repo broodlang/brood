@@ -4890,54 +4890,6 @@ fn mesh_of_spec(
         .map_err(|why| LispError::runtime(format!("%gui-mesh: {why}")))
 }
 
-/// `(%gui-skin-centres spec)` — each vertex's centre of rotation for skinning that blends
-/// rotations (ADR-814, `host::gui::centres`), from a `%gui-mesh` spec's `:positions`,
-/// `:indices`, `:joints` and `:weights` at rest: little-endian f32 bytes, three a vertex, the
-/// spec's `:centres`. Worked out on every core; a game caches it beside its model.
-pub(in crate::builtins) fn gui_skin_centres(
-    args: &[Value],
-    _: EnvId,
-    heap: &mut Heap,
-) -> LispResult {
-    let Value::Map(map) = arg(args, 0) else {
-        return Err(LispError::wrong_type(
-            heap,
-            "%gui-skin-centres",
-            "a mesh spec map",
-            arg(args, 0),
-        ));
-    };
-    let keyword_is = |heap: &Heap, key: &str, wanted: &str| matches!(heap.map_get(map, value::kw(key)), Some(Value::Keyword(found)) if value::symbol_name_ref(found) == wanted);
-    let parts = crate::host::gui::mesh::MeshParts {
-        positions: mesh_bytes(heap, map, "positions")?,
-        joints: mesh_bytes(heap, map, "joints")?,
-        joints_wide: keyword_is(heap, "joint-type", "u16"),
-        weights: mesh_bytes(heap, map, "weights")?,
-        joints1: mesh_bytes(heap, map, "joints1")?,
-        weights1: mesh_bytes(heap, map, "weights1")?,
-        indices: mesh_bytes(heap, map, "indices")?,
-        indices_wide: keyword_is(heap, "index-type", "u32"),
-        ..crate::host::gui::mesh::MeshParts::default()
-    };
-    let mesh = crate::host::gui::mesh::Mesh::from_parts(parts)
-        .map_err(|why| LispError::runtime(format!("%gui-skin-centres: {why}")))?;
-    let workers = std::thread::available_parallelism().map_or(1, |count| count.get());
-    let found = crate::host::gui::centres::centres(
-        &mesh.positions,
-        &mesh.indices,
-        &mesh.joints,
-        &mesh.weights,
-        &mesh.joints1,
-        &mesh.weights1,
-        workers,
-    );
-    let bytes: Vec<u8> = found
-        .iter()
-        .flat_map(|centre| centre.iter().flat_map(|value| value.to_le_bytes()))
-        .collect();
-    Ok(heap.alloc_bytes(crate::core::blob::SharedBlob::new(&bytes)))
-}
-
 /// `(%gui-posed-positions spec palette)` — the vertices of the mesh `spec` describes (as
 /// `%gui-mesh` takes it; its `:centres` if given) posed by `palette` (16 numbers a joint, a vector
 /// or f32 bytes) exactly as the CPU painter skins them (`mesh::skin_matrix`, ADR-814), no morphs:
