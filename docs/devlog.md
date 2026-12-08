@@ -4289,3 +4289,8 @@ toward yellow on her lit skin) and is not offered. One WGSL file for the curves 
 (`gpu/tone.wgsl`), shared by the finish and colour passes; the CPU's copies in `mesh`. Ran: the
 four new tests (one on the GPU, Intel only), the lens test, the unlit-card test, fmt, clippy. Not run: the
 suites (CI).
+2026-12-08. **A dyed fibre keeps its dye (ADR-918).** ADR-914 fitted every fibre's absorption to
+its two melanins, which took a `:dye-color`'s absorption back out: womanblend's dyed ginger drew
+brown. A dyed fibre now keeps its whole absorption, on the GPU and in the path tracer; undyed hair
+is unchanged. Ran: the new test (red without the change, both GPUs), ADR-914's two hair-bench
+tests, the SSGI shader test, fmt, clippy. Not run: the suites (CI).

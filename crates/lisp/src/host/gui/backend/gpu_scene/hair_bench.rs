@@ -804,6 +804,56 @@ fn a_strand_with_no_hair_behind_it_takes_no_back_scatter_on_the_gpu() {
 }
 
 #[test]
+fn a_dyed_fibre_keeps_its_dye_in_its_light_on_the_gpu() {
+    // ADR-914's fit of a fibre's absorption to its two melanins is for a hair's own pigment: a
+    // dyed fibre (`:dye-color`, its dye's absorption added to its colour by its melanin map)
+    // keeps all of its absorption, or its dye goes and it draws the brown of the melanin under
+    // it. A bright orange no melanins make, under the sky's light alone (where her room's window
+    // light showed it): dyed, it draws far redder against its green than undyed, whose colour the
+    // melanins' fit made brown
+    let side = 128u32;
+    let strands = sheet_strands(24);
+    let to_light = [0.0f32, 0.35f32.sin(), 0.35f32.cos()];
+    let points: usize = strands.iter().map(Vec::len).sum();
+    let sheet = Arc::new(strand_mesh(
+        &strands,
+        Some(&vec![[1e-3, 0.0, 0.0, 0.0]; points]),
+        true,
+    ));
+    let orange = [0.6, 0.15, 0.015];
+    let lit = |dye: Option<[f32; 3]>| {
+        let mut scene = sheet_scene(side, to_light.map(|axis| -axis), orange, 0.035);
+        scene.lights.clear();
+        scene.ambient_sh = Some(super::uniform_ambient(1.0));
+        scene.draws[0].material.dye_color = dye;
+        scene
+    };
+    let scenes = [lit(None), lit(Some(orange))];
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side, &[(2, &sheet)], &scenes) {
+        let sums: Vec<[f32; 3]> = pictures
+            .iter()
+            .map(|pixels| {
+                let mut sum = [0.0f32; 3];
+                for (index, byte) in pixels.iter().enumerate() {
+                    sum[index % 3] += super::grey_light(i32::from(*byte));
+                }
+                sum
+            })
+            .collect();
+        let undyed = sums[0][0] / sums[0][1].max(1e-3);
+        let dyed = sums[1][0] / sums[1][1].max(1e-3);
+        eprintln!("{name}: red against green undyed {undyed}, dyed {dyed}");
+        if dyed <= 1.3 * undyed {
+            failures.push(format!(
+                "{name}: a dyed fibre lost its dye: red against green {dyed}, undyed {undyed}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn hair_lit_from_behind_glows_over_its_crest_and_fades_down_its_front_on_the_gpu() {
     // ADR-914: the bench's hairs under the light from behind, seen from the front. Down the
     // middle, where the hair leaves the crest and the light reaches it through more of it (rows

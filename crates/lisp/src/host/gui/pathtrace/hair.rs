@@ -85,6 +85,17 @@ pub fn melanin_absorption(colour: Vector, roughness: f32) -> Vector {
     EUMELANIN * eu_amount + PHEOMELANIN * pheo_amount
 }
 
+/// The absorption of a hair whose albedo is `colour`: its two melanins' ([`melanin_absorption`]),
+/// or, dyed (`:dye-color`), all of it, its melanins' and its dye's, which the melanins alone
+/// cannot make: the shader's `fibre_absorbed` in `shade`.
+pub fn fibre_absorption_of(colour: Vector, roughness: f32, dyed: bool) -> Vector {
+    if dyed {
+        absorption_of_colour(colour, roughness)
+    } else {
+        melanin_absorption(colour, roughness)
+    }
+}
+
 /// The albedo of a hair of colour `base` whose pigment a melanin map's texel `[melanin redness
 /// dye roughness]` (each 0 … 1) changes (ADR-880), `dye` the `:dye-color` if any: the shader's
 /// `fibre_pigmented`, at roughness `roughness` (its Chiang denominator's).
