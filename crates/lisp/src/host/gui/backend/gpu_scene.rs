@@ -2232,6 +2232,111 @@ fn a_strand_is_laid_on_its_clamp_plane_on_the_gpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// ADR-921: a strand kept off the scene's `:keep-off` capsules has its points kept once a frame by
+/// `cs_strand_kept`, and every pass reads them. The strand of the clamp-plane test, seen from
+/// above: with a capsule round its far end (axis x = 0.25, radius 0.5) that end is drawn moved to
+/// x = −0.25, so near it the strand lies left of its column; and with the capsule far away the
+/// frame is the one drawn with no capsule at all (the vertex stage's own keeping, which
+/// `cs_strand_kept` takes over), to a level.
+#[test]
+fn a_strand_is_kept_off_a_capsule_once_a_frame_on_the_gpu() {
+    let side = 128u32;
+    let strand = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&[0.0, 0.0, -2.0, 0.0, 0.0, -2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0]),
+            normals: bytes_of(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
+            uvs: bytes_of(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]),
+            indices: [0u16, 1, 2, 1, 3, 2]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a strand"),
+    );
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    // seen straight down, 16 pixels a metre: x = 0 at column 64, z = 1.625 at row 90
+    scene.view_proj = [
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    scene.lights = vec![Light::directional([0.0, -1.0, 0.0], [1.0, 1.0, 1.0])];
+    let shoot = |kept: bool, capsules: Vec<[f32; 7]>| {
+        let mut scene = scene.clone();
+        scene.keep_off = capsules;
+        scene.draws = vec![Draw {
+            loose: None,
+            mesh: 1,
+            model: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: None,
+            morphs: vec![],
+            material: Material {
+                surface: Surface::Strands,
+                double_sided: true,
+                strand_width: [0.25, 0.25],
+                roughness: 0.6,
+                specular: 0.0,
+                color: [0.9, 0.6, 0.3, 1.0],
+                keep_off: kept,
+                ..Material::default()
+            },
+        }];
+        scene
+    };
+    let round_its_end = shoot(true, vec![[0.25, -1.0, 2.0, 0.25, 1.0, 2.0, 0.5]]);
+    let far_away = shoot(true, vec![[20.0, -1.0, 20.0, 20.0, 1.0, 20.0, 0.5]]);
+    let none = shoot(false, vec![]);
+    let red = |pixels: &[u8], column: u32, row: u32| {
+        i32::from(pixels[((row * side + column) * 3) as usize])
+    };
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Some(frames) = gpu_frames(
+            adapter,
+            side,
+            &[(1, &strand)],
+            &[&round_its_end, &far_away, &none],
+        ) else {
+            continue;
+        };
+        // (near its far end the kept strand lies at x ≈ −0.23, column 60; the free one at 64)
+        let (kept_left, kept_own, free_left, free_own) = (
+            red(&frames[0], 59, 90),
+            red(&frames[0], 65, 90),
+            red(&frames[2], 59, 90),
+            red(&frames[2], 65, 90),
+        );
+        let most_apart = frames[1]
+            .iter()
+            .zip(&frames[2])
+            .map(|(kept, free)| (i32::from(*kept) - i32::from(*free)).abs())
+            .max()
+            .unwrap_or(0);
+        eprintln!(
+            "{name}: kept left of its column {kept_left}, in it {kept_own}; free {free_left}, \
+             {free_own}; a far capsule against none: {most_apart} levels apart at most"
+        );
+        if kept_left <= 40 || kept_own >= 3 || free_left >= 3 || free_own <= 40 || most_apart > 1 {
+            failures.push(format!(
+                "{name}: kept left of its column {kept_left}, in it {kept_own}; free \
+                 {free_left}, {free_own}; a far capsule against none {most_apart} levels apart"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// ADR-814: a tube bent 90° at its joint, seen side on, its vertices turning about their centres
 /// of rotation: fuller at the bend than the same tube with its joints' matrices blended (which
 /// collapses there).

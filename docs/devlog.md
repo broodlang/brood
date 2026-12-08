@@ -4294,3 +4294,10 @@ its two melanins, which took a `:dye-color`'s absorption back out: womanblend's 
 brown. A dyed fibre now keeps its whole absorption, on the GPU and in the path tracer; undyed hair
 is unchanged. Ran: the new test (red without the change, both GPUs), ADR-914's two hair-bench
 tests, the SSGI shader test, fmt, clippy. Not run: the suites (CI).
+2026-12-08. **A strand is kept off the capsules once a frame (ADR-921).** `clamped_strand` tested
+every hair vertex against every `:keep-off` capsule in every pass that draws it (fibres, their
+shadows' two passes, both ribbon sides): half of womanblend's hair cost. A compute pass now keeps
+each drawn vertex once into the posed buffer, only those the frame's strand share reaches (their
+first-use order, kept at upload); the vertex stages read it. Her fibres' passes fell by half or
+more (face 40 → 20 ms, portrait 50 → 22), the same still within 7 levels. Ran: the new GPU test,
+the clamp-plane test, the strand GPU tests, the order test, fmt, clippy. Not run: the suites (CI).
