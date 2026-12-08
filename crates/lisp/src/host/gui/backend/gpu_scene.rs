@@ -318,6 +318,88 @@ fn square(height: f32, half: f32) -> Mesh {
     .expect("a whole square")
 }
 
+/// A closed plate from `bottom` to `top` (metres up), `half` each way across: its six faces
+/// turned out, each with its own normal, as a body's skin is closed round it (ADR-915).
+fn slab(bottom: f32, top: f32, half: f32) -> Mesh {
+    // each face: its normal and its four corners counter-clockwise seen from outside
+    let (low, high) = (-half, half);
+    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+        (
+            [0.0, 1.0, 0.0],
+            [
+                [low, top, high],
+                [high, top, high],
+                [high, top, low],
+                [low, top, low],
+            ],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [
+                [low, bottom, low],
+                [high, bottom, low],
+                [high, bottom, high],
+                [low, bottom, high],
+            ],
+        ),
+        (
+            [1.0, 0.0, 0.0],
+            [
+                [high, bottom, high],
+                [high, bottom, low],
+                [high, top, low],
+                [high, top, high],
+            ],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [
+                [low, bottom, low],
+                [low, bottom, high],
+                [low, top, high],
+                [low, top, low],
+            ],
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            [
+                [low, bottom, high],
+                [high, bottom, high],
+                [high, top, high],
+                [low, top, high],
+            ],
+        ),
+        (
+            [0.0, 0.0, -1.0],
+            [
+                [high, bottom, low],
+                [low, bottom, low],
+                [low, top, low],
+                [high, top, low],
+            ],
+        ),
+    ];
+    let positions: Vec<f32> = faces
+        .iter()
+        .flat_map(|(_, corners)| corners.iter().flatten().copied())
+        .collect();
+    let normals: Vec<f32> = faces
+        .iter()
+        .flat_map(|(normal, _)| (0..4).flat_map(|_| *normal))
+        .collect();
+    let indices: Vec<u8> = (0..6u16)
+        .flat_map(|face| [0u16, 1, 2, 0, 2, 3].map(|corner| face * 4 + corner))
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+    Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&normals),
+        indices,
+        ..MeshParts::default()
+    })
+    .expect("a whole plate")
+}
+
 #[test]
 fn a_soft_shadow_grades_its_edge_and_keeps_its_middle_dark_on_the_gpu() {
     soft_shadow_on_the_gpu(Vec::new());
@@ -4547,66 +4629,152 @@ fn a_skins_relief_shades_its_red_softest_and_its_blue_sharpest_on_the_gpu() {
 
 #[test]
 fn a_thin_skin_lets_red_light_through_from_behind_and_a_thick_one_none_on_the_gpu() {
-    // ADR-864: seen from above, a skin square over another lit from below by a shadowed light: the
-    // top one's face toward the camera faces away from the light, lit only by what comes through.
-    // Two millimetres apart (an ear's rim) it glows red, little green, no blue; three centimetres
-    // apart, nothing; the same thin pair as a plain surface, nothing
-    let side = 64u32;
-    let mut light = Light::directional([0.0, 1.0, 0.0], [3.0, 3.0, 3.0]);
-    light.shadow = Some(Shadow::default());
-    let mut scene = from_above(side);
-    scene.ambient_sh = None;
-    scene.lights = vec![light];
-    let skin = |surface: Surface| Material {
-        surface,
-        double_sided: true,
-        specular: 0.0,
-        color: [0.8, 0.8, 0.8, 1.0],
-        ..Material::default()
-    };
-    let lower = Arc::new(square(0.0, 2.0));
-    let thin = Arc::new(square(0.002, 2.0));
-    let thick = Arc::new(square(0.03, 2.0));
-    let pair = |top: u32, surface: Surface| {
-        let mut seen = scene.clone();
-        seen.draws = vec![
-            flat_draw(1, skin(surface), 0.0),
-            flat_draw(top, skin(surface), 0.0),
-        ];
-        seen
-    };
-    let scenes = [
-        pair(2, Surface::Skin),
-        pair(3, Surface::Skin),
-        pair(2, Surface::Standard),
-    ];
+    // ADR-864: seen from above, a skin plate lit from below by a shadowed light: its top face,
+    // toward the camera, faces away from the light, lit only by what comes through. Two
+    // millimetres thick (an ear's rim) it glows red, little green, no blue; three centimetres,
+    // nothing; the same thin plate as a plain surface, nothing. (Closed plates since ADR-915: two
+    // open squares 2 mm apart counted the air between them as skin, the fault it cured)
+    let scenes_and_pictures = skin_through_plates(&[
+        (&[(0.0, 0.002)], Surface::Skin, 1.0),
+        (&[(0.0, 0.03)], Surface::Skin, 1.0),
+        (&[(0.0, 0.002)], Surface::Standard, 1.0),
+    ]);
     let mut failures = Vec::new();
-    for (name, pictures) in
-        drawn_on_every_gpu(side, &[(1, &lower), (2, &thin), (3, &thick)], &scenes)
-    {
-        let at = |pixels: &[u8]| {
-            let start = ((32 * side + 32) * 3) as usize;
-            [pixels[start], pixels[start + 1], pixels[start + 2]].map(i32::from)
-        };
-        let (thin_skin, thick_skin, thin_plain) =
-            (at(&pictures[0]), at(&pictures[1]), at(&pictures[2]));
+    for (name, colours) in scenes_and_pictures {
+        let [thin_skin, thick_skin, thin_plain] = [colours[0], colours[1], colours[2]];
         eprintln!(
             "{name}: the far face, rgb: thin skin {thin_skin:?}, thick skin {thick_skin:?}, thin plain {thin_plain:?}"
         );
-        if !(thin_skin[0] > 25 && thin_skin[0] > 2 * thin_skin[1] && thin_skin[1] >= thin_skin[2]) {
+        if !glows_red(thin_skin) {
             failures.push(format!(
                 "{name}: thin skin does not glow red: {thin_skin:?}"
             ));
         }
-        if thick_skin.iter().any(|&channel| channel > 3)
-            || thin_plain.iter().any(|&channel| channel > 3)
-        {
+        if !dark(thick_skin) || !dark(thin_plain) {
             failures.push(format!(
                 "{name}: light through thick skin {thick_skin:?} or a plain surface {thin_plain:?}"
             ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn light_through_skin_crosses_the_first_layer_it_meets_not_the_air_behind_it_on_the_gpu() {
+    // ADR-915: a cheek in the shadow of a nose glowed red under a hard side light, the air between
+    // nose and cheek counted as tissue (the entry the shadow map holds is the nose's near side).
+    // Seen from above, lit from below, at `:scatter` 6 (each millimetre a sixth): a plate 2 mm
+    // thick with another 2 mm plate 8 mm of air over it, the upper plate's top face 12 mm past
+    // where the light came in, takes nothing; one plate 12 mm thick, the same 12 mm of skin,
+    // glows red (it is the air that is not counted, not the depth)
+    // (by a light from far off, its shadow view square, and by a spot 30 cm under the plates, its
+    // view a perspective one)
+    let cases: &[(&[(f32, f32)], Surface, f32)] = &[
+        (&[(0.0, 0.002), (0.010, 0.012)], Surface::Skin, 6.0),
+        (&[(0.0, 0.012)], Surface::Skin, 6.0),
+    ];
+    let spot = Light::spot(
+        [0.0, -0.3, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.27, 0.27, 0.27],
+        6.0,
+        [0.3, 0.5],
+    );
+    let scenes_and_pictures = skin_through_plates(cases).into_iter().chain(
+        skin_through_plates_lit(cases, spot)
+            .into_iter()
+            .map(|(name, colours)| (format!("{name}, by a spot"), colours)),
+    );
+    let mut failures = Vec::new();
+    for (name, colours) in scenes_and_pictures {
+        let [over_air, one_layer] = [colours[0], colours[1]];
+        eprintln!(
+            "{name}: the top face, rgb: over 8 mm of air {over_air:?}, one 12 mm plate {one_layer:?}"
+        );
+        if !dark(over_air) {
+            failures.push(format!(
+                "{name}: light through the air between two plates: {over_air:?}"
+            ));
+        }
+        if !glows_red(one_layer) {
+            failures.push(format!(
+                "{name}: one plate of the same depth does not glow red: {one_layer:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Red where light came through skin: red well up, green under half of it, blue no more than green.
+fn glows_red(colour: [i32; 3]) -> bool {
+    colour[0] > 25 && colour[0] > 2 * colour[1] && colour[1] >= colour[2]
+}
+
+/// Nothing: every channel within three levels of black.
+fn dark(colour: [i32; 3]) -> bool {
+    colour.iter().all(|&channel| channel <= 3)
+}
+
+/// Each case's plates (bottom and top, metres up, two metres square), of `surface` at
+/// `:scatter`, lit from below by a shadowed light and seen from above: the colour at the
+/// picture's middle, a case each, on every GPU.
+fn skin_through_plates(cases: &[(&[(f32, f32)], Surface, f32)]) -> Vec<(String, Vec<[i32; 3]>)> {
+    skin_through_plates_lit(cases, Light::directional([0.0, 1.0, 0.0], [3.0, 3.0, 3.0]))
+}
+
+/// [`skin_through_plates`] by `light`, given a shadow map.
+fn skin_through_plates_lit(
+    cases: &[(&[(f32, f32)], Surface, f32)],
+    mut light: Light,
+) -> Vec<(String, Vec<[i32; 3]>)> {
+    let side = 64u32;
+    light.shadow = Some(Shadow::default());
+    let mut scene = from_above(side);
+    scene.ambient_sh = None;
+    scene.lights = vec![light];
+    let mut meshes: Vec<(u32, Arc<Mesh>)> = Vec::new();
+    let scenes: Vec<Scene> = cases
+        .iter()
+        .map(|(plates, surface, scatter)| {
+            let mut seen = scene.clone();
+            seen.draws = plates
+                .iter()
+                .map(|(bottom, top)| {
+                    let handle = meshes.len() as u32 + 1;
+                    meshes.push((handle, Arc::new(slab(*bottom, *top, 2.0))));
+                    flat_draw(
+                        handle,
+                        Material {
+                            surface: *surface,
+                            scatter: Some(*scatter),
+                            specular: 0.0,
+                            color: [0.8, 0.8, 0.8, 1.0],
+                            ..Material::default()
+                        },
+                        0.0,
+                    )
+                })
+                .collect();
+            seen
+        })
+        .collect();
+    let handles: Vec<(u32, &Arc<Mesh>)> = meshes
+        .iter()
+        .map(|(handle, mesh)| (*handle, mesh))
+        .collect();
+    drawn_on_every_gpu(side, &handles, &scenes)
+        .into_iter()
+        .map(|(name, pictures)| {
+            let colours = pictures
+                .iter()
+                .map(|pixels| {
+                    let start = ((32 * side + 32) * 3) as usize;
+                    [pixels[start], pixels[start + 1], pixels[start + 2]].map(i32::from)
+                })
+                .collect();
+            (name, colours)
+        })
+        .collect()
 }
 
 #[test]
