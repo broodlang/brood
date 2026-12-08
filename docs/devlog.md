@@ -4387,3 +4387,8 @@ and the suite with the library green; under `B3D_NATIVE=0` four hair-rig tests t
 as they do on the installed brood from before the deletion (511f819be), so not this change.
 womanblend's gate passed on whkbus (GPU), its landed-check here red only on the viewer's start
 (no GPU).
+
+2026-12-08. **The hair's opacity maps at 512 a side (ADR-927).** The hair's shadow passes were
+bound by their pixels: 1024 maps, a texel half a millimetre at her head against strands drawn 3 mm
+wide. At 512 her face view's shadow passes 8.7-10.6 → 5.6 ms, the room's unchanged; pixels within
+24/255 (mean under 0.6), no edge softened. A test holds the shader's copy of the side to Rust's.

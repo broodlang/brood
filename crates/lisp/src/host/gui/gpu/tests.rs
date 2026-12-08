@@ -836,6 +836,11 @@ fn the_hairs_pyramid_shader_validates_and_the_mesh_shader_reads_it_as_it_is_buil
         "const HAIR_PYRAMID_LEVELS: i32 = {};",
         scenes::HAIR_PYRAMID_LEVELS
     )));
+    // ADR-927: the maps' side the shader measures texels by is the one they are made at
+    assert!(MESH_SRC.contains(&format!(
+        "const HAIR_OPACITY_SIDE: f32 = {}.0;",
+        scenes::HAIR_OPACITY_SIDE
+    )));
     let steps = "const HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25);";
     assert!(HAIR_PYRAMID_SRC.contains(steps) && MESH_SRC.contains(steps));
     let slices = "const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);";
