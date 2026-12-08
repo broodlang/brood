@@ -30,7 +30,7 @@
 //! shadows, the skin table by curvature. Not yet read and wanted: the detail tile, the regions
 //! map, wrinkles, the flush, a knit's cover, `:see-through`.
 
-use super::hair::{HairBsdf, melanin_absorption, pigmented_colour};
+use super::hair::{HairBsdf, fibre_absorption_of, pigmented_colour};
 use super::microfacet::{
     alpha_of, eval_ggx, eval_sheen, ggx_albedo, ggx_average_albedo, sample_ggx, sheen_albedo,
 };
@@ -521,7 +521,8 @@ pub fn scatter(
             let uv = [1.0, root_share];
             let (colour, _) = base_colour(draw, uv);
             let (colour, roughness, tilt) = fibre_look(draw, colour, info.strand, root_share);
-            let absorption = melanin_absorption(colour, roughness);
+            let absorption =
+                fibre_absorption_of(colour, roughness, draw.material.dye_color.is_some());
             let shading = Shading {
                 point,
                 geometric: frame[2],
@@ -588,7 +589,8 @@ pub fn scatter(
                 let strand = normal.cross(tangent) * corners.sign;
                 let frame = super::geometry::fibre_frame(strand, direction);
                 let (colour, roughness, tilt) = fibre_look(draw, base, 0.5, corners.uv[1]);
-                let absorption = melanin_absorption(colour, roughness);
+                let absorption =
+                    fibre_absorption_of(colour, roughness, draw.material.dye_color.is_some());
                 return (
                     shading,
                     Scattering::Fibre(Box::new(FibreBsdf {
