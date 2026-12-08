@@ -4331,3 +4331,13 @@ each drawn vertex once into the posed buffer, only those the frame's strand shar
 first-use order, kept at upload); the vertex stages read it. Her fibres' passes fell by half or
 more (face 40 → 20 ms, portrait 50 → 22), the same still within 7 levels. Ran: the new GPU test,
 the clamp-plane test, the strand GPU tests, the order test, fmt, clippy. Not run: the suites (CI).
+
+2026-12-08. **Skin centres move to b3d.** b3d's `native/src/centres.rs` is `host/gui/centres.rs`
+with the decoding `Mesh::from_parts` does before it, called as `b3d_skin_centres` through
+`native/call-blocking`; `b3d-gltf/with-centres` uses it. It has no Brood version (seconds for a
+body in Rust), so the owner chose: without the library a primitive with neither its own nor kept
+centres is skinned without them, said once a process. b3d's parity test (eight influences, u16
+joints, u32 indices) matches `gui/skin-centres` byte for byte and is red with the index decoding
+broken; the no-library path is held under `B3D_NATIVE=0`. `gui/skin-centres` stays until
+womanblend calls b3d's. Ran: b3d's gltf, cords and native tests, its kernel tests. Not run:
+brood's suites (nothing in brood changed but docs), womanblend.
