@@ -696,6 +696,64 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
+/// ADR-929: a light's shadow map's depths, the least and the most over ever larger squares
+/// (`scenes::ShadowRanges`), which `soft_shadow` reads to know a point wholly lit or wholly in
+/// shade without its hundred taps. One step of it: level 0 (`first` 1) each
+/// `SHADOW_RANGE_CELL`² square of the map's layer (its whole side, as the filters read it), or a
+/// level each 2×2 of the level below. A cell's `vec2` is (least, most).
+pub(super) const SHADOW_RANGE_SRC: &str = r#"
+struct RangeStep {
+    // where the level below starts in `ranges` and its cells a side (`first` 0), where this one
+    // starts and its cells a side
+    from_base: u32,
+    from_cells: u32,
+    to_base: u32,
+    to_cells: u32,
+    // the map's layer in its array and the array's side, and 1 for level 0
+    layer: u32,
+    side: u32,
+    first: u32,
+    spare: u32,
+}
+@group(0) @binding(0) var<uniform> range_step: RangeStep;
+@group(0) @binding(1) var depths: texture_depth_2d_array;
+@group(0) @binding(2) var<storage, read_write> ranges: array<vec2<f32>>;
+const SHADOW_RANGE_CELL: u32 = 8u;
+
+@compute @workgroup_size(8, 8)
+fn cs_shadow_range(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= range_step.to_cells || id.y >= range_step.to_cells) {
+        return;
+    }
+    var least = 3.0e38;
+    var most = -3.0e38;
+    if (range_step.first == 1u) {
+        for (var row = 0u; row < SHADOW_RANGE_CELL; row = row + 1u) {
+            for (var column = 0u; column < SHADOW_RANGE_CELL; column = column + 1u) {
+                let texel = id.xy * SHADOW_RANGE_CELL + vec2<u32>(column, row);
+                if (texel.x < range_step.side && texel.y < range_step.side) {
+                    let depth = textureLoad(depths, vec2<i32>(texel), i32(range_step.layer), 0);
+                    least = min(least, depth);
+                    most = max(most, depth);
+                }
+            }
+        }
+    } else {
+        for (var row = 0u; row < 2u; row = row + 1u) {
+            for (var column = 0u; column < 2u; column = column + 1u) {
+                let below = id.xy * 2u + vec2<u32>(column, row);
+                if (below.x < range_step.from_cells && below.y < range_step.from_cells) {
+                    let cell = ranges[range_step.from_base + below.y * range_step.from_cells + below.x];
+                    least = min(least, cell.x);
+                    most = max(most, cell.y);
+                }
+            }
+        }
+    }
+    ranges[range_step.to_base + id.y * range_step.to_cells + id.x] = vec2<f32>(least, most);
+}
+"#;
+
 /// ADR-879: the share of the light a texel of the hair's pyramid lets through to `distance` along
 /// its view: all of it before its hair, its three shares at `HAIR_STEPS` behind, its density
 /// straight between, the last one beyond. One text in both shaders that use it,
@@ -879,11 +937,17 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 /// The mesh shader as a device takes it (ADR-876): `MESH_SRC` whole where the device has the
 /// seventeenth sampled texture a stage that a skin's flush map is (`flush_slot`,
 /// `scenes::MESH_SAMPLED_TEXTURES`), else without that binding, its map read as no flush anywhere:
-/// such a device (wgpu's baseline of 16) draws everything else as before. Where the device has
-/// `SHADER_EARLY_DEPTH_TEST` (`early_depth`), the fibres' layer and front passes test depth before
-/// their fragments run (ADR-888).
-pub(super) fn mesh_source(flush_slot: bool, early_depth: bool) -> std::borrow::Cow<'static, str> {
-    if flush_slot && !early_depth {
+/// such a device (wgpu's baseline of 16) draws everything else as before. Likewise the ninth
+/// storage buffer a stage the shadow maps' ranges are (`range_slot`, ADR-929,
+/// `scenes::MESH_STORAGE_BUFFERS`): without it every soft shadow is filtered whole. Where the
+/// device has `SHADER_EARLY_DEPTH_TEST` (`early_depth`), the fibres' layer and front passes test
+/// depth before their fragments run (ADR-888).
+pub(super) fn mesh_source(
+    flush_slot: bool,
+    range_slot: bool,
+    early_depth: bool,
+) -> std::borrow::Cow<'static, str> {
+    if flush_slot && range_slot && !early_depth {
         return MESH_SRC.into();
     }
     let mut source = MESH_SRC.to_string();
@@ -891,6 +955,11 @@ pub(super) fn mesh_source(flush_slot: bool, early_depth: bool) -> std::borrow::C
         source = source
             .replace(FLUSH_BINDING, "")
             .replace(FLUSH_READ, "vec4<f32>(0.0)");
+    }
+    if !range_slot {
+        source = source
+            .replace(SHADOW_RANGE_BINDING, "")
+            .replace(SHADOW_RANGE_READ, "return vec2<f32>(-1.0, 0.0);");
     }
     if early_depth {
         for entry in FIBRE_EARLY_ENTRIES {
@@ -913,6 +982,11 @@ pub(super) const FIBRE_EARLY_ENTRIES: [&str; 3] =
 /// The flush map's binding and its one read in `MESH_SRC`: what `mesh_source` leaves out.
 pub(super) const FLUSH_BINDING: &str = "@group(3) @binding(17) var flush_map: texture_2d<f32>;\n";
 pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampler, at, 0.0)";
+/// ADR-929: the shadow maps' ranges' binding and their one read, which `mesh_source` takes out
+/// where the device has no ninth storage buffer a stage (the read then says none)
+pub(super) const SHADOW_RANGE_BINDING: &str =
+    "@group(0) @binding(18) var<storage, read> shadow_ranges: array<vec2<f32>>;\n";
+pub(super) const SHADOW_RANGE_READ: &str = "return shadow_ranges[index];";
 
 /// ADR-900 (`fog.rs`): the froxel passes' settings and the grid's geometry, the same in the
 /// light pass (`cs_fog_light`, in `MESH_SRC`, which lights each froxel as a surface is lit) and
@@ -1215,6 +1289,12 @@ const SSGI_GRID_SCALE: i32 = 2;
 // through (a), columns across, then rows, then slices; one texel without `:fog`. A storage
 // buffer, as the probes are, for the same reason (the fibres' group's eighth and last)
 @group(0) @binding(17) var<storage, read> fog_volume: array<vec4<f32>>;
+// ADR-929: each light view's map's least and most depth over ever larger squares
+// (`SHADOW_RANGE_SRC`, `scenes::ShadowRanges`): first a (start, cells a side of level 0) a view
+// (start below 0: none), then each view's levels, each cell (least, most). A storage buffer,
+// for the same reason; a device with too few of those has none, and every soft shadow is filtered
+// whole (`mesh_source`)
+@group(0) @binding(18) var<storage, read> shadow_ranges: array<vec2<f32>>;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
@@ -3026,6 +3106,50 @@ fn light_cone(size: f32, perspective: bool, receiver: f32, blocker: f32, texel: 
     return across * 0.5 / max(texel, 1e-9);
 }
 
+// ADR-929 (`shadow_ranges`): its entry `index` (`mesh_source` reads every one as none where the
+// device has no slot for them)
+fn shadow_range_entry(index: u32) -> vec2<f32> {
+    return shadow_ranges[index];
+}
+const SHADOW_RANGE_CELL: f32 = 8.0;
+const SHADOW_RANGE_LEVELS: u32 = 6u;
+// the least and the most depth stored in texels `low` … `high` (whole numbers, both inclusive,
+// within the array's side) of a view's layer, from the level of its ranges whose cells are as
+// wide as that square (so it lies across two of them each way at most); (1, 0), which says
+// nothing, where the view has none or the square is wider than the coarsest cell
+fn shadow_range(view_index: u32, low: vec2<f32>, high: vec2<f32>) -> vec2<f32> {
+    let head = shadow_range_entry(view_index);
+    if (head.x < 0.0) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let width = max(high.x - low.x, high.y - low.y) + 1.0;
+    var base = u32(head.x);
+    var cells = u32(head.y);
+    var cell = SHADOW_RANGE_CELL;
+    var level = 0u;
+    while (cell < width && level + 1u < SHADOW_RANGE_LEVELS) {
+        base = base + cells * cells;
+        cells = (cells + 1u) / 2u;
+        cell = cell * 2.0;
+        level = level + 1u;
+    }
+    if (cell < width) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let first = vec2<u32>(low / cell);
+    let last = min(vec2<u32>(high / cell), vec2<u32>(cells - 1u));
+    var least = 3.0e38;
+    var most = -3.0e38;
+    for (var row = first.y; row <= last.y; row = row + 1u) {
+        for (var column = first.x; column <= last.x; column = column + 1u) {
+            let range = shadow_range_entry(base + row * cells + column);
+            least = min(least, range.x);
+            most = max(most, range.y);
+        }
+    }
+    return vec2<f32>(least, most);
+}
+
 // `soft_shadow`: a disc of 32 bilinear taps, its radius `softness` texels, or with a
 // light `size` the penumbra its blockers cast there (percentage-closer soft shadows), each tap
 // compared against the receiver's plane where it reads
@@ -3037,6 +3161,28 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
     }
     let depth = projected.depth;
     let softness = max(softness_given, 1.0);
+    // (ADR-929: every texel any tap below can read, the searches', the filter's and
+    // `shadow_sample`'s, lies in this square, held to the array's side as the reads are; each
+    // compares the map with the receiver's depth moved along its plane by at most `margin`.
+    // Nearer the light than all of them, the point is lit, and the searches find no blocker and
+    // end in `shadow_sample`: that alone, the same answer. Further than all of them, every tap is
+    // in shade: 0. Only a point whose square holds both, a penumbra, is filtered)
+    let map_last = scene.shadows[view_index].map.x - 1.0;
+    let square_low = clamp(floor(projected.at - vec2<f32>(0.5 + softness)) - vec2<f32>(1.0), vec2<f32>(0.0), vec2<f32>(map_last));
+    let square_high = clamp(floor(projected.at + vec2<f32>(softness - 0.5)) + vec2<f32>(2.0), vec2<f32>(0.0), vec2<f32>(map_last));
+    let margin = length(slope) * softness * 1.0001 + 1e-6;
+    let range = shadow_range(view_index, square_low, square_high);
+    if (range.x <= range.y) {
+        if (range.x > depth + margin) {
+            if (size > 0.0) {
+                return shadow_sample(view_index, point);
+            }
+            // (without a size, the disc's 32 taps each lit: 1)
+            return 1.0;
+        } else if (range.y < depth - margin) {
+            return 0.0;
+        }
+    }
     var radius = softness;
     if (size > 0.0) {
         let receiver = view_distance(view, perspective, depth);

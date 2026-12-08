@@ -592,6 +592,14 @@ pub(super) fn request_device(
                         wgpu::Limits::default().max_sampled_textures_per_shader_stage,
                         super::scenes::MESH_SAMPLED_TEXTURES,
                     ),
+                // and the one storage buffer more the shadow maps' ranges are (ADR-929)
+                max_storage_buffers_per_shader_stage: adapter
+                    .limits()
+                    .max_storage_buffers_per_shader_stage
+                    .clamp(
+                        wgpu::Limits::default().max_storage_buffers_per_shader_stage,
+                        super::scenes::MESH_STORAGE_BUFFERS,
+                    ),
                 ..wgpu::Limits::default()
             },
             experimental_features: wgpu::ExperimentalFeatures::disabled(),

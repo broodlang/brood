@@ -4408,3 +4408,11 @@ the shadow map were read for every light at every pixel, also for lights past th
 behind plain surfaces, whose terms are then zero. `shade` skips them first. Room 35 → 30 ms on
 the GPU, café 73 → 55, the same stills within 1/255. Ran: 131 GPU, shader and light tests, fmt,
 `make check-desktop`. Not run: the suites (CI).
+
+2026-12-08. **A point wholly lit or wholly in shade is not filtered (ADR-929).** Each light map's
+least and most depth over 8-texel cells and five levels above them, made after the shadow passes,
+tell `soft_shadow` when every one of its hundred reads would agree; it then returns that answer
+directly. Proven exact by a build that computed both and marked any difference (none in the room,
+the face scene or the café). Café 50 → 46 ms on the GPU at 1920 × 1080, room unchanged (the pass
+costs what the skip saves). Ran: the shader and shadow tests (52), fmt, `make check-desktop`.
+Not run: the suites (CI).
