@@ -4317,3 +4317,11 @@ built before a kernel (which should fall back to Brood) from one that will not l
 `tests/native_kernel_test.blsp` (red with the reasons dropped). Ran: that file in both contract
 modes, b3d's cords, native and groom-native tests, b3d's kernel tests, both sabotages. Not run: the
 suites (CI), womanblend.
+2026-12-08. **A fibre with a melanin map keeps what its melanins cannot make (ADR-920).**
+ADR-914's refit in `shade` stripped what ADR-880's `fibre_pigmented` kept of a colour beyond the
+melanins, as it had a dye's (ADR-918): womanblend's Amy, asked a ginger redder than pheomelanin
+makes, drew brown. Such a fibre now keeps its whole absorption, on the GPU and in the path
+tracer; one with no map is fitted as before. Amy is ginger again, Krotua unchanged to under a
+thousandth of a level. Open: d'Eon's pheomelanin cannot reach a bright ginger (ADR-920). Ran: the
+new test (red without the change, both GPUs), ADR-918's and ADR-914's hair-bench tests, the
+fibres draw-packing test, fmt, clippy. Not run: the suites (CI).
