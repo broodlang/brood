@@ -4249,3 +4249,18 @@ light. A new GPU test: a skin ball with a card's shadow over its terminator's ba
 test (red with the lift: [24 0 0] in the shadow), ADR-915's two, the path tracer's tests, the
 skin, terminator and scatter tests, fmt, clippy, womanblend's face side-lit and backlit. Not run:
 the suites (CI).
+
+2026-12-08. **A fibre's three paths as wide and as absorbed as the path tracer's (ADR-913).** A hair
+bench (`gpu_scene::hair_bench`, a ball of 12 000 baked strands, ginger and dark brown, from the
+front, from behind and from above, drawn on the GPU and in the path tracer) set `karis_hair`
+beside the path tracer's hair BSDF. Its lobes now have d'Eon's widths at β (Karis's roughness² was
+two to three times too narrow: TT from behind gave nothing), TT and TRT absorb by the fibre's
+melanins (`fibre_absorbed`) where the colour to a power took the albedo for a fibre's
+transmittance, their azimuths are fitted to the path tracer's averaged over the width, and R leans
+toward the root. The path tracer's fibre frame runs toward the root, not as the mesh listed the
+segment. The bench's backlit mean: ginger 0.12 → 0.66 (traced 0.28), dark 0.041 → 0.29 (0.16);
+front and crown within a tenth band by band. The backlit overshoot is the grazing light let through
+the hair over the crest (the bake's fit, womanblend's `:density`), not the lobes: a single sheet
+draws 0.75 … 0.84 of the traced light from behind. Ran: both new tests (each red without its
+change), the six GPU tests that draw strand meshes, the bench before and after on Intel RPL-S,
+fmt, clippy. Not run: the suites (CI), the NVIDIA adapter (not offered this session), womanblend.

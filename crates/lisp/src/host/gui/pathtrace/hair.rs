@@ -13,7 +13,8 @@
 //! a real hair's is; a melanin map's texel changes that pigment exactly as `fibre_pigmented`
 //! does. The roughness is both β_m and β_n (the shader's Chiang denominator reads the same one).
 //!
-//! The frame: +x along the fibre (root to tip or back; it does not matter), +y across it in
+//! The frame: +x along the fibre toward its root (the tilt `α` leans R toward +x, and a hair's
+//! scales, lying toward its tip, lean it toward the root; ADR-913), +y across it in
 //! the plane the fibre was struck in, +z the rest; `across` (the papers' `h`) is where across
 //! the fibre's width the ray struck it, −1 … 1 along +y. [`HairBsdf::eval`] answers
 //! `f(o, i)·|cos θ|`, the whole of what the integrator multiplies the light by.

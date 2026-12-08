@@ -13,6 +13,8 @@
 
 use std::sync::Arc;
 
+mod hair_bench;
+
 use super::fonts::default_families;
 use super::render::Renderer;
 use crate::host::gui::Op;
