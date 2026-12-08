@@ -204,6 +204,7 @@ impl<'t> Render<'t> {
         toned_rgba(
             &self.picture(),
             self.prepared.exposure,
+            self.prepared.tone,
             self.prepared.background,
         )
     }

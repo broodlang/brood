@@ -922,7 +922,10 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; `true` for `{:intensity 0.2 :ghosts 4 :halo 0.5}`, what is past the bloom's threshold (`:bloom`'s,
 ;; or its defaults, not itself added, without one) reflected through the middle as n tinted ghosts
 ;; (0 … 8) and read round a ring as a halo by h (0 … 4), added to the light by i (0 … 4) (each off
-;; by default, refused when malformed, the GPU painter's alone, ADR-906), an
+;; by default, refused when malformed, the GPU painter's alone, ADR-906), a `:tone` (the curve
+;; the exposed light is shown by: `:aces-luminance`, ADR-830's and the default, `:agx`,
+;; Blender's AgX, or `:pbr-neutral`, Khronos PBR Neutral, each showing middle grey alike;
+;; the GPU painter's and the path tracer's, ADR-917), an
 ;; `:exposure` (compensation, 1 by default: a multiplier on `:physical-camera`'s exposure, or on
 ;; 1 without one, so 2 is a stop brighter than the camera exposes; the camera, not this, says how
 ;; the light is exposed, ADR-909; moved pixel by pixel by the light round it, as an eye adapts locally, with

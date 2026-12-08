@@ -4280,3 +4280,12 @@ over a 1 cm layer) and `:density` 0.2 a fifth of that; b3d's bake is the cure. R
 (each red without its change), ADR-913's two, the six GPU tests that draw strand meshes, the native
 material keys test, the bench on Intel RPL-S, fmt, clippy. Not run: the suites (CI), the NVIDIA
 adapter, the path tracer's references again (ADR-913's, 128 samples), womanblend.
+2026-12-08. **A scene chooses its curve: `:tone` (ADR-917).** ADR-830's luminance-only ACES fit
+clips lit skin's red under a hard side light (18 to 19% of womanblend's side-lit skin at 254 or
+255), which reads pale and flat. `:tone :agx` (Blender's AgX) and `:tone :pbr-neutral` (Khronos
+PBR Neutral) are offered beside it, each set to show middle grey as it does; the default is
+unchanged until the user has seen each. Unreal's per-channel ACES was measured (hue 15 to 21°
+toward yellow on her lit skin) and is not offered. One WGSL file for the curves and their inverses
+(`gpu/tone.wgsl`), shared by the finish and colour passes; the CPU's copies in `mesh`. Ran: the
+four new tests (one on the GPU, Intel only), the lens test, the unlit-card test, fmt, clippy. Not run: the
+suites (CI).

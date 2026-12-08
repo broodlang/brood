@@ -2656,6 +2656,9 @@ pub struct Scene {
     /// `physical_camera`'s exposure, or on 1 without one, before tone mapping. The camera says how
     /// the light is exposed; this moves it (ADR-909).
     pub exposure: f32,
+    /// The curve its exposed light is shown by (`:tone`, ADR-917; ADR-830's by default). The GPU
+    /// painter's and the path tracer's.
+    pub tone: Tone,
     /// Its physical camera, if any (`:physical-camera`, ADR-904): its exposure multiplies
     /// `exposure` ([`Scene::light_exposure`]). The GPU painter's and the path tracer's.
     pub physical_camera: Option<PhysicalCamera>,
@@ -3722,19 +3725,206 @@ pub fn shown_term(name: &str) -> Option<u32> {
         .map(|(_, number)| *number)
 }
 
-/// Exposed light as linear display light, 0 … 1 a channel, by the GPU painter's curve (ADR-830):
-/// Narkowicz's ACES fit on the luminance alone (Rec. 709 weights), the colour scaled with it so
-/// its hue and chroma are the scene's, moved toward white only past the display's top. The
-/// finish pass's `tone` (`gpu/finish.rs`) is the same; the path tracer tones its stills by it
-/// (ADR-886).
-pub fn display_tone(exposed: [f32; 3]) -> [f32; 3] {
-    const LUMINANCE_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
+/// The curve a picture's exposed light is shown by (`:tone`, ADR-917). Each shows 18% grey as
+/// [`Tone::AcesLuminance`] does, so a scene's exposure means the same under every one; they part
+/// in the highlights, the saturated colours and the shadows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// `:aces-luminance`, the default (ADR-830): Narkowicz's ACES fit on the luminance alone (Rec.
+    /// 709 weights), the colour scaled with it so its hue and chroma are the scene's, moved toward
+    /// white only past the display's top. A colour whose peak passes the top before its luminance
+    /// does (lit skin, red) is moved to white there and clips.
+    #[default]
+    AcesLuminance,
+    /// `:agx`: Blender's AgX (Troy Sobotka's; the form Filament and three.js have it in): the
+    /// colour in Rec. 2020, pulled in toward grey by its inset matrix, encoded log₂ from 12.47
+    /// stops under middle grey to 4.03 over, through its sigmoid, out by its outset matrix and a
+    /// 2.2 power. Every channel rolls to white smoothly; nothing clips below 16 times middle grey
+    /// over the default, and a bright colour goes to white with a little hue drift.
+    Agx,
+    /// `:pbr-neutral`: Khronos PBR Neutral (Emmett Lalish, 2024): linear up to 0.76 less a small
+    /// offset in the darks, then the peak compressed toward 1 and the colour moved toward white
+    /// as it is: no hue shift at all, by construction.
+    PbrNeutral,
+}
+
+impl Tone {
+    /// Every curve, by its `:tone` name.
+    pub const ALL: [(&'static str, Tone); 3] = [
+        ("aces-luminance", Tone::AcesLuminance),
+        ("agx", Tone::Agx),
+        ("pbr-neutral", Tone::PbrNeutral),
+    ];
+
+    /// The curve named `name` (`:tone`'s keyword without its colon), if it is one.
+    pub fn named(name: &str) -> Option<Tone> {
+        Tone::ALL
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, tone)| *tone)
+    }
+
+    /// Its number in the shaders' uniforms (`finish.frame.y`, `scene.still.w`).
+    pub fn number(self) -> u32 {
+        match self {
+            Tone::AcesLuminance => 0,
+            Tone::Agx => 1,
+            Tone::PbrNeutral => 2,
+        }
+    }
+}
+
+/// What the exposed light is multiplied by before AgX (`TONE_GAINS[1]`) and PBR Neutral
+/// (`TONE_GAINS[2]`) so that each shows 18% grey as ADR-830's curve does (found by bisection;
+/// the test `every_curve_shows_middle_grey_as_the_default_does` holds them to it).
+pub const TONE_GAINS: [f32; 3] = [1.0, 1.333_301_3, 1.704_994];
+
+const LUMINANCE_WEIGHTS_709: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+fn luminance_709(colour: [f32; 3]) -> f32 {
+    colour[0] * LUMINANCE_WEIGHTS_709[0]
+        + colour[1] * LUMINANCE_WEIGHTS_709[1]
+        + colour[2] * LUMINANCE_WEIGHTS_709[2]
+}
+
+fn times(matrix: [[f32; 3]; 3], colour: [f32; 3]) -> [f32; 3] {
+    matrix.map(|row| row[0] * colour[0] + row[1] * colour[1] + row[2] * colour[2])
+}
+
+/// AgX's: linear sRGB into Rec. 2020 and through its inset, one matrix (rows); its outset; Rec.
+/// 2020 back to linear sRGB; and the inverses of the three (`display_untone`).
+pub const AGX_IN: [[f32; 3]; 3] = [
+    [0.544_812_1, 0.373_797_44, 0.081_380_96],
+    [0.140_419_35, 0.754_107_8, 0.105_396_75],
+    [0.088_817_14, 0.178_859_76, 0.732_315_4],
+];
+pub const AGX_OUT: [[f32; 3]; 3] = [
+    [1.127_100_6, -0.110_606_64, -0.016_493_939],
+    [-0.141_329_76, 1.157_823_7, -0.016_493_939],
+    [-0.141_329_76, -0.110_606_64, 1.251_936_4],
+];
+pub const REC2020_TO_SRGB: [[f32; 3]; 3] = [
+    [1.6605, -0.5876, -0.0728],
+    [-0.1246, 1.1329, -0.0083],
+    [-0.0182, -0.1006, 1.1187],
+];
+pub const AGX_IN_INVERSE: [[f32; 3]; 3] = [
+    [2.114_513_8, -1.027_465_8, -0.087_106_75],
+    [-0.370_540_8, 1.552_986_4, -0.182_332_28],
+    [-0.165_953_39, -0.254_685_6, 1.420_628_9],
+];
+pub const AGX_OUT_INVERSE: [[f32; 3]; 3] = [
+    [0.899_796_96, 0.087_199_62, 0.013_003_425],
+    [0.111_420_99, 0.875_575_6, 0.013_003_425],
+    [0.111_420_99, 0.087_199_62, 0.801_379_4],
+];
+pub const SRGB_TO_REC2020: [[f32; 3]; 3] = [
+    [0.627_409_4, 0.329_260_25, 0.043_271_894],
+    [0.069_124_84, 0.919_548_6, 0.011_320_767],
+    [0.016_423_358, 0.088_047_85, 0.895_616_7],
+];
+/// AgX's log₂ window: 12.47 stops under middle grey to 4.03 over.
+pub const AGX_LEAST_LEVEL: f32 = -12.473_93;
+pub const AGX_MOST_LEVEL: f32 = 4.026_069;
+
+/// AgX's sigmoid, Benjamin Wrensch's sixth-degree fit to Blender's (rising on 0 … 1: its least
+/// slope there is 0.107).
+fn agx_sigmoid(encoded: f32) -> f32 {
+    let square = encoded * encoded;
+    let fourth = square * square;
+    15.5 * fourth * square - 40.14 * fourth * encoded + 31.96 * fourth - 6.868 * square * encoded
+        + 0.4298 * square
+        + 0.1191 * encoded
+        - 0.00232
+}
+
+fn agx(exposed: [f32; 3]) -> [f32; 3] {
+    let inset = times(AGX_IN, exposed.map(|channel| channel * TONE_GAINS[1]));
+    let shaped = inset.map(|channel| {
+        let level = channel.max(1e-10).log2();
+        agx_sigmoid(
+            ((level - AGX_LEAST_LEVEL) / (AGX_MOST_LEVEL - AGX_LEAST_LEVEL)).clamp(0.0, 1.0),
+        )
+    });
+    let outset = times(AGX_OUT, shaped).map(|channel| channel.max(0.0).powf(2.2));
+    times(REC2020_TO_SRGB, outset)
+}
+
+fn agx_inverse(displayed: [f32; 3]) -> [f32; 3] {
+    let outset = times(SRGB_TO_REC2020, displayed).map(|channel| channel.max(0.0).powf(1.0 / 2.2));
+    let shaped = times(AGX_OUT_INVERSE, outset);
+    let inset = shaped.map(|wanted| {
+        // the sigmoid rises over 0 … 1: halved toward the encoding it shows as `wanted`
+        let (mut low, mut high) = (0.0f32, 1.0f32);
+        for _ in 0..24 {
+            let middle = 0.5 * (low + high);
+            if agx_sigmoid(middle) < wanted {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        (0.5 * (low + high) * (AGX_MOST_LEVEL - AGX_LEAST_LEVEL) + AGX_LEAST_LEVEL).exp2()
+    });
+    times(AGX_IN_INVERSE, inset).map(|channel| channel.max(0.0) / TONE_GAINS[1])
+}
+
+/// PBR Neutral's: where the highlights' compression starts, and how fast they go to white.
+const NEUTRAL_START: f32 = 0.8 - 0.04;
+const NEUTRAL_DESATURATION: f32 = 0.15;
+
+fn pbr_neutral(exposed: [f32; 3]) -> [f32; 3] {
+    let colour = exposed.map(|channel| channel * TONE_GAINS[2]);
+    let least = colour[0].min(colour[1]).min(colour[2]);
+    let offset = if least < 0.08 {
+        least - 6.25 * least * least
+    } else {
+        0.04
+    };
+    let colour = colour.map(|channel| channel - offset);
+    let peak = colour[0].max(colour[1]).max(colour[2]);
+    if peak < NEUTRAL_START {
+        return colour;
+    }
+    let room = 1.0 - NEUTRAL_START;
+    let new_peak = 1.0 - room * room / (peak + room - NEUTRAL_START);
+    let toward = 1.0 - 1.0 / (NEUTRAL_DESATURATION * (peak - new_peak) + 1.0);
+    colour.map(|channel| {
+        let scaled = channel * new_peak / peak;
+        scaled + (new_peak - scaled) * toward
+    })
+}
+
+fn pbr_neutral_inverse(displayed: [f32; 3]) -> [f32; 3] {
+    // the peak shown is the peak compressed (moving toward white keeps it): undo the compression
+    // and the move toward white, then the offset, which the least channel shown names
+    let shown_peak = displayed[0]
+        .max(displayed[1])
+        .max(displayed[2])
+        .min(1.0 - 1e-6);
+    let colour = if shown_peak < NEUTRAL_START {
+        displayed
+    } else {
+        let room = 1.0 - NEUTRAL_START;
+        let peak = room * room / (1.0 - shown_peak) - room + NEUTRAL_START;
+        let kept = 1.0 / (NEUTRAL_DESATURATION * (peak - shown_peak) + 1.0);
+        displayed.map(|channel| (channel - shown_peak * (1.0 - kept)) / kept * peak / shown_peak)
+    };
+    let least = colour[0].min(colour[1]).min(colour[2]).max(0.0);
+    let offset = if least < 0.04 {
+        // the least channel shown is 6.25 x² of the least given x, x under 0.08
+        let given = (least / 6.25).sqrt();
+        given - least
+    } else {
+        0.04
+    };
+    colour.map(|channel| (channel + offset).max(0.0) / TONE_GAINS[2])
+}
+
+fn aces_luminance(exposed: [f32; 3]) -> [f32; 3] {
     let fit =
         |amount: f32| (amount * (2.51 * amount + 0.03)) / (amount * (2.43 * amount + 0.59) + 0.14);
-    let exposed = exposed.map(|channel| channel.max(0.0));
-    let luminance = exposed[0] * LUMINANCE_WEIGHTS[0]
-        + exposed[1] * LUMINANCE_WEIGHTS[1]
-        + exposed[2] * LUMINANCE_WEIGHTS[2];
+    let luminance = luminance_709(exposed);
     let mapped_luminance = fit(luminance);
     let mut mapped = exposed.map(|channel| channel * (mapped_luminance / luminance.max(1e-6)));
     let peak = mapped[0].max(mapped[1]).max(mapped[2]);
@@ -3742,7 +3932,48 @@ pub fn display_tone(exposed: [f32; 3]) -> [f32; 3] {
         let toward = ((peak - 1.0) / (peak - mapped_luminance).max(1e-6)).clamp(0.0, 1.0);
         mapped = mapped.map(|channel| channel + (mapped_luminance - channel) * toward);
     }
-    mapped.map(|channel| channel.clamp(0.0, 1.0))
+    mapped
+}
+
+/// The light ADR-830's curve shows as `shown`: its luminance inverted (the fit's quadratic), the
+/// colour scaled with it. Exact, since a displayed colour's peak is at most 1, where the curve
+/// never moves a colour toward white.
+fn aces_luminance_inverse(shown: [f32; 3]) -> [f32; 3] {
+    let wanted = luminance_709(shown);
+    if wanted <= 1e-6 {
+        // (the fit's slope at black: 0.03 / 0.14)
+        return shown.map(|channel| channel * (0.14 / 0.03));
+    }
+    let (a, b, c) = (2.51 - 2.43 * wanted, 0.03 - 0.59 * wanted, -0.14 * wanted);
+    let exposed = (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
+    shown.map(|channel| channel * (exposed / wanted))
+}
+
+/// Exposed light as linear display light, 0 … 1 a channel, by the curve `tone` (ADR-917; ADR-830
+/// the default). The finish pass's `tone` (`gpu/finish.rs`) is the same; the path tracer tones
+/// its stills by it (ADR-886).
+pub fn display_tone(exposed: [f32; 3], tone: Tone) -> [f32; 3] {
+    let exposed = exposed.map(|channel| channel.max(0.0));
+    let shown = match tone {
+        Tone::AcesLuminance => aces_luminance(exposed),
+        Tone::Agx => agx(exposed),
+        Tone::PbrNeutral => pbr_neutral(exposed),
+    };
+    shown.map(|channel| channel.clamp(0.0, 1.0))
+}
+
+/// The light `tone` shows as `displayed` (linear display light, each channel 0 … 1): what a
+/// colour given as displayed (the background, a `:show` picture, a flat colour) enters the light
+/// as. Exact for every colour the curve can show (every one for ADR-830's; AgX and PBR Neutral
+/// take a bright colour toward white, so a bright saturated colour they never show comes back
+/// the nearest they do). The mesh shader's `untone` is the same.
+pub fn display_untone(displayed: [f32; 3], tone: Tone) -> [f32; 3] {
+    let shown = displayed.map(|channel| channel.clamp(0.0, 1.0));
+    match tone {
+        Tone::AcesLuminance => aces_luminance_inverse(shown),
+        Tone::Agx => agx_inverse(shown),
+        Tone::PbrNeutral => pbr_neutral_inverse(shown),
+    }
 }
 
 // --- shadow maps (ADR-788): planned here for the GPU --------------------------------------------
@@ -5469,6 +5700,7 @@ mod tests {
             probes: None,
             environment: None,
             exposure: 1.0,
+            tone: Tone::AcesLuminance,
             physical_camera: None,
             auto_exposure: None,
             film_grain: None,

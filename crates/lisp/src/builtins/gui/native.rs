@@ -2385,7 +2385,8 @@ const MAX_ACCUMULATE: i64 = 256;
 /// `:environment` (an equirectangular HDR map, the scene's whole ambient, ADR-892 —
 /// [`environment_spec`]; with none of the three the scene has no ambient light, and `:sky` /
 /// `:ground` are refused, ADR-909), `:exposure` (compensation: a multiplier on the
-/// `:physical-camera`'s exposure, or on 1 with none, ADR-909), `:background
+/// `:physical-camera`'s exposure, or on 1 with none, ADR-909), `:tone` (the curve it is shown
+/// by: `:aces-luminance`, the default, `:agx` or `:pbr-neutral`, ADR-917), `:background
 /// [r g b a]` (0 … 1, transparent by default), `:ambient-occlusion {:radius m :strength s}`
 /// (or `true`: folds and corners darken the ambient light — off by default), `:local-exposure
 /// {:highlights c :shadows c :detail d :blur b}` (or `true`: each pixel's exposure moved by the
@@ -3137,6 +3138,30 @@ fn scene_spec(
         Some(item) if is_number(item) && num(item).is_finite() => num(item).max(0.0),
         _ => 1.0,
     };
+    // `:tone :agx` (… `mesh::Tone::ALL`, ADR-917): the curve its exposed light is shown by
+    let tone = match get(map, "tone") {
+        None | Some(Value::Nil) => crate::host::gui::mesh::Tone::default(),
+        Some(given) => {
+            let name = match given {
+                Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+                _ => "",
+            };
+            match crate::host::gui::mesh::Tone::named(name) {
+                Some(tone) => tone,
+                None => {
+                    return Err(format!(
+                        ":tone is one of {}, not {}",
+                        crate::host::gui::mesh::Tone::ALL
+                            .iter()
+                            .map(|(known, _)| format!(":{known}"))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        crate::syntax::printer::print(heap, given)
+                    ));
+                }
+            }
+        }
+    };
     // `:show :albedo` (… `mesh::SHOWN_TERMS`): one term of the shading drawn alone, a diagnostic
     let show = match get(map, "show") {
         None | Some(Value::Nil) => 0,
@@ -3704,6 +3729,7 @@ fn scene_spec(
         probes,
         environment,
         exposure,
+        tone,
         physical_camera,
         auto_exposure,
         film_grain,
@@ -8094,6 +8120,32 @@ mod gui_scene_light_tests {
         ] {
             let error = keyed(malformed).expect_err(malformed);
             assert!(error.contains(says), "{malformed}: {error}");
+        }
+    }
+
+    #[test]
+    fn tone_names_the_curve_and_is_refused_when_it_names_none() {
+        // ADR-917: absent or nil is ADR-830's curve; each curve by its keyword; anything else
+        // refused, naming the curves there are
+        use crate::host::gui::mesh::Tone;
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        assert_eq!(keyed("").expect("a scene").tone, Tone::AcesLuminance);
+        assert_eq!(
+            keyed(":tone nil").expect("a scene").tone,
+            Tone::AcesLuminance
+        );
+        for (name, tone) in Tone::ALL {
+            assert_eq!(
+                keyed(&format!(":tone :{name}")).expect("a scene").tone,
+                tone
+            );
+        }
+        for malformed in [":tone :filmic", ":tone \"agx\"", ":tone 1"] {
+            let error = keyed(malformed).expect_err(malformed);
+            assert!(
+                error.contains(":tone is one of :aces-luminance :agx :pbr-neutral"),
+                "{malformed}: {error}"
+            );
         }
     }
 

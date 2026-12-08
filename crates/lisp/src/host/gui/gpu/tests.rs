@@ -309,12 +309,13 @@ fn the_finish_passs_lens_and_film_validate_and_its_uniform_ends_in_them() {
             ghosts: 6,
             halo: 0.25,
         }),
+        tone: crate::host::gui::mesh::Tone::PbrNeutral,
         ..super::scenes::bare_scene()
     };
     let words = lens_words(&scene, (1 << 24) + 5);
     assert_eq!(
         words,
-        [0.1, 0.5, 2.0, 3.0, 0.7, 0.4, 6.0, 0.25, 5.0, 0.0, 0.0, 0.0]
+        [0.1, 0.5, 2.0, 3.0, 0.7, 0.4, 6.0, 0.25, 5.0, 2.0, 0.0, 0.0]
     );
     let bare = lens_words(&super::scenes::bare_scene(), 9);
     assert_eq!(
@@ -2165,18 +2166,19 @@ fn a_see_through_share_rides_in_the_materials_third_float_and_its_stretch_in_bit
 }
 
 #[test]
-fn the_finish_shader_validates_and_its_curve_shows_an_untoned_colour_as_given() {
-    // ADR-859: the finish pass tones the scene's light on ADR-830's curve; a colour given as
-    // displayed (the background, a `:show` picture) enters the light as `untone` of it, and must
-    // come out of the curve as it went in, to the byte, the shader's twin of each the same
+fn the_finish_shader_validates_and_every_curve_shows_an_untoned_colour_as_given() {
+    use crate::host::gui::mesh::Tone;
+    // ADR-859, ADR-917: the finish pass tones the scene's light by its `:tone` (`tone.wgsl`'s
+    // `tone_by`, the curve's number in `finish.frame.y`); a colour given as displayed (the
+    // background, a `:show` picture) enters the light as `untone` of it by the same curve, and
+    // must come out of the curve as it went in, for every colour the curve shows
     validate_wgsl(
         &finish::finish_source(),
         wgpu::naga::valid::Capabilities::default(),
     );
     for wanted in [
-        "fn tone(exposed_given: vec3<f32>) -> vec3<f32> {",
-        "return (x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14));",
-        "shown = shown + tone(surface) * here.a;",
+        "fn tone_by(exposed_given: vec3<f32>, curve: u32) -> vec3<f32> {",
+        "shown = shown + tone_by(surface, u32(finish.frame.y)) * here.a;",
     ] {
         assert!(
             finish::finish_source().contains(wanted),
@@ -2184,29 +2186,41 @@ fn the_finish_shader_validates_and_its_curve_shows_an_untoned_colour_as_given() 
         );
     }
     for wanted in [
-        "let a = 2.51 - 2.43 * wanted;",
-        "let b = 0.03 - 0.59 * wanted;",
-        "let c = -0.14 * wanted;",
-        "return shown * ((-b + sqrt(b * b - 4.0 * a * c)) / (2.0 * a) / wanted);",
-        "return shown * (0.14 / 0.03);",
+        "fn untone_by(displayed: vec3<f32>, curve: u32) -> vec3<f32> {",
+        "return untone_by(displayed, scene.still.w);",
     ] {
         assert!(MESH_SRC.contains(wanted), "MESH_SRC lacks `{wanted}`");
     }
-    let mut colours = vec![
-        [0.0, 0.0, 0.0],
-        [1.0, 1.0, 1.0],
-        [1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0],
-    ];
-    for red in 0..=8 {
-        for green in 0..=8 {
-            for blue in 0..=8 {
-                colours.push([red as f32 / 8.0, green as f32 / 8.0, blue as f32 / 8.0]);
+    // the colours each curve shows: those of light from black to 16 times middle grey over the
+    // default, in every mix of the three channels
+    let levels = [0.0, 0.01, 0.05, 0.18, 0.5, 1.0, 2.0, 4.0, 12.0];
+    for (name, tone) in Tone::ALL {
+        for red in levels {
+            for green in levels {
+                for blue in levels {
+                    let shown = finish::tone([red, green, blue], tone);
+                    let back = finish::tone(finish::untone(shown, tone), tone);
+                    for channel in 0..3 {
+                        assert!(
+                            (back[channel] - shown[channel]).abs() < 2e-3,
+                            ":{name}: {shown:?} came back as {back:?}"
+                        );
+                    }
+                }
             }
         }
     }
-    for colour in colours {
-        let back = finish::tone(finish::untone(colour));
+    // ADR-830's curve shows every displayed colour, the saturated ones too
+    for colour in [
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.5, 0.25, 0.75],
+    ] {
+        let back = finish::tone(
+            finish::untone(colour, Tone::AcesLuminance),
+            Tone::AcesLuminance,
+        );
         for channel in 0..3 {
             assert!(
                 (back[channel] - colour[channel]).abs() < 1e-4,
@@ -2215,10 +2229,55 @@ fn the_finish_shader_validates_and_its_curve_shows_an_untoned_colour_as_given() 
         }
     }
     // the background's clear: premultiplied, white as the light the curve shows as white
-    let clear = finish::background_light([1.0, 1.0, 1.0, 0.5]);
+    let clear = finish::background_light([1.0, 1.0, 1.0, 0.5], Tone::AcesLuminance);
     assert_eq!(clear.a, 0.5);
-    assert!((clear.r / 0.5 - f64::from(finish::untone([1.0; 3])[0])).abs() < 1e-6);
+    assert!(
+        (clear.r / 0.5 - f64::from(finish::untone([1.0; 3], Tone::AcesLuminance)[0])).abs() < 1e-6
+    );
     assert!(clear.r / 0.5 > 7.0, "white is about 7.2 exposed: {clear:?}");
+}
+
+#[test]
+fn every_curve_shows_middle_grey_as_the_default_does_and_takes_lit_skin_to_white_unclipped() {
+    use crate::host::gui::mesh::Tone;
+    // ADR-917: a scene's exposure means the same under every `:tone` (18% grey shown alike);
+    // skin lit past the display's top (a hard light on a cheek: red 1.6 times its luminance)
+    // keeps its red under 1 on AgX and PBR Neutral, where ADR-830's moves it to white and clips
+    // it, and neither shifts its hue toward yellow as a per-channel filmic curve does
+    let grey = |tone| {
+        let shown = finish::tone([0.18; 3], tone);
+        0.2126 * shown[0] + 0.7152 * shown[1] + 0.0722 * shown[2]
+    };
+    let default = grey(Tone::AcesLuminance);
+    for (name, tone) in Tone::ALL {
+        assert!(
+            (grey(tone) - default).abs() < 1e-4,
+            ":{name} shows middle grey at {} against {default}",
+            grey(tone)
+        );
+    }
+    // her lit cheek: the brightest twentieth of Amy's skin under a hard side light, path traced
+    // (brood `gui/path-trace`, 256 samples, 2026-12-08), at exposure 1
+    let cheek = [1.589, 1.031, 0.744];
+    let aces = finish::tone(cheek, Tone::AcesLuminance);
+    assert!(aces[0] >= 1.0, "ADR-830's clips her red: {aces:?}");
+    let hue = |colour: [f32; 3]| (colour[1] - colour[2]) / (colour[0] - colour[2]).max(1e-6);
+    for tone in [Tone::Agx, Tone::PbrNeutral] {
+        let shown = finish::tone(cheek, tone);
+        assert!(shown[0] < 0.99, "{tone:?} clips her red: {shown:?}");
+        assert!(
+            shown[0] > shown[1] && shown[1] > shown[2],
+            "{tone:?} keeps her skin's order of channels: {shown:?}"
+        );
+        // the green's place between the blue and the red: her hue, kept within 0.12 of the
+        // light's own (a per-channel ACES moves it 0.2 toward yellow)
+        assert!(
+            (hue(shown) - hue(cheek)).abs() < 0.12,
+            "{tone:?} moves her hue: {} against {}",
+            hue(shown),
+            hue(cheek)
+        );
+    }
 }
 
 #[test]

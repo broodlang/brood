@@ -227,6 +227,8 @@ pub struct Prepared<'t> {
     /// scene's `:background`, composited after toning.
     pub background: [f32; 4],
     pub exposure: f32,
+    /// The curve it is shown by (`:tone`, ADR-917).
+    pub tone: crate::host::gui::mesh::Tone,
 }
 
 /// Whether a draw is a strand mesh intersected as curves.
@@ -341,6 +343,7 @@ impl<'t> Prepared<'t> {
             } else {
                 1.0
             },
+            tone: scene.tone,
         };
         // the thin lens (ADR-902), focused where its `:focus` says or, `:auto`, on what the middle
         // of the picture shows (nothing there: as far as can be)
