@@ -4151,6 +4151,35 @@ pub fn strand_share(
     (pixels / least_pixels.max(1e-3)).clamp(STRAND_LOD_LEAST, 1.0)
 }
 
+/// How long on screen, in pixels, a segment of a `:fibres` strand must be before its strands are
+/// drawn as curves through their points (ADR-931): shorter, its corners are under a pixel or two.
+pub const STRAND_CURVE_PIXELS: f32 = 8.0;
+
+/// Whether a `:fibres` draw's strands are drawn as curves through their points (ADR-931): its
+/// mean segment (`segment_length`, metres) longer than [`STRAND_CURVE_PIXELS`] on screen where its
+/// world `bounds` come nearest the eye, measured as [`strand_share`] measures a strand's width.
+pub fn strand_curved(
+    view_proj: &[f32; 16],
+    eye: [f32; 3],
+    picture_height: f32,
+    bounds: Bounds,
+    segment_length: f32,
+) -> bool {
+    let nearest = [0, 1, 2].map(|axis| eye[axis].clamp(bounds[0][axis], bounds[1][axis]));
+    if nearest == eye {
+        return true;
+    }
+    let depth = view_proj[3] * nearest[0]
+        + view_proj[7] * nearest[1]
+        + view_proj[11] * nearest[2]
+        + view_proj[15];
+    let scale = (view_proj[1].powi(2) + view_proj[5].powi(2) + view_proj[9].powi(2)).sqrt();
+    if depth <= 1e-6 || !scale.is_finite() || segment_length.is_nan() || segment_length <= 0.0 {
+        return false;
+    }
+    segment_length * scale / depth * picture_height * 0.5 > STRAND_CURVE_PIXELS
+}
+
 pub fn draw_bounds(scene: &Scene, draw: &Draw, bounds: &MeshBounds) -> Option<Bounds> {
     // what the morphs can add to a position, before skinning
     let mut grow = [[0.0f32; 3]; 2];
@@ -5634,6 +5663,29 @@ pub fn pose_in_world(scene: &Scene, meshes: &dyn Fn(u32) -> Option<Arc<Mesh>>) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_strand_is_curved_where_its_segments_are_over_eight_pixels_on_screen() {
+        // ADR-931: as the share's test below, a segment 23 mm long 0.5 m off is 0.023 × 2 / 0.5 ×
+        // 500 = 46 px; 5 m off 4.6 px
+        let view_proj = [
+            2.0, 0.0, 0.0, 0.0, //
+            0.0, 2.0, 0.0, 0.0, //
+            0.0, 0.0, -1.0, -1.0, //
+            0.0, 0.0, -0.1, 0.0,
+        ];
+        let curved = |distance: f32| {
+            super::strand_curved(
+                &view_proj,
+                [0.0; 3],
+                1000.0,
+                [[-0.1, -0.1, -distance - 0.2], [0.1, 0.1, -distance]],
+                0.023,
+            )
+        };
+        assert!(curved(0.5));
+        assert!(!curved(5.0));
+    }
+
     #[test]
     fn a_strand_lod_share_is_its_width_in_pixels_held_to_an_eighth_and_all() {
         // ADR-881: a camera at the origin looking down −z, its vertical scale 2 (a 53° field), the

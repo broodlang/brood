@@ -21,9 +21,10 @@ pub(super) const VERTEX_FLOATS: usize = 43;
 pub(super) const POSED_BYTES: u64 = 80;
 /// A kept strand point's words in the posed buffer (ADR-921, ADR-923): its centre (and its baked
 /// self-shadow's first word), its direction, how far it moved since last frame and its
-/// self-shadow's direction, four vec4 (`KEPT_STRAND_VEC4S` in the shader), in a range of whole
-/// posed vertices' room (`kept_strand_room`).
-const KEPT_STRAND_BYTES: u64 = 64;
+/// self-shadow's direction, then where it lies along its strand, its strand's value and UV span
+/// (ADR-931), five vec4 (`KEPT_STRAND_VEC4S` in the shader), in a range of whole posed vertices'
+/// room (`kept_strand_room`).
+const KEPT_STRAND_BYTES: u64 = 80;
 
 /// How many posed vertices' room `points` kept strand points take (ADR-921).
 fn kept_strand_room(points: u32) -> u32 {
@@ -160,6 +161,123 @@ pub(super) struct GpuMesh {
     /// Two vertices a point, alike but for their side (`paired_points`, ADR-923): its reach and
     /// first-use order are of its points, and `cs_strand_kept` poses each point once.
     paired: bool,
+    /// Its strands as curves (ADR-931), when it is paired and every triangle of it lies between
+    /// two neighbouring points of one strand: what `vs_fibre_curve` draws in place of its indices.
+    curve: Option<StrandCurve>,
+}
+
+/// A strand mesh's segments for `vs_fibre_curve` (ADR-931): its triangles again, a segment cut
+/// into as many pieces as it bends, each index the code `strand_curve` gives it.
+struct StrandCurve {
+    indices: wgpu::Buffer,
+    index_count: u32,
+    /// Its segments' mean length at rest (metres): a draw is curved where it is long on screen.
+    segment_length: f32,
+}
+
+/// The most pieces a segment of a strand is cut into (ADR-931): one more each
+/// `STRAND_CURVE_TURN` its strand turns at either end, at rest.
+pub(super) const STRAND_CURVE_PIECES: u32 = 4;
+/// The turn at a strand's point, in radians, each further piece of its segments stands for: 20°.
+const STRAND_CURVE_TURN: f32 = 0.35;
+
+/// A paired strand mesh drawn as curves (ADR-931): the codes `vs_fibre_curve` reads in place of
+/// its indices, and each point's neighbours as `strand_curve_tangent` reads them (1 a point before it
+/// on its strand, 2 one after, 4 a curve's point at all; in its vertices' word 37). None unless
+/// every triangle lies between point `p` and point `p + 1` (b3d's strands: a strand's points in
+/// a row, two vertices a point, ADR-923). Each segment is cut into `n` pieces, 1 …
+/// `STRAND_CURVE_PIECES` by how far its strand turns at its ends at rest, so a straight run stays
+/// one. A vertex at a point is coded `p · 64 + side` (shared by the segments meeting there, as the
+/// ribbon's vertices are); one inside a segment `p · 64 + n · 8 + j · 2 + side`, the j-th of its
+/// n − 1 inner points; `side` 1 on the ribbon's positive side (its `uv.x`). Each piece is the
+/// segment's triangles with their ends moved to the piece's, so winding and order are kept and a
+/// leading share of the codes is about the same share of strands.
+fn strand_curve(mesh: &Mesh) -> Option<(Vec<u32>, Vec<f32>, f32)> {
+    let points = mesh.positions.len() / 2;
+    if points < 2
+        || points >= 1 << 26
+        || mesh.indices.is_empty()
+        || mesh.uvs.len() != mesh.positions.len()
+    {
+        return None;
+    }
+    let mut begins = vec![false; points];
+    for triangle in mesh.indices.chunks(3) {
+        if triangle.len() != 3 {
+            return None;
+        }
+        let first = triangle.iter().map(|index| *index as usize / 2).min()?;
+        let last = triangle.iter().map(|index| *index as usize / 2).max()?;
+        if last != first + 1 || last >= points {
+            return None;
+        }
+        begins[first] = true;
+    }
+    let at = |point: usize| mesh.positions[point * 2];
+    let chord = |from: usize, to: usize| {
+        let [a, b] = [at(from), at(to)];
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    };
+    // (how far the strand turns at `point`: between the chords in and out of it, 0 at its ends)
+    let turn = |point: usize| -> f32 {
+        if point == 0 || !begins[point - 1] || !begins[point] {
+            return 0.0;
+        }
+        let [inward, outward] = [chord(point - 1, point), chord(point, point + 1)];
+        let dot = inward[0] * outward[0] + inward[1] * outward[1] + inward[2] * outward[2];
+        let lengths = (inward.iter().map(|value| value * value).sum::<f32>()
+            * outward.iter().map(|value| value * value).sum::<f32>())
+        .sqrt();
+        if lengths <= 0.0 {
+            0.0
+        } else {
+            (dot / lengths).clamp(-1.0, 1.0).acos()
+        }
+    };
+    let mut codes = Vec::with_capacity(mesh.indices.len() * 2);
+    let mut length = 0.0f64;
+    for triangle in mesh.indices.chunks(3) {
+        let first = triangle
+            .iter()
+            .map(|index| *index as usize / 2)
+            .min()
+            .unwrap_or(0);
+        length += f64::from(
+            chord(first, first + 1)
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                .sqrt(),
+        );
+        let pieces = ((turn(first).max(turn(first + 1)) / STRAND_CURVE_TURN).ceil() as u32)
+            .clamp(1, STRAND_CURVE_PIECES);
+        // (a vertex at the piece's `step`-th point of the segment: its own point at 0 and n)
+        let code = |step: u32, positive: bool| -> u32 {
+            let side = u32::from(positive);
+            match step {
+                0 => ((first as u32) << 6) | side,
+                step if step == pieces => ((first as u32 + 1) << 6) | side,
+                step => ((first as u32) << 6) | (pieces << 3) | (step << 1) | side,
+            }
+        };
+        for piece in 0..pieces {
+            codes.extend(triangle.iter().map(|index| {
+                let end = *index as usize / 2 != first;
+                code(piece + u32::from(end), mesh.uvs[*index as usize][0] >= 0.0)
+            }));
+        }
+    }
+    let neighbours = (0..points)
+        .map(|point| {
+            let before = point > 0 && begins[point - 1];
+            (4 | u32::from(before) | (u32::from(begins[point]) << 1)) as f32
+        })
+        .collect();
+    Some((
+        codes,
+        neighbours,
+        (length / (mesh.indices.len() / 3) as f64) as f32,
+    ))
 }
 
 /// The steps of `GpuMesh::reach` (ADR-921).
@@ -220,10 +338,13 @@ fn kept_strand_reach(mesh: &GpuMesh, fibres: bool, casts: bool, strand_share: f3
     let drawn = colour.max(shadow).min(mesh.index_count) as usize;
     // (the step holding the drawn part's last index: rounded up, so it reaches at least as far)
     let step = (drawn * REACH_STEPS).div_ceil(mesh.index_count as usize);
+    // (and one point more: a strand drawn as a curve reads the point after its last segment's,
+    // ADR-931, the next its indices first use)
     mesh.reach
         .get(step.saturating_sub(1).min(REACH_STEPS - 1))
         .copied()
         .unwrap_or(kept_points(mesh))
+        .saturating_add(u32::from(mesh.curve.is_some()))
         .min(kept_points(mesh))
 }
 
@@ -992,7 +1113,7 @@ pub(super) struct MeshGpu {
     moving_colour: Option<ColourPipelines>,
     scattered_moving_colour: Option<ColourPipelines>,
     fibre_layout: wgpu::PipelineLayout,
-    fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; 4]>,
     temporal_passes: Option<super::temporal::TemporalPasses>,
     /// The pass that draws a scene's environment where nothing is (ADR-893), made the first
     /// frame a scene has `:environment` with `:background`.
@@ -1016,8 +1137,8 @@ pub(super) struct MeshGpu {
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
-    fibre_layers_pipelines: [wgpu::RenderPipeline; 2],
-    fibre_front_pipelines: [wgpu::RenderPipeline; 2],
+    fibre_layers_pipelines: [wgpu::RenderPipeline; 4],
+    fibre_front_pipelines: [wgpu::RenderPipeline; 4],
     fibre_full: super::fibres::FibreFullScreen,
     /// The finish pass (ADR-859): each scene's light toned into its picture.
     finish: super::finish::FinishPass,
@@ -1525,15 +1646,27 @@ impl ColourPipelines {
     }
 }
 
+/// The ways a fibre pass's pipelines are made, in the order its four are kept: one-sided and
+/// double-sided, each straight from point to point and as curves through them (ADR-931).
+const FIBRE_PIPELINE_WAYS: [(bool, bool); 4] =
+    [(false, false), (true, false), (false, true), (true, true)];
+
+/// Which of a fibre pass's four pipelines (`FIBRE_PIPELINE_WAYS`) draws a draw of these sides,
+/// straight or as curves.
+fn fibre_pipeline_way(double_sided: bool, curve: bool) -> usize {
+    usize::from(double_sided) + 2 * usize::from(curve)
+}
+
 /// A fibre pass's pipeline (ADR-813, `fibres.rs`): single-sample, against the fibres' own depth,
-/// never writing it; its faces, its fragment `entry`, its depth test and its colour targets.
+/// never writing it; its faces, its fragment `entry`, its depth test and its colour targets. With
+/// `curve` its vertices are `vs_fibre_curve`'s, read from no vertex buffer (ADR-931).
 #[allow(clippy::too_many_arguments)]
 fn fibre_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     samples: u32,
-    double_sided: bool,
+    (double_sided, curve): (bool, bool),
     entry: &str,
     depth_compare: wgpu::CompareFunction,
     targets: &[Option<wgpu::ColorTargetState>],
@@ -1544,13 +1677,17 @@ fn fibre_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some("vs_mesh"),
+            entry_point: Some(if curve { "vs_fibre_curve" } else { "vs_mesh" }),
             // (the fibres' own: their surface known as the shader is made, ADR-926)
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &[("FIBRE_PASS", 1.0)],
                 ..Default::default()
             },
-            buffers: std::slice::from_ref(&vertex_layout),
+            buffers: if curve {
+                &[]
+            } else {
+                std::slice::from_ref(&vertex_layout)
+            },
         },
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
@@ -1939,25 +2076,25 @@ impl MeshGpu {
             ],
             immediate_size: 0,
         });
-        let fibre_layers_pipelines = [false, true].map(|double_sided| {
+        let fibre_layers_pipelines = FIBRE_PIPELINE_WAYS.map(|way| {
             fibre_pipeline(
                 device,
                 &module,
                 &fibre_layout,
                 samples,
-                double_sided,
+                way,
                 "fs_fibre_layers",
                 wgpu::CompareFunction::Less,
                 &[Some(super::fibres::transmit_target())],
             )
         });
-        let fibre_front_pipelines = [false, true].map(|double_sided| {
+        let fibre_front_pipelines = FIBRE_PIPELINE_WAYS.map(|way| {
             fibre_pipeline(
                 device,
                 &module,
                 &fibre_layout,
                 samples,
-                double_sided,
+                way,
                 "fs_fibre_front",
                 wgpu::CompareFunction::LessEqual,
                 &[Some(super::fibres::accum_target())],
@@ -2603,6 +2740,17 @@ impl MeshGpu {
         // (its vertices in the order its indices first use them, and that order's reach,
         // ADR-921; carried in the skin pairs' words, which a mesh without them leaves free)
         let paired = paired_points(mesh);
+        // (its strands as curves, ADR-931: the codes, and each point's neighbours in its vertices'
+        // word 37, which a mesh without skin pairs leaves free)
+        let (curve_codes, curve_neighbours) = match (paired && mesh.skin_pairs.is_empty())
+            .then(|| strand_curve(mesh))
+            .flatten()
+        {
+            Some((codes, neighbours, segment_length)) => {
+                (Some((codes, segment_length)), neighbours)
+            }
+            None => (None, Vec::new()),
+        };
         let (first_use, reach) = if mesh.skin_pairs.is_empty() {
             first_use_order(&mesh.indices, count, paired)
         } else {
@@ -2684,7 +2832,11 @@ impl MeshGpu {
                 .get(index)
                 .copied()
                 .unwrap_or(([first_use.get(index).copied().unwrap_or(0), 0, 0], [0.0; 3]));
-            vertices.extend(floats_bytes(&skin.map(|vertex| vertex as f32)));
+            let mut skin = skin.map(|vertex| vertex as f32);
+            if let Some(neighbours) = curve_neighbours.get(index / 2) {
+                skin[1] = *neighbours;
+            }
+            vertices.extend(floats_bytes(&skin));
             vertices.extend(floats_bytes(&bary));
             // how much surface a unit of its UVs spans on its island (ADR-865; none: 0)
             vertices.extend(
@@ -2711,6 +2863,22 @@ impl MeshGpu {
             wgpu::BufferUsages::INDEX,
         );
         queue.write_buffer(&index_buffer, 0, &indices);
+        // (its strands as curves, ADR-931)
+        let curve = curve_codes.map(|(codes, segment_length)| {
+            let bytes = words_bytes(&codes);
+            let indices = buffer(
+                device,
+                "strand curve",
+                bytes.len() as u64,
+                wgpu::BufferUsages::INDEX,
+            );
+            queue.write_buffer(&indices, 0, &bytes);
+            StrandCurve {
+                indices,
+                index_count: codes.len() as u32,
+                segment_length,
+            }
+        });
         // what its press reads beyond its vertices, one storage buffer (a compute stage binds at most
         // eight): its softness a vertex for the ring round a contact (ADR-805) and its garment cover
         // (ADR-839), a vec4 a vertex (softness 1, wholly soft, where it has a cover and no softness);
@@ -2771,6 +2939,7 @@ impl MeshGpu {
                     .flatten(),
                 reach,
                 paired,
+                curve,
             },
         );
     }
@@ -3621,6 +3790,22 @@ impl MeshGpu {
                 } else {
                     1.0
                 };
+                // (and a `:fibres` draw's strands as curves through their points where a segment
+                // of them is long enough on screen, ADR-931)
+                let strand_curved = match (&mesh.curve, material.fibres) {
+                    (Some(curve), true) => {
+                        draw_bounds(scene, draw, &mesh.bounds).is_some_and(|bounds| {
+                            crate::host::gui::mesh::strand_curved(
+                                &scene.view_proj,
+                                scene.eye,
+                                scene.pixel_size().1 as f32,
+                                bounds,
+                                curve.segment_length,
+                            )
+                        })
+                    }
+                    _ => false,
+                };
                 // (a kept strand draw's points kept only as far as its passes draw them this
                 // frame: at a distance a leading share of them, ADR-881)
                 if kept_strands {
@@ -3728,6 +3913,7 @@ impl MeshGpu {
                     posed_start: deform[1],
                     palette: palette_start,
                     strand_share,
+                    strand_curved,
                     hair_bounds: if material.fibres && material.cast_shadow {
                         draw_bounds(scene, draw, &mesh.bounds)
                     } else {
@@ -4177,22 +4363,21 @@ impl MeshGpu {
                         ));
                     }
                     if fibres && self.fibre_front_moving_pipelines.is_none() {
-                        self.fibre_front_moving_pipelines =
-                            Some([false, true].map(|double_sided| {
-                                fibre_pipeline(
-                                    device,
-                                    &self.mesh_module,
-                                    &self.fibre_layout,
-                                    self.samples,
-                                    double_sided,
-                                    "fs_fibre_front_moving",
-                                    wgpu::CompareFunction::LessEqual,
-                                    &[
-                                        Some(super::fibres::accum_target()),
-                                        Some(super::fibres::accum_target()),
-                                    ],
-                                )
-                            }));
+                        self.fibre_front_moving_pipelines = Some(FIBRE_PIPELINE_WAYS.map(|way| {
+                            fibre_pipeline(
+                                device,
+                                &self.mesh_module,
+                                &self.fibre_layout,
+                                self.samples,
+                                way,
+                                "fs_fibre_front_moving",
+                                wgpu::CompareFunction::LessEqual,
+                                &[
+                                    Some(super::fibres::accum_target()),
+                                    Some(super::fibres::accum_target()),
+                                ],
+                            )
+                        }));
                     }
                     if self.temporal_passes.is_none() {
                         self.temporal_passes =
@@ -5731,7 +5916,7 @@ impl MeshGpu {
                             view: &wgpu::TextureView,
                             clear: wgpu::Color,
                             motion_view: Option<&wgpu::TextureView>,
-                            pipelines: &[wgpu::RenderPipeline; 2],
+                            pipelines: &[wgpu::RenderPipeline; 4],
                             end: Option<u32>,
                             part: Option<bool>| {
                 // (`part`: the whole of each mesh's strands; or, ADR-889, its leading quarter
@@ -5759,28 +5944,39 @@ impl MeshGpu {
                 pass.set_bind_group(0, &fibre_scene_group, &[scene_offset]);
                 for (draw, material) in &fibre_draws {
                     let mesh = &self.meshes[&draw.mesh];
-                    pass.set_pipeline(&pipelines[draw.double_sided as usize]);
+                    // (as curves through its points where it has them and is drawn in more than
+                    // one piece a segment, ADR-931)
+                    let curve = mesh.curve.as_ref().filter(|_| draw.strand_curved);
+                    let count = curve.map_or(mesh.index_count, |curve| curve.index_count);
+                    pass.set_pipeline(
+                        &pipelines[fibre_pipeline_way(draw.double_sided, curve.is_some())],
+                    );
                     pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
                     pass.set_bind_group(2, &morph_group, &[]);
                     pass.set_bind_group(3, *material, &[]);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    // (its leading share of strands, ordered at random, ADR-881)
+                    // (its leading share of strands, ordered at random, ADR-881; of its curve's
+                    // codes as of its indices, ADR-931)
                     let drawn = if draw.strand_share < 1.0 {
-                        ((mesh.index_count as f32 * draw.strand_share).ceil() as u32).max(3) / 3 * 3
+                        ((count as f32 * draw.strand_share).ceil() as u32).max(3) / 3 * 3
                     } else {
-                        mesh.index_count
+                        count
                     };
-                    let drawn = drawn.min(mesh.index_count);
+                    let drawn = drawn.min(count);
                     let quarter = drawn / 4 / 3 * 3;
                     let range = match part {
                         None => 0..drawn,
                         Some(false) => 0..quarter,
                         Some(true) => quarter..drawn,
                     };
-                    if !range.is_empty() {
-                        pass.draw_indexed(range, 0, 0..1);
+                    if range.is_empty() {
+                        continue;
                     }
+                    if let Some(curve) = curve {
+                        pass.set_index_buffer(curve.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    pass.draw_indexed(range, 0, 0..1);
                 }
             };
             // (ADR-889: a leading quarter of the strands, ordered at random; where it alone
@@ -6446,6 +6642,9 @@ struct DrawPlan {
     /// The share of a `:fibres` draw's strands the camera's fibre passes draw (ADR-881: 1 unless
     /// `:strand-lod` finds them thin on screen), its leading triangles.
     strand_share: f32,
+    /// Whether the camera's fibre passes draw a `:fibres` draw's strands as curves through their
+    /// points (`mesh::strand_curved`, ADR-931): where a segment of them is long on screen.
+    strand_curved: bool,
     /// A casting `:fibres` draw's world bounds this frame (ADR-827): the shadow views it is in
     /// (`seen_by`) are the only ones it is drawn into for its opacity maps.
     hair_bounds: Option<Bounds>,
@@ -7261,5 +7460,67 @@ mod kept_strand_tests {
         let mut along = strand.clone();
         along.uvs[1][1] = 0.5;
         assert!(!paired_points(&along));
+    }
+
+    /// ADR-931: a paired strand mesh's triangles again as `vs_fibre_curve`'s codes, a segment cut
+    /// into pieces by how far its strand turns at its ends, the vertices at points shared by the
+    /// segments meeting there; each point's neighbours for `strand_curve_tangent`; a mesh with a
+    /// triangle across more than one segment has none.
+    #[test]
+    fn a_strand_meshs_segments_are_coded_for_its_curve() {
+        let floats = |values: &[f32]| -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect()
+        };
+        // one strand of three points, 0.1 m apart: up y, then turned 90° along x
+        let at = [[0.0f32, 0.0, 0.0], [0.0, 0.1, 0.0], [0.1, 0.1, 0.0]];
+        let positions: Vec<f32> = at
+            .iter()
+            .flat_map(|point| [*point, *point])
+            .flatten()
+            .collect();
+        let normals: Vec<f32> = (0..6).flat_map(|_| [0.0, 1.0, 0.0]).collect();
+        let uvs: Vec<f32> = (0..3)
+            .flat_map(|point| {
+                let along = point as f32 * 0.5;
+                [-1.0, along, 1.0, along]
+            })
+            .collect();
+        let parts = |indices: &[u16]| crate::host::gui::mesh::MeshParts {
+            positions: floats(&positions),
+            normals: floats(&normals),
+            uvs: floats(&uvs),
+            indices: indices
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..crate::host::gui::mesh::MeshParts::default()
+        };
+        let strand = Mesh::from_parts(parts(&[0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4]))
+            .expect("a strand of three points");
+        let (codes, neighbours, segment_length) = strand_curve(&strand).expect("its curve");
+        assert!((segment_length - 0.1).abs() < 1e-6, "{segment_length}");
+        // (each point's: 4, a curve's; 1 one before; 2 one after)
+        assert_eq!(neighbours, vec![6.0, 7.0, 5.0]);
+        // (the strand turns 90° at its middle point: both segments in the most pieces, 4)
+        assert_eq!(codes.len(), 2 * STRAND_CURVE_PIECES as usize * 6);
+        // (the first piece's first triangle: point 0's two sides, then the first inner point,
+        // 0 · 64 + 4 · 8 + 1 · 2, on the positive side)
+        assert_eq!(codes[..3], [0, 1, 32 | 2 | 1]);
+        // (each triangle's four pieces in turn: the last piece of the first segment ends at point
+        // 1, 64, where the second begins)
+        assert_eq!(codes[9..12], [32 | 6, 32 | 6 | 1, 64 | 1]);
+        assert_eq!(codes[21..24], [32 | 6, 64 | 1, 64]);
+        assert_eq!(codes[24], 64);
+        // (a straight strand stays one piece a segment)
+        let mut straight = strand.clone();
+        straight.positions[4] = [0.0, 0.2, 0.0];
+        straight.positions[5] = [0.0, 0.2, 0.0];
+        assert_eq!(strand_curve(&straight).expect("its curve").0.len(), 12);
+        // (a triangle from the first point to the third: no curve)
+        let across = Mesh::from_parts(parts(&[0, 1, 4, 1, 5, 4])).expect("a mesh");
+        assert!(strand_curve(&across).is_none());
     }
 }

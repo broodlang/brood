@@ -1548,8 +1548,12 @@ fn cs_contact_depth(@builtin(global_invocation_id) id: vec3<u32>) {
 // self-shadow's direction turned as it is. Only the leading `deform.w` of them in the order its
 // indices first use them (`deform.z` bit 1: the order in the mesh's words 36, which a mesh with no
 // skin pairs leaves free): at a distance a strand draw's passes draw a leading share of its
-// strands (ADR-881), and only their points are posed.
-const KEPT_STRAND_VEC4S: u32 = 4u;
+// strands (ADR-881), and only their points are posed. A fifth (ADR-931): its tangent along its
+// strand's curve (`strand_curve_tangent`, in `cs_strand_lit`; until then its neighbours), and how far along its strand it is (`uv.y`) with the
+// strand's own value (`curvature`, `_STRAND`, 0 … 1) packed as two 16-bit fractions: what `vs_fibre_curve` draws
+// between two points with no vertex of the mesh read. (Five fit: a posed vertex has
+// `POSED_STRIDE` five vec4, and a kept point at least one vertex.)
+const KEPT_STRAND_VEC4S: u32 = 5u;
 
 fn kept_strand_at(index: u32) -> u32 {
     let point = select(index, index / 2u, (draw.deform.z & 2u) != 0u);
@@ -1579,6 +1583,33 @@ fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
     posed_out[at + 1u] = vec4<f32>(clamped.direction, 1.0);
     posed_out[at + 2u] = vec4<f32>(moved, 1.0);
     posed_out[at + 3u] = vec4<f32>((posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz, 1.0);
+    // (its neighbours on its strand in x, from its vertex's word 37, until `cs_strand_lit` puts
+    // its tangent in their place)
+    posed_out[at + 4u] = vec4<f32>(mesh_vertices[vertex * 43u + 37u], 0.0, 0.0, bitcast<f32>(pack2x16unorm(vec2<f32>(input.uv.y, input.curvature))));
+}
+
+// ADR-931: a kept strand point's tangent along the uniform Catmull-Rom curve through its strand's
+// points, half the chord from the point before it to the one after (a strand's end: the chord
+// to its one neighbour), from the points `cs_strand_kept` kept this frame, written over the
+// neighbours it left in the fifth vec4's x (`scenes::strand_curve`: 1 a point before, 2 one
+// after, 4 a curve's point at all). A point of a mesh drawn straight has none and is left as it
+// is. In `cs_strand_lit`, the pass that already reads each kept point once after they are kept.
+fn strand_curve_tangent(at: u32) {
+    let neighbours = u32(posed_out[at + 4u].x);
+    if ((neighbours & 4u) == 0u) {
+        return;
+    }
+    let here = posed_out[at].xyz;
+    var before = here;
+    var after = here;
+    if ((neighbours & 1u) != 0u) {
+        before = posed_out[at - KEPT_STRAND_VEC4S].xyz;
+    }
+    if ((neighbours & 2u) != 0u) {
+        after = posed_out[at + KEPT_STRAND_VEC4S].xyz;
+    }
+    let tangent = select(after - before, (after - before) * 0.5, (neighbours & 3u) == 3u);
+    posed_out[at + 4u] = vec4<f32>(tangent, posed_out[at + 4u].w);
 }
 
 // ADR-926: how many of the scene's shadowed lights a kept strand point carries its opaque shadow
@@ -1599,6 +1630,7 @@ fn cs_strand_lit(@builtin(global_invocation_id) id: vec3<u32>) {
     let point = select(id.x, u32(mesh_vertices[id.x * 43u + 36u]), (draw.deform.z & 1u) != 0u);
     let vertex = select(point, point * 2u, (draw.deform.z & 2u) != 0u);
     let at = kept_strand_at(vertex);
+    strand_curve_tangent(at);
     let centre = posed_out[at].xyz;
     let count = u32(scene.params.y);
     var shadowed = 0u;
@@ -2684,6 +2716,70 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
     }
     if (draw.previous.x != 0u) {
         out.previous_clip = previous_clip_of(input, out.world, posed);
+    }
+    return out;
+}
+
+// ADR-931: a `:fibres` strand drawn as a curve through its kept points, not straight from one to
+// the next. Its points lie some 2 cm apart along a strand; drawn straight, each wave's crest was
+// a corner (a median 78° turn at its sharpest point) and the hair read as straw. The draw's
+// `StrandCurve` codes stand for its indices (`scenes::strand_curve`): a vertex at a point,
+// `p · 64 + side`, shared by the two segments that meet there; one inside a segment cut into n
+// pieces, `p · 64 + n · 8 + j · 2 + side`, at `j / n` of the way to point `p + 1`. There it lies
+// on the cubic between the two points with their tangents (`strand_curve_tangent`: the uniform
+// Catmull-Rom curve), its direction the curve's; the rest (motion, the self-shadow's bake, the
+// opaque shadows, where it is along the strand) carried between them as the ribbon carried them.
+@vertex
+fn vs_fibre_curve(@builtin(vertex_index) code: u32) -> VertexOut {
+    let start = code >> 6u;
+    let pieces = (code >> 3u) & 7u;
+    let side = select(-1.0, 1.0, (code & 1u) != 0u);
+    let first = draw.deform.y * POSED_STRIDE + start * KEPT_STRAND_VEC4S;
+    var t = 0.0;
+    var second = first;
+    if (pieces != 0u) {
+        t = f32((code >> 1u) & 3u) / f32(pieces);
+        second = first + KEPT_STRAND_VEC4S;
+    }
+    let here = posed_vertices[first];
+    let next = posed_vertices[second];
+    let here_tangent = posed_vertices[first + 4u];
+    let next_tangent = posed_vertices[second + 4u];
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let centre = (2.0 * t3 - 3.0 * t2 + 1.0) * here.xyz + (t3 - 2.0 * t2 + t) * here_tangent.xyz
+        + (3.0 * t2 - 2.0 * t3) * next.xyz + (t3 - t2) * next_tangent.xyz;
+    let slope = (6.0 * t2 - 6.0 * t) * (here.xyz - next.xyz) + (3.0 * t2 - 4.0 * t + 1.0) * here_tangent.xyz
+        + (3.0 * t2 - 2.0 * t) * next_tangent.xyz;
+    let direction = safe_normalize(select(posed_vertices[first + 1u].xyz, slope, dot(slope, slope) > 1e-12));
+    let packed = unpack2x16unorm(bitcast<u32>(here_tangent.w));
+    let along = mix(packed.x, unpack2x16unorm(bitcast<u32>(next_tangent.w)).x, t);
+    let ribbon = strand_vertex(centre, direction, vec2<f32>(side, along), draw.strand.xy);
+    let lit = mix(posed_vertices[first + 1u], posed_vertices[second + 1u], t).w;
+    let moved = mix(posed_vertices[first + 2u], posed_vertices[second + 2u], t);
+    let baked = mix(posed_vertices[first + 3u], posed_vertices[second + 3u], t);
+    var out: VertexOut;
+    out.clip = scene.view_proj * vec4<f32>(ribbon.world, 1.0);
+    out.world = ribbon.world;
+    out.normal = ribbon.normal;
+    out.uv = vec2<f32>(side, along);
+    out.uv2 = vec2<f32>(0.0);
+    out.made = centre;
+    out.uv_span = 0.0;
+    out.tangent = vec4<f32>(direction, ribbon.coverage);
+    // (the strand's own value, the same at every point of it)
+    out.curvature = packed.y;
+    out.eye_centre = vec4<f32>(0.0);
+    out.eye_axis = vec3<f32>(0.0);
+    out.eye_up = vec3<f32>(0.0);
+    out.strand_px = ribbon.pixels;
+    out.visibility = vec4<f32>(0.0);
+    if ((draw.flags.y & 524288u) != 0u) {
+        out.visibility = vec4<f32>(mix(here.w, next.w, t), baked.xyz);
+    }
+    out.strand_opaque = vec4<f32>(lit, moved.w, baked.w, 1.0);
+    if (draw.previous.x != 0u) {
+        out.previous_clip = scene.previous_view_proj * vec4<f32>(ribbon.world + moved.xyz, 1.0);
     }
     return out;
 }
