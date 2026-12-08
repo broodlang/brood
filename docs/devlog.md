@@ -4442,3 +4442,13 @@ Catmull-Rom curve through its kept points, where a segment is over 8 pixels on s
 kept by the pass that already reads each point. Her wave crests no longer corners. Amy's hair at
 1920 × 1080: fibres +0.6 … +2.1 ms on the GPU. Ran: the strand and fibre tests (33), fmt, `make
 check-desktop`. Not run: the suites (CI).
+
+2026-12-09. **A type's hash no longer clones its terms or runs SipHash.** `Hash for Ty` listed
+the terms by cloning them into a vector (`terms_vec`) and hashed each with a fresh
+`DefaultHasher`, once per lookup of every memo keyed on argument types (`SPECIAL_MEMO` above
+all): SipHash alone was 1.7% of a b3d check. It now hashes the terms where they lie, the head
+term as `terms_vec` would give it (its binder flag unset), each with a fixed-seed foldhash; the
+XOR stays, so a union's term order still does not matter. b3d `nest check` (sequential, no
+result cache): 101.6 G → 98.1 G instructions (−3.5%), cycles −2.6%, three rounds each. Output
+identical on brood (plain and `--strict`), b3d (both) and bedit. Dropping the alternatives from
+the hash turns `union_and_intersection_are_commutative_as_sets` red. Ran: the 825 checker tests.
