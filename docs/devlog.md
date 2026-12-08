@@ -4392,3 +4392,12 @@ womanblend's gate passed on whkbus (GPU), its landed-check here red only on the 
 bound by their pixels: 1024 maps, a texel half a millimetre at her head against strands drawn 3 mm
 wide. At 512 her face view's shadow passes 8.7-10.6 → 5.6 ms, the room's unchanged; pixels within
 24/255 (mean under 0.6), no edge softened. A test holds the shader's copy of the side to Rust's.
+
+2026-12-08. **b3d's hair-rig tests under `B3D_NATIVE=0` off the 120 s ceiling.** Four timed out on
+a loaded machine (load 24 on 12 cores): six tests each grew the bob or the ginger themselves, a
+minute of Brood growing children apiece (the same CPU at b3d's green `9818663` and now, so not the
+day's groom commits). b3d `92903ee` grows each once for the file; `12d983a` puts the process's
+body back after, since `grow` sets it and the loading process runs the documented examples
+(`b3d-bust/head-radius` read the bob's head, 103 for 112). The stance's `joint-world` target in
+the handoff is gone: a walking frame profiles flat. Ran: `make smoke-b3d` on `194335a14`, all four
+gates green (373 of 373 both ways).
