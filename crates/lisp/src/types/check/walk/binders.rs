@@ -1733,6 +1733,15 @@ fn collect_let_lambda_sites(
                     {
                         return false;
                     }
+                    // A `let` that cannot hold a site is answered without typing its
+                    // bindings: typing one that binds a `fn` derives THAT literal, which
+                    // walks its own reach here again, so every nested `let` was typed once
+                    // per `fn` binder above it — exponential in how deep such lets nest
+                    // (one path of b3d-stride's 659-line `moved`, which never finished
+                    // checking; a `let` that DOES name the helper still types its binders).
+                    if holds_no_site(heap, form, name, scope) {
+                        return true;
+                    }
                     // Each binder in scope for what follows it, so a site under
                     // `(let ([line from to] (nth rows k)) (row-op k line from to))` types
                     // its arguments — the same sequential binding `expr_ty`'s `let` does.
@@ -1878,6 +1887,56 @@ fn collect_let_lambda_sites(
         }
         _ => true,
     }
+}
+
+/// Is [`collect_let_lambda_sites`]'s answer for `form` known without walking it: no sites,
+/// and sound? So when `form` never mentions `name` (a site and an escape both need it),
+/// holds no call of a macro the expander left as written (which may build one), and nothing
+/// the walk declines as malformed (an improper list, a `let` whose bindings are not pairs).
+/// It reads `scope` for the macros, not the scopes inside `form`: a local spelled like a
+/// macro reads as the macro, so the walk runs, which only costs time.
+fn holds_no_site(heap: &Heap, form: Value, name: Symbol, scope: &Ctx) -> bool {
+    if sym_appears_in(heap, form, name) {
+        return false;
+    }
+    let mut work = vec![form];
+    while let Some(value) = work.pop() {
+        match value {
+            Value::Pair(_) => {
+                let Some(items) = list_items(heap, value) else {
+                    return false;
+                };
+                if let Some(&Value::Sym(head)) = items.first() {
+                    if crate::symbol_is!(head, kw::QUOTE) {
+                        continue;
+                    }
+                    if (crate::symbol_is!(head, kw::LET)
+                        || crate::symbol_is!(head, kw::LETREC)
+                        || crate::symbol_is!(head, "let*"))
+                        && !items
+                            .get(1)
+                            .and_then(|&binding_list| bindings(heap, binding_list))
+                            .is_some_and(|binds| binds.len() % 2 == 0)
+                    {
+                        return false;
+                    }
+                    if super::resolves_to_macro(heap, scope, head) {
+                        return false;
+                    }
+                }
+                work.extend(items.iter().copied());
+            }
+            Value::Vector(id) => work.extend(heap.vector(id).iter().copied()),
+            Value::Map(id) => {
+                for (key, entry) in heap.map_entries(id) {
+                    work.push(key);
+                    work.push(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// Is this `fn` the checking wrapper `sig!` expands to — a body that calls the contract

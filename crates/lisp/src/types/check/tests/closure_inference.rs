@@ -950,6 +950,64 @@ fn a_let_bound_lambda_derives_its_parameters_from_its_callers() {
     );
 }
 
+// Collecting a let-bound literal's sites typed every `let` in its reach, and typing a
+// `let` that binds a `fn` derives that literal, which collects ITS sites the same way: so
+// a `let` nested `depth` deep was typed once per `fn` binder above it, about 2.7 times
+// longer with each level (depth 11 took 13 s in a release build, 0.4 s now). A `let` that
+// never mentions the name holds no site and is now answered without typing it.
+#[test]
+fn nested_lets_of_local_helpers_check_in_bounded_time() {
+    fn level(depth: usize) -> String {
+        if depth == 0 {
+            return "(+ x 1)".to_string();
+        }
+        format!(
+            "(let (double{depth} (fn (x) (* x 2))\n\
+                   inner{depth} (fn (x) {})\n\
+                   both{depth} (fn (x) (+ (double{depth} x) (inner{depth} x))))\n\
+               (both{depth} x))",
+            level(depth - 1)
+        )
+    }
+    let source = format!(
+        "(defmodule t)\n(defn run (start)\n  (let (outer (fn (x) {})) (outer start)))",
+        level(14)
+    );
+    let started = std::time::Instant::now();
+    let findings = file_warnings(&source);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "fourteen nested lets of local helpers took {:?}",
+        started.elapsed()
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn a_site_beside_a_let_that_never_names_the_helper_is_still_derived() {
+    // The `let` skipped for `f` (it never names it) beside the site that does: the site's
+    // string still reaches `takes-int`, and a site INSIDE a nested `let` is still seen.
+    for body in [
+        "[(let (other (fn (m) (* m 2))) (other 3)) (f \"s\")]",
+        "(let (other (fn (m) (* m 2))) (f (str \"s\" (other 3))))",
+    ] {
+        let findings = file_warnings(&format!(
+            "(defmodule t)\n\
+             (sig takes-int (int -> int))\n\
+             (defn takes-int (n) (inc n))\n\
+             (defn wrong (y)\n\
+               (let (f (fn (k) (takes-int k)))\n\
+                 {body}))"
+        ));
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.contains("takes-int: argument 1 expects int")),
+            "{body}: {findings:?}"
+        );
+    }
+}
+
 #[test]
 fn a_let_bound_lambda_that_escapes_derives_nothing() {
     // Handed somewhere with no promise about what it will be called with: unknown, and
