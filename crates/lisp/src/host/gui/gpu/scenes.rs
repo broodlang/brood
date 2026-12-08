@@ -19,6 +19,27 @@ pub(super) const VERTEX_FLOATS: usize = 43;
 /// A posed vertex in a scene's posed buffer: five vec4 (place, normal, tangent as the contact
 /// passes leave them; place and normal as skinned, ADR-846), `POSED_STRIDE` in `MESH_SRC`.
 pub(super) const POSED_BYTES: u64 = 80;
+/// A kept strand vertex's words in the posed buffer (ADR-921): its centre and its direction, two
+/// vec4, in a range of whole posed vertices' room (`kept_strand_room`).
+const KEPT_STRAND_BYTES: u64 = 32;
+
+/// How many posed vertices' room `vertex_count` kept strand vertices take (ADR-921).
+fn kept_strand_room(vertex_count: u32) -> u32 {
+    (u64::from(vertex_count) * KEPT_STRAND_BYTES).div_ceil(POSED_BYTES) as u32
+}
+
+/// Whether a draw of `material` in `scene` has its strands' points kept once a frame by
+/// `cs_strand_kept` (ADR-921): a strand surface that is kept off the scene's `:keep-off` capsules
+/// (it says `:keep-off true` and the scene has some) or keeps to `:clamp-planes`. Every other
+/// draw's strands, with nothing to keep them off, are posed in the vertex stage as before.
+fn kept_strands(
+    scene: &crate::host::gui::mesh::Scene,
+    material: &crate::host::gui::mesh::Material,
+) -> bool {
+    material.surface == Surface::Strands
+        && material.eye_optics().is_none()
+        && ((material.keep_off && !scene.keep_off.is_empty()) || !material.clamp_planes.is_empty())
+}
 
 /// A `:fibres` mesh casts its shadow from one strand in this many (its triangles ordered by each
 /// strand's random number, so the first share is an even choice), each drawn this many times as
@@ -101,6 +122,68 @@ pub(super) struct GpuMesh {
     /// For a garment's mesh: the vertex count of the skin its vertices pair with, when they do
     /// (ADR-846; the pairs ride in its vertex buffer).
     skin_vertex_count: Option<u32>,
+    /// How many of its vertices a leading part of its indices uses (ADR-921): entry `k` those the
+    /// leading `(k + 1) / REACH_STEPS` of them use, counted in the order they are first used. A
+    /// mesh with no skin pairs holds that order in its vertices' words 36 (the skin pairs' place,
+    /// ADR-846): `cs_strand_kept`'s k-th invocation keeps the k-th vertex of it, so a strand draw
+    /// whose passes draw a leading part of it (ADR-881, ADR-813) has only those vertices kept.
+    /// Empty for a mesh with skin pairs (every vertex kept).
+    reach: Vec<u32>,
+}
+
+/// The steps of `GpuMesh::reach` (ADR-921).
+const REACH_STEPS: usize = 256;
+
+/// `indices`' vertices in the order they are first used (those no index names after them), and
+/// that order's reach, as `GpuMesh::reach` holds it (ADR-921): entry `k` how many of the order's
+/// vertices the leading `(k + 1) / REACH_STEPS` of the indices use.
+fn first_use_order(indices: &[u32], vertex_count: usize) -> (Vec<u32>, Vec<u32>) {
+    let mut seen = vec![false; vertex_count];
+    let mut order = Vec::with_capacity(vertex_count);
+    let mut reach = Vec::with_capacity(REACH_STEPS);
+    let mut read = 0usize;
+    for step in 0..REACH_STEPS {
+        let end = (indices.len() * (step + 1)).div_ceil(REACH_STEPS);
+        for &index in &indices[read..end] {
+            if let Some(was) = seen.get_mut(index as usize)
+                && !*was
+            {
+                *was = true;
+                order.push(index);
+            }
+        }
+        read = end;
+        reach.push(order.len() as u32);
+    }
+    order.extend((0..vertex_count as u32).filter(|&index| !seen[index as usize]));
+    (order, reach)
+}
+
+/// How many of `mesh`'s vertices a kept strand draw's passes reach this frame (ADR-921): the
+/// fibres' colour passes draw the leading `strand_share` of its indices (ADR-881) and their
+/// shadows the leading `FIBRE_SHADOW_SHARE`th (ADR-813); every other strand draw is drawn whole.
+fn kept_strand_reach(mesh: &GpuMesh, fibres: bool, casts: bool, strand_share: f32) -> u32 {
+    if !fibres || mesh.index_count == 0 || mesh.reach.is_empty() {
+        return mesh.vertex_count;
+    }
+    let colour = if strand_share < 1.0 {
+        ((mesh.index_count as f32 * strand_share).ceil() as u32).max(3) / 3 * 3
+    } else {
+        mesh.index_count
+    };
+    let shadow = if casts {
+        (mesh.index_count / FIBRE_SHADOW_SHARE).max(3) / 3 * 3
+    } else {
+        0
+    };
+    let drawn = colour.max(shadow).min(mesh.index_count) as usize;
+    // (the step holding the drawn part's last index: rounded up, so it reaches at least as far)
+    let step = (drawn * REACH_STEPS).div_ceil(mesh.index_count as usize);
+    mesh.reach
+        .get(step.saturating_sub(1).min(REACH_STEPS - 1))
+        .copied()
+        .unwrap_or(mesh.vertex_count)
+        .min(mesh.vertex_count)
 }
 
 /// What a pressed mesh brings to its scene's ring (ADR-822, ADR-852), built once at upload: its
@@ -842,6 +925,8 @@ pub(super) struct MeshGpu {
     contact_morph_layout: wgpu::BindGroupLayout,
     contact_layout: wgpu::BindGroupLayout,
     contact_depth_pipeline: wgpu::ComputePipeline,
+    /// A kept strand draw's points kept off the scene's capsules once a frame (ADR-921).
+    strand_kept_pipeline: wgpu::ComputePipeline,
     contact_deform_pipeline: wgpu::ComputePipeline,
     /// The push-out net (ADR-839): a garment's vertices moved out of her skin's garment contacts.
     garment_push_out_pipeline: wgpu::ComputePipeline,
@@ -2100,6 +2185,7 @@ impl MeshGpu {
             })
         };
         let contact_depth_pipeline = contact_pipeline("cs_contact_depth");
+        let strand_kept_pipeline = contact_pipeline("cs_strand_kept");
         let contact_deform_pipeline = contact_pipeline("cs_contact_deform");
         // (and the push-out net for garments, last, ADR-839)
         let garment_push_out_pipeline = contact_pipeline("cs_garment_push_out");
@@ -2134,6 +2220,7 @@ impl MeshGpu {
             contact_morph_layout,
             contact_layout,
             contact_depth_pipeline,
+            strand_kept_pipeline,
             contact_deform_pipeline,
             garment_push_out_pipeline,
             garment_carry_pipeline,
@@ -2271,6 +2358,13 @@ impl MeshGpu {
         mesh: &Mesh,
     ) {
         let count = mesh.positions.len();
+        // (its vertices in the order its indices first use them, and that order's reach,
+        // ADR-921; carried in the skin pairs' words, which a mesh without them leaves free)
+        let (first_use, reach) = if mesh.skin_pairs.is_empty() {
+            first_use_order(&mesh.indices, count)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         // `Mesh::from_parts` keeps a mesh under the limits every device allows; a device that
         // allows less leaves the mesh undrawn here rather than failing validation on this thread
         let limits = device.limits();
@@ -2346,7 +2440,7 @@ impl MeshGpu {
                 .skin_pairs
                 .get(index)
                 .copied()
-                .unwrap_or(([0; 3], [0.0; 3]));
+                .unwrap_or(([first_use.get(index).copied().unwrap_or(0), 0, 0], [0.0; 3]));
             vertices.extend(floats_bytes(&skin.map(|vertex| vertex as f32)));
             vertices.extend(floats_bytes(&bary));
             // how much surface a unit of its UVs spans on its island (ADR-865; none: 0)
@@ -2432,6 +2526,7 @@ impl MeshGpu {
                 skin_vertex_count: (!mesh.skin_pairs.is_empty())
                     .then_some(mesh.skin_vertex_count)
                     .flatten(),
+                reach,
             },
         );
     }
@@ -3090,7 +3185,20 @@ impl MeshGpu {
                     });
                 let pressed = (!scene.contacts.is_empty() || loose.is_some() || asked_here)
                     && crate::host::gui::mesh::pressed(draw);
-                let deform = if pressed {
+                // (a strand draw kept off the scene's capsules or laid against its planes: its
+                // points kept so once a frame by `cs_strand_kept`, ADR-921)
+                let kept_strands = !pressed && kept_strands(scene, material);
+                let mut deform = if kept_strands {
+                    let start = pressed_vertices;
+                    pressed_vertices += kept_strand_room(mesh.vertex_count);
+                    // (`deform.z` 1: its vertices' first-use order is in their words 36)
+                    [
+                        2,
+                        start,
+                        u32::from(!mesh.reach.is_empty()),
+                        mesh.vertex_count,
+                    ]
+                } else if pressed {
                     let start = pressed_vertices;
                     pressed_vertices += mesh.vertex_count;
                     posed_ranges.push((std::ptr::from_ref(draw), start, mesh.vertex_count));
@@ -3154,6 +3262,16 @@ impl MeshGpu {
                 } else {
                     1.0
                 };
+                // (a kept strand draw's points kept only as far as its passes draw them this
+                // frame: at a distance a leading share of them, ADR-881)
+                if kept_strands {
+                    deform[3] = kept_strand_reach(
+                        mesh,
+                        material.fibres,
+                        material.cast_shadow,
+                        strand_share,
+                    );
+                }
                 let mut bytes = draw_uniform(
                     draw,
                     strand_share,
@@ -3243,6 +3361,8 @@ impl MeshGpu {
                     contact_caster: material.contact_caster,
                     surface: material.surface,
                     pressed,
+                    kept_strands,
+                    kept_vertices: if kept_strands { deform[3] } else { 0 },
                     fibres: material.fibres,
                     see_through: see_through_share(material) > 0.0 || material.knit_through(),
                     garment: material.garment,
@@ -4029,7 +4149,8 @@ impl MeshGpu {
                 }
                 let pressed: Vec<_> = plans[index]
                     .iter()
-                    .filter(|draw| draw.pressed)
+                    // (and the kept strands', ADR-921: their points kept by `cs_strand_kept`)
+                    .filter(|draw| draw.pressed || draw.kept_strands)
                     .filter_map(|draw| {
                         let mesh = self.meshes.get(&draw.mesh)?;
                         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -4076,7 +4197,17 @@ impl MeshGpu {
                                 },
                             ],
                         });
-                        Some((draw.at, mesh.vertex_count, mesh.ring.is_some(), group))
+                        Some((
+                            draw.at,
+                            if draw.kept_strands {
+                                draw.kept_vertices
+                            } else {
+                                mesh.vertex_count
+                            },
+                            mesh.ring.is_some() && !draw.kept_strands,
+                            group,
+                            draw.kept_strands,
+                        ))
                     })
                     .collect();
                 // (timed: `:contacts` in `gui/scene-gpu-times`, ADR-844)
@@ -4102,6 +4233,18 @@ impl MeshGpu {
                     &self.contact_press_pipelines;
                 // (`BROOD_GUI_CONTACT_SKIP=relax,smooth,ring`: a diagnostic, those passes left out)
                 let skipped = contact_skips();
+                // (first the kept strands' points, once a frame: nothing else here reads or
+                // writes their range, ADR-921)
+                pass.set_pipeline(&self.strand_kept_pipeline);
+                pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
+                pass.set_bind_group(2, &contact_morph_group, &[]);
+                for (at, vertex_count, _, group, kept) in &pressed {
+                    if *kept {
+                        pass.set_bind_group(1, &draw_group, &[(*at as u64 * DRAW_BYTES) as u32]);
+                        pass.set_bind_group(3, group, &[]);
+                        pass.dispatch_workgroups(vertex_count.div_ceil(64), 1, 1);
+                    }
+                }
                 let mut steps: Vec<(&wgpu::ComputePipeline, bool, bool)> =
                     vec![(&self.contact_depth_pipeline, false, false)];
                 if !skipped.relax {
@@ -4165,8 +4308,8 @@ impl MeshGpu {
                     // ringed draw: its points span the draws, ADR-852; a vertex step runs a draw)
                     if *by_point {
                         let points = target.ring.as_ref().map_or(0, |ring| ring.points);
-                        if let Some((at, _, _, group)) =
-                            pressed.iter().find(|(_, _, ringed, _)| *ringed)
+                        if let Some((at, _, _, group, _)) =
+                            pressed.iter().find(|(_, _, ringed, _, _)| *ringed)
                             && points > 0
                         {
                             pass.set_bind_group(
@@ -4179,8 +4322,9 @@ impl MeshGpu {
                         }
                         continue;
                     }
-                    for (at, vertex_count, ringed, group) in &pressed {
-                        if *needs_ring && !*ringed {
+                    for (at, vertex_count, ringed, group, kept) in &pressed {
+                        // (the contact passes are the pressed skin's alone)
+                        if *kept || (*needs_ring && !*ringed) {
                             continue;
                         }
                         pass.set_bind_group(1, &draw_group, &[(*at as u64 * DRAW_BYTES) as u32]);
@@ -5859,6 +6003,12 @@ struct DrawPlan {
     /// Pressed by the scene's contacts (ADR-805): its vertices posed and deformed by the compute
     /// passes, read from the scene's posed buffer.
     pressed: bool,
+    /// A strand draw whose points `cs_strand_kept` keeps off the scene's capsules and lays against
+    /// its planes once a frame, into the scene's posed buffer (ADR-921).
+    kept_strands: bool,
+    /// How many of a kept strand draw's vertices `cs_strand_kept` keeps this frame: those its
+    /// passes reach (`kept_strand_reach`, ADR-921).
+    kept_vertices: u32,
     /// A `:fibres` draw (ADR-813): drawn by the fibre passes after the colour pass, not in it.
     fibres: bool,
     /// A see-through draw (ADR-842): drawn after the colour pass is split, opaque, mixed toward
@@ -6618,5 +6768,27 @@ mod kept_shadow_tests {
         let mut drawn = inputs([0.0, 1.7, 0.0], [0.6, -0.2, -0.8]);
         drawn.meshes.push(Some(7));
         assert_eq!(drawn.views_moved(&before), None);
+    }
+}
+
+#[cfg(test)]
+mod kept_strand_tests {
+    use super::*;
+
+    /// ADR-921: a strand mesh's vertices in the order its sorted triangles first use them, and how
+    /// many of that order each leading part of its indices reaches: two strands of four vertices
+    /// (two triangles each) drawn second strand first, and a vertex no triangle names.
+    #[test]
+    fn a_leading_part_of_the_indices_reaches_the_leading_vertices_of_their_first_use_order() {
+        let indices = [4u32, 5, 6, 5, 7, 6, 0, 1, 2, 1, 3, 2];
+        let (order, reach) = first_use_order(&indices, 9);
+        assert_eq!(order, vec![4, 5, 6, 7, 0, 1, 2, 3, 8]);
+        assert_eq!(reach.len(), REACH_STEPS);
+        // (the first half of the indices, the second strand's: its four vertices)
+        assert_eq!(reach[REACH_STEPS / 2 - 1], 4);
+        // (all of them: every named vertex, never the one no index names)
+        assert_eq!(reach[REACH_STEPS - 1], 8);
+        // (a reach never falls as the part grows)
+        assert!(reach.windows(2).all(|pair| pair[0] <= pair[1]));
     }
 }
