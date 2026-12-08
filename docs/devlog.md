@@ -4303,3 +4303,17 @@ doubles a layout writes as bytes, so input a kernel reads every call (a rest pos
 written once and kept. For b3d's cords and skin centres; no caller yet, nothing measured. Ran:
 `tests/native_kernel_test.blsp` in both contract modes (red with the padding dropped). Not run: the
 suites (CI).
+
+2026-12-08. **The cords' solve moves to b3d; a missing kernel entry says the loader's reason.**
+b3d's `native/src/cords.rs` is `host/cords.rs` with a copy of the mesh's f32 rotation-blending
+skin (`joint_rotations`, `skin_matrix`, the weights summed to one), called as `b3d_cords_solved`:
+`b3d-cords/cords-packed` writes the cords once with `native/written`, each frame passes them as
+`:bytes`, and the kernel keeps what it read while the same doubles come. b3d's parity tests gained
+a pivoted cord on two blended joints (to the bit), each red when the library is there but the
+kernel did not answer. `%cords-*` stays until womanblend's copy of b3d advances. Found on the way:
+libloading 0.9's error printed only `dlsym failed`, so b3d's `call-built` could not tell a library
+built before a kernel (which should fall back to Brood) from one that will not load, and raised;
+`native/call`'s errors now carry the loader's reasons (`undefined symbol: …`), held by
+`tests/native_kernel_test.blsp` (red with the reasons dropped). Ran: that file in both contract
+modes, b3d's cords, native and groom-native tests, b3d's kernel tests, both sabotages. Not run: the
+suites (CI), womanblend.

@@ -223,7 +223,10 @@
       (let (lib (open (nkt-build (nkt-dir) "kern")))
         (is (includes? (try (call lib "refuse" [1.0] 1) (catch e (error-message e))) "returned 7"))
         (is (includes? (try (call lib "sum" [1.0] 0) (catch e (error-message e))) "returned 3"))
-        (assert-error (call lib "no_such_kernel" [1.0] 1))
+        ;; (a missing entry point says the loader's reason, so a caller tells a library built
+        ;; before a kernel from one that will not load: glibc's words, or macOS's)
+        (let (said (try (call lib "no_such_kernel" [1.0] 1) (catch problem (error-message problem))))
+          (is (or (includes? said "undefined symbol") (includes? said "symbol not found"))))
         (assert-error (call lib "twice" [1.0 :x] 2))
         (assert-error (call lib "twice" [1.0] -1))
         ;; still usable after each

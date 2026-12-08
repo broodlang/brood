@@ -89,9 +89,12 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    runs (`nest attach --gui`): shading cannot leave it without every viewer needing a custom build.
    **Hair: moved 2026-12-07 (ADR-910)** — b3d's `native/src/hair.rs` + `hair_kernels.rs`, called
    by `b3d-hair-native` through `native/call`'s layouts, the frame within noise of the in-kernel
-   one; `%hair-*` and `host/hair.rs` are gone from brood. Left: the cords (`host/cords.rs`,
-   `%cords-*`, ADR-843: they also use the GUI mesh's skinning, `skin_matrix`/`joint_rotations`)
-   and `gui/skin-centres` (`host/gui/centres.rs`) the same way.
+   one; `%hair-*` and `host/hair.rs` are gone from brood. **Cords: moved 2026-12-08** — b3d's
+   `native/src/cords.rs` (with a copy of the mesh's f32 rotation-blending skin) and
+   `b3d_cords_solved`, the cords written once by `native/written` and passed as `:bytes`
+   (ADR-919); `%cords-*`, `builtins/cords.rs` and `host/cords.rs` are to be deleted once
+   womanblend's copy of b3d has advanced onto it (`tools/deps.sh advance`). Left:
+   `gui/skin-centres` (`host/gui/centres.rs`) the same way.
 7. **Coverage gaps.** b3d has no CI and brood's CI does not build it (a downstream smoke like
    bedit's would); the GPU painter is tested on no machine but the owner's (CI has no adapter, and
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
