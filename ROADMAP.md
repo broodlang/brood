@@ -2661,7 +2661,7 @@ Runtime housekeeping (both items landed):
   ops lower; 64 scene contacts.
 - ✅ **Hair and cord solvers natively** (ADR-821, ADR-843, 2026-11-26) — `%hair-moved` ran every
   hair lock's sub-steps in one call, sum for sum as the Brood step (b3d's own kernel since ADR-910); `%cords-packed` /
-  `%cords-solved` solve a garment's cords taut over the skin. Their settings stay in Brood.
+  `%cords-solved` solved a garment's cords taut over the skin (b3d's own kernel since 2026-12-08, ADR-919). Their settings stay in Brood.
 - ✅ **A native kernel's input and answer cross by a layout; the hair's kernels live in b3d**
   (ADR-910, 2026-12-07) — `{:layout l :value v}` in and `[:layout n l]` out (`:number` `:int`
   `:bool` `:flat` `[:list l]` `[:maybe l]` `[:tuple …]` `[:fixed n l]` `[:keys …]`), read natively
@@ -3192,7 +3192,7 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
     (TressFX's ShortCut, the three nearest fibres a pixel), lit as Karis's R/TT/TRT, its own shadow
     baked into `:visibility`, `:clamp-planes` to lay it on glass.
   - ✅ **Skinning that blends rotations, eight influences a vertex** (ADR-814, ADR-845,
-    2026-11-26) — a mesh's `:centres` (`gui/skin-centres`) turn each vertex about its centre of
+    2026-11-26) — a mesh's `:centres` (`gui/skin-centres`; b3d's `skin-centres` kernel since 2026-12-08) turn each vertex about its centre of
     rotation; `:joints1` / `:weights1` give a second four joints and weights.
   - ✅ **The light under skin takes a cast shadow** (ADR-815, 2026-11-26) — near the terminator
     the scattered part reads the shadow from a point lifted off the skin by `:scatter`.

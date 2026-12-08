@@ -21,7 +21,6 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
   - `builtins/clipboard.rs` — The OS clipboard primitives: text (the editor's kill/yank ride on it) and images (ADR-392, a pasted screenshot).
   - `builtins/compress.rs` — Compression primitives — the single place the kernel reaches for the `flate2` crate.
   - `builtins/contracts.rs` — Runtime contracts — the binding-time mechanism (ADR-381).
-  - `builtins/cords.rs` — A garment's cords drawn taut over her skin, natively (ADR-843): `%cords-packed` reads the cords from Brood values once, `%cords-solved` solves them each frame in `host::cords`.
   - `builtins/crypto.rs` — Cryptographic primitives: digests, HMAC, authenticated encryption, key derivation, and a CSPRNG.
   - `builtins/diagnostics.rs` — The observability primitives: the sampling profiler, line/branch coverage (ADR-148), and the debugger's per-process trace context.
   - `builtins/display.rs` — What the terminal and the window read alike from the display protocol (ADR-046): a frame's ops, a face map, a colour, a coordinate, a key.
@@ -113,7 +112,6 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
 - `host.rs` — The **host** layer: the optional, feature-gated mechanisms that bind the runtime to the machine it runs on — a window, a sound device, a socket, a child OS process, a WASM guest, a tree-sitter parser.
   - `host/audio.rs` — Audio output backend — the `audio-beep` builtin's engine (feature `audio`, pulled in by `gui`).
   - `host/clipboard.rs` — OS clipboard access (the `clipboard` feature, via `arboard`).
-  - `host/cords.rs` — A garment's cords drawn taut over her skin, natively (ADR-843): womanblend's `womanblend-outfit-ties/cords-solved` step for every cord in one call.
   - `host/dial.rs` — Dialling a TCP peer by name with every wait bounded — the one policy both the node links (`dist`) and the socket primitives (`host::net`) dial through.
   - `host/file_watch.rs` — File change notification (ADR-782): a process watches a file or a directory and gets a `[:file-watch handle path kind]` message when it changes, instead of polling `file/size`.
   - `host/gui.rs` — The windowed (GUI) frontend for the M3 display/input seam — ADR-046's second frontend, alongside the terminal (crossterm) one in `builtins.rs`.

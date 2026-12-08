@@ -671,7 +671,8 @@ pub struct MeshParts {
     /// A strand mesh's baked self-shadow a vertex (ADR-813): four f32, `[a bx by bz]`, the hairs
     /// crossed toward a unit direction L being max(0, a + b·L); carried in the tangent slot.
     pub visibility: Vec<u8>,
-    /// Each vertex's centre of rotation (ADR-814): three f32, `gui/skin-centres`; empty: skinned
+    /// Each vertex's centre of rotation (ADR-814): three f32, as b3d's skin-centres kernel works them
+    /// out; empty: skinned
     /// by blending its joints' matrices, as before.
     pub centres: Vec<u8>,
     /// Each vertex's skin under it (ADR-846): three u32 vertex indices (`:skin-vertices`) and three

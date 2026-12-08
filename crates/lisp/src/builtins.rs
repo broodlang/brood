@@ -42,7 +42,6 @@ mod bytes;
 mod clipboard;
 mod compress;
 pub(crate) mod contracts;
-mod cords;
 mod crypto;
 mod diagnostics;
 #[cfg(not(target_arch = "wasm32"))]
@@ -253,8 +252,6 @@ pub fn register(heap: &mut Heap, root: EnvId) {
     treesit::register_open_tokens(&mut primitives);
     // And again: the signed-distance scenes, probed and baked natively (ADR-787).
     sdf::register(&mut primitives);
-    // And again: a garment's cords drawn taut over her skin, natively (ADR-843).
-    cords::register(&mut primitives);
 }
 
 #[cfg(test)]

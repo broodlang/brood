@@ -92,14 +92,14 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    one; `%hair-*` and `host/hair.rs` are gone from brood. **Cords: moved 2026-12-08** — b3d's
    `native/src/cords.rs` (with a copy of the mesh's f32 rotation-blending skin) and
    `b3d_cords_solved`, the cords written once by `native/written` and passed as `:bytes`
-   (ADR-919); `%cords-*`, `builtins/cords.rs` and `host/cords.rs` are to be deleted once
-   womanblend's copy of b3d has advanced onto it (`tools/deps.sh advance`). **Skin centres:
-   moved 2026-12-08** — b3d's `native/src/centres.rs` (`b3d_skin_centres`, via
-   `native/call-blocking`) and `b3d-native/skin-centres`; there is no Brood version, so without
-   the library `b3d-gltf/with-centres` skins without centres (decided by the owner). Before
-   `gui/skin-centres` and `host/gui/centres.rs` can go: womanblend's `womanblend-clip` (and two
-   tools) still call `gui/skin-centres` directly and must call b3d's. The longer-term fix is the
-   build baking `_SKIN_CENTRE` into every skinned GLB, so nothing works centres out at run time.
+   (ADR-919). **Skin centres: moved 2026-12-08** — b3d's `native/src/centres.rs`
+   (`b3d_skin_centres`, via `native/call-blocking`) and `b3d-native/skin-centres`; there is no
+   Brood version, so without the library `b3d-gltf/with-centres` skins without centres (decided
+   by the owner); b3d's test holds the kernel to brood's centres pinned as numbers. **Both are
+   gone from brood (2026-12-08):** `%cords-*`, `builtins/cords.rs`, `host/cords.rs`,
+   `gui/skin-centres` and `host/gui/centres.rs`, once womanblend called b3d's (its change
+   537ecd4b73c8, trunk ef33aaa7c7d2). Left: the build baking `_SKIN_CENTRE` into every skinned
+   GLB (womanblend's Blender export), so nothing works centres out at run time.
 7. **Coverage gaps.** b3d has no CI and brood's CI does not build it: `make smoke-b3d`
    (2026-12-08, in `green-all`) is the local half — its kernels built, `nest check`, the suite
    with the library and under `B3D_NATIVE=0` — but a CI job needs a credential to check out
