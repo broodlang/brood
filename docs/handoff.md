@@ -118,8 +118,11 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
   springs (24) 1.23 → ~0.95 ms, stance walking 1.42 → ~1.05 ms, FK+palette (176 joints) ~0.6 ms.
   Every change was held byte-identical on a 300-frame run. ADR-821's native hair stepper landed
   after these numbers: re-measure before more hair work.
-- Next targets: the stance's repeated `joint-world` walks to the root on one pose (16% of a
-  walking frame in `mat4-multiply`), and springs' remaining `mapv`-over-closure loops.
+- Next targets: springs' remaining `mapv`-over-closure loops. The stance's `joint-world` walks
+  are no longer one (2026-12-08, `B3D_NATIVE=0`, the stand-in walking 480 frames: ~16 M
+  instructions a frame, `profile/run` flat, `mat4-multiply` 1.6%, `joint-world` not in the top
+  twenty; `joint-world-from` took the walks to the root): the frame's cost is spread over
+  `balanced`, `strode` and `leg-to`, with no single hot spot.
 - What works: a small function made only of helper calls stays on the VM; writing it out on
   `nth` (same sums, same order) makes it native and keeps the bits. What does not: rewriting a
   `fold` whose cost is its helper calls (`turned-lock`, the output rebuild: under 1%).
