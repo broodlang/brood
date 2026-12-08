@@ -52,7 +52,9 @@ calls short enough not to hold a scheduler worker; see `call-blocking`.
 
 A LAYOUT (ADR-910) says how a structured value stands as doubles, the same both ways:
 `:number`; `:int` (read back as an int); `:bool` (written as its truthiness, read back as
-whether it is not 0); `:flat` (written as a plain input is, never read); `[:list l]` (a count,
+whether it is not 0); `:flat` (written as a plain input is, never read); `:bytes` (a bytes
+value: its byte count, then its bytes as they are, eight to a double, the last padded with
+zeros; never read); `[:list l]` (a count,
 then the items); `[:maybe l]` (0 for nil, else 1 and the value); `[:tuple l …]` (each item by
 its own layout, no count); `[:fixed n l]` (`n` items, no count); `[:keys [k l] …]` (a map's
 or record's values under the keys, in order, a missing key as nil; read back as a map). A
@@ -64,6 +66,15 @@ an error.
     (native/call lib \"draw\" [256.0 128.0] [:bytes 131072])   ;~> a bytes value of 131072 bytes
     (native/call lib \"step\" {:layout [:list [:keys [:points [:list [:fixed 3 :number]]]]] :value locks} [:layout 4096 [:list [:list [:fixed 3 :number]]]])   ;~> each lock's points, read back as vectors"
   (%native-call lib name input out))
+
+(defn written (layout value -> bytes)
+  "The doubles the layout `layout` (see `call`) writes for `value`, as bytes: eight a double,
+little-endian. For input a kernel reads again on every call: written once and kept, it crosses
+by the layout `:bytes` as it is, with no walk over its numbers (a kernel reads past the byte
+count to the doubles).
+
+    (count (native/written [:list :number] [1 2]))   ;=> 24"
+  (%native-written layout value))
 
 (defn call-blocking (lib:int name:string input out)
   "Like `call`, on the dirty-offload OS pool (ADR-144): only this process waits, never a

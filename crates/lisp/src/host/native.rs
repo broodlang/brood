@@ -158,7 +158,7 @@ pub fn open(path: &str, owner: u64) -> Result<u64, LispError> {
         // crash in an initialiser names and quarantines it like a crash in a call.
         unsafe { libloading::Library::new(&canonical) }
     }
-    .map_err(|e| kernel_err(who, format!("{display}: {e}")))?;
+    .map_err(|error| kernel_err(who, format!("{display}: {}", loader_said(&error))))?;
     let kernel = Arc::new(Kernel {
         library,
         mark,
@@ -203,7 +203,12 @@ fn entry_of(who: &str, token: u64, name: &str) -> Result<(Arc<Kernel>, KernelFn)
                     *kernel
                         .library
                         .get::<KernelFn>(symbol.as_bytes_with_nul())
-                        .map_err(|e| kernel_err(who, format!("`{name}` in {}: {e}", kernel.path)))?
+                        .map_err(|error| {
+                            kernel_err(
+                                who,
+                                format!("`{name}` in {}: {}", kernel.path, loader_said(&error)),
+                            )
+                        })?
                 };
                 entries.insert(name.to_string(), entry);
                 entry
@@ -211,6 +216,20 @@ fn entry_of(who: &str, token: u64, name: &str) -> Result<(Arc<Kernel>, KernelFn)
         }
     };
     Ok((kernel, entry))
+}
+
+/// What the loader said: libloading's error (`dlsym failed`) and the reasons under it (the
+/// loader's own `undefined symbol: …`), which its `Display` leaves out: a caller tells a library
+/// built before a kernel from one that will not load by them (b3d's `call-built`).
+fn loader_said(error: &libloading::Error) -> String {
+    let mut said = error.to_string();
+    let mut under = std::error::Error::source(error);
+    while let Some(reason) = under {
+        said.push_str(": ");
+        said.push_str(&reason.to_string());
+        under = reason.source();
+    }
+    said
 }
 
 fn checked(who: &str, name: &str, kernel: &Kernel, status: i32) -> Result<(), LispError> {
