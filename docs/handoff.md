@@ -103,11 +103,14 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
 7. **Coverage gaps.** b3d has no CI and brood's CI does not build it: `make smoke-b3d`
    (2026-12-08, in `green-all`) is the local half — its kernels built, `nest check`, the suite
    with the library and under `B3D_NATIVE=0` — but a CI job needs a credential to check out
-   the private repo (the owner's to add: a deploy key or token as a secret), then a pinned
-   `B3D_REF` as bedit's; the GPU painter is tested on no machine but the owner's (CI has no adapter, and
+   the private repo, then a pinned `B3D_REF` as bedit's. The broodlang organisation has deploy
+   keys turned off (tried 2026-12-08: "Deploy keys are disabled for this repository"), so the
+   owner either allows them (organisation Settings → Member privileges) or makes a fine-grained
+   token reading b3d, as a secret; the GPU painter is tested on no machine but the owner's (CI has no adapter, and
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
-   shared session shows no scenes, and a viewer lacking a feature draws nothing without a word
-   (the attach identity's `:can` is where a `:scene` capability would go).
+   shared session shows no scenes. A viewer without the GPU painter no longer draws a blank: its
+   `gui/draw` refuses the frame, naming why (ADR-909). Left a design choice: that the viewer say
+   so up front (a `:scene` in its attach identity's `:can`), not on the first scene it is sent.
 8. ~~GC stress never collects inside a loop running natively~~ — done 2026-12-07: stress keeps
    the byte trigger at one `BUDGET_UNIT`, so native code collects after every fresh buffer;
    `gcstress-all` clean (KI-420).
