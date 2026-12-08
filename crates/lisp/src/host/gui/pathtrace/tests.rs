@@ -24,6 +24,12 @@ fn bytes_of(values: &[f32]) -> Vec<u8> {
 
 /// A unit sphere about the origin, `rings` × `segments`, its normals outward.
 fn sphere(rings: usize, segments: usize) -> Mesh {
+    sphere_of_radius(1.0, rings, segments)
+}
+
+/// A sphere of `radius` about the origin, `rings` × `segments`, its normals outward (the GPU's
+/// tests draw it too: a skin's curvature is read off its mesh, so a ball is made at its size).
+pub(crate) fn sphere_of_radius(radius: f32, rings: usize, segments: usize) -> Mesh {
     let point = |ring: usize, segment: usize| {
         let polar = PI * ring as f32 / rings as f32;
         let around = std::f32::consts::TAU * segment as f32 / segments as f32;
@@ -33,31 +39,34 @@ fn sphere(rings: usize, segments: usize) -> Mesh {
             polar.sin() * around.sin(),
         ]
     };
-    let mut positions: Vec<f32> = Vec::new();
+    let mut normals: Vec<f32> = Vec::new();
     for ring in 0..=rings {
         for segment in 0..=segments {
-            positions.extend(point(ring, segment));
+            normals.extend(point(ring, segment));
         }
     }
+    let positions: Vec<f32> = normals.iter().map(|value| value * radius).collect();
     let at = |ring: usize, segment: usize| (ring * (segments + 1) + segment) as u32;
     let mut indices: Vec<u32> = Vec::new();
     for ring in 0..rings {
         for segment in 0..segments {
+            // (counter-clockwise seen from outside, as the GPU's culling takes a front face; the
+            // path tracer turns each face to its normals either way)
             indices.extend([
                 at(ring, segment),
-                at(ring + 1, segment),
                 at(ring + 1, segment + 1),
+                at(ring + 1, segment),
             ]);
             indices.extend([
                 at(ring, segment),
-                at(ring + 1, segment + 1),
                 at(ring, segment + 1),
+                at(ring + 1, segment + 1),
             ]);
         }
     }
     Mesh::from_parts(MeshParts {
         positions: bytes_of(&positions),
-        normals: bytes_of(&positions),
+        normals: bytes_of(&normals),
         indices: indices
             .iter()
             .flat_map(|index| index.to_le_bytes())

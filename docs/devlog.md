@@ -4240,3 +4240,12 @@ plates now, and a new test puts a plate over 8 mm of air above another, by a far
 spot. womanblend's side-lit red rims were thought to be this; with `skin_through` taken out they
 stay (ADR-815's lift, next). Ran: both GPU tests (the new one red with the exit test taken out),
 fmt, clippy, womanblend's face shots before and after. Not run: the suites (CI).
+
+2026-12-08. **The wrap at the terminator takes its shadow where it came in (ADR-916).** ADR-815
+looked the red wrap's shadow up 8 mm × `:scatter` × thickness off the skin along its normal, 31 mm
+on womanblend's face: from an eye socket or a nose fold that point was out past her nose's shadow,
+and red rims shone in it under a hard side light. Now one red spread along the skin toward the
+light. A new GPU test: a skin ball with a card's shadow over its terminator's band. Ran: the new
+test (red with the lift: [24 0 0] in the shadow), ADR-915's two, the path tracer's tests, the
+skin, terminator and scatter tests, fmt, clippy, womanblend's face side-lit and backlit. Not run:
+the suites (CI).
