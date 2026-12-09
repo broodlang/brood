@@ -4483,3 +4483,13 @@ live, in a 15 ms pause in play. An aging minor that tenures under 1/64 of an old
 4× is above the threshold now measures it once, as a major would (`Heap::major_measured`), and
 `BROOD_GC_TRACE` says `[gc] load settled`. Ran: the two new tests and the GC tests beside them,
 fmt. Not run: gcstress, test-both and the suites (CI or the other machine).
+
+2026-12-09. **A specialized body is typed in its own scope, not its caller's (ADR-937).**
+Call-site specialization typed a named function's body under the caller's scope, so a caller's
+local `first` made the callee's `(first xs)` a call of it (`any` where every other caller got
+`nil | int`) and the memo kept whichever caller asked first. `Ctx::body_scope` keeps the file's
+facts and the walk's settings only. Two memo redesigns measured and refuted on the way (content-
+keyed `expr_ty` memo +10.7% on b3d; specialization memo kept across fixpoint rounds −0.3%):
+ADR-937 has the numbers. Ran: the 829 checker tests (two new, each sabotage-verified), `nest
+check` on brood, b3d and bedit in both modes against the previous build (identical), clippy and
+fmt via `make check-desktop`. Not run: the Brood suites (CI).

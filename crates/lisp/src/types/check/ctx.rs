@@ -918,6 +918,24 @@ impl Ctx {
     fn file_mut(&mut self) -> &mut FileFacts {
         Arc::make_mut(&mut self.file)
     }
+    /// A scope for typing a NAMED function's body for one call (call-site specialization):
+    /// this file's facts and the walk's settings — strict mode, suppressed lints, ability
+    /// and multimethod facts, operand checks — and none of this scope's bindings,
+    /// narrowings or demands. The body sees its own parameters and the globals, as it does
+    /// when it runs, never its caller's locals: a caller's parameter named `first` turned
+    /// the callee's `(first xs)` into a call of that parameter. Its answer is memoized by
+    /// `(name, argument types)` alone, so it may depend on nothing else.
+    pub(super) fn body_scope(&self) -> Ctx {
+        Ctx {
+            strict_mode: self.strict_mode,
+            suppressed: self.suppressed,
+            ability: self.ability.clone(),
+            multi: self.multi.clone(),
+            check_operands: self.check_operands,
+            file: self.file.clone(),
+            ..Ctx::default()
+        }
+    }
     /// This scope's local bindings over `other`'s file-level facts — a scope captured in
     /// an earlier derivation round (`sigs::SiteCache`) read against the returns and
     /// derived parameters as they stand now.
