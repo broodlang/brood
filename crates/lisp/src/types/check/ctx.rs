@@ -448,7 +448,7 @@ struct FileFacts {
     /// `defmacro` accumulated by [`check_file`]). The file isn't being
     /// evaluated, so these aren't in `heap`'s global table — we track them
     /// here so a later form doesn't flag them as unbound.
-    file_globals: HashSet<Symbol>,
+    file_globals: FastSet<Symbol>,
     /// File-local `(defmacro name …)` names. A subset of `file_globals` tagged as
     /// *macros* specifically, so the walk can recognise a call whose head is a
     /// file-local macro it couldn't expand (single-file mode, or a macro defined
@@ -456,7 +456,7 @@ struct FileFacts {
     /// opaque — a macro may quote its args, splice them into a binder, or `def` a
     /// symbol arg, so walking them as evaluated code would false-flag. Populated by
     /// [`collect_def_names`](super::walk::collect_def_names).
-    file_macros: HashSet<Symbol>,
+    file_macros: FastSet<Symbol>,
     /// File-local `def`/`defn` names whose value is a **variadic** `fn` (a `&`
     /// rest param). The declared `(sig …)` parser only builds fixed-arity sigs,
     /// so a sig on a variadic defn would otherwise yield a spurious *exact* arity
@@ -465,7 +465,7 @@ struct FileFacts {
     /// variadic-ness lets the arity check suppress the sig-derived exact arity —
     /// preserving the advisory no-false-positives rule. Populated by
     /// [`collect_def_names`](super::walk::collect_def_names).
-    variadic_globals: HashSet<Symbol>,
+    variadic_globals: FastSet<Symbol>,
     /// File-local `def`/`defn` names → the arity their **definition** admits, read
     /// off the def site's own parameter list ([`collect_def_names`](super::walk::collect_def_names)).
     /// The file isn't loaded while it is checked, so `sigs::arity_of` (which reads the
@@ -476,7 +476,7 @@ struct FileFacts {
     /// a loaded closure: sound (over-accepting), never a false positive. Absent for a
     /// def whose value isn't a `fn` form, or whose parameter list the checker can't read
     /// (a destructuring binder) — the check then stays silent, as before.
-    file_arity: HashMap<Symbol, Arity>,
+    file_arity: FastMap<Symbol, Arity>,
     /// `(sig name (… -> …))` declarations — authoritative signatures the user
     /// wrote, read *first* by the call-checker (ahead of primitive/curated/
     /// inferred). Populated by [`check_file`]'s scan of the un-expanded forms.
@@ -487,15 +487,15 @@ struct FileFacts {
     /// multi-arm closure has no single `Sig`, so its callers' arguments went
     /// unchecked; each arm has one, and a call no arity-relevant arm accepts is a
     /// provable error. Populated by `check_file`'s same-file inference.
-    inferred_overload: HashMap<Symbol, Vec<Sig>>,
-    declared: HashMap<Symbol, Sig>,
+    inferred_overload: FastMap<Symbol, Vec<Sig>>,
+    declared: FastMap<Symbol, Sig>,
     /// Declared names whose RESULT the declaration leaves open — `(T… -> _)`, what a typed
     /// parameter list without `-> TYPE` declares (ADR-420). They stay inference candidates,
     /// and the inferred result is written into the declaration.
-    open_ret: HashSet<Symbol>,
+    open_ret: FastSet<Symbol>,
     /// The property keywords a `(sig name … :pure :total)` declared in THIS file
     /// (ADR-351), keyed like `declared`; a loaded module's are read off the heap store.
-    declared_props: HashMap<Symbol, Vec<Symbol>>,
+    declared_props: FastMap<Symbol, Vec<Symbol>>,
     /// The `:total`-declared function whose body this scope is inside (ADR-351): a `match`
     /// failure reachable here that is not proven covered is reported against it.
     total_fn: Option<Symbol>,
@@ -503,7 +503,7 @@ struct FileFacts {
     /// The gradual-assignment check reads these to verify a `(def x <expr>)`
     /// assigns a value consistent with `T` (via [`GradualTy::consistent_with`]).
     /// Separate from [`declared`] (function arrow sigs); a name has at most one.
-    declared_value_ty: HashMap<Symbol, Ty>,
+    declared_value_ty: FastMap<Symbol, Ty>,
     /// **Inferred** value types for undeclared globals defined exactly once by a
     /// `(def g <non-fn-expr>)` (Gap A, `docs/type-gating.md`). The type of the RHS,
     /// used as a *current-image* observation — always exposed as `dynamic_within`
@@ -511,7 +511,7 @@ struct FileFacts {
     /// (a reload re-derives it; ADR-125). Read *after* [`declared_value_ty`], which
     /// is authoritative. Only populated for globals defined exactly once (a
     /// redefined global's type is ambiguous — it stays `dynamic()`).
-    inferred_value_ty: HashMap<Symbol, Ty>,
+    inferred_value_ty: FastMap<Symbol, Ty>,
     /// **Same-file inferred function signatures** — the sig the checker inferred for a
     /// `(defn …)` in *this* file, from its form (the file isn't loaded while it's checked, so
     /// `sigs::sig_of`'s loaded-closure inference can't see it). Populated by `check_file`'s
@@ -520,31 +520,31 @@ struct FileFacts {
     /// already got. Return-only for now (params-less), so it flows results without imposing
     /// argument constraints. Redefinable-global caution is the caller's (treated as an
     /// over-approximation, like the loaded-inferred sigs).
-    inferred_fn_sig: HashMap<Symbol, Sig>,
+    inferred_fn_sig: FastMap<Symbol, Sig>,
     /// **Caller-derived parameter types** of this file's module-PRIVATE functions (the caller-derived parameter pass,
     /// ADR-341): per parameter, the union of what every call site in the file hands it —
     /// `None` for a position some site cannot type. A private function's callers are all in
     /// its file, so this is a sound binding for the walk of its body and for the return its
     /// same-file callers read. Absent for a function that escapes as a value, has no site,
     /// declares a sig, or is not a single plain-parameter arm.
-    derived_params: HashMap<Symbol, Vec<Option<Ty>>>,
+    derived_params: FastMap<Symbol, Vec<Option<Ty>>>,
     /// **Caller-derived count relations** between a private function's parameters
     /// (ADR-350): `(n, xs)` pairs of positions such that EVERY call site hands `n` the
     /// count of what it hands `xs` — a caller's `(count codes)` or a `let`-bound count
     /// alias of it, and a self-call passing both through. Read as a count alias in the
     /// body, so `(< i n)` there bounds `(nth xs i)`. Absent (empty) for every function
     /// whose sites do not all say so.
-    derived_count_aliases: HashMap<Symbol, Vec<(usize, usize)>>,
+    derived_count_aliases: FastMap<Symbol, Vec<(usize, usize)>>,
     /// The `(fn …)` FORM of each same-file, single-def, undeclared function (the same-file inference
     /// candidates) — what call-site specialization (`sigs::specialized_ret`) re-types under
     /// a call's argument types. The file isn't loaded while it is checked, so this is the
     /// only way its bodies are reachable; a loaded function's arms come from the heap.
-    fn_forms: HashMap<Symbol, Value>,
+    fn_forms: FastMap<Symbol, Value>,
     /// The un-expanded clauses of each same-file multi-clause `defn` (pattern or arity
     /// heads), keyed by the qualified name same-file inference records overloads under. The expanded
     /// tree of such a definition is one variadic `fn` over `%match` (ADR-226) and says
     /// nothing about what each clause takes; the clauses do, so specialization reads them.
-    clause_arms: HashMap<Symbol, Vec<Value>>,
+    clause_arms: FastMap<Symbol, Vec<Value>>,
     /// The un-expanded clauses of each same-file **inline pattern-clause `fn` literal**
     /// (`(reduce xs '() (fn (((x y & acc) "+") …) ((acc val) …)))`), keyed by the printed
     /// form of its clause-HEAD list — the very list the match lowering embeds in its
@@ -554,13 +554,13 @@ struct FileFacts {
     /// bodies share: ambiguous, so no answer (typing the wrong body would be worse than
     /// the flat one). The second `String` is the full printed clause list, for exactly
     /// that collision test.
-    fn_literal_clauses: HashMap<String, Option<(Vec<(Vec<Value>, Value)>, String)>>,
+    fn_literal_clauses: FastMap<String, Option<(Vec<(Vec<Value>, Value)>, String)>>,
     /// User-declared sigs that contain type variables (`?A`) — the full
     /// [`SigWithVars`] for unification at call sites.  Populated alongside
     /// [`declared`] when the sig annotation has at least one `?`-symbol.
     /// `declared` always carries the flattened version (`?A` → `Ty::ANY`) so
     /// the arity-fallback path is unchanged; this table carries the richer form.
-    declared_vars: HashMap<Symbol, SigWithVars>,
+    declared_vars: FastMap<Symbol, SigWithVars>,
     /// User-declared sigs whose type-expr is an **overload** — `(and (int ->
     /// int) (bool -> bool))`, 2+ distinct arrows (ADR-116). Populated
     /// alongside [`declared`] instead of it (an overloaded sig has no single
@@ -568,7 +568,7 @@ struct FileFacts {
     /// is `None` for a genuine overload). Read by [`resolve_overload_ret`] to
     /// give a call site the *matching arm's* return type instead of a flat
     /// fallback. See `docs/type-arrow-intersection.md`.
-    declared_overloads: HashMap<Symbol, Vec<Sig>>,
+    declared_overloads: FastMap<Symbol, Vec<Sig>>,
     /// Known namespace prefixes — every `mod/` (the segment up to and including the
     /// last `/`) for which *some* `mod/<name>` global is loaded in the heap. Lets
     /// the unbound check stay silent on a qualified reference whose module we don't
@@ -585,14 +585,14 @@ struct FileFacts {
     /// time whatever else loads, so it is flagged where [`known_ns`](Self::known_ns) alone
     /// would stay silent. Probed once per file (`check::collect_file_scope`, through the
     /// prelude's `%module-findable?`); empty in fragment mode.
-    absent_ns: Arc<HashSet<String>>,
+    absent_ns: Arc<FastSet<String>>,
     /// Names the top-level form currently being walked guards with an explicit
     /// `(bound? 'name)` test. Such a reference is *correct code for an image that
     /// doesn't define the name* — the whole point of the guard — so the unbound
     /// diagnostic must not fire on it. See [`is_bound_guarded`](Ctx::is_bound_guarded).
     /// Reset per top-level form by `check_file`, so the exemption is scoped to the
     /// function that actually does the guarding. `Arc` so per-scope clones stay cheap.
-    bound_guarded: Arc<HashSet<Symbol>>,
+    bound_guarded: Arc<FastSet<Symbol>>,
 }
 
 /// What a `let`-bound test proves when its name is truthy (`then`) and when it is falsy
@@ -1467,7 +1467,7 @@ impl Ctx {
     /// Adopt the prefixes of this file's qualified references that no module could
     /// satisfy (see [`absent_ns`](FileFacts::absent_ns)).
     pub(super) fn set_absent_ns(&mut self, prefixes: HashSet<String>) {
-        self.file_mut().absent_ns = Arc::new(prefixes);
+        self.file_mut().absent_ns = Arc::new(prefixes.into_iter().collect());
     }
     /// Is `prefix` (a `mod/` segment, trailing slash included) a module that nothing on
     /// the load path provides — so `prefix…` can never be bound?
@@ -1477,7 +1477,7 @@ impl Ctx {
     /// Record the `(bound? 'name)`-guarded names of the top-level form about to be
     /// walked (see [`bound_guarded`](Ctx::bound_guarded)).
     pub(super) fn set_bound_guarded(&mut self, names: HashSet<Symbol>) {
-        self.file_mut().bound_guarded = Arc::new(names);
+        self.file_mut().bound_guarded = Arc::new(names.into_iter().collect());
     }
     /// Does the enclosing top-level form test `sym` with `(bound? 'sym)`? Then a
     /// reference to it is deliberately conditional — an ambient global some other
@@ -1634,7 +1634,7 @@ impl Ctx {
     }
     /// Install the caller-derived parameter pass's caller-derived parameter types (replacing any earlier set).
     pub(super) fn set_derived_params(&mut self, derived: HashMap<Symbol, Vec<Option<Ty>>>) {
-        self.file_mut().derived_params = derived;
+        self.file_mut().derived_params = derived.into_iter().collect();
     }
     /// The caller-derived count relations of `sym`'s parameters (ADR-350), as `(n, xs)`
     /// position pairs; empty when none is established.
@@ -1650,7 +1650,7 @@ impl Ctx {
         &mut self,
         relations: HashMap<Symbol, Vec<(usize, usize)>>,
     ) {
-        self.file_mut().derived_count_aliases = relations;
+        self.file_mut().derived_count_aliases = relations.into_iter().collect();
     }
     /// Seed a body scope's count aliases from `sym`'s derived relations over its
     /// positional `params`.

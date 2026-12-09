@@ -10,8 +10,8 @@ use crate::syntax::pattern::Pattern;
 /// no-arg helper so the hot path (the whole `is_local` / `is_syntactic` /
 /// `is_globally_bound` / `curated_sig` short-circuit) skips it entirely.
 #[inline]
-pub(super) fn name_of(s: Symbol) -> String {
-    value::symbol_name(s)
+pub(super) fn name_of(s: Symbol) -> &'static str {
+    value::symbol_name_ref(s)
 }
 
 /// Is `s` a **gensym temporary** — a `<prefix>__<digits>` name minted by macro

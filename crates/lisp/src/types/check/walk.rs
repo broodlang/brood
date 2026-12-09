@@ -55,7 +55,7 @@ fn check_value_leaf(heap: &Heap, form: Value, parent: Value, ctx: &Ctx, out: &mu
             out.push(Finding::new(
                 Lint::Unbound,
                 heap.form_pos_only(parent),
-                unbound_msg_in(ctx, &name_of(s)),
+                unbound_msg_in(ctx, name_of(s)),
             ));
         }
         if !ctx.is_suppressed(super::ctx::SUPPRESS_DEPRECATED)
@@ -807,7 +807,7 @@ fn check_named_call(
         out.push(Finding::new(
             Lint::Unbound,
             heap.form_pos_only(form),
-            unbound_msg_in(ctx, &name_of(s)),
+            unbound_msg_in(ctx, name_of(s)),
         ));
         // Still recurse into args below — they may carry their own issues.
     }
@@ -838,7 +838,7 @@ fn check_named_call(
                 Lint::TypeMismatch,
                 heap.form_pos_only(form),
                 crate::eval::arity_message(
-                    &name_of(s),
+                    name_of(s),
                     a.min,
                     a.max,
                     argc,
@@ -936,7 +936,7 @@ fn check_named_call(
         for &arg in &items[1..] {
             if let Value::Sym(a) = arg {
                 let nm = name_of(a);
-                if !ctx.is_local(a) && super::guards::is_syntactic_keyword(&nm) {
+                if !ctx.is_local(a) && super::guards::is_syntactic_keyword(nm) {
                     out.push(Finding::new(
                         Lint::Unbound,
                         arg_pos(heap, arg, form),
@@ -1065,7 +1065,7 @@ fn check_args_against_sig(
     let argument_ctx = hypothesis.as_ref().unwrap_or(ctx);
     for (i, &arg) in items[1..].iter().enumerate() {
         let Some(param) = sig.param(i) else { continue };
-        if !check_arg_against_param(heap, &name_of(s), i, arg, &param, form, argument_ctx, out) {
+        if !check_arg_against_param(heap, name_of(s), i, arg, &param, form, argument_ctx, out) {
             continue;
         }
 

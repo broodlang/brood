@@ -4452,3 +4452,13 @@ XOR stays, so a union's term order still does not matter. b3d `nest check` (sequ
 result cache): 101.6 G → 98.1 G instructions (−3.5%), cycles −2.6%, three rounds each. Output
 identical on brood (plain and `--strict`), b3d (both) and bedit. Dropping the alternatives from
 the hash turns `union_and_intersection_are_commutative_as_sets` red. Ran: the 825 checker tests.
+
+2026-12-09. **A file's facts hash with foldhash; the checker borrows spellings it only reads.**
+`FileFacts`' twenty sets and maps (`file_globals`, asked by `expr_ty` for every symbol it types,
+`inferred_fn_sig`, `declared`, …) still hashed with SipHash; they take foldhash now, as the scope
+maps already did (`known_ns` stays the heap's shared set). The guard, annotation and lookup paths
+that took a symbol's spelling as a fresh `String` (`symbol_name`, 1.7% of a check in allocation
+and copying) to compare or search it borrow it (`symbol_name_ref`). b3d `nest check`
+(sequential, no result cache): 98.1 G → 94.7 G instructions (−3.4%), two rounds. Output
+identical on brood (plain and `--strict`), b3d (both) and bedit. Ran: the 825 checker tests,
+clippy with `--all-features`.

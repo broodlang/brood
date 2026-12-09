@@ -1612,7 +1612,7 @@ impl MultiInfo {
         // cross-module one (`compare-to`, `num/add`) is absent and its call sites would go
         // untyped. A `defmulti` at root defines a global of exactly its own name, so for
         // those the symbol *is* the multimethod name.
-        self.rets.get(&value::symbol_name(sym))
+        self.rets.get(value::symbol_name_ref(sym))
     }
     /// The declared return type of `mname` — the by-name path the method-return check uses
     /// (a `register-method` form carries the multimethod's name, not the generic symbol).
