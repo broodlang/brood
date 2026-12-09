@@ -835,3 +835,30 @@ fn the_normals_a_trace_shades_with_face_the_camera_at_a_balls_middle_and_turn_to
     assert!((length - 1.0).abs() < 1e-3, "a unit normal, not {length}");
     assert_eq!(picture.coverage[0], 0.0, "the corner meets nothing");
 }
+
+#[test]
+fn a_strand_piece_is_shaded_along_its_curve_not_its_chord() {
+    // A strand drawn in straight pieces is a curve sampled at its points: the GPU interpolates
+    // its points' directions across each piece, and the trace must too. By each piece's chord
+    // every piece was lit as one, and a wave's highlight band became scattered glints. A piece
+    // of a circle 15° long: along it the direction turns with the circle, and it keeps the
+    // chord's sense whichever way the ends' directions point.
+    let arc = |angle: f32| Vector::new(-angle.sin(), angle.cos(), 0.0);
+    let piece = 15f32.to_radians();
+    let chord = Vector::new(piece.cos() - 1.0, piece.sin(), 0.0);
+    for share in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        let shaded =
+            super::material::strand_direction(chord, [arc(0.0), arc(piece)], share).normalized();
+        let wanted = arc(share * piece);
+        let off = shaded.dot(wanted).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(
+            off < 0.2,
+            "at {share} of the piece it is shaded {off}° off the curve"
+        );
+        let turned = super::material::strand_direction(-chord, [arc(0.0), arc(piece)], share);
+        assert!(
+            turned.dot(-chord) > 0.0,
+            "turned toward the root, it keeps the chord's sense"
+        );
+    }
+}
