@@ -177,6 +177,11 @@ pub(super) fn infer_global_value_types(heap: &Heap, expanded: &[Value], ctx: &mu
         {
             continue;
         }
+        // A function literal types as an arrow or not at all, and a function is kept out
+        // below — so its body (every `defn`'s) is not typed here only to be dropped.
+        if is_function_literal(heap, rhs) {
+            continue;
+        }
         if let Some(ty) = infer::expr_ty(heap, rhs, ctx)
             && !ty.contains_tag(value::Tag::Fn)
             && !ty.contains_tag(value::Tag::Native)
@@ -184,6 +189,14 @@ pub(super) fn infer_global_value_types(heap: &Heap, expanded: &[Value], ctx: &mu
             ctx.add_inferred_value_ty(name, ty);
         }
     }
+}
+
+/// A `(fn …)`, or one wrapped in its declared signature (`%typed-fn`): a value whose type
+/// is an arrow, if anything.
+fn is_function_literal(heap: &Heap, form: Value) -> bool {
+    super::walk::fn_form_items(heap, form).is_some()
+        || super::walk::list_items(heap, form)
+            .is_some_and(|items| infer::typed_fn_parts(heap, &items).is_some())
 }
 
 /// How many times each name is `def`'d anywhere in the expanded tree.

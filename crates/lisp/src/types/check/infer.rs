@@ -159,23 +159,18 @@ pub(super) fn expr_ty(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
         return hit;
     }
     let owner = !EXPR_MEMO_OWNED.with(|o| o.replace(true));
+    if owner
+        && let Some(k) = key
+        && super::sigs::quiet_for_reuse()
+    {
+        return answered_at_top(heap, form, ctx, k);
+    }
     // The cap bounds the DEPTH; the frame's SIZE is the compiler's, and a debug frame of
     // this function times [`MAX_EXPR_TY_DEPTH`] outgrew the walker's 1 MB stacker segment
     // with call-site specialization. Grow the stack here too, so the cap is the only limit.
     let out = crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || expr_ty_inner(heap, form, ctx));
     if owner {
-        // `clear` costs the table's CAPACITY, not its entries: one large walk grew it, and
-        // every small walk after paid to sweep it (1.4% of checking b3d). An empty memo is
-        // left as it is, and a grown one is dropped rather than swept.
-        EXPR_MEMO.with(|m| {
-            let mut m = m.borrow_mut();
-            if m.capacity() > EXPR_MEMO_KEPT_CAPACITY {
-                *m = crate::core::hashing::FastMap::default();
-            } else if !m.is_empty() {
-                m.clear();
-            }
-        });
-        EXPR_MEMO_OWNED.with(|o| o.set(false));
+        release_memo();
     } else if let Some(k) = key {
         EXPR_MEMO.with(|m| {
             let mut m = m.borrow_mut();
@@ -207,6 +202,96 @@ enum CappedForm {
     Pair(crate::core::value::PairId),
     Sym(Symbol),
     Other(u8),
+}
+
+/// An [`expr_ty`] question asked at the top — no typing in progress, nothing specialized or
+/// worked out for the image underneath — answered once while nothing it could rest on has
+/// changed: the scope is one object (`Ctx` ids are never reused, and a scope's bindings never
+/// change), no file fact has been written since (`ctx::fact_writes`), and the image's
+/// bindings are the same. The walk asks such questions again and again: each level types its
+/// operands, and the level below types the same forms in the same scope to check them.
+fn answered_at_top(
+    heap: &Heap,
+    form: Value,
+    ctx: &Ctx,
+    key: (crate::core::value::PairId, u64),
+) -> Option<Ty> {
+    let writes = super::ctx::fact_writes();
+    let epoch = heap.global_epoch();
+    let kept = ANSWERED_AT_TOP.with(|kept| {
+        kept.borrow()
+            .get(&key)
+            .filter(|answer| answer.writes == writes && answer.epoch == epoch)
+            .map(|answer| (answer.ty.clone(), answer.reads.clone()))
+    });
+    if let Some((ty, reads)) = kept {
+        super::ctx::note_fact_reads(&reads);
+        EXPR_MEMO_OWNED.with(|o| o.set(false));
+        return ty;
+    }
+    let refusals = super::sigs::refusals();
+    let (out, reads) = super::ctx::with_fact_reads(|| {
+        crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || expr_ty_inner(heap, form, ctx))
+    });
+    release_memo();
+    // A refusal underneath is a fact about where the question was asked (as `SPECIAL_MEMO`).
+    if super::sigs::refusals() == refusals {
+        ANSWERED_AT_TOP.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            if kept.len() >= MAX_ANSWERED_AT_TOP {
+                kept.clear();
+            }
+            kept.insert(
+                key,
+                AnsweredAtTop {
+                    ty: out.clone(),
+                    reads: reads.into(),
+                    writes,
+                    epoch,
+                },
+            );
+        });
+    }
+    out
+}
+
+/// The per-question memo's owner is done: drop it, and hand ownership back.
+fn release_memo() {
+    // `clear` costs the table's CAPACITY, not its entries: one large walk grew it, and
+    // every small walk after paid to sweep it (1.4% of checking b3d). An empty memo is
+    // left as it is, and a grown one is dropped rather than swept.
+    EXPR_MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.capacity() > EXPR_MEMO_KEPT_CAPACITY {
+            *m = crate::core::hashing::FastMap::default();
+        } else if !m.is_empty() {
+            m.clear();
+        }
+    });
+    EXPR_MEMO_OWNED.with(|o| o.set(false));
+}
+
+/// An answer [`answered_at_top`] keeps, with what it rested on.
+struct AnsweredAtTop {
+    ty: Option<Ty>,
+    reads: std::rc::Rc<[(Symbol, super::ctx::Fact)]>,
+    writes: u64,
+    epoch: u64,
+}
+
+/// Bound on [`ANSWERED_AT_TOP`]; past it the table starts again.
+const MAX_ANSWERED_AT_TOP: usize = 1 << 16;
+
+thread_local! {
+    /// [`answered_at_top`]'s answers by `(form, scope)`, for the file being checked.
+    static ANSWERED_AT_TOP: RefCell<
+        crate::core::hashing::FastMap<(crate::core::value::PairId, u64), AnsweredAtTop>,
+    > = RefCell::new(crate::core::hashing::FastMap::default());
+}
+
+/// Forget [`answered_at_top`]'s answers — per file, with the other memos.
+pub(super) fn forget_answers_at_top() {
+    ANSWERED_AT_TOP.with(|kept| kept.borrow_mut().clear());
 }
 
 /// Visits since the last reset (see [`EXPR_TY_VISITS`]).
