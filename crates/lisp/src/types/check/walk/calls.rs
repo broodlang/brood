@@ -1071,16 +1071,27 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
     // `let` local over one carries an over-approximated interval, and the arithmetic
     // over it is exactly as over-approximated — `(- (count (keys m)) 1)` reads
     // `int[-1..]` without being able to be `-1`.
-    if let Some(t) = expr_ty(heap, expr, ctx)
-        && is_int_closed_op(head)
+    // The op first: typing the form is the expensive half, and for any other call the
+    // caller types it again.
+    if is_int_closed_op(head)
+        && let Some(t) = expr_ty(heap, expr, ctx)
         && t.is_subtype(&Ty::of(value::Tag::Int))
         && items[1..]
             .iter()
-            .all(|&operand| !gradual_of(heap, operand, ctx).dynamic)
+            .all(|&operand| is_precise(heap, operand, ctx))
     {
         return Some(GradualTy::stat(t));
     }
     None
+}
+
+/// Whether `expr`'s gradual type is precise — `!gradual_of(…).dynamic`, without typing a
+/// plain call, whose result is an over-approximation whatever its type.
+pub(super) fn is_precise(heap: &Heap, expr: Value, ctx: &Ctx) -> bool {
+    if matches!(expr, Value::Pair(_)) {
+        return gradual_of_compound(heap, expr, ctx).is_some_and(|gradual| !gradual.dynamic);
+    }
+    !gradual_of(heap, expr, ctx).dynamic
 }
 
 /// `nil` as a `Ty` — the value of an empty/else-less control-flow branch.

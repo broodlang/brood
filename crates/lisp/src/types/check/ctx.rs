@@ -431,6 +431,116 @@ impl Default for CtxId {
     }
 }
 
+thread_local! {
+    /// The next [`FileFacts`] version stamp: per thread and never reused, so a stamp names
+    /// one write.
+    static NEXT_FACT_VERSION: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    /// The names whose fixpoint facts each open [`with_fact_reads`] has read, innermost
+    /// last. A read lands in the innermost; a closing one hands its names on outward.
+    static FACT_READS: std::cell::RefCell<Vec<Vec<(Symbol, Fact)>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Which of a name's fixpoint facts a version stamp is for (see [`FileFacts::versions`]): a
+/// function's return moving says nothing about its declaration or its derived parameters.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub(super) enum Fact {
+    InferredSig,
+    InferredOverload,
+    InferredValue,
+    Declared,
+    DerivedParams,
+    DerivedCounts,
+}
+
+fn next_fact_version() -> u64 {
+    NEXT_FACT_VERSION.with(|next| {
+        let version = next.get();
+        next.set(version + 1);
+        version
+    })
+}
+
+fn note_fact_read(sym: Symbol, fact: Fact) {
+    FACT_READS.with(|reads| {
+        if let Some(reads) = reads.borrow_mut().last_mut() {
+            reads.push((sym, fact));
+        }
+    });
+}
+
+/// Record, as read by every open [`with_fact_reads`], the names a kept answer read when it
+/// was worked out — a reuse rests on them as the working-out did.
+pub(super) fn note_fact_reads(names: &[(Symbol, Fact)]) {
+    FACT_READS.with(|reads| {
+        if let Some(reads) = reads.borrow_mut().last_mut() {
+            reads.extend_from_slice(names);
+        }
+    });
+}
+
+/// The names the innermost open [`with_fact_reads`] has read so far, each once.
+pub(super) fn fact_reads_so_far() -> Vec<(Symbol, Fact)> {
+    let mut names = FACT_READS.with(|reads| reads.borrow().last().cloned().unwrap_or_default());
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+/// Run `work`, and say which names' fixpoint facts it read (see [`FileFacts::versions`]),
+/// each once. An enclosing run reads them too.
+pub(super) fn with_fact_reads<T>(work: impl FnOnce() -> T) -> (T, Vec<(Symbol, Fact)>) {
+    // Closed on the way out, a panic included, so the stack never keeps a dead frame.
+    struct Frame;
+    impl Drop for Frame {
+        fn drop(&mut self) {
+            let names = FACT_READS.with(|reads| {
+                let mut reads = reads.borrow_mut();
+                let mut names = reads.pop().unwrap_or_default();
+                names.sort_unstable();
+                names.dedup();
+                if let Some(outer) = reads.last_mut() {
+                    outer.extend_from_slice(&names);
+                }
+                names
+            });
+            CLOSED_READS.with(|closed| *closed.borrow_mut() = names);
+        }
+    }
+    FACT_READS.with(|reads| reads.borrow_mut().push(Vec::new()));
+    let frame = Frame;
+    let out = work();
+    drop(frame);
+    (
+        out,
+        CLOSED_READS.with(|closed| std::mem::take(&mut *closed.borrow_mut())),
+    )
+}
+
+thread_local! {
+    /// What the [`with_fact_reads`] that just closed read, for it to return.
+    static CLOSED_READS: std::cell::RefCell<Vec<(Symbol, Fact)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The names whose entry differs between two versions of a per-name fact table.
+fn moved_names<V: PartialEq>(
+    before: &FastMap<Symbol, V>,
+    after: &FastMap<Symbol, V>,
+) -> Vec<Symbol> {
+    let mut moved: Vec<Symbol> = after
+        .iter()
+        .filter(|(sym, value)| before.get(sym) != Some(*value))
+        .map(|(&sym, _)| sym)
+        .collect();
+    moved.extend(
+        before
+            .keys()
+            .filter(|sym| !after.contains_key(sym))
+            .copied(),
+    );
+    moved
+}
+
 /// The FILE-level half of a [`Ctx`]: what a whole file's walk knows about the
 /// file — its globals, declared and inferred signatures, the forms of its functions — as
 /// opposed to what one SCOPE knows about its bindings. Behind an `Arc` so that extending a
@@ -444,6 +554,15 @@ impl Default for CtxId {
 /// value semantics are exactly the pre-split ones, only the sharing changed.
 #[derive(Clone, Default)]
 struct FileFacts {
+    /// When each name's fixpoint facts last changed — its inferred signature or overloads,
+    /// its derived parameters or count relations, its inferred value type, its declaration
+    /// — as a [`next_fact_version`] stamp (absent: never written). A stamp is handed out
+    /// once, so an equal stamp in any copy of these facts names the same value: what lets
+    /// [`with_fact_reads`]' callers keep an answer while what it read stands still.
+    versions: FastMap<(Symbol, Fact), u64>,
+    /// The same for every other fact, as one stamp: those are written before inference,
+    /// and a write to one during it retires every kept answer.
+    shared_version: u64,
     /// Top-level names defined earlier in the same file (`def`/`defn`/
     /// `defmacro` accumulated by [`check_file`]). The file isn't being
     /// evaluated, so these aren't in `heap`'s global table — we track them
@@ -916,7 +1035,24 @@ impl Ctx {
     /// The file-level half for mutation — in place while this scope is its only holder, a
     /// single copy otherwise (`Arc::make_mut`), which keeps the pre-split value semantics.
     fn file_mut(&mut self) -> &mut FileFacts {
-        Arc::make_mut(&mut self.file)
+        let facts = Arc::make_mut(&mut self.file);
+        facts.shared_version = next_fact_version();
+        facts
+    }
+    /// The file-level half for writing one name's fixpoint facts (see
+    /// [`FileFacts::versions`]): stamps that name, and nothing else.
+    fn file_mut_for(&mut self, sym: Symbol, fact: Fact) -> &mut FileFacts {
+        let facts = Arc::make_mut(&mut self.file);
+        facts.versions.insert((sym, fact), next_fact_version());
+        facts
+    }
+    /// When `sym`'s `fact` last changed (see [`FileFacts::versions`]).
+    pub(super) fn fact_version(&self, read: (Symbol, Fact)) -> u64 {
+        self.file.versions.get(&read).copied().unwrap_or(0)
+    }
+    /// When any other file fact last changed (see [`FileFacts::shared_version`]).
+    pub(super) fn shared_fact_version(&self) -> u64 {
+        self.file.shared_version
     }
     /// A scope for typing a NAMED function's body for one call (call-site specialization):
     /// this file's facts and the walk's settings — strict mode, suppressed lints, ability
@@ -1512,11 +1648,14 @@ impl Ctx {
     }
     /// The inferred per-arm signatures of a same-file multi-arm function, if any.
     pub(super) fn inferred_overload(&self, sym: Symbol) -> Option<Vec<Sig>> {
+        note_fact_read(sym, Fact::InferredOverload);
         self.file.inferred_overload.get(&sym).cloned()
     }
     /// Record a same-file multi-arm function's per-arm signatures (same-file inference).
     pub(super) fn add_inferred_overload(&mut self, sym: Symbol, sigs: Vec<Sig>) {
-        self.file_mut().inferred_overload.insert(sym, sigs);
+        self.file_mut_for(sym, Fact::InferredOverload)
+            .inferred_overload
+            .insert(sym, sigs);
     }
     /// Is `sym` a file-local definition whose value is a variadic `fn`?
     pub(super) fn is_variadic_global(&self, sym: Symbol) -> bool {
@@ -1547,6 +1686,7 @@ impl Ctx {
     }
     /// The user-declared signature for `sym` from a `(sig …)` form, if any.
     pub(super) fn declared_sig(&self, sym: Symbol) -> Option<Sig> {
+        note_fact_read(sym, Fact::Declared);
         self.file.declared.get(&sym).cloned()
     }
     /// The property keywords this file's `(sig …)` declared for `sym` (ADR-351); empty
@@ -1581,7 +1721,9 @@ impl Ctx {
     /// Record a `(sig name (… -> …))` declaration. In-place; threads through
     /// [`check_file`] like [`add_file_global`](Ctx::add_file_global).
     pub(super) fn add_declared_sig(&mut self, sym: Symbol, sig: Sig) {
-        self.file_mut().declared.insert(sym, sig);
+        self.file_mut_for(sym, Fact::Declared)
+            .declared
+            .insert(sym, sig);
     }
     /// Mark `sym`'s declared result as open (ADR-420): see [`Self::is_open_ret`].
     pub(super) fn mark_open_ret(&mut self, sym: Symbol) {
@@ -1603,6 +1745,7 @@ impl Ctx {
     /// recorded. Never returned when a declared value type exists (callers check
     /// [`declared_value_ty`] first). Callers must treat it as `dynamic_within`.
     pub(super) fn inferred_value_ty(&self, sym: Symbol) -> Option<Ty> {
+        note_fact_read(sym, Fact::InferredValue);
         self.file.inferred_value_ty.get(&sym).cloned()
     }
     /// Record an inferred current-image value type for an undeclared,
@@ -1610,30 +1753,41 @@ impl Ctx {
     /// exists (that's authoritative).
     pub(super) fn add_inferred_value_ty(&mut self, sym: Symbol, ty: Ty) {
         if !self.file.declared_value_ty.contains_key(&sym) {
-            self.file_mut().inferred_value_ty.insert(sym, ty);
+            self.file_mut_for(sym, Fact::InferredValue)
+                .inferred_value_ty
+                .insert(sym, ty);
         }
     }
     /// The same-file inferred function signature for `sym`, if one was recorded. Read
     /// *after* [`declared_sig`] (authoritative). Callers treat its return as an
     /// over-approximation (a call result), like a loaded-inferred sig.
     pub(super) fn inferred_fn_sig(&self, sym: Symbol) -> Option<Sig> {
+        note_fact_read(sym, Fact::InferredSig);
         self.file.inferred_fn_sig.get(&sym).cloned()
     }
     /// Record a same-file inferred function sig (same-file inference). No-op if a sig is already
     /// declared for `sym` — a declaration wins.
     pub(super) fn add_inferred_fn_sig(&mut self, sym: Symbol, sig: Sig) {
         if !self.file.declared.contains_key(&sym) {
-            self.file_mut().inferred_fn_sig.insert(sym, sig);
+            self.file_mut_for(sym, Fact::InferredSig)
+                .inferred_fn_sig
+                .insert(sym, sig);
         } else if self.file.open_ret.contains(&sym) {
             // An open result (ADR-420): the declaration keeps its parameters and takes
             // the inferred result, so typing one parameter never costs the return. The
             // inferred sig is recorded too — the same-file fixpoint reads it to see whether
             // the return has settled; every caller reads the declaration first.
             let ret = sig.ret.clone();
-            if let Some(declared) = self.file_mut().declared.get_mut(&sym) {
+            if let Some(declared) = self
+                .file_mut_for(sym, Fact::Declared)
+                .declared
+                .get_mut(&sym)
+            {
                 declared.ret = ret;
             }
-            self.file_mut().inferred_fn_sig.insert(sym, sig);
+            self.file_mut_for(sym, Fact::InferredSig)
+                .inferred_fn_sig
+                .insert(sym, sig);
         }
     }
     /// The call-site signature of the `fn` literal `sym` is `let`-bound to, if any.
@@ -1648,15 +1802,25 @@ impl Ctx {
     }
     /// The caller-derived parameter types of private function `sym`, if the caller-derived parameter pass derived them.
     pub(super) fn derived_params(&self, sym: Symbol) -> Option<&Vec<Option<Ty>>> {
+        note_fact_read(sym, Fact::DerivedParams);
         self.file.derived_params.get(&sym)
     }
     /// Install the caller-derived parameter pass's caller-derived parameter types (replacing any earlier set).
     pub(super) fn set_derived_params(&mut self, derived: HashMap<Symbol, Vec<Option<Ty>>>) {
-        self.file_mut().derived_params = derived.into_iter().collect();
+        let derived: FastMap<Symbol, Vec<Option<Ty>>> = derived.into_iter().collect();
+        let moved = moved_names(&self.file.derived_params, &derived);
+        let facts = Arc::make_mut(&mut self.file);
+        for sym in moved {
+            facts
+                .versions
+                .insert((sym, Fact::DerivedParams), next_fact_version());
+        }
+        facts.derived_params = derived;
     }
     /// The caller-derived count relations of `sym`'s parameters (ADR-350), as `(n, xs)`
     /// position pairs; empty when none is established.
     pub(super) fn derived_count_aliases(&self, sym: Symbol) -> &[(usize, usize)] {
+        note_fact_read(sym, Fact::DerivedCounts);
         self.file
             .derived_count_aliases
             .get(&sym)
@@ -1668,7 +1832,15 @@ impl Ctx {
         &mut self,
         relations: HashMap<Symbol, Vec<(usize, usize)>>,
     ) {
-        self.file_mut().derived_count_aliases = relations.into_iter().collect();
+        let relations: FastMap<Symbol, Vec<(usize, usize)>> = relations.into_iter().collect();
+        let moved = moved_names(&self.file.derived_count_aliases, &relations);
+        let facts = Arc::make_mut(&mut self.file);
+        for sym in moved {
+            facts
+                .versions
+                .insert((sym, Fact::DerivedCounts), next_fact_version());
+        }
+        facts.derived_count_aliases = relations;
     }
     /// Seed a body scope's count aliases from `sym`'s derived relations over its
     /// positional `params`.

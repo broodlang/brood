@@ -45,8 +45,39 @@ pub(super) fn check_matches(heap: &Heap, forms: &[Value], ctx: &Ctx, out: &mut V
         {
             namespace = Some(value::symbol_name(module));
         }
-        walk(heap, form, ctx, namespace.as_deref(), out);
+        if reaches_match(heap, &[form]) {
+            walk(heap, form, ctx, namespace.as_deref(), out);
+        }
     }
+}
+
+/// Whether a `match` can sit anywhere in `forms` — the only form this pass reports on, so a
+/// subtree without one has nothing to find, and the types its `let`s would be bound to are
+/// never read. Over-approximate (any symbol of the name, in any position, inside vectors and
+/// maps the walk does not enter), so it never skips a reachable `match`.
+fn reaches_match(heap: &Heap, forms: &[Value]) -> bool {
+    let mut pending: Vec<Value> = forms.to_vec();
+    while let Some(form) = pending.pop() {
+        match form {
+            Value::Sym(symbol) => {
+                let name = value::symbol_name_ref(symbol);
+                let name = name.strip_prefix('/').unwrap_or(name);
+                if name == "match" || name == "%match" {
+                    return true;
+                }
+            }
+            Value::Pair(_) => pending.extend(list_items(heap, form).unwrap_or_default()),
+            Value::Vector(id) => pending.extend(heap.vector(id).iter().copied()),
+            Value::Map(id) => {
+                for (key, entry) in heap.map_entries(id) {
+                    pending.push(key);
+                    pending.push(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The final `mod/name` segment of an id/name string — bare `circle`, `u/circle`, and
@@ -228,6 +259,11 @@ fn walk_let(
     namespace: Option<&str>,
     out: &mut Vec<Finding>,
 ) {
+    // Typing every right-hand side is this pass's whole cost (6% of checking b3d), and it
+    // is wasted under a `let` with no `match` below it.
+    if !reaches_match(heap, items.get(1..).unwrap_or(&[])) {
+        return;
+    }
     let mut scope = ctx.clone();
     if let Some(&binds_form) = items.get(1)
         && let Some(binds) = list_items(heap, binds_form)

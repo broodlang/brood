@@ -1386,7 +1386,7 @@ pub(super) fn check_let(
         // `dynamic == false` ⇔ a literal / integer-closed expression, never a
         // call-result or global reference — the reload-safe subset the dead-clause
         // lint may key off (ADR-131).
-        let rhs_precise = !gradual_of(heap, rhs, &scope).dynamic;
+        let rhs_precise = is_precise(heap, rhs, &scope);
         scope = let_bind_scope(heap, scope, pat, rhs, rhs_ty.clone());
         // Dead-clause lint eligibility: a surface (non-gensym), precisely-typed
         // `let`-local joins the set the dead-clause lint may flag, so a later guard
@@ -1405,9 +1405,12 @@ pub(super) fn check_let(
     // The body is a SEQUENCE, so a guard that diverges narrows every form after it
     // (`diverging_guard_scope`) — the `(when (nil? root) (error …))` early-return idiom.
     let mut scope = scope;
-    for &body_form in &items[2..] {
+    let body = &items[2..];
+    for (index, &body_form) in body.iter().enumerate() {
         check_into(heap, body_form, &scope, out);
-        if let Some(next) = diverging_guard_scope(heap, body_form, &scope) {
+        if index + 1 < body.len()
+            && let Some(next) = diverging_guard_scope(heap, body_form, &scope)
+        {
             scope = next;
         }
     }
@@ -1763,11 +1766,14 @@ fn collect_let_lambda_sites(
                         }
                         j += 2;
                     }
-                    for &it in &items[2..] {
+                    let body = &items[2..];
+                    for (index, &it) in body.iter().enumerate() {
                         if !collect_let_lambda_sites(heap, name, arity, it, &inner, sites) {
                             return false;
                         }
-                        if let Some(next) = diverging_guard_scope(heap, it, &inner) {
+                        if index + 1 < body.len()
+                            && let Some(next) = diverging_guard_scope(heap, it, &inner)
+                        {
                             inner = next;
                         }
                     }
@@ -1793,11 +1799,14 @@ fn collect_let_lambda_sites(
                 }
                 if crate::symbol_is!(h, kw::DO) {
                     let mut seq = scope.clone();
-                    for &it in &items[1..] {
+                    let body = &items[1..];
+                    for (index, &it) in body.iter().enumerate() {
                         if !collect_let_lambda_sites(heap, name, arity, it, &seq, sites) {
                             return false;
                         }
-                        if let Some(next) = diverging_guard_scope(heap, it, &seq) {
+                        if index + 1 < body.len()
+                            && let Some(next) = diverging_guard_scope(heap, it, &seq)
+                        {
                             seq = next;
                         }
                     }

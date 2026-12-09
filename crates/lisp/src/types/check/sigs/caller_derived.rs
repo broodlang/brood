@@ -543,6 +543,31 @@ fn collect_form_sites(
         pending_fn_params: Option<Vec<Option<Ty>>>,
     }
     impl Walker<'_> {
+        /// Whether a target is named anywhere in `forms` — the only way a site can be
+        /// recorded under them, so the scope they are walked in matters only then. A
+        /// superset of what the walk reaches (improper lists, quoted data, map keys).
+        fn mentions_target(&self, forms: &[Value]) -> bool {
+            let mut work: Vec<Value> = forms.to_vec();
+            while let Some(node) = work.pop() {
+                match node {
+                    Value::Sym(name) if self.targets.contains(&name) => return true,
+                    Value::Pair(pair) => {
+                        let (head, tail) = self.heap.pair(pair);
+                        work.push(head);
+                        work.push(tail);
+                    }
+                    Value::Vector(id) => work.extend(self.heap.vector(id).iter().copied()),
+                    Value::Map(id) => {
+                        for (key, entry) in self.heap.map_entries(id) {
+                            work.push(key);
+                            work.push(entry);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
         /// Quoted data is not namespace-resolved, so a target appears there under its BARE
         /// spelling (`'(bump)` for `t/bump`); either spelling escapes it.
         fn escape_in_data(&mut self, form: Value) {
@@ -673,9 +698,12 @@ fn collect_form_sites(
             }
             if crate::symbol_is!(head, kw::DO) {
                 let mut seq = scope.clone();
-                for &it in &items[1..] {
+                let body = &items[1..];
+                for (index, &it) in body.iter().enumerate() {
                     self.walk(it, &seq, None);
-                    if let Some(next) = super::walk::diverging_guard_scope(heap, it, &seq) {
+                    if index + 1 < body.len()
+                        && let Some(next) = super::walk::diverging_guard_scope(heap, it, &seq)
+                    {
                         seq = next;
                     }
                 }
@@ -705,12 +733,17 @@ fn collect_form_sites(
                 // (+ l dir)))) … (step line))` hands `f` the `int` the walk sees there,
                 // not the `number` an unknown `l` makes of the arithmetic. The sites are
                 // typed in the scope every binder is bound in, built once ahead.
-                let full = if binds.chunks(2).any(|pair| {
-                    matches!(pair.first(), Some(Value::Sym(_)))
-                        && pair
-                            .get(1)
-                            .is_some_and(|&rhs| super::walk::fn_form_items(heap, rhs).is_some())
-                }) {
+                // Typing the bindings is this walk's cost (a fifth of checking b3d), and it
+                // buys only the scope a site is recorded in: under a `let` that names no
+                // target, nothing is recorded, and every binder is read as unknown.
+                let typed = self.mentions_target(&items[1..]);
+                let full = if typed
+                    && binds.chunks(2).any(|pair| {
+                        matches!(pair.first(), Some(Value::Sym(_)))
+                            && pair
+                                .get(1)
+                                .is_some_and(|&rhs| super::walk::fn_form_items(heap, rhs).is_some())
+                    }) {
                     let mut full = inner.clone();
                     for pair in binds.chunks(2) {
                         let (Some(&pat), Some(&rhs)) = (pair.first(), pair.get(1)) else {
@@ -748,15 +781,22 @@ fn collect_form_sites(
                     let rhs_ty = derived
                         .as_ref()
                         .and_then(|(tys, ret)| super::walk::derived_let_lambda_arrow(tys, ret))
-                        .or_else(|| super::infer::with_fresh_depth(|| expr_ty(heap, rhs, &inner)));
+                        .or_else(|| {
+                            typed.then(|| {
+                                super::infer::with_fresh_depth(|| expr_ty(heap, rhs, &inner))
+                            })?
+                        });
                     // One rule set with `check_let` (`let_bind_scope`): a guard result
                     // stored in a temporary — `and`'s `(let (g (int? y)) (if g …))` —
                     // narrows `y` at a site under the `if`, as it does in the walk.
                     inner = super::walk::let_bind_scope(heap, inner, pat, rhs, rhs_ty);
                 }
-                for &body in &items[2..] {
+                let body_forms = &items[2..];
+                for (index, &body) in body_forms.iter().enumerate() {
                     self.walk(body, &inner, None);
-                    if let Some(next) = super::walk::diverging_guard_scope(heap, body, &inner) {
+                    if index + 1 < body_forms.len()
+                        && let Some(next) = super::walk::diverging_guard_scope(heap, body, &inner)
+                    {
                         inner = next;
                     }
                 }

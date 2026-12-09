@@ -26,6 +26,7 @@ mod if_t_benchmark;
 mod image_answers;
 mod image_sigs;
 mod inference_precision;
+mod kept_returns;
 mod lints;
 mod match_lints;
 mod modules_and_imports;

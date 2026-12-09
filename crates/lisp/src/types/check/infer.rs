@@ -103,11 +103,16 @@ pub(super) const MAX_EXPR_TY_DEPTH: u32 = 128;
 /// yields `None` at [`MAX_EXPR_TY_DEPTH`] (so `expr_ty` bails); `Drop` restores it.
 struct DepthGuard;
 impl DepthGuard {
-    fn enter() -> Option<DepthGuard> {
+    fn enter(form: Value) -> Option<DepthGuard> {
         EXPR_TY_DEPTH.with(|d| {
             let n = d.get();
             if n >= MAX_EXPR_TY_DEPTH {
-                EXPR_TY_DEPTH_HITS.update(|hits| hits + 1);
+                let capped = match form {
+                    Value::Pair(id) => CappedForm::Pair(id),
+                    Value::Sym(symbol) => CappedForm::Sym(symbol),
+                    other => CappedForm::Other(other.tag() as u8),
+                };
+                EXPR_TY_DEPTH_CAPPED.with(|seen| seen.borrow_mut().insert(capped));
                 None
             } else {
                 d.set(n + 1);
@@ -143,7 +148,7 @@ pub(super) fn with_fresh_depth<T>(f: impl FnOnce() -> T) -> T {
 pub(super) fn expr_ty(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
     EXPR_TY_VISITS.update(|visits| visits.wrapping_add(1));
     // Bail (defer) if the type-walk is pathologically deep — overflow guard.
-    let _depth = DepthGuard::enter()?;
+    let _depth = DepthGuard::enter(form)?;
     let key = match form {
         Value::Pair(id) => Some((id, ctx.id())),
         _ => None,
@@ -187,10 +192,21 @@ thread_local! {
     /// work meter. A body of N nodes typed once costs about N; a multiple of N is a re-walk
     /// (KI-139's 2^depth). One increment per visit, so it costs nothing to keep on.
     static EXPR_TY_VISITS: Cell<u64> = const { Cell::new(0) };
-    /// How often [`expr_ty`] answered `None` because [`MAX_EXPR_TY_DEPTH`] was reached —
+    /// The forms [`expr_ty`] answered `None` for because [`MAX_EXPR_TY_DEPTH`] was reached —
     /// sound (unknown), and reported per file so a nest the checker gave up on is not read
-    /// as one it checked.
-    static EXPR_TY_DEPTH_HITS: Cell<u64> = const { Cell::new(0) };
+    /// as one it checked. Distinct forms, as the union-widening count is: a count of hits
+    /// measured how often the checker re-typed a form, and moved whenever that did.
+    static EXPR_TY_DEPTH_CAPPED: RefCell<crate::core::hashing::FastSet<CappedForm>> =
+        RefCell::new(crate::core::hashing::FastSet::default());
+}
+
+/// A form [`expr_ty`] gave up on at the depth cap. An atom has no identity of its own, so it
+/// is named by its symbol or its kind — which can only under-count.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum CappedForm {
+    Pair(crate::core::value::PairId),
+    Sym(Symbol),
+    Other(u8),
 }
 
 /// Visits since the last reset (see [`EXPR_TY_VISITS`]).
@@ -198,16 +214,16 @@ pub(super) fn expr_ty_visits() -> u64 {
     EXPR_TY_VISITS.with(Cell::get)
 }
 
-/// Depth-cap hits since the last reset (see [`EXPR_TY_DEPTH_HITS`]).
+/// Forms cut off at the depth cap since the last reset (see [`EXPR_TY_DEPTH_CAPPED`]).
 pub(super) fn expr_ty_depth_hits() -> u64 {
-    EXPR_TY_DEPTH_HITS.with(Cell::get)
+    EXPR_TY_DEPTH_CAPPED.with(|seen| seen.borrow().len() as u64)
 }
 
 /// Zero the visit meter — `check_file` does this alongside the sig memo, so a reading is
 /// per file.
 pub(super) fn reset_expr_ty_visits() {
     EXPR_TY_VISITS.with(|c| c.set(0));
-    EXPR_TY_DEPTH_HITS.with(|c| c.set(0));
+    EXPR_TY_DEPTH_CAPPED.with(|seen| seen.borrow_mut().clear());
     crate::types::union_of_terms::reset_union_widenings();
 }
 
