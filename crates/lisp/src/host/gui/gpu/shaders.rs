@@ -1589,8 +1589,8 @@ fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // ADR-931: a kept strand point's tangent along the uniform Catmull-Rom curve through its strand's
-// points, half the chord from the point before it to the one after (a strand's end: the chord
-// to its one neighbour), from the points `cs_strand_kept` kept this frame, written over the
+// points, half the chord from the point before it to the one after (a strand's end: its
+// neighbour's reflected, `strand_curve_end`), from the points `cs_strand_kept` kept this frame, written over the
 // neighbours it left in the fifth vec4's x (`scenes::strand_curve`: 1 a point before, 2 one
 // after, 4 a curve's point at all). A point of a mesh drawn straight has none and is left as it
 // is. In `cs_strand_lit`, the pass that already reads each kept point once after they are kept.
@@ -1608,8 +1608,36 @@ fn strand_curve_tangent(at: u32) {
     if ((neighbours & 2u) != 0u) {
         after = posed_out[at + KEPT_STRAND_VEC4S].xyz;
     }
-    let tangent = select(after - before, (after - before) * 0.5, (neighbours & 3u) == 3u);
+    var tangent = (after - before) * 0.5;
+    if ((neighbours & 3u) == 1u) {
+        tangent = strand_curve_end(here, before, at - KEPT_STRAND_VEC4S, 1u, -1);
+    } else if ((neighbours & 3u) == 2u) {
+        tangent = -strand_curve_end(here, after, at + KEPT_STRAND_VEC4S, 2u, 1);
+    }
     posed_out[at + 4u] = vec4<f32>(tangent, posed_out[at + 4u].w);
+}
+
+// ADR-931 (amended 2026-12-09): a strand's end point's tangent, pointing from its one neighbour
+// toward it: the neighbour's own Catmull-Rom tangent (half the chord across it, from its other
+// neighbour) reflected across the end's chord, so the tip keeps the bend of the curve before it
+// (exact on a circle and on a line). With the chord alone, the last segment bent at the neighbour
+// and ran straight into the end: every tip a straight stub. Read from the kept points as
+// `strand_curve_tangent` reads them, the neighbour's own neighbours from its vertex's word 37 (its
+// fifth vec4 is being written in this same pass). A strand of two points keeps the chord.
+fn strand_curve_end(end: vec3<f32>, neighbour: vec3<f32>, neighbour_at: u32, beyond: u32, step: i32) -> vec3<f32> {
+    let chord = end - neighbour;
+    // (a kept point's slot is its point's: `kept_strand_at`; a curve's mesh is paired, two
+    // vertices a point)
+    let neighbour_point = (neighbour_at - draw.deform.y * POSED_STRIDE) / KEPT_STRAND_VEC4S;
+    let flags = u32(mesh_vertices[neighbour_point * 2u * 43u + 37u]);
+    let span = length(chord);
+    if ((flags & beyond) == 0u || span <= 0.0) {
+        return chord;
+    }
+    let further = posed_out[u32(i32(neighbour_at) + step * i32(KEPT_STRAND_VEC4S))].xyz;
+    let across = (end - further) * 0.5;
+    let along = chord / span;
+    return along * (2.0 * dot(across, along)) - across;
 }
 
 // ADR-926: how many of the scene's shadowed lights a kept strand point carries its opaque shadow

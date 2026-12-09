@@ -973,6 +973,59 @@ fn a_kept_strand_point_is_as_many_words_in_the_shader_as_its_room_counts() {
     assert!(MESH_SRC.contains("    strand_curve_tangent(at);"));
 }
 
+// ADR-931, amended: a strand's end takes its neighbour's tangent reflected across the end's chord,
+// so its last segment bends on into the tip as the rest of its curve does; with the chord as its
+// tangent it ran straight into it. On points along a circle (a curl, 0.6 rad a segment), the cubic
+// Hermite of the last segment at its middle lies on the circle within a fifth of the chord's miss
+#[test]
+fn a_strands_last_segment_curls_into_its_tip_as_its_curve_does() {
+    fn hermite(
+        start: [f32; 2],
+        end: [f32; 2],
+        start_tangent: [f32; 2],
+        end_tangent: [f32; 2],
+        along: f32,
+    ) -> [f32; 2] {
+        let (squared, cubed) = (along * along, along * along * along);
+        let weights = [
+            2.0 * cubed - 3.0 * squared + 1.0,
+            cubed - 2.0 * squared + along,
+            -2.0 * cubed + 3.0 * squared,
+            cubed - squared,
+        ];
+        [0, 1].map(|axis| {
+            weights[0] * start[axis]
+                + weights[1] * start_tangent[axis]
+                + weights[2] * end[axis]
+                + weights[3] * end_tangent[axis]
+        })
+    }
+    let radius = 0.01f32;
+    let on = |angle: f32| [radius * angle.cos(), radius * angle.sin()];
+    let step = 0.6f32;
+    let (further, neighbour, end) = (on(0.0), on(step), on(2.0 * step));
+    // the neighbour's own Catmull-Rom tangent, half the chord across it
+    let across = [0, 1].map(|axis| (end[axis] - further[axis]) * 0.5);
+    let chord = [0, 1].map(|axis| end[axis] - neighbour[axis]);
+    let length = (chord[0] * chord[0] + chord[1] * chord[1]).sqrt();
+    let along = chord.map(|value| value / length);
+    let reach = across[0] * along[0] + across[1] * along[1];
+    let reflected = [0, 1].map(|axis| along[axis] * 2.0 * reach - across[axis]);
+    let miss = |tangent: [f32; 2]| {
+        let middle = hermite(neighbour, end, across, tangent, 0.5);
+        ((middle[0] * middle[0] + middle[1] * middle[1]).sqrt() - radius).abs()
+    };
+    assert!(
+        miss(reflected) < 0.2 * miss(chord),
+        "reflected {} chord {}",
+        miss(reflected),
+        miss(chord)
+    );
+    assert!(MESH_SRC.contains("fn strand_curve_end("));
+    assert!(MESH_SRC.contains("tangent = strand_curve_end(here, before,"));
+    assert!(MESH_SRC.contains("tangent = -strand_curve_end(here, after,"));
+}
+
 #[test]
 fn the_mesh_shader_without_the_shadow_ranges_slot_validates() {
     assert_eq!(MESH_SRC.matches(SHADOW_RANGE_BINDING).count(), 1);
