@@ -837,6 +837,117 @@ fn the_normals_a_trace_shades_with_face_the_camera_at_a_balls_middle_and_turn_to
 }
 
 #[test]
+fn a_strand_is_traced_along_the_curve_the_gpu_draws_through_its_points() {
+    // ADR-931: the GPU draws a strand as the Catmull-Rom curve through its points; traced straight
+    // from point to point, every wave's crest was a corner the GPU no longer drew, and the two
+    // painters' strands lay apart everywhere between their points. Three points a quarter circle
+    // apart (45° each, 5 cm round), two vertices a point as b3d makes them: the trace cuts each
+    // segment into pieces that bulge out toward the circle from the chord, meet the strand's own
+    // points, and turn with it, the middle point's direction along the circle there; its ends'
+    // tangents (the neighbour's reflected across the end chord) keep it on the circle to the tip.
+    // A straight strand stays one piece a segment.
+    let vertex = |world: Vector, side: f32, place: f32| crate::host::gui::mesh::WorldVertex {
+        world: world.to_array(),
+        normal: [0.0, 0.0, 1.0],
+        tangent: [0.0, 0.0, 1.0, 1.0],
+        uv: [side, place],
+        uv2: [0.0, 0.0],
+        curvature: 0.25,
+        eye: Default::default(),
+    };
+    let strand = |points: &[Vector]| {
+        let vertices: Vec<_> = points
+            .iter()
+            .enumerate()
+            .flat_map(|(index, point)| {
+                let place = 1.0 - index as f32 / (points.len() - 1) as f32;
+                [vertex(*point, -1.0, place), vertex(*point, 1.0, place)]
+            })
+            .collect();
+        let indices: Vec<u32> = (0..points.len() as u32 - 1)
+            .flat_map(|point| {
+                let first = point * 2;
+                [first, first + 1, first + 2, first + 1, first + 3, first + 2]
+            })
+            .collect();
+        let (mut segments, mut info) = (Vec::new(), Vec::new());
+        let curved = super::prepare::strand_curve_segments(
+            &vertices,
+            &indices,
+            &Material::default(),
+            0,
+            &mut segments,
+            &mut info,
+        );
+        assert!(curved, "a strand of points in a row is traced as a curve");
+        (segments, info)
+    };
+    let radius = 0.05;
+    let round = |angle: f32| Vector::new(radius * angle.cos(), radius * angle.sin(), 0.0);
+    let points = [round(0.0), round(PI / 4.0), round(PI / 2.0)];
+    let (segments, info) = strand(&points);
+    assert!(
+        segments.len() > 2,
+        "each turning segment is cut into pieces: {}",
+        segments.len()
+    );
+    let near = |a: Vector, b: Vector| (a - b).length() < 1e-6;
+    assert!(
+        near(segments[0].points[0], points[0]),
+        "it starts at its first point"
+    );
+    assert!(
+        near(segments[segments.len() - 1].points[1], points[2]),
+        "it ends at its last point"
+    );
+    assert!(
+        segments
+            .iter()
+            .any(|segment| near(segment.points[1], points[1])),
+        "it passes through its middle point"
+    );
+    let chord_middle = radius * (PI / 8.0).cos();
+    let farthest = segments
+        .iter()
+        .flat_map(|segment| segment.points)
+        .map(|point| point.length())
+        .fold(0.0f32, f32::max);
+    assert!(
+        farthest > chord_middle + 0.2 * (radius - chord_middle),
+        "it bulges out from the chords"
+    );
+    for segment in &segments {
+        for point in segment.points {
+            let off = (point.length() - radius).abs();
+            assert!(
+                off < 0.015 * radius,
+                "it keeps near the circle: {off} m off at {point:?}"
+            );
+        }
+    }
+    let middle = segments
+        .iter()
+        .position(|segment| near(segment.points[1], points[1]))
+        .unwrap();
+    let along = info[middle].directions[1].normalized();
+    let circle = Vector::new(-(PI / 4.0).sin(), (PI / 4.0).cos(), 0.0);
+    assert!(
+        along.dot(circle) > (1.0f32).to_radians().cos(),
+        "at its middle point it runs along the circle: {along:?}"
+    );
+    let straight = [
+        Vector::new(0.0, 0.0, 0.0),
+        Vector::new(0.0, 0.02, 0.0),
+        Vector::new(0.0, 0.04, 0.0),
+    ];
+    assert_eq!(
+        strand(&straight).0.len(),
+        2,
+        "a straight strand is one piece a segment"
+    );
+}
+
+#[test]
 fn a_strand_piece_is_shaded_along_its_curve_not_its_chord() {
     // A strand drawn in straight pieces is a curve sampled at its points: the GPU interpolates
     // its points' directions across each piece, and the trace must too. By each piece's chord
