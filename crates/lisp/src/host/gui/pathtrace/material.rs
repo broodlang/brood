@@ -514,6 +514,7 @@ pub fn scatter(
             } else {
                 -segment_hit.across
             };
+            let axis = strand_direction(axis, info.directions, segment_hit.along);
             let frame = super::geometry::fibre_frame(axis, direction);
             let point = origin + direction * segment_hit.distance;
             let root_share =
@@ -679,6 +680,25 @@ fn keeps_whole(draw: &DrawShading) -> bool {
 /// own lightness, darker toward its root, lighter over its last third, its melanin map's pigment
 /// and roughness, its roughness and tilt varied by its own value, as the GPU's fragment shader
 /// makes them; any other strand or card the material's own.
+/// The direction a strand's piece is shaded along at `along` (0 … 1 from its first end): its
+/// ends' posed directions blended, as the GPU interpolates its vertices' normals, in the sense of
+/// `chord` (the piece turned toward the root). By the chord alone a strand of a few points a
+/// wave's turn was a run of straight pieces, each lit whole or not at all, and the trace drew a
+/// wave's highlight band as scattered glints (the trace against the GPU on womanblend's hair,
+/// 2026-12-09).
+pub(super) fn strand_direction(chord: Vector, directions: [Vector; 2], along: f32) -> Vector {
+    let [start, end] = directions;
+    let blended = start + (end - start) * along;
+    if blended.length_squared() <= 1e-12 {
+        return chord;
+    }
+    if blended.dot(chord) < 0.0 {
+        -blended
+    } else {
+        blended
+    }
+}
+
 fn fibre_look(
     draw: &DrawShading,
     base: Vector,

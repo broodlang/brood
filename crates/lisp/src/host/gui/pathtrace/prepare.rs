@@ -32,6 +32,9 @@ pub struct SegmentInfo {
     pub root_share: [f32; 2],
     /// Its strand's own value (`_STRAND`, ADR-813), 0 … 1.
     pub strand: f32,
+    /// The strand's direction at each end, as posed (the strand mesh's normal there): it is
+    /// shaded by their blend along it, as the GPU's fragment interpolates them, not by its chord.
+    pub directions: [Vector; 2],
 }
 
 /// A draw's material and the textures it reads, resolved.
@@ -534,6 +537,10 @@ fn strand_segments(
                 draw,
                 root_share: [start_vertex.uv[1], end_vertex.uv[1]],
                 strand: start_vertex.curvature.rem_euclid(1.0),
+                directions: [
+                    Vector::from_array(start_vertex.normal),
+                    Vector::from_array(end_vertex.normal),
+                ],
             });
         }
     }
