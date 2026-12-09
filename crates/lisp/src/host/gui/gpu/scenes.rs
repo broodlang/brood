@@ -1498,6 +1498,9 @@ fn mesh_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 pub(super) struct ColourPipelines {
     /// Indexed by `double_sided as usize * 2 + blended as usize`.
     pub(super) meshes: [wgpu::RenderPipeline; 4],
+    /// The same for a `:distant` draw (ADR-856, ADR-939): tested less-or-equal against what is
+    /// drawn, never writing depth, so distant draws lie over one another in the order drawn.
+    pub(super) distant: [wgpu::RenderPipeline; 4],
     pub(super) hair_depth: [wgpu::RenderPipeline; 2],
     pub(super) hair_front: [wgpu::RenderPipeline; 2],
 }
@@ -1611,6 +1614,18 @@ impl ColourPipelines {
                 wgpu::ColorWrites::ALL,
             )
         };
+        // a `:distant` draw's (ADR-939): every distant draw is placed at the far plane's one depth,
+        // so against each other they tie, and which won the test was each pixel's rounding
+        let make_distant = |double_sided: bool, blended: bool| {
+            make_with(
+                double_sided,
+                blended,
+                "fs_mesh",
+                false,
+                wgpu::CompareFunction::LessEqual,
+                wgpu::ColorWrites::ALL,
+            )
+        };
         // the hair's two passes, one-sided and double-sided (ADR-802): its coverage to depth alone,
         // then its colour where that depth is its own
         let hair_depth = [false, true].map(|double_sided| {
@@ -1639,6 +1654,12 @@ impl ColourPipelines {
                 make(false, true),
                 make(true, false),
                 make(true, true),
+            ],
+            distant: [
+                make_distant(false, false),
+                make_distant(false, true),
+                make_distant(true, false),
+                make_distant(true, true),
             ],
             hair_depth,
             hair_front,
@@ -3901,6 +3922,7 @@ impl MeshGpu {
                     mesh: draw.mesh,
                     double_sided: material.double_sided,
                     blended: material.surface == Surface::Blend,
+                    distant: material.distant,
                     casts: material.cast_shadow,
                     contact_caster: material.contact_caster,
                     surface: material.surface,
@@ -5726,9 +5748,12 @@ impl MeshGpu {
                     if prepass && is_hair(draw) {
                         pass.set_pipeline(&colour.hair_front[draw.double_sided as usize]);
                     } else {
-                        pass.set_pipeline(
-                            &colour.meshes[draw.double_sided as usize * 2 + draw.blended as usize],
-                        );
+                        let way = draw.double_sided as usize * 2 + draw.blended as usize;
+                        pass.set_pipeline(if draw.distant {
+                            &colour.distant[way]
+                        } else {
+                            &colour.meshes[way]
+                        });
                     }
                     pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
                     pass.set_bind_group(2, &morph_group, &[]);
@@ -6614,6 +6639,8 @@ struct DrawPlan {
     mesh: u32,
     double_sided: bool,
     blended: bool,
+    /// A `:distant` draw (ADR-856): drawn by `ColourPipelines::distant` (ADR-939).
+    distant: bool,
     casts: bool,
     /// drawn into the camera's casters-only view too (ADR-837)
     contact_caster: bool,

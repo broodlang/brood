@@ -4503,3 +4503,13 @@ check`: brood −32% (`--strict` −17%), b3d −15%, bedit neutral; output iden
 both modes. Four new tests in `check/tests/image_answers.rs`, each sabotage-verified;
 `InferGuard` and its unit tests removed. Ran: the checker tests, `nest check` on brood, b3d and
 bedit in both modes against the previous build, clippy and fmt. Not run: the Brood suites (CI).
+
+2026-12-09. **Distant draws lie over one another in the order drawn (ADR-939).** A `:distant`
+draw (ADR-856) now has pipelines of its own, less-or-equal and no depth write: a sky's clouds
+blended over its opaque dome tied with it at the far plane's one depth and lost the test but where
+rounding favoured them (womanblend's café: dotted streaks in the window's sky, or no clouds).
+New GPU test `distant_draws_lie_over_one_another_in_the_order_drawn_on_the_gpu`, failing before
+on both GPUs here (0 of 13 983 pixels showed the blended plane), passing after, with
+`an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant`. Ran: those two, clippy and fmt,
+the café's window before/after (womanblend docs/film/cafe-sky-2026-12-09). Not run: the Brood
+suites (CI); the café's frame timing (on whklat).
