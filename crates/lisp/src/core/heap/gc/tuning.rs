@@ -281,6 +281,13 @@ pub(in crate::core::heap) fn major_growth() -> usize {
     })
 }
 
+/// When a fresh process's first load has settled (ADR-936): an aging minor that tenures less
+/// than `1 / LOAD_SETTLED_SHARE` of the old generation, which has grown big enough that
+/// `major_growth()`× it is above the floor. A load tenures in bursts (her model: two minors of
+/// 94 000 objects each); steady work tenures a trickle (a game's frames: about 2 000 a minor,
+/// under 1 % of its 240 000). Then the old generation is measured once, as a major would have.
+pub(in crate::core::heap) const LOAD_SETTLED_SHARE: usize = 64;
+
 pub(in crate::core::heap) fn major_floor() -> usize {
     static FLOOR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *FLOOR.get_or_init(|| {
