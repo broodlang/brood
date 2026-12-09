@@ -289,6 +289,18 @@ impl Heap {
         self.runtime.code_epoch.load(Ordering::Relaxed)
     }
 
+    /// A handle naming this heap's runtime, for a cache that outlives one check and must
+    /// know whether a later heap shares its runtime ([`Heap::is_runtime`]). Weak, so it keeps
+    /// no runtime alive — only its address from being reused.
+    pub(crate) fn runtime_handle(&self) -> std::sync::Weak<RuntimeCode> {
+        Arc::downgrade(&self.runtime)
+    }
+
+    /// Does `handle` ([`Heap::runtime_handle`]) name this heap's runtime?
+    pub(crate) fn is_runtime(&self, handle: &std::sync::Weak<RuntimeCode>) -> bool {
+        std::ptr::eq(handle.as_ptr(), Arc::as_ptr(&self.runtime))
+    }
+
     /// How many times RUNTIME code handles have been rewritten in this runtime (see
     /// `RuntimeCode::relocations`): equal readings bracket a span in which a recorded code
     /// handle kept denoting the same object.
@@ -2173,6 +2185,10 @@ impl Heap {
     /// Drain and return the recorded observations (clearing the recorder).
     pub(crate) fn take_check_dep_record(&self) -> Option<CheckDepRec> {
         self.check.get().and_then(|c| c.borrow_mut().dep_rec.take())
+    }
+    /// Put back a record [`Heap::take_check_dep_record`] drained, replacing the open one.
+    pub(crate) fn put_check_dep_record(&self, record: CheckDepRec) {
+        self.check_mut().dep_rec = Some(record);
     }
     /// Record an observed global symbol (binding/arity/sig).
     pub(crate) fn rec_check_dep_sym(&self, sym: Symbol) {

@@ -6,8 +6,10 @@
 
 (defn- failing (generator predicate options)
   (let (result (property/check generator predicate options))
-    (is (not (get result :passed)))
-    result))
+    ;; A pass has no counterexample to read: fail here, not on a `nil` field later.
+    (if (get result :passed)
+      (error "expected the property to fail, but it held: " result)
+      result)))
 
 (describe "generators draw from a choice sequence"
   (test "choice 0 is each generator's simplest value"

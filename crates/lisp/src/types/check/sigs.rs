@@ -27,10 +27,14 @@
 mod caller_derived;
 mod param_domains;
 mod specialize;
+mod summaries;
 
 pub(super) use caller_derived::*;
 use param_domains::*;
 pub(super) use specialize::*;
+pub(super) use summaries::{
+    ViewRead, fingerprint, image_open, image_summary, is_image_function, logging_view, note_view,
+};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -228,6 +232,18 @@ pub(super) fn set_operator_domains(domains: HashMap<Symbol, Ty>) {
 /// The domain installed for operator `op` — filled from the registry on first use when no
 /// file check has installed one (a bare fragment, a `Display` of a type outside a check).
 fn operator_domain(heap: Option<&Heap>, op: &str) -> Option<Ty> {
+    let found = operator_domain_unlogged(heap, op);
+    if summaries::logging_view() {
+        summaries::note_view(summaries::ViewRead::OperatorDomain {
+            op: op.into(),
+            found: summaries::fingerprint(&found),
+        });
+    }
+    found
+}
+
+/// [`operator_domain`]'s work.
+fn operator_domain_unlogged(heap: Option<&Heap>, op: &str) -> Option<Ty> {
     OPERATOR_DOMAINS.with(|d| {
         let mut slot = d.borrow_mut();
         if slot.is_none() {
@@ -346,28 +362,6 @@ pub(super) fn has_curated_sig(sym: Symbol) -> bool {
     CURATED_SIGS.contains_key(&sym)
 }
 
-thread_local! {
-    /// Symbols whose signature is currently being inferred **on this thread** — a
-    /// re-entry guard so the return-type inference (which runs [`expr_ty`], hence
-    /// `sig_of` → `infer_sig`, over the body) can't loop on a recursive or
-    /// mutually-recursive call graph. A cycle yields `None` (no inference), which
-    /// is sound and conservative. Per-thread, so it stays correct under the
-    /// parallel `nest check` worker pool (each worker has its own set).
-    static INFERRING: RefCell<FastSet<Symbol>> = RefCell::new(FastSet::default());
-
-    /// Completed signature inferences for this check pass, keyed by symbol — the memo
-    /// behind [`infer_sig`]. Per-thread (sound under the parallel checker), and cleared
-    /// per file by [`clear_sig_memo`]. Stores the final `Option<Sig>` (including a
-    /// deliberate `None` for "inferred nothing"), never an in-progress cycle result.
-    static SIG_MEMO: RefCell<FastMap<Symbol, Option<Sig>>> = RefCell::new(FastMap::default());
-
-    /// The same memo for **multi-arm** inference ([`infer_overload_of`]) — a separate
-    /// table because the two answer different questions about the same name (one arm's
-    /// signature vs every arm's), and a multi-arm closure has no single `Sig` to cache.
-    static OVERLOAD_MEMO: RefCell<FastMap<Symbol, Option<Vec<Sig>>>> =
-        RefCell::new(FastMap::default());
-}
-
 /// Arm re-typings [`specialized_ret`] has spent since the last [`clear_sig_memo`] — i.e.
 /// on the file currently being checked. The memo makes a repeated question free, so this
 /// tracks the number of DISTINCT questions the file asked; a multiple of that is the
@@ -396,8 +390,7 @@ pub(super) fn clear_specializations() {
 /// one file's inferred signatures never leak into the next — and, in the long-lived LSP,
 /// so an edit re-infers rather than serving a stale cached sig.
 pub(super) fn clear_sig_memo() {
-    SIG_MEMO.with(|m| m.borrow_mut().clear());
-    OVERLOAD_MEMO.with(|m| m.borrow_mut().clear());
+    summaries::start_file();
     SPECIAL_MEMO.with(|m| m.borrow_mut().clear());
     NO_ARMS.with(|m| m.borrow_mut().clear());
     SPECIAL_FUEL.with(|f| f.set(MAX_SPECIAL_FUEL));
@@ -455,50 +448,6 @@ thread_local! {
         RefCell::new(FastMap::default());
 }
 
-/// Max cross-function depth for return-type inference. Tier-2 inference recurses
-/// along the *call graph* (`infer_sig` → `expr_ty(body)` → `sig_of` → `infer_sig`
-/// for a tail call into another function), and the [`INFERRING`] set only breaks
-/// *cycles* — a deep acyclic chain (or one that slips a cycle via a qualified vs
-/// bare name) would recurse unbounded and overflow the stack. This caps the chain:
-/// beyond it, inference bails to `None` (sound — the deep function's return just
-/// stays unknown). Realistic return-inference chains (a public fn delegating to an
-/// internal one, …) are 2–3 deep, so this loses nothing in practice.
-const MAX_INFER_DEPTH: usize = 8;
-
-/// RAII marker for "inferring `sym` right now". [`enter`](Self::enter) returns
-/// `None` when `sym` is already in progress (a cycle) **or** the inference chain
-/// is already `MAX_INFER_DEPTH` deep (overflow guard) — the caller then bails —
-/// and `Drop` clears the mark, so *every* early return from `infer_sig` is
-/// covered without hand-threaded cleanup.
-struct InferGuard(Symbol);
-impl InferGuard {
-    fn enter(sym: Symbol) -> Option<InferGuard> {
-        let entered = INFERRING.with(|s| {
-            let mut set = s.borrow_mut();
-            if set.len() >= MAX_INFER_DEPTH {
-                return false;
-            }
-            set.insert(sym)
-        });
-        // Construct the guard ONLY on the success path. `bool::then_some(InferGuard(sym))`
-        // builds its argument eagerly, so on the refusal path a guard was built and dropped
-        // at once — and its `Drop` removed `sym` from the set while the *outer* inference
-        // of `sym` was still in flight. That un-guarded every cycle the guard refused: the
-        // next reference to `sym` re-entered it, and a mutually recursive pair
-        // (`require-one` ⇄ `%require-await`) re-inferred each other without bound, each
-        // level growing the stack, until the checker exhausted memory (54 GB on a `nest
-        // run`). Nothing may drop a guard that was never entered.
-        entered.then(|| InferGuard(sym))
-    }
-}
-impl Drop for InferGuard {
-    fn drop(&mut self) {
-        INFERRING.with(|s| {
-            s.borrow_mut().remove(&self.0);
-        });
-    }
-}
-
 /// Inferred signature for a **user closure** named `sym`, sound in both halves:
 ///
 /// - **Parameters** are their *domains* (ADR-261, [`param_domains`]): the union over the
@@ -512,29 +461,18 @@ impl Drop for InferGuard {
 ///
 /// A multi-arity closure or one taking `&optional` params has no single parameter
 /// signature and gets return-only inference ([`infer_return_only`]); a `& rest` binder is
-/// fine (its demand becomes a per-argument one). Recursion — direct or mutual — is broken
-/// by [`InferGuard`], so a cyclic call graph just declines to infer.
+/// fine (its demand becomes a per-argument one). The answer is kept for the run
+/// ([`summaries`]); a function in the call-graph component being inferred reads as unknown,
+/// so recursion — direct or mutual — declines to infer through itself.
 fn infer_sig(heap: &Heap, sym: Symbol) -> Option<Sig> {
-    // Memoize completed inferences: a function's inferred signature is deterministic for
-    // the read-only heap of a single check pass, so cache it. Without the cache every
-    // re-request re-walks the whole body — and when the cycle guard is *slipped* (a self-
-    // call stored as a bare name vs the qualified name the caller resolved), those re-walks
-    // compound into an exponential that hangs `nest check`/the LSP (KI-13, the `deriv`
-    // benchmark: ~400k body walks). The memo caps it at one walk per distinct name. It is
-    // cleared per `check_file` (see [`clear_sig_memo`]) so a later edit re-infers.
-    if let Some(cached) = SIG_MEMO.with(|m| m.borrow().get(&sym).cloned()) {
-        return cached;
+    // Kept for the run, and refused (`None`) inside the call-graph component being worked
+    // out — which is what breaks recursion, direct or mutual (`summaries`).
+    match summaries::answer(heap, summaries::Question::Sig(sym), || {
+        summaries::Answer::Sig(infer_sig_inner(heap, sym).map(Box::new))
+    })? {
+        summaries::Answer::Sig(sig) => sig.map(|sig| *sig),
+        _ => None,
     }
-    // Break inference cycles (direct/mutual recursion via `expr_ty`). A re-entry *while*
-    // `sym` is being inferred yields `None` and is deliberately NOT cached — the in-
-    // progress result isn't final, and a sibling call after this one finishes must get the
-    // real inferred sig, not the cycle's `None`.
-    // `_guard` is a named binding, not a bare `_`: it must live to the end of this function
-    // so the guard is released only after `infer_sig_inner` returns.
-    let _guard = InferGuard::enter(sym)?;
-    let result = infer_sig_inner(heap, sym);
-    SIG_MEMO.with(|m| m.borrow_mut().insert(sym, result.clone()));
-    result
 }
 
 /// Every arm of a **multi-arm** closure, as its own signature — the inferred
@@ -557,13 +495,12 @@ fn infer_sig(heap: &Heap, sym: Symbol) -> Option<Sig> {
 /// (see `walk::overload_arg_mismatch`), so an arm whose domain stays `any` — the
 /// common case — keeps the whole call silent.
 pub(super) fn infer_overload_of(heap: &Heap, sym: Symbol) -> Option<Vec<Sig>> {
-    if let Some(cached) = OVERLOAD_MEMO.with(|m| m.borrow().get(&sym).cloned()) {
-        return cached;
+    match summaries::answer(heap, summaries::Question::Overloads(sym), || {
+        summaries::Answer::Overloads(infer_overload_inner(heap, sym))
+    })? {
+        summaries::Answer::Overloads(sigs) => sigs,
+        _ => None,
     }
-    let _guard = InferGuard::enter(sym)?;
-    let result = infer_overload_inner(heap, sym);
-    OVERLOAD_MEMO.with(|m| m.borrow_mut().insert(sym, result.clone()));
-    result
 }
 
 fn infer_overload_inner(heap: &Heap, sym: Symbol) -> Option<Vec<Sig>> {
@@ -1763,114 +1700,6 @@ pub(super) fn is_globally_bound(heap: &Heap, sym: Symbol) -> bool {
     super::deps::obs_global(heap, sym).is_some()
 }
 
-#[cfg(test)]
-mod convention_tests {
-    use super::*;
-
-    /// **The data-first convention, machine-checked (ADR-308).**
-    ///
-    /// A combinator's argument positions belong in exactly ONE place — its curated
-    /// signature. The checker's structural reasoning restates them: `infer.rs` reads the
-    /// collection and callback out of a call to type the result, `walk.rs` synthesises a
-    /// callback signature from the collection's element type, and `specialize_call` below
-    /// pushes callback demand onto parameters. During ADR-308 those hard-coded indices
-    /// went stale against the signatures, and the failure was **silent** — inference
-    /// degraded to `any` rather than erroring, so exactly one test in 5300 noticed.
-    ///
-    /// This asserts the invariant all of those sites assume, so the next reorder fails
-    /// here, by name, instead of quietly losing type precision:
-    ///
-    ///   in every curated signature that takes a callback, the callback is the LAST
-    ///   fixed parameter — the collection comes first.
-    #[test]
-    fn curated_combinators_put_the_callback_last() {
-        let mut offenders: Vec<String> = Vec::new();
-        for (sym, sig) in CURATED_SIGS.iter() {
-            if sig.params.len() < 2 {
-                continue;
-            }
-            let arrows: Vec<usize> = sig
-                .params
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.as_arrow().is_some())
-                .map(|(i, _)| i)
-                .collect();
-            let Some(&first_arrow) = arrows.first() else {
-                continue;
-            };
-            let last = sig.params.len() - 1;
-            if first_arrow != last {
-                offenders.push(format!(
-                    "{}: callback at param {first_arrow} of {}, expected last ({last})",
-                    crate::core::value::symbol_name(*sym),
-                    sig.params.len()
-                ));
-            }
-        }
-        offenders.sort();
-        assert!(
-            offenders.is_empty(),
-            "curated signatures must be data-first — the callback is the last parameter \
-             (ADR-308). Offenders:\n  {}\n\nIf you are deliberately reordering, update \
-             `infer.rs` (result inference), `walk.rs` (callback synthesis) and \
-             `specialize_call` together — they read these positions.",
-            offenders.join("\n  ")
-        );
-    }
-}
-
-#[cfg(test)]
-mod guard_tests {
-    use super::*;
-
-    /// The contract every cycle break rests on: a refused `enter` must leave the in-flight
-    /// entry alone. The regression: `bool::then_some(InferGuard(sym))` built the guard on the
-    /// refusal path too, and dropping it removed the *outer* inference's mark — so the very
-    /// next reference re-entered the cycle, without bound (54 GB on a `nest run`).
-    #[test]
-    fn a_refused_enter_does_not_release_the_in_flight_mark() {
-        let sym = crate::core::value::intern("guard-test/in-flight");
-        let outer = InferGuard::enter(sym).expect("first entry is admitted");
-        assert!(
-            InferGuard::enter(sym).is_none(),
-            "re-entry is a cycle: refused"
-        );
-        // Refusing must not have un-marked `sym` — a THIRD attempt is refused too.
-        assert!(
-            InferGuard::enter(sym).is_none(),
-            "the refusal released the in-flight mark (the eager-drop bug)"
-        );
-        assert!(INFERRING.with(|s| s.borrow().contains(&sym)));
-        drop(outer);
-        assert!(!INFERRING.with(|s| s.borrow().contains(&sym)));
-        assert!(
-            InferGuard::enter(sym).is_some(),
-            "released once the real guard drops"
-        );
-    }
-
-    /// The depth cap refuses without touching any mark either.
-    #[test]
-    fn the_depth_cap_refuses_without_releasing_anything() {
-        let guards: Vec<InferGuard> = (0..MAX_INFER_DEPTH)
-            .map(|i| {
-                InferGuard::enter(crate::core::value::intern(&format!("guard-test/depth-{i}")))
-                    .expect("under the cap")
-            })
-            .collect();
-        let extra = crate::core::value::intern("guard-test/over-the-cap");
-        assert!(InferGuard::enter(extra).is_none(), "at the cap: refused");
-        assert_eq!(
-            INFERRING.with(|s| s.borrow().len()),
-            MAX_INFER_DEPTH,
-            "cap refusal left every mark"
-        );
-        drop(guards);
-        assert_eq!(INFERRING.with(|s| s.borrow().len()), 0);
-    }
-}
-
 /// The call-site signature of a **`fn` literal bound to a `let` name**: each parameter's
 /// domain over the literal's body ([`param_domains`], the ADR-261 rule a `defn` gets) and
 /// the literal's own result (`literal_ty`, the arrow `check_let` already typed). `(let (g (fn (b) (+ 1 b))) (g "x"))` is then a warning, where the
@@ -1940,4 +1769,61 @@ fn global_fn_arrow(heap: &Heap, arg: Value, ctx: &Ctx) -> Option<Ty> {
 /// `tests/curated_sigs_exist.rs`, which once found the keys by string-splitting this file.
 pub(super) fn curated_names() -> Vec<Symbol> {
     CURATED_SIGS.keys().copied().collect()
+}
+
+#[cfg(test)]
+mod convention_tests {
+    use super::*;
+
+    /// **The data-first convention, machine-checked (ADR-308).**
+    ///
+    /// A combinator's argument positions belong in exactly ONE place — its curated
+    /// signature. The checker's structural reasoning restates them: `infer.rs` reads the
+    /// collection and callback out of a call to type the result, `walk.rs` synthesises a
+    /// callback signature from the collection's element type, and `specialize_call` below
+    /// pushes callback demand onto parameters. During ADR-308 those hard-coded indices
+    /// went stale against the signatures, and the failure was **silent** — inference
+    /// degraded to `any` rather than erroring, so exactly one test in 5300 noticed.
+    ///
+    /// This asserts the invariant all of those sites assume, so the next reorder fails
+    /// here, by name, instead of quietly losing type precision:
+    ///
+    ///   in every curated signature that takes a callback, the callback is the LAST
+    ///   fixed parameter — the collection comes first.
+    #[test]
+    fn curated_combinators_put_the_callback_last() {
+        let mut offenders: Vec<String> = Vec::new();
+        for (sym, sig) in CURATED_SIGS.iter() {
+            if sig.params.len() < 2 {
+                continue;
+            }
+            let arrows: Vec<usize> = sig
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.as_arrow().is_some())
+                .map(|(i, _)| i)
+                .collect();
+            let Some(&first_arrow) = arrows.first() else {
+                continue;
+            };
+            let last = sig.params.len() - 1;
+            if first_arrow != last {
+                offenders.push(format!(
+                    "{}: callback at param {first_arrow} of {}, expected last ({last})",
+                    crate::core::value::symbol_name(*sym),
+                    sig.params.len()
+                ));
+            }
+        }
+        offenders.sort();
+        assert!(
+            offenders.is_empty(),
+            "curated signatures must be data-first — the callback is the last parameter \
+             (ADR-308). Offenders:\n  {}\n\nIf you are deliberately reordering, update \
+             `infer.rs` (result inference), `walk.rs` (callback synthesis) and \
+             `specialize_call` together — they read these positions.",
+            offenders.join("\n  ")
+        );
+    }
 }

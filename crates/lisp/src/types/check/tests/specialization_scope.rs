@@ -19,30 +19,32 @@ fn specialized_from(interp: &crate::Interp, name: &str, caller: &Ctx) -> Option<
     .map(|ty| ty.to_string())
 }
 
-/// `name`, defined by `defn`, answers from a caller with a LOCAL `first` (a parameter, so
-/// of unknown type) as it does from anywhere: the body's `first` is the global.
-fn assert_caller_does_not_leak(defn: &str, name: &str) {
+/// `name`, a same-file function whose `(fn …)` form is `fn_src`, answers from a caller with
+/// a LOCAL `first` (a parameter, so of unknown type) as it does from the file's top level:
+/// the body's `first` is the global. (An IMAGE function is specialized in a scope of its
+/// own anyway — `sigs::summaries`.)
+fn assert_caller_does_not_leak(fn_src: &str, name: &str) {
     let mut interp = crate::Interp::new();
-    interp.eval_str(defn).expect("defn");
-    let from_nowhere = specialized_from(&interp, name, &Ctx::default());
+    let form = reader::read_one(&mut interp.heap, fn_src).expect("parse");
+    let mut file = Ctx::default();
+    file.add_file_global(intern(name));
+    file.add_fn_form(intern(name), form);
+    let from_file = specialized_from(&interp, name, &file);
     assert!(
-        from_nowhere.is_some(),
+        from_file.is_some(),
         "{name}'s body should type under a (vector int) argument"
     );
-    let caller = Ctx::default().bind(intern("first"), None);
+    let caller = file.bind(intern("first"), None);
     assert_eq!(
         specialized_from(&interp, name, &caller),
-        from_nowhere,
+        from_file,
         "the caller's binding of `first` leaked into {name}'s body"
     );
 }
 
 #[test]
 fn a_specialized_body_does_not_see_its_callers_bindings() {
-    assert_caller_does_not_leak(
-        "(defn scope-probe-pick (xs) (first xs))",
-        "scope-probe-pick",
-    );
+    assert_caller_does_not_leak("(fn (xs) (first xs))", "scope-probe-pick");
 }
 
 #[test]
@@ -50,8 +52,7 @@ fn a_self_recursive_specialized_body_does_not_see_its_callers_bindings() {
     // Self-recursive: specialized by the fixpoint in `specialize_recursive`, which builds
     // its own scope for each round.
     assert_caller_does_not_leak(
-        "(defn scope-probe-last (xs)
-           (if (empty? (rest xs)) (first xs) (scope-probe-last (rest xs))))",
+        "(fn (xs) (if (empty? (rest xs)) (first xs) (scope-probe-last (rest xs))))",
         "scope-probe-last",
     );
 }
