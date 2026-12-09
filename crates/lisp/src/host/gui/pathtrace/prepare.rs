@@ -491,6 +491,134 @@ impl<'t> Prepared<'t> {
     }
 }
 
+/// The turn, in radians, each piece of a curved strand's segment stands for in the trace: 5°, so
+/// the pieces lie within a hair's width of the curve (a 2 cm segment turning 40° strays 0.04 mm).
+const STRAND_CURVE_TURN: f32 = 0.087;
+/// The most pieces the trace cuts a curved strand's segment into.
+const STRAND_CURVE_PIECES: u32 = 8;
+
+/// ADR-931 in the trace: a strand mesh whose points lie in a row, two vertices a point and every
+/// triangle between point `p` and `p + 1` (b3d's strands), traced along the curve the GPU draws
+/// through them, not straight from point to point. Each segment is the cubic between its two points
+/// with the uniform Catmull-Rom tangents (`strand_curve_tangent` in the GPU's shader: half the chord
+/// from the point before to the one after; at a strand's end its neighbour's reflected across the
+/// chord between them, the chord itself on a strand of two points), cut into
+/// pieces by how far it turns, each piece shaded along the curve's own direction at its ends. False,
+/// and nothing added, for any other strand mesh.
+pub(super) fn strand_curve_segments(
+    vertices: &[WorldVertex],
+    indices: &[u32],
+    material: &Material,
+    draw: u32,
+    segments: &mut Vec<Segment>,
+    info: &mut Vec<SegmentInfo>,
+) -> bool {
+    let points = vertices.len() / 2;
+    let (triangles, rest) = indices.as_chunks::<3>();
+    if points < 2 || vertices.len() != points * 2 || triangles.is_empty() || !rest.is_empty() {
+        return false;
+    }
+    let mut begins = vec![false; points];
+    for triangle in triangles {
+        let first = triangle
+            .iter()
+            .map(|index| *index as usize / 2)
+            .min()
+            .unwrap_or(0);
+        let last = triangle
+            .iter()
+            .map(|index| *index as usize / 2)
+            .max()
+            .unwrap_or(0);
+        if last != first + 1 || last >= points {
+            return false;
+        }
+        begins[first] = true;
+    }
+    let [root_width, tip_width] = material.strand_width;
+    let radius_at =
+        |place: f32| 0.5 * (tip_width + (root_width - tip_width) * place.clamp(0.0, 1.0)).max(0.0);
+    let at = |point: usize| Vector::from_array(vertices[point * 2].world);
+    let before = |point: usize| point > 0 && begins[point - 1];
+    let after = |point: usize| begins[point];
+    // (a point inside its strand: half the chord from the point before it to the one after)
+    let inner = |point: usize| (at(point + 1) - at(point - 1)) * 0.5;
+    // (a strand's end: its neighbour's tangent reflected across the chord between them, so the tip
+    // keeps its last bend's curvature, exact on a circle and on a line; with no further point, the
+    // chord itself)
+    let reflected = |neighbour_tangent: Vector, chord: Vector| {
+        let across = chord * (1.0 / chord.length().max(1e-20));
+        across * (2.0 * neighbour_tangent.dot(across)) - neighbour_tangent
+    };
+    let tangent = |point: usize| match (before(point), after(point)) {
+        (true, true) => inner(point),
+        (true, false) if before(point - 1) => {
+            reflected(inner(point - 1), at(point) - at(point - 1))
+        }
+        (true, false) => at(point) - at(point - 1),
+        (false, true) if after(point + 1) => reflected(inner(point + 1), at(point + 1) - at(point)),
+        (false, true) => at(point + 1) - at(point),
+        (false, false) => Vector::ZERO,
+    };
+    for first in (0..points - 1).filter(|point| begins[*point]) {
+        let (start, end) = (at(first), at(first + 1));
+        let chord = end - start;
+        if chord.length_squared() <= 0.0 {
+            continue;
+        }
+        let (start_tangent, end_tangent) = (tangent(first), tangent(first + 1));
+        let curve = |t: f32| {
+            let (t2, t3) = (t * t, t * t * t);
+            start * (2.0 * t3 - 3.0 * t2 + 1.0)
+                + start_tangent * (t3 - 2.0 * t2 + t)
+                + end * (3.0 * t2 - 2.0 * t3)
+                + end_tangent * (t3 - t2)
+        };
+        let slope = |t: f32| {
+            let t2 = t * t;
+            let direction = (start - end) * (6.0 * t2 - 6.0 * t)
+                + start_tangent * (3.0 * t2 - 4.0 * t + 1.0)
+                + end_tangent * (3.0 * t2 - 2.0 * t);
+            if direction.length_squared() > 1e-12 {
+                direction
+            } else {
+                chord
+            }
+        };
+        // (how far it turns along the segment: between the curve's directions at its two ends)
+        let turn = {
+            let [from, to] = [slope(0.0), slope(1.0)];
+            (from.dot(to) / (from.length() * to.length()).max(1e-20))
+                .clamp(-1.0, 1.0)
+                .acos()
+        };
+        let pieces = ((turn / STRAND_CURVE_TURN).ceil() as u32).clamp(1, STRAND_CURVE_PIECES);
+        let (start_vertex, end_vertex) = (&vertices[first * 2], &vertices[(first + 1) * 2]);
+        let place = |t: f32| start_vertex.uv[1] + (end_vertex.uv[1] - start_vertex.uv[1]) * t;
+        for piece in 0..pieces {
+            let shares = [
+                piece as f32 / pieces as f32,
+                (piece + 1) as f32 / pieces as f32,
+            ];
+            let ends = shares.map(curve);
+            if (ends[1] - ends[0]).length_squared() <= 0.0 {
+                continue;
+            }
+            segments.push(Segment {
+                points: ends,
+                radii: shares.map(|share| radius_at(place(share))),
+            });
+            info.push(SegmentInfo {
+                draw,
+                root_share: shares.map(place),
+                strand: start_vertex.curvature.rem_euclid(1.0),
+                directions: shares.map(slope),
+            });
+        }
+    }
+    true
+}
+
 /// A `:strands` draw's segments: each edge of its ribbons that runs along one side of a strand
 /// (its two ends on the same side, at different places along it) is one segment between its
 /// ends' strand points, as wide as the material's `strand_width` there (root to tip).
@@ -502,6 +630,9 @@ fn strand_segments(
     segments: &mut Vec<Segment>,
     info: &mut Vec<SegmentInfo>,
 ) {
+    if strand_curve_segments(vertices, &mesh.indices, material, draw, segments, info) {
+        return;
+    }
     let mut seen = HashSet::new();
     let [root_width, tip_width] = material.strand_width;
     let radius_at = |vertex: &WorldVertex| {
