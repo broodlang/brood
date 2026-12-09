@@ -53,6 +53,20 @@ Profile now (LBR stacks, `perf record --call-graph lbr`; DWARF unwinding loses m
 is re-typed, not what one step costs. Grouping `Ty`'s rare slots behind one pointer (~460 field
 accesses) would save perhaps half of its ~4.5%.
 
+**Memos are refuted; the lever is structural (2026-12-09, ADR-937).** A memo keyed by the
+scope's content (+10.7%) and the specialization memo kept across fixpoint rounds (−0.3%) both
+failed: the repeated work is answers that rest on a refusal (the two-deep specialization limit,
+a name in flight), which no key can safely reuse. Where the visits go on b3d (14.4 M): 6.5 M
+inside specialized bodies, 7.6 M inside callback typing (`lambda_ret`, inclusive), the rest the
+walk re-typing each sub-form at every enclosing level. The path, in order:
+1. **Per-function summaries.** ADR-937 made a specialized body's answer a function of
+   `(name, argument types)`. Compute them once per pass, bottom-up over the file's call graph
+   (a strongly connected component as one fixpoint, as `specialize_recursive` does for one
+   function), so no summary meets a callee in flight and the depth limit can go.
+2. **Type each form once.** The walk records a form's type as it goes and an enclosing level
+   reads it, instead of `expr_ty` re-walking the subtree; callbacks are typed once per site.
+The measuring scripts and both refuted patches: `~/brood-wip/checker-memo/` on the desktop.
+
 ## Next todo: open from the 2026-11-26 b3d session
 
 A day of b3d performance and the bugs it surfaced; what shipped is in `devlog.md` (2026-11-26)

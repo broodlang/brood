@@ -41,6 +41,7 @@ mod review_lints;
 mod robustness;
 mod scope_and_guards;
 mod signatures;
+mod specialization_scope;
 mod typed_params;
 
 /// A full `Interp` — primitives + the loaded prelude. We need the prelude

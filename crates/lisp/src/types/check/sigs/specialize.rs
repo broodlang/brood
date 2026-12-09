@@ -332,7 +332,7 @@ pub(in crate::types::check) fn specialized_ret(
         }) {
             return None;
         }
-        let mut sub = ctx.with_inferring_self(sym);
+        let mut sub = ctx.body_scope().with_inferring_self(sym);
         for (&h, input) in arm.heads.iter().zip(inputs) {
             sub = bind_head(heap, sub, h, input.clone());
         }
@@ -431,7 +431,7 @@ fn specialize_recursive(
         return None;
     }
     let bind = |params: &[Option<Ty>], ret: Ty| -> Ctx {
-        let mut sub = ctx.with_inferring_self(sym);
+        let mut sub = ctx.body_scope().with_inferring_self(sym);
         for (&h, input) in arm.heads.iter().zip(params) {
             sub = bind_head(heap, sub, h, input.clone());
         }
