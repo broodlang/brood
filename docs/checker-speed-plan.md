@@ -50,20 +50,41 @@ repeated questions, it is the same question asked under a scope rebuilt from scr
 
 ## The proposal, in order
 
-### Step 1 — per-function summaries, bottom-up
+### Step 1 — summaries of image functions, for the whole run
 
-ADR-937 made a specialized body's answer a function of `(name, argument types)`. Compute those
-answers as **summaries**, once per file pass, in callee-before-caller order over the file's call
-graph, a strongly connected component as one fixpoint (`specialize_recursive` already does this
-for a single function). A summary never meets a callee in flight, so there are no refusal-shaped
-answers, and the two-deep specialization limit (`MAX_SPECIALIZE_DEPTH`) and its fuel can go.
-Loaded (image) functions keep their memo as today.
+Measured before building (b3d, whole run): specializations of **image** functions — the prelude
+and loaded modules — are 93.4 k body walks and 6.15 M visits, **42% of all**; same-file functions'
+are 4.7 k walks and 0.71 M (5%). Those 93.4 k walks ask only **10.1 k distinct** `(function,
+argument types)` questions, over 861 functions: the memo is cleared per file and per round, so
+the prelude's bodies are re-typed again and again. Kept for the whole run instead (a throwaway
+experiment that ignored the determinism below): b3d **101.8 G → 67.8 G (−33%)**, brood's std and
+tests **230.8 G → 188.9 G (−18%)**.
 
-- Reaches: the 36.5% share, and the fixpoint's per-round re-walks.
-- Output: changes. Answers that were flat because of a refusal become precise, and the
-  checker's answer no longer depends on the order it asked in. More precise types can find new
-  true mismatches as well as remove false ones, so every changed line is reviewed.
-- Size: `sigs/specialize.rs` and `same_file_inference.rs`; a few sessions.
+An image function does not change during a run, so its summary can be computed once and kept
+for the run — and later baked into the stdlib image, as its signature already is (ADR-370). The
+condition is that a summary is a function of `(function, argument types)` and the image
+ALONE, never of the order questions were asked in: a file's verdict must not depend on which
+files were checked before it on the same thread (`check/tests/order.rs`). Today the order leaks
+in through refusals (the two-deep limit, a name in flight, the per-file fuel). So:
+
+- An image body is typed with **no file facts** (ADR-937's `body_scope` still carries the file's;
+  an image body cannot see a file's definitions at run time either).
+- Inside it, a callee in the **same strongly connected component** of the image's call graph is
+  read flat (its signature, never specialized); any other callee by its own summary. Each
+  summary then rests only on summaries further down an acyclic graph: no refusal, no in-flight
+  answer, no depth limit. Self-recursion keeps `specialize_recursive`'s fixpoint.
+- The components are computed lazily (Tarjan over the loaded closures' bodies), per thread, and
+  dropped when the image changes.
+- The per-file fuel becomes a per-body budget, so running out depends on the body, not on what
+  ran before it.
+- The same rule for flat inference of a loaded function's signature (`infer_sig`), whose cycle
+  refusal is the same order leak; its memo can then live for the run as well.
+
+Same-file functions keep today's specialization and fixpoint; they are 5% of the work.
+
+- Output: changes where a refusal or the depth limit made an answer flat, and where an image
+  body saw a file's definitions. Every changed line on brood, b3d and bedit is reviewed.
+- Size: a new image-graph module, `sigs/specialize.rs`, `infer_sig` in `sigs.rs`.
 
 ### Step 2 — the walk returns the type it checked
 
