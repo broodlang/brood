@@ -54,11 +54,11 @@ pub(super) fn obs_global(heap: &Heap, sym: Symbol) -> Option<Value> {
     // the same way), so it suppresses a false "unbound" and can never mask a real one. A
     // name that already carries a `/` is qualified — don't double-root it.
     let ns = heap.compile_ns()?;
-    let name = value::symbol_name(sym);
+    let name = value::symbol_name_ref(sym);
     if name.contains('/') {
         return None;
     }
-    let rooted = value::intern(&format!("{}/{}", value::symbol_name(ns), name));
+    let rooted = value::intern(&format!("{}/{}", value::symbol_name_ref(ns), name));
     heap.rec_check_dep_sym(rooted);
     heap.env_get(heap.global(), rooted)
 }

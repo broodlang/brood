@@ -228,7 +228,7 @@ fn path_guard_assertion_inner(heap: &Heap, test: Value) -> Option<PathGuard> {
         // A keyword-call read `(:k m)` is a path too — the bare-path case below.
         return bare_path_guard(heap, test);
     };
-    let head_name = value::symbol_name(head);
+    let head_name = value::symbol_name_ref(head);
     // `(not <inner>)` — invert a biconditional inner path guard.
     if items.len() == 2 && head_name == kw::NOT {
         let inner = path_guard_assertion(heap, items[1])?;
@@ -376,7 +376,7 @@ fn guard_assertion_inner(heap: &Heap, test: Value, ctx: &Ctx) -> Option<Guard> {
     let Value::Sym(head) = *items.first()? else {
         return None;
     };
-    let head_name = value::symbol_name(head);
+    let head_name = value::symbol_name_ref(head);
     // (not <inner>) — invert the inner assertion. Only invertible when `inner`
     // is itself biconditional; a `then_only` inner can't be soundly negated
     // (we'd be reasoning from `inner` being false), so we decline.
@@ -557,15 +557,15 @@ pub(super) fn predicate_guard_ty(
     ctx: Option<&Ctx>,
     head: Symbol,
 ) -> Option<PredicateFacts> {
-    let head_name = value::symbol_name(head);
-    if let Some(t) = Ty::tested_by(&head_name) {
+    let head_name = value::symbol_name_ref(head);
+    if let Some(t) = Ty::tested_by(head_name) {
         return Some(PredicateFacts {
             else_: Some(t.clone().negate()),
             then: t,
             stated: true,
         });
     }
-    if let Some(t) = Ty::implied_by(&head_name) {
+    if let Some(t) = Ty::implied_by(head_name) {
         return Some(PredicateFacts {
             then: t,
             else_: None,
@@ -1816,8 +1816,8 @@ fn comparison_facts(heap: &Heap, test: Value, ctx: &Ctx) -> Option<CmpFacts> {
     if ctx.is_lexical_local(head) {
         return None;
     }
-    let name = value::symbol_name(head);
-    let (swap, strict, equality) = match name.as_str() {
+    let name = value::symbol_name_ref(head);
+    let (swap, strict, equality) = match name {
         "<" | "%lt" => (false, true, false),
         "<=" | "%le" => (false, false, false),
         ">" | "%gt" => (true, true, false),

@@ -166,7 +166,7 @@ pub(in crate::types::check) fn is_unbound(heap: &Heap, ctx: &Ctx, s: Symbol) -> 
         return false;
     }
     let nm = name_of(s);
-    if is_syntactic_keyword(&nm) || is_debug_only_primitive(&nm) {
+    if is_syntactic_keyword(nm) || is_debug_only_primitive(nm) {
         return false;
     }
     // A *qualified* reference (`mod/name`) whose module we don't know — no `mod/*`

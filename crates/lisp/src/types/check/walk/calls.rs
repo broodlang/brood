@@ -368,7 +368,7 @@ pub(super) fn lambda_literal_arity(heap: &Heap, form: Value) -> Option<Arity> {
 /// a diagnostic shouldn't name a form the language no longer has).
 pub(super) fn callback_desc(arg: Value) -> String {
     match arg {
-        Value::Sym(s) => name_of(s),
+        Value::Sym(s) => name_of(s).to_string(),
         _ => "the fn".to_string(),
     }
 }
@@ -729,7 +729,7 @@ fn element_callback_seed(
         return None;
     };
     let name = name_of(head);
-    if !ELEMENT_CALLBACK_COMBINATORS.contains(&name.as_str()) || items.len() < 3 {
+    if !ELEMENT_CALLBACK_COMBINATORS.contains(&name) || items.len() < 3 {
         return None;
     }
     // Same source of truth for argument order as the fold seed (ADR-308).

@@ -670,7 +670,7 @@ thread_local! {
 pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
     match form {
         Value::Sym(s) => {
-            let name = value::symbol_name(s);
+            let name = value::symbol_name_ref(s);
             // Type variables (`?A`, `?el`, etc.) — static-only, no runtime meaning.
             // Unknown to `type-matches?` → accepts everything (correct: it's a
             // static constraint, not a runtime one). Resolve to ANY here so the
@@ -703,11 +703,11 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // resolves it (`builtins/type_scope.rs`). The global rules below pick ONE
             // candidate across every loaded module, which let another module's `(deftype
             // conn …)` stand for this module's record `conn`.
-            base_ty(&name)
-                .or_else(|| scoped_ty(heap, &name))
-                .or_else(|| ability_type(&name))
-                .or_else(|| record_ty(heap, &name))
-                .or_else(|| alias_ty(heap, &name))
+            base_ty(name)
+                .or_else(|| scoped_ty(heap, name))
+                .or_else(|| ability_type(name))
+                .or_else(|| record_ty(heap, name))
+                .or_else(|| alias_ty(heap, name))
         }
         // `nil` reads as the literal `Value::Nil`, not a symbol — so a type-expr
         // like `(or int nil)` lands here, not in `base_ty`.
@@ -975,8 +975,8 @@ pub(super) fn type_expr_problem(heap: &Heap, form: Value) -> Option<String> {
     }
     match form {
         Value::Sym(s) => {
-            let name = value::symbol_name(s);
-            let bare = name.rsplit('/').next().unwrap_or(&name);
+            let name = value::symbol_name_ref(s);
+            let bare = name.rsplit('/').next().unwrap_or(name);
             if bare.starts_with(|c: char| c.is_uppercase()) {
                 return Some(format!(
                     "unknown type `{name}` — no loaded ability, record or deftype has that name"
@@ -1225,17 +1225,17 @@ fn with_guard(sig: Sig, guard: Option<Ty>) -> Sig {
 fn parse_type_term(heap: &Heap, form: Value, vars: &mut HashMap<String, u32>) -> Option<SigTerm> {
     match form {
         Value::Sym(s) => {
-            let name = value::symbol_name(s);
+            let name = value::symbol_name_ref(s);
             if name.starts_with('?') {
                 let next = vars.len() as u32;
                 let idx = *vars.entry(name.to_owned()).or_insert(next);
                 return Some(SigTerm::Var(idx));
             }
-            base_ty(&name)
-                .or_else(|| scoped_ty(heap, &name))
-                .or_else(|| ability_type(&name))
-                .or_else(|| record_ty(heap, &name))
-                .or_else(|| alias_ty(heap, &name))
+            base_ty(name)
+                .or_else(|| scoped_ty(heap, name))
+                .or_else(|| ability_type(name))
+                .or_else(|| record_ty(heap, name))
+                .or_else(|| alias_ty(heap, name))
                 .map(SigTerm::Ty)
         }
         Value::Nil => Some(SigTerm::Ty(Ty::of(Tag::Nil))),
