@@ -4462,3 +4462,8 @@ and copying) to compare or search it borrow it (`symbol_name_ref`). b3d `nest ch
 (sequential, no result cache): 98.1 G → 94.7 G instructions (−3.4%), two rounds. Output
 identical on brood (plain and `--strict`), b3d (both) and bedit. Ran: the 825 checker tests,
 clippy with `--all-features`.
+2026-12-09. **Light wraps round a skin's convex curves, not into its hollows (ADR-932).** A mesh's
+curvature is signed along each edge and held at 0 after the smoothing, so ADR-794's table wraps no
+scattered red into a fold: Amy's lid folds, her lips' line and her nostrils lose 5 to 14 of
+redness, her cheeks and nose tip keep theirs. Ran: the two curvature tests (`a_mesh_knows_how_sharply_it_curves`,
+`a_trough_is_not_curved_and_a_ridge_is`), fmt, `make check-desktop`. Not run: the suites (CI).
