@@ -4104,7 +4104,8 @@ iolist in memory.
   enough fresh vector, string and byte buffers (ADR-509: one object can own any number of
   bytes, so the object count alone is not enough). A minor collection copies the
   nursery's survivors and drops the rest, an occasional
-  major compacts the old generation (ADR-072). So a long-running tail loop or
+  major compacts the old generation once it has grown 4× since it was last measured: by a
+  major, or once when a fresh process's first load has settled (ADR-072, ADR-936). So a long-running tail loop or
   `receive` server runs in bounded memory with nothing from the author — no
   manual GC call, no `while`, just recursion. (You never need to collect by hand;
   `(proc/hibernate)`, under [Going idle](#going-idle-prochibernate), is for a process

@@ -4475,3 +4475,11 @@ the GPU's `:show :normal` pixel for pixel. Asked for by womanblend's lid fold, w
 turned from a lamp the trace lights it by, with skin as plain Lambert. Ran: the new test
 (`the_normals_a_trace_shades_with_…`), the furnace and directional-card tracer tests, fmt,
 `make check-desktop`. Not run: the suites (CI).
+
+2026-12-09. **A process's first load is measured once it settles (ADR-936).** womanblend's game
+process loaded her model to 240 000 old objects, just under the 256 Ki major floor; steady play's
+trickle of tenured frame state crossed it 20 s in, and the major recopied 263 553 objects, 225 278
+live, in a 15 ms pause in play. An aging minor that tenures under 1/64 of an old generation whose
+4× is above the threshold now measures it once, as a major would (`Heap::major_measured`), and
+`BROOD_GC_TRACE` says `[gc] load settled`. Ran: the two new tests and the GC tests beside them,
+fmt. Not run: gcstress, test-both and the suites (CI or the other machine).

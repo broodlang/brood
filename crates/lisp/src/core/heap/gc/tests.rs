@@ -1389,3 +1389,98 @@ fn park_collect_fires_near_the_trigger_and_not_twice() {
         "nothing kept alive: not near again at once"
     );
 }
+
+/// Builds a list of `length` fresh pairs onto `tail`, the way a load builds what it keeps.
+fn pairs_onto(h: &mut Heap, length: usize, tail: Value) -> Value {
+    (0..length).fold(tail, |list, index| {
+        h.alloc_pair(Value::int(index as i64), list)
+    })
+}
+
+/// Garbage enough that the next collection is an aging minor (ADR-936's steady work: each
+/// frame's transient values).
+fn garbage(h: &mut Heap) {
+    for filler in 0..min_tenure() {
+        h.alloc_pair(Value::int(filler as i64), Value::nil());
+    }
+}
+
+/// A process loads what it keeps to just under the major floor, then works steadily, each
+/// collection tenuring a trickle. The load is measured once it has settled, so steady work
+/// past the floor takes no major (ADR-936): before, the trickle crossed the floor and the
+/// major recopied the whole load, nearly all of it live (a game's model, 15 ms, 20 s in).
+#[test]
+fn a_settled_load_is_measured_so_steady_work_past_the_floor_takes_no_major() {
+    let load = major_floor() - major_floor() / 16;
+    let trickle = load / LOAD_SETTLED_SHARE / 4;
+    let mut h = Heap::new();
+    h.gc_enabled = true;
+    h.major_threshold = major_floor();
+    // roots: the load, then what steady work keeps
+    let mut roots = [Value::nil(), Value::nil()];
+    roots[0] = pairs_onto(&mut h, load, Value::nil());
+    h.collect(&mut roots, &mut []); // the load survives once: aged
+    garbage(&mut h);
+    h.collect(&mut roots, &mut []); // and is tenured, in one burst
+    assert!(h.old_live_count() >= load, "the load was not tenured");
+    let epoch = h.old_epoch;
+    let mut rounds = 0;
+    while h.old_live_count() < major_floor() + 4 * trickle {
+        roots[1] = pairs_onto(&mut h, trickle, roots[1]);
+        garbage(&mut h);
+        h.collect(&mut roots, &mut []);
+        rounds += 1;
+        assert!(rounds < 1000, "steady work tenured nothing");
+    }
+    assert_eq!(
+        h.old_epoch,
+        epoch,
+        "a major ran in steady work after the load ({} old objects, floor {})",
+        h.old_live_count(),
+        major_floor()
+    );
+    assert!(h.major_measured, "the settled load was not measured");
+    assert!(h.major_threshold >= load * major_growth());
+}
+
+/// Measuring the load does not stop majors: steady work that keeps growing the old generation
+/// is compacted once it has grown `major_growth()`× the load, as after any major.
+#[test]
+fn steady_work_is_still_compacted_once_grown_past_the_measured_load() {
+    let load = major_floor() - major_floor() / 16;
+    let mut h = Heap::new();
+    h.gc_enabled = true;
+    h.major_threshold = major_floor();
+    let mut roots = [Value::nil(), Value::nil()];
+    roots[0] = pairs_onto(&mut h, load, Value::nil());
+    h.collect(&mut roots, &mut []);
+    garbage(&mut h);
+    h.collect(&mut roots, &mut []);
+    // settled: a trickle well under the share
+    roots[1] = pairs_onto(&mut h, load / LOAD_SETTLED_SHARE / 4, Value::nil());
+    garbage(&mut h);
+    h.collect(&mut roots, &mut []);
+    garbage(&mut h);
+    h.collect(&mut roots, &mut []);
+    assert!(h.major_measured, "the settled load was not measured");
+    let epoch = h.old_epoch;
+    // then work that keeps a lot through two minors (so it tenures), and drops it the round after
+    let mut rounds = 0;
+    while h.old_epoch == epoch {
+        roots[1] = pairs_onto(&mut h, 4 * min_tenure(), Value::nil());
+        garbage(&mut h);
+        h.collect(&mut roots, &mut []);
+        garbage(&mut h);
+        h.collect(&mut roots, &mut []);
+        rounds += 1;
+        assert!(
+            rounds < 1000,
+            "no major after the old generation grew to {} objects (load {load})",
+            h.old_live_count()
+        );
+    }
+    assert!(
+        h.old_live_count() < load * major_growth(),
+        "the major kept the dropped rounds"
+    );
+}

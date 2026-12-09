@@ -1062,10 +1062,16 @@ pub struct Heap {
     /// LOCAL accessors when `handle.is_old()`. See [`local_epoch`](Self::local_epoch)
     /// for the nursery counterpart.
     old_epoch: u32,
-    /// Live old-generation object count after the last collection; a *major*
-    /// collection is triggered when `old` grows past `2×` this (recomputed each
-    /// major), so major GCs stay rare while minors keep the nursery bounded.
+    /// The old generation's object count at which the next *major* collection runs:
+    /// `major_growth()`× its live count when it was last measured, never below
+    /// `major_floor()`, so major GCs stay rare while minors keep the nursery bounded.
     major_threshold: usize,
+    /// Whether `major_threshold` has been measured from this process's own old generation
+    /// (ADR-936): by a major over an old generation large enough that its growth, not the
+    /// floor, sets the threshold, or once when a large first load has settled. Until then
+    /// the threshold is the floor, which a process that loads just under it would cross
+    /// in steady work.
+    major_measured: bool,
     /// GC observability counters (Tier-1; `docs/memory-review.md` §7). Bumped by
     /// every minor and major collection. Per-heap (per Brood process), reset to
     /// zero only at process start. `u64` so a long-lived server loop can't wrap them.
@@ -1996,6 +2002,7 @@ impl Heap {
             gc_threshold: usize::MAX,
             rt_gc_threshold: usize::MAX,
             major_threshold: usize::MAX,
+            major_measured: false,
             nursery_budget_left: u32::MAX,
             gc_enabled: false,
             ..Heap::with_regions(Arc::default(), Arc::default())
@@ -2043,6 +2050,7 @@ impl Heap {
             remembered: Vec::new(),
             old_epoch: 0,
             major_threshold: major_floor(),
+            major_measured: false,
             gc_runs: 0,
             extras: None,
             hash_memo: Default::default(),

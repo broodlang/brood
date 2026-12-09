@@ -206,8 +206,10 @@ impl Heap {
         // Where the old generation's buffer slabs end before a tenure appends to them, so
         // the bytes it adds are measured over what it copied, not the whole old generation.
         let old_mark = self.old_opt().map_or_default(buffer_mark);
+        let old_before = self.old_live_count();
         let mode = if tenure { Minor::Age } else { Minor::Flip };
         self.minor_collect_as(mode, extra_roots, extra_envs);
+        let tenured = self.old_live_count().saturating_sub(old_before);
         // The old generation's buffer bytes, kept in the extras: only a collection touches
         // them, and `collect` boxes the extras for its pause timing anyway.
         let mut old_bytes = self.extras().map_or(0, |extras| extras.old_buffer_bytes);
@@ -252,15 +254,37 @@ impl Heap {
             || old_bytes >= std::cmp::max(MAJOR_BYTE_FLOOR, major_budget)
         {
             self.major_collect(extra_roots, extra_envs);
-            self.major_threshold = std::cmp::max(
-                major_floor(),
-                self.old_live_count().saturating_mul(major_growth()),
-            );
+            let grown = self.old_live_count().saturating_mul(major_growth());
+            self.major_threshold = std::cmp::max(major_floor(), grown);
+            self.major_measured |= grown > major_floor();
             // A major copies the whole old generation, so measuring it whole costs the same.
             old_bytes = self
                 .old_opt()
                 .map_or(0, |old| buffer_bytes_since(old, BufferMark::default()));
             self.extras_mut().major_buffer_budget = old_bytes.saturating_mul(major_growth());
+        } else if tenure && !self.major_measured {
+            // A fresh process's threshold is the floor, which says nothing of how much it
+            // keeps. One whose first load tenures to just under the floor crosses it later in
+            // steady work and compacts its whole load there, nearly all of it live (a game's
+            // model: 225 000 of 263 000 objects survived, a 15 ms pause 20 s into play). So
+            // once the load has settled, the old generation is measured as a major would have
+            // measured it, and the next major waits for it to grow `major_growth()`× (ADR-936).
+            let old_live = self.old_live_count();
+            let grown = old_live.saturating_mul(major_growth());
+            if grown > self.major_threshold && tenured.saturating_mul(LOAD_SETTLED_SHARE) < old_live
+            {
+                self.major_threshold = grown;
+                self.major_measured = true;
+                if self.gc_trace() {
+                    eprintln!(
+                        "[gc] load settled: {old_live} old objects ({tenured} tenured by this \
+                         minor); next major at {grown}"
+                    );
+                }
+                let budget = old_bytes.saturating_mul(major_growth());
+                let extras = self.extras_mut();
+                extras.major_buffer_budget = std::cmp::max(extras.major_buffer_budget, budget);
+            }
         }
         self.extras_mut().old_buffer_bytes = old_bytes;
     }
