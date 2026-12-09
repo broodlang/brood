@@ -1337,7 +1337,11 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
                 }
                 _ => check_into(heap, item, item_ctx, out),
             }
-            if is_body && let Some(next) = diverging_guard_scope(heap, item, &seq_ctx) {
+            // Nothing follows the last form, so its guard narrows nothing.
+            if is_body
+                && i + 1 < items.len()
+                && let Some(next) = diverging_guard_scope(heap, item, &seq_ctx)
+            {
                 seq_ctx = next;
             }
         }

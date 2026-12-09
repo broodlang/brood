@@ -392,6 +392,7 @@ pub(super) fn clear_specializations() {
 pub(super) fn clear_sig_memo() {
     summaries::start_file();
     SPECIAL_MEMO.with(|m| m.borrow_mut().clear());
+    RETURNS.with(|kept| kept.borrow_mut().clear());
     NO_ARMS.with(|m| m.borrow_mut().clear());
     SPECIAL_FUEL.with(|f| f.set(MAX_SPECIAL_FUEL));
     // Only DELTAS of this are ever read, so the reset is not needed for correctness — it
@@ -444,7 +445,9 @@ thread_local! {
     /// names it bought nothing. Same-file names never enter — their arms arrive during
     /// same-file inference. Reset per file with the memo.
     static NO_ARMS: RefCell<FastSet<Symbol>> = RefCell::new(FastSet::default());
-    static SPECIAL_MEMO: RefCell<FastMap<(Symbol, Vec<Option<Ty>>), Option<Ty>>> =
+    /// With each answer, the names whose fixpoint facts its working-out read
+    /// (`ctx::with_fact_reads`), replayed into whatever reuses it.
+    static SPECIAL_MEMO: RefCell<FastMap<(Symbol, Vec<Option<Ty>>), (Option<Ty>, Rc<[(Symbol, super::ctx::Fact)]>)>> =
         RefCell::new(FastMap::default());
 }
 
@@ -973,6 +976,81 @@ fn infer_return_only(
 /// tail can't be typed (defer — never an under-approximation). `self_name` skips a
 /// self-recursive branch (see `infer::branch_union`).
 pub(super) fn infer_return_from_form(
+    heap: &Heap,
+    fn_form: Value,
+    self_name: Option<Symbol>,
+    base_ctx: &Ctx,
+) -> Option<Ty> {
+    let Value::Pair(form_id) = fn_form else {
+        return return_from_form(heap, fn_form, self_name, base_ctx);
+    };
+    let key = (form_id, self_name);
+    let shared = base_ctx.shared_fact_version();
+    let epoch = heap.global_epoch();
+    let kept = RETURNS.with(|kept| {
+        kept.borrow().get(&key).and_then(|answer| {
+            (answer.shared == shared
+                && answer.epoch == epoch
+                && answer
+                    .reads
+                    .iter()
+                    .all(|&(read, version)| base_ctx.fact_version(read) == version))
+            .then(|| {
+                let names: Vec<(Symbol, super::ctx::Fact)> =
+                    answer.reads.iter().map(|&(read, _)| read).collect();
+                (answer.ret.clone(), names)
+            })
+        })
+    });
+    if let Some((ret, reads)) = kept {
+        super::ctx::note_fact_reads(&reads);
+        return ret;
+    }
+    let refusals_before = REFUSALS.with(Cell::get);
+    let (ret, reads) =
+        super::ctx::with_fact_reads(|| return_from_form(heap, fn_form, self_name, base_ctx));
+    // A refusal underneath (a name in flight, the depth cap) is a fact about where the
+    // question was asked; an answer resting on one is used, not kept (as `SPECIAL_MEMO`).
+    if REFUSALS.with(Cell::get) == refusals_before {
+        let reads = reads
+            .into_iter()
+            .map(|read| (read, base_ctx.fact_version(read)))
+            .collect();
+        RETURNS.with(|kept| {
+            kept.borrow_mut().insert(
+                key,
+                KeptReturn {
+                    ret: ret.clone(),
+                    reads,
+                    shared,
+                    epoch,
+                },
+            )
+        });
+    }
+    ret
+}
+
+/// A same-file function's return as [`infer_return_from_form`] last worked it out, with
+/// what that rested on: the version of every name's fixpoint facts it read
+/// (`Ctx::fact_version`), the file's other facts and the image. The fixpoint re-reads every
+/// return each round; one whose inputs have not moved is the same answer.
+struct KeptReturn {
+    ret: Option<Ty>,
+    reads: Vec<((Symbol, super::ctx::Fact), u64)>,
+    shared: u64,
+    epoch: u64,
+}
+
+thread_local! {
+    /// [`KeptReturn`]s by `(fn form, name)`, for the file being checked. A completed
+    /// specialization it reused carries what that read (`SPECIAL_MEMO`), so it outlives the
+    /// specializations' own memo.
+    static RETURNS: RefCell<FastMap<(crate::core::value::PairId, Option<Symbol>), KeptReturn>> =
+        RefCell::new(FastMap::default());
+}
+
+fn return_from_form(
     heap: &Heap,
     fn_form: Value,
     self_name: Option<Symbol>,

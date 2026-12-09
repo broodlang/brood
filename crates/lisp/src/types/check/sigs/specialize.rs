@@ -297,9 +297,21 @@ pub(in crate::types::check) fn specialized_ret(
         return image_summary(heap, sym, inputs);
     }
     let key = (sym, inputs.to_vec());
-    if let Some(hit) = SPECIAL_MEMO.with(|m| m.borrow().get(&key).cloned()) {
+    if let Some((hit, reads)) = SPECIAL_MEMO.with(|m| m.borrow().get(&key).cloned()) {
+        super::super::ctx::note_fact_reads(&reads);
         return hit;
     }
+    super::super::ctx::with_fact_reads(|| specialize_unmemoized(heap, sym, inputs, ctx, key)).0
+}
+
+/// [`specialized_ret`] past its memo: works the answer out, and memoizes it where it may.
+fn specialize_unmemoized(
+    heap: &Heap,
+    sym: Symbol,
+    inputs: &[Option<Ty>],
+    ctx: &Ctx,
+    key: (Symbol, Vec<Option<Ty>>),
+) -> Option<Ty> {
     if !SPECIAL_FUEL.with(|f| f.get() > 0) {
         return None;
     }
@@ -802,11 +814,15 @@ fn clause_arms_ret(
     if matched { ret } else { None }
 }
 
+/// Memoize a specialization, with what its working-out has read: called from inside the
+/// [`specialized_ret`] that is working it out, once that is done.
 fn memo_specialization(key: (Symbol, Vec<Option<Ty>>), out: Option<Ty>) {
+    let reads: std::rc::Rc<[(Symbol, super::super::ctx::Fact)]> =
+        super::super::ctx::fact_reads_so_far().into();
     SPECIAL_MEMO.with(|m| {
         let mut m = m.borrow_mut();
         if m.len() < MAX_SPECIAL_MEMO {
-            m.insert(key, out);
+            m.insert(key, (out, reads));
         }
     });
 }

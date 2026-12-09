@@ -4513,3 +4513,20 @@ on both GPUs here (0 of 13 983 pixels showed the blended plane), passing after, 
 `an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant`. Ran: those two, clippy and fmt,
 the café's window before/after (womanblend docs/film/cafe-sky-2026-12-09). Not run: the Brood
 suites (CI); the café's frame timing (on whklat).
+
+2026-12-09. **The checker types only what it reads (ADR-940).** Step 2 of
+`docs/checker-speed-plan.md` started by charging each typing to the place that asked for it.
+The largest costs were answers nobody read:
+
+- the diverging-guard scope after a body's last form;
+- the exhaustiveness pass under `let`s with no `match` below them;
+- binding types in the caller-derived site walk where no target is named;
+- two places that typed a form twice.
+
+The same-file return fixpoint now keeps each return while the facts it read (versioned per
+name and kind) stand still. `nest check`: b3d −17%, bedit −20%, brood `--strict` −16%. Output
+identical on all three projects, except that the depth-cap note now counts distinct
+expressions.
+
+Ran: the checker tests, sabotage of each guard, and `nest check` on brood, b3d and bedit in
+both modes against the previous build. Not run: the Brood suites (CI).

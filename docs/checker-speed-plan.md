@@ -98,6 +98,13 @@ Same-file functions keep today's specialization and fixpoint; they are 5% of the
 
 ### Step 2 — the walk returns the type it checked
 
+**Begun (ADR-940, 2026-12-09).** Measured first, charging each typing to the place that asked
+for it. The largest costs after step 1 were answers nobody reads (a guard after a body's last
+form, exhaustiveness and site-walk binding types under subtrees that cannot use them, two
+double typings) and a return fixpoint re-typing bodies whose inputs had not moved. Those are
+cut: b3d −17%, bedit −20%. Still to do: the site walk's binding types, the `fold` callback
+seed and global value types, then the merge below.
+
 Merge the two passes: `check_into` returns the form's type, built from the types its children
 returned, and the walk stops asking `expr_ty` about forms it is about to walk anyway. One scope
 per binding form, built once, by one rule. This removes cause 1 (the plain-walk share and much of
