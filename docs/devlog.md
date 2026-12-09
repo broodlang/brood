@@ -4493,3 +4493,13 @@ keyed `expr_ty` memo +10.7% on b3d; specialization memo kept across fixpoint rou
 ADR-937 has the numbers. Ran: the 829 checker tests (two new, each sabotage-verified), `nest
 check` on brood, b3d and bedit in both modes against the previous build (identical), clippy and
 fmt via `make check-desktop`. Not run: the Brood suites (CI).
+
+2026-12-09. **What the checker works out about an image function is kept for the run (ADR-938).**
+Step 1 of `docs/checker-speed-plan.md`. Signatures, overloads and specializations of prelude and
+loaded functions are worked out once per thread instead of per file and per round: in a clean
+room with the file's view of the image logged and replayed before reuse, recursion broken by the
+image's call-graph components, the two-deep specialization limit carried in the question. `nest
+check`: brood −32% (`--strict` −17%), b3d −15%, bedit neutral; output identical on all three in
+both modes. Four new tests in `check/tests/image_answers.rs`, each sabotage-verified;
+`InferGuard` and its unit tests removed. Ran: the checker tests, `nest check` on brood, b3d and
+bedit in both modes against the previous build, clippy and fmt. Not run: the Brood suites (CI).

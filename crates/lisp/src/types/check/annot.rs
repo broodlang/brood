@@ -374,7 +374,14 @@ pub(super) fn set_sealed_op_domains(map: HashMap<String, Vec<String>>) {
 /// The member ids of the sealed ability an op-name anchors, if it is an eligible occurrence-
 /// typing op (see `set_sealed_op_domains`), else `None`.
 pub(super) fn sealed_op_members(op_name: &str) -> Option<Vec<String>> {
-    SEALED_OP_DOMAINS.with(|m| m.borrow().get(op_name).cloned())
+    let found = SEALED_OP_DOMAINS.with(|m| m.borrow().get(op_name).cloned());
+    if super::sigs::logging_view() {
+        super::sigs::note_view(super::sigs::ViewRead::SealedOp {
+            op: op_name.into(),
+            found: super::sigs::fingerprint(&found),
+        });
+    }
+    found
 }
 
 /// An ability `name` as a **type**. A **sealed** ability → the union of its members' record
@@ -443,6 +450,18 @@ fn ability_type(name: &str) -> Option<Ty> {
 /// gate, and rejecting a non-member. Only passing a real member exposed it. Nothing in-tree is
 /// kind-sealed, which is why ADR-181's own false-positive audit came back clean.
 pub(super) fn sealed_members_ty(members: &[String]) -> Option<Ty> {
+    let found = sealed_members_ty_unlogged(members);
+    if super::sigs::logging_view() {
+        super::sigs::note_view(super::sigs::ViewRead::SealedMembers {
+            members: members.into(),
+            found: super::sigs::fingerprint(&found),
+        });
+    }
+    found
+}
+
+/// [`sealed_members_ty`]'s work, which reads the record ids in the file's view.
+fn sealed_members_ty_unlogged(members: &[String]) -> Option<Ty> {
     let mut record_ids: Option<Ty> = None;
     let mut kind_ty: Option<Ty> = None;
     for member in members {
@@ -667,6 +686,45 @@ thread_local! {
 /// `Ty::Map` in slice 1), `(record …)`, and `(tuple T1 T2 …)` (ADR-128,
 /// a fixed-arity positional vector shape). `None` for anything unrecognised
 /// — the annotation is then dropped, never guessed.
+/// The type a NAME in type position denotes: a base type, then the name as its module means
+/// it, an ability, a record, an alias (see [`parse_type`] for why in that order). Everything
+/// past the base types reads the checked file's view of the image, so the lookup is logged
+/// for an image answer being worked out (`sigs::summaries`).
+fn named_type(heap: &Heap, name: &str) -> Option<Ty> {
+    if let Some(base) = base_ty(name) {
+        return Some(base);
+    }
+    let found = scoped_ty(heap, name)
+        .or_else(|| ability_type(name))
+        .or_else(|| record_ty(heap, name))
+        .or_else(|| alias_ty(heap, name));
+    if super::sigs::logging_view() {
+        let scope = ALIASES_EXPANDING
+            .with(|v| v.borrow().last().cloned())
+            .or_else(|| DECLARING.with(|d| d.borrow().last().cloned()));
+        super::sigs::note_view(super::sigs::ViewRead::TypeName {
+            name: name.into(),
+            scope: scope.map(String::into_boxed_str),
+            found: super::sigs::fingerprint(&found),
+        });
+    }
+    found
+}
+
+/// [`named_type`] asked again with `scope` as the declaring module — a logged lookup
+/// replayed in another file.
+pub(super) fn named_type_in(heap: &Heap, name: &str, scope: Option<&str>) -> Option<Ty> {
+    let Some(scope) = scope else {
+        return named_type(heap, name);
+    };
+    DECLARING.with(|d| d.borrow_mut().push(scope.to_string()));
+    let found = named_type(heap, name);
+    DECLARING.with(|d| {
+        d.borrow_mut().pop();
+    });
+    found
+}
+
 pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
     match form {
         Value::Sym(s) => {
@@ -703,11 +761,7 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // resolves it (`builtins/type_scope.rs`). The global rules below pick ONE
             // candidate across every loaded module, which let another module's `(deftype
             // conn …)` stand for this module's record `conn`.
-            base_ty(name)
-                .or_else(|| scoped_ty(heap, name))
-                .or_else(|| ability_type(name))
-                .or_else(|| record_ty(heap, name))
-                .or_else(|| alias_ty(heap, name))
+            named_type(heap, name)
         }
         // `nil` reads as the literal `Value::Nil`, not a symbol — so a type-expr
         // like `(or int nil)` lands here, not in `base_ty`.
@@ -1231,12 +1285,7 @@ fn parse_type_term(heap: &Heap, form: Value, vars: &mut HashMap<String, u32>) ->
                 let idx = *vars.entry(name.to_owned()).or_insert(next);
                 return Some(SigTerm::Var(idx));
             }
-            base_ty(name)
-                .or_else(|| scoped_ty(heap, name))
-                .or_else(|| ability_type(name))
-                .or_else(|| record_ty(heap, name))
-                .or_else(|| alias_ty(heap, name))
-                .map(SigTerm::Ty)
+            named_type(heap, name).map(SigTerm::Ty)
         }
         Value::Nil => Some(SigTerm::Ty(Ty::of(Tag::Nil))),
         Value::Pair(_) => {

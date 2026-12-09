@@ -387,11 +387,11 @@ fn an_extremum_is_typed_as_the_union_of_its_operands() {
 // ---- inference terminates on a mutually recursive call graph ----
 
 /// Two loaded functions that call each other, each referencing the partner TWICE. The
-/// cycle guard refuses the first re-entry; the regression was that the refusal itself
-/// released the in-flight mark (`InferGuard::enter` built-and-dropped a guard on the
-/// refusal path), so the second reference re-entered the cycle and the pair nested
-/// without bound — every level a fresh stack segment, until memory ran out (54 GB on a
-/// `nest run`; three 19 GB test processes here). Now: both sigs resolve, and quickly.
+/// regression, under the old per-name cycle guard: the refusal itself released the
+/// in-flight mark, so the second reference re-entered the cycle and the pair nested without
+/// bound — every level a fresh stack segment, until memory ran out (54 GB on a `nest run`;
+/// three 19 GB test processes here). Now a call-graph component reads its own members as
+/// unknown (`sigs::summaries`): both sigs resolve, and quickly.
 #[test]
 fn mutually_recursive_loaded_functions_infer_in_bounded_time() {
     let mut interp = crate::Interp::new();
@@ -408,7 +408,7 @@ fn mutually_recursive_loaded_functions_infer_in_bounded_time() {
         started.elapsed() < std::time::Duration::from_secs(5),
         "inference diverged"
     );
-    // The cycle refusal leaves the partner's return unknown, but `%string-length`'s own
+    // The component rule leaves the partner's return unknown, but `%string-length`'s own
     // demand (a primitive: its domain needs no inference) still pins the parameter.
     for (name, sig) in [("mutual-a", a), ("mutual-b", b)] {
         let sig = sig.unwrap_or_else(|| panic!("{name}: no sig"));

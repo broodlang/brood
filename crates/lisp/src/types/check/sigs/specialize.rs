@@ -7,7 +7,7 @@ use super::*;
 /// How many specializations may be live at once on this thread. Each level is one
 /// `expr_ty` walk of a body; the walk has its own depth guard, so this only bounds the
 /// chain of *functions* re-typed inside one another.
-const MAX_SPECIALIZE_DEPTH: usize = 2;
+pub(super) const MAX_SPECIALIZE_DEPTH: usize = 2;
 
 /// [`SPECIAL_FUEL`]'s per-file budget, in arm re-typings. A normal file spends a few
 /// hundred; the pathological shape above spent it in under a second.
@@ -24,6 +24,20 @@ fn specialization_open(sym: Symbol) -> bool {
         })
 }
 
+/// Spend one unit of the file's specialization budget; `false` once it is gone. Free inside
+/// an image answer: the depth in its question bounds that work, and an answer kept for the
+/// run must not depend on what the file had left (`summaries`).
+pub(super) fn spend_fuel() -> bool {
+    if summaries::working_out() {
+        return true;
+    }
+    SPECIAL_FUEL.with(|fuel| {
+        let left = fuel.get();
+        fuel.set(left.saturating_sub(1));
+        left > 0
+    })
+}
+
 /// [`SPEC_ARG_NEST`]'s bound: `(f (g x))` specializes both, `(f (g (h x)))` leaves `h`
 /// flat.
 const MAX_SPEC_ARG_NEST: u8 = 1;
@@ -37,10 +51,14 @@ pub(in crate::types::check) fn specialize_call(
     args: &[Value],
     ctx: &Ctx,
 ) -> Option<Ty> {
-    if SPEC_ARG_NEST.with(|n| n.get()) > MAX_SPEC_ARG_NEST
-        || !specialization_open(sym)
-        || NO_ARMS.with(|m| m.borrow().contains(&sym))
-    {
+    if SPEC_ARG_NEST.with(|n| n.get()) > MAX_SPEC_ARG_NEST {
+        return None;
+    }
+    let image = is_image_function(sym, ctx);
+    if image && !image_open(heap, sym) {
+        return None;
+    }
+    if !image && (!specialization_open(sym) || NO_ARMS.with(|m| m.borrow().contains(&sym))) {
         return None;
     }
     SPEC_ARG_NEST.update(|nest| nest + 1);
@@ -87,7 +105,7 @@ impl Drop for SpecializeGuard {
 pub(super) struct FixedArm {
     /// One head per position — a parameter symbol, or (for a clause arm) a pattern.
     pub(super) heads: Vec<Value>,
-    tail: Value,
+    pub(super) tail: Value,
 }
 
 /// The fixed-arity arms of `sym`'s definition — same-file form first (the file is not
@@ -128,6 +146,11 @@ fn fixed_arms_of(heap: &Heap, sym: Symbol, ctx: &Ctx) -> Option<(Vec<FixedArm>, 
     if ctx.is_file_global(sym) {
         return None;
     }
+    loaded_fixed_arms(heap, sym).map(|arms| (arms, true))
+}
+
+/// The fixed-arity arms of the closure `sym` is bound to in the image.
+pub(super) fn loaded_fixed_arms(heap: &Heap, sym: Symbol) -> Option<Vec<FixedArm>> {
     let Value::Fn(cid) = super::deps::obs_function(heap, sym)? else {
         return None;
     };
@@ -145,7 +168,7 @@ fn fixed_arms_of(heap: &Heap, sym: Symbol, ctx: &Ctx) -> Option<(Vec<FixedArm>, 
             tail,
         });
     }
-    Some((out, true))
+    Some(out)
 }
 
 /// Is `sym` a **leaf** of this file — a same-file function whose body names no file global,
@@ -270,6 +293,9 @@ pub(in crate::types::check) fn specialized_ret(
     if inputs.iter().all(Option::is_none) {
         return None;
     }
+    if is_image_function(sym, ctx) {
+        return image_summary(heap, sym, inputs);
+    }
     let key = (sym, inputs.to_vec());
     if let Some(hit) = SPECIAL_MEMO.with(|m| m.borrow().get(&key).cloned()) {
         return hit;
@@ -325,11 +351,7 @@ pub(in crate::types::check) fn specialized_ret(
         }
         matched = true;
         // One unit of the file's budget per arm re-typed; past it, defer (`None`).
-        if !SPECIAL_FUEL.with(|f| {
-            let n = f.get();
-            f.set(n.saturating_sub(1));
-            n > 0
-        }) {
+        if !spend_fuel() {
             return None;
         }
         let mut sub = ctx.body_scope().with_inferring_self(sym);
@@ -412,7 +434,7 @@ const MAX_RECURSIVE_ITERS: usize = 6;
 /// passing `(+ acc i)` — `int` under `acc : 0, i : 10` — so `acc : int` and `R : int`;
 /// round 3 changes nothing. `(my-map '(1 2 3) inc)` under the classic `cons`/`first`/`rest`
 /// definition is `nil | list<int>`, where the flat answer was a bare `list`.
-fn specialize_recursive(
+pub(super) fn specialize_recursive(
     heap: &Heap,
     sym: Symbol,
     arms: &[FixedArm],
@@ -441,11 +463,7 @@ fn specialize_recursive(
     let mut ret = Ty::NEVER;
     for _ in 0..MAX_RECURSIVE_ITERS {
         // One unit of the file's budget per round, like an arm re-typed above.
-        if !SPECIAL_FUEL.with(|f| {
-            let n = f.get();
-            f.set(n.saturating_sub(1));
-            n > 0
-        }) {
+        if !spend_fuel() {
             return None;
         }
         let sub = bind(&params, ret.clone());

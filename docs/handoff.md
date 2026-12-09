@@ -59,15 +59,15 @@ failed: the repeated work is answers that rest on a refusal (the two-deep specia
 a name in flight), which no key can safely reuse. Where the visits go on b3d (14.4 M): 6.5 M
 inside specialized bodies, 7.6 M inside callback typing (`lambda_ret`, inclusive), the rest the
 walk re-typing each sub-form at every enclosing level. The path, in order:
-1. **Per-function summaries.** ADR-937 made a specialized body's answer a function of
-   `(name, argument types)`. Compute them once per pass, bottom-up over the file's call graph
-   (a strongly connected component as one fixpoint, as `specialize_recursive` does for one
-   function), so no summary meets a callee in flight and the depth limit can go.
+1. **Image answers kept for the run — DONE (ADR-938).** Signatures, overloads and
+   specializations of prelude and loaded functions are worked out once per thread, in a clean
+   room, recursion broken by the image's call-graph components: brood's check −32%, b3d's −15%,
+   bedit neutral.
 2. **Type each form once.** The walk records a form's type as it goes and an enclosing level
    reads it, instead of `expr_ty` re-walking the subtree; callbacks are typed once per site.
 The refuted patches were deleted (2026-12-09); their numbers are in ADR-937 and the plan.
 The plan, with every measurement, is [`checker-speed-plan.md`](checker-speed-plan.md):
-approved 2026-12-09, step 1 (summaries) first.
+approved 2026-12-09; step 1 built, step 2 next.
 
 ## Next todo: open from the 2026-11-26 b3d session
 

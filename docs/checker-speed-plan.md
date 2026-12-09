@@ -1,7 +1,8 @@
 # Making `nest check` fast: the plan (2026-12-09)
 
 Status: **approved by the owner 2026-12-09 — step 1, then step 2.** Output changes are accepted,
-each changed line reviewed. Nothing here is built yet. The measurements are on
+each changed line reviewed. **Step 1 is built (ADR-938, 2026-12-09)**: brood's check −32%, b3d's
+−15%, bedit neutral (default parallel); step 2 is next. The measurements are on
 b3d (84 files), `BROOD_CHECK_SEQUENTIAL=1 BROOD_NO_CHECK_CACHE=1`, instructions, second runs.
 Today's check: **101.8 G**, 14.8 M `infer::expr_ty` visits over ~474 k distinct source forms.
 
@@ -51,6 +52,15 @@ repeated questions, it is the same question asked under a scope rebuilt from scr
 ## The proposal, in order
 
 ### Step 1 — summaries of image functions, for the whole run
+
+**Built (ADR-938).** As below, with what building it found. Signature inference walks the
+image's call graph depth-first, deeper than any nesting cap, and a refused answer may not be
+kept — so a component's callees' signatures are worked out first, bottom-up. `*load-path*` is
+rebound once per file: a kept answer is stale only when what the checker reads of a global
+changes. Emptying the file's tables lost loaded records (bedit warned); instead every lookup in
+the file's view of the image is logged and replayed before reuse. And unbounded nesting cost
+bedit 2–3%: the two-deep limit stays, as part of the question, which replaces the per-body budget
+below. bedit gains nothing: its check is not image-function work.
 
 Measured before building (b3d, whole run): specializations of **image** functions — the prelude
 and loaded modules — are 93.4 k body walks and 6.15 M visits, **42% of all**; same-file functions'

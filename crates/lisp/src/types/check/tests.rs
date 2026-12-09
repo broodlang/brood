@@ -23,6 +23,7 @@ mod effective_signatures;
 mod element_types;
 mod gradual_checks;
 mod if_t_benchmark;
+mod image_answers;
 mod image_sigs;
 mod inference_precision;
 mod lints;
