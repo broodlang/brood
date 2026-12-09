@@ -66,6 +66,8 @@ walk re-typing each sub-form at every enclosing level. The path, in order:
 2. **Type each form once.** The walk records a form's type as it goes and an enclosing level
    reads it, instead of `expr_ty` re-walking the subtree; callbacks are typed once per site.
 The measuring scripts and both refuted patches: `~/brood-wip/checker-memo/` on the desktop.
+The plan, with every measurement, is [`checker-speed-plan.md`](checker-speed-plan.md):
+approved 2026-12-09, step 1 (summaries) first.
 
 ## Next todo: open from the 2026-11-26 b3d session
 
