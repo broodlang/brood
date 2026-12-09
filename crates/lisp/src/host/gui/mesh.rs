@@ -416,11 +416,14 @@ pub fn uv_spans(positions: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Ve
         .collect()
 }
 
-/// How sharply a mesh curves at each vertex: 1 over the radius of the surface there, in the
-/// mesh's own units (ADR-794). Along a triangle's edge the normal turns by `|Δnormal|` over
-/// `|Δposition|`, which on a sphere of radius r is exactly 1/r; a vertex's curvature is the mean
-/// over the edges that meet it, then averaged with its neighbours' [`CURVATURE_SMOOTHING_PASSES`]
-/// times (light under skin travels millimetres, so a curvature finer than the mesh's edges means
+/// How sharply a mesh curves outward at each vertex: 1 over the radius of the surface there, in
+/// the mesh's own units (ADR-794), and 0 where it curves inward (ADR-932). Along a triangle's edge
+/// the normal turns by `Δnormal · Δposition / |Δposition|²`, which on a sphere of radius r is
+/// exactly 1/r, + where the normals spread apart (a convex surface: a nose, a cheek) and − where
+/// they close in (a fold, a crease: light scattered under skin is not wrapped round a hollow as
+/// round a ball, and counted as curved a lid's fold drew the table's red); a vertex's curvature is
+/// the mean over the edges that meet it, then averaged with its neighbours'
+/// [`CURVATURE_SMOOTHING_PASSES`] times, signs and all, and only then held at 0 from below (light under skin travels millimetres, so a curvature finer than the mesh's edges means
 /// nothing to it, and the mean of a few edges is noisy). Vertices at one position (a UV seam's
 /// two sides, a hard edge's) are one point of the surface and get one value, so no seam shows.
 /// It is the mesh at rest: a pose or a morph does not change it.
@@ -457,7 +460,7 @@ pub fn vertex_curvature(positions: &[[f32; 3]], normals: &[[f32; 3]], indices: &
             return;
         }
         let turn = subtract(normalize(normals[to]), normalize(normals[from]));
-        let curvature = dot(turn, turn).sqrt() / length;
+        let curvature = dot(turn, along) / (length * length);
         if !curvature.is_finite() {
             return;
         }
@@ -499,7 +502,7 @@ pub fn vertex_curvature(positions: &[[f32; 3]], normals: &[[f32; 3]], indices: &
     }
     points
         .iter()
-        .map(|point| curvature[*point as usize])
+        .map(|point| curvature[*point as usize].max(0.0))
         .collect()
 }
 
@@ -5898,6 +5901,16 @@ mod tests {
             );
         }
         assert_eq!(triangle().curvature, vec![0.0; 3]);
+        // the same sphere seen from inside (its normals turned in: a bowl, a hollow) wraps no
+        // light round it (ADR-932)
+        let inward: Vec<[f32; 3]> = unit
+            .normals
+            .iter()
+            .map(|normal| normal.map(|coordinate| -coordinate))
+            .collect();
+        for curvature in vertex_curvature(&unit.positions, &inward, &unit.indices) {
+            assert_eq!(curvature, 0.0, "a hollow: {curvature}");
+        }
         // a strip along x that bends more and more: flat from 0 to 1, then its normal turns
         let tilt = [0.0f32, 0.0, 0.1, 0.4];
         let mut positions = Vec::new();
@@ -5945,6 +5958,49 @@ mod tests {
                 welded[*index as usize]
             );
         }
+    }
+
+    #[test]
+    fn a_trough_is_not_curved_and_a_ridge_is() {
+        // (ADR-932) a strip across x whose normals tilt in toward its middle as x grows: a
+        // trough, curving inward everywhere; the same strip with its normals tilting the other
+        // way is a ridge, curving outward
+        let tilt = [0.3f32, 0.15, 0.0, -0.15, -0.3];
+        let strip = |sign: f32| {
+            let mut positions = Vec::new();
+            let mut normals = Vec::new();
+            for (column, angle) in tilt.iter().enumerate() {
+                for row in 0..2 {
+                    positions.push([column as f32, row as f32, 0.0]);
+                    normals.push([(sign * angle).sin(), 0.0, angle.cos()]);
+                }
+            }
+            let mut indices = Vec::new();
+            for column in 0..4u32 {
+                let corner = column * 2;
+                indices.extend([
+                    corner,
+                    corner + 2,
+                    corner + 3,
+                    corner,
+                    corner + 3,
+                    corner + 1,
+                ]);
+            }
+            vertex_curvature(&positions, &normals, &indices)
+        };
+        let trough = strip(1.0);
+        assert!(
+            trough.iter().all(|curvature| *curvature == 0.0),
+            "a trough: {trough:?}"
+        );
+        let ridge = strip(-1.0);
+        // (its normal turns 0.15 a unit across it; the edges along it, which do not turn, are in
+        // each vertex's mean too)
+        assert!(
+            ridge.iter().all(|curvature| *curvature > 0.05),
+            "a ridge: {ridge:?}"
+        );
     }
 
     #[test]
