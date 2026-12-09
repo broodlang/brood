@@ -377,6 +377,19 @@ pub(super) fn fuel_exhausted() -> bool {
     SPECIAL_FUEL.with(|f| f.get() == 0)
 }
 
+/// Questions [`SpecializeGuard`] has refused so far — only deltas are read: an answer
+/// resting on a refusal is used, not kept.
+pub(super) fn refusals() -> u32 {
+    REFUSALS.with(Cell::get)
+}
+
+/// Nothing is being specialized or worked out for the image: an [`expr_ty`] question asked
+/// now is asked in the thread's resting state, so its answer may be kept by
+/// `infer::answered_at_top`.
+pub(super) fn quiet_for_reuse() -> bool {
+    !summaries::working_out() && SPECIALIZING.with(|open| open.borrow().is_empty())
+}
+
 /// Drop the completed specializations alone — once per round of the joint caller-derived
 /// fixpoint. A specialization re-types a body under the file's returns and derived
 /// parameters as they stand, and the memo is keyed by `(name, argument types)` only, so
@@ -391,6 +404,7 @@ pub(super) fn clear_specializations() {
 /// so an edit re-infers rather than serving a stale cached sig.
 pub(super) fn clear_sig_memo() {
     summaries::start_file();
+    super::infer::forget_answers_at_top();
     SPECIAL_MEMO.with(|m| m.borrow_mut().clear());
     RETURNS.with(|kept| kept.borrow_mut().clear());
     NO_ARMS.with(|m| m.borrow_mut().clear());

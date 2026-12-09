@@ -63,11 +63,12 @@ walk re-typing each sub-form at every enclosing level. The path, in order:
    specializations of prelude and loaded functions are worked out once per thread, in a clean
    room, recursion broken by the image's call-graph components: brood's check −32%, b3d's −15%,
    bedit neutral.
-2. **Type each form once — begun (ADR-940).** The first cuts were answers nobody reads and a
-   return fixpoint re-typing bodies whose inputs stood still: b3d −17%, bedit −20%. Next, by
-   the measured share on b3d: the caller-derived site walk's binding types (19%), the `fold`
-   callback seed typing the whole call (14%), global value types (9%). Then the merge: the
-   walk records a form's type as it goes and an enclosing level reads it.
+2. **Type each form once — begun (ADR-940, 941).** The first cuts were answers nobody reads,
+   a return fixpoint re-typing bodies whose inputs stood still, and top-level questions asked
+   again in the same scope: b3d −20%, bedit −22%. The profile is flat now (list walking, scope
+   clones, allocation); the caller-derived site walk (about 19% of typing on b3d) and the
+   `fold` callback seed (14%) remain. Next is the merge: the walk records a form's type as it
+   goes and an enclosing level reads it.
 The refuted patches were deleted (2026-12-09); their numbers are in ADR-937 and the plan.
 The plan, with every measurement, is [`checker-speed-plan.md`](checker-speed-plan.md):
 approved 2026-12-09; step 1 built, step 2 under way.

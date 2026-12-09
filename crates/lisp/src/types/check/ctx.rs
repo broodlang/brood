@@ -453,6 +453,10 @@ pub(super) enum Fact {
     DerivedCounts,
 }
 
+pub(super) fn fact_writes() -> u64 {
+    NEXT_FACT_VERSION.with(|next| next.get())
+}
+
 fn next_fact_version() -> u64 {
     NEXT_FACT_VERSION.with(|next| {
         let version = next.get();

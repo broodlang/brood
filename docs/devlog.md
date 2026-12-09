@@ -4530,3 +4530,15 @@ expressions.
 
 Ran: the checker tests, sabotage of each guard, and `nest check` on brood, b3d and bedit in
 both modes against the previous build. Not run: the Brood suites (CI).
+
+2026-12-09. **A top-level typing question is answered once while what it rests on stands
+(ADR-941).** The walk asks the same question again at each level: the same form, the same
+scope object, with no fact written in between. About 17% of b3d's top-level questions are such
+repeats. They are now kept per file, keyed on the scope id, the fact-write counter and the
+image epoch. The global value-type pass no longer types `defn` bodies it then drops.
+
+With ADR-940, `nest check` is now b3d −20%, bedit −22% and brood `--strict` −19%, with output
+unchanged.
+
+Ran: the checker tests, sabotage of each guard, and `nest check` on brood, b3d and bedit in
+both modes. Not run: the Brood suites (CI).
