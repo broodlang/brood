@@ -39,14 +39,19 @@ to 2026-11-06 moved, unedited, to the end of
   budget (`crates/cli/tests/thread_exhaustion.rs`); `systemd-run --user --scope -p MemoryMax=…`
   gives a real container cap locally.
 
-## The checker's speed (2026-12-07)
+## The checker's speed (2026-12-07, refreshed 2026-12-09)
 
-`nest check` on b3d went 208.8 G → 123.4 G instructions in a day (devlog 2026-12-07): copy-on-write
-scope maps with an overlay for `types`, foldhash on the scope and memo maps, `symbol_is!`, shape
-tests that read only what they need, `list_items` inline. What is left is `Ty` itself: 176 bytes,
-moved by value everywhere (memory copies ~10% of a check) and cloned and dropped through thirteen
-optional `Arc`s (~9%). NEXT: group its rarely-set parts behind one pointer — a refactor of ~460
-field accesses in `types/`, checked by the identical-output comparison and the checker tests.
+`nest check` on b3d went 208.8 G → 123.4 G instructions in a day (devlog 2026-12-07), and `Ty`
+from 176 to 128 bytes (its two intervals behind an `Arc`). 2026-12-09, measured sequential with
+no result cache (`BROOD_CHECK_SEQUENTIAL=1 BROOD_NO_CHECK_CACHE=1`, which reads 101.6 G where the
+parallel default read 122 G): a type's hash no longer clones its terms or runs SipHash (−3.5%),
+and `FileFacts`' maps hash with foldhash and the checker borrows spellings (−3.4%): 94.7 G.
+Profile now (LBR stacks, `perf record --call-graph lbr`; DWARF unwinding loses most frames here):
+`Ty` clone and drop with their `Option<Arc>` slots ~4.5%, memory copies 4.6% (half of them
+`list_items`' `SmallVec` and `Option<Sig>` moved by value), allocation ~4%, `Ctx` clone and drop
+~2.4%. Inclusive: `branch_union` 32%, `specialize_call` 24% — the larger lever is how often a body
+is re-typed, not what one step costs. Grouping `Ty`'s rare slots behind one pointer (~460 field
+accesses) would save perhaps half of its ~4.5%.
 
 ## Next todo: open from the 2026-11-26 b3d session
 
