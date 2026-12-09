@@ -630,6 +630,111 @@ fn an_unlit_surface_and_a_distant_one_draw_on_the_gpu_as_meant() {
 }
 
 #[test]
+fn distant_draws_lie_over_one_another_in_the_order_drawn_on_the_gpu() {
+    // ADR-939: a sky's opaque dome and the clouds blended over it are both `:distant`, placed at
+    // the far plane's one depth (ADR-856); the clouds lost the depth test to the dome but where a
+    // pixel's rounding put them nearer (the café's sky through its window: regular dotted streaks).
+    // Seen from above, an opaque blue distant plane and a half-covering red one blended over it,
+    // of another size and height (so their vertices' depths round apart as a dome's and its
+    // clouds' do): every pixel is the red over the blue, alike, and a floor still hides both
+    let side = 128u32;
+    let floor = Arc::new(square(0.0, 0.5));
+    let dome = Arc::new(square(-5.0, 30.0));
+    let clouds = Arc::new(square(-7.0, 53.0));
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.view_proj = [
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    let draw = |mesh: u32, material: Material| Draw {
+        loose: None,
+        mesh,
+        model: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        palette: None,
+        morphs: vec![],
+        material,
+    };
+    let distant = |color: [f32; 4], surface: Surface| Material {
+        unlit: true,
+        distant: true,
+        cast_shadow: false,
+        double_sided: true,
+        surface,
+        color,
+        ..Material::default()
+    };
+    scene.draws = vec![
+        draw(
+            1,
+            Material {
+                double_sided: true,
+                specular: 0.0,
+                ..Material::default()
+            },
+        ),
+        draw(2, distant([0.0, 0.0, 0.9, 1.0], Surface::Standard)),
+        draw(3, distant([0.45, 0.0, 0.0, 0.5], Surface::Blend)),
+    ];
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &floor);
+        gpu.upload_mesh(2, &dome);
+        gpu.upload_mesh(3, &clouds);
+        let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+        renderer.set_bg(Some([0, 0, 0]));
+        gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+            .expect("an offscreen frame is never skipped");
+        let pixels = gpu.read_pixels();
+        // the sky: every pixel outside the floor's middle eighth each way
+        let (mut reds, mut floor_reds) = (Vec::new(), Vec::new());
+        for row in 0..side {
+            for column in 0..side {
+                let at = (row * side + column) as usize * 3;
+                let near_middle = row.abs_diff(side / 2) < 6 && column.abs_diff(side / 2) < 6;
+                let far_from_middle = row.abs_diff(side / 2) > 24 || column.abs_diff(side / 2) > 24;
+                if near_middle {
+                    floor_reds.push((i32::from(pixels[at]), i32::from(pixels[at + 2])));
+                } else if far_from_middle {
+                    reds.push((i32::from(pixels[at]), i32::from(pixels[at + 2])));
+                }
+            }
+        }
+        let lowest = reds.iter().map(|(red, _)| *red).min().unwrap_or(0);
+        let highest = reds.iter().map(|(red, _)| *red).max().unwrap_or(0);
+        let blues = reds.iter().filter(|(_, blue)| *blue > 40).count();
+        eprintln!(
+            "{name}: the sky's reds {lowest} to {highest}, {blues} of {} with its blue",
+            reds.len()
+        );
+        if lowest < 40 || highest - lowest > 3 || blues != reds.len() {
+            failures.push(format!(
+                "{name}: the blended distant plane over the opaque one: reds {lowest} to \
+                 {highest}, {blues} of {} pixels with the blue under it",
+                reds.len()
+            ));
+        }
+        if floor_reds.iter().any(|(red, blue)| (red - blue).abs() > 10) {
+            failures.push(format!("{name}: a distant plane showed over the floor"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn every_curve_draws_her_lit_cheek_on_the_gpu_as_the_cpu_tones_it() {
     // ADR-917: an unlit card of her lit cheek's light (the brightest twentieth of Amy's skin
     // under a hard side light, path traced: red 1.59, green 1.03, blue 0.74 at exposure 1; the
