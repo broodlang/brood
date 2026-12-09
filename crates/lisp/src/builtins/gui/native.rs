@@ -5066,7 +5066,7 @@ pub(in crate::builtins) fn gui_capture(args: &[Value], _: EnvId, heap: &mut Heap
 /// `(%gui-path-trace scene assets opts)` — `scene` (a `[:scene x y w h spec]` op) path traced
 /// offline to ground truth (ADR-887, `host::gui::pathtrace`), its meshes and textures given in
 /// `assets` (`{:meshes {handle spec} :textures {handle {:width :height :rgba}}}`, the specs
-/// `%gui-mesh` and `gui/texture` take), `opts` `{:samples :seed :bounces :threads :hdr :png}`:
+/// `%gui-mesh` and `gui/texture` take), `opts` `{:samples :seed :bounces :threads :hdr :png :normals}`:
 /// the light written to `:hdr` (OpenEXR by a `.exr` name, PFM otherwise) and the toned
 /// picture to `:png` when given. Answers the toned picture `{:width :height :rgba :samples}`.
 /// Needs no window; draws on every core until it is done.
@@ -5204,6 +5204,7 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
     };
     let hdr = path(heap, "hdr")?;
     let png = path(heap, "png")?;
+    let normals = path(heap, "normals")?;
     let texture = |handle: u32| {
         textures
             .get(&handle)
@@ -5228,6 +5229,15 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
     }
     if let Some(png) = &png {
         pathtrace::write_png(&rgba, picture.width, picture.height, png)
+            .map_err(|why| LispError::runtime(format!("{who}: {why}")))?;
+    }
+    if let Some(normals) = &normals {
+        let shaded =
+            pathtrace::shading_normals(&scene, &|handle| meshes.get(&handle).cloned(), &texture)
+                .ok_or_else(|| {
+                    LispError::runtime(format!("{who}: the scene's :camera has no inverse"))
+                })?;
+        pathtrace::write_light(&shaded, normals)
             .map_err(|why| LispError::runtime(format!("{who}: {why}")))?;
     }
     let rgba = crate::builtins::bytes::bytes_to_value(&rgba, heap);

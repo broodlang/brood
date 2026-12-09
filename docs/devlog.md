@@ -4467,3 +4467,11 @@ curvature is signed along each edge and held at 0 after the smoothing, so ADR-79
 scattered red into a fold: Amy's lid folds, her lips' line and her nostrils lose 5 to 14 of
 redness, her cheeks and nose tip keep theirs. Ran: the two curvature tests (`a_mesh_knows_how_sharply_it_curves`,
 `a_trough_is_not_curved_and_a_ridge_is`), fmt, `make check-desktop`. Not run: the suites (CI).
+
+2026-12-09. **The path tracer writes the normal it shades each pixel with (ADR-935).**
+`%gui-path-trace` takes `:normals PATH`: the normal each pixel's first surface is lit about (its
+diffuse frame's), world space and signed, as an EXR or PFM beside the render, so it lays beside
+the GPU's `:show :normal` pixel for pixel. Asked for by womanblend's lid fold, which the GPU draws
+turned from a lamp the trace lights it by, with skin as plain Lambert. Ran: the new test
+(`the_normals_a_trace_shades_with_…`), the furnace and directional-card tracer tests, fmt,
+`make check-desktop`. Not run: the suites (CI).

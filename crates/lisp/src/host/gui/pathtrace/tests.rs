@@ -808,3 +808,30 @@ fn the_layered_surface_reflects_all_the_light_a_white_one_is_given() {
         }
     }
 }
+
+#[test]
+fn the_normals_a_trace_shades_with_face_the_camera_at_a_balls_middle_and_turn_toward_its_rim() {
+    // ADR-935: the shading normal of each pixel's first surface, world space and signed. The
+    // sphere's middle faces the camera (at −z), and a pixel toward its right rim leans +x
+    let material = Material {
+        specular: 0.0,
+        roughness: 1.0,
+        ..Material::default()
+    };
+    let scene = sphere_scene(17.0, material, Vec::new(), 0.0);
+    let mesh = Arc::new(sphere(64, 128));
+    let picture =
+        crate::host::gui::pathtrace::shading_normals(&scene, &|_| Some(mesh.clone()), &|_| None)
+            .expect("an invertible camera");
+    let at = |column: usize, row: usize| picture.light[row * 17 + column];
+    let middle = at(8, 8);
+    assert!(middle[2] < -0.99, "the middle's normal is {middle:?}");
+    let right = at(12, 8);
+    assert!(
+        right[0] > 0.5 && right[2] < 0.0,
+        "toward the rim it is {right:?}"
+    );
+    let length = (right[0] * right[0] + right[1] * right[1] + right[2] * right[2]).sqrt();
+    assert!((length - 1.0).abs() < 1e-3, "a unit normal, not {length}");
+    assert_eq!(picture.coverage[0], 0.0, "the corner meets nothing");
+}

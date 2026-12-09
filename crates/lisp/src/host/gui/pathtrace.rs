@@ -258,6 +258,50 @@ fn draw_tile(
     sums
 }
 
+/// The normal each pixel's first surface is shaded with (ADR-935,
+/// [`integrator::first_shading_normal`]), through the pixel's middle and the lens's: world space,
+/// unit and signed, as a picture's light (its coverage 1 where a surface was met, 0 elsewhere),
+/// so it can be laid beside the GPU painter's `:show :normal` pixel by pixel. None when the
+/// scene's camera cannot be inverted.
+pub fn shading_normals<'t>(
+    scene: &Scene,
+    meshes: &dyn Fn(u32) -> Option<Arc<Mesh>>,
+    textures: &dyn Fn(u32) -> Option<TextureRef<'t>>,
+) -> Option<Picture> {
+    let prepared = Prepared::new(scene, meshes, textures)?;
+    let (width, height) = (prepared.camera.width, prepared.camera.height);
+    let pixels = width as usize * height as usize;
+    let mut light = Vec::with_capacity(pixels);
+    let mut coverage = Vec::with_capacity(pixels);
+    for row in 0..height {
+        for column in 0..width {
+            let normal = prepared
+                .camera
+                .lens_ray(column as f32 + 0.5, row as f32 + 0.5, || [0.5, 0.5])
+                .and_then(|(origin, direction)| {
+                    integrator::first_shading_normal(&prepared, origin, direction)
+                });
+            match normal {
+                Some(normal) => {
+                    light.push([normal.x, normal.y, normal.z]);
+                    coverage.push(1.0);
+                }
+                None => {
+                    light.push([0.0; 3]);
+                    coverage.push(0.0);
+                }
+            }
+        }
+    }
+    Some(Picture {
+        width,
+        height,
+        light,
+        coverage,
+        samples: 1,
+    })
+}
+
 /// `scene` rendered with `samples` samples a pixel: the picture's light.
 pub fn render<'t>(
     scene: &Scene,

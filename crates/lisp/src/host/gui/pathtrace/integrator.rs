@@ -185,6 +185,34 @@ fn found_light(
     nearest
 }
 
+/// The normal the first surface along the ray from `origin` along unit `direction` is shaded
+/// with (ADR-935): on through what lets the ray pass (alpha) as a sample's ray goes on, then the
+/// normal its diffuse is lit about (a surface's `diffuse_frame`: its normal map's, an iris bowl's)
+/// or, for a fibre or an unlit surface, the geometric normal turned toward the ray. None where
+/// nothing is met. The alpha a sample decides by its own numbers is decided here by the middle
+/// ones.
+pub fn first_shading_normal(
+    prepared: &Prepared,
+    origin: Vector,
+    direction: Vector,
+) -> Option<Vector> {
+    let mut origin = origin;
+    let mut skip: Option<Primitive> = None;
+    for _ in 0..=MOST_PASSES {
+        let hit = prepared.intersect(origin, direction, f32::INFINITY, skip)?;
+        let (shading, scattering) = scatter(prepared, &hit, origin, direction, [0.5, 0.5]);
+        match scattering {
+            Scattering::PassThrough => {
+                origin += direction * hit.distance;
+                skip = Some(hit.primitive());
+            }
+            Scattering::Surface(surface) => return Some(surface.diffuse_frame.normal),
+            Scattering::Emit(_) | Scattering::Fibre(_) => return Some(shading.geometric),
+        }
+    }
+    None
+}
+
 /// One sample's light along the ray from `origin` along unit `direction`, and whether it met
 /// a surface (the picture's coverage).
 pub fn trace(
