@@ -133,6 +133,12 @@ asked about nowhere else, and only 6.5 % repeated a `(test, parent)` pair. Every
 construction would have to be shared, which is the merge itself. Dropped; the remaining route
 is the merge below.
 
+**Where the time goes (2026-12-10, after ADR-941, warm and sequential).** Deriving callers'
+parameter types is 48% of b3d's check, 32% of bedit's and 30% of brood's. The walk is 20%,
+20% and 40%. Same-file return inference is 21% of b3d's. Loading was 39% of bedit's, nearly
+all of it one module probe repeated per file, now fixed (ADR-942). The merge below can save at
+most the walk's share, so deriving callers' parameter types comes first.
+
 **The merge.** The walk computes each form's type from the types its children returned and
 hands it upward; each binding form gets one scope, built by one rule (the walk's
 `let_bind_scope`); a callback is typed once per call site. `expr_ty` stays as the entry point

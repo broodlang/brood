@@ -67,11 +67,15 @@ walk re-typing each sub-form at every enclosing level. The path, in order:
    a return fixpoint re-typing bodies whose inputs stood still, and top-level questions asked
    again in the same scope: b3d −20%, bedit −22%. The profile is flat now (list walking, scope
    clones, allocation); the caller-derived site walk (about 19% of typing on b3d) and the
-   `fold` callback seed (14%) remain. Next is the merge: the walk records a form's type as it
-   goes and an enclosing level reads it.
+   `fold` callback seed (14%) remain. Sharing answers without merging the passes measured
+   flat (2026-12-10, in the plan).
+3. **Next: deriving callers' parameter types.** Timed by phase (2026-12-10, warm, sequential),
+   it is 48% of b3d's check, 32% of bedit's and 30% of brood's; the walk is only 20–40%, so the
+   merge is capped there and waits. bedit's 39% in loading was one repeated module probe,
+   fixed by ADR-942.
 The refuted patches were deleted (2026-12-09); their numbers are in ADR-937 and the plan.
 The plan, with every measurement, is [`checker-speed-plan.md`](checker-speed-plan.md):
-approved 2026-12-09; step 1 built, step 2 under way.
+approved 2026-12-09; step 1 built, step 2 begun, the parameter derivation next.
 
 ## Next todo: open from the 2026-11-26 b3d session
 

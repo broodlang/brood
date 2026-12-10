@@ -384,6 +384,28 @@
       (is (try
             (do (require-one 'shared-dup) false)
             (catch e (includes? (str (error-message e)) "more than one"))))))
+  (test "a file that changes after a miss is read again: what it declared is not kept past it"
+    ;; Asked as the checker asks (`%module-findable?`): `require-one` in a named project finds
+    ;; modules through its registry and never scans.
+    (let (dir (path/temp "brood-coloc-late-")
+          file (path/join dir "late.blsp"))
+      (file/mkdir dir)
+      (file/spit file "(defmodule late-primary)\n")
+      (reflect/set-load-path (cons dir *load-path*))
+      ;; The miss reads `late.blsp`, and what it declared is remembered.
+      (assert= false (%module-findable? 'late-extra nil))
+      (file/spit file "(defmodule late-primary)\n(defmodule late-extra)\n")
+      (assert= true (%module-findable? 'late-extra nil))))
+  (test "across processes: workers asking what one file declares all read it"
+    (let (dir (path/temp "brood-coloc-ask-")
+          file (path/join dir "asked.blsp"))
+      (file/mkdir dir)
+      (file/spit file "(defmodule asked-primary)\n(defmodule asked-extra)\n")
+      (let (me (self))
+        (map (range 8) (fn (_) (spawn (fn () (send me (%declared-modules file))))))
+        (let (answers (fold (range 8) nil (fn (acc _) (cons (receive) acc))))
+          (assert= 1 (count (seq/distinct answers)))
+          (assert= ["asked-primary" "asked-extra"] (first answers))))))
   (test "across processes: a co-located module's produced value round-trips through send"
     (let (dir (path/temp "brood-coloc-proc-"))
       (file/mkdir dir)
