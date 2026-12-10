@@ -569,6 +569,16 @@ docstring names the target and the written parameters, so `M-.` and the docs lea
     (file/exists? (%path-join (first dirs) filename)) (%path-join (first dirs) filename)
     else (%require-find filename (rest dirs))))
 
+;; `%declared-modules`' memory: path → [[mtime size] names]. A global rebound as it grows
+;; (`%remember-declared-modules`), as `*std-require-edges*` is: two loads racing may each
+;; lose the other's entry, which costs a re-read and nothing else.
+(def- *declared-modules-seen* {})
+
+(defn- %remember-declared-modules (path entry)
+  "Record `entry` as what `%declared-modules` read at `path`, and return it."
+  (def- *declared-modules-seen* (assoc *declared-modules-seen* path entry))
+  entry)
+
 ;; The co-located-module fallback (ADR-223). A module whose name is not its file's —
 ;; declared beside another `(defmodule …)` in one file — is invisible to the `<name>.blsp`
 ;; filename probe. A NAMED project registers every declared module in `*module-files*`
@@ -578,7 +588,21 @@ docstring names the target and the written parameters, so `M-.` and the docs lea
 (defn- %declared-modules (path)
   ;; The names of the modules the file at `path` declares at top level (`defmodule`), as
   ;; strings. Read-only; empty when it declares none or does not read (the file's real error
-  ;; surfaces when something actually loads it).
+  ;; surfaces when something actually loads it). Kept per path while the file's modification
+  ;; time and size stand (`*declared-modules-seen*`): every miss of the co-located probe asks
+  ;; this of every `.blsp` on the load path, and `nest check` asks once per checked file.
+  (let (stat (check-allow :discarded-catch (try (file/stat path) (catch _ nil)))
+        stamp (when (map? stat) [(:mtime stat) (:size stat)])
+        seen (get *declared-modules-seen* path))
+    (if (and stamp (vector? seen) (= (first seen) stamp))
+      (second seen)
+      (let (names (%declared-modules-read path))
+        (when stamp
+          (%remember-declared-modules path [stamp names]))
+        names))))
+
+(defn- %declared-modules-read (path)
+  ;; `%declared-modules` without the memory: read and parse the file.
   ;; check-allow :discarded-catch — a best-effort probe: an unreadable file declares nothing
   (fold (or (check-allow :discarded-catch (try (%read-all (file/slurp path)) (catch _ nil))) [])
     []

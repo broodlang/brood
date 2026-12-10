@@ -4556,3 +4556,15 @@ checked).
 The fair comparison for the committed work is warm and sequential (a first run rebuilds the
 stdlib image; a parallel run's caches depend on how files land on threads): before step 2 →
 ADR-941 is b3d 67.1 → 48.9 G, brood 176.8 → 137.5 G, bedit 998.2 → 732.8 G.
+
+### 2026-12-10 — where `nest check`'s time goes now; the loader's co-located scan (ADR-942)
+
+Timed `check_file_passes` by phase, warm and sequential, after ADR-941. On b3d, deriving
+callers' parameter types takes 48%, same-file return inference 21% and the walk 20%. On bedit
+the walk is 20% and loading 39%. On brood the walk is 40%. So the merge of the walk and the
+inferencer is capped at the walk's share, and is not next. (perf's DWARF unwinding fails across
+the checker's `stacker` segments; time phases with `Instant` marks instead.)
+
+bedit's loading time was one probe: `%module-findable?` of a module named `editor`, asked once
+per file, each time re-reading every `.blsp` on the load path (ADR-942). It is now remembered
+per file while the file's modification time and size stand: 54.3 s → 0.97 s of probes.
