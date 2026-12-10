@@ -4542,3 +4542,17 @@ unchanged.
 
 Ran: the checker tests, sabotage of each guard, and `nest check` on brood, b3d and bedit in
 both modes. Not run: the Brood suites (CI).
+
+### 2026-12-10 — checker speed: sharing answers without merging the passes does not pay
+
+Tried keeping every costly typing answer below the top (checked against a stamp of the file
+facts and the image epoch), then sharing child scopes between the walk and the inferencer.
+Warm and sequential, it was level with ADR-941 or up to 1.2% slower, with identical output: a
+scope's identity is fresh on every copy, and each side builds its own copy of every binding
+scope, so the keys never match below the top. Dropped. The numbers are in
+`docs/checker-speed-plan.md`; the remaining route is the merge (the walk returns the type it
+checked).
+
+The fair comparison for the committed work is warm and sequential (a first run rebuilds the
+stdlib image; a parallel run's caches depend on how files land on threads): before step 2 →
+ADR-941 is b3d 67.1 → 48.9 G, brood 176.8 → 137.5 G, bedit 998.2 → 732.8 G.
