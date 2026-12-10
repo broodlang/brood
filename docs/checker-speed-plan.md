@@ -112,6 +112,32 @@ returned, and the walk stops asking `expr_ty` about forms it is about to walk an
 per binding form, built once, by one rule. This removes cause 1 (the plain-walk share and much of
 the callback share, since a callback is then typed once per call site).
 
+**Tried and measured: sharing answers without merging (2026-12-10).** ADR-941 answers a
+question once while it is asked in the same `Ctx` object. The idea was to extend that below
+the top, without merging the two passes: keep every costly answer asked in the resting state
+(checked against a stamp of the file facts and the image epoch, nothing kept across a refusal
+or the depth cap), then make the walk and the inferencer hand out the same child-scope objects
+by keeping them by `(form, parent scope)`. Measured warm and sequential against ADR-941, with
+identical output:
+
+| `nest check` | ADR-941 | answers kept below the top |
+|---|---|---|
+| b3d | 48.9 G | 49.0 G |
+| brood `--strict` | 145.3 G | 147.0 G |
+| bedit | 732.8 G | 738.7 G |
+
+The keys never match below the top: a scope's identity is fresh on every copy, and each side
+builds its own copy of every `let`, `fn` and `do` scope. Sharing the `if` scopes alone cannot
+fix that: on b3d, 175 k of the first 200 k `guards::branch_scopes` calls had a parent scope
+asked about nowhere else, and only 6.5 % repeated a `(test, parent)` pair. Every scope
+construction would have to be shared, which is the merge itself. Dropped; the remaining route
+is the merge below.
+
+**The merge.** The walk computes each form's type from the types its children returned and
+hands it upward; each binding form gets one scope, built by one rule (the walk's
+`let_bind_scope`); a callback is typed once per call site. `expr_ty` stays as the entry point
+for callers outside the walk (signature inference, the LSP).
+
 - Reaches: most of the remaining visits; the per-node count should fall from ~10 toward the
   number of genuinely different contexts a form is typed in.
 - Output: changes where the inferencer used its cheap `let` rule: those types get the walk's
