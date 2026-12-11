@@ -349,7 +349,7 @@ rodio = { version = "0.23",optional = true, default-features = false, features =
 # feature re-adds the one shader language the shaders here are written in. COUPLING: a
 # wgpu major that moves off raw-window-handle 0.6 must move with winit (see the winit
 # note above). CPU `gui` builds link none of these.
-wgpu = { version = "30", optional = true, default-features = false, features = ["wgsl", "std", "dx12", "metal", "vulkan"] }
+wgpu = { version = "31", optional = true, default-features = false, features = ["wgsl", "std", "dx12", "metal", "vulkan"] }
 pollster = { version = "1",optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 # OS clipboard: text and images (ADR-392). `image-data` gives `get_image`/`set_image`
@@ -372,7 +372,7 @@ cosmic-text = { version = "0.19", optional = true }
 swash = { version = "0.2", optional = true }
 # The hinter behind `gui/text-hinting` (ADR-730): FreeType's LIGHT target, which swash's fixed LCD-mode
 # hinting cannot draw. The version swash itself is built on, so nothing new is compiled.
-skrifa = { version = "0.44", optional = true }
+skrifa = { version = "0.50", optional = true }
 # Display-cell width (the `display-width` builtin) + grapheme-cluster segmentation
 # (the renderer advances per cluster, not per codepoint). Always linked — tiny, no_std
 # tables — so the width primitive is available in the lean runtime too.
@@ -415,7 +415,7 @@ libc = "0.2"
 # loader lookup that finds the ConPTY functions on a Windows new enough to have them. And the
 # unhandled-exception filter that quarantines a grammar which crashed the process (ADR-672).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_IO"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_IO"] }
 
 # mimalloc, the global allocator's backend (core/alloc.rs), except where the system allocator
 # stands in: wasm (no C build, no threads for its per-thread heaps) and the sanitizer, Miri and
