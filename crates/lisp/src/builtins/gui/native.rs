@@ -2021,8 +2021,8 @@ fn probes_spec(
             ));
         }
     };
-    const KEYS: [&str; 9] = [
-        "origin", "spacing", "counts", "sh", "bias", "reach", "next", "mix", "relight",
+    const KEYS: [&str; 10] = [
+        "origin", "spacing", "counts", "sh", "bias", "reach", "next", "mix", "relight", "moments",
     ];
     for (item_key, _) in heap.map_entries(settings) {
         let name = match item_key {
@@ -2031,7 +2031,7 @@ fn probes_spec(
         };
         if !KEYS.contains(&name) {
             return Err(format!(
-                ":probes has no {}; it takes :origin :spacing :counts :sh :bias :reach :next :mix :relight",
+                ":probes has no {}; it takes :origin :spacing :counts :sh :bias :reach :next :mix :relight :moments",
                 crate::syntax::printer::print(heap, item_key)
             ));
         }
@@ -2226,6 +2226,52 @@ fn probes_spec(
         }
     };
     let relight = relight_spec(heap, get("relight"), total, num)?;
+    // `:moments` (ADR-950): what each probe sees round it, `PROBE_MOMENT_FLOATS` numbers a
+    // probe (`gui/probe-moments` makes them from a bake's rays), a vector or f32 bytes, finite
+    let moments = match get("moments") {
+        None | Some(Value::Nil) => None,
+        Some(given) => {
+            let wanted = total * crate::host::gui::mesh::PROBE_MOMENT_FLOATS;
+            let what = format!(
+                ":probes :moments is {total} probes × {} = {wanted} numbers (a vector or f32 bytes, gui/probe-moments')",
+                crate::host::gui::mesh::PROBE_MOMENT_FLOATS
+            );
+            let values: Vec<f32> = match given {
+                Value::Bytes(id) if heap.bytes(id).as_bytes().len() == wanted * 4 => heap
+                    .bytes(id)
+                    .as_bytes()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|word| f32::from_le_bytes(*word))
+                    .collect(),
+                Value::Vector(id)
+                    if heap.vector(id).len() == wanted && heap.vector(id).iter().all(is_number) =>
+                {
+                    heap.vector(id).iter().map(|item| num(*item)).collect()
+                }
+                Value::Bytes(id) => {
+                    return Err(format!(
+                        "{what}, not {} bytes",
+                        heap.bytes(id).as_bytes().len()
+                    ));
+                }
+                other => {
+                    return Err(format!(
+                        "{what}, not {}",
+                        crate::syntax::printer::print(heap, other)
+                    ));
+                }
+            };
+            if let Some(at) = values.iter().position(|number| !number.is_finite()) {
+                return Err(format!(
+                    ":probes :moments' number {at} is not finite ({})",
+                    values[at]
+                ));
+            }
+            Some(std::sync::Arc::from(values))
+        }
+    };
     Ok(Some(Probes {
         origin,
         spacing,
@@ -2236,6 +2282,7 @@ fn probes_spec(
         bias,
         reach,
         relight,
+        moments,
     }))
 }
 
@@ -5244,6 +5291,146 @@ pub(in crate::builtins) fn gui_capture(args: &[Value], _: EnvId, heap: &mut Heap
 /// the light written to `:hdr` (OpenEXR by a `.exr` name, PFM otherwise) and the toned
 /// picture to `:png` when given. Answers the toned picture `{:width :height :rgba :samples}`.
 /// Needs no window; draws on every core until it is done.
+/// `value`'s numbers, a vector of numbers or f32 bytes (ADR-950's probe primitives), or nil.
+fn numbers_or_f32_bytes(heap: &Heap, value: Value) -> Option<Vec<f32>> {
+    match value {
+        Value::Bytes(id) => {
+            let bytes = heap.bytes(id).as_bytes();
+            bytes.len().is_multiple_of(4).then(|| {
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|word| f32::from_le_bytes(*word))
+                    .collect()
+            })
+        }
+        Value::Vector(id) => heap
+            .vector(id)
+            .iter()
+            .map(|item| match item {
+                Value::Int(number) => Some(*number as f32),
+                Value::Float(number) => Some(*number as f32),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// `value` as `[x y z]`, or nil.
+fn three_numbers(heap: &Heap, value: Value) -> Option<[f32; 3]> {
+    let numbers = numbers_or_f32_bytes(heap, value)?;
+    (numbers.len() == 3 && numbers.iter().all(|number| number.is_finite()))
+        .then(|| [numbers[0], numbers[1], numbers[2]])
+}
+
+pub(in crate::builtins) fn gui_probe_moments(
+    args: &[Value],
+    _: EnvId,
+    heap: &mut Heap,
+) -> LispResult {
+    let who = "%gui-probe-moments";
+    let ways: Option<Vec<[f32; 3]>> = match arg(args, 0) {
+        Value::Vector(id) => heap
+            .vector(id)
+            .to_vec()
+            .into_iter()
+            .map(|way| three_numbers(heap, way))
+            .collect(),
+        _ => None,
+    };
+    let Some(ways) = ways.filter(|ways| !ways.is_empty()) else {
+        return Err(LispError::wrong_type(
+            heap,
+            who,
+            "a vector of the ways each probe cast along, each [x y z]",
+            arg(args, 0),
+        ));
+    };
+    let ways: Vec<[f32; 3]> = ways
+        .iter()
+        .map(|way| {
+            let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt();
+            way.map(|value| value / length.max(1e-12))
+        })
+        .collect();
+    let Some(distances) = numbers_or_f32_bytes(heap, arg(args, 1))
+        .filter(|distances| !distances.is_empty() && distances.len() % ways.len() == 0)
+    else {
+        return Err(LispError::wrong_type(
+            heap,
+            who,
+            "each probe's distances along the ways in turn (a vector of numbers or f32 bytes, a multiple of the ways in number)",
+            arg(args, 1),
+        ));
+    };
+    let farthest = match arg(args, 2) {
+        Value::Int(number) if number > 0 => number as f32,
+        Value::Float(number) if number > 0.0 && number.is_finite() => number as f32,
+        other => {
+            return Err(LispError::wrong_type(
+                heap,
+                who,
+                "the farthest a ray counts, metres above 0",
+                other,
+            ));
+        }
+    };
+    let moments = crate::host::gui::mesh::probe_moments(&ways, &distances, farthest);
+    let bytes: Vec<u8> = moments
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    Ok(heap.alloc_bytes(crate::core::blob::SharedBlob::new(&bytes)))
+}
+
+pub(in crate::builtins) fn gui_probe_visibility(
+    args: &[Value],
+    _: EnvId,
+    heap: &mut Heap,
+) -> LispResult {
+    use crate::host::gui::mesh::PROBE_MOMENT_FLOATS;
+    let who = "%gui-probe-visibility";
+    let Some(moments) = numbers_or_f32_bytes(heap, arg(args, 0))
+        .filter(|moments| !moments.is_empty() && moments.len() % PROBE_MOMENT_FLOATS == 0)
+    else {
+        return Err(LispError::wrong_type(
+            heap,
+            who,
+            "probes' moments, gui/probe-moments' bytes",
+            arg(args, 0),
+        ));
+    };
+    let probe = match arg(args, 1) {
+        Value::Int(index)
+            if index >= 0 && ((index as usize) + 1) * PROBE_MOMENT_FLOATS <= moments.len() =>
+        {
+            index as usize
+        }
+        other => {
+            return Err(LispError::wrong_type(
+                heap,
+                who,
+                "the index of a probe the moments hold",
+                other,
+            ));
+        }
+    };
+    let Some(toward) = three_numbers(heap, arg(args, 2)) else {
+        return Err(LispError::wrong_type(
+            heap,
+            who,
+            "[x y z], the point less the probe's place",
+            arg(args, 2),
+        ));
+    };
+    let at = probe * PROBE_MOMENT_FLOATS;
+    Ok(Value::float(f64::from(
+        crate::host::gui::mesh::probe_visibility(&moments[at..at + PROBE_MOMENT_FLOATS], toward),
+    )))
+}
+
 pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     use crate::host::gui::mesh::{Mesh, TextureRef};
     use crate::host::gui::pathtrace;

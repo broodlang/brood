@@ -360,6 +360,22 @@ A `[:rect row col w h face]` op fills a w×h cell block with the face's backgrou
         &["scene", "assets", "opts"],
         "Path trace scene — a [:scene x y w h spec] op, as gui/draw takes it — offline to ground truth (ADR-886) and return the toned picture {:width :height :rgba :samples}: the same meshes posed by the same skinning, morphs and contacts, the same camera, lights, ambient and materials as the painters draw, the light carried by a path tracer (GGX and an energy-conserving diffuse, skin under its surface by the painters' diffusion profile, hair as fibres by a Marschner BSDF of the same melanin, eyes through the same cornea) and toned as the GPU painter tones it. assets gives what the scene names by handle, since no window is asked: {:meshes {handle spec} :textures {handle {:width :height :rgba}}}, each mesh spec as gui/mesh takes it and each texture straight-alpha RGBA bytes. opts (every key optional): :samples a pixel (16), :seed (0), :bounces (16), :threads (0: one a core), :hdr a path for the linear light (OpenEXR when it ends .exr, PFM otherwise; premultiplied by coverage, before exposure), :png a path for the toned picture and :normals a path for the normal each pixel's first surface is shaded with (world space, signed, as :hdr's file; ADR-935). The picture's size is the scene op's w and h. Draws on every core until done; a render of n samples is the first n of a longer one with the same seed. Errors on a malformed scene, mesh or texture, or a path that cannot be written.",
         gui_path_trace);
+    // A probe grid's distance moments (ADR-950): what each probe sees round it, from the rays a
+    // game's bake cast, and how much a probe counts at a point by them.
+    primitives.def(
+        "%gui-probe-moments",
+        Arity::exact(3),
+        Sig::new(vec![vec_ty, vec_ty.union(bytes_ty), num], bytes_ty),
+        &["ways", "distances", "farthest"],
+        "A probe grid's distance moments, as `:probes :moments` takes them (ADR-950): `ways` the unit directions every probe cast its rays along ([x y z] each), `distances` each probe's rays along them in turn (metres to what each met; a vector or f32 bytes), each held to `farthest` (a ray that met nothing too: DDGI's clamp, 1.5 × a cell's diagonal). A probe whose distances are all below 0 stands inside a solid and lights nothing. Returns f32 bytes, 128 a probe: its 8 × 8 octahedral texels (y up), each the mean distance its rays that way travel and the mean square.",
+        gui_probe_moments);
+    primitives.def(
+        "%gui-probe-visibility",
+        Arity::exact(3),
+        Sig::new(vec![vec_ty.union(bytes_ty), int, vec_ty], float),
+        &["moments", "probe", "toward"],
+        "How much probe `probe` of a grid whose `moments` are gui/probe-moments' counts at a point `toward` from it (the point less the probe's place), as the painter weighs it (ADR-950): 1 where the point is no farther than its rays that way travel on the mean, less by Chebyshev's bound past that (cubed, at least 0.05), 0 for a probe inside a solid. A game's own lookup of its probes weighs each by it, so its bake and the painter agree.",
+        gui_probe_visibility);
     primitives.def(
         "%gui-windows",
         Arity::exact(0),

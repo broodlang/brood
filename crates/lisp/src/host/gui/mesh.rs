@@ -2375,6 +2375,187 @@ pub struct Probes {
     /// rays the game cast once (`:relight`, ADR-948), added to `sh` (and to `next`'s): what the
     /// game bakes then leaves the scene's lights out.
     pub relight: Option<Arc<Relight>>,
+    /// What each probe sees round it (`:moments`, ADR-950): `PROBE_MOMENT_FLOATS` numbers a
+    /// probe, its `PROBE_MOMENT_SIDE`² octahedral texels (`octahedral_texel`) row by row, each
+    /// the mean distance its rays that way travel and the mean of its square
+    /// (`probe_moments`); a probe whose first mean is below 0 stands inside a solid and lights
+    /// nothing. Each probe's weight at a point is then times its `probe_visibility` there.
+    pub moments: Option<Arc<[f32]>>,
+}
+
+/// Texels along each side of a probe's octahedral map of distances (ADR-950): a quarter of
+/// DDGI's 16 × 16, a grid of probes a metre apart needing no finer.
+pub const PROBE_MOMENT_SIDE: usize = 8;
+
+/// Numbers a probe's distance moments hold (ADR-950): two a texel, the mean and the mean square.
+pub const PROBE_MOMENT_FLOATS: usize = PROBE_MOMENT_SIDE * PROBE_MOMENT_SIDE * 2;
+
+/// How sharply a probe's ray counts toward a texel of its moments by the cosine between them
+/// (ADR-950), DDGI's depth sharpness.
+pub const PROBE_MOMENT_SHARPNESS: f32 = 50.0;
+
+/// The least a free probe weighs at a point by its visibility (ADR-950): a cell its probes all
+/// see past never goes dark.
+pub const PROBE_LEAST_VISIBLE: f32 = 0.05;
+
+/// The way `direction` (unit) folded onto the octahedron and spread over the square, each of
+/// `u v` 0 … 1, y up (ADR-950): the upper hemisphere the square's inner diamond, the lower its
+/// corners.
+pub fn octahedral_square(direction: [f32; 3]) -> [f32; 2] {
+    let sum = direction[0].abs() + direction[1].abs() + direction[2].abs();
+    let (x, z) = if sum > 0.0 {
+        (direction[0] / sum, direction[2] / sum)
+    } else {
+        (0.0, 0.0)
+    };
+    let (x, z) = if direction[1] < 0.0 {
+        (
+            (1.0 - z.abs()) * if x >= 0.0 { 1.0 } else { -1.0 },
+            (1.0 - x.abs()) * if z >= 0.0 { 1.0 } else { -1.0 },
+        )
+    } else {
+        (x, z)
+    };
+    [x * 0.5 + 0.5, z * 0.5 + 0.5]
+}
+
+/// The unit way the octahedral square's point `u v` (0 … 1 each) stands for (ADR-950): the
+/// inverse of `octahedral_square`.
+pub fn octahedral_direction(square: [f32; 2]) -> [f32; 3] {
+    let (x, z) = (square[0] * 2.0 - 1.0, square[1] * 2.0 - 1.0);
+    let y = 1.0 - x.abs() - z.abs();
+    let (x, z) = if y < 0.0 {
+        (
+            (1.0 - z.abs()) * if x >= 0.0 { 1.0 } else { -1.0 },
+            (1.0 - x.abs()) * if z >= 0.0 { 1.0 } else { -1.0 },
+        )
+    } else {
+        (x, z)
+    };
+    normalize([x, y, z])
+}
+
+/// The four texels of a probe's moments (`PROBE_MOMENT_SIDE`² row by row) the way `direction`
+/// reads, and each one's bilinear share (ADR-950): between the texels' centres, held to the
+/// square's edge at its rim. The shader's `probe_moment_taps`.
+pub fn probe_moment_taps(direction: [f32; 3]) -> ([usize; 4], [f32; 4]) {
+    let side = PROBE_MOMENT_SIDE as f32;
+    let square = octahedral_square(direction);
+    let at = [0, 1].map(|axis| (square[axis] * side - 0.5).clamp(0.0, side - 1.0));
+    let low = at.map(|value| (value.floor() as usize).min(PROBE_MOMENT_SIDE - 2));
+    let fraction = [0, 1].map(|axis| (at[axis] - low[axis] as f32).clamp(0.0, 1.0));
+    let texel = |u: usize, v: usize| v * PROBE_MOMENT_SIDE + u;
+    (
+        [
+            texel(low[0], low[1]),
+            texel(low[0] + 1, low[1]),
+            texel(low[0], low[1] + 1),
+            texel(low[0] + 1, low[1] + 1),
+        ],
+        [
+            (1.0 - fraction[0]) * (1.0 - fraction[1]),
+            fraction[0] * (1.0 - fraction[1]),
+            (1.0 - fraction[0]) * fraction[1],
+            fraction[0] * fraction[1],
+        ],
+    )
+}
+
+/// Every probe's distance moments (ADR-950, `Probes::moments`) from the rays a game cast from
+/// it: `ways` the unit directions every probe cast along, `distances` each probe's ray along each
+/// of them in turn (`ways.len()` a probe), metres to what it met; a ray that met nothing, and
+/// every distance, is held to `farthest`. A probe whose rays are all below 0 stands inside a
+/// solid: its moments say so (`PROBE_MOMENT_FLOATS` of −1). Each texel is the mean of the rays
+/// round its way, each weighted by its cosine to it to the power `PROBE_MOMENT_SHARPNESS` (the
+/// nearest ray alone where none is near).
+pub fn probe_moments(ways: &[[f32; 3]], distances: &[f32], farthest: f32) -> Vec<f32> {
+    let rays = ways.len().max(1);
+    let side = PROBE_MOMENT_SIDE as f32;
+    let texels: Vec<[f32; 3]> = (0..PROBE_MOMENT_SIDE * PROBE_MOMENT_SIDE)
+        .map(|texel| {
+            octahedral_direction([
+                ((texel % PROBE_MOMENT_SIDE) as f32 + 0.5) / side,
+                ((texel / PROBE_MOMENT_SIDE) as f32 + 0.5) / side,
+            ])
+        })
+        .collect();
+    distances
+        .chunks(rays)
+        .flat_map(|probe| {
+            if probe.iter().all(|distance| *distance < 0.0) {
+                return vec![-1.0; PROBE_MOMENT_FLOATS];
+            }
+            let held: Vec<f32> = probe
+                .iter()
+                .map(|distance| {
+                    if distance.is_finite() && *distance >= 0.0 {
+                        distance.min(farthest)
+                    } else {
+                        farthest
+                    }
+                })
+                .collect();
+            texels
+                .iter()
+                .flat_map(|texel| {
+                    let (mut sum, mut square, mut total) = (0.0f32, 0.0f32, 0.0f32);
+                    let (mut nearest, mut nearest_cosine) = (0, f32::MIN);
+                    for (ray, way) in ways.iter().enumerate() {
+                        let cosine = dot(*texel, *way);
+                        if cosine > nearest_cosine {
+                            (nearest, nearest_cosine) = (ray, cosine);
+                        }
+                        if cosine <= 0.0 {
+                            continue;
+                        }
+                        let weight = cosine.powf(PROBE_MOMENT_SHARPNESS);
+                        sum += weight * held[ray];
+                        square += weight * held[ray] * held[ray];
+                        total += weight;
+                    }
+                    if total > 1e-6 {
+                        [sum / total, square / total]
+                    } else {
+                        [held[nearest], held[nearest] * held[nearest]]
+                    }
+                })
+                .collect::<Vec<f32>>()
+        })
+        .collect()
+}
+
+/// How much a probe whose moments are `moments` (`PROBE_MOMENT_FLOATS` numbers, `Probes::moments`'
+/// share for it) counts at a point `toward` from it (the point less the probe's place), by
+/// Chebyshev's bound on what stands between (DDGI, ADR-950): 1 where the point is no farther than
+/// the probe's rays that way travel on the mean, else variance / (variance + (d − mean)²) cubed,
+/// at least `PROBE_LEAST_VISIBLE`; 0 for a probe inside a solid. The shader's `probe_visible`.
+pub fn probe_visibility(moments: &[f32], toward: [f32; 3]) -> f32 {
+    if moments[0] < 0.0 {
+        return 0.0;
+    }
+    let distance = dot(toward, toward).sqrt();
+    if distance < 1e-4 {
+        return 1.0;
+    }
+    let (texels, shares) = probe_moment_taps(toward.map(|value| value / distance));
+    let (mut mean, mut square) = (0.0f32, 0.0f32);
+    for (texel, share) in texels.iter().zip(shares) {
+        mean += share * moments[texel * 2];
+        square += share * moments[texel * 2 + 1];
+    }
+    probe_chebyshev(mean, square, distance)
+}
+
+/// Chebyshev's bound (ADR-950, `probe_visibility`) from a texel's mean distance and mean square
+/// at `distance`. The shader's `probe_chebyshev`.
+pub fn probe_chebyshev(mean: f32, square: f32, distance: f32) -> f32 {
+    if distance <= mean {
+        return 1.0;
+    }
+    let variance = (square - mean * mean).abs().max(1e-4);
+    let beyond = distance - mean;
+    let bound = variance / (variance + beyond * beyond);
+    (bound * bound * bound).max(PROBE_LEAST_VISIBLE)
 }
 
 /// The most patches a `:relight` holds (ADR-948).
@@ -2692,11 +2873,19 @@ pub fn probe_coefficients(
             1.0
         };
         let backface = ((facing + 1.0) * 0.5).powi(2) + 0.2;
-        let weight = trilinear * backface;
+        let index = (node[0] + probes.counts[0] * (node[1] + probes.counts[1] * node[2])) as usize;
+        // (and by what stands between it and the point, when the probes say: ADR-950)
+        let visible = probes.moments.as_ref().map_or(1.0, |moments| {
+            let at = index * PROBE_MOMENT_FLOATS;
+            probe_visibility(
+                &moments[at..at + PROBE_MOMENT_FLOATS],
+                toward.map(|value| -value),
+            )
+        });
+        let weight = trilinear * backface * visible;
         if weight <= 0.0 {
             continue;
         }
-        let index = (node[0] + probes.counts[0] * (node[1] + probes.counts[1] * node[2])) as usize;
         for (coefficient, sums) in sum.iter_mut().enumerate() {
             for (channel, value) in sums.iter_mut().enumerate() {
                 let at = index * 27 + coefficient * 3 + channel;
@@ -8133,7 +8322,112 @@ mod tests {
             bias: 0.1,
             reach: Probes::default_reach([0.0; 3], [1.0; 3], counts),
             relight: None,
+            moments: None,
         }
+    }
+
+    /// `count` ways spread evenly over the sphere (a Fibonacci spiral).
+    fn sphere_ways(count: usize) -> Vec<[f32; 3]> {
+        (0..count)
+            .map(|index| {
+                let y = 1.0 - 2.0 * (index as f32 + 0.5) / count as f32;
+                let ring = (1.0 - y * y).max(0.0).sqrt();
+                let turn = index as f32 * std::f32::consts::PI * (3.0 - 5.0f32.sqrt());
+                [ring * turn.cos(), y, ring * turn.sin()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_octahedral_square_and_its_ways_are_each_others_inverse() {
+        // ADR-950: every way folds onto the square and back to itself, the poles and the lower
+        // hemisphere's corners too, and each texel's centre is a way of its own
+        for way in sphere_ways(200).into_iter().chain([
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+        ]) {
+            let back = octahedral_direction(octahedral_square(way));
+            assert!(
+                (0..3).all(|axis| (back[axis] - way[axis]).abs() < 1e-4),
+                "{way:?} came back {back:?}"
+            );
+        }
+        let (texels, shares) = probe_moment_taps([0.3, -0.8, 0.2]);
+        assert!((shares.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(
+            texels
+                .iter()
+                .all(|texel| *texel < PROBE_MOMENT_SIDE * PROBE_MOMENT_SIDE)
+        );
+    }
+
+    #[test]
+    fn a_probe_sees_what_its_rays_reach_and_not_past_it() {
+        // ADR-950: a probe half a metre under a ceiling (rays up meet it at 0.5 / y, the others
+        // nothing, held to 2.6 m). A point beside it or below it, closer than its rays travel,
+        // takes it whole; a point just over the ceiling takes the least (`PROBE_LEAST_VISIBLE`);
+        // a probe whose rays are all below 0 stands inside a solid and counts for nothing
+        let ways = sphere_ways(256);
+        let farthest = 2.6;
+        let distances: Vec<f32> = ways
+            .iter()
+            .map(|way| if way[1] > 0.0 { 0.5 / way[1] } else { farthest })
+            .chain(ways.iter().map(|_| -1.0))
+            .collect();
+        let moments = probe_moments(&ways, &distances, farthest);
+        assert_eq!(moments.len(), 2 * PROBE_MOMENT_FLOATS);
+        let (free, inside) = moments.split_at(PROBE_MOMENT_FLOATS);
+        assert_eq!(probe_visibility(free, [0.0, -0.8, 0.0]), 1.0);
+        assert_eq!(probe_visibility(free, [0.8, 0.0, 0.0]), 1.0);
+        assert_eq!(probe_visibility(free, [0.0, 0.3, 0.0]), 1.0);
+        let over = probe_visibility(free, [0.0, 0.6, 0.0]);
+        assert!(
+            over <= PROBE_LEAST_VISIBLE + 1e-3,
+            "over the ceiling {over}"
+        );
+        assert!(inside.iter().all(|value| *value == -1.0));
+        assert_eq!(probe_visibility(inside, [0.0, -0.8, 0.0]), 0.0);
+    }
+
+    #[test]
+    fn probes_with_moments_light_a_thin_walls_dark_side_by_its_own_probe() {
+        // ADR-950: ADR-861's thin wall, a bright probe (8) under it and a dim one (1) over it,
+        // half a metre each. By distance and facing alone the top takes (8 × 0.08 + 0.72) / 0.8 =
+        // 1.7; with moments the bright probe barely counts there, under 1.1 times the dim one's
+        // own light, and the wall's underside still takes the bright one's nearly whole
+        let ways = sphere_ways(256);
+        let farthest = 2.6;
+        let below: Vec<f32> = ways
+            .iter()
+            .map(|way| if way[1] > 0.0 { 0.5 / way[1] } else { farthest })
+            .collect();
+        let above: Vec<f32> = ways
+            .iter()
+            .map(|way| {
+                if way[1] < 0.0 {
+                    -0.5 / way[1]
+                } else {
+                    farthest
+                }
+            })
+            .collect();
+        let mut probes = probe_grid([1, 2, 1], |index| [8.0, 1.0][index], true);
+        probes.origin = [0.0, -0.5, 0.0];
+        probes.reach = [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0];
+        let unseen = probe_coefficients(&probes, [0.0; 3], [0.0, 1.0, 0.0]).expect("inside")[0][0];
+        assert!((unseen - 1.7).abs() < 1e-4, "{unseen}");
+        probes.moments = Some(Arc::from(probe_moments(
+            &ways,
+            &[below, above].concat(),
+            farthest,
+        )));
+        let top = probe_coefficients(&probes, [0.0; 3], [0.0, 1.0, 0.0]).expect("inside")[0][0];
+        let underside =
+            probe_coefficients(&probes, [0.0; 3], [0.0, -1.0, 0.0]).expect("inside")[0][0];
+        assert!(top < 1.1, "the top {top}");
+        assert!(underside > 7.5, "the underside {underside}");
     }
 
     #[test]

@@ -4514,6 +4514,7 @@ fn grey_probes(
         bias: 0.1,
         reach: crate::host::gui::mesh::Probes::default_reach(origin, spacing, counts),
         relight: None,
+        moments: None,
     }
 }
 
@@ -4695,6 +4696,107 @@ fn a_thin_wall_between_a_bright_and_a_dark_probe_barely_lights_its_dark_side_on_
         );
         if (dark - dark_wanted).abs() > 2 || (bright - bright_wanted).abs() > 2 {
             failures.push(format!("{name}: dark {dark}, bright {bright}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ADR-861's thin wall's two probes (`below` half a metre under the floor's plane, `above` half a
+/// metre over it) with their distance moments (ADR-950): rays toward the plane meet it, the
+/// others are held to 2.6 m.
+fn walled_probes(below: f32, above: f32) -> crate::host::gui::mesh::Probes {
+    let count = 256usize;
+    let ways: Vec<[f32; 3]> = (0..count)
+        .map(|index| {
+            let y = 1.0 - 2.0 * (index as f32 + 0.5) / count as f32;
+            let ring = (1.0 - y * y).max(0.0).sqrt();
+            let turn = index as f32 * std::f32::consts::PI * (3.0 - 5.0f32.sqrt());
+            [ring * turn.cos(), y, ring * turn.sin()]
+        })
+        .collect();
+    let farthest = 2.6;
+    let distances: Vec<f32> = ways
+        .iter()
+        .map(|way| if way[1] > 0.0 { 0.5 / way[1] } else { farthest })
+        .chain(ways.iter().map(|way| {
+            if way[1] < 0.0 {
+                -0.5 / way[1]
+            } else {
+                farthest
+            }
+        }))
+        .collect();
+    crate::host::gui::mesh::Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
+        moments: Some(Arc::from(crate::host::gui::mesh::probe_moments(
+            &ways, &distances, farthest,
+        ))),
+        ..grey_probes([0.0, -0.5, 0.0], [1.0; 3], [1, 2, 1], |index| {
+            [below, above][index]
+        })
+    }
+}
+
+#[test]
+fn a_thin_wall_with_moments_lights_its_dark_side_by_its_own_probe_alone_on_the_gpu() {
+    // ADR-950: ADR-861's thin wall, a bright probe (8) under it and a dim one (1) over it, now
+    // with their distance moments. The top (the floor seen from above) takes the dim probe's
+    // light, under 1.1 times it, not the 1.7 distance and facing alone give it; and every pixel
+    // across the floor is `mesh::probe_coefficients`' (its `probe_visibility` the shader's
+    // `probe_visible_by`) within two levels
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let probes = walled_probes(8.0, 1.0);
+    let mut unseen = probes.clone();
+    unseen.moments = None;
+    let mut seen = ambient_floor(side, 1.0);
+    seen.probes = Some(probes.clone());
+    let mut without = ambient_floor(side, 1.0);
+    without.probes = Some(unseen.clone());
+    let up = [0.0, 1.0, 0.0];
+    let top =
+        crate::host::gui::mesh::probe_coefficients(&probes, [0.0; 3], up).expect("inside")[0][0];
+    assert!(top < 1.1, "the top takes {top}");
+    let (dim_wanted, leaked_wanted) = (probed_floor(&probes, 0.0), probed_floor(&unseen, 0.0));
+    let mut failures = Vec::new();
+    for (name, pictures) in
+        drawn_on_every_gpu(side, &[(1, &floor)], &[seen.clone(), without.clone()])
+    {
+        let across: Vec<i32> = (0..side)
+            .map(|column| grey_at(&pictures[0], side, column, 32))
+            .collect();
+        // (each at the point the pixel shows: row 32's z is not 0, and with moments the light
+        // there is not the same as along z 0)
+        let row_z = column_x(side, 32);
+        let wanted: Vec<i32> = (0..side)
+            .map(|column| {
+                let coefficients = crate::host::gui::mesh::probe_coefficients(
+                    &probes,
+                    [column_x(side, column), 0.0, row_z],
+                    up,
+                )
+                .expect("inside");
+                shown_grey(
+                    FLOOR_ALBEDO * crate::host::gui::mesh::sh_irradiance(&coefficients, up)[0],
+                )
+            })
+            .collect();
+        let off = across
+            .iter()
+            .zip(&wanted)
+            .map(|(drawn, wanted)| (drawn - wanted).abs())
+            .max()
+            .unwrap_or(0);
+        let leaked = grey_at(&pictures[1], side, 32, 32);
+        eprintln!(
+            "{name}: the top {} (wanted {dim_wanted}), without moments {leaked} (wanted {leaked_wanted}); across, off by at most {off}",
+            across[32]
+        );
+        if off > 2 || (leaked - leaked_wanted).abs() > 2 || across[32] >= leaked {
+            failures.push(format!(
+                "{name}: off by {off}, the top {} against {leaked} without moments",
+                across[32]
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -10462,6 +10564,7 @@ fn relit_here_in_turn(
     let mut relit = vec![0.0f32; probe_count * 27];
     for (relight, falling, frames) in turns {
         for _ in 0..*frames {
+            // (each patch's lookup weighed by the grid's moments as the card's is, ADR-950)
             let grid = crate::host::gui::mesh::Probes {
                 sh: Arc::from(relit.clone()),
                 relight: None,
@@ -10611,6 +10714,7 @@ fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the
     let settled = relit_here(&dark, &relight, &[colour], 400);
     let relit = Probes {
         relight: Some(Arc::new(relight)),
+        moments: None,
         ..dark.clone()
     };
     let lit_from_below = |probes: &Probes| {
@@ -10682,6 +10786,97 @@ fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn a_relit_grids_bounce_does_not_pass_a_thin_wall_its_moments_close_on_the_gpu() {
+    // ADR-950: ADR-861's thin wall (the floor's plane, seen from above), a probe half a metre
+    // under it and one over it, with their moments, the game's own grid dark. Under the wall a
+    // patch faces down into a light from below, seen by the probe under; over the wall a patch
+    // lies just above it facing up, seen by the probe over, lit by nothing but the grid. Relit on
+    // the card, the top patch's lookup weighs the probe under by its moments as the drawn light
+    // does, so the bounce does not pass the wall: the floor's top draws as every bounce worked
+    // out here with the moments in every lookup, within a level, and darker than the same
+    // relight with its patches' lookups blind to them
+    use crate::host::gui::mesh::{Probes, Relight};
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let dark = walled_probes(0.0, 0.0);
+    let colour = [40.0f32, 40.0, 40.0];
+    let relight = Relight {
+        patches: vec![
+            [0.0, -0.3, 0.0, 0.0, -1.0, 0.0, 0.6, 0.6, 0.6, 0.0, 0.0, 0.0],
+            [0.0, 0.05, 0.0, 0.0, 1.0, 0.0, 0.6, 0.6, 0.6, 0.0, 0.0, 0.0],
+        ]
+        .into(),
+        offsets: vec![0u32, 1, 2].into(),
+        entries: vec![
+            (0u32, basis_weights([0.0, 1.0, 0.0], 0.25)),
+            (1u32, basis_weights([0.0, -1.0, 0.0], 0.25)),
+        ]
+        .into(),
+    };
+    let falling = [colour, [0.0; 3]];
+    let settled = relit_here(&dark, &relight, &falling, 400);
+    // (the same bounces with every patch's lookup blind to the moments, the drawn light not)
+    let blind = Probes {
+        moments: dark.moments.clone(),
+        ..relit_here(
+            &Probes {
+                moments: None,
+                ..dark.clone()
+            },
+            &relight,
+            &falling,
+            400,
+        )
+    };
+    let relit = Probes {
+        relight: Some(Arc::new(relight)),
+        ..dark.clone()
+    };
+    let lit_from_below = |probes: &Probes| {
+        let mut scene = ambient_floor(side, 0.0);
+        scene.lights = vec![Light::directional([0.0, 1.0, 0.0], colour)];
+        scene.probes = Some(probes.clone());
+        scene
+    };
+    let (wanted_top, blind_top) = (probed_floor(&settled, 0.0), probed_floor(&blind, 0.0));
+    assert!(
+        blind_top - wanted_top >= 5,
+        "the wall's top: {wanted_top} with moments in every lookup, {blind_top} blind to them in the patches'"
+    );
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_after_frames_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[lit_from_below(&relit), lit_from_below(&settled)],
+        60,
+    ) {
+        let across = |picture: &[u8]| -> Vec<i32> {
+            (0..side)
+                .map(|column| grey_at(picture, side, column, 32))
+                .collect()
+        };
+        let (seen, wanted) = (across(&pictures[0]), across(&pictures[1]));
+        let off = seen
+            .iter()
+            .zip(&wanted)
+            .map(|(seen, wanted)| (seen - wanted).abs())
+            .max()
+            .unwrap_or(0);
+        eprintln!(
+            "{name}: relit {} worked out {} (blind {blind_top}); across, off by at most {off}",
+            seen[32], wanted[32]
+        );
+        if off > 1 {
+            failures.push(format!(
+                "{name}: off by {off}: the top {} against {}",
+                seen[32], wanted[32]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 // ADR-948: a relight works only when there is work. A patch lit from below settles (60 frames:
 // `relight_settle`'s at its albedo 0.6, after which nothing is relit), then the light is made
 // half as strong: the grid is relit again, the floor drawn as the bounces worked out here for the
@@ -10708,6 +10903,7 @@ fn a_light_changed_after_the_grid_settled_relights_it_on_the_gpu() {
     let settled_strong = relit_here(&dark, &relight, &[strong], 400);
     let relit = Probes {
         relight: Some(Arc::new(relight)),
+        moments: None,
         ..dark.clone()
     };
     let lit_from_below = |probes: &Probes, colour: [f32; 3]| {
@@ -10768,6 +10964,7 @@ fn a_relit_grid_goes_on_when_its_scene_is_drawn_at_another_size_on_the_gpu() {
     let settled = relit_here(&dark, &relight, &[colour], 400);
     let relit = Probes {
         relight: Some(Arc::new(relight)),
+        moments: None,
         ..dark.clone()
     };
     let drawn = |probes: &Probes, still: bool| {
@@ -10854,6 +11051,7 @@ fn a_new_bake_of_the_same_room_goes_on_from_the_bounces_the_card_has_on_the_gpu(
     };
     let relit = |relight: Relight| Probes {
         relight: Some(Arc::new(relight)),
+        moments: None,
         ..dark.clone()
     };
     let row = 32u32;
@@ -10940,6 +11138,7 @@ fn a_white_room_relit_on_the_card_settles_and_does_not_grow_on_the_gpu() {
     let early = relit_here(&dark, &relight, &[[0.0; 3]; 6], 10);
     let relit = Probes {
         relight: Some(Arc::new(relight)),
+        moments: None,
         ..dark.clone()
     };
     let lit = |probes: &Probes| {

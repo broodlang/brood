@@ -691,6 +691,19 @@ afterwards wins. Needs --features gui. Returns nil.
     (try (gui/path-trace [:scene 0 0 8 8 {}] nil) (catch e :refused))   ;=> :refused   ; no :camera, no scene"
   (%gui-path-trace scene assets opts))
 
+(defn probe-moments (ways distances farthest)
+  "A probe grid's distance moments, as a scene's `:probes :moments` takes them (ADR-950): `ways` the unit directions every probe cast its rays along ([x y z] each), `distances` each probe's rays along them in turn (metres to what each met: a vector or f32 bytes, `(count ways)` a probe), each held to `farthest` metres (a ray that met nothing too; DDGI holds them to 1.5 × a grid cell's diagonal). A probe whose distances are all below 0 stands inside a solid: it lights nothing. f32 bytes, 128 a probe: its 8 × 8 octahedral texels, y up, each the mean distance its rays that way travel and its mean square. With them a probe's light reaches only what it sees, not the far side of a thin wall.
+
+    (count (gui/probe-moments [[1 0 0] [-1 0 0]] [2.0 5.0] 4.0))   ;=> 512"
+  (%gui-probe-moments ways distances farthest))
+
+(defn probe-visibility (moments probe toward)
+  "How much probe `probe` (its index) of a grid whose `moments` are gui/probe-moments' counts at a point `toward` from it (the point less the probe's place), as the painter weighs each of the eight probes round a point (ADR-950): 1 where the point is no farther than its rays that way travel on the mean, less past that by Chebyshev's bound (cubed, at least 0.05), 0 for a probe inside a solid. A game's own lookup of its probes takes it too, so its bake and the painter agree.
+
+    (gui/probe-visibility (gui/probe-moments [[1 0 0] [-1 0 0]] [2.0 2.0] 4.0) 0 [1.0 0.0 0.0])   ;=> 1.0
+    (< (gui/probe-visibility (gui/probe-moments [[1 0 0] [-1 0 0]] [2.0 2.0] 4.0) 0 [3.0 0.0 0.0]) 0.06)   ;=> true"
+  (%gui-probe-visibility moments probe toward))
+
 (defn windows ()
   "The ids of the windows open in this runtime, oldest first — how a driver finds the window an app's loop opened, to gui/capture it. Empty without --features gui.
 
