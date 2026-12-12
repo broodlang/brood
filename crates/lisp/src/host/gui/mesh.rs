@@ -2255,6 +2255,84 @@ pub const MAX_RELIGHT_PATCHES: usize = 4096;
 /// shader's `RELIGHT_MOST_ALBEDO`.
 pub const RELIGHT_MOST_ALBEDO: f32 = 0.95;
 
+/// How far the bounced light must be from settled for a relight to work on (ADR-948): a
+/// thousandth of the brightest patch's light. A light moved so little that no patch's light
+/// leaving it changes by as much relights nothing; one moved more is relit until what is left of
+/// its change is under it.
+pub const RELIGHT_SETTLED: f32 = 1e-3;
+
+/// The light the scene's `lights` give each of `relight`'s patches before shadows, as the
+/// shader's `relight_direct` gives it unshadowed (ADR-948): what the host compares from frame to
+/// frame to learn whether the lights moved enough to change the bounce.
+pub fn relight_direct_unshadowed(relight: &Relight, lights: &[Light]) -> Vec<[f32; 3]> {
+    relight
+        .patches
+        .iter()
+        .map(|patch| {
+            let normal = [patch[3], patch[4], patch[5]];
+            let point = [
+                patch[0] + normal[0] * 0.02,
+                patch[1] + normal[1] * 0.02,
+                patch[2] + normal[2] * 0.02,
+            ];
+            lights.iter().fold([0.0f32; 3], |lit, light| {
+                let (to_light, amount) = match light.kind {
+                    LightKind::Directional => (
+                        normalize([
+                            -light.direction[0],
+                            -light.direction[1],
+                            -light.direction[2],
+                        ]),
+                        1.0,
+                    ),
+                    LightKind::Point | LightKind::Spot => {
+                        let toward = subtract(light.position, point);
+                        let to_light = normalize(toward);
+                        let mut amount = distance_falloff(dot(toward, toward).sqrt(), light.range);
+                        if light.kind == LightKind::Spot {
+                            let axis = normalize(light.direction);
+                            amount *= cone_falloff(-dot(to_light, axis), light.cone);
+                        }
+                        (to_light, amount)
+                    }
+                };
+                let facing = dot(normal, to_light);
+                if facing <= 0.0 || amount <= 0.0 {
+                    return lit;
+                }
+                let weight = amount * facing;
+                [
+                    lit[0] + light.color[0] * weight,
+                    lit[1] + light.color[1] * weight,
+                    lit[2] + light.color[2] * weight,
+                ]
+            })
+        })
+        .collect()
+}
+
+/// How much the light leaving `relight`'s patches changes when the light falling on them goes
+/// from `before` to `after` (each from [`relight_direct_unshadowed`]), as a share of the
+/// brightest patch's light leaving it: the largest change of any patch's albedo times its light,
+/// over the largest of any patch's own light plus its albedo times its light (ADR-948).
+pub fn relight_change(relight: &Relight, before: &[[f32; 3]], after: &[[f32; 3]]) -> f32 {
+    let mut largest_change = 0.0f32;
+    let mut brightest = 0.0f32;
+    for ((patch, before), after) in relight.patches.iter().zip(before).zip(after) {
+        for channel in 0..3 {
+            let albedo = patch[6 + channel].clamp(0.0, RELIGHT_MOST_ALBEDO);
+            largest_change = largest_change.max(albedo * (after[channel] - before[channel]).abs());
+            brightest = brightest
+                .max(patch[9 + channel].max(0.0) + albedo * after[channel].max(before[channel]));
+        }
+    }
+    if brightest > 0.0 {
+        largest_change / brightest
+    } else {
+        0.0
+    }
+}
+
 /// What a probe grid is relit from on the card (`:probes :relight`, ADR-948): the room's surfaces
 /// cut into patches, and what each probe's rays, cast once by the game, saw of them. Each frame
 /// the card lights every patch by the scene's lights as the colour pass lights a surface (its
@@ -5748,6 +5826,40 @@ mod tests {
         };
         assert!(curved(0.5));
         assert!(!curved(5.0));
+    }
+
+    // ADR-948: a room's key drifting a millimetre changes its patches' light by less than
+    // `RELIGHT_SETTLED`, so nothing is relit; moved 10 cm it changes it by more, and a relight
+    // follows. Patches: a wall 2 m off and a floor under the key, grey.
+    #[test]
+    fn a_key_moved_a_millimetre_relights_nothing_and_moved_ten_centimetres_relights() {
+        let relight = Relight {
+            patches: vec![
+                [2.0, 1.5, 0.0, -1.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0],
+            ]
+            .into(),
+            offsets: vec![0u32].into(),
+            entries: vec![].into(),
+        };
+        let key_at = |x: f32| vec![Light::point([x, 1.5, 0.0], [4.0, 4.0, 4.0], 0.0)];
+        let before = relight_direct_unshadowed(&relight, &key_at(0.0));
+        let millimetre = relight_change(
+            &relight,
+            &before,
+            &relight_direct_unshadowed(&relight, &key_at(0.001)),
+        );
+        let ten_centimetres = relight_change(
+            &relight,
+            &before,
+            &relight_direct_unshadowed(&relight, &key_at(0.1)),
+        );
+        assert!(
+            millimetre < RELIGHT_SETTLED && ten_centimetres > RELIGHT_SETTLED,
+            "a millimetre {millimetre}, ten centimetres {ten_centimetres}, settled under {RELIGHT_SETTLED}"
+        );
+        // the same lights: no change at all
+        assert_eq!(relight_change(&relight, &before, &before), 0.0);
     }
 
     #[test]

@@ -1328,10 +1328,52 @@ struct RelightBuffers {
     group: wgpu::BindGroup,
     patches: u32,
     probes: u32,
+    /// The scene's lights last looked at: while they are the same, nothing is worked out.
+    lights: Vec<crate::host::gui::mesh::Light>,
+    /// The patches' light from the lights before shadows (`mesh::relight_direct_unshadowed`) as
+    /// the grid was last relit by: the lights moved, the light now is compared with it, and only
+    /// a change past `mesh::RELIGHT_SETTLED` (`mesh::relight_change`) relights the grid.
+    direct: Vec<[f32; 3]>,
+    /// The slices of work left before the relit grid is settled (`relight_settle`): none, and
+    /// nothing is relit until the lights or the patches change enough to change the bounce.
+    left: u32,
+    /// The slice the next frame's work is (of `RELIGHT_SLICES`).
+    slice: u32,
+    /// This frame's work, decided where the scene's lights and grid are written: none, nothing
+    /// is drawn for the relight; with `Some(false)` the game's grid written again only takes the
+    /// relit grid added again; with `Some(true)` a slice of the patches and probes is relit too.
+    work: Option<bool>,
+}
+
+/// How many slices a relight's work is cut into (ADR-948): each frame relights one, a quarter of
+/// the patches' light and a quarter of the probes, so a frame pays a quarter of a whole bounce.
+pub(super) const RELIGHT_SLICES: u32 = 4;
+
+/// How many slices of work settle a relit grid after a change of `change` of its brightest
+/// patch's light (1 for a new bake: everything) (ADR-948): enough bounces that what is left of
+/// it is under `mesh::RELIGHT_SETTLED` at its brightest patch's albedo (each bounce gives back at
+/// most that much of the last), a sweep of every slice a bounce, and one sweep more.
+pub(super) fn relight_settle(relight: &crate::host::gui::mesh::Relight, change: f32) -> u32 {
+    let settled = crate::host::gui::mesh::RELIGHT_SETTLED;
+    let brightest = relight
+        .patches
+        .iter()
+        .flat_map(|patch| patch[6..9].iter().copied())
+        .fold(0.0f32, f32::max)
+        .clamp(0.0, crate::host::gui::mesh::RELIGHT_MOST_ALBEDO);
+    let bounces = if brightest <= 0.0 {
+        1.0
+    } else {
+        ((settled / change.max(settled)).ln() / brightest.ln())
+            .ceil()
+            .max(1.0)
+    };
+    (bounces as u32 + 1) * RELIGHT_SLICES
 }
 
 /// `relight_data`'s words for a grid of `probes` (ADR-948): eight of counts (the patches, the
-/// probes, where the offsets start, where the entries start, 1 when a next grid follows), nine
+/// probes, where the offsets start, where the entries start, 1 when a next grid follows, and the
+/// first patch and first probe of the frame's slice, written each frame it relights), nine
 /// f32s a patch, one more offset than probes, then ten words an entry (its patch, nine weights).
 pub(super) fn relight_words(
     relight: &crate::host::gui::mesh::Relight,
@@ -4642,6 +4684,12 @@ impl MeshGpu {
                                 words.iter().flat_map(|word| word.to_le_bytes()).collect();
                             queue.write_buffer(&kept.data, 0, &bytes);
                             kept.source = given.clone();
+                            kept.direct = crate::host::gui::mesh::relight_direct_unshadowed(
+                                given,
+                                &scene.lights,
+                            );
+                            kept.lights = scene.lights.clone();
+                            kept.left = relight_settle(given, 1.0);
                         }
                     }
                     let fits = target.probes.as_ref().is_some_and(|written| {
@@ -4713,6 +4761,14 @@ impl MeshGpu {
                                 group,
                                 patches: relight.patches.len() as u32,
                                 probes: probe_count,
+                                lights: scene.lights.clone(),
+                                direct: crate::host::gui::mesh::relight_direct_unshadowed(
+                                    relight,
+                                    &scene.lights,
+                                ),
+                                left: relight_settle(relight, 1.0),
+                                slice: 0,
+                                work: None,
                             }
                         });
                         target.probes = Some(ProbeBuffer {
@@ -4728,6 +4784,7 @@ impl MeshGpu {
                         });
                     }
                     if let Some(written) = target.probes.as_mut() {
+                        let mut rewritten = false;
                         let destination = written
                             .relight
                             .as_ref()
@@ -4739,6 +4796,7 @@ impl MeshGpu {
                         {
                             queue.write_buffer(destination, 0, &probe_bytes(&probes.sh));
                             written.values = Some(probes.sh.clone());
+                            rewritten = true;
                         }
                         match &probes.next {
                             Some(next)
@@ -4749,9 +4807,54 @@ impl MeshGpu {
                             {
                                 queue.write_buffer(destination, half, &probe_bytes(next));
                                 written.next_values = Some(next.clone());
+                                rewritten = true;
                             }
                             Some(_) => {}
                             None => written.next_values = None,
+                        }
+                        // (ADR-948: the relight works only when there is work. When the lights or
+                        // the patches change it relights a slice a frame until the grid is
+                        // settled; with nothing changed it draws nothing; the game's grid written
+                        // again only takes the relit grid added again)
+                        if let Some(relight) = written.relight.as_mut() {
+                            // (the lights moved: relit only if the patches' light changed by more
+                            // than a thousandth of the brightest's since the last relight, and
+                            // then for as many bounces as that change needs; a light that drifts
+                            // relights when its drift adds up to that)
+                            if relight.lights != scene.lights {
+                                let now = crate::host::gui::mesh::relight_direct_unshadowed(
+                                    &relight.source,
+                                    &scene.lights,
+                                );
+                                let change = crate::host::gui::mesh::relight_change(
+                                    &relight.source,
+                                    &relight.direct,
+                                    &now,
+                                );
+                                relight.lights = scene.lights.clone();
+                                if change > crate::host::gui::mesh::RELIGHT_SETTLED {
+                                    relight.direct = now;
+                                    relight.left =
+                                        relight.left.max(relight_settle(&relight.source, change));
+                                }
+                            }
+                            relight.work = if relight.left > 0 {
+                                relight.left -= 1;
+                                let slice = relight.slice;
+                                relight.slice = (slice + 1) % RELIGHT_SLICES;
+                                let first = [
+                                    slice * relight.patches.div_ceil(RELIGHT_SLICES),
+                                    slice * relight.probes.div_ceil(RELIGHT_SLICES),
+                                ];
+                                let bytes: Vec<u8> =
+                                    first.iter().flat_map(|word| word.to_le_bytes()).collect();
+                                queue.write_buffer(&relight.data, 20, &bytes);
+                                Some(true)
+                            } else if rewritten {
+                                Some(false)
+                            } else {
+                                None
+                            };
                         }
                     }
                 }
@@ -5788,11 +5891,10 @@ impl MeshGpu {
             // a probe grid relit (ADR-948), now that the shadow maps are drawn: the game's grid
             // copied out, the scene's lights' two bounces added to it in four passes, and the
             // result copied into what the colour pass reads (no pass reads and writes one buffer)
-            if let Some((written, relight)) = target
-                .probes
-                .as_ref()
-                .and_then(|written| Some((written, written.relight.as_ref()?)))
-            {
+            if let Some((written, relight, bounce)) = target.probes.as_ref().and_then(|written| {
+                let relight = written.relight.as_ref()?;
+                Some((written, relight, relight.work?))
+            }) {
                 encoder.copy_buffer_to_buffer(
                     &relight.base,
                     0,
@@ -5812,11 +5914,19 @@ impl MeshGpu {
                     });
                     pass.set_bind_group(0, &scene_group, &[scene_offset]);
                     pass.set_bind_group(1, &relight.group, &[]);
-                    for (pipeline, count) in self.relight_pipelines.iter().zip([
-                        relight.patches,
+                    // (a slice of the patches' light and of the probes, then every probe added: or,
+                    // the grid settled and the game's written again, the adding alone)
+                    let slices = [
+                        relight.patches.div_ceil(RELIGHT_SLICES),
+                        relight.probes.div_ceil(RELIGHT_SLICES),
                         relight.probes,
-                        relight.probes,
-                    ]) {
+                    ];
+                    for (stage, (pipeline, count)) in
+                        self.relight_pipelines.iter().zip(slices).enumerate()
+                    {
+                        if stage < 2 && !bounce {
+                            continue;
+                        }
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(count.div_ceil(64).max(1), 1, 1);
                     }
