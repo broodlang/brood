@@ -196,18 +196,36 @@ fn mtime_stamp(path: &str) -> String {
     }
 }
 
-/// The fingerprint contribution of one referenced global: its defining file's
-/// mtime (user global) or kind (prelude/builtin) or "U" (unbound), plus its
-/// declared-sig value hash (which can change independently, in another file).
+/// The fingerprint contribution of one referenced global: its definition's content digest
+/// (with its defining file, where the site is known), else its defining file's mtime, else
+/// "U" (unbound), plus its declared-sig value hash (which can change independently, in
+/// another file).
 fn fact_of_sym(heap: &Heap, sym: Symbol) -> String {
-    let base = match heap.def_site(sym) {
+    // The site is recorded under the name `def` bound, which inside a project is the ROOTED
+    // one (ADR-560): a script's `helper/reads` is defined as the project's rooted name, so a
+    // lookup by the name the code writes found no site. And a definition with no site at all
+    // (one made by an eval, or a load that recorded none) is still a definition whose content
+    // the checker reads. Both fell back to the bare kind `F`, which no body edit moves: a file
+    // outside the source paths (`nest check tools/x.blsp`) that called a project function
+    // replayed its old verdict after that function's body changed what it returns, a stale
+    // warning or a stale clean alike (KI-421, 2026-12-12, womanblend's tools/clip-read.blsp).
+    let site = heap.def_site(sym).or_else(|| {
+        let rooted = heap
+            .root_qualified_ref(sym)
+            .unwrap_or_else(|| crate::eval::macros::resolve_reference(heap, sym));
+        if rooted == sym {
+            None
+        } else {
+            heap.def_site(rooted)
+        }
+    });
+    let base = match (site, definition_digest(heap, sym)) {
         // The DEFINITION's content where it can be read (ADR-485), the defining file's
         // mtime where it cannot.
-        Some(loc) => match definition_digest(heap, sym) {
-            Some(digest) => format!("D{}#{digest:016x}", loc.file),
-            None => format!("D{}@{}", loc.file, mtime_stamp(&loc.file)),
-        },
-        None => match heap.env_get(heap.global(), sym) {
+        (Some(loc), Some(digest)) => format!("D{}#{digest:016x}", loc.file),
+        (Some(loc), None) => format!("D{}@{}", loc.file, mtime_stamp(&loc.file)),
+        (None, Some(digest)) => format!("B#{digest:016x}"),
+        (None, None) => match heap.env_get(heap.global(), sym) {
             Some(Value::Native(_)) => "N".to_string(),
             Some(Value::Fn(_)) => "F".to_string(),
             Some(Value::Macro(_)) => "M".to_string(),
