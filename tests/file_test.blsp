@@ -127,6 +127,28 @@
       (is (string? (get sf :owner)))
       (is (string? (get sf :group)))
       (assert= (file/stat (path/join d "nope.txt")) nil)))
+  (test "file-stat's :ino says whether a file was written into or replaced; :mtime-ns is :mtime finer"
+    (let (d (ftmp)
+          f (path/join d "kept.txt")
+          other (path/join d "new.txt")
+          _ (file/spit f "one")
+          before (file/stat f)
+          _ (file/spit f "two, longer")
+          written (file/stat f)
+          _ (file/spit other "three")
+          _ (file/rename other f)
+          replaced (file/stat f))
+      (is (number? (get before :ino)))
+      (is (number? (get before :dev)))
+      ; written into: the same file
+      (assert= (get written :ino) (get before :ino))
+      (assert= (get written :dev) (get before :dev))
+      ; replaced by a rename: another file at the same path
+      (refute (= (get replaced :ino) (get before :ino)))
+      (file/set-mtime f 1700000000123)
+      (let (set (file/stat f))
+        (assert= (get set :mtime) 1700000000123)
+        (assert= (get set :mtime-ns) 1700000000123000000))))
   ; no-op when already gone
   (test "delete-file removes a file and is idempotent"
     (let (p (path/join (ftmp) "d.txt"))
