@@ -1856,6 +1856,7 @@ impl Heap {
             self.runtime
                 .declared_sigs_version
                 .fetch_add(1, Ordering::Release);
+            unindex_sig_owner(&self.runtime, sym);
         }
         let removed = if self.in_journalled_load() {
             if matches!(self.staged_lookup(sym), Some(None)) {
@@ -2255,7 +2256,8 @@ impl Heap {
         // a handle stored here against a generation that flipped in between would re-pin
         // a draining generation — ADR-091 Stage 5). See `promote_rehome_publish`.
         self.promote_rehome_publish(type_value, |h, shared| {
-            h.runtime
+            let replaced = h
+                .runtime
                 .declared_sigs
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2263,7 +2265,39 @@ impl Heap {
             h.runtime
                 .declared_sigs_version
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
+            if replaced.is_none() {
+                index_sig_owner(&h.runtime, sym);
+            }
         });
+    }
+
+    /// The declared names module `owner` owns (`owner/name`, the name holding no further
+    /// `/`), or with `None` the root names (no `/` at all), from both stores: what a module's
+    /// contract sweep offers to the policy (`builtins::contracts::sweep`). Read from the
+    /// owner index, so a sweep costs the module's own declarations, not every declaration in
+    /// the runtime.
+    pub fn declared_sig_names_of(&self, owner: Option<&str>) -> Vec<Symbol> {
+        let key = owner.unwrap_or("");
+        let prelude = self.runtime.prelude_sig_owners.get_or_init(|| {
+            let mut grouped: HashMap<Box<str>, Vec<Symbol>> = HashMap::new();
+            for name in self.prelude.declared_sigs.keys() {
+                if let Some(module) = sig_owner_key(&crate::core::value::symbol_name(*name)) {
+                    grouped.entry(module.into()).or_default().push(*name);
+                }
+            }
+            grouped
+        });
+        let mut names: Vec<Symbol> = prelude.get(key).cloned().unwrap_or_default();
+        if let Some(own) = self
+            .runtime
+            .declared_sig_owners
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+        {
+            names.extend(own.iter().copied());
+        }
+        names
     }
 
     /// The qualified key of the ONE alias (`deftype`) whose name ends in `/name` — the
@@ -2683,6 +2717,43 @@ impl Heap {
                 Some(p) => cur = p,
                 None => return cur, // the prelude builder's local root
             }
+        }
+    }
+}
+
+/// The owner index key of a declared name: the module part (before the last `/`), `""` for a
+/// root name with no `/`, and `None` for a name the sweep never offers (`/` itself, whose
+/// slash leads). The same partition `builtins::contracts`' sweep made by spelling.
+fn sig_owner_key(text: &str) -> Option<&str> {
+    match text.rfind('/') {
+        None => Some(""),
+        Some(0) => None,
+        Some(slash) => Some(&text[..slash]),
+    }
+}
+
+fn index_sig_owner(runtime: &RuntimeCode, sym: Symbol) {
+    let text = crate::core::value::symbol_name(sym);
+    if let Some(module) = sig_owner_key(&text) {
+        runtime
+            .declared_sig_owners
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(module.into())
+            .or_default()
+            .push(sym);
+    }
+}
+
+fn unindex_sig_owner(runtime: &RuntimeCode, sym: Symbol) {
+    let text = crate::core::value::symbol_name(sym);
+    if let Some(module) = sig_owner_key(&text) {
+        let mut owners = runtime
+            .declared_sig_owners
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(names) = owners.get_mut(module) {
+            names.retain(|name| *name != sym);
         }
     }
 }
