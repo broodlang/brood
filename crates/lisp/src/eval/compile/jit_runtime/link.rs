@@ -309,7 +309,26 @@ pub(crate) fn debug_check_fast_link_mirror(
     let Some(mirror_epoch) = heap.vm_fast_link_epoch(site) else {
         return; // cleared meanwhile: nothing to compare against
     };
-    let auth = heap.vm_fast_link_authoritative(site, head, argc as u32, mirror_epoch);
+    // The arm is SHARED, and a peer worker can demote it and re-install code in it while this
+    // check runs (`compile_epoch` first, then the code over `QUEUED`). Read once, judge a
+    // refusal by the tolerance clause, and only then read again: a re-install that lands
+    // before the tolerance clause sees the code installed is seen by the second read, which
+    // links and is held to the same rules as a first read. Judged in the other order, the
+    // clause saw the re-installed code at the mirror's epoch beside a refusal read before it
+    // and fired with nothing wrong: KI-395's third sighting (CI, 2026-12-12), whose
+    // refusal, read last, said "no rule refuses it now".
+    let first = heap.vm_fast_link_authoritative(site, head, argc as u32, mirror_epoch);
+    let tolerated = first.is_none()
+        && (heap
+            .vm_call_ic_entry_epoch(site)
+            .is_none_or(|e| e != mirror_epoch)
+            || heap.vm_call_ic_entry_native_installed(site) != Some(true)
+            || heap.global_epoch() != mirror_epoch);
+    let auth = match first {
+        Some(link) => Some(link),
+        None if tolerated => None,
+        None => heap.vm_fast_link_authoritative(site, head, argc as u32, mirror_epoch),
+    };
     match auth {
         // The env and the callee's IC cursors must agree outright. The `(code, nslots)` pair
         // may instead be an EARLIER snapshot the arm was published with: a shared arm's
@@ -340,10 +359,7 @@ pub(crate) fn debug_check_fast_link_mirror(
         // still right moves the stamp to the live epoch (KI-303), so the epoch has moved
         // since the IR's raw load — the same race as above, seen through the callee.
         None => debug_assert!(
-            heap.vm_call_ic_entry_epoch(site)
-                .is_none_or(|e| e != mirror_epoch)
-                || heap.vm_call_ic_entry_native_installed(site) != Some(true)
-                || heap.global_epoch() != mirror_epoch,
+            tolerated,
             "fast-link mirror at epoch {mirror_epoch} (site {site}, head {head} `{}`) has an entry \
              at the same epoch that does not fast-link: mirror=(code={code:#x}, nslots={nslots}) — \
              a mirror published for an entry the authoritative rules refuse; refused because {} \
