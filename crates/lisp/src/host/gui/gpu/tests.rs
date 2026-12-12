@@ -1038,16 +1038,17 @@ fn the_mesh_shader_without_the_shadow_ranges_slot_validates() {
     validate_wgsl(SHADOW_RANGE_SRC, wgpu::naga::valid::Capabilities::default());
 }
 
-/// ADR-888: with early depth tests, each fibre entry of `FIBRE_EARLY_ENTRIES` is tagged once and
-/// the source still validates (with the capability); nothing else changes.
+/// ADR-888, ADR-947: with early depth tests, each fibre entry of `FIBRE_EARLY_ENTRIES` and each
+/// never-discarding entry of `SURE_EARLY_ENTRIES` is tagged once and the source still validates
+/// (with the capability); nothing else changes.
 #[test]
 fn the_mesh_shader_tests_the_fibres_depth_first_where_the_device_can() {
     let early = mesh_source(true, true, true);
     assert_eq!(
         early.matches("@early_depth_test(force)").count(),
-        FIBRE_EARLY_ENTRIES.len()
+        FIBRE_EARLY_ENTRIES.len() + SURE_EARLY_ENTRIES.len()
     );
-    for entry in FIBRE_EARLY_ENTRIES {
+    for entry in FIBRE_EARLY_ENTRIES.iter().chain(&SURE_EARLY_ENTRIES) {
         assert!(
             early.contains(&format!("@fragment @early_depth_test(force)\nfn {entry}(")),
             "{entry}"

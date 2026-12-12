@@ -6097,6 +6097,169 @@ fn moving_card_frames(side: u32, start: f32, step: f32, pan: f32, temporal: bool
         .collect()
 }
 
+// ADR-884, ADR-901 (its 2026-12-12 addendum): `:fibres` hair over a lit grey floor, dense and
+// sparse, moving 4 px a frame or drifting a sixth of a pixel, resolved over time at ¾ and ½ size,
+// leaves at most 4 levels of its orange on the floor behind it, against the floor drawn without
+// `:temporal`. The history keeps the hair's distance where hair covers the pixel, so the floor it
+// uncovers is a disocclusion. This guards the kept distance; it does not reproduce the treadmill's
+// dot lattice (without the change it reads 6 at most): the addendum says why the change rests on
+// the treadmill's frames.
+#[test]
+fn moving_hair_resolved_over_time_leaves_no_dots_behind_it_on_the_gpu() {
+    let side = 128u32;
+    // (a block of `count` strands across a metre, each `width` wide: dense, covering every
+    // pixel, and sparse, a few strands under a pixel wide, as her hair's edge is)
+    let block_of = |count: usize| {
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uvs = Vec::new();
+        let mut indices: Vec<u16> = Vec::new();
+        for strand in 0..count {
+            let first = (strand * 4) as u16;
+            let x = strand as f32 / count as f32;
+            positions.extend_from_slice(&[x, 3.0, -1.5, x, 3.0, -1.5, x, 3.0, 1.5, x, 3.0, 1.5]);
+            normals
+                .extend_from_slice(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+            uvs.extend_from_slice(&[-1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0]);
+            indices.extend_from_slice(&[
+                first,
+                first + 1,
+                first + 2,
+                first + 1,
+                first + 3,
+                first + 2,
+            ]);
+        }
+        Arc::new(
+            Mesh::from_parts(MeshParts {
+                positions: bytes_of(&positions),
+                normals: bytes_of(&normals),
+                uvs: bytes_of(&uvs),
+                indices: indices
+                    .iter()
+                    .flat_map(|index| index.to_le_bytes())
+                    .collect(),
+                ..MeshParts::default()
+            })
+            .expect("a block of strands"),
+        )
+    };
+    let floor = Arc::new(square(0.0, 20.0));
+    // (seen in perspective from 10 m up, the hair 3 m over the floor: its distance, 7 m, and the
+    // floor's, 10, tell apart; a view from above without perspective gives every surface the same)
+    let frame = |index: usize, temporal: bool, scale: f32, width: f32, step: f32| {
+        let mut scene = from_above(side);
+        scene.eye = [0.0, 10.0, 0.0];
+        scene.view_proj = crate::host::gui::mesh::perspective_view(
+            scene.eye,
+            [0.0, -0.995, -0.0998],
+            0.577,
+            0.1,
+            100.0,
+        );
+        scene.temporal = temporal;
+        scene.temporal_scale = scale;
+        scene.lights = vec![Light::directional([-0.5, -1.0, 0.3], [2.0, 2.0, 2.0])];
+        let strands = Material {
+            surface: Surface::Strands,
+            fibres: true,
+            double_sided: true,
+            strand_width: [width, width],
+            roughness: 0.6,
+            specular: 0.0,
+            color: [1.0, 0.45, 0.1, 1.0],
+            cast_shadow: false,
+            ..Material::default()
+        };
+        // (the block moving `step` a frame to the right, its left edge at 0.75 on the last frame)
+        let mut moving = flat_draw(2, strands, 0.0);
+        moving.model[12] = 0.75 - step * (TEMPORAL_FRAMES - 1 - index) as f32;
+        scene.draws = vec![
+            flat_draw(
+                1,
+                Material {
+                    color: [0.3, 0.3, 0.3, 1.0],
+                    specular: 0.0,
+                    double_sided: true,
+                    ..Material::default()
+                },
+                0.0,
+            ),
+            moving,
+        ];
+        scene
+    };
+    let mut failures = Vec::new();
+    for (what, count, width, step) in [
+        ("dense, fast", 256usize, 0.02f32, 0.25f32),
+        ("sparse, fast", 24, 0.01, 0.25),
+        ("sparse, drifting", 24, 0.01, 0.01),
+        ("dense, drifting", 256, 0.02, 0.01),
+    ] {
+        let block = block_of(count);
+        for scale in [0.75f32, 0.5] {
+            let mut scenes: Vec<Scene> = (0..TEMPORAL_FRAMES)
+                .map(|index| frame(index, true, scale, width, step))
+                .collect();
+            scenes.push(frame(TEMPORAL_FRAMES - 1, false, 1.0, width, step));
+            // (where the block is on its last frame, drawn dense and alone: the rows and the
+            // left edge it spans, whatever its strands' count)
+            scenes.push(Scene {
+                draws: frame(TEMPORAL_FRAMES - 1, false, 1.0, 0.02, step).draws,
+                ..frame(TEMPORAL_FRAMES - 1, false, 1.0, 0.02, step)
+            });
+            let dense = block_of(256);
+            for (name, pictures) in
+                drawn_on_every_gpu(side, &[(1, &floor), (2, &block), (3, &dense)], &{
+                    let mut all = scenes.clone();
+                    let last = all.len() - 1;
+                    all[last].draws[1].mesh = 3;
+                    all
+                })
+            {
+                let (resolved, plain, place) = (
+                    &pictures[TEMPORAL_FRAMES - 1],
+                    &pictures[TEMPORAL_FRAMES],
+                    &pictures[TEMPORAL_FRAMES + 1],
+                );
+                // the orange a pixel shows: its red over its green (the floor grey, 0)
+                let tint = |picture: &[u8], x: usize, y: usize| {
+                    let at = (y * side as usize + x) * 3;
+                    i32::from(picture[at]) - i32::from(picture[at + 1])
+                };
+                let row = side as usize / 2;
+                let Some(left) = (0..side as usize).find(|&x| tint(place, x, row) > 20) else {
+                    failures.push(format!("{name}: {what} at scale {scale}, no hair drawn"));
+                    continue;
+                };
+                let spanned: Vec<usize> = (0..side as usize)
+                    .filter(|&y| tint(place, left + 4, y) > 20)
+                    .collect();
+                // behind it, 3 … 24 px past its trailing edge, over the rows it spans: the
+                // tint the history left against the floor's as drawn alone
+                let mut worst = 0;
+                for &y in &spanned {
+                    for offset in 2..=24usize {
+                        let Some(x) = left.checked_sub(offset) else {
+                            continue;
+                        };
+                        worst = worst.max(tint(resolved, x, y) - tint(plain, x, y));
+                    }
+                }
+                eprintln!(
+                    "{name}: {what} at scale {scale}, behind the hair at most {worst} of orange on the floor"
+                );
+                if worst > 4 {
+                    failures.push(format!(
+                        "{name}: {what} at scale {scale}, {worst} of orange left behind the hair"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 // ADR-884: a striped card moving 4 px a frame, and a still one under a camera panning 3 px a
 // frame, leave no ghost with `:temporal`: where the card was a few frames before is the
 // background again, and across the card its gaps stay black (2 at most on two GPUs) and its

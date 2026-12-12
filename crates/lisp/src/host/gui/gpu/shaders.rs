@@ -941,7 +941,8 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 /// storage buffer a stage the shadow maps' ranges are (`range_slot`, ADR-929,
 /// `scenes::MESH_STORAGE_BUFFERS`): without it every soft shadow is filtered whole. Where the
 /// device has `SHADER_EARLY_DEPTH_TEST` (`early_depth`), the fibres' layer and front passes test
-/// depth before their fragments run (ADR-888).
+/// depth before their fragments run (ADR-888), and so do the opaque draws that never discard
+/// (ADR-947).
 pub(super) fn mesh_source(
     flush_slot: bool,
     range_slot: bool,
@@ -962,7 +963,7 @@ pub(super) fn mesh_source(
             .replace(SHADOW_RANGE_READ, "return vec2<f32>(-1.0, 0.0);");
     }
     if early_depth {
-        for entry in FIBRE_EARLY_ENTRIES {
+        for entry in FIBRE_EARLY_ENTRIES.iter().chain(&SURE_EARLY_ENTRIES) {
             source = source.replace(
                 &format!("@fragment\nfn {entry}("),
                 &format!("@fragment @early_depth_test(force)\nfn {entry}("),
@@ -979,6 +980,15 @@ pub(super) fn mesh_source(
 /// only for the depth test to drop it after.
 pub(super) const FIBRE_EARLY_ENTRIES: [&str; 3] =
     ["fs_fibre_layers", "fs_fibre_front", "fs_fibre_front_moving"];
+/// The colour pass's entries for an opaque draw that never discards (ADR-947), which
+/// `mesh_source` has test depth first: the card then drops what lies behind what is drawn before
+/// it is shaded, as `fs_mesh`, holding a `discard` for the cut-out and hair surfaces, kept it from.
+pub(super) const SURE_EARLY_ENTRIES: [&str; 4] = [
+    "fs_mesh_sure",
+    "fs_mesh_sure_scattered",
+    "fs_mesh_sure_moving",
+    "fs_mesh_sure_scattered_moving",
+];
 /// The flush map's binding and its one read in `MESH_SRC`: what `mesh_source` leaves out.
 pub(super) const FLUSH_BINDING: &str = "@group(3) @binding(17) var flush_map: texture_2d<f32>;\n";
 pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampler, at, 0.0)";
@@ -6171,6 +6181,33 @@ fn fs_mesh_scattered_moving(fragment: VertexOut, @builtin(front_facing) front: b
     return ScatteredMovingFragment(drawn.color, drawn.scattering, motion(fragment), drawn.albedo, drawn.mask);
 }
 
+// ADR-947: the same four for an opaque draw that never discards (`:skin`, `:standard`): no
+// `discard` is reached in `mesh_fragment` for those, so `mesh_source` has these test depth before
+// they run (`SURE_EARLY_ENTRIES`). `fs_mesh` holding a `discard` at all let the card test and
+// write depth only after the fragment ran: where her skin lies over her skin, her arm over her
+// side, both were shaded whole and the farther dropped after
+@fragment
+fn fs_mesh_sure(fragment: VertexOut, @builtin(front_facing) front: bool) -> MeshFragment {
+    return mesh_fragment(fragment, front);
+}
+
+@fragment
+fn fs_mesh_sure_scattered(fragment: VertexOut, @builtin(front_facing) front: bool) -> ScatteredFragment {
+    return scattered_fragment(fragment, front);
+}
+
+@fragment
+fn fs_mesh_sure_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> MovingFragment {
+    let drawn = mesh_fragment(fragment, front);
+    return MovingFragment(drawn.color, motion(fragment), drawn.mask);
+}
+
+@fragment
+fn fs_mesh_sure_scattered_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> ScatteredMovingFragment {
+    let drawn = scattered_fragment(fragment, front);
+    return ScatteredMovingFragment(drawn.color, drawn.scattering, motion(fragment), drawn.albedo, drawn.mask);
+}
+
 // ADR-893: the scene's `:environment` drawn where nothing of the scene is (its `:background`), by
 // a pass of its own before the colour pass, in place of that pass's clear: one triangle over the
 // picture, each corner the points the camera, jittered as `view_proj` is, sees there at two depths
@@ -6600,8 +6637,10 @@ fn fs_fibre_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @l
 }
 
 // ADR-884: the fibres' front pass in a scene with `:temporal`: beside the colour sum, each
-// fragment's motion weighed as its colour is, and that weight (`temporal.rs` divides them out:
-// the motion of the hair a pixel shows, its nearer strands counting more)
+// fragment's motion weighed as its colour is, that weight, and its distance weighed the same
+// (`temporal.rs` divides them out: the motion and the distance of the hair a pixel shows, its
+// nearer strands counting more; the distance is what the history keeps where hair covers the
+// pixel, so the background it uncovers is not taken for having been there)
 struct FibreMoving {
     @location(0) color: vec4<f32>,
     @location(1) motion: vec4<f32>,
@@ -6611,7 +6650,7 @@ struct FibreMoving {
 fn fs_fibre_front_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> FibreMoving {
     let added = fibre_front(fragment, front);
     let moved = motion(fragment);
-    return FibreMoving(added, vec4<f32>(moved.xy * added.a, added.a, 0.0));
+    return FibreMoving(added, vec4<f32>(moved.xy * added.a, added.a, moved.w * added.a));
 }
 
 // `fs_fibre_front`'s work, for it and `fs_fibre_front_moving`
