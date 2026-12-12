@@ -4685,3 +4685,30 @@ to FNV-1a as they are produced, which gives the same stamp: bedit's batch 192 �
 is left, ~55% is rendering the 58 750 distinct facts (`fact_of_sym`) and the rest is walking 363 000
 references. Guard `a_streamed_hash_is_the_hash_of_the_concatenation` (deps.rs) goes red with
 the stream's multiplier changed.
+
+### 2026-12-12 — an edit reloads the project (Finding 5); the image rewrite after an edit 185 → ~110 ms
+
+**Finding 5 (`large-project-scaling.md`, queue item 8, needs a decision).** A check after a
+comment edit to bedit's `codefold` reloaded 305 of 312 modules (`ensure-loaded` 1.25 s of
+2.5 s). ADR-419 counts every module prefix in a file's text, transitively. Under that rule an
+edit to 263 of bedit's 312 modules reloads 251 or more, while requires alone give a mean of 14.
+A read-only audit found sections carry no compiled state (closures are body forms, recompiled
+per process), but they do freeze name resolution, macro expansions, sig type scoping and
+values captured by load-time calls. So a narrower rule has two kinds of edge, interface and
+value; the doc has both designs. New `BROOD_IMAGE_TRACE` lines name the partial rebuild's
+changed, edited, pinned and invalid sets (`[image] partial:`), and time `write-image`'s walks
+(`[image-write-walks]`).
+
+**The rewrite after a true leaf edit.** Of its ~180 ms, 6 ms was encoding and writing:
+- `registrations-by-module` took 62 ms over 8 000 entries because `%add-reg` appended with
+  `append`, copying a module's vector per entry (`keymaps` owns 712). `conj` (ADR-511's append
+  buffer) brings it to ~23 ms.
+- `%image-write` rescanned every baked-in std module for the footer's signature index on
+  every write (~45 ms). A write that copies sections now takes the index stored in the image it
+  copies from. A copy is only made by the partial rebuild, which requires an unchanged build,
+  and the index depends only on the build's baked-in sources. 54–65 → 15–18 ms. Guard
+  `image_section_sigs::a_write_that_copies_a_section_keeps_the_signature_index_it_copied_from`,
+  red with an empty index written on the copy path.
+
+Left: grouping globals into sections (~15 ms) and the KI-357 credits walk (~21 ms). Both are
+O(project) and want the kept modules' answers carried from the previous record (Finding 4).

@@ -52,7 +52,11 @@ claims it by prefix."
 
 (defn- %add-reg (acc m triple)
   "`triple` (`[registry-symbol key-path value]`) appended to module `m`'s entries."
-  (%map-assoc acc m (append (or (%map-get acc m nil) []) [triple])))
+  ;; `conj`, not `append`: a vector `conj`ed onto shares its element buffer (ADR-511), so
+  ;; each add is amortised O(1). `append` copied the module's vector every time, quadratic
+  ;; in a module's entries: bedit's `keymaps` owns 712, and the walk took 63 ms of every
+  ;; project image write (large-project-scaling.md, Finding 4).
+  (%map-assoc acc m (conj (or (%map-get acc m nil) []) triple)))
 
 (defn- %add-member-regs (acc reg)
   "`acc` with each member of list registry `reg` added under the module whose load added it,

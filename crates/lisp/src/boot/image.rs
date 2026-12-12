@@ -477,8 +477,8 @@ pub(crate) fn image_write(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
     // Table handles seen anywhere in this write, so an aliased pair is caught across
     // sections and not just within one (see `encode_section`).
     let mut tables_seen: std::collections::HashMap<u64, String> = std::collections::HashMap::new();
-    // The macro names the image now at `path` indexes, read once if a section is copied.
-    let mut old_footer_macros: Option<Vec<String>> = None;
+    // The footer of the image now at `path`, read once if a section is copied.
+    let mut copied_footer: Option<OldFooter> = None;
     // Every named section of this write, copied ones included: the modules whose sigs and
     // uses the root section leaves to them (see `encode_section`).
     let mut named_sections: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -514,9 +514,10 @@ pub(crate) fn image_write(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
                     "%image-write: cannot read section {name} from {path}"
                 ))
             })?;
-            let old_macros = old_footer_macros.get_or_insert_with(|| footer_macro_names(&file));
+            let footer = copied_footer.get_or_insert_with(|| old_footer(&file));
             macro_names.extend(
-                old_macros
+                footer
+                    .macro_names
                     .iter()
                     .filter(|m| m.rsplit_once('/').is_some_and(|(module, _)| module == name))
                     .cloned(),
@@ -583,17 +584,28 @@ pub(crate) fn image_write(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
     // runs on the same embedded sources, so what an imaged process reads from this footer is
     // byte for byte what an un-imaged one computes (the artifact matrix requires it). Kept
     // as text: no heap work at open, a form only when a check first asks.
-    let sig_entries: Vec<(String, String, u32, u32)> =
-        crate::types::check::std_signature_index(heap)
-            .into_iter()
-            .map(|e| (e.name, e.text, e.min, e.max))
-            .collect();
-    put_u32(&mut body, sig_entries.len() as u32);
-    for (name, text, min, max) in &sig_entries {
-        put_str(&mut body, name);
-        put_str(&mut body, text);
-        put_u32(&mut body, *min);
-        put_u32(&mut body, *max);
+    //
+    // A write that copies sections from the image at `path` takes that image's index as it is
+    // stored. A copy is only ever made by the partial rebuild (ADR-419), which runs only when
+    // the build is unchanged, and the index depends on nothing but the sources baked into the
+    // build. Scanning them again re-read every embedded std module on every edit: bedit's
+    // image rewrite after a one-line edit spent most of its `%image-write` time here.
+    match copied_footer.and_then(|footer| footer.sig_index) {
+        Some(stored) => body.extend_from_slice(&stored),
+        None => {
+            let sig_entries: Vec<(String, String, u32, u32)> =
+                crate::types::check::std_signature_index(heap)
+                    .into_iter()
+                    .map(|e| (e.name, e.text, e.min, e.max))
+                    .collect();
+            put_u32(&mut body, sig_entries.len() as u32);
+            for (name, text, min, max) in &sig_entries {
+                put_str(&mut body, name);
+                put_str(&mut body, text);
+                put_u32(&mut body, *min);
+                put_u32(&mut body, *max);
+            }
+        }
     }
     put_u64(&mut body, directory_offset);
 
@@ -747,11 +759,18 @@ fn copy_spec(heap: &Heap, v: Value) -> Option<(u64, u32)> {
     }
 }
 
-/// The macro names an image's footer indexes (v6) — the list after the directory and the
-/// `defdyn` marks. Empty when the footer cannot be read: a copied section then simply goes
-/// unindexed as a macro holder, which costs its callers an eager load, never a wrong answer.
-fn footer_macro_names(file: &ImageFile) -> Vec<String> {
-    let read = || -> Option<Vec<String>> {
+/// What a section copy takes from the footer of the image now on disk: its macro names (v6)
+/// and its signature index exactly as stored (v7, the bytes after the macro names). Empty
+/// when the footer cannot be read: a copied section then simply goes unindexed as a macro
+/// holder, which costs its callers an eager load, never a wrong answer, and the write scans
+/// the signature index again.
+struct OldFooter {
+    macro_names: Vec<String>,
+    sig_index: Option<Vec<u8>>,
+}
+
+fn old_footer(file: &ImageFile) -> OldFooter {
+    let read = || -> Option<(Vec<String>, Vec<u8>)> {
         let size = file.size()?;
         let foot = read_at(file, size.checked_sub(8)?, 8)?;
         let directory_offset = u64::from_le_bytes(foot.try_into().ok()?);
@@ -772,9 +791,22 @@ fn footer_macro_names(file: &ImageFile) -> Vec<String> {
             get_str(&mut r)?;
         }
         let macros = get_u32(&mut r)?;
-        (0..macros).map(|_| get_str(&mut r)).collect()
+        let names = (0..macros)
+            .map(|_| get_str(&mut r))
+            .collect::<Option<Vec<String>>>()?;
+        let position = r.position() as usize;
+        Some((names, r.into_inner().split_off(position)))
     };
-    read().unwrap_or_default()
+    match read() {
+        Some((macro_names, sig_index)) => OldFooter {
+            macro_names,
+            sig_index: (!sig_index.is_empty()).then_some(sig_index),
+        },
+        None => OldFooter {
+            macro_names: Vec::new(),
+            sig_index: None,
+        },
+    }
 }
 
 /// Read `len` bytes at `off` from an open image handle without reading the rest of the file.

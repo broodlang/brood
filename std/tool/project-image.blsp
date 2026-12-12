@@ -441,6 +441,10 @@ permanent rather than transient.
         (map (sort (keys kept))
           (fn (k) (let ([off len] (get kept k)) [k [:copy off len]])))))))
 
+;; Milliseconds between two `os/now-ns` readings, for the `BROOD_IMAGE_TRACE` lines.
+(defn- image-elapsed-ms (from:int to:int -> int)
+  (math/quot (- to from) 1000000))
+
 (defn write-image (root:string before:any &optional reloaded:any kept:any -> any)
   "Snapshot the bindings this project load produced into `root`'s image, grouped into
 per-module sections. `before` is the `(reflect/global-names)` list captured *before* the sources
@@ -462,14 +466,43 @@ the record the next partial rebuild reads.
     ;; Before the fingerprint below, which reads this list back.
     (file/spit (slot-file root ".includes")
       (string/join (%included-files) "\n"))
-    (let (fp (project-image-fingerprint root)
+    (let (t0 (os/now-ns)
+          fp (project-image-fingerprint root)
+          t1 (os/now-ns)
           previous (if reloaded (read-modules-record root) nil)
+          t2 (os/now-ns)
           regs (stdimage/registrations-by-module)
+          t3 (os/now-ns)
+          sections-at (table/new)
           n (%isolate (fn ()
                         (image-prune-foreign-registrations regs)
-                        (%image-write (image-path root) (project-partial-sections before kept) fp))))
-      (write-modules-record! root fp regs reloaded previous)
+                        (let (started (os/now-ns)
+                              sections (project-partial-sections before kept))
+                          (table/put sections-at :prune started)
+                          (table/put sections-at :grouped (os/now-ns))
+                          (%image-write (image-path root) sections fp))))
+          t4 (os/now-ns)
+          _ (write-modules-record! root fp regs reloaded previous)
+          t5 (os/now-ns))
       (prune-image-slots root)
+      (when (os/env "BROOD_IMAGE_TRACE")
+        (let (ms image-elapsed-ms)
+          (io/puts (str "[image-write-walks] fingerprint "
+                     (ms t0 t1)
+                     " ms, record-read "
+                     (ms t1 t2)
+                     " ms, registrations "
+                     (ms t2 t3)
+                     " ms, prune "
+                     (ms t3 (table/get sections-at :prune))
+                     " ms, sections "
+                     (ms (table/get sections-at :prune) (table/get sections-at :grouped))
+                     " ms, write "
+                     (ms (table/get sections-at :grouped) t4)
+                     " ms, record-write "
+                     (ms t4 t5)
+                     " ms")
+            :to *err*)))
       n)))
 
 ;; The registrations each project or dependency module's load wrote, as `module -> [[registry
@@ -783,6 +816,18 @@ the record the next partial rebuild reads.
                                     (project-dependents root own))
                           impls (stdimage/%std-impls-by-module)
                           members (project-list-members-by-module))
+                      (when (os/env "BROOD_IMAGE_TRACE")
+                        (io/puts (str "[image] partial: "
+                                   (count changed)
+                                   " changed file(s) "
+                                   (pr-str (take changed 3))
+                                   ", edited "
+                                   (pr-str edited)
+                                   ", pinned "
+                                   (count pinned)
+                                   ", invalid "
+                                   (count invalid))
+                          :to *err*))
                       (project-redeclare-registries! (get rec :registries))
                       (doseq (m invalid)
                         (project-forget-module! m (or (get rec :owners) {}) impls members))
