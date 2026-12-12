@@ -1304,6 +1304,11 @@ struct ProbeBuffer {
 /// light, `out` the game's grid with the relit one added, copied into the colour pass's buffer.
 struct RelightBuffers {
     source: std::sync::Arc<crate::host::gui::mesh::Relight>,
+    /// `relight_data`, and how many words it holds: a relight of as many is written into it in
+    /// place, the relit grid in `scratch` kept (a game's new bake of the same room, its patches'
+    /// own light changed, goes on from the bounces the card has, not from none)
+    data: wgpu::Buffer,
+    words: usize,
     base: wgpu::Buffer,
     out: wgpu::Buffer,
     group: wgpu::BindGroup,
@@ -4576,6 +4581,23 @@ impl MeshGpu {
                     let size = half * if probes.next.is_some() { 2 } else { 1 };
                     // (and with `:relight`, ADR-948, the game's grid in its `base`, made again with
                     // its patches and rays when they change)
+                    // (a relight of the same room's patches and rays in number, its numbers
+                    // changed, written over the last in place: its relit grid kept)
+                    if let (Some(written), Some(given)) = (target.probes.as_mut(), &probes.relight)
+                        && let Some(kept) = written.relight.as_mut()
+                        && !std::sync::Arc::ptr_eq(&kept.source, given)
+                        && *kept.source != **given
+                        && kept.patches as usize == given.patches.len()
+                        && kept.probes as usize == probes.count()
+                    {
+                        let words = relight_words(given, kept.probes, probes.next.is_some());
+                        if words.len() == kept.words {
+                            let bytes: Vec<u8> =
+                                words.iter().flat_map(|word| word.to_le_bytes()).collect();
+                            queue.write_buffer(&kept.data, 0, &bytes);
+                            kept.source = given.clone();
+                        }
+                    }
                     let fits = target.probes.as_ref().is_some_and(|written| {
                         written.buffer.size() == size.max(16).next_multiple_of(16)
                             && match (&written.relight, &probes.relight) {
@@ -4638,6 +4660,8 @@ impl MeshGpu {
                             });
                             RelightBuffers {
                                 source: relight.clone(),
+                                data,
+                                words: words.len(),
                                 base,
                                 out,
                                 group,

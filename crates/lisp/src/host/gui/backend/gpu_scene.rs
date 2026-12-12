@@ -10176,45 +10176,56 @@ fn relit_here(
     falling: &[[f32; 3]],
     frames: usize,
 ) -> crate::host::gui::mesh::Probes {
+    relit_here_in_turn(dark, &[(relight, falling, frames)])
+}
+
+/// `relit_here` through `turns` one after another, each relight its count of frames, each going
+/// on from the grid the last left (as the card keeps it across a new bake of the same room).
+fn relit_here_in_turn(
+    dark: &crate::host::gui::mesh::Probes,
+    turns: &[(&crate::host::gui::mesh::Relight, &[[f32; 3]], usize)],
+) -> crate::host::gui::mesh::Probes {
     use crate::host::gui::mesh::{RELIGHT_MOST_ALBEDO, probe_coefficients, sh_irradiance};
-    let probe_count = relight.offsets.len() - 1;
+    let probe_count = dark.count();
     let mut relit = vec![0.0f32; probe_count * 27];
-    for _ in 0..frames {
-        let grid = crate::host::gui::mesh::Probes {
-            sh: Arc::from(relit.clone()),
-            relight: None,
-            ..dark.clone()
-        };
-        let leaving: Vec<[f32; 3]> = relight
-            .patches
-            .iter()
-            .zip(falling)
-            .map(|(patch, falling)| {
-                let centre = [patch[0], patch[1], patch[2]];
-                let normal = [patch[3], patch[4], patch[5]];
-                let got = sh_irradiance(
-                    &probe_coefficients(&grid, centre, normal).unwrap_or([[0.0; 3]; 9]),
-                    normal,
-                );
-                [0, 1, 2].map(|channel| {
-                    let albedo = patch[6 + channel].clamp(0.0, RELIGHT_MOST_ALBEDO);
-                    patch[9 + channel] + albedo * (falling[channel] + got[channel].max(0.0))
+    for (relight, falling, frames) in turns {
+        for _ in 0..*frames {
+            let grid = crate::host::gui::mesh::Probes {
+                sh: Arc::from(relit.clone()),
+                relight: None,
+                ..dark.clone()
+            };
+            let leaving: Vec<[f32; 3]> = relight
+                .patches
+                .iter()
+                .zip(falling.iter())
+                .map(|(patch, falling)| {
+                    let centre = [patch[0], patch[1], patch[2]];
+                    let normal = [patch[3], patch[4], patch[5]];
+                    let got = sh_irradiance(
+                        &probe_coefficients(&grid, centre, normal).unwrap_or([[0.0; 3]; 9]),
+                        normal,
+                    );
+                    [0, 1, 2].map(|channel| {
+                        let albedo = patch[6 + channel].clamp(0.0, RELIGHT_MOST_ALBEDO);
+                        patch[9 + channel] + albedo * (falling[channel] + got[channel].max(0.0))
+                    })
                 })
-            })
-            .collect();
-        let mut next = vec![0.0f32; probe_count * 27];
-        for probe in 0..probe_count {
-            let entries = relight.offsets[probe] as usize..relight.offsets[probe + 1] as usize;
-            for (patch, weights) in &relight.entries[entries] {
-                for coefficient in 0..9 {
-                    for channel in 0..3 {
-                        next[probe * 27 + coefficient * 3 + channel] +=
-                            leaving[*patch as usize][channel] * weights[coefficient];
+                .collect();
+            let mut next = vec![0.0f32; probe_count * 27];
+            for probe in 0..probe_count {
+                let entries = relight.offsets[probe] as usize..relight.offsets[probe + 1] as usize;
+                for (patch, weights) in &relight.entries[entries] {
+                    for coefficient in 0..9 {
+                        for channel in 0..3 {
+                            next[probe * 27 + coefficient * 3 + channel] +=
+                                leaving[*patch as usize][channel] * weights[coefficient];
+                        }
                     }
                 }
             }
+            relit = next;
         }
-        relit = next;
     }
     let summed: Vec<f32> = relit
         .iter()
@@ -10254,6 +10265,17 @@ fn drawn_after_frames_on_every_gpu(
     scenes: &[Scene],
     frames: usize,
 ) -> Vec<(String, Vec<Vec<u8>>)> {
+    let turns: Vec<(Scene, usize)> = scenes.iter().map(|scene| (scene.clone(), frames)).collect();
+    drawn_in_turn_on_every_gpu(side, meshes, &turns)
+}
+
+/// Each scene of `turns` painted its count of frames running, one after another on the same
+/// card (what one leaves on it the next finds), the picture read after each.
+fn drawn_in_turn_on_every_gpu(
+    side: u32,
+    meshes: &[(u32, &Arc<Mesh>)],
+    turns: &[(Scene, usize)],
+) -> Vec<(String, Vec<Vec<u8>>)> {
     let adapters = hardware_adapters();
     if adapters.is_empty() {
         eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
@@ -10268,11 +10290,11 @@ fn drawn_after_frames_on_every_gpu(
         for (handle, mesh) in meshes {
             gpu.upload_mesh(*handle, mesh);
         }
-        let pictures = scenes
+        let pictures = turns
             .iter()
-            .map(|seen| {
+            .map(|(seen, frames)| {
                 let seen = Arc::new(seen.clone());
-                for _ in 0..frames {
+                for _ in 0..*frames {
                     let mut renderer = Renderer::new(1.0, default_families(), 15.0);
                     renderer.set_bg(Some([0, 0, 0]));
                     gpu.paint(&[Op::Scene(seen.clone())], &mut renderer)
@@ -10383,6 +10405,68 @@ fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the
                     seen[2], once[2]
                 ));
             }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_new_bake_of_the_same_room_goes_on_from_the_bounces_the_card_has_on_the_gpu() {
+    // ADR-948: a game bakes its room again (a minute's sky: its patches' own light changed, the
+    // patches and rays as many). The card writes it over the last in place and keeps its relit
+    // grid: one frame after, the floor is the old bake's bounces taken one step on by the new,
+    // worked out here, not one bounce from none as a first frame draws.
+    use crate::host::gui::mesh::{Probes, Relight};
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let dark = Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
+        ..grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |_| 0.0)
+    };
+    let colour = [3.0f32, 3.0, 3.0];
+    let room = |own: f32| Relight {
+        patches: vec![[
+            -3.0, -0.5, 0.0, 0.0, -1.0, 0.0, 0.6, 0.5, 0.4, own, own, own,
+        ]]
+        .into(),
+        offsets: vec![0u32, 1, 1].into(),
+        entries: vec![(0u32, basis_weights([0.0, -1.0, 0.0], 0.25))].into(),
+    };
+    let (before, after) = (room(0.3), room(0.6));
+    // (the card's own course: 60 frames of the old bake, then one of the new, going on from it)
+    let settled = relit_here_in_turn(&dark, &[(&before, &[colour], 60), (&after, &[colour], 1)]);
+    let lit_from_below = |probes: Probes| {
+        let mut scene = ambient_floor(side, 0.0);
+        scene.lights = vec![Light::directional([0.0, 1.0, 0.0], colour)];
+        scene.probes = Some(probes);
+        scene
+    };
+    let relit = |relight: Relight| Probes {
+        relight: Some(Arc::new(relight)),
+        ..dark.clone()
+    };
+    let row = 32u32;
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_in_turn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[
+            (lit_from_below(relit(before)), 60),
+            (lit_from_below(relit(after.clone())), 1),
+            (lit_from_below(settled), 1),
+            (lit_from_below(relit(after)), 1),
+        ],
+    ) {
+        let left = |index: usize| grey_at(&pictures[index], side, 2, row);
+        let (old, next, wanted, fresh) = (left(0), left(1), left(2), left(3));
+        eprintln!(
+            "{name}: settled on the old bake {old}, a frame on the new {next}, worked out here \
+             {wanted}, a fresh grid's first frame {fresh}"
+        );
+        if (next - wanted).abs() > 1 || wanted - fresh < 10 {
+            failures.push(format!(
+                "{name}: a frame on the new bake {next}, worked out here {wanted}, a fresh first frame {fresh}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
