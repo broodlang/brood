@@ -1542,11 +1542,12 @@ impl ColourPipelines {
                     write_mask
                 },
             });
+            // (with the skin's scattering light, its colour fourth, ADR-946)
             let colour_target: &[Option<wgpu::ColorTargetState>] = match (scattered, moving) {
                 (false, false) => &[target],
-                (true, false) => &[target.clone(), target],
+                (true, false) => &[target.clone(), target.clone(), None, target],
                 (false, true) => &[target, None, motion_target],
-                (true, true) => &[target.clone(), target, motion_target],
+                (true, true) => &[target.clone(), target.clone(), motion_target, target],
             };
             let entry = match (scattered, moving, entry) {
                 (true, false, "fs_mesh") => "fs_mesh_scattered",
@@ -5665,13 +5666,31 @@ impl MeshGpu {
                         store: wgpu::StoreOp::Store,
                     },
                 });
+                // (and the skin's colour fourth, ADR-946, resolved by the last part as its light is)
+                let albedo_attachment =
+                    scattering.map(|subsurface| wgpu::RenderPassColorAttachment {
+                        view: &subsurface.albedo_multisampled,
+                        depth_slice: None,
+                        resolve_target: last.then_some(&subsurface.albedo),
+                        ops: wgpu::Operations {
+                            load: if first {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    });
                 let mut colour_attachments: Vec<Option<wgpu::RenderPassColorAttachment>> =
                     vec![light_attachment];
                 if scattering_attachment.is_some() || motion_attachment.is_some() {
                     colour_attachments.push(scattering_attachment);
                 }
-                if motion_attachment.is_some() {
+                if motion_attachment.is_some() || albedo_attachment.is_some() {
                     colour_attachments.push(motion_attachment);
+                }
+                if albedo_attachment.is_some() {
+                    colour_attachments.push(albedo_attachment);
                 }
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(if !split {
@@ -6094,11 +6113,18 @@ impl MeshGpu {
                 .as_ref()
                 .map(|fibres| (&fibres.transmit, &fibres.accum));
             // (its skin's light, spread and as drawn, ADR-870)
-            let scattered = target
-                .subsurface
-                .as_ref()
-                .filter(|_| scene.subsurface)
-                .map(|subsurface| (&subsurface.blurred, &subsurface.resolved));
+            let scattered =
+                target
+                    .subsurface
+                    .as_ref()
+                    .filter(|_| scene.subsurface)
+                    .map(|subsurface| {
+                        (
+                            &subsurface.blurred,
+                            &subsurface.resolved,
+                            &subsurface.albedo,
+                        )
+                    });
             // with `:temporal` (ADR-884): its own seen light by tone-aware weights, resolved into
             // its history and its seen light, which the bloom, the local exposure and the finish
             // pass then read in place of its samples, the fibres and the skin's light in it

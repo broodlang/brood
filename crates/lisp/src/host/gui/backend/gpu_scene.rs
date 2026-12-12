@@ -5592,6 +5592,74 @@ fn a_shadows_edge_on_skin_spreads_red_furthest_with_subsurface_on_the_gpu() {
     eprintln!("checked on {checked} GPU(s)");
 }
 
+// ADR-946: the light under skin spreads, its pigment does not. A pale skin floor and, over its
+// left half, a darker skin square (a freckle's edge, seen 2 cm across), lit evenly from straight
+// above: only the colour changes across the edge. With `:subsurface` its red goes over in as few
+// pixels as without, for the spread light is laid on each pixel's own colour after the blur
+// (before, the light times the colour was spread, and the edge's red widened as a shadow's does)
+#[test]
+fn a_freckles_edge_on_skin_stays_sharp_with_subsurface_on_the_gpu() {
+    let side = 128u32;
+    let skin = |shade: f32| Material {
+        surface: Surface::Skin,
+        specular: 0.0,
+        double_sided: true,
+        color: [shade, shade, shade, 1.0],
+        ..Material::default()
+    };
+    let mut sharp = from_above(side);
+    let scale = 100.0;
+    sharp.view_proj = [
+        scale, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -scale, 0.0, 0.0, 1.5, 0.0, 0.5, 1.0,
+    ];
+    sharp.lights = vec![Light::directional([0.0, -1.0, 0.0], [2.0, 2.0, 2.0])];
+    // (the dark square 2 cm across, its right edge at x −1.5 cm, the picture's middle)
+    sharp.draws = vec![
+        flat_draw(1, skin(0.8), 0.0),
+        flat_draw(2, skin(0.25), -0.025),
+    ];
+    let scattered = Scene {
+        subsurface: true,
+        ..sharp.clone()
+    };
+    let floor = Arc::new(square(0.0, 0.05));
+    let freckle = Arc::new(square(0.0001, 0.01));
+    let scenes = [sharp, scattered];
+    let mut checked = 0;
+    for (name, pictures) in drawn_on_every_gpu(side, &[(1, &floor), (2, &freckle)], &scenes) {
+        let row = side as usize / 2;
+        let at = |picture: &[u8], x: usize, channel: usize| {
+            f32::from(picture[(row * side as usize + x) * 3 + channel])
+        };
+        // how many pixels the channel takes to rise from a tenth to nine tenths of its step
+        let width = |picture: &[u8], channel: usize| {
+            let (dark, pale) = (
+                at(picture, 4, channel),
+                at(picture, side as usize - 5, channel),
+            );
+            let (low, high) = (dark + 0.1 * (pale - dark), dark + 0.9 * (pale - dark));
+            (0..side as usize)
+                .filter(|&x| {
+                    let value = at(picture, x, channel);
+                    value > low && value < high
+                })
+                .count()
+        };
+        let (sharp_red, soft_red) = (width(&pictures[0], 0), width(&pictures[1], 0));
+        eprintln!("{name}: a freckle's edge, red {sharp_red} sharp, {soft_red} with :subsurface");
+        assert!(
+            at(&pictures[0], 4, 0) + 40.0 < at(&pictures[0], side as usize - 5, 0),
+            "{name}: a dark and a pale side"
+        );
+        assert!(
+            soft_red <= sharp_red + 1,
+            "{name}: the freckle's edge red {soft_red} with :subsurface against {sharp_red} sharp"
+        );
+        checked += 1;
+    }
+    eprintln!("checked on {checked} GPU(s)");
+}
+
 #[test]
 fn a_floor_under_a_tress_takes_its_shadow_from_the_hairs_pyramid_on_the_gpu() {
     // ADR-879. Seen from above: an 8 m floor, and half a metre over it a tress of 128 strands
