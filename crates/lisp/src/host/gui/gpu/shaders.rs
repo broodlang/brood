@@ -2026,6 +2026,269 @@ fn cs_relax_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
     posed_out[(draw.deform.y + id.x) * POSED_STRIDE] = vec4<f32>(ring_work(ring_point_count() + point).xyz, 1.0);
 }
 
+// ADR-951: Delta Mush over the skinned surface, smoothed on its base mesh's cage. The cage follows
+// the scene ring in its two buffers (`compose_cage`): in the index, its point count, its passes,
+// where its vertices' words start (from its first), its points' neighbours as offsets and
+// neighbours, then five words a scene vertex (four parents, `RING_NONE` first for one not mushed,
+// and its strength's bits); in the data, after the ring's seven vec4 a point, each cage point at
+// rest (its smoothed rest place's mean and mean square length), two halves of four vec4 a point for
+// the frame's field, and each scene vertex's four shares.
+//
+// The field a point (all premultiplied by its weight, 1 where its own vertex gave it, 0 where none
+// did, smoothed with it): `x uᵀ` (nine), `x`, `|x|²` and the weight, `x` the vertex skinned without
+// its keys from its draw's origin and `u` its rest place. A vertex's fit, from its parents' fields
+// blended by its shares: the turn `R` that best carries its rest neighbourhood onto its posed one
+// (the rotation of the cross-covariance, Müller et al. 2016's iteration from its bones' own turn),
+// its quality (Procrustes correlation, 1 where the neighbourhood moved rigidly), and the surface
+// `R (u - mean u) + mean x`. Its skin is moved toward that surface by its strength and its trust
+// in the fit (`MUSH_TRUST_FROM` … `MUSH_TRUST_WHOLE`); its keys stay carried by its bones' turn.
+const MUSH_TRUST_FROM: f32 = 0.85;
+const MUSH_TRUST_WHOLE: f32 = 0.95;
+const MUSH_TURN_PASSES: u32 = 8u;
+
+fn mush_at() -> u32 {
+    let points = ring_point_count();
+    return 3u + ring_index[1] + 2u * points + ring_offset(points);
+}
+
+fn mush_points() -> u32 {
+    if (ring_point_count() == 0u) {
+        return 0u;
+    }
+    return ring_index[mush_at()];
+}
+
+fn mush_steps() -> u32 {
+    return ring_index[mush_at() + 1u];
+}
+
+fn mush_offset(point: u32) -> u32 {
+    return ring_index[mush_at() + 3u + point];
+}
+
+fn mush_neighbour(slot: u32) -> u32 {
+    return ring_index[mush_at() + 4u + mush_points() + slot];
+}
+
+// scene vertex `vertex`'s parents and its strength
+fn mush_parents(vertex: u32) -> vec4<u32> {
+    let at = mush_at() + ring_index[mush_at() + 2u] + vertex * 5u;
+    return vec4<u32>(ring_index[at], ring_index[at + 1u], ring_index[at + 2u], ring_index[at + 3u]);
+}
+
+fn mush_strength(vertex: u32) -> f32 {
+    return bitcast<f32>(ring_index[mush_at() + ring_index[mush_at() + 2u] + vertex * 5u + 4u]);
+}
+
+fn mush_data_at() -> u32 {
+    return 7u * ring_point_count();
+}
+
+fn mush_rest(point: u32) -> vec4<f32> {
+    return ring_data[mush_data_at() + point];
+}
+
+fn mush_field_at(half: u32, point: u32, part: u32) -> u32 {
+    let count = mush_points();
+    return mush_data_at() + count + (half * count + point) * 4u + part;
+}
+
+fn mush_shares(vertex: u32) -> vec4<f32> {
+    return ring_data[mush_data_at() + 9u * mush_points() + vertex];
+}
+
+// each cage point's field cleared: a point no vertex of its own gathers into stays empty
+@compute @workgroup_size(64)
+fn cs_mush_clear(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= mush_points()) {
+        return;
+    }
+    for (var part = 0u; part < 4u; part = part + 1u) {
+        ring_data[mush_field_at(0u, id.x, part)] = vec4<f32>(0.0);
+    }
+}
+
+// a vertex skinned without its keys, from its draw's origin (the field's sums stay small)
+fn mush_keyless(input: VertexIn, posed: Posed) -> vec3<f32> {
+    return (posed.matrix * vec4<f32>(input.position, 1.0)).xyz - draw.model[3].xyz;
+}
+
+// each base point's field from its own vertex (its copies at seams write the same)
+@compute @workgroup_size(64)
+fn cs_mush_gather(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= draw.deform.w || mush_points() == 0u) {
+        return;
+    }
+    let vertex = draw.deform.y + id.x;
+    let parents = mush_parents(vertex);
+    if (parents.x == RING_NONE || mush_shares(vertex).x < 0.999) {
+        return;
+    }
+    let input = vertex_at(id.x);
+    let x = mush_keyless(input, pose(input));
+    let u = input.position;
+    ring_data[mush_field_at(0u, parents.x, 0u)] = vec4<f32>(x.x * u.x, x.x * u.y, x.x * u.z, x.y * u.x);
+    ring_data[mush_field_at(0u, parents.x, 1u)] = vec4<f32>(x.y * u.y, x.y * u.z, x.z * u.x, x.z * u.y);
+    ring_data[mush_field_at(0u, parents.x, 2u)] = vec4<f32>(x.z * u.z, x.x, x.y, x.z);
+    ring_data[mush_field_at(0u, parents.x, 3u)] = vec4<f32>(dot(x, x), 1.0, 0.0, 0.0);
+}
+
+// one smoothing pass from one half into the other: half itself, half its neighbours' mean
+fn mush_smooth(point: u32, read_half: u32, write_half: u32) {
+    if (point >= mush_points()) {
+        return;
+    }
+    let start = mush_offset(point);
+    let end = mush_offset(point + 1u);
+    for (var part = 0u; part < 4u; part = part + 1u) {
+        var value = ring_data[mush_field_at(read_half, point, part)];
+        if (end > start) {
+            var total = vec4<f32>(0.0);
+            for (var slot = start; slot < end; slot = slot + 1u) {
+                total = total + ring_data[mush_field_at(read_half, mush_neighbour(slot), part)];
+            }
+            value = 0.5 * value + 0.5 * total / f32(end - start);
+        }
+        ring_data[mush_field_at(write_half, point, part)] = value;
+    }
+}
+
+@compute @workgroup_size(64)
+fn cs_mush_even(@builtin(global_invocation_id) id: vec3<u32>) {
+    mush_smooth(id.x, 0u, 1u);
+}
+
+@compute @workgroup_size(64)
+fn cs_mush_odd(@builtin(global_invocation_id) id: vec3<u32>) {
+    mush_smooth(id.x, 1u, 0u);
+}
+
+fn quaternion_matrix(turn: vec4<f32>) -> mat3x3<f32> {
+    let x = turn.x;
+    let y = turn.y;
+    let z = turn.z;
+    let w = turn.w;
+    return mat3x3<f32>(
+        vec3<f32>(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y)),
+        vec3<f32>(2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x)),
+        vec3<f32>(2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)));
+}
+
+// a rotation matrix's quaternion (Shepperd's: from its largest diagonal term)
+fn matrix_quaternion(turn: mat3x3<f32>) -> vec4<f32> {
+    let trace = turn[0].x + turn[1].y + turn[2].z;
+    var made: vec4<f32>;
+    if (trace > 0.0) {
+        let s = sqrt(trace + 1.0) * 2.0;
+        made = vec4<f32>((turn[1].z - turn[2].y) / s, (turn[2].x - turn[0].z) / s, (turn[0].y - turn[1].x) / s, 0.25 * s);
+    } else if (turn[0].x > turn[1].y && turn[0].x > turn[2].z) {
+        let s = sqrt(1.0 + turn[0].x - turn[1].y - turn[2].z) * 2.0;
+        made = vec4<f32>(0.25 * s, (turn[1].x + turn[0].y) / s, (turn[2].x + turn[0].z) / s, (turn[1].z - turn[2].y) / s);
+    } else if (turn[1].y > turn[2].z) {
+        let s = sqrt(1.0 + turn[1].y - turn[0].x - turn[2].z) * 2.0;
+        made = vec4<f32>((turn[1].x + turn[0].y) / s, 0.25 * s, (turn[2].y + turn[1].z) / s, (turn[2].x - turn[0].z) / s);
+    } else {
+        let s = sqrt(1.0 + turn[2].z - turn[0].x - turn[1].y) * 2.0;
+        made = vec4<f32>((turn[2].x + turn[0].z) / s, (turn[2].y + turn[1].z) / s, 0.25 * s, (turn[0].y - turn[1].x) / s);
+    }
+    return normalize(made);
+}
+
+fn quaternion_product(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz));
+}
+
+// the rotation of `spread` (its polar factor), from `start` (Müller et al. 2016, "A Robust Method to
+// Extract the Rotational Part of Deformations": each pass turns toward the columns it lags)
+fn polar_turn(spread: mat3x3<f32>, start: mat3x3<f32>) -> mat3x3<f32> {
+    var turn = matrix_quaternion(start);
+    for (var round = 0u; round < MUSH_TURN_PASSES; round = round + 1u) {
+        let now = quaternion_matrix(turn);
+        let along = dot(now[0], spread[0]) + dot(now[1], spread[1]) + dot(now[2], spread[2]);
+        let omega = (cross(now[0], spread[0]) + cross(now[1], spread[1]) + cross(now[2], spread[2]))
+            / (abs(along) + 1e-20);
+        let angle = length(omega);
+        if (angle < 1e-7) {
+            break;
+        }
+        let half = 0.5 * angle;
+        turn = normalize(quaternion_product(vec4<f32>(omega / angle * sin(half), cos(half)), turn));
+    }
+    return quaternion_matrix(turn);
+}
+
+// each vertex placed by its parents' fit, trusted as far as the fit is good
+@compute @workgroup_size(64)
+fn cs_mush_place(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= draw.deform.w || mush_points() == 0u) {
+        return;
+    }
+    let vertex = draw.deform.y + id.x;
+    let parents = mush_parents(vertex);
+    let strength = mush_strength(vertex);
+    if (parents.x == RING_NONE || strength <= 0.0) {
+        return;
+    }
+    let shares = mush_shares(vertex);
+    let half = mush_steps() % 2u;
+    var field = array<vec4<f32>, 4>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    var rest = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var slot = 0u; slot < 4u; slot = slot + 1u) {
+        let share = shares[slot];
+        let point = parents[slot];
+        if (share <= 0.0) {
+            continue;
+        }
+        let weight = ring_data[mush_field_at(half, point, 3u)].y;
+        if (weight < 1e-6) {
+            continue;
+        }
+        for (var part = 0u; part < 4u; part = part + 1u) {
+            field[part] = field[part] + ring_data[mush_field_at(half, point, part)] * (share / weight);
+        }
+        rest = rest + mush_rest(point) * share;
+        total = total + share;
+    }
+    if (total < 0.5) {
+        return;
+    }
+    let mean_x = field[2].yzw / total;
+    let mean_u = rest.xyz / total;
+    // (the cross-covariance's columns: x uᵀ's, less the means')
+    let spread = mat3x3<f32>(
+        vec3<f32>(field[0].x, field[0].w, field[1].z) / total - mean_x * mean_u.x,
+        vec3<f32>(field[0].y, field[1].x, field[1].w) / total - mean_x * mean_u.y,
+        vec3<f32>(field[0].z, field[1].y, field[2].x) / total - mean_x * mean_u.z);
+    let input = vertex_at(id.x);
+    let posed = pose(input);
+    // (its bones' own turn: its matrix's columns made square, the model's scale left out)
+    let first = safe_normalize(posed.matrix[0].xyz);
+    let second = safe_normalize(posed.matrix[1].xyz - first * dot(first, posed.matrix[1].xyz));
+    let bones = mat3x3<f32>(first, second, cross(first, second));
+    if (dot(bones[2], posed.matrix[2].xyz) <= 0.0) {
+        return;
+    }
+    let turn = polar_turn(spread, bones);
+    let fitted = dot(turn[0], spread[0]) + dot(turn[1], spread[1]) + dot(turn[2], spread[2]);
+    let posed_spread = field[3].x / total - dot(mean_x, mean_x);
+    let rest_spread = rest.w / total - dot(mean_u, mean_u);
+    let quality = fitted / sqrt(max(posed_spread * rest_spread, 1e-30));
+    let trust = clamp(strength, 0.0, 1.0) * smoothstep(MUSH_TRUST_FROM, MUSH_TRUST_WHOLE, quality);
+    if (trust <= 0.0) {
+        return;
+    }
+    let mushed = turn * (input.position - mean_u) + mean_x;
+    let at = vertex * POSED_STRIDE;
+    posed_out[at] = vec4<f32>(posed_out[at].xyz + (mushed - mush_keyless(input, posed)) * trust, 1.0);
+    // (its normal and tangent turned as far by the fit's turn past its bones')
+    let relative = turn * transpose(bones);
+    let normal = posed_out[at + 1u].xyz;
+    posed_out[at + 1u] = vec4<f32>(safe_normalize(mix(normal, relative * normal, trust)), 0.0);
+    let tangent = posed_out[at + 2u];
+    posed_out[at + 2u] = vec4<f32>(safe_normalize(mix(tangent.xyz, relative * tangent.xyz, trust)), tangent.w);
+}
+
 // pass B: each posed vertex pressed (`mesh::deform_by_contacts`), its tangent kept square to its
 // new normal
 @compute @workgroup_size(64)
