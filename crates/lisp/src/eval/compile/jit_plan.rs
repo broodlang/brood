@@ -84,20 +84,85 @@ pub(crate) fn jit_spill_reserve(code: &[Inst]) -> usize {
     // never spilled (no later safepoint can cross it — it's consumed or returned-via-
     // roots), giving the tight bound `producers − 1`.
     //
-    // Handle producers in the lowering: a non-tail Brood→Brood `Call` (its `Value`
-    // result), a `MakeVector` (`[a b]`), a `Prim1::First|Rest` (car/cdr deref → Handle),
-    // and a `Cons` prim. `Prim1::IsNil|IsPair` produce `Op::Int` (tag-only), not a
-    // Handle, so they are not counted. For plain two-call recursion (`fib`) producers == 2
+    // Handle producers in the lowering ([`pushes_handle`]): a non-tail Brood→Brood `Call`
+    // (its `Value` result), a global read, a constant that is not a scalar, a
+    // `MakeVector` (`[a b]`), a `Prim1::First|Rest` (car/cdr deref → Handle), a `Cons`
+    // prim and the collection reads. `Prim1::IsNil|IsPair` produce `Op::Int` (tag-only),
+    // not a Handle, so they are not counted. For plain two-call recursion (`fib`) producers == 2
     // → reserve 1, **bit-identical to the prior hardcoded `1`** — so no arm that lowered
     // before changes. A deeper-nested body — an inlined / bounded-unrolled `fib` arm or a
     // structure-walking two-call arm like bintree's `check` — has more simultaneously-live
     // call results, so it reserves one slot per producer beyond the last.
-    let producers = code
+    let producers = code.iter().filter(|inst| pushes_handle(inst)).count();
+    // KI-49: block-argument spills. An operand crossing a block boundary that is NOT a
+    // profiled `Int` is carried as `ParamRepr::Slot(k)` rather than being forced through
+    // `as_int` (which tag-checks Int and deopts otherwise — the whole KI-49 bug). An
+    // `Op::Handle` has no slot to name, so it is spilled to one here first.
+    //
+    // The slot must be derived from the operand's STACK POSITION, not from `spill_next`'s
+    // monotonic counter: every predecessor of a block has to name the same slot or
+    // `record_block_flags` rejects the edge. So reserve one slot per operand-stack entry
+    // that can be live at a leader — `max_leader_depth`.
+    //
+    // This reserve is unavoidably profile-independent (it runs at arm construction, before
+    // any type profile exists), so it lands on every lowerable arm — blanket-reserving
+    // regresses `spawn` ~1.9x, which is why it stays behind the `chunk_in_jit_subset` gate.
+    // **Change the `< 1 → 0` rule below only on a measured profitability case**, as it was
+    // changed from `< 2`. An arm with ONE non-tail call that holds a handle below it — the
+    // HOF loop `(loop (rest xs) f (cons (f (first xs)) acc))`, `map`'s own `%defseq` loop —
+    // used to get reserve 0 here and bail mid-emit at `call-spill-exhausted`. The note that
+    // stood here called that bail harmless (call-mediated, no win, wider frames cost `spawn`
+    // +5–9%). Measured 2026-10-25, it was neither: lowering them took `(into [] (map (range n)
+    // f))` from 570M to 406M instructions (−29%), with every `make ab --floor` row noise
+    // (`spawn` −4.7%), `make ab-vm` noise, and no change to the per-process RSS slope. So
+    // the rule is now "no non-tail call, no reserve": a call-free arm cannot spill.
+    // A closure literal is a safepoint as a non-tail call is (`emit_make_closure` spills what
+    // sits beneath its captures), so an arm whose only safepoint is a literal — `(pick (get m
+    // :k) (fn …))` in tail position — needs slots too. Counting calls alone gave it 0, and 24
+    // of womanblend's arms bailed `mkclo-spill-exhausted` (ADR-810).
+    let closure_literals = code
         .iter()
-        .filter(|i| {
-            matches!(
-                i,
-                Inst::Call { tail: false, .. }
+        .filter(|inst| matches!(inst, Inst::MakeClosure { .. }))
+        .count();
+    // A `try` keeps the entries beneath it for its handler, spilling each that is a handle or
+    // a slot its body rewrites (ADR-891): at most its entry depth, and those are spills the
+    // producer count does not bound (a slot is not a producer).
+    let try_spills = try_entry_depths(code);
+    if non_tail_call_count(code) + closure_literals + try_spills < 1 {
+        return 0;
+    }
+    // Two bounds on the call-result spills, both sound, so the smaller: one per handle
+    // producer but the last, and the handles the lowering finds below a safepoint's operands.
+    producers
+        .saturating_sub(1)
+        .min(handles_below_safepoints(code))
+        + try_spills
+        + max_leader_depth(code)
+}
+
+/// Does `inst` leave an `Op::Handle` on the lowering's operand stack — a value a safepoint
+/// above it must spill to a frame slot? The reserve's two bounds count exactly these
+/// ([`jit_spill_reserve`]), so an instruction missing here sizes a frame too small for the
+/// spills the lowering makes, and the arm bails `call-spill-exhausted` (a slower arm, never
+/// a corruption: the emitter checks its capacity).
+///
+/// A global read and a constant that is not a scalar are handles too. Left out, a call
+/// whose head the compiler stages ahead of a nested call's (KI-19) — `(f (g x))`, `f` a
+/// function of the program — found `f` below `g`'s call with no slot for it, and the whole
+/// arm ran on the VM.
+pub(crate) fn pushes_handle(inst: &Inst) -> bool {
+    match inst {
+        Inst::Global(_) | Inst::GlobalIc { .. } => true,
+        // What `load::emit_const` pushes: an int, a float or a bool is a scalar operand; a
+        // keyword, a symbol and nil are words it knows now but still a `Handle`, spilled like
+        // any other.
+        Inst::Const(constant) => !matches!(
+            constant.load().unpack(),
+            ValueRef::Int(_) | ValueRef::Float(_) | ValueRef::Bool(_)
+        ),
+        _ => matches!(
+            inst,
+            Inst::Call { tail: false, .. }
                     | Inst::MakeVector(_)
                     | Inst::MakeMap(_)
                     | Inst::MakeClosure { .. }
@@ -146,63 +211,18 @@ pub(crate) fn jit_spill_reserve(code: &[Inst]) -> usize {
                         ..
                     }
                     | Inst::Prim3 { .. }
-            )
-        })
-        .count();
-    // KI-49: block-argument spills. An operand crossing a block boundary that is NOT a
-    // profiled `Int` is carried as `ParamRepr::Slot(k)` rather than being forced through
-    // `as_int` (which tag-checks Int and deopts otherwise — the whole KI-49 bug). An
-    // `Op::Handle` has no slot to name, so it is spilled to one here first.
-    //
-    // The slot must be derived from the operand's STACK POSITION, not from `spill_next`'s
-    // monotonic counter: every predecessor of a block has to name the same slot or
-    // `record_block_flags` rejects the edge. So reserve one slot per operand-stack entry
-    // that can be live at a leader — `max_leader_depth`.
-    //
-    // This reserve is unavoidably profile-independent (it runs at arm construction, before
-    // any type profile exists), so it lands on every lowerable arm — blanket-reserving
-    // regresses `spawn` ~1.9x, which is why it stays behind the `chunk_in_jit_subset` gate.
-    // **Change the `< 1 → 0` rule below only on a measured profitability case**, as it was
-    // changed from `< 2`. An arm with ONE non-tail call that holds a handle below it — the
-    // HOF loop `(loop (rest xs) f (cons (f (first xs)) acc))`, `map`'s own `%defseq` loop —
-    // used to get reserve 0 here and bail mid-emit at `call-spill-exhausted`. The note that
-    // stood here called that bail harmless (call-mediated, no win, wider frames cost `spawn`
-    // +5–9%). Measured 2026-10-25, it was neither: lowering them took `(into [] (map (range n)
-    // f))` from 570M to 406M instructions (−29%), with every `make ab --floor` row noise
-    // (`spawn` −4.7%), `make ab-vm` noise, and no change to the per-process RSS slope. So
-    // the rule is now "no non-tail call, no reserve": a call-free arm cannot spill.
-    // A closure literal is a safepoint as a non-tail call is (`emit_make_closure` spills what
-    // sits beneath its captures), so an arm whose only safepoint is a literal — `(pick (get m
-    // :k) (fn …))` in tail position — needs slots too. Counting calls alone gave it 0, and 24
-    // of womanblend's arms bailed `mkclo-spill-exhausted` (ADR-810).
-    let closure_literals = code
-        .iter()
-        .filter(|inst| matches!(inst, Inst::MakeClosure { .. }))
-        .count();
-    // A `try` keeps the entries beneath it for its handler, spilling each that is a handle or
-    // a slot its body rewrites (ADR-891): at most its entry depth, and those are spills the
-    // producer count does not bound (a slot is not a producer).
-    let try_spills = try_entry_depths(code);
-    if non_tail_call_count(code) + closure_literals + try_spills < 1 {
-        return 0;
+        ),
     }
-    // Two bounds on the call-result spills, both sound, so the smaller: one per handle
-    // producer but the last, and the entries that ever sit below a call's operands.
-    producers
-        .saturating_sub(1)
-        .min(operands_below_safepoints(code))
-        + try_spills
-        + max_leader_depth(code)
 }
 
 #[cfg(not(feature = "jit"))]
-fn operands_below_safepoints(_code: &[Inst]) -> usize {
+fn handles_below_safepoints(_code: &[Inst]) -> usize {
     0
 }
 
 #[cfg(feature = "jit")]
-fn operands_below_safepoints(code: &[Inst]) -> usize {
-    crate::eval::compile::jit_lower::prepass::operands_below_safepoints(code).unwrap_or(usize::MAX)
+fn handles_below_safepoints(code: &[Inst]) -> usize {
+    crate::eval::compile::jit_lower::prepass::handles_below_safepoints(code).unwrap_or(usize::MAX)
 }
 
 /// Where a lowering's **block-argument spill** slots live: `(base, len)`, as frame slot

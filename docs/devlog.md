@@ -4568,3 +4568,31 @@ the checker's `stacker` segments; time phases with `Instant` marks instead.)
 bedit's loading time was one probe: `%module-findable?` of a module named `editor`, asked once
 per file, each time re-reading every `.blsp` on the load path (ADR-942). It is now remembered
 per file while the file's modification time and size stand: 54.3 s → 0.97 s of probes.
+
+### 2026-12-12 — native↔VM crossings re-measured; a nested call's staged head gets its spill slot
+
+Handoff item 4 ("~1 µs around every function the `call-mediated-boxed` gate keeps on the VM")
+re-measured on instruction counts. Since 2026-11-27 the gate refuses only arms that do no work
+of their own, and such a forwarder costs ~220 instructions a call more than the same function
+admitted, while its neighbours run on the VM too. The cliff was elsewhere: in `(f (g x))` the
+compiler reads `f` first (KI-19), so it sits below `g`'s call, and the JIT's spill reserve
+counted calls and collection reads as values needing a slot but not a global read or a
+non-scalar constant (a string, a keyword, nil). Such arms bailed `call-spill-exhausted` and
+stayed on the VM: `%reverse-onto`, `%case-check-test`, `%defn-check-name`, and user code of that
+shape. `pushes_handle` (jit_plan.rs) is now the one list of what pushes an `Op::Handle`, and
+`handles_below_safepoints` (prepass.rs) walks the operand stack as the lowering does, counting
+only the handles a safepoint finds below its operands, so an arm that lowered before gets no
+wider frame. A first version left keywords out (`emit_const` pushes them as a `Handle`) and
+under-counted nqueens' `solve`, which then bailed `mkclo-spill-exhausted` (+14% in `make ab`):
+the lowered-or-bailed arms of every benchmark row are now the same as before but for arms that
+now lower. Shapes from a native loop: `(f (f x))` 3 678 → 1 696 instructions a call, a function
+over a non-leaf callee 5 589 → 3 092. `make ab --floor`: rows noise (nbody's +15.7% in the
+sweep was 0.0% re-run alone on a noisy box, instructions −0.9%).
+
+What is left is in handoff item 4: a forwarder still refused between native neighbours pays a
+fresh nested VM driver per crossing (7 389 an iteration in the trial; 3 599 with the gate
+lifted outright, which won no row and was not kept).
+
+Guard: `tests/jit_staged_head_spill_test.blsp` (two arms native, answers before and after
+tiering, six workers), red with the fix removed in both contract modes. Ran: `make test`
+2786/2786, the guard both ways, `make check-desktop`, `make ab --floor` twice.

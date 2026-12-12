@@ -103,12 +103,25 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    with the text, so the first key was rebased over the dead loop's edits to the end of the
    document. `remote_test` types into the restarted loop at once again (43 of 96 red without the
    fix). `BEDIT_REF` moved to it.
-4. **Native↔VM crossings cost ~1 µs**, around every named function the `call-mediated-boxed`
-   gate keeps on the VM. Measured again this session and the gate's verdict stands: admitting the
-   refused arms made b3d's FK 20% and springs 12% slower (compute-frontier §7.1). `BROOD_PERF_MAP=1`
-   + `perf` shows only ~11% of a b3d hair frame in JIT code; the rest is `exec_chunk`, call
-   dispatch and allocation. "The JIT refuses a function holding a `fn` literal" is OUT OF DATE
-   (ADR-803 lowers them); the refusals in b3d are this gate.
+4. **Native↔VM crossings** — re-measured 2026-12-12; most of this item was something else. A
+   forwarder the `call-mediated-boxed` gate refuses costs ~220 instructions a call more than
+   the same function admitted, while its neighbours are on the VM too: since 2026-11-27 the
+   gate refuses only arms that do no work of their own. The cliff was a lowering bug: in
+   `(f (g x))` the head `f` is read first (KI-19) and sits below `g`'s call, and the spill
+   reserve did not count a global read or a non-scalar constant, so such arms bailed
+   `call-spill-exhausted` and stayed on the VM (`%reverse-onto`, `%case-check-test`,
+   `%defn-check-name`, user code of that shape). Fixed (`pushes_handle`, and
+   `handles_below_safepoints` walking what the lowering spills): the shapes −45..−54%
+   instructions, `make ab` rows noise. **What is left, and is the real lever:** a forwarder
+   still refused, between native neighbours, pays a fresh nested VM driver per crossing
+   (~2 000 instructions each way; `vm_run_bc` + `exec_chunk` ~37% of such a loop). Lifting
+   the gate outright halves that case (7 389 → 3 599 an iteration) but won no benchmark row
+   and has the 11-27 costs (process floor, native frames under `receive`). The structural
+   fixes are a cheaper nested VM entry, or a native tail call that does not leave native code
+   (a tail call from a linked callee re-enters `jit_dispatch_call` through
+   `fast_link_cold_outcome`, ~475 instructions more than a non-tail call); and below both, the
+   native→native link itself (`brood_rt_fast_frame` + `jit_run_fast_link`, a third of a
+   one-call loop: `docs/call-convention.md`).
 5. ~~A closure handed to `spawn`/`seq/pmap` copies everything it names~~ — done 2026-12-07
    (ADR-908): a large captured value is promoted once into the RUNTIME region and shared.
 6. **3D in the runtime — decided 2026-12-07 by the owner:** 3D code belongs to b3d, written in
