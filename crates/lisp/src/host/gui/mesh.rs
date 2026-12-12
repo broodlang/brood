@@ -321,6 +321,13 @@ pub struct Mesh {
     /// The carrying mesh's vertex count its pairs were made against (`:skin-vertex-count`): a draw
     /// carried by a mesh of another count is not carried.
     pub skin_vertex_count: Option<u32>,
+    /// Each vertex's parents on its base mesh's cage (ADR-951): four base points and their shares,
+    /// a subdivided mesh's stencil (a base point's own vertex one parent at share 1, an edge's point
+    /// its two ends at ½, a face's point its corners); empty: no cage, and no Delta Mush.
+    pub cage: Vec<MushParents>,
+    /// How strongly Delta Mush acts at each vertex, 0 … 1 (ADR-951): its joints' `:mush-joints`
+    /// strengths blended by its weights; 1 everywhere a mesh gives none.
+    pub mush_strength: Vec<f32>,
     /// How many of the mesh's units of surface one unit of its UVs spans at each vertex, the same
     /// over each of its UV islands ([`uv_spans`], ADR-865): what lays a `:detail-size` tile at one
     /// true size whatever room its layout gives each part.
@@ -684,6 +691,96 @@ pub struct MeshParts {
     pub skin_bary: Vec<u8>,
     /// The carrying mesh's vertex count those indices were made against (`:skin-vertex-count`).
     pub skin_vertex_count: Option<u32>,
+    /// Each vertex's base-mesh parents (ADR-951): four f32 a vertex, whole numbers (`:cage-parents`,
+    /// as a glb holds them, glTF's `_MUSH_CAGE`), and their four shares (`:cage-shares`,
+    /// `_MUSH_CAGE_WEIGHT`); both empty: no cage.
+    pub cage_parents: Vec<u8>,
+    pub cage_shares: Vec<u8>,
+    /// How strongly Delta Mush acts on each joint's skin (`:mush-joints`, ADR-951), one f32 a joint
+    /// by its index; a joint past its end acts wholly. Empty: wholly everywhere.
+    pub mush_joints: Vec<u8>,
+}
+
+/// A vertex's parents on its base mesh's cage (ADR-951): four base points (unused ones with share
+/// 0) and their shares, summing to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MushParents {
+    pub points: [u32; 4],
+    pub shares: [f32; 4],
+}
+
+/// The most base points a cage may have (ADR-951): a parent is a whole f32, exact below 2^24.
+const CAGE_POINTS_MOST: f32 = 16_777_216.0;
+
+/// A mesh's cage parents from its parts (ADR-951), `count` vertices; empty without them.
+fn cage_parents(parts: &MeshParts, count: usize) -> Result<Vec<MushParents>, String> {
+    if parts.cage_parents.is_empty() && parts.cage_shares.is_empty() {
+        return Ok(Vec::new());
+    }
+    let points = floats::<4>("cage-parents", &parts.cage_parents, count)?;
+    let shares = floats::<4>("cage-shares", &parts.cage_shares, count)?;
+    points
+        .into_iter()
+        .zip(shares)
+        .enumerate()
+        .map(|(vertex, (points, shares))| {
+            if let Some(bad) = points
+                .iter()
+                .find(|point| point.fract() != 0.0 || **point < 0.0 || **point >= CAGE_POINTS_MOST)
+            {
+                return Err(format!(
+                    "cage-parents: vertex {vertex}'s parent {bad} is not a whole base point"
+                ));
+            }
+            let total: f32 = shares.iter().sum();
+            if shares.iter().any(|share| *share < 0.0) || (total - 1.0).abs() > 1.0e-3 {
+                return Err(format!(
+                    "cage-shares: vertex {vertex}'s shares {shares:?} are not four parts of 1"
+                ));
+            }
+            Ok(MushParents {
+                points: points.map(|point| point as u32),
+                shares: shares.map(|share| share / total),
+            })
+        })
+        .collect()
+}
+
+/// Each vertex's Delta Mush strength (ADR-951): the `:mush-joints` strengths of its joints blended by
+/// their weights (a joint past the list's end wholly); all 1 when the list is empty.
+fn mush_strengths(
+    joint_strengths: &[f32],
+    joints: &[[u16; 4]],
+    weights: &[[f32; 4]],
+    joints1: &[[u16; 4]],
+    weights1: &[[f32; 4]],
+    count: usize,
+) -> Vec<f32> {
+    if joint_strengths.is_empty() || joints.is_empty() {
+        return vec![1.0; count];
+    }
+    let strength = |joint: u16| joint_strengths.get(joint as usize).copied().unwrap_or(1.0);
+    (0..count)
+        .map(|vertex| {
+            let mut total = 0.0;
+            let mut weighed = 0.0;
+            let mut add = |joints: &[[u16; 4]], weights: &[[f32; 4]]| {
+                if let (Some(joints), Some(weights)) = (joints.get(vertex), weights.get(vertex)) {
+                    for (joint, weight) in joints.iter().zip(weights) {
+                        total += weight;
+                        weighed += weight * strength(*joint);
+                    }
+                }
+            };
+            add(joints, weights);
+            add(joints1, weights1);
+            if total > 1.0e-6 {
+                (weighed / total).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        })
+        .collect()
 }
 
 /// A sparse morph target's listed vertices (`name` says which list, for an error): u32 a vertex,
@@ -1110,6 +1207,22 @@ impl Mesh {
         } else {
             floats::<3>("centres", &parts.centres, count)?
         };
+        // (its base mesh's cage and how strongly Delta Mush acts on it, ADR-951)
+        let cage = cage_parents(&parts, count)?;
+        let joint_strengths: Vec<f32> = parts
+            .mush_joints
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| f32::from_le_bytes(*word))
+            .map(|value| {
+                if value.is_finite() {
+                    value.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            })
+            .collect();
         // (each vertex's skin under it, for a garment carried by it, ADR-846)
         let skin_pairs = if parts.skin_vertices.is_empty() && parts.skin_bary.is_empty() {
             Vec::new()
@@ -1166,6 +1279,18 @@ impl Mesh {
         } else {
             Vec::new()
         };
+        let mush_strength = if cage.is_empty() {
+            Vec::new()
+        } else {
+            mush_strengths(
+                &joint_strengths,
+                &joints,
+                &weights,
+                &joints1,
+                &weights1,
+                count,
+            )
+        };
         Ok(Mesh {
             positions,
             normals,
@@ -1187,6 +1312,8 @@ impl Mesh {
             centres,
             skin_pairs,
             skin_vertex_count: parts.skin_vertex_count,
+            mush_strength,
+            cage,
             uv_span,
             bounds,
         })
@@ -1437,6 +1564,9 @@ pub struct Material {
     pub contact_caster: bool,
     /// Its skin pressed by the scene's contacts (`:deform`, ADR-805).
     pub deform: bool,
+    /// With `:deform` and a mesh with a cage: its skinned surface smoothed by Delta Mush, this many
+    /// passes over its cage (`:mush`, ADR-951); 0 none.
+    pub mush: u32,
     /// A garment (`:garment`, ADR-839): with `deform`, its vertices pushed out of the scene's garment
     /// contacts (her skin) on the GPU, each use counted as a fault (`gui/scene-push-outs`).
     pub garment: bool,
@@ -1604,6 +1734,7 @@ impl Default for Material {
             sheen_cloth: None,
             contact_caster: false,
             deform: false,
+            mush: 0,
             garment: false,
             covered: false,
             carried_by: None,
@@ -5937,6 +6068,52 @@ mod tests {
             ..MeshParts::default()
         })
         .expect("a triangle")
+    }
+
+    // ADR-951: a mesh's cage is read as a glb holds it (whole f32 parents), refused when a parent is
+    // not whole or a vertex's shares are not parts of 1, and each vertex's strength is its joints'
+    // `:mush-joints` blended by its weights
+    #[test]
+    fn a_cage_is_read_whole_and_its_strength_blended_by_weights() {
+        let parts = |parents: &[f32], shares: &[f32], mush_joints: &[f32]| MeshParts {
+            positions: bytes_of(&[-0.8, -0.8, 0.5, 0.8, -0.8, 0.5, 0.0, 0.8, 0.5]),
+            indices: [0u16, 1, 2]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            joints: vec![0, 1, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0],
+            weights: bytes_of(&[1.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+            cage_parents: bytes_of(parents),
+            cage_shares: bytes_of(shares),
+            mush_joints: bytes_of(mush_joints),
+            ..MeshParts::default()
+        };
+        let parents = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 7.0, 3.0, 2.0, 1.0];
+        let shares = [
+            1.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 0.25, 0.25, 0.25, 0.25,
+        ];
+        // (joint 0 wholly, joint 1 not at all; joint 2 past the list's end: wholly)
+        let mesh =
+            Mesh::from_parts(parts(&parents, &shares, &[1.0, 0.0])).expect("a caged triangle");
+        assert_eq!(mesh.cage[1].points, [0, 1, 0, 0]);
+        assert_eq!(mesh.cage[2].points, [7, 3, 2, 1]);
+        assert_eq!(mesh.mush_strength, [1.0, 0.5, 1.0]);
+        // (without `:mush-joints`, wholly everywhere; without a cage, no strengths at all)
+        let whole = Mesh::from_parts(parts(&parents, &shares, &[])).expect("a caged triangle");
+        assert_eq!(whole.mush_strength, [1.0, 1.0, 1.0]);
+        assert!(triangle().cage.is_empty() && triangle().mush_strength.is_empty());
+        let mut halved = parents;
+        halved[8] = 7.5;
+        let refused = Mesh::from_parts(parts(&halved, &shares, &[]))
+            .err()
+            .unwrap_or_default();
+        assert!(refused.contains("not a whole base point"), "{refused}");
+        let mut short = shares;
+        short[0] = 0.5;
+        let refused = Mesh::from_parts(parts(&parents, &short, &[]))
+            .err()
+            .unwrap_or_default();
+        assert!(refused.contains("not four parts of 1"), "{refused}");
     }
 
     fn scene(draw: Draw) -> Scene {
