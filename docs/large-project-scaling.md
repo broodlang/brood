@@ -327,6 +327,65 @@ three — it is paid once — but at 300M lines an hour becomes five minutes on 
    everything — the `nest test` start) and `warm lazy` (image install only — the `nest run`
    start) columns. The script had driven ADR-325's OLD function names for a month with
    nothing running it; fixed with the row.
+7. **What an edit costs at scale** (Finding 4) — **open, 2026-12-12.** Three O(project) passes
+   were made cheaper the same day: the fingerprint batch, the closure walk, the listing memo.
+   Still open, in order: the preload of every module, the image rewrite's whole-heap walks,
+   the whole-project lints and the text manifest. Beyond those, a resident checker.
+
+## Finding 4 — after an edit, the project sets the cost, not the edit (2026-12-12)
+
+Re-measured with the `release-fast` `nest` on scratch copies of bedit (312 modules, 529 files)
+and b3d, and on the generator's 180-line shape at 500 and 2 000 modules. A womanblend gate kept
+the box busy, so compare user time and slopes, not single wall times. The full table is in the
+devlog (2026-12-12). What it says: a warm start is in hand (bedit `nest eval` 0.53 s, `nest
+test FILE` 0.41 s, a replayed `nest check` 0.07 s). **Every command run after an edit pays
+for the whole project**:
+
+| after a one-module edit | 500 modules | 2 000 modules | per 1 000 modules |
+|---|---|---|---|
+| `nest check` | 1.08 s | 2.80 s | +1.15 s |
+| `nest eval` (loads everything, as `nest repl` does) | 1.19 s | 3.91 s | +1.8 s |
+| `nest run` (the entry reaches 2 modules) | 0.60 s | 0.99 s | +0.26 s |
+
+Extrapolated to 16 300 modules (the startup target), that is ~19 s for a check and ~4.5 s for a
+run after any edit. The phases of bedit's check after one edit (2.2 s, before the fixes below),
+from `BROOD_DERIVE_DBG=1`: ensure-loaded 0.44 s (module rebuild 0.21 s, image rewrite 0.21 s of
+which encode and write are 9 ms), whole-project lints 0.18 s, require closures 0.13 s,
+preload of every module 0.49 s, reading the 7.8 MB text manifest 0.07 s, reuse test 0.58 s,
+and the re-check of the edited file **0.1 s**.
+
+Fixed the same day: the reuse test rendered each observed global's fact once per FILE
+(363 000 references on bedit; now once per batch, 582 → 152 ms); the require closures copied
+their frontier at every step (228 → 80 ms) and were computed twice per check; and every listing
+of the project stat'd each file twice. That last one ran four times per command and is now
+remembered per directory while the directory stands (46 → 4.5 ms a repeat at 2 000 files).
+bedit's check after an edit went from 2.2 s to 1.56 s.
+
+What remains O(project) per edit, largest first at scale. Each needs design, not a tweak:
+
+- **The preload materialises every module** (bedit 0.49 s, rig +0.16 s per 1 000). A stored
+  fingerprint is stamped in a fully loaded heap (ADR-485), so the reuse test has to read the
+  same heap. A fact that does not depend on load state, such as an unloaded std global's
+  kind taken from the stdlib image's signature index, would let the preload cover only the
+  re-check set.
+- **The image rewrite walks every global and registration** (rig 255 ms at 2 000, of which
+  10 ms is writing). `image-sections` groups all 102 000 fresh names by section (110 ms, a map
+  update per name) and `stdimage/registrations-by-module` walks every registry, then the
+  sections of kept modules are thrown away for a byte copy. The kept modules' groups could
+  come from the previous image's record.
+- **Whole-project lints** (duplicates, unused: rig +0.18 s per 1 000) re-aggregate every file's
+  extract on each run.
+- **The check manifest is one text file** of every file's full dep-key lists (bedit 7.8 MB:
+  parse 85 ms, print 19 ms), read on every check and rewritten whole when anything is
+  re-checked. A table of distinct globals with per-file indices would shrink it about 5×.
+  Binary encoding (the image's `to_message`) would cut the parse too.
+- **`nest eval`/`nest repl` load everything** by design. A lazy eval (ADR-335's first-use loads)
+  would pay for what the expression reaches.
+
+The long-term answer to all of these is the same: **a resident process**. An LSP, a `--watch`
+or an attached image already holds the loaded heap, so an edit needs only the reload of the
+edited module (hot reload, ADR-013) and a re-check of its dependents. That is O(changed) by
+construction, and no per-invocation cache can match it at 100 000 files.
 
 ## Load- and check-path work removed, 2026-10-23 — NOT MEASURED
 

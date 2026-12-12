@@ -156,6 +156,17 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
 8. ~~GC stress never collects inside a loop running natively~~ — done 2026-12-07: stress keeps
    the byte trigger at one `BUDGET_UNIT`, so native code collects after every fresh buffer;
    `gcstress-all` clean (KI-420).
+9. **What an edit costs at scale** — measured 2026-12-12 (`docs/large-project-scaling.md`
+   Finding 4, queue item 7). A warm start is fine. Every command run after an edit pays for
+   the whole project: at 2 000 modules `nest check` costs +1.15 s per 1 000 modules and `nest
+   run` +0.26 s, so ~19 s and ~4.5 s at the 16 300-module target. Made cheaper the same day:
+   the reuse-test fingerprints, the require-closure walk, the per-directory listing memo
+   (bedit check after an edit 2.2 → 1.56 s). Next, largest at scale first: the preload of every
+   module (a load-independent fact for unloaded std globals would let it cover only the
+   re-check set), the image rewrite's whole-heap walks (`image-sections`,
+   `registrations-by-module`; kept modules could come from the previous record), the
+   whole-project lints, and the 7.8 MB text manifest. A resident checker is the O(changed)
+   endgame.
 
 **b3d** (`~/src/broodlang/b3d`; no tracker of its own, so listed here)
 
