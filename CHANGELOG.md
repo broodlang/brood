@@ -6,6 +6,14 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Added: `gui/scene-gpu-misses`.** The frames of 3D scenes the GPU's timer has seen, and why
+those missing from `gui/scene-gpu-times`' log are missing: `{:frames :timed :no-slot :failed
+:unstamped}` (no read-back buffer free, a read-back that failed to map, no colour pass timed). A
+run that reads back few frames can now say why; womanblend's runs read 6 to 10 of 100 on one
+morning and 100 of 100 later on the same build, and nothing said which it was. The count showed
+it at once: the timer had seen no frame at all, because a new build's first scene frame compiles
+its shaders and pipelines (81 s with the driver's cache cold) while the program's loop ticks on.
+
 **Added: `file/stat` gives `:ino`, `:dev` and `:mtime-ns`.** The inode and device numbers say
 which file a path names (the same pair before and after a write: it was written into; a new one:
 it was replaced by a rename), and `:mtime-ns` is the last-modified time in epoch nanoseconds, as

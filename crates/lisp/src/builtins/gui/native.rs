@@ -5293,6 +5293,24 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
     Ok(heap.alloc_vector(maps))
 }
 
+/// `(%gui-scene-gpu-misses)` — the frames of scenes the GPU's timer has seen, and why those
+/// not timed were not: `{:frames :timed :no-slot :failed :unstamped}`.
+pub(in crate::builtins) fn gui_scene_gpu_misses(
+    _: &[Value],
+    _: EnvId,
+    heap: &mut Heap,
+) -> LispResult {
+    let misses = crate::host::gui::scene_gpu_times::scene_gpu_misses();
+    let int = |count: u64| Value::int(i64::try_from(count).unwrap_or(i64::MAX));
+    Ok(heap.map_from_pairs(vec![
+        (value::kw("frames"), int(misses.frames)),
+        (value::kw("timed"), int(misses.timed)),
+        (value::kw("no-slot"), int(misses.no_slot)),
+        (value::kw("failed"), int(misses.failed)),
+        (value::kw("unstamped"), int(misses.unstamped)),
+    ]))
+}
+
 /// `(%gui-scene-request-posed draw)` — ask for draw `draw`'s posed vertices at the next frame (ADR-841).
 pub(in crate::builtins) fn gui_scene_request_posed(
     args: &[Value],

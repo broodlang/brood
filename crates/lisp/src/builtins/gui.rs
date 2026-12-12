@@ -171,6 +171,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: :shadow (from the start of the first shadow-map pass to the end of the last) and :scene (the colour pass: rasterising, shading, the multisample resolve), summed over the frame's scenes, with :scenes, how many were timed (at most 4). Read from the card's timestamp queries a few frames after the frame they measure, so nothing waits on it. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, BROOD_GUI_GPU_TIMES=0. One log for the process. BROOD_GUI_TRACE=1 prints the newest beside each paint line. ADR-801.",
         gui_scene_gpu_times);
     primitives.def(
+        "%gui-scene-gpu-misses",
+        Arity::exact(0),
+        Sig::new(vec![], map_ty),
+        &[],
+        "How many frames of 3D scenes the GPU's timer has seen since the process began, and why those not in gui/scene-gpu-times' log are not: {:frames :timed :no-slot :failed :unstamped}. :no-slot, begun while every read-back buffer was still in flight; :failed, a read-back that failed to map; :unstamped, no colour pass timed. Each frame counts once in :timed or one reason, or neither while still in flight. All 0 where nothing measures. ADR-801.",
+        gui_scene_gpu_misses);
+    primitives.def(
         "%gui-scene-push-outs",
         Arity::exact(0),
         Sig::new(vec![], vec_ty),
