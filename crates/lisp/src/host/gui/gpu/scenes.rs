@@ -1397,6 +1397,13 @@ fn one_pixel(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4]) -> wgpu:
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// Whether a draw is drawn by the colour pass's `sure` pipelines (ADR-947): opaque, near, and of a
+/// surface `mesh_fragment` never discards on (the cut-out, blended, hair and eye surfaces do, by
+/// their alpha or coverage), so its depth may be tested and written before it is shaded.
+fn never_discards(draw: &DrawPlan) -> bool {
+    !draw.blended && !draw.distant && matches!(draw.surface, Surface::Skin | Surface::Standard)
+}
+
 /// Whether a scene's hair is drawn in two passes, its coverage to depth and then its colour
 /// where that depth is its own (ADR-802): on by default (on the game that asked, it cut the
 /// scene from 51 to 8 ms on the card); `BROOD_GUI_HAIR_PREPASS=0` draws it in one pass, to
@@ -1501,6 +1508,9 @@ pub(super) struct ColourPipelines {
     /// The same for a `:distant` draw (ADR-856, ADR-939): tested less-or-equal against what is
     /// drawn, never writing depth, so distant draws lie over one another in the order drawn.
     pub(super) distant: [wgpu::RenderPipeline; 4],
+    /// An opaque draw that never discards (`:skin`, `:standard`; ADR-947), one-sided and
+    /// double-sided: as `meshes`, its depth tested before its fragments run.
+    pub(super) sure: [wgpu::RenderPipeline; 2],
     pub(super) hair_depth: [wgpu::RenderPipeline; 2],
     pub(super) hair_front: [wgpu::RenderPipeline; 2],
 }
@@ -1551,6 +1561,9 @@ impl ColourPipelines {
             };
             let entry = match (scattered, moving, entry) {
                 (true, false, "fs_mesh") => "fs_mesh_scattered",
+                (true, false, "fs_mesh_sure") => "fs_mesh_sure_scattered",
+                (false, true, "fs_mesh_sure") => "fs_mesh_sure_moving",
+                (true, true, "fs_mesh_sure") => "fs_mesh_sure_scattered_moving",
                 (true, false, "fs_hair_front") => "fs_hair_front_scattered",
                 (false, true, "fs_mesh") => "fs_mesh_moving",
                 (false, true, "fs_hair_front") => "fs_hair_front_moving",
@@ -1662,6 +1675,16 @@ impl ColourPipelines {
                 make_distant(true, false),
                 make_distant(true, true),
             ],
+            sure: [false, true].map(|double_sided| {
+                make_with(
+                    double_sided,
+                    false,
+                    "fs_mesh_sure",
+                    true,
+                    wgpu::CompareFunction::Less,
+                    wgpu::ColorWrites::ALL,
+                )
+            }),
             hair_depth,
             hair_front,
         }
@@ -5770,6 +5793,8 @@ impl MeshGpu {
                         let way = draw.double_sided as usize * 2 + draw.blended as usize;
                         pass.set_pipeline(if draw.distant {
                             &colour.distant[way]
+                        } else if never_discards(draw) {
+                            &colour.sure[draw.double_sided as usize]
                         } else {
                             &colour.meshes[way]
                         });
