@@ -262,6 +262,69 @@ fn cross_module_value_sig_dependency_is_captured_for_incremental_cache() {
 }
 
 #[test]
+fn a_batch_of_fingerprints_is_each_files_own_and_sees_a_shared_edit() {
+    // `%check-deps-fps` renders each global's fact once for the whole batch. Two files
+    // observing the same global, and one observing another, must each get exactly the
+    // stamp they get alone, and an edit of the shared global must move both of its
+    // files' stamps in the batch and leave the third alone.
+    let mut interp = crate::Interp::new();
+    // A global with a definition site is fingerprinted by its content (ADR-485).
+    let site = |interp: &mut crate::Interp| {
+        for name in ["batch-shared", "batch-other"] {
+            interp.heap.set_def_site(
+                crate::core::value::intern(name),
+                crate::core::heap::SourceLoc {
+                    file: "/nonexistent/batch-test.blsp".to_string(),
+                    pos: crate::error::Pos { line: 1, col: 1 },
+                },
+            );
+        }
+    };
+    interp
+        .eval_str("(defn batch-shared (x) (+ x 1)) (defn batch-other (x) (str x))")
+        .expect("definitions load");
+    site(&mut interp);
+    let mut keys = Vec::new();
+    for source in [
+        "(defn batch-user-a () (batch-shared 1))",
+        "(defn batch-user-b () (str (batch-shared 2)))",
+        "(defn batch-user-c () (batch-other 3))",
+    ] {
+        let forms = reader::read_all(&mut interp.heap, source).expect("parse");
+        let (_, dep_keys) = check_file_with_deps(&mut interp.heap, &forms);
+        keys.push(dep_keys);
+    }
+    let alone: Vec<String> = keys
+        .iter()
+        .map(|dep_keys| deps_fingerprint(&interp.heap, *dep_keys))
+        .collect();
+    let batch = deps_fingerprints(&interp.heap, &keys);
+    assert_eq!(batch, alone, "a batch must give each file its own stamp");
+    assert_ne!(
+        batch[0], batch[1],
+        "two files' stamps are not one memo entry"
+    );
+
+    interp
+        .eval_str("(defn batch-shared (x) (str x))")
+        .expect("edit loads");
+    site(&mut interp);
+    let after = deps_fingerprints(&interp.heap, &keys);
+    assert_ne!(
+        after[0], batch[0],
+        "the edit must move the first observer's stamp"
+    );
+    assert_ne!(
+        after[1], batch[1],
+        "the edit must move the second observer's stamp"
+    );
+    assert_eq!(
+        after[2], batch[2],
+        "a file that never observed it keeps its stamp"
+    );
+}
+
+#[test]
 fn a_definitions_fact_is_its_content_not_its_files_mtime() {
     // ADR-485: a user global's fact is what the checker can see of its definition, so a
     // reload of an unchanged definition (what touching or editing ANOTHER part of its

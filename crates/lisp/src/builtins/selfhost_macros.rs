@@ -140,6 +140,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         check_deps_fp);
     #[cfg(feature = "checker")]
     primitives.def(
+        "%check-deps-fps",
+        Arity::exact(1),
+        Sig::new(vec![any], vec_ty),
+        &["batch"],
+        "The fingerprint of every dep-keys value in a list or vector, as a vector in the same order — what %check-deps-fp gives one at a time, with each observed global's fact rendered once for the whole batch.",
+        check_deps_fps);
+    #[cfg(feature = "checker")]
+    primitives.def(
         "%check-string-structured",
         Arity::exact(1),
         Sig::new(vec![string], list_ty),
@@ -635,6 +643,23 @@ pub(super) fn check_deps_fp(args: &[Value], _env: EnvId, heap: &mut Heap) -> Lis
     let dep_keys = arg(args, 0);
     let fp = crate::types::check::deps_fingerprint(heap, dep_keys);
     Ok(heap.alloc_string(&fp))
+}
+
+/// `(check-deps-fps batch)` — [`check_deps_fp`] of every dep-keys value in the list or
+/// vector `batch`, as a vector in the same order. One call renders each observed global's
+/// fact once for the whole batch: the reuse test of a warm `nest check` asks this for every
+/// cached file, and the files of a project observe mostly the same globals.
+#[cfg(feature = "checker")]
+pub(super) fn check_deps_fps(args: &[Value], _env: EnvId, heap: &mut Heap) -> LispResult {
+    let batch = heap.seq_items(arg(args, 0)).map_err(|_| {
+        LispError::runtime("reflect/check-deps-fps: expected a list or vector of dep-keys")
+    })?;
+    let stamps = crate::types::check::deps_fingerprints(heap, &batch);
+    let values: Vec<Value> = stamps
+        .iter()
+        .map(|stamp| heap.alloc_string(stamp))
+        .collect();
+    Ok(heap.alloc_vector(values))
 }
 
 /// `(check-strict?)` — is strict checking on for this process? The incremental check

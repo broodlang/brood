@@ -524,25 +524,39 @@ module included), built from the whole `files` universe — the KI-17 reachabili
         cache (project-read-cache root manifest)
         _ (project-check-trace "read-cache" started)
         t1 (os/now-ns)
+        ;; Reuse iff mtime + dep-fingerprint AND the KI-17 closure (5th entry field) are
+        ;; unchanged — a closure shift (another file's requires changed) can add/remove a
+        ;; reachability warning without this file's mtime moving, so it must invalidate the
+        ;; cache too. The fingerprints are asked for in ONE batch, for the files whose mtime
+        ;; and closure already match: the files of a project observe mostly the same globals,
+        ;; and the batch renders each one's fact once rather than once per file.
+        candidates (seq/filter files
+                     (fn (p)
+                       (let (c (%map-get cache p nil))
+                         (and c
+                           (= (nth c 0) (file/mtime p))
+                           (or (not strict?) (= (nth c 4 nil) (%map-get closures p nil)))))))
+        stamps (if strict?
+                 (reflect/check-deps-fps (map candidates (fn (p) (nth (%map-get cache p nil) 2))))
+                 [])
+        reusable (second (fold candidates
+                           [0 #{}]
+                           (fn (acc p)
+                             (let ([index kept] acc)
+                               [(+ index 1)
+                                 (if (or (not strict?)
+                                       (= (nth stamps index) (nth (%map-get cache p nil) 3)))
+                                   (conj kept p)
+                                   kept)]))))
         parts (fold files
                 [{} nil]
-                ; else re-check
                 (fn (acc p)
-                  (let ([reuse recheck] acc
-                        c (%map-get cache p nil)
-                        cl (%map-get closures p nil))
-                    ;; Reuse iff mtime + dep-fingerprint AND the KI-17 closure (5th
-                    ;; entry field) are unchanged — a closure shift (another file's
-                    ;; requires changed) can add/remove a reachability warning without
-                    ;; this file's mtime moving, so it must invalidate the cache too.
-                    (if (and c
-                          (= (nth c 0) (file/mtime p))
-                          (or (not strict?)
-                            (and (= (reflect/check-deps-fp (nth c 2)) (nth c 3))
-                              (= (nth c 4 nil) cl))))
+                  (let ([reuse recheck] acc)
+                    (if (contains? reusable p)
                       ; unchanged file + deps + closure → reuse
-                      [(%map-assoc reuse p c) recheck]
-                      [reuse (cons [p cl] recheck)]))))
+                      [(%map-assoc reuse p (%map-get cache p nil)) recheck]
+                      ; else re-check
+                      [reuse (cons [p (%map-get closures p nil)] recheck)]))))
         [reuse recheck] parts
         _ (project-check-trace (str "reuse-test (" (count recheck) " to re-check)") t1)
         t2 (os/now-ns)
@@ -558,17 +572,19 @@ module included), built from the whole `files` universe — the KI-17 reachabili
         ;; worker's view of the heap can differ from ours (a module a worker lazily
         ;; loaded mid-check is bound there and not here). Stamped in the worker, `nest
         ;; run`'s pre-flight would re-check every file on every launch.
-        fresh (fold (project-pcheck-deps recheck)
-                {}
-                (fn (m pair)
-                  (let ([p e] pair
-                        keys (nth e 2 nil)
-                        restamped [(nth e 0 nil)
-                                    (nth e 1 nil)
-                                    keys
-                                    (reflect/check-deps-fp keys)
-                                    (nth e 4 nil)])
-                    (%map-assoc m p restamped))))
+        checked (project-pcheck-deps recheck)
+        fresh-stamps (reflect/check-deps-fps (map checked (fn (pair) (nth (second pair) 2 nil))))
+        fresh (second (fold checked
+                        [0 {}]
+                        (fn (acc pair)
+                          (let ([index m] acc
+                                [p e] pair
+                                restamped [(nth e 0 nil)
+                                            (nth e 1 nil)
+                                            (nth e 2 nil)
+                                            (nth fresh-stamps index)
+                                            (nth e 4 nil)])
+                            [(+ index 1) (%map-assoc m p restamped)]))))
         _ (project-check-trace "re-check" t3)
         entries (fold fresh reuse (fn (m key-value) (let ([p e] key-value) (%map-assoc m p e))))
         ;; print every file's warnings (reused + fresh) and tally them — in FILE order, so

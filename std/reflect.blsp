@@ -59,6 +59,12 @@ a file with.
     (reflect/check-deps-fp dep-keys)   ;~> the fingerprint, to compare with the one stored beside `dep-keys`"
   (%check-deps-fp dep-keys))
 
+(defn check-deps-fps (batch)
+  "The fingerprint of every dep-keys value in the list or vector `batch`, as a vector in the same order: what `check-deps-fp` gives one at a time, with each observed global's fact rendered once for the whole batch. The incremental check cache asks it for every cached file at once.
+
+    (reflect/check-deps-fps [keys-a keys-b])   ;~> [fingerprint-a fingerprint-b]"
+  (%check-deps-fps batch))
+
 (defn strict-checking? ()
   "Is STRICT checking on for this process (`nest check --strict`, or `BROOD_CHECK_STRICT=1`)? A verdict depends on the mode that produced it, which is why the incremental check cache keys its manifest on this.
 

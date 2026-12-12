@@ -4604,3 +4604,37 @@ Distant draws now keep their own hierarchies, posed by turn and scale. Only a ca
 leaves the world meets them, by its direction. New test
 `a_distant_draw_is_seen_round_the_eye_and_lights_and_hides_nothing_in_the_world`. Ran: build,
 fmt, the test binary compiled. Not run on the desktop: the test itself and the suites (CI).
+
+### 2026-12-12 — startup re-measured on real projects; a warm check fingerprints each global once
+
+Loading and project scaling, re-measured on scratch copies of bedit (312 modules, 529 files,
+166k lines) and b3d (90 files, 33k lines) with the `release-fast` `nest`, on a box a womanblend
+gate kept at load ~10 (read the user-time column; wall is noisy):
+
+| | b3d wall / user / RSS | bedit wall / user / RSS |
+|---|---|---|
+| `nest eval` cold (no image) | 0.83 s / 1.5 s / 475 MB | 2.9 s / 7.8 s / 828 MB |
+| `nest eval` warm | 0.15 s / 0.27 s / 127 MB | 0.53 s / 0.70 s / 273 MB |
+| `nest run --check-boot` warm | 0.19 s / 0.30 s / 157 MB | 0.62 s / 0.80 s / 277 MB |
+| `nest test` one small file, warm | 0.15 s / 0.25 s / 186 MB | 0.41 s / 0.64 s / 227 MB |
+| `nest check` cold | 7.3 s / 26 s / 596 MB | 36 s / 195 s / 1.5 GB |
+| `nest check` unchanged (replay) | 0.07 s | 0.07–0.10 s |
+| `nest eval` after a leaf edit | 0.31 s | 0.95 s |
+| `nest check` after a leaf edit | 1.1 s / 390 MB | 2.2 s / 917 MB |
+
+A warm bedit `nest eval '(+ 1 1)'` materialises all 381 of the project's sections. The check
+after a one-file edit is where the project, not the change, sets the cost: of bedit's 2.2 s
+only 0.1 s is the re-check of the one file. The rest is `ensure-loaded` 0.44 s (the rebuild of the
+module 0.21 s, the image rewrite 0.21 s, of which encoding and writing are 9 ms), the
+whole-project lints 0.18 s, the require closures 0.13 s, the preload of every module 0.49 s,
+reading the 7.8 MB text manifest 0.07 s and the reuse test 0.58 s.
+
+The reuse test asked `reflect/check-deps-fp` once per cached file, and each call rendered the
+fact of every global the file observed. bedit's 527 entries hold 363 000 symbol references, mostly
+the same globals over and over. `reflect/check-deps-fps` fingerprints a batch with each fact rendered
+once (`FactMemo`, deps.rs), and the reuse test and the restamp after a re-check each ask it once.
+bedit's reuse test went from 582 ms to 152 ms and the check after a leaf edit from 2.2 s to 1.56 s,
+with the same one file re-checked and the same eight notes. Guard
+`a_batch_of_fingerprints_is_each_files_own_and_sees_a_shared_edit`, red with every symbol
+memoised under one key. `crates/nest/tests/check_incremental.rs` goes red (2 of 6) with the batch
+read at the wrong index. Ran: those, the eight `check_*` test binaries (15/15), `make check-desktop`.
