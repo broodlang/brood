@@ -135,10 +135,38 @@ fn a_parked_process_costs_no_more_than_the_floor() {
     let v = interp.eval_str(prog).expect("the probe ran");
     let per: i64 = interp.print(v).parse().expect("an integer byte count");
     eprintln!("parked process: {per} B/proc counted (floor {FLOOR_BYTES})");
+    // KI-422's diagnostic: one reading of 2 652 B against a steady 2 616 B, in a full suite on a
+    // loaded box, never reproduced alone. Over the floor, measure a second fleet in the same
+    // runtime before failing, and compare it with what a second fleet steadily reads when the
+    // first is under the floor: 2 730 B (2026-12-12, never the floor itself — it has no warm-up
+    // of its own and the runtime has seen 25 000 processes). A second reading at its usual
+    // value says the first window caught a one-time allocation (a queue grown by how the
+    // spawns were scheduled); one above it says every parked process really costs more.
+    let second: Option<i64> = (per > FLOOR_BYTES).then(|| {
+        // The first fleets were released at the end of the probe: let them exit before the
+        // window opens, or their teardown is read as the second fleet's cost.
+        let again = r#"
+            (proc/sleep 500)
+            (%gc-collect)
+            (def b1 (%mem-bytes))
+            (def more (spawn-all n))
+            (proc/sleep 200)
+            (%gc-collect)
+            (def per-again (math/quot (- (%mem-bytes) b1) n))
+            (fold more nil (fn (_ p) (send p [:go])))
+            per-again
+        "#;
+        let v = interp.eval_str(again).expect("the second probe ran");
+        interp.print(v).parse().expect("an integer byte count")
+    });
+    if let Some(second) = second {
+        eprintln!("parked process, second fleet: {second} B/proc counted (KI-422)");
+    }
     assert!(
         per <= FLOOR_BYTES,
-        "a parked process costs {per} B of counted allocation, over the {FLOOR_BYTES} B floor — \
-         something new is allocated per spawn; run the allocation histogram \
-         (docs/runtime-frontier.md §B) before raising this number"
+        "a parked process costs {per} B of counted allocation, over the {FLOOR_BYTES} B floor \
+         (a second fleet in the same runtime: {second:?} B, usually 2 730 — KI-422) — something new is allocated \
+         per spawn; run the allocation histogram (docs/runtime-frontier.md §B) before raising \
+         this number"
     );
 }

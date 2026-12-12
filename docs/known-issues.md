@@ -158,12 +158,35 @@ frame shape, captures, a `compile_epoch` other than the mirror's, or a pending t
 `compile_epoch` rule is the one the tolerated cases do not cover. Next step when it fires: read
 the rule off the message.
 
+## KI-422 — `process_floor` read a parked process at 2 652 B against its 2 640 B floor, once ⚠️ watching 2026-12-12
+
+**Symptom.** `make test` on 345f3b19b plus an uncommitted checker change (deps.rs, the
+fingerprint hash; nothing on the spawn path), whklat, a full suite while another session's
+tests kept the box loaded: `process_floor a_parked_process_costs_no_more_than_the_floor`
+failed with `parked process: 2652 B/proc counted (floor 2640)`. Every other run reads 2 616 B:
+five alone, four beside sixteen busy loops, three idle, the same afternoon.
+
+**Cause.** Not known. 36 B a process is ~720 KB over the measured 20 000. The likeliest
+explanation is a one-time allocation that landed inside the window because of how the spawns
+were scheduled under contention (a run queue or table grown there instead of during the warm-up
+fleet), not a per-process cost. CPU load alone did not reproduce it.
+
+**Fix.** None yet.
+
+**Diagnostic armed.** Over the floor, the test now measures a second fleet in the same runtime
+before it fails and prints both (`parked process, second fleet: N B/proc counted (KI-422)`). A
+second fleet steadily reads 2 730 B when the first is under the floor. Next sighting: a second
+reading near 2 730 means the first window caught a one-time allocation, so look at what the
+scheduler grows. One clearly above means the per-process cost really moved, so run the
+allocation histogram (docs/runtime-frontier.md §B).
+
 ## Index — status per issue
 
 Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](archive/known-issues-closed.md).
 
 | # | What | Status |
 |---|---|---|
+| KI-422 | **`process_floor` read a parked process at 2 652 B against its 2 640 B floor, once** — in a full suite on a loaded box; alone, under artificial load and idle it reads 2 616 B | ⚠️ watching 2026-12-12 — not reproduced; over the floor the test now measures a second fleet before failing (steady 2 730 B), which tells a one-time allocation from a per-process cost |
 | KI-421 | **`nest check` replayed a script's verdict after a project function it calls had changed** — a file outside the source paths (`nest check tools/x.blsp`) that called `helper/reads` kept its cached `failure would not` warning after `reads`' body was cured (and would have kept a stale clean over a new fault): the fact of `helper/reads` in its dependency fingerprint was the bare kind `F`, because the definition site is recorded under the project's ROOTED name and was looked up by the name the script writes; womanblend's `tools/clip-read.blsp` | ✅ **FIXED 2026-12-12** — `fact_of_sym` looks the site up rooted too, and a definition with no recorded site is fingerprinted by its content digest, never by its kind alone. Guard: `check_incremental::a_body_edit_moves_the_verdict_of_a_script_that_calls_it_qualified` (red at the cure without the fix) |
 | KI-420 | **`gc_byte_trigger_test` "a str build already running native collects too" failed under `make gcstress-all`** — `full.yml` run 47642933480 (2026-12-06), 1 of 389 files | ✅ **FIXED 2026-12-07** — a pinned GC floor turned the byte trigger off, so a loop native from its first step collected once; GC stress now keeps the byte trigger at its smallest, and native code collects after every fresh buffer |
 | KI-419 | **`treesit_module_test` "a read-only grammar directory falls back to the cache" failed in 2 of 5 loaded many-file runs** — not reproduced on demand yet; likeliest cause: the describe's two tests both register `:tsswap` and run in parallel | ✅ **FIXED 2026-12-07** — the two tests read each other's `:tsswap` entry when they shared a wave (4 of 360 loaded runs); the describe is `:serial`. Was: 👀 open 2026-12-06 |
