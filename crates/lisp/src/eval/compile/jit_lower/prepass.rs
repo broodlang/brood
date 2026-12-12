@@ -187,69 +187,98 @@ pub(crate) fn tail_call_work_is_enough(code: &[Inst]) -> bool {
     work >= TAIL_CALL_MIN_WORK
 }
 
-/// How many operand-stack entries lie BELOW the operands of the safepoints in `code` — its
-/// non-tail calls and closure literals — summed over them: a bound on the spills a lowering
-/// can make: a spill stores an entry below a safepoint's operands, and an entry spilled once
-/// is a slot after, never spilled again. `None` when the depth model cannot place a call (an instruction it does not
-/// model; such an arm bails before it lowers), and the caller then keeps its other bound.
+/// How many spills the lowering makes at the safepoints in `code` — its non-tail calls and
+/// closure literals — by walking the operand stack as the lowering does: an entry that holds
+/// a handle ([`pushes_handle`]) and lies BELOW a safepoint's operands is spilled there, and is
+/// a slot after, never spilled again. An entry carried into a block arrives as a slot or an
+/// int (a block argument), so a block starts with nothing left to spill. `None` when the depth
+/// model cannot place an instruction (one it does not model; such an arm bails before it
+/// lowers), and the caller then keeps its other bound.
 ///
-/// This is what keeps counting the map and vector reads as handle producers from widening
-/// every frame that reads a field: a read consumed before the next call never sits below one.
-/// The straight-line stack effects are [`block_analysis_checked`]'s, which a depth mismatch
-/// between the two would make a bail at lowering, never a corruption.
-pub(crate) fn operands_below_safepoints(code: &[Inst]) -> Option<usize> {
+/// This is what keeps counting reads and constants as handle producers from widening every
+/// frame that has them: a handle consumed before the next safepoint never sits below one, and
+/// an int or a local below a call is no spill. The straight-line stack effects are
+/// [`block_analysis_checked`]'s; were the two to disagree, the count would be short and the arm
+/// would bail `call-spill-exhausted` at lowering, never corrupt.
+///
+/// [`pushes_handle`]: crate::eval::compile::jit_plan::pushes_handle
+pub(crate) fn handles_below_safepoints(code: &[Inst]) -> Option<usize> {
+    use crate::eval::compile::jit_plan::pushes_handle;
     let len = code.len();
     let (is_leader, depth) = block_analysis(code, len);
     let mut total = 0usize;
-    let mut current: Option<i32> = None;
+    // The operand stack, each entry `true` while it is a handle not yet spilled.
+    let mut stack: Option<Vec<bool>> = None;
+    // Pop `count` entries; `None` when the stack holds fewer (the depth model disagrees).
+    fn pop(stack: &mut Vec<bool>, count: usize) -> Option<()> {
+        let keep = stack.len().checked_sub(count)?;
+        stack.truncate(keep);
+        Some(())
+    }
+    // A safepoint with `operands` on top: spill every handle below them.
+    fn spill_below(stack: &mut [bool], operands: usize) -> Option<usize> {
+        let below = stack.len().checked_sub(operands)?;
+        let spilled = stack[..below].iter().filter(|handle| **handle).count();
+        stack[..below].fill(false);
+        Some(spilled)
+    }
     for (ip, inst) in code.iter().enumerate() {
         if is_leader[ip] {
-            current = depth[ip];
+            stack = depth[ip].map(|height| vec![false; usize::try_from(height).unwrap_or(0)]);
         }
-        let Some(height) = current else {
+        let Some(entries) = stack.as_mut() else {
             // Unreachable code (no predecessor reached it): it never runs, so it spills nothing.
             continue;
         };
-        current = match inst {
-            Inst::Jump(_) | Inst::SelfCall { .. } | Inst::Call { tail: true, .. } => None,
-            Inst::JumpIfFalse(_) => Some(height - 1),
-            Inst::Const(_) | Inst::Local(_) | Inst::Global(_) | Inst::GlobalIc { .. } => {
-                Some(height + 1)
+        let handle = pushes_handle(inst);
+        match inst {
+            Inst::Jump(_) | Inst::SelfCall { .. } | Inst::Call { tail: true, .. } => {
+                stack = None;
+                continue;
             }
+            Inst::JumpIfFalse(_) | Inst::Pop | Inst::SetLocal(_) => pop(entries, 1)?,
+            Inst::Const(_) | Inst::Local(_) | Inst::Global(_) | Inst::GlobalIc { .. } => {}
             Inst::Call {
                 argc, head, staged, ..
             } => {
                 let operands = if head.is_some() && !*staged {
-                    *argc as i32
+                    *argc
                 } else {
-                    *argc as i32 + 1
+                    *argc + 1
                 };
-                total += usize::try_from(height - operands).ok()?;
-                Some(height - operands + 1)
+                total += spill_below(entries, operands)?;
+                pop(entries, operands)?;
             }
-            Inst::Prim2SlotSlot { .. } | Inst::Prim2SlotInt { .. } => Some(height + 1),
-            Inst::Prim2 { .. } => Some(height - 1),
-            Inst::Prim1 { .. } => Some(height),
-            Inst::Pop | Inst::SetLocal(_) => Some(height - 1),
+            Inst::Prim2SlotSlot { .. } | Inst::Prim2SlotInt { .. } => {}
+            Inst::Prim2 { .. } => pop(entries, 2)?,
+            Inst::Prim1 { .. } => pop(entries, 1)?,
             // A closure literal is a safepoint like a call (its callback allocates, ADR-803):
             // what sits beneath its captures is spilled across it.
             Inst::MakeClosure { names, .. } => {
-                let captures = names.len() as i32;
-                total += usize::try_from(height - captures).ok()?;
-                Some(height + 1 - captures)
+                total += spill_below(entries, names.len())?;
+                pop(entries, names.len())?;
             }
-            Inst::MakeVector(count) => Some(height + 1 - *count as i32),
-            Inst::MakeMap(count) => Some(height + 1 - 2 * *count as i32),
-            Inst::Prim3 { .. } => Some(height - 2),
-            // A `try` keeps what sits beneath it for its handler, across every safepoint of
-            // its body: each entry may be spilled once there (ADR-891).
-            Inst::TryEnter { .. } => {
-                total += usize::try_from(height).ok()?;
-                Some(height)
-            }
-            Inst::TryExit => Some(height),
+            Inst::MakeVector(count) => pop(entries, *count)?,
+            Inst::MakeMap(count) => pop(entries, 2 * *count)?,
+            Inst::Prim3 { .. } => pop(entries, 3)?,
+            // A `try` keeps what sits beneath it for its handler, spilling each entry once
+            // there (ADR-891) — counted apart, by `try_entry_depths`. They are slots after.
+            Inst::TryEnter { .. } => entries.fill(false),
+            Inst::TryExit => {}
             _ => return None,
-        };
+        }
+        // Everything that falls through leaves one result on top (a binder, a discard and a
+        // branch's test leave none; a `TryEnter`/`TryExit` moves nothing).
+        if !matches!(
+            inst,
+            Inst::JumpIfFalse(_)
+                | Inst::Pop
+                | Inst::SetLocal(_)
+                | Inst::TryEnter { .. }
+                | Inst::TryExit
+        ) {
+            entries.push(handle);
+        }
     }
     Some(total)
 }

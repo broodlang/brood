@@ -1,0 +1,71 @@
+(defmodule jit-staged-head-spill-test (:use test))
+
+;;; A call whose arguments call a function of the program has its head read FIRST (KI-19), so
+;;; in `(f (g x))` the function `f` sits on the operand stack below `g`'s call. Native code
+;;; spills what lies below a call into frame slots it reserves ahead, and the reserve counted
+;;; calls and collection reads as the values needing a slot, but neither a global read nor a
+;;; constant that is not a number or a boolean (a string, a keyword, nil). So such an arm ran
+;;; out of slots at lowering (`call-spill-exhausted`) and stayed on the VM for good:
+;;; `(f (f (f x)))` from a native loop cost twice the instructions it does native. `pushes_handle` (jit_plan.rs)
+;;; counts both now.
+
+(defn sh-inc (x) (+ x 1))
+
+;; Three of the program's functions nested, the outer in tail position: `sh-inc` twice below
+;; the innermost call.
+(defn sh-nest (x) (sh-inc (sh-inc (sh-inc x))))
+
+(defn sh-join (label n) (str label n))
+
+;; A string constant and the staged head of `sh-join` below the call of `sh-inc`.
+(defn sh-label (x) (sh-join "n=" (+ 1 (sh-inc x))))
+
+(defn sh-sum (count sum)
+  (if (= count 0) sum (sh-sum (- count 1) (+ sum (sh-nest count)))))
+
+(defn sh-labels (count acc)
+  (if (= count 0) acc (sh-labels (- count 1) (sh-label count))))
+
+(defn- native-after? (f argc run)
+  ;; native within a few thousand calls and a short wait for the compiler
+  (fold (range 80)
+    false
+    (fn (done _)
+      (or done
+        (do
+          (run)
+          (let (native? (fn () (= :native (get (%jit-arm-state f argc) :state))))
+            (or (native?) (do (proc/sleep 25) (native?)))))))))
+
+(describe "a call whose head is read before a nested call"
+  (test "is native when the head is one of the program's functions"
+    (when (%native-tier?)
+      (is (native-after? sh-nest 1 (fn () (sh-sum 500 0))))))
+
+  (test "is native with a string constant below the nested call too"
+    (when (%native-tier?)
+      (is (native-after? sh-label 1 (fn () (sh-labels 500 nil))))))
+
+  (test "answers the same before and after it tiers"
+    (assert= (sh-sum 10 0) 85)
+    (sh-sum 60000 0)
+    (assert= (sh-sum 10 0) 85)
+    (assert= (sh-nest 1) 4)
+    (assert= (sh-label 1) "n=3")
+    (sh-labels 60000 nil)
+    (assert= (sh-labels 3 nil) "n=3")))
+
+(defn sh-worker (parent) (send parent [:sum (sh-sum 2000 0) (sh-label 41)]))
+
+(defn sh-collect (left acc)
+  (if (= left 0)
+    acc
+    (sh-collect (- left 1)
+      (conj acc (receive ([:sum sum label] [sum label]) (after 10000 :timeout))))))
+
+(describe "a call whose head is read before a nested call, across processes"
+  :isolated (test "workers running it native agree with the sum written out"
+    (let (me (self)
+          expected (fold (range 1 2001) 0 (fn (acc count) (+ acc count 3))))
+      (fold (range 6) nil (fn (_ _) (spawn (sh-worker me))))
+      (assert= (sh-collect 6 []) (vec (map (range 6) (fn (_) [expected "n=43"])))))))
