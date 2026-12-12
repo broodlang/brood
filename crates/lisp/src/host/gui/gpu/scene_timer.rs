@@ -48,6 +48,8 @@ struct SceneStamps {
     motion_blur: Option<(u32, u32)>,
     /// The auto exposure's histogram and adaptation (ADR-905), its one compute pass.
     auto_exposure: Option<(u32, u32)>,
+    /// The probe grid's relight (ADR-948), its one compute pass.
+    probes: Option<(u32, u32)>,
     /// Each timed draw of the colour pass, in order, with the stamp written before it; the
     /// stamp after the last is `draws_end`.
     draws: Vec<DrawStamp>,
@@ -318,6 +320,16 @@ impl SceneTimer {
         pair
     }
 
+    /// Scene `scene`'s probe relight stamps (ADR-948), round its one compute pass.
+    pub(super) fn probe_stamps(&mut self, scene: usize) -> Option<(u32, u32)> {
+        if scene >= TIMED_SCENES {
+            return None;
+        }
+        let pair = self.take();
+        self.scene_entry(scene).probes = pair;
+        pair
+    }
+
     /// The stamps round the frame's environment passes (ADR-895), taken only on a frame that
     /// makes a map.
     pub(super) fn environment_stamps(&mut self) -> Option<(u32, u32)> {
@@ -474,6 +486,7 @@ fn measure(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<SceneGp
         depth_of_field_us: stamps.iter().map(|scene| span(scene.depth_of_field)).sum(),
         motion_blur_us: stamps.iter().map(|scene| span(scene.motion_blur)).sum(),
         auto_exposure_us: stamps.iter().map(|scene| span(scene.auto_exposure)).sum(),
+        probes_us: stamps.iter().map(|scene| span(scene.probes)).sum(),
         scenes: timed as u32,
     })
 }

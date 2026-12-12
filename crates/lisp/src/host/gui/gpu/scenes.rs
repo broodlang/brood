@@ -1170,7 +1170,7 @@ pub(super) struct MeshGpu {
     /// patch lit, the first gather, each patch lit again, the second gather added), on the colour
     /// scene's group as `strand_lit_pipeline` is.
     relight_layout: wgpu::BindGroupLayout,
-    relight_pipelines: [wgpu::ComputePipeline; 4],
+    relight_pipelines: [wgpu::ComputePipeline; 3],
     contact_deform_pipeline: wgpu::ComputePipeline,
     /// The push-out net (ADR-839): a garment's vertices moved out of her skin's garment contacts.
     garment_push_out_pipeline: wgpu::ComputePipeline,
@@ -1299,8 +1299,9 @@ struct ProbeBuffer {
 
 /// A probe grid's relight on the card (ADR-948): `base` the game's grid (and its next), `data`
 /// the patches and rays as `MESH_SRC`'s `relight_data` reads them (written when they change),
-/// `scratch` the passes' first bounce and patches' light, `out` the grid with the lights' light
-/// added, copied into the colour pass's buffer.
+/// `scratch` the relit grid (kept from frame to frame: each frame gathers one bounce more from
+/// it, so it lives as long as the patches and rays do, and starts at none) and the patches'
+/// light, `out` the game's grid with the relit one added, copied into the colour pass's buffer.
 struct RelightBuffers {
     source: std::sync::Arc<crate::host::gui::mesh::Relight>,
     base: wgpu::Buffer,
@@ -1319,7 +1320,7 @@ pub(super) fn relight_words(
     has_next: bool,
 ) -> Vec<u32> {
     let patches = relight.patches.len() as u32;
-    let offsets_at = 8 + patches * 9;
+    let offsets_at = 8 + patches * 12;
     let entries_at = offsets_at + probes + 1;
     let mut words = vec![
         patches,
@@ -2654,22 +2655,17 @@ impl MeshGpu {
                 bind_group_layouts: &[Some(&scene_layout), Some(&relight_layout)],
                 immediate_size: 0,
             });
-        let relight_pipelines = [
-            "cs_relight_direct",
-            "cs_relight_first",
-            "cs_relight_bounce",
-            "cs_relight_add",
-        ]
-        .map(|entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&relight_pipeline_layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        });
+        let relight_pipelines =
+            ["cs_relight_leaving", "cs_relight_gather", "cs_relight_add"].map(|entry| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&relight_pipeline_layout),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            });
         let contact_deform_pipeline = contact_pipeline("cs_contact_deform");
         // (and the push-out net for garments, last, ADR-839)
         let garment_push_out_pipeline = contact_pipeline("cs_garment_push_out");
@@ -5735,16 +5731,20 @@ impl MeshGpu {
                     relight.out.size(),
                 );
                 {
+                    let relight_stamps = self
+                        .timer
+                        .as_mut()
+                        .and_then(|timer| timer.probe_stamps(index));
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("probe relight"),
-                        timestamp_writes: None,
+                        timestamp_writes: relight_stamps
+                            .and_then(|pair| Some(self.timer.as_ref()?.compute_writes(pair))),
                     });
                     pass.set_bind_group(0, &scene_group, &[scene_offset]);
                     pass.set_bind_group(1, &relight.group, &[]);
                     for (pipeline, count) in self.relight_pipelines.iter().zip([
                         relight.patches,
                         relight.probes,
-                        relight.patches,
                         relight.probes,
                     ]) {
                         pass.set_pipeline(pipeline);

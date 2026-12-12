@@ -35,6 +35,8 @@ pub struct SceneGpuSample {
     pub motion_blur_us: f64,
     /// The auto exposure's histogram and adaptation (ADR-905), over every scene timed.
     pub auto_exposure_us: f64,
+    /// The probe grid's relight (ADR-948), over every scene timed.
+    pub probes_us: f64,
     /// How many scenes were timed (at most `gpu::scene_timer::TIMED_SCENES`).
     pub scenes: u32,
 }
@@ -73,6 +75,7 @@ mod tests {
                 depth_of_field_us: 0.0,
                 motion_blur_us: 0.0,
                 auto_exposure_us: 0.0,
+                probes_us: 0.0,
                 scenes: 1,
             });
         }

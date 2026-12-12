@@ -10165,29 +10165,74 @@ fn a_lens_flare_throws_a_ghost_through_the_middle_and_a_halo_from_the_glow_on_th
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn a_probe_grid_relit_on_the_card_draws_as_the_same_light_worked_out_here_on_the_gpu() {
-    // ADR-948: two probes half a metre over a grey floor, 6 m apart along x, the game's own grid
-    // dark. One patch under the floor near the left probe faces down into a light from below,
-    // which lights the floor's top not at all. The left probe's rays saw that patch; the right
-    // probe's saw nothing. Relit on the card, the floor draws as the same two bounces worked out
-    // here and handed in as a plain grid, within a level, and brighter at its left than unlit.
-    use crate::host::gui::mesh::{Probes, Relight, probe_coefficients, sh_irradiance};
-    let side = 64u32;
-    let floor = Arc::new(square(0.0, 4.0));
-    // (its reach down past the patch: the card's second bounce holds a patch past the grid to its
-    // edge probes, as the game's bake does, and `probe_coefficients` lights only inside the reach)
-    let dark = Probes {
-        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
-        ..grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |_| 0.0)
-    };
-    let down = [0.0f32, -1.0, 0.0];
-    let albedo = [0.6f32, 0.5, 0.4];
-    let colour = [3.0f32, 3.0, 3.0];
-    // (the basis toward the patch, as a game's rays weigh it: a quarter of the sphere's share)
-    let toward_patch = [0.0f32, -1.0, 0.0];
-    let [x, y, z] = toward_patch;
-    let basis = [
+/// A relit grid's patches as the card works them out (ADR-948), here on the CPU: from none,
+/// `frames` times, each patch's light its own plus its albedo (held under
+/// `RELIGHT_MOST_ALBEDO`) times its `falling` light and what the grid lights it with where it
+/// stands, gathered into each probe by its entries; `dark` the grid's place, reach and the game's
+/// own coefficients (added).
+fn relit_here(
+    dark: &crate::host::gui::mesh::Probes,
+    relight: &crate::host::gui::mesh::Relight,
+    falling: &[[f32; 3]],
+    frames: usize,
+) -> crate::host::gui::mesh::Probes {
+    use crate::host::gui::mesh::{RELIGHT_MOST_ALBEDO, probe_coefficients, sh_irradiance};
+    let probe_count = relight.offsets.len() - 1;
+    let mut relit = vec![0.0f32; probe_count * 27];
+    for _ in 0..frames {
+        let grid = crate::host::gui::mesh::Probes {
+            sh: Arc::from(relit.clone()),
+            relight: None,
+            ..dark.clone()
+        };
+        let leaving: Vec<[f32; 3]> = relight
+            .patches
+            .iter()
+            .zip(falling)
+            .map(|(patch, falling)| {
+                let centre = [patch[0], patch[1], patch[2]];
+                let normal = [patch[3], patch[4], patch[5]];
+                let got = sh_irradiance(
+                    &probe_coefficients(&grid, centre, normal).unwrap_or([[0.0; 3]; 9]),
+                    normal,
+                );
+                [0, 1, 2].map(|channel| {
+                    let albedo = patch[6 + channel].clamp(0.0, RELIGHT_MOST_ALBEDO);
+                    patch[9 + channel] + albedo * (falling[channel] + got[channel].max(0.0))
+                })
+            })
+            .collect();
+        let mut next = vec![0.0f32; probe_count * 27];
+        for probe in 0..probe_count {
+            let entries = relight.offsets[probe] as usize..relight.offsets[probe + 1] as usize;
+            for (patch, weights) in &relight.entries[entries] {
+                for coefficient in 0..9 {
+                    for channel in 0..3 {
+                        next[probe * 27 + coefficient * 3 + channel] +=
+                            leaving[*patch as usize][channel] * weights[coefficient];
+                    }
+                }
+            }
+        }
+        relit = next;
+    }
+    let summed: Vec<f32> = relit
+        .iter()
+        .zip(dark.sh.iter())
+        .map(|(relit, game)| relit + game)
+        .collect();
+    crate::host::gui::mesh::Probes {
+        sh: Arc::from(summed),
+        relight: None,
+        ..dark.clone()
+    }
+}
+
+/// The nine basis values toward unit `way` times a share `share` of the sphere's 4π: the weights a
+/// game's rays give a patch they met that way.
+fn basis_weights(way: [f32; 3], share: f32) -> [f32; 9] {
+    let [x, y, z] = way;
+    [
         0.282_095,
         0.488_603 * y,
         0.488_603 * z,
@@ -10197,43 +10242,79 @@ fn a_probe_grid_relit_on_the_card_draws_as_the_same_light_worked_out_here_on_the
         0.315_392 * (3.0 * z * z - 1.0),
         1.092_548 * x * z,
         0.546_274 * (x * x - y * y),
-    ];
-    let weights = basis.map(|value| value * std::f32::consts::PI);
-    let centre = [-3.0f32, -0.5, 0.0];
+    ]
+    .map(|value| value * 4.0 * std::f32::consts::PI * share)
+}
+
+/// `drawn_on_every_gpu`, each scene painted `frames` times running before its picture is read:
+/// what a scene that carries state from frame to frame (a relit grid, ADR-948) settles to.
+fn drawn_after_frames_on_every_gpu(
+    side: u32,
+    meshes: &[(u32, &Arc<Mesh>)],
+    scenes: &[Scene],
+    frames: usize,
+) -> Vec<(String, Vec<Vec<u8>>)> {
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+    }
+    let mut out = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        for (handle, mesh) in meshes {
+            gpu.upload_mesh(*handle, mesh);
+        }
+        let pictures = scenes
+            .iter()
+            .map(|seen| {
+                let seen = Arc::new(seen.clone());
+                for _ in 0..frames {
+                    let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+                    renderer.set_bg(Some([0, 0, 0]));
+                    gpu.paint(&[Op::Scene(seen.clone())], &mut renderer)
+                        .expect("an offscreen frame is never skipped");
+                }
+                gpu.read_pixels()
+            })
+            .collect();
+        out.push((name, pictures));
+    }
+    out
+}
+
+#[test]
+fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the_gpu() {
+    // ADR-948: two probes half a metre over a grey floor, 6 m apart along x, the game's own grid
+    // dark. One patch under the floor near the left probe faces down into a light from below,
+    // which lights the floor's top not at all, and gives off a light of its own. The left
+    // probe's rays saw that patch; the right probe's saw nothing. Relit on the card frame after
+    // frame, each frame one bounce more, the floor draws as every bounce worked out here (the
+    // series run to its end) and handed in as a plain grid, within a level, and brighter at its
+    // left than unlit; and after one frame, as one bounce does, darker than it settles to.
+    use crate::host::gui::mesh::{Probes, Relight};
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    // (its reach down past the patch: the card holds a patch past the grid to its edge probes,
+    // as the game's bake does, and `probe_coefficients` lights only inside the reach)
+    let dark = Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
+        ..grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |_| 0.0)
+    };
+    let colour = [3.0f32, 3.0, 3.0];
     let relight = Relight {
         patches: vec![[
-            centre[0], centre[1], centre[2], down[0], down[1], down[2], albedo[0], albedo[1],
-            albedo[2],
+            -3.0, -0.5, 0.0, 0.0, -1.0, 0.0, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1,
         ]]
         .into(),
         offsets: vec![0u32, 1, 1].into(),
-        entries: vec![(0u32, weights)].into(),
+        entries: vec![(0u32, basis_weights([0.0, -1.0, 0.0], 0.25))].into(),
     };
-    // the same, worked out here: the patch's own light, the first gather, the patch lit again
-    // by it where it stands, the second gather
-    let own = [0, 1, 2].map(|channel| albedo[channel] * colour[channel]);
-    let gathered = |leaving: [f32; 3]| -> Vec<f32> {
-        let mut sh = vec![0.0f32; 54];
-        for coefficient in 0..9 {
-            for channel in 0..3 {
-                sh[coefficient * 3 + channel] = leaving[channel] * weights[coefficient];
-            }
-        }
-        sh
-    };
-    let first = Probes {
-        sh: Arc::from(gathered(own)),
-        ..dark.clone()
-    };
-    let got = sh_irradiance(
-        &probe_coefficients(&first, centre, down).unwrap_or([[0.0; 3]; 9]),
-        down,
-    );
-    let leaving = [0, 1, 2].map(|channel| own[channel] + albedo[channel] * got[channel]);
-    let worked_out = Probes {
-        sh: Arc::from(gathered(leaving)),
-        ..dark.clone()
-    };
+    let settled = relit_here(&dark, &relight, &[colour], 400);
+    let one_bounce = relit_here(&dark, &relight, &[colour], 1);
     let relit = Probes {
         relight: Some(Arc::new(relight)),
         ..dark.clone()
@@ -10246,14 +10327,20 @@ fn a_probe_grid_relit_on_the_card_draws_as_the_same_light_worked_out_here_on_the
     };
     let row = 32u32;
     let mut failures = Vec::new();
-    for (name, pictures) in drawn_on_every_gpu(
+    let first_frame = drawn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[lit_from_below(&relit), lit_from_below(&one_bounce)],
+    );
+    for (name, pictures) in drawn_after_frames_on_every_gpu(
         side,
         &[(1, &floor)],
         &[
             lit_from_below(&relit),
-            lit_from_below(&worked_out),
+            lit_from_below(&settled),
             lit_from_below(&dark),
         ],
+        60,
     ) {
         let across = |picture: &[u8]| -> Vec<i32> {
             (0..side)
@@ -10276,6 +10363,122 @@ fn a_probe_grid_relit_on_the_card_draws_as_the_same_light_worked_out_here_on_the
             failures.push(format!(
                 "{name}: off by {off}; its left {} against unlit {}",
                 seen[2], unlit[2]
+            ));
+        }
+        if let Some((_, first)) = first_frame
+            .iter()
+            .find(|(first_name, _)| *first_name == name)
+        {
+            let (once, one_bounce) = (across(&first[0]), across(&first[1]));
+            let off = once
+                .iter()
+                .zip(&one_bounce)
+                .map(|(once, wanted)| (once - wanted).abs())
+                .max()
+                .unwrap_or(0);
+            eprintln!("{name}: first frame {:?}", &once[..6]);
+            if off > 1 || seen[2] - once[2] < 2 {
+                failures.push(format!(
+                    "{name}: its first frame off one bounce by {off}; its left {} settled against {} first",
+                    seen[2], once[2]
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_white_room_relit_on_the_card_settles_and_does_not_grow_on_the_gpu() {
+    // ADR-948: a probe walled in by six white patches (albedo 1, held under
+    // `RELIGHT_MOST_ALBEDO`), each giving off a light of its own, its rays seeing a sixth of the
+    // sphere each: every bounce feeds the next, the series' limit 1 / (1 − 0.95) of its own
+    // light. Relit on the card it settles there, the floor the same at 120 frames as at 240 and as
+    // the limit worked out here, not growing without end.
+    use crate::host::gui::mesh::{Probes, Relight};
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let dark = Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 2.0, 4.0],
+        ..grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |_| 0.0)
+    };
+    let own = 0.004f32;
+    let probe = [-3.0f32, 0.5, 0.0];
+    let ways: [[f32; 3]; 6] = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let patches: Vec<[f32; 12]> = ways
+        .iter()
+        .map(|way| {
+            [
+                probe[0] + way[0],
+                probe[1] + way[1],
+                probe[2] + way[2],
+                -way[0],
+                -way[1],
+                -way[2],
+                1.0,
+                1.0,
+                1.0,
+                own,
+                own,
+                own,
+            ]
+        })
+        .collect();
+    let relight = Relight {
+        patches: patches.into(),
+        offsets: vec![0u32, 6, 6].into(),
+        entries: ways
+            .iter()
+            .enumerate()
+            .map(|(index, way)| (index as u32, basis_weights(*way, 1.0 / 6.0)))
+            .collect(),
+    };
+    let limit = relit_here(&dark, &relight, &[[0.0; 3]; 6], 2000);
+    let early = relit_here(&dark, &relight, &[[0.0; 3]; 6], 10);
+    let relit = Probes {
+        relight: Some(Arc::new(relight)),
+        ..dark.clone()
+    };
+    let lit = |probes: &Probes| {
+        let mut scene = ambient_floor(side, 0.0);
+        scene.probes = Some(probes.clone());
+        scene
+    };
+    let row = 32u32;
+    let mut failures = Vec::new();
+    let at_left = |pictures: &[Vec<u8>], index: usize| grey_at(&pictures[index], side, 4, row);
+    let longer = drawn_after_frames_on_every_gpu(side, &[(1, &floor)], &[lit(&relit)], 240);
+    for (name, pictures) in drawn_after_frames_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[lit(&relit), lit(&limit), lit(&early)],
+        120,
+    ) {
+        let (settled, wanted, early) = (
+            at_left(&pictures, 0),
+            at_left(&pictures, 1),
+            at_left(&pictures, 2),
+        );
+        let later = longer
+            .iter()
+            .find(|(longer_name, _)| *longer_name == name)
+            .map(|(_, pictures)| at_left(pictures, 0));
+        eprintln!(
+            "{name}: 120 frames {settled}, 240 {later:?}, the limit {wanted}, ten bounces {early}"
+        );
+        if (settled - wanted).abs() > 1
+            || later.is_some_and(|later| (later - settled).abs() > 1)
+            || wanted - early < 10
+        {
+            failures.push(format!(
+                "{name}: 120 frames {settled}, 240 {later:?}, the limit {wanted}, ten bounces {early}"
             ));
         }
     }

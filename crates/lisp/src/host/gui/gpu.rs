@@ -1004,7 +1004,7 @@ impl GpuWindow {
                 && let Some(sample) = crate::host::gui::scene_gpu_times::scene_gpu_times().last()
             {
                 eprintln!(
-                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us depth-of-field={:.0}us motion-blur={:.0}us auto-exposure={:.0}us scenes={}",
+                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us depth-of-field={:.0}us motion-blur={:.0}us auto-exposure={:.0}us probes={:.0}us scenes={}",
                     sample.shadow_us,
                     sample.scene_us,
                     sample.contacts_us,
@@ -1013,6 +1013,7 @@ impl GpuWindow {
                     sample.depth_of_field_us,
                     sample.motion_blur_us,
                     sample.auto_exposure_us,
+                    sample.probes_us,
                     sample.scenes
                 );
             }

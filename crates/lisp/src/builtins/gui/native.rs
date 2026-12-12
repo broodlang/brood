@@ -2310,18 +2310,19 @@ fn relight_spec(
     };
     let patch_numbers = records(
         "patches",
-        9,
+        12,
         &format!(
-            "nine numbers a patch (centre, normal, albedo), at most {MAX_RELIGHT_PATCHES} patches"
+            "twelve numbers a patch (centre, normal, albedo, its own light), at most \
+             {MAX_RELIGHT_PATCHES} patches"
         ),
     )?;
-    let patch_count = patch_numbers.len() / 9;
+    let patch_count = patch_numbers.len() / 12;
     if patch_count > MAX_RELIGHT_PATCHES {
         return Err(format!(
             ":probes :relight :patches is at most {MAX_RELIGHT_PATCHES} patches, not {patch_count}"
         ));
     }
-    let patches: Vec<[f32; 9]> = patch_numbers.as_chunks::<9>().0.to_vec();
+    let patches: Vec<[f32; 12]> = patch_numbers.as_chunks::<12>().0.to_vec();
     let transfer = records(
         "transfer",
         11,
@@ -5383,7 +5384,7 @@ pub(in crate::builtins) fn gui_path_trace(args: &[Value], _: EnvId, heap: &mut H
 /// `(%gui-scene-gpu-times)` — the GPU's own time on recent frames' scenes (ADR-801), oldest
 /// first, as maps of milliseconds: `:shadow`, `:scene`, `:contacts`, `:fibres` (ADR-887),
 /// `:environment` (ADR-895), `:depth-of-field` (ADR-902), `:motion-blur` (ADR-903),
-/// `:auto-exposure` (ADR-905), and `:scenes` timed.
+/// `:auto-exposure` (ADR-905), `:probes` (ADR-948's relight), and `:scenes` timed.
 pub(in crate::builtins) fn gui_scene_gpu_times(
     _: &[Value],
     _: EnvId,
@@ -5416,6 +5417,7 @@ pub(in crate::builtins) fn gui_scene_gpu_times(
                 value::kw("auto-exposure"),
                 Value::float(sample.auto_exposure_us / 1000.0),
             ),
+            (value::kw("probes"), Value::float(sample.probes_us / 1000.0)),
             (value::kw("scenes"), Value::int(i64::from(sample.scenes))),
         ]));
     }
@@ -8968,7 +8970,7 @@ mod gui_scene_light_tests {
 
     #[test]
     fn a_probe_grids_relight_reads_its_patches_and_its_rays_by_probe() {
-        // ADR-948: `:relight`'s patches nine numbers each; its transfer records, any order, kept
+        // ADR-948: `:relight`'s patches twelve numbers each; its transfer records, any order, kept
         // by probe (each probe's first entry an offset, one more than the probes); a probe or
         // patch out of range, a record cut short, or another key, refused naming it
         let keyed = |more: &str| scene_keyed("[]", "{}", more);
@@ -8980,7 +8982,7 @@ mod gui_scene_light_tests {
         };
         let weights = "1 2 3 4 5 6 7 8 9";
         let read = keyed(&grid(&format!(
-            "{{:patches [0 1 0 0 -1 0 0.5 0.5 0.5  2 1 0 0 -1 0 0.25 0.25 0.25] \
+            "{{:patches [0 1 0 0 -1 0 0.5 0.5 0.5 0 0 0  2 1 0 0 -1 0 0.25 0.25 0.25 0.1 0.2 0.3] \
               :transfer [1 0 {weights}  0 1 {weights}  1 1 {weights}]}}"
         )))
         .expect("a scene")
@@ -8991,7 +8993,9 @@ mod gui_scene_light_tests {
         assert_eq!(read.patches.len(), 2);
         assert_eq!(
             read.patches[1],
-            [2.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.25, 0.25, 0.25]
+            [
+                2.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.25, 0.25, 0.25, 0.1, 0.2, 0.3
+            ]
         );
         assert_eq!(&*read.offsets, &[0, 1, 3]);
         assert_eq!(read.entries[0].0, 1);
@@ -9008,24 +9012,24 @@ mod gui_scene_light_tests {
             ),
             (
                 grid(&format!(
-                    "{{:patches [0 0 0 0 1 0 1 1] :transfer [0 0 {weights}]}}"
+                    "{{:patches [0 0 0 0 1 0 1 1 1] :transfer [0 0 {weights}]}}"
                 )),
-                ":probes :relight :patches is nine numbers a patch",
+                ":probes :relight :patches is twelve numbers a patch",
             ),
             (
                 grid(&format!(
-                    "{{:patches [0 0 0 0 1 0 1 1 1] :transfer [2 0 {weights}]}}"
+                    "{{:patches [0 0 0 0 1 0 1 1 1 0 0 0] :transfer [2 0 {weights}]}}"
                 )),
                 "names probe 2 and patch 0",
             ),
             (
                 grid(&format!(
-                    "{{:patches [0 0 0 0 1 0 1 1 1] :transfer [0 1 {weights}]}}"
+                    "{{:patches [0 0 0 0 1 0 1 1 1 0 0 0] :transfer [0 1 {weights}]}}"
                 )),
                 "names probe 0 and patch 1",
             ),
             (
-                grid("{:patches [0 0 0 0 1 0 1 1 1] :transfer [0 0 1 2]}"),
+                grid("{:patches [0 0 0 0 1 0 1 1 1 0 0 0] :transfer [0 0 1 2]}"),
                 ":probes :relight :transfer is eleven numbers a record",
             ),
             (
