@@ -288,6 +288,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "log each minor collection's stats (debug builds)",
     ),
     f(
+        "BROOD_GC_CENSUS",
+        GC,
+        "log what each minor tenures: counts by kind, the tenured maps' commonest keys, closures' names, vectors' lengths (ADR-943)",
+    ),
+    f(
         "BROOD_GC_FLOOR",
         GC,
         "LOCAL collection threshold floor — sweep it to test whether a row is GC-frequency-bound",

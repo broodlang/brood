@@ -4,6 +4,7 @@
 use super::*;
 
 mod accounting;
+mod census;
 mod flush;
 mod reclaim;
 mod roots;
@@ -403,6 +404,8 @@ impl Heap {
         // (`Slabs::with_capacity_like`).
         let mut old_dest = self.old.take().map_or_default(|boxed| *boxed);
         let old_envs_before = old_dest.envs.len();
+        // where what this minor tenures will begin, for the tenure census (ADR-943)
+        let census_from = census::census_on().then(|| census::OldLengths::of(&old_dest));
         let mut young_dest = match mode {
             // Nothing stays young: the nursery restarts empty, and reserving the outgoing
             // nursery's length would hold a peak-sized allocation the next cycle may never
@@ -528,6 +531,20 @@ impl Heap {
             self.extras_mut().aged_marks = marks;
         }
         let tenured = self.old_live_count().saturating_sub(old_before);
+        if let (Some(before), Some(old)) = (census_from, self.old.as_deref())
+            && tenured > 0
+        {
+            eprintln!(
+                "[gc-census] {} minor pid={}: {}",
+                match mode {
+                    Minor::Age => "aging",
+                    Minor::TenureAll => "tenuring",
+                    Minor::Flip => "flipping",
+                },
+                crate::process::current_pid().unwrap_or(0),
+                census::tenured(old, &before),
+            );
+        }
         let kept_young = self.local_live_count();
         let survivors = tenured.saturating_add(kept_young);
         self.gc_runs = self.gc_runs.saturating_add(1);
