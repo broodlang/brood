@@ -435,3 +435,46 @@ fn a_deleted_sig_in_a_nested_module_stops_applying() {
         "nor in the run after:\n{out}"
     );
 }
+
+/// A file outside the source paths that calls a project function by its qualified name
+/// (`nest check tools/t.blsp`, `(helper/reads …)`) re-derives its verdict when that function's
+/// BODY changes what it returns. The fact of `helper/reads` in the file's fingerprint was the
+/// bare kind `F`: its definition site is recorded under the project's ROOTED name, and the
+/// lookup by the name the script writes found none — so no body edit moved the fingerprint,
+/// and the cached `failure would not` warning outlived the cure (womanblend's
+/// tools/clip-read.blsp, 2026-12-12). Asserted on the warning, both ways: a cure clears it,
+/// and the fault put back brings it back.
+#[test]
+fn a_body_edit_moves_the_verdict_of_a_script_that_calls_it_qualified() {
+    let dir = scratch("qualified-body");
+    gen_project(&dir, 1);
+    std::fs::create_dir_all(dir.join("tools")).unwrap();
+    let raw = "(defmodule helper)\n\n(defn helper-scale (x) (* x 10))\n(defn reads (w) [(string/->number w)])\n";
+    let strict = "(defmodule helper)\n\n(defn helper-scale (x) (* x 10))\n(defn strict-number (w) (let (r (string/->number w)) (if (number? r) r (error \"no\"))))\n(defn reads (w) [(strict-number w)])\n";
+    write(&dir, "src/helper.blsp", raw);
+    write(
+        &dir,
+        "tools/t.blsp",
+        "(defn probe () (> (nth (helper/reads \"1\") 0) 1))\n",
+    );
+    let (_, out) = nest_check_with(&dir, &["tools/t.blsp"], &[]);
+    assert!(
+        out.contains("failure"),
+        "a raw string/->number result compared should warn:\n{out}"
+    );
+
+    write(&dir, "src/helper.blsp", strict);
+    let (code, out) = nest_check_with(&dir, &["tools/t.blsp"], &[]);
+    assert!(
+        !out.contains("failure"),
+        "the cured body must clear the script's cached warning:\n{out}"
+    );
+    assert_eq!(code, 0, "the cured script should check clean:\n{out}");
+
+    write(&dir, "src/helper.blsp", raw);
+    let (code, out) = nest_check_with(&dir, &["tools/t.blsp"], &[]);
+    assert!(
+        out.contains("failure") && code == 1,
+        "the fault put back must warn again:\n{out}"
+    );
+}
