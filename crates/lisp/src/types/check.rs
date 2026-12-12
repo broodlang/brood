@@ -936,6 +936,16 @@ pub fn deps_fingerprint(heap: &Heap, dep_keys: Value) -> String {
     deps::fingerprint(heap, dep_keys)
 }
 
+/// [`deps_fingerprint`] of every dep-keys value in `batch`, in order — each global's fact
+/// rendered once for the whole batch rather than once per file that observed it.
+pub fn deps_fingerprints(heap: &Heap, batch: &[Value]) -> Vec<String> {
+    let mut memo = deps::FactMemo::default();
+    batch
+        .iter()
+        .map(|dep_keys| deps::fingerprint_memo(heap, *dep_keys, &mut memo))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;
 

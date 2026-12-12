@@ -165,25 +165,6 @@ fn string_list(heap: &mut Heap, strings: &[String]) -> Value {
     heap.list(items)
 }
 
-/// Read a `:key`'d list-of-strings field from the dep-keys map.
-fn field_strings(heap: &Heap, map_id: crate::core::value::MapId, key: &str) -> Vec<String> {
-    match heap.map_get(map_id, Value::keyword(value::intern(key))) {
-        Some(v) => list_of_strings(heap, v),
-        None => Vec::new(),
-    }
-}
-
-/// Collect a Brood list/vector of strings into a Rust `Vec<String>`.
-fn list_of_strings(heap: &Heap, v: Value) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in heap.seq_items(v).unwrap_or_default() {
-        if let Value::Str(id) = item {
-            out.push(heap.string(id).to_string());
-        }
-    }
-    out
-}
-
 /// Last-modified stamp for `path` (epoch-millis), or a sentinel if it's missing —
 /// so a deleted/created file always flips the fingerprint.
 fn mtime_stamp(path: &str) -> String {
@@ -480,44 +461,96 @@ fn exports_fact(heap: &Heap, prefix: &str) -> String {
     names.join(",")
 }
 
+/// Facts already rendered while fingerprinting a batch of files (`%check-deps-fps`).
+///
+/// A file's dep-keys name hundreds of globals, and the files of one project name mostly the
+/// same ones: bedit's 527 entries hold 363 000 symbol references between them. Rendering
+/// each fact once per batch instead of once per reference is what makes the reuse test of a
+/// warm `nest check` cost the distinct globals, not the sum over files. Valid for as long as
+/// the image cannot change — one builtin call, which runs no Brood code between files.
+#[derive(Default)]
+pub(crate) struct FactMemo {
+    syms: std::collections::HashMap<String, String>,
+    exports: std::collections::HashMap<String, String>,
+    mtimes: std::collections::HashMap<String, String>,
+}
+
 /// A compact, deterministic stamp of the current-image facts for `dep_keys`.
 /// Two calls return the same string iff every observed global fact is unchanged.
 pub(super) fn fingerprint(heap: &Heap, dep_keys: Value) -> String {
+    fingerprint_memo(heap, dep_keys, &mut FactMemo::default())
+}
+
+/// The strings of a `:key`'d field of the dep-keys map, handed to `visit` borrowed.
+fn each_field_string(
+    heap: &Heap,
+    map_id: crate::core::value::MapId,
+    key: &str,
+    mut visit: impl FnMut(&str),
+) {
+    let Some(field) = heap.map_get(map_id, Value::keyword(value::intern(key))) else {
+        return;
+    };
+    for item in heap.seq_items(field).unwrap_or_default() {
+        if let Value::Str(id) = item {
+            visit(heap.string(id));
+        }
+    }
+}
+
+/// The fact `compute` renders for `name`, from `memo` when this batch already rendered it.
+fn memoised<'memo>(
+    memo: &'memo mut std::collections::HashMap<String, String>,
+    name: &str,
+    compute: impl FnOnce() -> String,
+) -> &'memo str {
+    if !memo.contains_key(name) {
+        memo.insert(name.to_string(), compute());
+    }
+    &memo[name]
+}
+
+/// [`fingerprint`], reading and filling `memo` — the same stamp, computed once per fact.
+pub(crate) fn fingerprint_memo(heap: &Heap, dep_keys: Value, memo: &mut FactMemo) -> String {
     let Value::Map(id) = dep_keys else {
         return "∅".to_string();
     };
     let mut buf = String::new();
-    for name in field_strings(heap, id, K_SYMS) {
+    each_field_string(heap, id, K_SYMS, |name| {
         buf.push_str("s:");
-        buf.push_str(&name);
+        buf.push_str(name);
         buf.push('=');
-        buf.push_str(&fact_of_sym(heap, value::intern(&name)));
+        buf.push_str(memoised(&mut memo.syms, name, || {
+            fact_of_sym(heap, value::intern(name))
+        }));
         buf.push(';');
-    }
+    });
     let known = heap.known_ns_prefixes();
-    for p in field_strings(heap, id, K_KNS) {
+    each_field_string(heap, id, K_KNS, |prefix| {
         buf.push_str("k:");
-        buf.push_str(&p);
+        buf.push_str(prefix);
         buf.push('=');
-        buf.push(if known.contains(&p) { '1' } else { '0' });
+        buf.push(if known.contains(prefix) { '1' } else { '0' });
         buf.push(';');
-    }
-    for p in field_strings(heap, id, K_EXP) {
+    });
+    each_field_string(heap, id, K_EXP, |prefix| {
         buf.push_str("e:");
-        buf.push_str(&p);
+        buf.push_str(prefix);
         buf.push('=');
-        buf.push_str(&exports_fact(heap, &p));
+        buf.push_str(memoised(&mut memo.exports, prefix, || {
+            exports_fact(heap, prefix)
+        }));
         buf.push(';');
-    }
+    });
     // A `reflect/load`ed file's definitions were taken as bound: any edit of it may
     // change which names are, so its mtime is its fact.
-    for path in field_strings(heap, id, K_FILES) {
+    each_field_string(heap, id, K_FILES, |path| {
         buf.push_str("f:");
-        buf.push_str(&path);
+        buf.push_str(path);
         buf.push('=');
-        buf.push_str(&mtime_stamp(&path));
+        buf.push_str(memoised(&mut memo.mtimes, path, || mtime_stamp(path)));
         buf.push(';');
-    }
+    });
     // Compact the (possibly large) fact string to a 64-bit FNV-1a hex stamp.
     // FNV-1a is fixed-constant → deterministic within a build; the cache carries a
     // (system/build-id) stamp so cross-build reuse can't happen anyway.
