@@ -10980,3 +10980,416 @@ fn a_white_room_relit_on_the_card_settles_and_does_not_grow_on_the_gpu() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+// ADR-951: Delta Mush over the skinned surface, on a tube with a cage of its own (each ring vertex
+// a base point, a vertex at each base edge's middle its edge point, drawn by no triangle: so the
+// relax after it, which works along the triangles' rings, never moves an edge point, and each is
+// where Delta Mush put it). Bent 90° on blended matrices, each edge point lies where a fit made here
+// on the CPU puts it: the same field smoothed over the cage, its turn found by Horn's quaternion
+// method (not the kernel's iteration), trusted by its quality. A rigid motion is drawn the same with
+// it or without, and `:mush-joints` of 0 leaves the skin as its bones put it.
+#[test]
+fn delta_mush_places_a_bent_tube_as_its_fit_on_the_gpu() {
+    use crate::host::gui::mesh::Contact;
+    use crate::host::gui::scene_posed;
+    let (rings, sides) = (25usize, 16usize);
+    let radius = 0.1f32;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    let mut parents = Vec::new();
+    let mut shares = Vec::new();
+    // (a blend over the tube's middle third, as a joint's skin is weighted)
+    let upper = |y: f32| ((y + 0.2) / 0.4).clamp(0.0, 1.0);
+    let mut vertex = |position: [f32; 3], normal: [f32; 3], cage: ([f32; 4], [f32; 4])| {
+        positions.extend_from_slice(&position);
+        normals.extend_from_slice(&normal);
+        joints.extend_from_slice(&[0u8, 1, 0, 0]);
+        let share = upper(position[1]);
+        weights.extend_from_slice(&[1.0 - share, share, 0.0, 0.0]);
+        parents.extend_from_slice(&cage.0);
+        shares.extend_from_slice(&cage.1);
+    };
+    let at = |ring: usize, around: usize| {
+        let y = ring as f32 / (rings - 1) as f32 * 1.2 - 0.6;
+        let angle = around as f32 / sides as f32 * std::f32::consts::TAU;
+        (
+            [radius * angle.cos(), y, radius * angle.sin()],
+            [angle.cos(), 0.0, angle.sin()],
+        )
+    };
+    let base = |ring: usize, around: usize| (ring * sides + around % sides) as f32;
+    for ring in 0..rings {
+        for around in 0..sides {
+            let (position, normal) = at(ring, around);
+            vertex(
+                position,
+                normal,
+                ([base(ring, around), 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]),
+            );
+        }
+    }
+    // (the edge points: around each ring, and along the tube; drawn by no triangle)
+    let middle_of = |a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])| {
+        (
+            [0, 1, 2].map(|axis| (a.0[axis] + b.0[axis]) / 2.0),
+            [0, 1, 2].map(|axis| (a.1[axis] + b.1[axis]) / 2.0),
+        )
+    };
+    for ring in 0..rings {
+        for around in 0..sides {
+            let (position, normal) = middle_of(at(ring, around), at(ring, around + 1));
+            vertex(
+                position,
+                normal,
+                (
+                    [base(ring, around), base(ring, around + 1), 0.0, 0.0],
+                    [0.5, 0.5, 0.0, 0.0],
+                ),
+            );
+            if ring + 1 < rings {
+                let (position, normal) = middle_of(at(ring, around), at(ring + 1, around));
+                vertex(
+                    position,
+                    normal,
+                    (
+                        [base(ring, around), base(ring + 1, around), 0.0, 0.0],
+                        [0.5, 0.5, 0.0, 0.0],
+                    ),
+                );
+            }
+        }
+    }
+    let count = positions.len() / 3;
+    let mut indices: Vec<u32> = Vec::new();
+    for ring in 0..rings - 1 {
+        for around in 0..sides {
+            let a = (ring * sides + around) as u32;
+            let b = (ring * sides + (around + 1) % sides) as u32;
+            let (c, d) = (a + sides as u32, b + sides as u32);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    let tube = |joint_strengths: &[f32]| {
+        Arc::new(
+            Mesh::from_parts(MeshParts {
+                positions: bytes_of(&positions),
+                normals: bytes_of(&normals),
+                joints: joints.clone(),
+                weights: bytes_of(&weights),
+                indices: indices
+                    .iter()
+                    .flat_map(|index| index.to_le_bytes())
+                    .collect(),
+                indices_wide: true,
+                softness: bytes_of(&vec![1.0; count]),
+                cage_parents: bytes_of(&parents),
+                cage_shares: bytes_of(&shares),
+                mush_joints: bytes_of(joint_strengths),
+                ..MeshParts::default()
+            })
+            .expect("a tube with a cage"),
+        )
+    };
+    let identity: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    // (the upper bone turned 90° about z through the joint; for the rigid case both turned 40° and
+    // moved)
+    let bent: [f32; 16] = [
+        0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let (sine, cosine) = 40f32.to_radians().sin_cos();
+    let moved: [f32; 16] = [
+        cosine, sine, 0.0, 0.0, -sine, cosine, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.3, -0.1, 0.2, 1.0,
+    ];
+    let shot = |mesh: u32, palette: [[f32; 16]; 2], mush: u32| {
+        let mut scene = self::scene();
+        scene.w = 32.0;
+        scene.h = 32.0;
+        scene.palettes = vec![Arc::from(&palette.concat()[..])];
+        scene.draws = vec![Draw {
+            loose: None,
+            mesh,
+            model: identity,
+            palette: Some(0),
+            morphs: vec![],
+            material: Material {
+                deform: true,
+                mush,
+                double_sided: true,
+                ..Material::default()
+            },
+        }];
+        // (a contact far off, so the tube is posed by the contact passes and presses nothing)
+        scene.contacts = vec![Contact::Sphere {
+            centre: [0.0, 0.0, 50.0],
+            radius: 0.1,
+        }];
+        scene
+    };
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    // (one window for every shot: each window compiles every pipeline)
+    let posed = |gpu: &mut GpuWindow, scene: &Scene| -> Option<Vec<f32>> {
+        scene_posed::request(0);
+        for _ in 0..8 {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if let Some(sample) = scene_posed::latest()
+                && scene_posed::requested().is_none()
+            {
+                return Some(sample.positions);
+            }
+        }
+        None
+    };
+    // the fit made on the CPU, in f64: each vertex skinned by its blended matrices, each base point's
+    // field from its own vertex (base point b is vertex b), smoothed `steps` times over the cage's
+    // edges (from the edge points), each vertex placed by its parents' blend; with how far its
+    // trusted fit moved it
+    let base_points = rings * sides;
+    let reference = |palette: [[f32; 16]; 2], steps: usize| -> Vec<([f64; 3], f64)> {
+        let skinned = |vertex: usize| -> [f64; 3] {
+            let p = [0, 1, 2].map(|axis| f64::from(positions[vertex * 3 + axis]));
+            let mut out = [0.0; 3];
+            for (joint, matrix) in palette.iter().enumerate() {
+                let weight = f64::from(weights[vertex * 4 + joint]);
+                for row in 0..3 {
+                    let m = |column: usize| f64::from(matrix[column * 4 + row]);
+                    out[row] += weight * (m(0) * p[0] + m(1) * p[1] + m(2) * p[2] + m(3));
+                }
+            }
+            out
+        };
+        let rest = |vertex: usize| [0, 1, 2].map(|axis| f64::from(positions[vertex * 3 + axis]));
+        let mut neighbours = vec![Vec::new(); base_points];
+        for vertex in base_points..count {
+            let (a, b) = (
+                parents[vertex * 4] as usize,
+                parents[vertex * 4 + 1] as usize,
+            );
+            neighbours[a].push(b);
+            neighbours[b].push(a);
+        }
+        let smooth = |mut field: Vec<Vec<f64>>| {
+            for _ in 0..steps {
+                field = (0..base_points)
+                    .map(|point| {
+                        let near = &neighbours[point];
+                        (0..field[point].len())
+                            .map(|slot| {
+                                let mean =
+                                    near.iter().map(|&other| field[other][slot]).sum::<f64>()
+                                        / near.len() as f64;
+                                0.5 * field[point][slot] + 0.5 * mean
+                            })
+                            .collect()
+                    })
+                    .collect();
+            }
+            field
+        };
+        let posed_field = smooth(
+            (0..base_points)
+                .map(|point| {
+                    let (x, u) = (skinned(point), rest(point));
+                    let mut values: Vec<f64> =
+                        (0..9).map(|slot| x[slot / 3] * u[slot % 3]).collect();
+                    values.extend_from_slice(&x);
+                    values.push(x.iter().map(|value| value * value).sum());
+                    values
+                })
+                .collect(),
+        );
+        let rest_field = smooth(
+            (0..base_points)
+                .map(|point| {
+                    let u = rest(point);
+                    vec![u[0], u[1], u[2], u.iter().map(|value| value * value).sum()]
+                })
+                .collect(),
+        );
+        (0..count)
+            .map(|vertex| {
+                let blend = |field: &Vec<Vec<f64>>, slot: usize| {
+                    (0..4)
+                        .map(|k| {
+                            f64::from(shares[vertex * 4 + k])
+                                * field[parents[vertex * 4 + k] as usize][slot]
+                        })
+                        .sum::<f64>()
+                };
+                let mean_x = [9, 10, 11].map(|slot| blend(&posed_field, slot));
+                let mean_u = [0, 1, 2].map(|slot| blend(&rest_field, slot));
+                // (S[a][b] = Σ (u − mean u)_a (x − mean x)_b, Horn's, from source to target)
+                let s = |a: usize, b: usize| blend(&posed_field, b * 3 + a) - mean_x[b] * mean_u[a];
+                let n = [
+                    [
+                        s(0, 0) + s(1, 1) + s(2, 2),
+                        s(1, 2) - s(2, 1),
+                        s(2, 0) - s(0, 2),
+                        s(0, 1) - s(1, 0),
+                    ],
+                    [
+                        s(1, 2) - s(2, 1),
+                        s(0, 0) - s(1, 1) - s(2, 2),
+                        s(0, 1) + s(1, 0),
+                        s(2, 0) + s(0, 2),
+                    ],
+                    [
+                        s(2, 0) - s(0, 2),
+                        s(0, 1) + s(1, 0),
+                        -s(0, 0) + s(1, 1) - s(2, 2),
+                        s(1, 2) + s(2, 1),
+                    ],
+                    [
+                        s(0, 1) - s(1, 0),
+                        s(2, 0) + s(0, 2),
+                        s(1, 2) + s(2, 1),
+                        -s(0, 0) - s(1, 1) + s(2, 2),
+                    ],
+                ];
+                // (its largest eigenvector by power iteration, shifted so every eigenvalue is positive)
+                let shift: f64 = n
+                    .iter()
+                    .flatten()
+                    .map(|value| value * value)
+                    .sum::<f64>()
+                    .sqrt();
+                let mut q = [1.0, 0.0, 0.0, 0.0];
+                for _ in 0..2000 {
+                    let next: Vec<f64> = (0..4)
+                        .map(|row| {
+                            (0..4).map(|column| n[row][column] * q[column]).sum::<f64>()
+                                + shift * q[row]
+                        })
+                        .collect();
+                    let length = next.iter().map(|value| value * value).sum::<f64>().sqrt();
+                    q = [0, 1, 2, 3].map(|slot| next[slot] / length);
+                }
+                let largest: f64 = (0..4)
+                    .map(|row| {
+                        q[row] * (0..4).map(|column| n[row][column] * q[column]).sum::<f64>()
+                    })
+                    .sum();
+                let [w, x, y, z] = q;
+                let turn = [
+                    [
+                        1.0 - 2.0 * (y * y + z * z),
+                        2.0 * (x * y - w * z),
+                        2.0 * (x * z + w * y),
+                    ],
+                    [
+                        2.0 * (x * y + w * z),
+                        1.0 - 2.0 * (x * x + z * z),
+                        2.0 * (y * z - w * x),
+                    ],
+                    [
+                        2.0 * (x * z - w * y),
+                        2.0 * (y * z + w * x),
+                        1.0 - 2.0 * (x * x + y * y),
+                    ],
+                ];
+                let posed_spread =
+                    blend(&posed_field, 12) - mean_x.iter().map(|value| value * value).sum::<f64>();
+                let rest_spread =
+                    blend(&rest_field, 3) - mean_u.iter().map(|value| value * value).sum::<f64>();
+                let quality = largest / (posed_spread * rest_spread).max(1e-30).sqrt();
+                let ramp = ((quality - 0.85) / 0.1).clamp(0.0, 1.0);
+                let trust = ramp * ramp * (3.0 - 2.0 * ramp);
+                let (u, bones) = (rest(vertex), skinned(vertex));
+                let fitted: [f64; 3] = [0, 1, 2].map(|row| {
+                    (0..3)
+                        .map(|column| turn[row][column] * (u[column] - mean_u[column]))
+                        .sum::<f64>()
+                        + mean_x[row]
+                });
+                let moved = (0..3)
+                    .map(|axis| (fitted[axis] - bones[axis]).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+                    * trust;
+                (
+                    [0, 1, 2].map(|axis| bones[axis] + trust * (fitted[axis] - bones[axis])),
+                    moved,
+                )
+            })
+            .collect()
+    };
+    let apart = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max)
+    };
+    // (mesh 1 wholly mushed, mesh 2 with `:mush-joints` of 0)
+    let whole = tube(&[]);
+    let unmushed = tube(&[0.0, 0.0]);
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, 32, 32) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &whole);
+        gpu.upload_mesh(2, &unmushed);
+        let (Some(blended), Some(mushed), Some(rigid), Some(rigid_mushed), Some(held)) = (
+            posed(&mut gpu, &shot(1, [identity, bent], 0)),
+            posed(&mut gpu, &shot(1, [identity, bent], 10)),
+            posed(&mut gpu, &shot(1, [moved, moved], 0)),
+            posed(&mut gpu, &shot(1, [moved, moved], 10)),
+            posed(&mut gpu, &shot(2, [identity, bent], 10)),
+        ) else {
+            failures.push(format!("{name}: never read back"));
+            continue;
+        };
+        // (the edge points, which the relax never moves: each where the CPU's fit puts it)
+        let wanted = reference([identity, bent], 10);
+        let off = (base_points..count)
+            .map(|vertex| {
+                (0..3)
+                    .map(|axis| {
+                        (f64::from(mushed[vertex * 3 + axis]) - wanted[vertex].0[axis]).powi(2)
+                    })
+                    .sum::<f64>()
+                    .sqrt()
+            })
+            .fold(0.0f64, f64::max);
+        let most_moved = wanted[base_points..]
+            .iter()
+            .map(|(_, moved)| *moved)
+            .fold(0.0f64, f64::max);
+        eprintln!(
+            "{name}: the bent tube's edge points {:.3} mm at most from the CPU's fit, which moves them {:.1} mm at most; rigid {:.6}, strength 0 {:.6}",
+            off * 1000.0,
+            most_moved * 1000.0,
+            apart(&rigid, &rigid_mushed),
+            apart(&blended, &held)
+        );
+        if most_moved < 0.003 {
+            failures.push(format!(
+                "{name}: the fit moves the bend's skin too little to judge ({most_moved})"
+            ));
+        }
+        if off > 0.0005 {
+            failures.push(format!(
+                "{name}: Delta Mush placed an edge point {off} m from the CPU's fit"
+            ));
+        }
+        if apart(&rigid, &rigid_mushed) > 1.0e-4 {
+            failures.push(format!("{name}: a rigid motion moved under Delta Mush"));
+        }
+        if apart(&blended, &held) > 1.0e-6 {
+            failures.push(format!("{name}: strength 0 moved the skin"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
