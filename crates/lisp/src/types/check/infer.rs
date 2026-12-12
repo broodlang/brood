@@ -100,17 +100,10 @@ const EXPR_MEMO_KEPT_CAPACITY: usize = 4096;
 pub(super) const MAX_EXPR_TY_DEPTH: u32 = 128;
 
 /// RAII depth counter for [`expr_ty`]: `enter` bumps the thread-local depth and
-/// yields `None` at [`MAX_EXPR_TY_DEPTH`] (so `expr_ty` bails); `Drop` restores it. A
-/// form typed as its parent's RESULT ([`expr_ty_continued`]) enters without spending a
-/// level: it is the same value going on, not an operand nested inside one.
-struct DepthGuard {
-    spent: bool,
-}
+/// yields `None` at [`MAX_EXPR_TY_DEPTH`] (so `expr_ty` bails); `Drop` restores it.
+struct DepthGuard;
 impl DepthGuard {
-    fn enter(form: Value, spend: bool) -> Option<DepthGuard> {
-        if !spend {
-            return Some(DepthGuard { spent: false });
-        }
+    fn enter(form: Value) -> Option<DepthGuard> {
         EXPR_TY_DEPTH.with(|d| {
             let n = d.get();
             if n >= MAX_EXPR_TY_DEPTH {
@@ -123,16 +116,14 @@ impl DepthGuard {
                 None
             } else {
                 d.set(n + 1);
-                Some(DepthGuard { spent: true })
+                Some(DepthGuard)
             }
         })
     }
 }
 impl Drop for DepthGuard {
     fn drop(&mut self) {
-        if self.spent {
-            EXPR_TY_DEPTH.update(|depth| depth.saturating_sub(1));
-        }
+        EXPR_TY_DEPTH.update(|depth| depth.saturating_sub(1));
     }
 }
 
@@ -155,25 +146,9 @@ pub(super) fn with_fresh_depth<T>(f: impl FnOnce() -> T) -> T {
 /// with a known signature gets its result type; a variable returns whatever
 /// `ctx` knows about it (typically `None` for a free / global reference).
 pub(super) fn expr_ty(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
-    expr_ty_spending(heap, form, ctx, true)
-}
-
-/// [`expr_ty`] of a form in a RESULT position of the form being typed — a `let`'s or a
-/// `do`'s last form, an `if`'s arm, a `cond`'s or `case`'s result — which does not spend a
-/// level of [`MAX_EXPR_TY_DEPTH`]: its value IS the parent's, so a chain of them is one
-/// expression going on, not a nest. The cap counted them, and a long `let` — which reaches
-/// the checker as a let per binding, with the pattern lowering's `if`s and `do`s between
-/// (b3d-stride's 79-binding `moved`, ~140 deep with operands 17) — passed 128 with no
-/// operand deeper than 17: "checker gave up" on forms it could type. The native stack is
-/// `maybe_grow`'s, as for every frame; the cap still bounds the nesting of operands.
-pub(super) fn expr_ty_continued(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
-    expr_ty_spending(heap, form, ctx, false)
-}
-
-fn expr_ty_spending(heap: &Heap, form: Value, ctx: &Ctx, spend: bool) -> Option<Ty> {
     EXPR_TY_VISITS.update(|visits| visits.wrapping_add(1));
     // Bail (defer) if the type-walk is pathologically deep — overflow guard.
-    let _depth = DepthGuard::enter(form, spend)?;
+    let _depth = DepthGuard::enter(form)?;
     let key = match form {
         Value::Pair(id) => Some((id, ctx.id())),
         _ => None,
@@ -872,8 +847,8 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
         }
         let (then_ctx, else_ctx) = super::guards::branch_scopes(heap, test, ctx);
         return match (items.len(), taken) {
-            (4, Some(true)) | (3, Some(true)) => expr_ty_continued(heap, items[2], &then_ctx),
-            (4, Some(false)) => expr_ty_continued(heap, items[3], &else_ctx),
+            (4, Some(true)) | (3, Some(true)) => expr_ty(heap, items[2], &then_ctx),
+            (4, Some(false)) => expr_ty(heap, items[3], &else_ctx),
             (3, Some(false)) => Some(Ty::of(Tag::Nil)),
             (4, None) => {
                 // A dead branch (`Ctx::is_dead`) or a self-call branch contributes ⊥ (see
@@ -894,9 +869,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
                 }
             }
             (3, None) if then_ctx.is_dead() => Some(Ty::of(Tag::Nil)),
-            (3, None) => {
-                Some(expr_ty_continued(heap, items[2], &then_ctx)?.union(Ty::of(Tag::Nil)))
-            }
+            (3, None) => Some(expr_ty(heap, items[2], &then_ctx)?.union(Ty::of(Tag::Nil))),
             // `(if test)` — a test and NO branches. The evaluator runs the test for effect
             // and yields `nil` whichever way it goes, so the type is exactly `nil`. It fell
             // through to `None` here, and "unknown" is contagious: the enclosing `defn`
@@ -944,7 +917,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
         return match items.last() {
             Some(&last) if items.len() > 1 => {
                 let scope = sequence_scope(heap, &items[1..items.len() - 1], ctx);
-                expr_ty_continued(heap, last, &scope)
+                expr_ty(heap, last, &scope)
             }
             _ => Some(Ty::of(Tag::Nil)),
         };
@@ -1028,7 +1001,7 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
             return None;
         }
         let scope = sequence_scope(heap, &items[2..items.len() - 1], &scope);
-        return expr_ty_continued(heap, last, &scope);
+        return expr_ty(heap, last, &scope);
     }
     // `(cond test1 res1 test2 res2 … else resN)` — union of the *result*
     // positions (every odd index from 2 onward). Surface form (post-expansion this
@@ -1144,7 +1117,7 @@ fn branch_union(heap: &Heap, forms: &[Value], ctx: &Ctx) -> Option<Ty> {
             skipped_self = true;
             continue;
         }
-        let t = expr_ty_continued(heap, f, ctx)?;
+        let t = expr_ty(heap, f, ctx)?;
         acc = Some(match acc {
             Some(a) => a.union(t),
             None => t,
