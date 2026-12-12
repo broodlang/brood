@@ -528,51 +528,69 @@ fn memoised<'memo>(
     &memo[name]
 }
 
+/// A 64-bit FNV-1a hash fed piece by piece: the same value as [`fnv1a`] over the
+/// concatenation of the pieces, without building it. A file's fact string runs to tens of
+/// kilobytes (bedit: ~690 observed globals a file), and growing it was most of what a
+/// fingerprint cost once each fact was memoised.
+struct FnvStream(u64);
+
+impl FnvStream {
+    fn new() -> Self {
+        FnvStream(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn feed(&mut self, text: &str) {
+        for byte in text.as_bytes() {
+            self.0 ^= *byte as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
 /// [`fingerprint`], reading and filling `memo` — the same stamp, computed once per fact.
 pub(crate) fn fingerprint_memo(heap: &Heap, dep_keys: Value, memo: &mut FactMemo) -> String {
     let Value::Map(id) = dep_keys else {
         return "∅".to_string();
     };
-    let mut buf = String::new();
+    // The stamp is the FNV-1a of `s:<name>=<fact>;` for each observed global, then the
+    // `k:`, `e:` and `f:` entries the same way, hashed as they are produced.
+    let mut hash = FnvStream::new();
     each_field_string(heap, id, K_SYMS, |name| {
-        buf.push_str("s:");
-        buf.push_str(name);
-        buf.push('=');
-        buf.push_str(memoised(&mut memo.syms, name, || {
+        hash.feed("s:");
+        hash.feed(name);
+        hash.feed("=");
+        hash.feed(memoised(&mut memo.syms, name, || {
             fact_of_sym(heap, value::intern(name))
         }));
-        buf.push(';');
+        hash.feed(";");
     });
     let known = heap.known_ns_prefixes();
     each_field_string(heap, id, K_KNS, |prefix| {
-        buf.push_str("k:");
-        buf.push_str(prefix);
-        buf.push('=');
-        buf.push(if known.contains(prefix) { '1' } else { '0' });
-        buf.push(';');
+        hash.feed("k:");
+        hash.feed(prefix);
+        hash.feed(if known.contains(prefix) { "=1;" } else { "=0;" });
     });
     each_field_string(heap, id, K_EXP, |prefix| {
-        buf.push_str("e:");
-        buf.push_str(prefix);
-        buf.push('=');
-        buf.push_str(memoised(&mut memo.exports, prefix, || {
+        hash.feed("e:");
+        hash.feed(prefix);
+        hash.feed("=");
+        hash.feed(memoised(&mut memo.exports, prefix, || {
             exports_fact(heap, prefix)
         }));
-        buf.push(';');
+        hash.feed(";");
     });
     // A `reflect/load`ed file's definitions were taken as bound: any edit of it may
     // change which names are, so its mtime is its fact.
     each_field_string(heap, id, K_FILES, |path| {
-        buf.push_str("f:");
-        buf.push_str(path);
-        buf.push('=');
-        buf.push_str(memoised(&mut memo.mtimes, path, || mtime_stamp(path)));
-        buf.push(';');
+        hash.feed("f:");
+        hash.feed(path);
+        hash.feed("=");
+        hash.feed(memoised(&mut memo.mtimes, path, || mtime_stamp(path)));
+        hash.feed(";");
     });
-    // Compact the (possibly large) fact string to a 64-bit FNV-1a hex stamp.
     // FNV-1a is fixed-constant → deterministic within a build; the cache carries a
     // (system/build-id) stamp so cross-build reuse can't happen anyway.
-    format!("{:016x}", fnv1a(&buf))
+    format!("{:016x}", hash.0)
 }
 
 fn fnv1a(s: &str) -> u64 {
@@ -781,4 +799,31 @@ fn canonical(heap: &Heap, v: Value) -> String {
         Value::Fn(_) | Value::Native(_) => "fn".to_string(),
         _ => crate::syntax::printer::print(heap, v),
     })
+}
+
+#[cfg(test)]
+mod fnv_stream_tests {
+    use super::{FnvStream, fnv1a};
+
+    #[test]
+    fn a_streamed_hash_is_the_hash_of_the_concatenation() {
+        // The fingerprint used to be `fnv1a` of one built string; the stream must give the
+        // same stamp for the same pieces, empty and multi-byte ones included.
+        let pieces = [
+            "s:",
+            "mod/name",
+            "=",
+            "D/src/mod.blsp#00ff",
+            ";",
+            "",
+            "k:é",
+            "=1;",
+        ];
+        let mut stream = FnvStream::new();
+        for piece in pieces {
+            stream.feed(piece);
+        }
+        assert_eq!(stream.0, fnv1a(&pieces.concat()));
+        assert_eq!(FnvStream::new().0, fnv1a(""));
+    }
 }

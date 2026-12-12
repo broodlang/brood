@@ -4676,3 +4676,12 @@ renames, a nested change, symlinks and walk order, plus a settled directory chan
 memo: a change in the listing's own tick (the mtime put back to it), and an mtime moved to
 another past time. It goes red with the mtime comparison removed and with the settle window
 removed.
+
+### 2026-12-12 — a fingerprint is hashed as it is produced
+
+With each fact memoised, half of a batch of check fingerprints was building each file's fact
+string (~35 KB on bedit, ~690 globals) and growing its buffer. `FnvStream` feeds the same pieces
+to FNV-1a as they are produced, which gives the same stamp: bedit's batch 192 → ~170 ms. Of what
+is left, ~55% is rendering the 58 750 distinct facts (`fact_of_sym`) and the rest is walking 363 000
+references. Guard `a_streamed_hash_is_the_hash_of_the_concatenation` (deps.rs) goes red with
+the stream's multiplier changed.
