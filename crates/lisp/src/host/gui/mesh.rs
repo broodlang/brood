@@ -2240,6 +2240,33 @@ pub struct Probes {
     /// Metres a point is moved along its surface's normal before it looks its probes up.
     pub bias: f32,
     pub reach: [f32; 6],
+    /// The scene's own lights' share of the grid, worked out on the card each frame from the
+    /// rays the game cast once (`:relight`, ADR-948), added to `sh` (and to `next`'s): what the
+    /// game bakes then leaves the scene's lights out.
+    pub relight: Option<Arc<Relight>>,
+}
+
+/// The most patches a `:relight` holds (ADR-948).
+pub const MAX_RELIGHT_PATCHES: usize = 4096;
+
+/// What a probe grid is relit from on the card (`:probes :relight`, ADR-948): the room's surfaces
+/// cut into patches, and what each probe's rays, cast once by the game, saw of them. Each frame
+/// the card lights every patch by the scene's lights as the colour pass lights a surface (its
+/// cosine, falloff, cone and shadow map), gathers that into each probe by its weights, lights each
+/// patch again by those probes where it stands (the second bounce), and gathers again: the scene's
+/// lights' two bounces, added to the grid the game baked without them. The rooms do not move, so
+/// the rays do not change; the lights do (a key that follows her, a sun, a lamp).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relight {
+    /// Each patch's centre, unit normal and albedo (linear light): nine numbers.
+    pub patches: Arc<[[f32; 9]]>,
+    /// Probe `q`'s entries are `entries[offsets[q] .. offsets[q + 1]]`: one more than the grid's
+    /// probes.
+    pub offsets: Arc<[u32]>,
+    /// Each entry: the patch a probe's rays met, and the nine basis values times those rays'
+    /// share of the sphere (a probe inside a block may take its free neighbours' mean: the
+    /// weights are linear, so the game folds that in).
+    pub entries: Arc<[(u32, [f32; 9])]>,
 }
 
 impl Probes {
@@ -7755,6 +7782,7 @@ mod tests {
             mix: 0.0,
             bias: 0.1,
             reach: Probes::default_reach([0.0; 3], [1.0; 3], counts),
+            relight: None,
         }
     }
 

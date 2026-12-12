@@ -1166,6 +1166,11 @@ pub(super) struct MeshGpu {
     /// A kept strand draw's points' opaque shadow, read once a frame after the shadow passes
     /// (ADR-926): the colour scene's group, so its shadow maps, in the contact layout's place 0.
     strand_lit_pipeline: wgpu::ComputePipeline,
+    /// A probe grid's relight (ADR-948): its group's layout, and its four passes in order (each
+    /// patch lit, the first gather, each patch lit again, the second gather added), on the colour
+    /// scene's group as `strand_lit_pipeline` is.
+    relight_layout: wgpu::BindGroupLayout,
+    relight_pipelines: [wgpu::ComputePipeline; 4],
     contact_deform_pipeline: wgpu::ComputePipeline,
     /// The push-out net (ADR-839): a garment's vertices moved out of her skin's garment contacts.
     garment_push_out_pipeline: wgpu::ComputePipeline,
@@ -1287,6 +1292,58 @@ struct ProbeBuffer {
     /// The next grid's (ADR-862), written after this one's, while the scene has one.
     next_values: Option<std::sync::Arc<[f32]>>,
     buffer: wgpu::Buffer,
+    /// Its relight's buffers (ADR-948), while the grid has `:relight`: the game's grid is then
+    /// written to `base`, and `buffer` each frame takes it with the lights' light added.
+    relight: Option<RelightBuffers>,
+}
+
+/// A probe grid's relight on the card (ADR-948): `base` the game's grid (and its next), `data`
+/// the patches and rays as `MESH_SRC`'s `relight_data` reads them (written when they change),
+/// `scratch` the passes' first bounce and patches' light, `out` the grid with the lights' light
+/// added, copied into the colour pass's buffer.
+struct RelightBuffers {
+    source: std::sync::Arc<crate::host::gui::mesh::Relight>,
+    base: wgpu::Buffer,
+    out: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    patches: u32,
+    probes: u32,
+}
+
+/// `relight_data`'s words for a grid of `probes` (ADR-948): eight of counts (the patches, the
+/// probes, where the offsets start, where the entries start, 1 when a next grid follows), nine
+/// f32s a patch, one more offset than probes, then ten words an entry (its patch, nine weights).
+pub(super) fn relight_words(
+    relight: &crate::host::gui::mesh::Relight,
+    probes: u32,
+    has_next: bool,
+) -> Vec<u32> {
+    let patches = relight.patches.len() as u32;
+    let offsets_at = 8 + patches * 9;
+    let entries_at = offsets_at + probes + 1;
+    let mut words = vec![
+        patches,
+        probes,
+        offsets_at,
+        entries_at,
+        has_next as u32,
+        0,
+        0,
+        0,
+    ];
+    words.extend(
+        relight
+            .patches
+            .iter()
+            .flatten()
+            .map(|number| number.to_bits()),
+    );
+    words.extend(relight.offsets.iter().copied());
+    for (patch, weights) in relight.entries.iter() {
+        words.push(*patch);
+        words.extend(weights.iter().map(|weight| weight.to_bits()));
+    }
+    words
 }
 
 /// `mesh::Probes::sh` as the shader's `probe_sh` reads it: each probe's 27 numbers as nine
@@ -2571,6 +2628,48 @@ impl MeshGpu {
                 compilation_options: Default::default(),
                 cache: None,
             });
+        // (ADR-948: a probe grid's relight, on the colour scene's group too, its shadow maps drawn
+        // by then, and a group of its own: its patches and rays, its scratch, the grid it adds to)
+        let relight_storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let relight_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("probe relight"),
+            entries: &[
+                relight_storage(20, true),
+                relight_storage(21, false),
+                relight_storage(22, false),
+            ],
+        });
+        let relight_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("probe relight"),
+                bind_group_layouts: &[Some(&scene_layout), Some(&relight_layout)],
+                immediate_size: 0,
+            });
+        let relight_pipelines = [
+            "cs_relight_direct",
+            "cs_relight_first",
+            "cs_relight_bounce",
+            "cs_relight_add",
+        ]
+        .map(|entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&relight_pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
         let contact_deform_pipeline = contact_pipeline("cs_contact_deform");
         // (and the push-out net for garments, last, ADR-839)
         let garment_push_out_pipeline = contact_pipeline("cs_garment_push_out");
@@ -2607,6 +2706,8 @@ impl MeshGpu {
             contact_depth_pipeline,
             strand_kept_pipeline,
             strand_lit_pipeline,
+            relight_layout,
+            relight_pipelines,
             contact_deform_pipeline,
             garment_push_out_pipeline,
             garment_carry_pipeline,
@@ -4477,10 +4578,77 @@ impl MeshGpu {
                     };
                     let half = probes.sh.len() as u64 / 3 * 16;
                     let size = half * if probes.next.is_some() { 2 } else { 1 };
+                    // (and with `:relight`, ADR-948, the game's grid in its `base`, made again with
+                    // its patches and rays when they change)
                     let fits = target.probes.as_ref().is_some_and(|written| {
                         written.buffer.size() == size.max(16).next_multiple_of(16)
+                            && match (&written.relight, &probes.relight) {
+                                (None, None) => true,
+                                (Some(kept), Some(given)) => {
+                                    std::sync::Arc::ptr_eq(&kept.source, given)
+                                        || *kept.source == **given
+                                }
+                                _ => false,
+                            }
                     });
                     if !fits {
+                        let relight = probes.relight.as_ref().map(|relight| {
+                            let probe_count = probes.count() as u32;
+                            let words = relight_words(relight, probe_count, probes.next.is_some());
+                            let data = buffer(
+                                device,
+                                "probe relight data",
+                                words.len() as u64 * 4,
+                                wgpu::BufferUsages::STORAGE,
+                            );
+                            let bytes: Vec<u8> =
+                                words.iter().flat_map(|word| word.to_le_bytes()).collect();
+                            queue.write_buffer(&data, 0, &bytes);
+                            let scratch = buffer(
+                                device,
+                                "probe relight scratch",
+                                (probe_count as u64 * 9 + relight.patches.len() as u64) * 16,
+                                wgpu::BufferUsages::STORAGE,
+                            );
+                            let base = buffer(
+                                device,
+                                "probe relight base",
+                                size,
+                                wgpu::BufferUsages::COPY_SRC,
+                            );
+                            let out = buffer(
+                                device,
+                                "probe relight out",
+                                size,
+                                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                            );
+                            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("probe relight"),
+                                layout: &self.relight_layout,
+                                entries: &[
+                                    wgpu::BindGroupEntry {
+                                        binding: 20,
+                                        resource: data.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 21,
+                                        resource: scratch.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 22,
+                                        resource: out.as_entire_binding(),
+                                    },
+                                ],
+                            });
+                            RelightBuffers {
+                                source: relight.clone(),
+                                base,
+                                out,
+                                group,
+                                patches: relight.patches.len() as u32,
+                                probes: probe_count,
+                            }
+                        });
                         target.probes = Some(ProbeBuffer {
                             values: None,
                             next_values: None,
@@ -4490,15 +4658,20 @@ impl MeshGpu {
                                 size,
                                 wgpu::BufferUsages::STORAGE,
                             ),
+                            relight,
                         });
                     }
                     if let Some(written) = target.probes.as_mut() {
+                        let destination = written
+                            .relight
+                            .as_ref()
+                            .map_or(&written.buffer, |relight| &relight.base);
                         if !written
                             .values
                             .as_ref()
                             .is_some_and(|kept| same(kept, &probes.sh))
                         {
-                            queue.write_buffer(&written.buffer, 0, &probe_bytes(&probes.sh));
+                            queue.write_buffer(destination, 0, &probe_bytes(&probes.sh));
                             written.values = Some(probes.sh.clone());
                         }
                         match &probes.next {
@@ -4508,7 +4681,7 @@ impl MeshGpu {
                                     .as_ref()
                                     .is_some_and(|kept| same(kept, next)) =>
                             {
-                                queue.write_buffer(&written.buffer, half, &probe_bytes(next));
+                                queue.write_buffer(destination, half, &probe_bytes(next));
                                 written.next_values = Some(next.clone());
                             }
                             Some(_) => {}
@@ -5546,6 +5719,46 @@ impl MeshGpu {
                     .iter()
                     .any(|draw| draw.see_through && !draw.fibres);
             let scene_group = scene_group_over(&self.no_behind);
+            // a probe grid relit (ADR-948), now that the shadow maps are drawn: the game's grid
+            // copied out, the scene's lights' two bounces added to it in four passes, and the
+            // result copied into what the colour pass reads (no pass reads and writes one buffer)
+            if let Some((written, relight)) = target
+                .probes
+                .as_ref()
+                .and_then(|written| Some((written, written.relight.as_ref()?)))
+            {
+                encoder.copy_buffer_to_buffer(
+                    &relight.base,
+                    0,
+                    &relight.out,
+                    0,
+                    relight.out.size(),
+                );
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("probe relight"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_bind_group(0, &scene_group, &[scene_offset]);
+                    pass.set_bind_group(1, &relight.group, &[]);
+                    for (pipeline, count) in self.relight_pipelines.iter().zip([
+                        relight.patches,
+                        relight.probes,
+                        relight.patches,
+                        relight.probes,
+                    ]) {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(count.div_ceil(64).max(1), 1, 1);
+                    }
+                }
+                encoder.copy_buffer_to_buffer(
+                    &relight.out,
+                    0,
+                    &written.buffer,
+                    0,
+                    relight.out.size(),
+                );
+            }
             // the kept strands' points' opaque shadow (ADR-926), now that the shadow maps are
             // drawn: once a point, for every fragment of the ribbons between (timed with the
             // fibres, `:fibres` in `gui/scene-gpu-times`)

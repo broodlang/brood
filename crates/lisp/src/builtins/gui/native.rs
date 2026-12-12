@@ -2018,8 +2018,8 @@ fn probes_spec(
             ));
         }
     };
-    const KEYS: [&str; 8] = [
-        "origin", "spacing", "counts", "sh", "bias", "reach", "next", "mix",
+    const KEYS: [&str; 9] = [
+        "origin", "spacing", "counts", "sh", "bias", "reach", "next", "mix", "relight",
     ];
     for (item_key, _) in heap.map_entries(settings) {
         let name = match item_key {
@@ -2028,7 +2028,7 @@ fn probes_spec(
         };
         if !KEYS.contains(&name) {
             return Err(format!(
-                ":probes has no {}; it takes :origin :spacing :counts :sh :bias :reach :next :mix",
+                ":probes has no {}; it takes :origin :spacing :counts :sh :bias :reach :next :mix :relight",
                 crate::syntax::printer::print(heap, item_key)
             ));
         }
@@ -2222,6 +2222,7 @@ fn probes_spec(
             std::array::from_fn(|index| box_numbers[index])
         }
     };
+    let relight = relight_spec(heap, get("relight"), total, num)?;
     Ok(Some(Probes {
         origin,
         spacing,
@@ -2231,7 +2232,135 @@ fn probes_spec(
         mix,
         bias,
         reach,
+        relight,
     }))
+}
+
+/// `:probes :relight {:patches numbers :transfer numbers}` (ADR-948), for a grid of `probes`:
+/// `:patches` nine numbers a patch (its centre, unit normal and linear albedo), at most
+/// `MAX_RELIGHT_PATCHES`; `:transfer` eleven a record (a probe, a patch, the nine weights its rays
+/// gave that patch), any order. Each a vector or little-endian f32 bytes. Absent or nil: none.
+/// Malformed, refused naming what it takes.
+fn relight_spec(
+    heap: &Heap,
+    given: Option<Value>,
+    probes: usize,
+    num: &dyn Fn(Value) -> f32,
+) -> Result<Option<std::sync::Arc<crate::host::gui::mesh::Relight>>, String> {
+    use crate::host::gui::mesh::{MAX_RELIGHT_PATCHES, Relight};
+    const SHAPE: &str = "{:patches numbers :transfer numbers}";
+    let settings = match given {
+        None | Some(Value::Nil) => return Ok(None),
+        Some(Value::Map(settings)) => settings,
+        Some(other) => {
+            return Err(format!(
+                ":probes :relight is {SHAPE}, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
+    for (item_key, _) in heap.map_entries(settings) {
+        let name = match item_key {
+            Value::Keyword(symbol) => value::symbol_name_ref(symbol),
+            _ => "",
+        };
+        if name != "patches" && name != "transfer" {
+            return Err(format!(
+                ":probes :relight has no {}; it takes :patches :transfer",
+                crate::syntax::printer::print(heap, item_key)
+            ));
+        }
+    }
+    // a key's numbers, a whole number of `width`-number records, finite
+    let records = |key: &str, width: usize, what: &str| -> Result<Vec<f32>, String> {
+        let wrong = |given: String| format!(":probes :relight :{key} is {what}, not {given}");
+        let numbers: Vec<f32> = match heap.map_get(settings, value::kw(key)) {
+            Some(Value::Bytes(id)) => {
+                let bytes = heap.bytes(id).as_bytes();
+                if !bytes.len().is_multiple_of(width * 4) {
+                    return Err(wrong(format!("{} bytes", bytes.len())));
+                }
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|word| f32::from_le_bytes(*word))
+                    .collect()
+            }
+            Some(Value::Vector(id)) => {
+                let items = heap.vector(id);
+                let numeric = items.iter().all(|item| {
+                    matches!(
+                        item,
+                        Value::Int(_) | Value::Float(_) | Value::Ratio(_) | Value::Decimal(_)
+                    )
+                });
+                if !numeric || !items.len().is_multiple_of(width) {
+                    return Err(wrong(format!("a vector of {} items", items.len())));
+                }
+                items.iter().map(|item| num(*item)).collect()
+            }
+            Some(other) => return Err(wrong(crate::syntax::printer::print(heap, other))),
+            None => return Err(wrong("absent".to_string())),
+        };
+        if let Some(at) = numbers.iter().position(|number| !number.is_finite()) {
+            return Err(wrong(format!("number {at} {}", numbers[at])));
+        }
+        Ok(numbers)
+    };
+    let patch_numbers = records(
+        "patches",
+        9,
+        &format!(
+            "nine numbers a patch (centre, normal, albedo), at most {MAX_RELIGHT_PATCHES} patches"
+        ),
+    )?;
+    let patch_count = patch_numbers.len() / 9;
+    if patch_count > MAX_RELIGHT_PATCHES {
+        return Err(format!(
+            ":probes :relight :patches is at most {MAX_RELIGHT_PATCHES} patches, not {patch_count}"
+        ));
+    }
+    let patches: Vec<[f32; 9]> = patch_numbers.as_chunks::<9>().0.to_vec();
+    let transfer = records(
+        "transfer",
+        11,
+        "eleven numbers a record (a probe, a patch, nine weights)",
+    )?;
+    let mut entries: Vec<(u32, u32, [f32; 9])> = Vec::with_capacity(transfer.len() / 11);
+    for (index, record) in transfer.as_chunks::<11>().0.iter().enumerate() {
+        let (probe, patch) = (record[0], record[1]);
+        let whole = |number: f32, below: usize| {
+            number >= 0.0 && number.fract() == 0.0 && (number as usize) < below
+        };
+        if !whole(probe, probes) || !whole(patch, patch_count) {
+            return Err(format!(
+                ":probes :relight :transfer's record {index} names probe {probe} and patch {patch}: \
+                 a probe is a whole number below {probes}, a patch below {patch_count}"
+            ));
+        }
+        entries.push((
+            probe as u32,
+            patch as u32,
+            std::array::from_fn(|weight| record[2 + weight]),
+        ));
+    }
+    entries.sort_by_key(|(probe, _, _)| *probe);
+    let mut offsets = vec![0u32; probes + 1];
+    for (probe, _, _) in &entries {
+        offsets[*probe as usize + 1] += 1;
+    }
+    for index in 0..probes {
+        offsets[index + 1] += offsets[index];
+    }
+    Ok(Some(std::sync::Arc::new(Relight {
+        patches: patches.into(),
+        offsets: offsets.into(),
+        entries: entries
+            .into_iter()
+            .map(|(_, patch, weights)| (patch, weights))
+            .collect(),
+    })))
 }
 
 /// The last `:environment`'s texels read from its bytes (ADR-892), by their digest and size: a
@@ -8834,6 +8963,78 @@ mod gui_scene_light_tests {
                 error.contains("%gui-draw") && error.contains(says),
                 "{malformed}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn a_probe_grids_relight_reads_its_patches_and_its_rays_by_probe() {
+        // ADR-948: `:relight`'s patches nine numbers each; its transfer records, any order, kept
+        // by probe (each probe's first entry an offset, one more than the probes); a probe or
+        // patch out of range, a record cut short, or another key, refused naming it
+        let keyed = |more: &str| scene_keyed("[]", "{}", more);
+        let zeros = vec!["0"; 54].join(" ");
+        let grid = |relight: &str| {
+            format!(
+                ":probes {{:origin [0 0 0] :spacing [1 1 1] :counts [2 1 1] :sh [{zeros}] :relight {relight}}}"
+            )
+        };
+        let weights = "1 2 3 4 5 6 7 8 9";
+        let read = keyed(&grid(&format!(
+            "{{:patches [0 1 0 0 -1 0 0.5 0.5 0.5  2 1 0 0 -1 0 0.25 0.25 0.25] \
+              :transfer [1 0 {weights}  0 1 {weights}  1 1 {weights}]}}"
+        )))
+        .expect("a scene")
+        .probes
+        .expect("its probes")
+        .relight
+        .expect("its relight");
+        assert_eq!(read.patches.len(), 2);
+        assert_eq!(
+            read.patches[1],
+            [2.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.25, 0.25, 0.25]
+        );
+        assert_eq!(&*read.offsets, &[0, 1, 3]);
+        assert_eq!(read.entries[0].0, 1);
+        assert_eq!(read.entries[0].1[8], 9.0);
+        let unrelit = keyed(&grid("nil"))
+            .expect("a scene")
+            .probes
+            .expect("its probes");
+        assert!(unrelit.relight.is_none());
+        for (malformed, says) in [
+            (
+                grid("[1 2]"),
+                ":probes :relight is {:patches numbers :transfer numbers}",
+            ),
+            (
+                grid(&format!(
+                    "{{:patches [0 0 0 0 1 0 1 1] :transfer [0 0 {weights}]}}"
+                )),
+                ":probes :relight :patches is nine numbers a patch",
+            ),
+            (
+                grid(&format!(
+                    "{{:patches [0 0 0 0 1 0 1 1 1] :transfer [2 0 {weights}]}}"
+                )),
+                "names probe 2 and patch 0",
+            ),
+            (
+                grid(&format!(
+                    "{{:patches [0 0 0 0 1 0 1 1 1] :transfer [0 1 {weights}]}}"
+                )),
+                "names probe 0 and patch 1",
+            ),
+            (
+                grid("{:patches [0 0 0 0 1 0 1 1 1] :transfer [0 0 1 2]}"),
+                ":probes :relight :transfer is eleven numbers a record",
+            ),
+            (
+                grid("{:patches [0 0 0 0 1 0 1 1 1] :transfer [] :rays 4}"),
+                ":probes :relight has no :rays",
+            ),
+        ] {
+            let error = keyed(&malformed).expect_err(&malformed);
+            assert!(error.contains(says), "{malformed}: {error}");
         }
     }
 

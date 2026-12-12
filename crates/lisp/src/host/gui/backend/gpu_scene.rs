@@ -4472,6 +4472,7 @@ fn grey_probes(
         mix: 0.0,
         bias: 0.1,
         reach: crate::host::gui::mesh::Probes::default_reach(origin, spacing, counts),
+        relight: None,
     }
 }
 
@@ -10158,6 +10159,123 @@ fn a_lens_flare_throws_a_ghost_through_the_middle_and_a_halo_from_the_glow_on_th
                 red(&pictures[2], halo_at),
                 red(&pictures[2], reflection),
                 red(&pictures[1], beside)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_probe_grid_relit_on_the_card_draws_as_the_same_light_worked_out_here_on_the_gpu() {
+    // ADR-948: two probes half a metre over a grey floor, 6 m apart along x, the game's own grid
+    // dark. One patch under the floor near the left probe faces down into a light from below,
+    // which lights the floor's top not at all. The left probe's rays saw that patch; the right
+    // probe's saw nothing. Relit on the card, the floor draws as the same two bounces worked out
+    // here and handed in as a plain grid, within a level, and brighter at its left than unlit.
+    use crate::host::gui::mesh::{Probes, Relight, probe_coefficients, sh_irradiance};
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    // (its reach down past the patch: the card's second bounce holds a patch past the grid to its
+    // edge probes, as the game's bake does, and `probe_coefficients` lights only inside the reach)
+    let dark = Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
+        ..grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |_| 0.0)
+    };
+    let down = [0.0f32, -1.0, 0.0];
+    let albedo = [0.6f32, 0.5, 0.4];
+    let colour = [3.0f32, 3.0, 3.0];
+    // (the basis toward the patch, as a game's rays weigh it: a quarter of the sphere's share)
+    let toward_patch = [0.0f32, -1.0, 0.0];
+    let [x, y, z] = toward_patch;
+    let basis = [
+        0.282_095,
+        0.488_603 * y,
+        0.488_603 * z,
+        0.488_603 * x,
+        1.092_548 * x * y,
+        1.092_548 * y * z,
+        0.315_392 * (3.0 * z * z - 1.0),
+        1.092_548 * x * z,
+        0.546_274 * (x * x - y * y),
+    ];
+    let weights = basis.map(|value| value * std::f32::consts::PI);
+    let centre = [-3.0f32, -0.5, 0.0];
+    let relight = Relight {
+        patches: vec![[
+            centre[0], centre[1], centre[2], down[0], down[1], down[2], albedo[0], albedo[1],
+            albedo[2],
+        ]]
+        .into(),
+        offsets: vec![0u32, 1, 1].into(),
+        entries: vec![(0u32, weights)].into(),
+    };
+    // the same, worked out here: the patch's own light, the first gather, the patch lit again
+    // by it where it stands, the second gather
+    let own = [0, 1, 2].map(|channel| albedo[channel] * colour[channel]);
+    let gathered = |leaving: [f32; 3]| -> Vec<f32> {
+        let mut sh = vec![0.0f32; 54];
+        for coefficient in 0..9 {
+            for channel in 0..3 {
+                sh[coefficient * 3 + channel] = leaving[channel] * weights[coefficient];
+            }
+        }
+        sh
+    };
+    let first = Probes {
+        sh: Arc::from(gathered(own)),
+        ..dark.clone()
+    };
+    let got = sh_irradiance(
+        &probe_coefficients(&first, centre, down).unwrap_or([[0.0; 3]; 9]),
+        down,
+    );
+    let leaving = [0, 1, 2].map(|channel| own[channel] + albedo[channel] * got[channel]);
+    let worked_out = Probes {
+        sh: Arc::from(gathered(leaving)),
+        ..dark.clone()
+    };
+    let relit = Probes {
+        relight: Some(Arc::new(relight)),
+        ..dark.clone()
+    };
+    let lit_from_below = |probes: &Probes| {
+        let mut scene = ambient_floor(side, 0.0);
+        scene.lights = vec![Light::directional([0.0, 1.0, 0.0], colour)];
+        scene.probes = Some(probes.clone());
+        scene
+    };
+    let row = 32u32;
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[
+            lit_from_below(&relit),
+            lit_from_below(&worked_out),
+            lit_from_below(&dark),
+        ],
+    ) {
+        let across = |picture: &[u8]| -> Vec<i32> {
+            (0..side)
+                .map(|column| grey_at(picture, side, column, row))
+                .collect()
+        };
+        let (seen, wanted, unlit) = (
+            across(&pictures[0]),
+            across(&pictures[1]),
+            across(&pictures[2]),
+        );
+        eprintln!("{name}: relit {seen:?}\n  worked out {wanted:?}\n  unlit {unlit:?}");
+        let off = seen
+            .iter()
+            .zip(&wanted)
+            .map(|(seen, wanted)| (seen - wanted).abs())
+            .max()
+            .unwrap_or(0);
+        if off > 1 || seen[2] - unlit[2] < 20 {
+            failures.push(format!(
+                "{name}: off by {off}; its left {} against unlit {}",
+                seen[2], unlit[2]
             ));
         }
     }
