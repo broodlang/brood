@@ -214,7 +214,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(1),
         Sig::new(vec![string], map_ty.union(nil_ty)),
         &["path"],
-        "Metadata for path in ONE stat as a map {:dir? :size :mtime :atime :symlink? :exec? :mode :nlink :uid :gid :owner :group}, or nil if missing. :symlink? reads the link itself (lstat); the rest follow it. :mtime/:atime are epoch-ms last-modified/last-access (nil if unreadable; :atime may be coarse under relatime/noatime mounts); :exec? is the owner-execute bit; :mode is the unix permission bits (0 off-unix); :nlink the hard-link count; :uid/:gid the numeric ids; :owner/:group their resolved names (the numeric id as a string if unresolved). Everything an `ls -l` row + a recency sort needs in one syscall.\n\n    (file/stat \"notes.txt\")   ;~> {:dir? false, :size 5, :mtime 1761213600000, …}",
+        "Metadata for path in ONE stat as a map {:dir? :size :mtime :mtime-ns :atime :symlink? :exec? :mode :nlink :uid :gid :ino :dev :owner :group}, or nil if missing. :symlink? reads the link itself (lstat); the rest follow it. :mtime/:atime are epoch-ms last-modified/last-access (nil if unreadable; :atime may be coarse under relatime/noatime mounts); :mtime-ns is the last-modified time in epoch nanoseconds, as fine as the file system keeps it; :ino/:dev are the inode and device numbers (nil off unix): the same pair before and after a write means the file was written into, a new one that it was replaced; :exec? is the owner-execute bit; :mode is the unix permission bits (0 off-unix); :nlink the hard-link count; :uid/:gid the numeric ids; :owner/:group their resolved names (the numeric id as a string if unresolved). Everything an `ls -l` row + a recency sort needs in one syscall.\n\n    (file/stat \"notes.txt\")   ;~> {:dir? false, :size 5, :mtime 1761213600000, …}",
         watched!("file/stat", file_stat, 1));
     primitives.def(
         "file/read-link",
@@ -1341,8 +1341,10 @@ pub(super) fn set_file_mtime(args: &[Value], _: EnvId, heap: &mut Heap) -> LispR
 /// into a single metadata read — the shape a directory lister (dired) wants per
 /// entry. `:symlink?` and `:mode` describe the link itself (`symlink_metadata`),
 /// while `:dir?` / `:size` / `:mtime` follow it (a symlink to a directory reports
-/// `:dir? true` so it's navigable, yet `:symlink? true` so it can be marked). Off
-/// unix there are no permission bits, so `:mode` is 0 and `:exec?` is false.
+/// `:dir? true` so it's navigable, yet `:symlink? true` so it can be marked). `:ino` and
+/// `:dev` (followed, as `:size`) say which file a path names: the same pair before and after
+/// means it was written into, a new one that it was replaced (a rename over it). Off unix
+/// there are no permission bits, so `:mode` is 0 and `:exec?` is false, and `:ino`/`:dev` are nil.
 pub(super) fn file_stat(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let path = expect_string(heap, "file/stat", arg(args, 0))?;
     // lstat for the link's own nature; stat (follows) for size/mtime/dir?-of-target.
@@ -1362,9 +1364,19 @@ pub(super) fn file_stat(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult
     };
     let mtime = epoch_ms(meta.modified());
     let atime = epoch_ms(meta.accessed());
+    // The same last-modified time to the nanosecond the file system keeps: two writes inside
+    // one millisecond are told apart by it, as a stat taken before and after a run must be.
+    // (Epoch nanoseconds fit an i64 until 2262.)
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+        .map(Value::int)
+        .unwrap_or(Value::nil());
 
     #[cfg(unix)]
-    let (mode, exec, nlink, uid, gid) = {
+    let (mode, exec, nlink, uid, gid, inode, device) = {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let m = meta.permissions().mode();
         (
@@ -1373,10 +1385,21 @@ pub(super) fn file_stat(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult
             meta.nlink() as i64,
             meta.uid(),
             meta.gid(),
+            // (u64 on the kernel's side; an inode or device number past i64 is read as its bits)
+            Value::int(meta.ino() as i64),
+            Value::int(meta.dev() as i64),
         )
     };
     #[cfg(not(unix))]
-    let (mode, exec, nlink, uid, gid) = (0_i64, false, 1_i64, 0_u32, 0_u32);
+    let (mode, exec, nlink, uid, gid, inode, device) = (
+        0_i64,
+        false,
+        1_i64,
+        0_u32,
+        0_u32,
+        Value::nil(),
+        Value::nil(),
+    );
 
     // Owner/group names (getpwuid/getgrgid), falling back to the numeric id as a string.
     let owner = uid_name(uid).unwrap_or_else(|| uid.to_string());
@@ -1387,6 +1410,7 @@ pub(super) fn file_stat(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult
         (kw("dir?"), Value::boolean(meta.is_dir())),
         (kw("size"), Value::int(meta.len() as i64)),
         (kw("mtime"), mtime),
+        (kw("mtime-ns"), mtime_ns),
         (kw("atime"), atime),
         (kw("symlink?"), Value::boolean(symlink)),
         (kw("exec?"), Value::boolean(exec)),
@@ -1394,6 +1418,8 @@ pub(super) fn file_stat(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult
         (kw("nlink"), Value::int(nlink)),
         (kw("uid"), Value::int(uid as i64)),
         (kw("gid"), Value::int(gid as i64)),
+        (kw("ino"), inode),
+        (kw("dev"), device),
         (kw("owner"), owner_v),
         (kw("group"), group_v),
     ];
