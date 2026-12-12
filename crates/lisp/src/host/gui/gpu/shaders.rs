@@ -1327,9 +1327,10 @@ const HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25);
 
 struct ContactList {
     count: vec4<u32>,
-    // six vec4 a contact: `[x y z kind]`, `[x y z w]`, its drag, its own limb's joints, its one limb's, its `:within`
+    // seven vec4 a contact: `[x y z kind]`, `[x y z w]`, its drag, its own limb's joints, its one limb's, its `:within`,
+    // its owner's palette start (-1: no body's)
     // (`scenes::contact_words`)
-    shapes: array<vec4<f32>, 384>,
+    shapes: array<vec4<f32>, 448>,
 };
 @group(3) @binding(8) var<storage, read> mesh_vertices: array<f32>;
 @group(3) @binding(9) var<uniform> contact_list: ContactList;
@@ -1371,8 +1372,8 @@ fn smooth_outside(distance: f32, band: f32) -> f32 {
 // `mesh::Contact::signed_distance`: how far `point` lies outside contact `slot` (negative inside),
 // in w, and the unit direction out of it there, in xyz
 fn contact_distance(slot: u32, point: vec3<f32>) -> vec4<f32> {
-    let first = contact_list.shapes[slot * 6u];
-    let second = contact_list.shapes[slot * 6u + 1u];
+    let first = contact_list.shapes[slot * 7u];
+    let second = contact_list.shapes[slot * 7u + 1u];
     let kind = u32(first.w + 0.5);
     if (kind == 0u) {
         return vec4<f32>(first.xyz, dot(first.xyz, point) - second.x);
@@ -1400,8 +1401,8 @@ fn contact_distance(slot: u32, point: vec3<f32>) -> vec4<f32> {
 // `:skip` joints passing a half
 fn contact_skipped(slot: u32, input: VertexIn) -> bool {
     // its own limb (`:skip`), or not the one limb it presses (`:only`, its first joint -1: any)
-    let skip = contact_list.shapes[slot * 6u + 3u];
-    let only = contact_list.shapes[slot * 6u + 4u];
+    let skip = contact_list.shapes[slot * 7u + 3u];
+    let only = contact_list.shapes[slot * 7u + 4u];
     var own = 0.0;
     var one = 0.0;
     for (var at = 0u; at < 8u; at = at + 1u) {
@@ -1414,13 +1415,20 @@ fn contact_skipped(slot: u32, input: VertexIn) -> bool {
             one = one + weight;
         }
     }
+    // or another body's (its owner's palette, ADR-949: the seventh, -1 any): one woman's limbs
+    // never press another woman's skin, whose joints are numbered as hers
+    let owner = contact_list.shapes[slot * 7u + 6u].x;
+    // (a draw with no palette, its joint count 0, is no body's: passed by too, as `mesh::owned_elsewhere`)
+    if (owner >= 0.0 && (draw.morph_info.z == 0u || u32(owner + 0.5) != draw.flags.z)) {
+        return true;
+    }
     return own > 0.5 || (only.x >= 0.0 && one <= 0.5);
 }
 
 // whether contact `slot` is a garment's (`:garment`, ADR-839, in its drag's fourth float): it pushes
 // `:garment` draws out of her and presses nothing else
 fn contact_garment(slot: u32) -> bool {
-    return contact_list.shapes[slot * 6u + 2u].w > 0.5;
+    return contact_list.shapes[slot * 7u + 2u].w > 0.5;
 }
 
 // `GARMENT_MARGIN`: how far outside a garment contact the push-out net leaves a garment's
@@ -1431,7 +1439,7 @@ const GARMENT_MARGIN: f32 = 0.0005;
 // eased in over `WITHIN_BAND` (ADR-816); everywhere when it has none (all zero)
 const WITHIN_BAND: f32 = 0.02;
 fn contact_within(slot: u32, point: vec3<f32>) -> f32 {
-    let within = contact_list.shapes[slot * 6u + 5u];
+    let within = contact_list.shapes[slot * 7u + 5u];
     if (dot(within.xyz, within.xyz) <= 1e-12) {
         return 1.0;
     }
@@ -1944,7 +1952,7 @@ fn cs_contact_deform(@builtin(global_invocation_id) id: vec3<u32>) {
         let reach = (RING_WIDTH + RING_SPREAD * depth) * (0.5 + softness);
         let outside = max(distance, 0.0) / reach;
         let held = (into + (1.0 - into) * exp(-outside * outside)) * weight;
-        point = point + contact_list.shapes[slot * 6u + 2u].xyz * held;
+        point = point + contact_list.shapes[slot * 7u + 2u].xyz * held;
         let turned = safe_normalize(normal + (-out - normal) * into * weight);
         if (dot(sideways, sideways) > 1e-8) {
             normal = safe_normalize(turned - safe_normalize(sideways) * slope);

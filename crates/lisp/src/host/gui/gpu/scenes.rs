@@ -703,6 +703,9 @@ pub(super) struct SceneTarget {
 
 /// A scene's contact buffers (ADR-805): its pressed vertices posed (three vec4 each: world
 /// position, normal, tangent), its contacts as the shader reads them, each one's deepest press.
+/// Floats a contact takes in the shader's `ContactList`: seven vec4 (`contact_words`).
+pub(super) const CONTACT_FLOATS: usize = 28;
+
 struct ContactTarget {
     posed: wgpu::Buffer,
     /// How many vertices `posed` holds room for.
@@ -711,16 +714,18 @@ struct ContactTarget {
     depths: wgpu::Buffer,
 }
 
-/// A scene's `:contacts` as the shader's `ContactList` holds them (ADR-805): how many, then six
-/// vec4 each (the third its `:drag`, the fourth its `:skip` joints, the fifth its `:only`, the sixth its `:within`), `[x y z kind]` and `[x y z w]`: a plane's normal and offset (kind 0), a sphere's
+/// A scene's `:contacts` as the shader's `ContactList` holds them (ADR-805): how many, then seven
+/// vec4 each (the third its `:drag`, the fourth its `:skip` joints, the fifth its `:only`, the sixth its `:within`,
+/// the seventh its owner's palette, ADR-949: where that palette starts among the frame's, given by
+/// `palette_starts` (the scene's palettes' starts), -1 for a contact of no body), `[x y z kind]` and `[x y z w]`: a plane's normal and offset (kind 0), a sphere's
 /// centre and radius (1), a capsule's start, end and radius (2).
-pub(super) fn contact_words(scene: &Scene) -> Vec<u8> {
+pub(super) fn contact_words(scene: &Scene, palette_starts: &[u32]) -> Vec<u8> {
     use crate::host::gui::mesh::{Contact, MAX_CONTACTS};
     let contacts = &scene.contacts[..scene.contacts.len().min(MAX_CONTACTS)];
     let mut bytes = words_bytes(&[contacts.len() as u32, 0, 0, 0]);
-    let mut floats = vec![0.0f32; MAX_CONTACTS * 24];
+    let mut floats = vec![0.0f32; MAX_CONTACTS * CONTACT_FLOATS];
     for (slot, contact) in contacts.iter().enumerate() {
-        let at = slot * 24;
+        let at = slot * CONTACT_FLOATS;
         let [first, second] = match *contact {
             Contact::Plane { normal, offset } => [
                 [normal[0], normal[1], normal[2], 0.0],
@@ -775,6 +780,15 @@ pub(super) fn contact_words(scene: &Scene) -> Vec<u8> {
         if let Some(within) = scene.contact_withins.get(slot) {
             floats[at + 20..at + 24].copy_from_slice(within);
         }
+        // the seventh: where its owner's palette starts (`:palette`, ADR-949; -1: no body's), which
+        // the shader holds against a draw's own (`draw.flags.z`): another body's skin is passed by
+        floats[at + 24] = scene
+            .contact_owners
+            .get(slot)
+            .copied()
+            .flatten()
+            .and_then(|owner| palette_starts.get(owner))
+            .map_or(-1.0, |start| *start as f32);
     }
     bytes.extend(floats_bytes(&floats));
     bytes
@@ -3414,6 +3428,8 @@ impl MeshGpu {
         let mut shadow_plans: Vec<ShadowPlan> = Vec::new();
         // each scene's fog grid, while it has `:fog` (ADR-900)
         let mut fog_grids: Vec<Option<super::fog::FogGrid>> = Vec::new();
+        // each scene's palettes' starts among the frame's, for its contacts' owners (ADR-949)
+        let mut scenes_palette_starts: Vec<Vec<u32>> = Vec::new();
         let mut shadow_inputs: Vec<Option<ShadowInputs>> = Vec::new();
         // the draw a probe asked to read back (ADR-841), and where its posed vertices lie this frame
         let posed_asked =
@@ -3558,6 +3574,7 @@ impl MeshGpu {
             // with `:temporal` (ADR-884): its palettes kept for the next frame, and last frame's
             // laid after them, and last frame's morph offsets where they fit, so each draw's place
             // then is posed from what posed it then
+            scenes_palette_starts.push(palette_starts.clone());
             let own_palettes = motion
                 .as_ref()
                 .map(|_| palette_floats[scene_palette_base as usize * 16..].to_vec());
@@ -4164,7 +4181,9 @@ impl MeshGpu {
                         contacts: buffer(
                             device,
                             "contacts",
-                            16 + crate::host::gui::mesh::MAX_CONTACTS as u64 * 96,
+                            16 + crate::host::gui::mesh::MAX_CONTACTS as u64
+                                * CONTACT_FLOATS as u64
+                                * 4,
                             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                         ),
                         depths: buffer(
@@ -4177,7 +4196,10 @@ impl MeshGpu {
                     });
                 }
                 if let Some(contacts) = &target.contacts {
-                    queue.write_buffer(&contacts.contacts, 0, &contact_words(scene));
+                    let starts = scenes_palette_starts
+                        .get(index)
+                        .map_or(&[][..], Vec::as_slice);
+                    queue.write_buffer(&contacts.contacts, 0, &contact_words(scene, starts));
                 }
             }
             // its fibre buffers (ADR-813): only for a scene that draws `:fibres`, so a scene without
@@ -6864,6 +6886,7 @@ pub(super) fn bare_scene() -> Scene {
         contact_garments: Vec::new(),
         contact_onlys: Vec::new(),
         contact_withins: Vec::new(),
+        contact_owners: Vec::new(),
         draws: Vec::new(),
     }
 }
