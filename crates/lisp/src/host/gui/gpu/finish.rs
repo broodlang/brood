@@ -69,6 +69,9 @@ struct Finish {
 // is multiplied by, its measured level, whether it holds a frame's; a stand-in of gain 1 without
 // `:auto-exposure`
 @group(0) @binding(9) var<storage, read> adapted: array<f32, 4>;
+// the skin's colour its spread light is laid on by (ADR-946): its colour times its coverage and
+// its coverage, each a pixel's samples averaged; a 1×1 stand-in without `:subsurface`
+@group(0) @binding(10) var scattering_albedo: texture_2d<f32>;
 
 override SAMPLES: u32 = 4u;
 const LUMINANCE_WEIGHTS: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -245,7 +248,9 @@ fn fibres_at(pixel: vec2<i32>) -> Fibres {
 }
 
 // ADR-870: what a pixel's light gains where its skin's light is spread across the picture: the
-// spread light less the light as drawn (the colour pass's own, sharp), added to each sample
+// spread light less the light as drawn (the colour pass's own, sharp), added to each sample; both
+// are irradiance, laid on the pixel's own skin colour (ADR-946), so the light spreads and a
+// freckle's pigment stays where it is
 fn scattering_gained(pixel: vec2<i32>) -> vec4<f32> {
     if (finish.flags.w < 0.5) {
         return vec4<f32>(0.0);
@@ -254,7 +259,9 @@ fn scattering_gained(pixel: vec2<i32>) -> vec4<f32> {
     if (drawn.a <= 0.0) {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(textureLoad(scattered_light, pixel, 0).rgb - drawn.rgb, 0.0);
+    let skin = textureLoad(scattering_albedo, pixel, 0);
+    let colour = skin.rgb / max(skin.a, 1e-6);
+    return vec4<f32>(colour * (textureLoad(scattered_light, pixel, 0).rgb - drawn.rgb), 0.0);
 }
 
 // ADR-860: the light the eye sees at a pixel, its samples (the fibres over each) averaged,
@@ -593,8 +600,13 @@ pub(super) struct Finishing<'a> {
     /// A round of an accumulated still (ADR-869): whether it is the first (the sum cleared) and
     /// its weight, 1 / n; the finished light is then added into the sum, not encoded.
     pub(super) adding: Option<(bool, f32)>,
-    /// Its skin's scattering light spread and as drawn (ADR-870), when it has `:subsurface`.
-    pub(super) scattered: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
+    /// Its skin's scattering light spread and as drawn (ADR-870), and its skin's colour
+    /// (ADR-946), when it has `:subsurface`.
+    pub(super) scattered: Option<(
+        &'a wgpu::TextureView,
+        &'a wgpu::TextureView,
+        &'a wgpu::TextureView,
+    )>,
     /// Whether `light` is one sample a pixel, the temporal resolve's (ADR-884), with the fibres
     /// and the skin's spread light already in it (then `fibres` and `scattered` are none).
     pub(super) resolved: bool,
@@ -654,8 +666,8 @@ fn texture_entry(binding: u32, multisampled: bool, filterable: bool) -> wgpu::Bi
 
 /// The finish shader's group: the light (multisampled), the fibres' two textures, the uniform,
 /// the local exposure's grid, the glow, its sampler, the skin's two scattering textures, the auto
-/// exposure's state.
-fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 10] {
+/// exposure's state, the skin's colour (ADR-946).
+fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 11] {
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -682,6 +694,7 @@ fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 10] {
         texture_entry(7, false, false),
         texture_entry(8, false, false),
         buffer(9, wgpu::BufferBindingType::Storage { read_only: true }),
+        texture_entry(10, false, false),
     ]
 }
 
@@ -943,10 +956,11 @@ impl FinishPass {
         uniform: &wgpu::Buffer,
         grid: Option<&wgpu::Buffer>,
         glow: Option<&wgpu::TextureView>,
-        scattered: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        scattered: Option<(&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)>,
         adapted: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
-        let (spread, drawn) = scattered.unwrap_or((&self.no_glow, &self.no_glow));
+        let (spread, drawn, albedo) =
+            scattered.unwrap_or((&self.no_glow, &self.no_glow, &self.no_glow));
         let (transmit, sum) = fibres.unwrap_or((&self.no_transmit, &self.no_sum));
         let view = |binding, view| wgpu::BindGroupEntry {
             binding,
@@ -978,6 +992,7 @@ impl FinishPass {
                     binding: 9,
                     resource: adapted.unwrap_or(&self.no_adapted).as_entire_binding(),
                 },
+                view(10, albedo),
             ],
         })
     }
@@ -992,7 +1007,7 @@ impl FinishPass {
         encoder: &mut wgpu::CommandEncoder,
         light: &wgpu::TextureView,
         fibres: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
-        scattered: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        scattered: Option<(&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)>,
         uniform: &wgpu::Buffer,
         seen: &wgpu::TextureView,
         weighted: bool,

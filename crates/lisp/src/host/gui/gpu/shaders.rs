@@ -2273,10 +2273,13 @@ var<private> shown_shadow: f32 = 1.0;
 var<private> split_diffuse: bool = false;
 var<private> diffuse_channels: array<vec3<f32>, 3>;
 // ADR-870: a skin's light that scatters under it, in a scene with `:subsurface` (`scene.still.z`
-// 1): its diffuse light, ambient and every light's, albedo times irradiance, unexposed; and how far
+// 1): its diffuse irradiance, ambient and every light's, without its colour (ADR-946: the light is
+// spread and the colour, `scattering_albedo`, laid on after, so a freckle stays sharp), unexposed; and how far
 // it spreads, world units a millimetre of the skin profile (`draw.skin.x` times the region's
 // thickness); none on any other surface. `fs_mesh_scattered` writes both for the scattering passes
 var<private> scattering: vec3<f32> = vec3<f32>(0.0);
+// ADR-946: the skin's colour its scattered light is laid on by, after the spread
+var<private> scattering_albedo: vec3<f32> = vec3<f32>(0.0);
 // the ambient's occlusion by the surface's own map alone (and a fold of its expression, ADR-874),
 // without the scene's screen-space occlusion: what the screen-space global illumination's own
 // occlusion stands beside (ADR-898)
@@ -5357,12 +5360,15 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     } else if (not_hair && scene.screen_shade.x > 0.0) {
         ambient_left = bounced_occlusion(occlusion, base);
     }
-    var out = lit_base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);
+    let ambient_irradiance = diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce;
+    var out = lit_base * ambient_irradiance;
     let scatters = screen_scattered();
     scattering = vec3<f32>(0.0);
+    scattering_albedo = vec3<f32>(0.0);
     scattering_reach = 0.0;
     if (scatters) {
-        scattering = out;
+        scattering = ambient_irradiance;
+        scattering_albedo = lit_base;
         scattering_reach = draw.skin.x * region.y;
     }
     if (shown >= 5u) {
@@ -5662,7 +5668,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             lit = lit * sheen_kept + draw.strand.rgb * (3.14159265 * sheen * seen);
         }
         out = out + light.color.rgb * arriving * lit;
-        scattering = scattering + light.color.rgb * arriving * base * scattered_here;
+        scattering = scattering + light.color.rgb * arriving * scattered_here;
     }
     // a cavity's own light (ADR-875, `:cavity` with `:surroundings`): what the surface's
     // occlusion map took from the lights (`:occlusion-shadows`) comes back in part off the
@@ -6098,10 +6104,12 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
 
 // ADR-870: `fs_mesh` in a scene with `:subsurface`, its skin's scattering light written beside its
 // light (exposed, over its coverage) and how far it spreads (alpha: world units a profile
-// millimetre, over its coverage); 0 on every other surface
+// millimetre, over its coverage), and its skin's colour (ADR-946, location 3: its colour and 1,
+// over its coverage); 0 on every other surface
 struct ScatteredFragment {
     @location(0) color: vec4<f32>,
     @location(1) scattering: vec4<f32>,
+    @location(3) albedo: vec4<f32>,
     @builtin(sample_mask) mask: u32,
 };
 
@@ -6115,7 +6123,8 @@ fn scattered_fragment(fragment: VertexOut, front: bool) -> ScatteredFragment {
     let drawn = mesh_fragment(fragment, front);
     let coverage = drawn.color.a;
     // (dimmed by the fog before it as its light is, ADR-900: the fog's own light is in that)
-    return ScatteredFragment(drawn.color, vec4<f32>(exposed(scattering) * fog_through, scattering_reach) * coverage, drawn.mask);
+    let skin = select(0.0, 1.0, scattering_reach > 0.0);
+    return ScatteredFragment(drawn.color, vec4<f32>(exposed(scattering) * fog_through, scattering_reach) * coverage, vec4<f32>(scattering_albedo, skin) * coverage, drawn.mask);
 }
 
 // ADR-884: how far this fragment moved on the picture since last frame, in pixels (x right, y
@@ -6152,13 +6161,14 @@ struct ScatteredMovingFragment {
     @location(0) color: vec4<f32>,
     @location(1) scattering: vec4<f32>,
     @location(2) motion: vec4<f32>,
+    @location(3) albedo: vec4<f32>,
     @builtin(sample_mask) mask: u32,
 };
 
 @fragment
 fn fs_mesh_scattered_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> ScatteredMovingFragment {
     let drawn = scattered_fragment(fragment, front);
-    return ScatteredMovingFragment(drawn.color, drawn.scattering, motion(fragment), drawn.mask);
+    return ScatteredMovingFragment(drawn.color, drawn.scattering, motion(fragment), drawn.albedo, drawn.mask);
 }
 
 // ADR-893: the scene's `:environment` drawn where nothing of the scene is (its `:background`), by
@@ -6504,11 +6514,12 @@ fn hair_front(fragment: VertexOut, front: bool) -> vec4<f32> {
 struct HairScattered {
     @location(0) color: vec4<f32>,
     @location(1) scattering: vec4<f32>,
+    @location(3) albedo: vec4<f32>,
 };
 
 @fragment
 fn fs_hair_front_scattered(fragment: VertexOut, @builtin(front_facing) front: bool) -> HairScattered {
-    return HairScattered(hair_front(fragment, front), vec4<f32>(0.0));
+    return HairScattered(hair_front(fragment, front), vec4<f32>(0.0), vec4<f32>(0.0));
 }
 
 // … and in a scene with `:temporal` (ADR-884): its motion beside its light, with or without the
@@ -6527,11 +6538,12 @@ struct HairScatteredMoving {
     @location(0) color: vec4<f32>,
     @location(1) scattering: vec4<f32>,
     @location(2) motion: vec4<f32>,
+    @location(3) albedo: vec4<f32>,
 };
 
 @fragment
 fn fs_hair_front_scattered_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> HairScatteredMoving {
-    return HairScatteredMoving(hair_front(fragment, front), vec4<f32>(0.0), motion(fragment));
+    return HairScatteredMoving(hair_front(fragment, front), vec4<f32>(0.0), motion(fragment), vec4<f32>(0.0));
 }
 
 // ADR-813 (`fibres.rs`): a `:fibres` strand's three nearest depths a pixel, each kept as
