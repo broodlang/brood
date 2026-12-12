@@ -64,8 +64,6 @@ struct Component {
     members: Box<[Symbol]>,
     /// The components its functions call outside it.
     successors: Box<[u32]>,
-    /// Have its functions' signatures been asked ([`prepare_signatures`])?
-    prepared: bool,
 }
 
 /// A question about an image function.
@@ -251,6 +249,14 @@ thread_local! {
     static VIEW_LOGS: RefCell<Vec<Vec<ViewRead>>> = const { RefCell::new(Vec::new()) };
     /// Whether a kept answer's view holds in the file being checked, by its number.
     static VIEW_HOLDS: RefCell<FastMap<u32, bool>> = RefCell::new(FastMap::default());
+    /// The components whose functions' signatures have been asked in the file being checked
+    /// ([`prepare_signatures`]). A file's, not the run's: a kept answer holds only in a file
+    /// that sees the image as the one it was worked out in did ([`VIEW_HOLDS`]), and a component
+    /// marked prepared for the run was never prepared again in a file whose view its answers did
+    /// not hold in. Each of its functions was then worked out inside its caller, a chain the
+    /// length of the call graph's longest path (womanblend's walk, 16 deep and refused at
+    /// `MAX_WORKING`, in a cold `nest check` of its src, tests and tools in one call, 2026-12-12).
+    static PREPARED: RefCell<FastSet<u32>> = RefCell::new(FastSet::default());
     /// The kept answers whose observations the current dependency record already holds.
     static RECORDED: RefCell<FastSet<u32>> = RefCell::new(FastSet::default());
     /// Answers that could not be kept (they rest on a refusal, [`POISONED`]), by question and
@@ -317,6 +323,7 @@ pub(in crate::types::check) fn is_image_function(sym: Symbol, ctx: &Ctx) -> bool
 pub(super) fn start_file() {
     RECORDED.with(|recorded| recorded.borrow_mut().clear());
     VIEW_HOLDS.with(|holds| holds.borrow_mut().clear());
+    PREPARED.with(|prepared| prepared.borrow_mut().clear());
 }
 
 /// For exploring the graph: the closure `sym` is bound to, noted in `probed`
@@ -400,6 +407,7 @@ fn keep_current(heap: &Heap) {
             };
             RECORDED.with(|recorded| recorded.borrow_mut().clear());
             VIEW_HOLDS.with(|holds| holds.borrow_mut().clear());
+            PREPARED.with(|prepared| prepared.borrow_mut().clear());
         }
         store.generation = generation;
     });
@@ -519,7 +527,6 @@ fn explore(heap: &Heap, root: Symbol, graph: &mut ImageGraph) {
         graph.components.push(Component {
             members: members.into_boxed_slice(),
             successors: successors.into_boxed_slice(),
-            prepared: false,
         });
     }
 }
@@ -741,8 +748,7 @@ fn prepare_signatures(heap: &Heap, root: u32) {
         match successor {
             Some(successor) => {
                 stack.push((id, next + 1));
-                let fresh = STORE
-                    .with(|store| !store.borrow().graph.components[successor as usize].prepared);
+                let fresh = PREPARED.with(|prepared| !prepared.borrow().contains(&successor));
                 if fresh && seen.insert(successor) {
                     stack.push((successor, 0));
                 }
@@ -752,12 +758,9 @@ fn prepare_signatures(heap: &Heap, root: u32) {
         }
     }
     for id in order {
-        let members = STORE.with(|store| {
-            let mut store = store.borrow_mut();
-            let component = &mut store.graph.components[id as usize];
-            component.prepared = true;
-            component.members.clone()
-        });
+        PREPARED.with(|prepared| prepared.borrow_mut().insert(id));
+        let members =
+            STORE.with(|store| store.borrow().graph.components[id as usize].members.clone());
         for member in members.iter().copied() {
             infer_sig(heap, member);
             infer_overload_of(heap, member);

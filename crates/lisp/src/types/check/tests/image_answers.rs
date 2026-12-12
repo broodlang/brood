@@ -138,3 +138,51 @@ fn an_image_answer_sees_the_records_its_module_declares() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn a_chain_longer_than_the_working_cap_is_answered_in_full_in_each_files_view() {
+    // A chain of image functions ending in `<`, whose domain is each file's own view (ADR-299).
+    // The first file works the chain out callees-first and keeps its answers for its view. A
+    // second file with another view holds none of them: when its components counted as
+    // prepared for the run, the second file worked the chain out each link inside its caller,
+    // past `MAX_WORKING` deep, and its innermost link was refused (2026-12-12). Prepared per
+    // file, the second file answers callees-first too, as it does checked alone.
+    const LINKS: usize = 24;
+    let mut chain = String::from("(defn deep-view-link-0 (a b) (< a b))");
+    for index in 1..LINKS {
+        let previous = index - 1;
+        chain.push_str(&format!(
+            "\n(defn deep-view-link-{index} (a b) (deep-view-link-{previous} a b))"
+        ));
+    }
+    let last = LINKS - 1;
+    let plain_file =
+        format!("(defmodule probe-deep-plain)\n(defn use-it (x) (deep-view-link-{last} x 1))");
+
+    let mut fresh = crate::Interp::new();
+    fresh.eval_str(&chain).expect("defns");
+    let alone = signature_in(&fresh, &plain_file, "probe-deep-plain/use-it");
+    assert!(
+        alone.starts_with("(number"),
+        "checked alone, the plain file reads the whole chain down to `<`: {alone}"
+    );
+
+    let mut interp = crate::Interp::new();
+    interp.eval_str(&chain).expect("defns");
+    let dated = signature_in(
+        &interp,
+        &format!(
+            "(defmodule probe-deep-dated (:use datetime))\n(defn warm (x) (deep-view-link-{last} x 1))"
+        ),
+        "probe-deep-dated/warm",
+    );
+    assert!(
+        dated.starts_with("(ordered"),
+        "the dated file's view: {dated}"
+    );
+    assert_eq!(
+        signature_in(&interp, &plain_file, "probe-deep-plain/use-it"),
+        alone,
+        "after another file's view, the chain was not answered in full"
+    );
+}
