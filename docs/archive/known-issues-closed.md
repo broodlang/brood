@@ -5,6 +5,39 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-421 — `nest check` replayed a script's verdict after a project function it calls had changed ✅ fixed 2026-12-12
+
+**Symptom.** womanblend's `tools/clip-read.blsp`, checked with `nest check tools/clip-read.blsp`,
+kept two `failure would not` warnings about `womanblend-clip/read-parity`'s result after that
+function had been changed to read its numbers strictly; with `XDG_CACHE_HOME` pointed at an empty
+directory, or in a fresh export of the same tree, the script checked clean. Reproduced in a
+two-file project: `src/helper.blsp` with `(defn reads (w) [(string/->number w)])`, and
+`tools/t.blsp` calling `(> (nth (helper/reads "1") 0) 1)`; after `reads` was cured the cached run
+still warned and `BROOD_NO_CHECK_CACHE=1` did not. The trace read `reuse-test (0 to re-check)`.
+
+**Cause.** The per-file cache reuses a verdict while the file's dependency fingerprint is
+unchanged, and a referenced global's fact in it is its definition's content digest (ADR-485) —
+only when `fact_of_sym` finds the definition SITE. The site is recorded under the name `def`
+bound, which inside a project is the rooted one (ADR-560), and was looked up by the name the
+script writes, `helper/reads`: no site, so the fact fell back to the bare kind `F`, the same for
+every body. `(reflect/check-deps-fp {:syms ("helper/reads")})` gave one string for six different
+bodies and arities. A definition with no recorded site at all (made by an eval) had the same
+hole.
+
+**Why it survived.** A file under the source paths that calls the function re-checks anyway when
+the module changes (its require closure moves), so the hole showed only for files listed by hand,
+outside `:source-paths`: tool scripts. `check_incremental`'s edit case changes an ARITY of a
+function `:use`d from a source file, which both of those cover.
+
+**Fix.** `fact_of_sym` looks the site up under the rooted name too, and a definition whose site
+is unknown is fingerprinted by its content digest (`B#…`), never by its kind alone.
+
+**Guard.** `check_incremental::a_body_edit_moves_the_verdict_of_a_script_that_calls_it_qualified`:
+a script outside the source paths, its warning cleared by the cure and brought back by the fault
+put back. Red at the cure without the fix.
+
+---
+
 ## KI-420 — `gc_byte_trigger_test` "a str build already running native collects too" failed under GC stress ✅ fixed 2026-12-07
 
 **Symptom.** `full.yml` run 47642933480 (2026-12-06, `f487e4670`), job "GC stress + verify":

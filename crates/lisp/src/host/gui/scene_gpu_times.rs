@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many frames' measures the log keeps, newest last.
 pub const SCENE_GPU_SAMPLES: usize = 64;
@@ -41,6 +42,63 @@ pub struct SceneGpuSample {
 
 static LOG: Mutex<VecDeque<SceneGpuSample>> = Mutex::new(VecDeque::new());
 
+/// Why a frame of scenes has no sample in the log: each frame is counted once, as timed or by
+/// the one reason it was not. A run that reads back few frames then says which it was, where
+/// before it read only as a short log (womanblend's runs of 2026-12-12: 6 to 10 of 100 frames,
+/// the same build 100 of 100 later).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneGpuMisses {
+    /// Frames of scenes begun with a timer.
+    pub frames: u64,
+    /// Frames measured and kept in the log.
+    pub timed: u64,
+    /// Frames begun while every read-back buffer was still in flight: not stamped.
+    pub no_slot: u64,
+    /// Frames stamped whose read-back failed to map.
+    pub failed: u64,
+    /// Frames stamped with no colour pass timed (no stamp written, or none round a colour pass).
+    pub unstamped: u64,
+}
+
+/// What became of one frame of scenes, for [`count`].
+#[cfg_attr(not(feature = "gui-gpu"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fate {
+    Begun,
+    NoSlot,
+    Failed,
+    Unstamped,
+}
+
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+static TIMED: AtomicU64 = AtomicU64::new(0);
+static NO_SLOT: AtomicU64 = AtomicU64::new(0);
+static FAILED: AtomicU64 = AtomicU64::new(0);
+static UNSTAMPED: AtomicU64 = AtomicU64::new(0);
+
+/// Count one frame's `fate` (its being timed is counted by [`record`]).
+#[cfg_attr(not(feature = "gui-gpu"), allow(dead_code))]
+pub(crate) fn count(fate: Fate) {
+    let counter = match fate {
+        Fate::Begun => &FRAMES,
+        Fate::NoSlot => &NO_SLOT,
+        Fate::Failed => &FAILED,
+        Fate::Unstamped => &UNSTAMPED,
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The frames counted since the process began, and why those not timed were not.
+pub fn scene_gpu_misses() -> SceneGpuMisses {
+    SceneGpuMisses {
+        frames: FRAMES.load(Ordering::Relaxed),
+        timed: TIMED.load(Ordering::Relaxed),
+        no_slot: NO_SLOT.load(Ordering::Relaxed),
+        failed: FAILED.load(Ordering::Relaxed),
+        unstamped: UNSTAMPED.load(Ordering::Relaxed),
+    }
+}
+
 /// Keep `sample` as the newest, dropping the oldest past `SCENE_GPU_SAMPLES`.
 #[cfg_attr(not(feature = "gui-gpu"), allow(dead_code))]
 pub(crate) fn record(sample: SceneGpuSample) {
@@ -49,6 +107,7 @@ pub(crate) fn record(sample: SceneGpuSample) {
         log.pop_front();
     }
     log.push_back(sample);
+    TIMED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The kept samples, oldest first.
@@ -82,5 +141,34 @@ mod tests {
             kept.last().map(|sample| sample.shadow_us),
             Some((SCENE_GPU_SAMPLES + 4) as f64)
         );
+    }
+
+    #[test]
+    fn each_fate_is_counted_apart_and_a_kept_sample_as_timed() {
+        // (the counters are the process's: other tests may count too, so read the steps)
+        let before = scene_gpu_misses();
+        count(Fate::Begun);
+        count(Fate::Begun);
+        count(Fate::NoSlot);
+        count(Fate::Failed);
+        count(Fate::Unstamped);
+        let after = scene_gpu_misses();
+        assert!(after.frames >= before.frames + 2);
+        assert!(after.no_slot > before.no_slot);
+        assert!(after.failed > before.failed);
+        assert!(after.unstamped > before.unstamped);
+        let timed = scene_gpu_misses().timed;
+        record(SceneGpuSample {
+            shadow_us: 0.0,
+            scene_us: 1.0,
+            contacts_us: 0.0,
+            fibres_us: 0.0,
+            environment_us: 0.0,
+            depth_of_field_us: 0.0,
+            motion_blur_us: 0.0,
+            auto_exposure_us: 0.0,
+            scenes: 1,
+        });
+        assert!(scene_gpu_misses().timed > timed);
     }
 }
