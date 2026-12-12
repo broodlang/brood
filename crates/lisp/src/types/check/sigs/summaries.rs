@@ -253,7 +253,14 @@ thread_local! {
     static VIEW_HOLDS: RefCell<FastMap<u32, bool>> = RefCell::new(FastMap::default());
     /// The kept answers whose observations the current dependency record already holds.
     static RECORDED: RefCell<FastSet<u32>> = RefCell::new(FastSet::default());
+    /// Answers that could not be kept (they rest on a refusal, [`POISONED`]), by question and
+    /// the exact chain open when it was asked, until the outermost answer ends ([`answer`]).
+    static UNKEPT: RefCell<FastMap<(Question, Box<[u32]>), Answer>> =
+        RefCell::new(FastMap::default());
 }
+
+/// Bound on [`UNKEPT`]; past it the table starts again.
+const MAX_UNKEPT: usize = 1 << 16;
 
 /// The depth an image result asked here is asked at: one less than the answer being worked
 /// out asks for, else what the file's own specialization nesting leaves.
@@ -616,6 +623,19 @@ pub(super) fn answer(
             return Some(found);
         }
     }
+    // An answer that rests on a refusal is not kept, and a chain refused at `MAX_WORKING` deep
+    // poisons every answer open above it: each was worked out again by every caller that asked
+    // it, each time down to the same refusal, so the work grew as the chain's fan-out to the
+    // sixteenth power (a cold `nest check` of a tree's src, tests and tools in one call: 8.4
+    // million refusals in 90 s, unending, 2026-12-12). The same question under the same open
+    // chain is worked out to the same answer, so it is remembered while that chain is open,
+    // and its asker is poisoned by it as working it out would have.
+    let open_chain: Box<[u32]> = WORKING.with(|working| working.borrow().as_slice().into());
+    let unkept_key = (question.clone(), open_chain);
+    if let Some(found) = UNKEPT.with(|unkept| unkept.borrow().get(&unkept_key).cloned()) {
+        POISONED.set(POISONED.get() + 1);
+        return Some(found);
+    }
     if matches!(question, Question::Sig(_) | Question::Overloads(_)) {
         prepare_signatures(heap, id);
     }
@@ -658,6 +678,15 @@ pub(super) fn answer(
         heap.put_check_dep_record(outer);
     }
     let keep = POISONED.get() == poisoned_before;
+    if !keep {
+        UNKEPT.with(|unkept| {
+            let mut unkept = unkept.borrow_mut();
+            if unkept.len() >= MAX_UNKEPT {
+                unkept.clear();
+            }
+            unkept.insert(unkept_key, found.clone());
+        });
+    }
     let observed = STORE.with(|store| {
         let mut store = store.borrow_mut();
         let number = store.next_observed;
@@ -685,6 +714,10 @@ pub(super) fn answer(
         observed
     });
     record(heap, &observed);
+    if WORKING.with(|working| working.borrow().is_empty()) {
+        // (the outermost answer is done: what could not be kept is the moment's, and goes)
+        UNKEPT.with(|unkept| unkept.borrow_mut().clear());
+    }
     Some(found)
 }
 
@@ -801,4 +834,112 @@ fn summarized(heap: &Heap, sym: Symbol, inputs: &[Option<Ty>]) -> Option<Ty> {
         });
     }
     ret
+}
+
+#[cfg(test)]
+mod deep_chains {
+    //! A chain of image answers worked out inside one another past [`MAX_WORKING`]: its
+    //! innermost question is refused, and every answer open above it rests on the refusal and
+    //! may not be kept. Each caller asked them again, each time down to the same refusal, so a
+    //! chain asking twice at every link was worked out 2^16 times over (a cold `nest check` of
+    //! a tree's src, tests and tools in one call ran on without end, 2026-12-12). Specialized
+    //! results are asked here, which `prepare_signatures` does not answer callees-first, so the
+    //! chain is as deep as it is long, whatever the call graph sees.
+    use super::*;
+    use crate::core::heap::Heap;
+    use crate::core::value::{EnvId, Tag, intern};
+    use std::cell::Cell;
+
+    const LINKS: usize = 24;
+
+    fn link_name(index: usize) -> Symbol {
+        intern(&format!("deep-chain-link-{index}"))
+    }
+
+    /// `link_name(index)`'s answer, asking the next link twice: `int` when both answer `int`,
+    /// unknown when either is refused or unknown. `workings` counts each one worked out.
+    fn asked(heap: &Heap, index: usize, workings: &Cell<usize>) -> Option<Answer> {
+        let question = Question::Result(link_name(index), vec![Some(Ty::of(Tag::Int))], 2);
+        answer(heap, question, || {
+            workings.set(workings.get() + 1);
+            if index + 1 == LINKS {
+                return Answer::Result(Some(Ty::of(Tag::Int)));
+            }
+            let first = asked(heap, index + 1, workings);
+            let second = asked(heap, index + 1, workings);
+            let both_int = [first, second]
+                .iter()
+                .all(|found| matches!(found, Some(Answer::Result(Some(_)))));
+            Answer::Result(both_int.then(|| Ty::of(Tag::Int)))
+        })
+    }
+
+    /// What `asked` answers, worked out with no store: a link asked with `MAX_WORKING`
+    /// answers open is refused, and the refusal reaches every link above it.
+    fn expected(index: usize) -> Option<Option<String>> {
+        if index >= MAX_WORKING {
+            return None;
+        }
+        if index + 1 == LINKS {
+            return Some(Some("int".to_string()));
+        }
+        match expected(index + 1) {
+            Some(Some(_)) => Some(Some("int".to_string())),
+            _ => Some(None),
+        }
+    }
+
+    fn shown(found: Option<Answer>) -> Option<Option<String>> {
+        found.map(|answer| match answer {
+            Answer::Result(ty) => ty.map(|ty| ty.to_string()),
+            _ => panic!("a result question answered as another kind"),
+        })
+    }
+
+    #[test]
+    fn a_chain_refused_for_depth_is_worked_out_once_a_link_and_answers_as_before() {
+        let mut interp = crate::Interp::new();
+        // (each link calls the next twice; the image functions are only what `component` reads)
+        for index in (0..LINKS).rev() {
+            let body = if index + 1 == LINKS {
+                "x".to_string()
+            } else {
+                let next = index + 1;
+                format!("(+ (deep-chain-link-{next} x) (deep-chain-link-{next} x))")
+            };
+            interp
+                .eval_str(&format!("(defn deep-chain-link-{index} (x) {body})"))
+                .expect("defn");
+        }
+        let mut heap = Heap::with_regions(interp.heap.prelude_arc(), interp.heap.runtime_arc());
+        heap.set_global(EnvId::GLOBAL);
+        let workings = Cell::new(0);
+        let found = asked(&heap, 0, &workings);
+        assert_eq!(
+            shown(found),
+            expected(0),
+            "the chain's answer is what it was"
+        );
+        // (the sixteen links open when the seventeenth was refused, each once: before, link
+        // `k` was worked out 2^k times, 65535 in all)
+        assert_eq!(
+            workings.get(),
+            MAX_WORKING,
+            "each link below the refusal worked out once"
+        );
+        // (and none of them was kept: each rests on the refusal)
+        let kept = STORE.with(|store| {
+            (0..MAX_WORKING)
+                .filter(|&index| {
+                    let question =
+                        Question::Result(link_name(index), vec![Some(Ty::of(Tag::Int))], 2);
+                    store.borrow().kept.contains_key(&question)
+                })
+                .count()
+        });
+        assert_eq!(
+            kept, 0,
+            "an answer resting on a refusal is not kept for the run"
+        );
+    }
 }
