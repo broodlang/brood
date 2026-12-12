@@ -1164,10 +1164,15 @@ fn the_mesh_shader_validates() {
     use crate::host::gui::mesh::{MAX_LIGHTS, MAX_SHADOW_VIEWS};
     assert!(MESH_SRC.contains(&format!("lights: array<Light, {MAX_LIGHTS}>")));
     assert!(MESH_SRC.contains(&format!("shadows: array<ShadowView, {MAX_SHADOW_VIEWS}>")));
-    // ADR-805/810/816: the contact list and its depths, sized by the constant the CPU packs to (six
-    // vec4 a contact), and both loops bounded by it — the WGSL spells them as literals
+    // ADR-805/810/816/949: the contact list and its depths, sized by the constant the CPU packs to
+    // (seven vec4 a contact, `scenes::CONTACT_FLOATS`), and both loops bounded by it — the WGSL
+    // spells them as literals
     use crate::host::gui::mesh::MAX_CONTACTS;
-    assert!(MESH_SRC.contains(&format!("shapes: array<vec4<f32>, {}>", MAX_CONTACTS * 6)));
+    assert!(MESH_SRC.contains(&format!(
+        "shapes: array<vec4<f32>, {}>",
+        MAX_CONTACTS * scenes::CONTACT_FLOATS / 4
+    )));
+    assert!(MESH_SRC.contains(&format!("slot * {}u", scenes::CONTACT_FLOATS / 4)));
     // (and one word more: the push-out net's count after the depths, ADR-839)
     assert!(MESH_SRC.contains(&format!(
         "contact_depths: array<atomic<u32>, {}>",
