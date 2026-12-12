@@ -1339,10 +1339,25 @@ struct RelightBuffers {
     left: u32,
     /// The slice the next frame's work is (of `RELIGHT_SLICES`).
     slice: u32,
+    /// A grid made this frame, its relit part still nothing: its first frame does all of its
+    /// settling at once, whole bounces, so it is never drawn short of its bounces (a scene's
+    /// first frame, a grid of another size, a target made again).
+    fresh: bool,
     /// This frame's work, decided where the scene's lights and grid are written: none, nothing
-    /// is drawn for the relight; with `Some(false)` the game's grid written again only takes the
-    /// relit grid added again; with `Some(true)` a slice of the patches and probes is relit too.
-    work: Option<bool>,
+    /// is drawn for the relight.
+    work: Option<RelightWork>,
+}
+
+/// What a frame does for a relit grid (ADR-948).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RelightWork {
+    /// The game's grid written again: the relit grid only added to it again.
+    Add,
+    /// A slice of the patches and probes relit (a quarter of a bounce), then added.
+    Slice,
+    /// This many whole bounces, every patch and probe each, then added: a fresh grid settled in
+    /// its first frame.
+    Whole(u32),
 }
 
 /// How many slices a relight's work is cut into (ADR-948): each frame relights one, a quarter of
@@ -3163,6 +3178,15 @@ impl MeshGpu {
         {
             return;
         }
+        // (what a scene keeps that has no size of its own goes on in the target made again: its
+        // probe grid and relit bounces (ADR-948). A target is made again when the scene is drawn
+        // at another size: a window resized, a `:temporal {:scale}` frame then an accumulated
+        // still drawn whole (ADR-869); made from nothing, its relit grid began at none each
+        // time, and a film's stills showed the room without its bounced light)
+        let kept_probes = self
+            .targets
+            .get_mut(index)
+            .and_then(|target| target.probes.take());
         let texture = |label: &str, format, samples, usage, size: (u32, u32)| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -3243,7 +3267,7 @@ impl MeshGpu {
             auto_exposure: None,
             local: None,
             bloom: None,
-            probes: None,
+            probes: kept_probes,
             finish_uniform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("scene finish"),
                 size: super::finish::FINISH_UNIFORM_BYTES,
@@ -4768,6 +4792,7 @@ impl MeshGpu {
                                 ),
                                 left: relight_settle(relight, 1.0),
                                 slice: 0,
+                                fresh: true,
                                 work: None,
                             }
                         });
@@ -4838,7 +4863,16 @@ impl MeshGpu {
                                         relight.left.max(relight_settle(&relight.source, change));
                                 }
                             }
-                            relight.work = if relight.left > 0 {
+                            relight.work = if relight.fresh {
+                                // (a grid made this frame: all its settling now, whole bounces
+                                // from the first patch and probe)
+                                relight.fresh = false;
+                                let bounces = relight.left.div_ceil(RELIGHT_SLICES);
+                                relight.left = 0;
+                                relight.slice = 0;
+                                queue.write_buffer(&relight.data, 20, &[0u8; 8]);
+                                Some(RelightWork::Whole(bounces))
+                            } else if relight.left > 0 {
                                 relight.left -= 1;
                                 let slice = relight.slice;
                                 relight.slice = (slice + 1) % RELIGHT_SLICES;
@@ -4849,9 +4883,9 @@ impl MeshGpu {
                                 let bytes: Vec<u8> =
                                     first.iter().flat_map(|word| word.to_le_bytes()).collect();
                                 queue.write_buffer(&relight.data, 20, &bytes);
-                                Some(true)
+                                Some(RelightWork::Slice)
                             } else if rewritten {
-                                Some(false)
+                                Some(RelightWork::Add)
                             } else {
                                 None
                             };
@@ -5891,7 +5925,7 @@ impl MeshGpu {
             // a probe grid relit (ADR-948), now that the shadow maps are drawn: the game's grid
             // copied out, the scene's lights' two bounces added to it in four passes, and the
             // result copied into what the colour pass reads (no pass reads and writes one buffer)
-            if let Some((written, relight, bounce)) = target.probes.as_ref().and_then(|written| {
+            if let Some((written, relight, work)) = target.probes.as_ref().and_then(|written| {
                 let relight = written.relight.as_ref()?;
                 Some((written, relight, relight.work?))
             }) {
@@ -5914,22 +5948,27 @@ impl MeshGpu {
                     });
                     pass.set_bind_group(0, &scene_group, &[scene_offset]);
                     pass.set_bind_group(1, &relight.group, &[]);
-                    // (a slice of the patches' light and of the probes, then every probe added: or,
-                    // the grid settled and the game's written again, the adding alone)
-                    let slices = [
-                        relight.patches.div_ceil(RELIGHT_SLICES),
-                        relight.probes.div_ceil(RELIGHT_SLICES),
-                        relight.probes,
-                    ];
-                    for (stage, (pipeline, count)) in
-                        self.relight_pipelines.iter().zip(slices).enumerate()
-                    {
-                        if stage < 2 && !bounce {
-                            continue;
-                        }
-                        pass.set_pipeline(pipeline);
-                        pass.dispatch_workgroups(count.div_ceil(64).max(1), 1, 1);
+                    // (a slice of the patches' light and of the probes, or a fresh grid's whole
+                    // bounces, then every probe added: or, the grid settled and the game's written
+                    // again, the adding alone)
+                    let (bounces, patches, probes) = match work {
+                        RelightWork::Add => (0, 0, 0),
+                        RelightWork::Slice => (
+                            1,
+                            relight.patches.div_ceil(RELIGHT_SLICES),
+                            relight.probes.div_ceil(RELIGHT_SLICES),
+                        ),
+                        RelightWork::Whole(bounces) => (bounces, relight.patches, relight.probes),
+                    };
+                    let [leaving, gather, add] = &self.relight_pipelines;
+                    for _ in 0..bounces {
+                        pass.set_pipeline(leaving);
+                        pass.dispatch_workgroups(patches.div_ceil(64).max(1), 1, 1);
+                        pass.set_pipeline(gather);
+                        pass.dispatch_workgroups(probes.div_ceil(64).max(1), 1, 1);
                     }
+                    pass.set_pipeline(add);
+                    pass.dispatch_workgroups(relight.probes.div_ceil(64).max(1), 1, 1);
                 }
                 encoder.copy_buffer_to_buffer(
                     &relight.out,
