@@ -1811,27 +1811,30 @@ fn relight_grid_at(world: vec3<f32>, normal: vec3<f32>) -> array<vec4<f32>, 9> {
 // it held), the irradiance over π (`sh_irradiance`)
 @compute @workgroup_size(64)
 fn cs_relight_leaving(@builtin(global_invocation_id) id: vec3<u32>) {
-    let patches = relight_data[0u];
-    if (id.x >= patches) {
+    // (this frame's slice of the patches, from header word 5)
+    let surface_patch = relight_data[5u] + id.x;
+    if (surface_patch >= relight_data[0u]) {
         return;
     }
-    let normal = relight_patch_vector(id.x, 1u);
-    let bounced = sh_irradiance(relight_grid_at(relight_patch_vector(id.x, 0u), normal), normal);
-    let falling = relight_direct(id.x) + max(bounced, vec3<f32>(0.0));
-    let leaving = relight_patch_vector(id.x, 3u) + relight_albedo(id.x) * falling;
-    relight_scratch[relight_data[1u] * 9u + id.x] = vec4<f32>(leaving, 0.0);
+    let normal = relight_patch_vector(surface_patch, 1u);
+    let bounced = sh_irradiance(relight_grid_at(relight_patch_vector(surface_patch, 0u), normal), normal);
+    let falling = relight_direct(surface_patch) + max(bounced, vec3<f32>(0.0));
+    let leaving = relight_patch_vector(surface_patch, 3u) + relight_albedo(surface_patch) * falling;
+    relight_scratch[relight_data[1u] * 9u + surface_patch] = vec4<f32>(leaving, 0.0);
 }
 
 // 2: the patches' light gathered by each probe: the relit grid, kept for the next frame
 @compute @workgroup_size(64)
 fn cs_relight_gather(@builtin(global_invocation_id) id: vec3<u32>) {
+    // (this frame's slice of the probes, from header word 6)
     let probes = relight_data[1u];
-    if (id.x >= probes) {
+    let probe = relight_data[6u] + id.x;
+    if (probe >= probes) {
         return;
     }
-    let sum = relight_gather(id.x, probes * 9u);
+    let sum = relight_gather(probe, probes * 9u);
     for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
-        relight_scratch[id.x * 9u + coefficient] = sum[coefficient];
+        relight_scratch[probe * 9u + coefficient] = sum[coefficient];
     }
 }
 

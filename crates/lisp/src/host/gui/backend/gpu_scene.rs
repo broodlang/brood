@@ -10682,6 +10682,66 @@ fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+// ADR-948: a relight works only when there is work. A patch lit from below settles (60 frames:
+// `relight_settle`'s at its albedo 0.6, after which nothing is relit), then the light is made
+// half as strong: the grid is relit again, the floor drawn as the bounces worked out here for the
+// new light, not kept at the old.
+#[test]
+fn a_light_changed_after_the_grid_settled_relights_it_on_the_gpu() {
+    use crate::host::gui::mesh::{Probes, Relight};
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let dark = Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
+        ..grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |_| 0.0)
+    };
+    let relight = Relight {
+        patches: vec![[
+            -3.0, -0.5, 0.0, 0.0, -1.0, 0.0, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1,
+        ]]
+        .into(),
+        offsets: vec![0u32, 1, 1].into(),
+        entries: vec![(0u32, basis_weights([0.0, -1.0, 0.0], 0.25))].into(),
+    };
+    let (strong, weak) = ([3.0f32, 3.0, 3.0], [1.5f32, 1.5, 1.5]);
+    let settled_weak = relit_here(&dark, &relight, &[weak], 400);
+    let settled_strong = relit_here(&dark, &relight, &[strong], 400);
+    let relit = Probes {
+        relight: Some(Arc::new(relight)),
+        ..dark.clone()
+    };
+    let lit_from_below = |probes: &Probes, colour: [f32; 3]| {
+        let mut scene = ambient_floor(side, 0.0);
+        scene.lights = vec![Light::directional([0.0, 1.0, 0.0], colour)];
+        scene.probes = Some(probes.clone());
+        scene
+    };
+    let row = 32u32;
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_in_turn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[
+            (lit_from_below(&relit, strong), 80),
+            (lit_from_below(&relit, weak), 80),
+            (lit_from_below(&settled_strong, weak), 1),
+            (lit_from_below(&settled_weak, weak), 1),
+        ],
+    ) {
+        let left = |index: usize| grey_at(&pictures[index], side, 2, row);
+        let (before, after, kept, wanted) = (left(0), left(1), left(2), left(3));
+        eprintln!(
+            "{name}: settled strong {before}, then weak {after}; the old grid kept {kept}, the new worked out {wanted}"
+        );
+        if (after - wanted).abs() > 1 || (kept - wanted).abs() < 3 {
+            failures.push(format!(
+                "{name}: weak {after} against {wanted} worked out (the old grid kept: {kept})"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn a_new_bake_of_the_same_room_goes_on_from_the_bounces_the_card_has_on_the_gpu() {
     // ADR-948: a game bakes its room again (a minute's sky: its patches' own light changed, the
@@ -10749,8 +10809,9 @@ fn a_white_room_relit_on_the_card_settles_and_does_not_grow_on_the_gpu() {
     // ADR-948: a probe walled in by six white patches (albedo 1, held under
     // `RELIGHT_MOST_ALBEDO`), each giving off a light of its own, its rays seeing a sixth of the
     // sphere each: every bounce feeds the next, the series' limit 1 / (1 − 0.95) of its own
-    // light. Relit on the card it settles there, the floor the same at 120 frames as at 240 and as
-    // the limit worked out here, not growing without end.
+    // light. Relit on the card it settles there, the floor the same at 480 frames as at 960 and as
+    // the limit worked out here, not growing without end (a bounce is a sweep of the four slices,
+    // four frames; past `relight_settle`'s 544 the relight stops, and the grid keeps its light).
     use crate::host::gui::mesh::{Probes, Relight};
     let side = 64u32;
     let floor = Arc::new(square(0.0, 4.0));
@@ -10810,12 +10871,12 @@ fn a_white_room_relit_on_the_card_settles_and_does_not_grow_on_the_gpu() {
     let row = 32u32;
     let mut failures = Vec::new();
     let at_left = |pictures: &[Vec<u8>], index: usize| grey_at(&pictures[index], side, 4, row);
-    let longer = drawn_after_frames_on_every_gpu(side, &[(1, &floor)], &[lit(&relit)], 240);
+    let longer = drawn_after_frames_on_every_gpu(side, &[(1, &floor)], &[lit(&relit)], 960);
     for (name, pictures) in drawn_after_frames_on_every_gpu(
         side,
         &[(1, &floor)],
         &[lit(&relit), lit(&limit), lit(&early)],
-        120,
+        480,
     ) {
         let (settled, wanted, early) = (
             at_left(&pictures, 0),
@@ -10827,14 +10888,14 @@ fn a_white_room_relit_on_the_card_settles_and_does_not_grow_on_the_gpu() {
             .find(|(longer_name, _)| *longer_name == name)
             .map(|(_, pictures)| at_left(pictures, 0));
         eprintln!(
-            "{name}: 120 frames {settled}, 240 {later:?}, the limit {wanted}, ten bounces {early}"
+            "{name}: 480 frames {settled}, 960 {later:?}, the limit {wanted}, ten bounces {early}"
         );
         if (settled - wanted).abs() > 1
             || later.is_some_and(|later| (later - settled).abs() > 1)
             || wanted - early < 10
         {
             failures.push(format!(
-                "{name}: 120 frames {settled}, 240 {later:?}, the limit {wanted}, ten bounces {early}"
+                "{name}: 480 frames {settled}, 960 {later:?}, the limit {wanted}, ten bounces {early}"
             ));
         }
     }
