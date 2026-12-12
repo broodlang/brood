@@ -4656,3 +4656,23 @@ computed every listed file's closure a second time. It now computes them only fo
 project's closures do not cover, one outside the source paths, so a plain `nest check` skips
 that second pass. Guard `tests/check_require_closure_test.blsp` covers a chain, a diamond, a
 cycle and a module-less script, and goes red with the transitive step removed.
+
+### 2026-12-12 — a project listing is remembered per directory while the directory stands
+
+One `nest run` lists the project's files four times or more: the loader, the image
+fingerprint, the module index and the check. Each listing stat'd every entry twice, once in
+`file/walk-files` to find directories and once in `file/regular?`, which costs 46 ms at 2 000 files.
+`project/files-ending-in` now walks through a per-directory memo, `dir -> [mtime-ns listed-at
+items]`, so a repeat listing costs a stat per directory: 46 → 4.5 ms at 2 000 files, the loader's
+`collect` 26 → 1 ms, and the same files in the same order as before (compared on bedit,
+`std/`, `tests/` and the 2 000-module rig). A symlink is re-resolved on every walk.
+
+The first guard caught a real hole. An inode's times come from a coarse clock, so a file
+deleted in the same tick as another was created left the directory's mtime unchanged, and the
+listing still showed it. As git does for its index, a listing is reused only when it was taken
+more than 2 s after the directory last changed (`*listing-settle-ns*`). A directory being written
+to is listed afresh each time. Guard `tests/project_listing_test.blsp` covers creates, deletes,
+renames, a nested change, symlinks and walk order, plus a settled directory changed under its
+memo: a change in the listing's own tick (the mtime put back to it), and an mtime moved to
+another past time. It goes red with the mtime comparison removed and with the settle window
+removed.

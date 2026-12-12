@@ -1,0 +1,94 @@
+;;; `project/collect-sources` lists a tree through a per-directory memo keyed by the
+;;; directory's mtime (2026-12-12): a repeat listing stats each directory, not each file.
+;;; What it must never do is answer from a listing the tree has moved past — a file created,
+;;; deleted or renamed, at the top or in a nested directory, shows in the very next listing —
+;;; and it must keep `file/walk-files`' rules: a symlinked directory is not entered, a
+;;; symlinked file is listed, and the order is the walk's.
+
+(defmodule project-listing-test (:use test) (:use suite-helpers))
+
+(purge-stale-temp "prjlist-")
+(def- *dir* (temp-dir "prjlist-"))
+(file/mkdir *dir*)
+
+(defn- put! (relative)
+  (let (path (path/join *dir* relative))
+    (file/spit path "(def listed 1)\n")
+    path))
+
+(defn- listed ()
+  (vec (sort (map (project/collect-sources *dir*)
+               (fn (path) (string/substring path (+ 1 (count *dir*))))))))
+
+(describe "a source listing follows the tree, never an older listing of it"
+  (test "a created, a deleted and a nested file each show in the next listing"
+    (put! "a.blsp")
+    (put! "b.blsp")
+    (file/mkdir (path/join *dir* "nested"))
+    (put! "nested/c.blsp")
+    (assert= ["a.blsp" "b.blsp" "nested/c.blsp"] (listed))
+    (put! "d.blsp")
+    (assert= ["a.blsp" "b.blsp" "d.blsp" "nested/c.blsp"] (listed))
+    (file/rm (path/join *dir* "b.blsp"))
+    (assert= ["a.blsp" "d.blsp" "nested/c.blsp"] (listed))
+    ;; only the nested directory's mtime moves here, not the top one's
+    (put! "nested/e.blsp")
+    (assert= ["a.blsp" "d.blsp" "nested/c.blsp" "nested/e.blsp"] (listed))
+    (file/rename (path/join *dir* "nested/c.blsp") (path/join *dir* "nested/f.blsp"))
+    (assert= ["a.blsp" "d.blsp" "nested/e.blsp" "nested/f.blsp"] (listed)))
+
+  (test "a symlinked directory is not entered, a symlinked file is listed, the order is the walk's"
+    (let (outside (temp-dir "prjlist-outside-"))
+      (file/mkdir outside)
+      (file/spit (path/join outside "far.blsp") "(def far 1)\n")
+      (os/cmd "ln" ["-s" outside (path/join *dir* "linked-dir")])
+      (os/cmd "ln" ["-s" (path/join *dir* "a.blsp") (path/join *dir* "linked-file.blsp")])
+      (assert= ["a.blsp" "d.blsp" "linked-file.blsp" "nested/e.blsp" "nested/f.blsp"] (listed))
+      (assert= (seq/filter (file/walk-files *dir*)
+                 (fn (path) (and (string/ends-with? path ".blsp") (file/regular? path))))
+        (project/collect-sources *dir*)))))
+
+(describe "a settled directory's listing is served from memory until the directory changes"
+  (test "a file added to, then one deleted from, a directory listed from memory both show"
+    (let (settled (temp-dir "prjlist-settled-")
+          long-ago (- (os/now) 60000)
+          names (fn ()
+                  (vec (sort (map (project/collect-sources settled)
+                               (fn (path) (string/substring path (+ 1 (count settled)))))))))
+      (file/mkdir settled)
+      (file/spit (path/join settled "kept.blsp") "(def kept 1)\n")
+      (file/spit (path/join settled "gone.blsp") "(def gone 1)\n")
+      ;; an mtime a minute old: settled, so the listing is remembered…
+      (file/set-mtime settled long-ago)
+      (assert= ["gone.blsp" "kept.blsp"] (names))
+      (assert= ["gone.blsp" "kept.blsp"] (names))
+      ;; …and a file created in it moves the mtime, so the next listing is taken afresh
+      (file/spit (path/join settled "added.blsp") "(def added 1)\n")
+      (assert= ["added.blsp" "gone.blsp" "kept.blsp"] (names))
+      (file/set-mtime settled long-ago)
+      (assert= ["added.blsp" "gone.blsp" "kept.blsp"] (names))
+      (file/rm (path/join settled "gone.blsp"))
+      (assert= ["added.blsp" "kept.blsp"] (names)))))
+
+(describe "a listing is not trusted while its directory's mtime could still be hiding a change"
+  (test "a change inside the same clock tick as the listing, and an mtime moved into the past"
+    (let (racing (temp-dir "prjlist-racing-")
+          names (fn ()
+                  (vec (sort (map (project/collect-sources racing)
+                               (fn (path) (string/substring path (+ 1 (count racing)))))))))
+      (file/mkdir racing)
+      (file/spit (path/join racing "first.blsp") "(def first-file 1)\n")
+      ;; the listing is taken in the tick the directory last changed in…
+      (let (tick (os/now))
+        (file/set-mtime racing tick)
+        (assert= ["first.blsp"] (names))
+        ;; …and a second change in that tick leaves the mtime where it was: the coarse clock
+        (file/spit (path/join racing "second.blsp") "(def second-file 1)\n")
+        (file/set-mtime racing tick)
+        (assert= ["first.blsp" "second.blsp"] (names)))
+      ;; a settled listing, then a change whose mtime is put back to ANOTHER old time
+      (file/set-mtime racing (- (os/now) 60000))
+      (assert= ["first.blsp" "second.blsp"] (names))
+      (file/spit (path/join racing "third.blsp") "(def third-file 1)\n")
+      (file/set-mtime racing (- (os/now) 120000))
+      (assert= ["first.blsp" "second.blsp" "third.blsp"] (names)))))

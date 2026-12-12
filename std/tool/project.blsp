@@ -602,11 +602,67 @@ manifest is read, naming the key, not later inside whoever consumes the map."
     (project/abs-paths \"/app\" [\"src\" \"tests\"])  ;=> (\"/app/src\" \"/app/tests\")"
   (map rels (fn (r) (path/join root r))))
 
+;; `dir -> [mtime-ns listed-at-ns items]`: what one directory held the last time this process listed it.
+;; One command lists the project's files four or more times (the loader, the image
+;; fingerprint, the module index, the check), and a listing stat'd every entry twice — to
+;; tell a directory from a file, then `file/regular?` — 38 ms of every pass at 2 000 files.
+;; A directory's mtime moves whenever an entry is created, deleted or renamed in it, so while
+;; it stands the entries and their kinds do too; a repeat listing costs a stat per directory.
+;; A symlink is the exception — its target can change kind with no entry here changing — so
+;; it is listed as `:link` and stat'd on every walk.
+;;
+;; An inode's times come from a coarse clock (a scheduler tick on Linux, a second or two on
+;; some filesystems), so two changes inside one tick leave the mtime where the first put it:
+;; a file deleted just after another was created was still listed (the guard caught it). As
+;; git does for its index, a listing is reused only when it was taken comfortably after the
+;; directory last changed — `*listing-settle-ns*` — so a directory being written to right
+;; now is listed afresh each time and only a settled one is served from memory.
+(def- *dir-listings* {})
+
+(def- *listing-settle-ns* 2000000000)
+
+;; Each entry of `dir` in `file/ls` order, as `[:dir path]` (a real subdirectory, walked),
+;; `[:file path]` (a regular file) or `[:link path]` (a symlink, resolved by the walk);
+;; anything else (a device, a socket, an entry gone since the listing) is left out.
+(defn- dir-items (dir stamp)
+  (let (known (get *dir-listings* dir))
+    (if (and known (= (first known) stamp) (> (- (second known) stamp) *listing-settle-ns*))
+      (nth known 2)
+      (let (listed-at (os/now-ns)
+            items (seq/keep (file/ls dir)
+                    (fn (entry)
+                      (let (child (path/join dir entry)
+                            stat (file/stat child))
+                        (cond
+                          (nil? stat) [:link child]
+                          (get stat :symlink?) [:link child]
+                          (get stat :dir?) [:dir child]
+                          (file/regular? child) [:file child]
+                          else nil)))))
+        (def *dir-listings* (assoc *dir-listings* dir [stamp listed-at items]))
+        items))))
+
+;; Every regular file under `dir`, in the order `file/walk-files` gives (the last entry
+;; first, a subdirectory's files in front of what came before it), never entering a symlinked
+;; directory; nil when `dir` is not a directory.
+(defn- regular-files-under (dir)
+  (let (stat (file/stat dir))
+    (when (and stat (get stat :dir?))
+      (fold (dir-items dir (get stat :mtime-ns))
+        nil
+        (fn (acc item)
+          (let ([kind path] item)
+            (cond
+              (= kind :dir) (append (regular-files-under path) acc)
+              (= kind :file) (cons path acc)
+              (file/regular? path) (cons path acc)
+              else acc)))))))
+
 (defn- files-ending-in (dir suffix)
   "Every regular file under `dir` (recursively, never entering a symlinked directory) whose
 path ends in `suffix`; nil when `dir` is not a directory."
-  (seq/filter (or (file/walk-files dir) (list))
-    (fn (path) (and (string/ends-with? path suffix) (file/regular? path)))))
+  (seq/filter (or (regular-files-under dir) (list))
+    (fn (path) (string/ends-with? path suffix))))
 
 (defn collect-tests (dir)
   "Every `<name>_test.blsp` under `dir`, recursively, as a list of full paths — nil when
