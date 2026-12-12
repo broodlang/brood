@@ -16,6 +16,8 @@
 //!   the distances the history kept round where it was, within `DEPTH_SLACK` of itself: else the
 //!   point was hidden or off the picture, and the history is not used (a disocclusion). Hair is
 //!   not tested so: its distance is not in the depth the test reads, and the clip below does it.
+//!   But where hair covers most of a pixel the history keeps the hair's distance (its front
+//!   pass's, weighed as its motion is), so what it uncovers as it moves is a disocclusion too.
 //! - **What it may be.** The history is clamped to the box the frame's own 3 × 3 spans in
 //!   YCoCg (its mean ± `CLIP_GAMMA` deviations, within its extremes: Salvi's variance box, widened
 //!   to hold the pixel's own colour, each channel clamped by itself), so a colour the
@@ -264,9 +266,19 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
     let fibre_at = vec2<i32>(min(vec2<u32>(pixel), textureDimensions(fibre_velocity) - vec2<u32>(1u)));
     let transmit_at = vec2<i32>(min(vec2<u32>(pixel), textureDimensions(fibre_transmit) - vec2<u32>(1u)));
     let fibre_motion = textureLoad(fibre_velocity, fibre_at, 0);
+    // (and the distance kept for the next frame's test: the hair's where it covers most of the
+    // pixel, nearer than what lies behind it. Hair is in no depth view, so the history kept the
+    // background's distance under it; once the hair moved off, the background matched, passed
+    // the test, and the hair's light stayed on it wherever the clip let it: a grid of dots round
+    // her hair on the treadmill's wall, where few samples land, the user, 2026-12-12)
+    var kept_distance = own.w;
     if (1.0 - textureLoad(fibre_transmit, transmit_at, 0).r > 0.5 && fibre_motion.z > 1e-5) {
         motion = fibre_motion.xy / fibre_motion.z;
         test_depth = false;
+        let hair_distance = fibre_motion.w / fibre_motion.z;
+        if (hair_distance > 0.0 && (kept_distance <= 0.0 || hair_distance < kept_distance)) {
+            kept_distance = hair_distance;
+        }
     }
     // (motion under `MOTION_FLOOR` is the rasterizer's own: the jittered triangles are snapped
     // to its subpixel grid, about 1/256 px, and the motion read through them carries a few
@@ -324,7 +336,7 @@ fn fs_resolve(@builtin(position) at: vec4<f32>) -> Resolved {
         result = vec4<f32>(from_ycocg(mixed.rgb), mixed.a);
     }
     let light = expand(vec4<f32>(result.rgb, clamp(result.a, 0.0, 1.0)));
-    return Resolved(light, own.w, light);
+    return Resolved(light, kept_distance, light);
 }
 
 // Lanczos 2 at `x`: sinc(x) sinc(x / 2) within two, none past
@@ -442,9 +454,15 @@ fn fs_upscale(@builtin(position) at: vec4<f32>) -> Upscaled {
     let fibre_at = vec2<i32>(min(vec2<u32>(base_at), textureDimensions(fibre_velocity) - vec2<u32>(1u)));
     let transmit_at = vec2<i32>(min(vec2<u32>(base_at), textureDimensions(fibre_transmit) - vec2<u32>(1u)));
     let fibre_motion = textureLoad(fibre_velocity, fibre_at, 0);
+    // (and the distance kept for the next frame's test: the hair's where it covers most of the
+    // pixel, `fs_resolve`'s reason)
     if (1.0 - textureLoad(fibre_transmit, transmit_at, 0).r > 0.5 && fibre_motion.z > 1e-5) {
         motion = fibre_motion.xy / fibre_motion.z;
         test_depth = false;
+        let hair_distance = fibre_motion.w / fibre_motion.z;
+        if (hair_distance > 0.0 && (own_distance <= 0.0 || hair_distance < own_distance)) {
+            own_distance = hair_distance;
+        }
     }
     if (dot(motion, motion) < MOTION_FLOOR * MOTION_FLOOR) {
         motion = vec2<f32>(0.0);
