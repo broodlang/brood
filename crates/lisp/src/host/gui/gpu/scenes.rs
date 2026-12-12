@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::host::gui::mesh::{
-    Bounds, EmitterPlan, LightKind, MAX_EMITTERS, MAX_EYES, MAX_LIGHTS, MAX_SHADOW_VIEWS, Mesh,
-    MeshBounds, Morph, SKIN_TABLE_HEIGHT, SKIN_TABLE_WIDTH, Scene, ShadowArrays, ShadowPlan,
+    Bounds, Draw, EmitterPlan, LightKind, MAX_EMITTERS, MAX_EYES, MAX_LIGHTS, MAX_SHADOW_VIEWS,
+    Mesh, MeshBounds, Morph, SKIN_TABLE_HEIGHT, SKIN_TABLE_WIDTH, Scene, ShadowArrays, ShadowPlan,
     Surface, add_morphs_packed, draw_bounds, emitter_plan, morphs_move_any, shadow_plan,
     skin_table, transform, union,
 };
@@ -4353,8 +4353,8 @@ impl MeshGpu {
                     mush: if pressed { material.mush } else { 0 },
                     strand_share,
                     strand_curved,
-                    hair_bounds: if material.fibres && material.cast_shadow {
-                        draw_bounds(scene, draw, &mesh.bounds)
+                    bounds: if material.cast_shadow {
+                        caster_bounds(scene, draw, &mesh.bounds)
                     } else {
                         None
                     },
@@ -5619,9 +5619,16 @@ impl MeshGpu {
                     .filter_map(|(view_index, view)| {
                         let array = view.map.array as usize;
                         let layers = shadow.layers.get(array)?;
-                        // (its exit map, ADR-915, as many layers on as the array has views; a
-                        // view of the contact casters alone has none: no skin reads it)
-                        let exit = (!view.casters_only)
+                        // (its exit map, ADR-915, as many layers on as the array has views:
+                        // a light's views alone, as only a skin's light through it reads one
+                        // (`skin_through`, by `light_view`); the camera's depth views after
+                        // them, the occlusion's, the contact casters' and what lies beneath,
+                        // have none. Drawn for the camera's, it was her whole body once more
+                        // at the picture's size, read by nothing)
+                        let lights_end = shadow_plans[index]
+                            .occlusion
+                            .map_or(shadow_plans[index].views.len(), |first| first as usize);
+                        let exit = (!view.casters_only && view_index < lights_end)
                             .then(|| {
                                 layers.get((view.map.layer + shadow.arrays.layers[array]) as usize)
                             })
@@ -5677,6 +5684,11 @@ impl MeshGpu {
                             || draw.fibres
                             || (view.casters_only && !draw.contact_caster)
                             || (view.beneath_only && (draw.garment || draw.see_through))
+                            // (a draw beyond the view's frustum lays nothing in its map: her
+                            // body was drawn into all six faces of a lamp's cube beside her)
+                            || draw
+                                .bounds
+                                .is_some_and(|bounds| !seen_by(&view.view_proj, bounds, 0.0))
                         {
                             continue;
                         }
@@ -5790,7 +5802,7 @@ impl MeshGpu {
                 // is where the hair's whole box can be seen (`hair_rect`), so also a view no one
                 // mesh of it is in, whose maps are only cleared
                 let hair_box = hair.iter().try_fold(None, |bounds, (draw, _)| {
-                    Some(union(bounds, Some(draw.hair_bounds?)))
+                    Some(union(bounds, Some(draw.bounds?)))
                 });
                 let filled: Vec<usize> = shadow_plans[index]
                     .views
@@ -5815,7 +5827,7 @@ impl MeshGpu {
                     let in_view: Vec<_> = hair
                         .iter()
                         .filter(|(draw, _)| {
-                            draw.hair_bounds
+                            draw.bounds
                                 .is_none_or(|bounds| seen_by(&view.view_proj, bounds, 0.05))
                         })
                         .collect();
@@ -7404,9 +7416,42 @@ struct DrawPlan {
     /// Whether the camera's fibre passes draw a `:fibres` draw's strands as curves through their
     /// points (`mesh::strand_curved`, ADR-931): where a segment of them is long on screen.
     strand_curved: bool,
-    /// A casting `:fibres` draw's world bounds this frame (ADR-827): the shadow views it is in
-    /// (`seen_by`) are the only ones it is drawn into for its opacity maps.
-    hair_bounds: Option<Bounds>,
+    /// A casting draw's world bounds this frame (`caster_bounds`): the shadow views it is in
+    /// (`seen_by`) are the only ones it is drawn into, its depth and, a `:fibres`
+    /// draw's, its opacity maps (ADR-827). `None`: not known, drawn into every view.
+    bounds: Option<Bounds>,
+}
+
+/// How far a pressed draw's vertices may stand from where its bones and morphs put them: the
+/// contact passes press them in and their mush (ADR-951) smooths them, by centimetres at the
+/// most. The box a shadow view culls such a draw by is grown by this each way.
+const PRESSED_MARGIN: f32 = 0.05;
+
+/// A casting draw's world box this frame, for culling it from the shadow views it is not in
+/// (`seen_by`): [`draw_bounds`] under its own palette, and under the palette its soft flesh lags
+/// by (`:loose`, its vertices between the two), grown by [`PRESSED_MARGIN`] when it is pressed. (A
+/// `:fibres` draw's is grown by its strands' width where it is read, `seen_by`'s margin.)
+fn caster_bounds(scene: &Scene, draw: &Draw, bounds: &MeshBounds) -> Option<Bounds> {
+    let own = draw_bounds(scene, draw, bounds)?;
+    let lagged = match &draw.loose {
+        Some(loose) => {
+            let lagging = Draw {
+                palette: Some(loose.palette),
+                ..draw.clone()
+            };
+            union(Some(own), Some(draw_bounds(scene, &lagging, bounds)?))?
+        }
+        None => own,
+    };
+    let margin = if draw.material.deform && !draw.material.fibres {
+        PRESSED_MARGIN
+    } else {
+        0.0
+    };
+    Some([
+        lagged[0].map(|low| low - margin),
+        lagged[1].map(|high| high + margin),
+    ])
 }
 
 /// Whether a world box (grown by `margin` each way, for strands drawn wider than their centres)
