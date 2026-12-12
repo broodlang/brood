@@ -1498,6 +1498,9 @@ struct ProbeBuffer {
     values: Option<std::sync::Arc<[f32]>>,
     /// The next grid's (ADR-862), written after this one's, while the scene has one.
     next_values: Option<std::sync::Arc<[f32]>>,
+    /// Its distance moments (ADR-950), written after the coefficients (and the next grid's),
+    /// while the scene has them.
+    moment_values: Option<std::sync::Arc<[f32]>>,
     buffer: wgpu::Buffer,
     /// Its relight's buffers (ADR-948), while the grid has `:relight`: the game's grid is then
     /// written to `base`, and `buffer` each frame takes it with the lights' light added.
@@ -4895,7 +4898,14 @@ impl MeshGpu {
                         std::sync::Arc::ptr_eq(written, given) || **written == **given
                     };
                     let half = probes.sh.len() as u64 / 3 * 16;
-                    let size = half * if probes.next.is_some() { 2 } else { 1 };
+                    // (and its distance moments after both, ADR-950: what the colour pass and the
+                    // relight's gather read alike, the relight's copies taking them through)
+                    let moments_at = half * if probes.next.is_some() { 2 } else { 1 };
+                    let size = moments_at
+                        + probes
+                            .moments
+                            .as_ref()
+                            .map_or(0, |moments| moments.len() as u64 * 4);
                     // (and with `:relight`, ADR-948, the game's grid in its `base`, made again with
                     // its patches and rays when they change)
                     // (a relight of the same room's patches and rays in number, its numbers
@@ -5004,6 +5014,7 @@ impl MeshGpu {
                         target.probes = Some(ProbeBuffer {
                             values: None,
                             next_values: None,
+                            moment_values: None,
                             buffer: buffer(
                                 device,
                                 "scene probes",
@@ -5041,6 +5052,24 @@ impl MeshGpu {
                             }
                             Some(_) => {}
                             None => written.next_values = None,
+                        }
+                        match &probes.moments {
+                            Some(moments)
+                                if !written
+                                    .moment_values
+                                    .as_ref()
+                                    .is_some_and(|kept| same(kept, moments)) =>
+                            {
+                                let bytes: Vec<u8> = moments
+                                    .iter()
+                                    .flat_map(|value| value.to_le_bytes())
+                                    .collect();
+                                queue.write_buffer(destination, moments_at, &bytes);
+                                written.moment_values = Some(moments.clone());
+                                rewritten = true;
+                            }
+                            Some(_) => {}
+                            None => written.moment_values = None,
                         }
                         // (ADR-948: the relight works only when there is work. When the lights or
                         // the patches change it relights a slice a frame until the grid is
@@ -7778,7 +7807,16 @@ fn scene_words(
                 u32::from(probes.next.is_some()),
             ]);
             floats(&mut words, &[reach[0], reach[1], reach[2], probes.mix]);
-            floats(&mut words, &[reach[3], reach[4], reach[5], 0.0]);
+            // (and whether its distance moments follow, ADR-950)
+            floats(
+                &mut words,
+                &[
+                    reach[3],
+                    reach[4],
+                    reach[5],
+                    if probes.moments.is_some() { 1.0 } else { 0.0 },
+                ],
+            );
         }
         None => words.extend_from_slice(&[0; 20]),
     }

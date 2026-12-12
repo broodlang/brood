@@ -1147,7 +1147,7 @@ struct SceneU {
     probe_spacing: vec4<f32>,   // xyz: metres between probes; w: 1 when the scene has probes, 0 none
     probe_counts: vec4<u32>,    // xyz: probes along x, y, z; w: 1 when a next grid follows the first (ADR-862)
     probe_reach_low: vec4<f32>, // xyz: the box they light, its low corner …; w: how far toward the next grid (`:mix`)
-    probe_reach_high: vec4<f32>, // … and its high one
+    probe_reach_high: vec4<f32>, // … and its high one; w: 1 when the probes' distance moments follow their coefficients (ADR-950)
     // an accumulated still's round (ADR-869, `scenes::still_round`): x k; y (an f32's bits) the
     // offset the soft shadows' per-pixel noise is read at, 0 at k 0; z 1 when its skin's light
     // scatters across the screen (`:subsurface`, ADR-870); w the curve the picture is shown by
@@ -1695,6 +1695,89 @@ fn cs_strand_lit(@builtin(global_invocation_id) id: vec3<u32>) {
 
 
 
+// ADR-950: a probe's distance moments, `mesh::probe_visibility`'s twin. They follow the grid's
+// coefficients (and the next grid's) in its buffer, `PROBE_MOMENT_WORDS` vec4s a probe: its 8 × 8
+// octahedral texels (y up) row by row, two a vec4, each the mean distance its rays that way
+// travel and the mean square; a first mean below 0 marks a probe inside a solid
+const PROBE_MOMENT_SIDE: u32 = 8u;
+const PROBE_MOMENT_WORDS: u32 = 32u;
+// `mesh::PROBE_LEAST_VISIBLE`
+const PROBE_LEAST_VISIBLE: f32 = 0.05;
+
+struct MomentTaps {
+    texels: vec4<u32>,
+    shares: vec4<f32>,
+}
+
+// where the moments start in the grid's buffer (in vec4s), after its coefficients and its next
+// grid's
+fn probe_moments_at(counts: vec3<u32>) -> u32 {
+    let coefficients = counts.x * counts.y * counts.z * 9u;
+    return select(coefficients, coefficients * 2u, scene.probe_counts.w == 1u);
+}
+
+// `mesh::octahedral_square`
+fn octahedral_square(direction: vec3<f32>) -> vec2<f32> {
+    let sum = abs(direction.x) + abs(direction.y) + abs(direction.z);
+    var folded = vec2<f32>(0.0);
+    if (sum > 0.0) {
+        folded = vec2<f32>(direction.x, direction.z) / sum;
+    }
+    if (direction.y < 0.0) {
+        let signs = select(vec2<f32>(-1.0), vec2<f32>(1.0), folded >= vec2<f32>(0.0));
+        folded = (vec2<f32>(1.0) - abs(folded.yx)) * signs;
+    }
+    return folded * 0.5 + vec2<f32>(0.5);
+}
+
+// `mesh::probe_moment_taps`
+fn probe_moment_taps(direction: vec3<f32>) -> MomentTaps {
+    let side = f32(PROBE_MOMENT_SIDE);
+    let at = clamp(octahedral_square(direction) * side - vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(side - 1.0));
+    let low = min(vec2<u32>(floor(at)), vec2<u32>(PROBE_MOMENT_SIDE - 2u));
+    let fraction = clamp(at - vec2<f32>(low), vec2<f32>(0.0), vec2<f32>(1.0));
+    let first = low.y * PROBE_MOMENT_SIDE + low.x;
+    var taps: MomentTaps;
+    taps.texels = vec4<u32>(first, first + 1u, first + PROBE_MOMENT_SIDE, first + PROBE_MOMENT_SIDE + 1u);
+    taps.shares = vec4<f32>(
+        (1.0 - fraction.x) * (1.0 - fraction.y),
+        fraction.x * (1.0 - fraction.y),
+        (1.0 - fraction.x) * fraction.y,
+        fraction.x * fraction.y);
+    return taps;
+}
+
+// `mesh::probe_chebyshev`
+fn probe_chebyshev(mean: f32, square: f32, distance: f32) -> f32 {
+    if (distance <= mean) {
+        return 1.0;
+    }
+    let variance = max(abs(square - mean * mean), 1e-4);
+    let beyond = distance - mean;
+    let bound = variance / (variance + beyond * beyond);
+    return max(bound * bound * bound, PROBE_LEAST_VISIBLE);
+}
+
+// `mesh::probe_visibility`, of the four vec4s `taps` reads (`words`, in its order) and the probe's
+// first mean (`first`): 0 inside a solid, 1 close by, else Chebyshev's bound at `distance`
+fn probe_visible_by(first: f32, words: array<vec4<f32>, 4>, taps: MomentTaps, distance: f32) -> f32 {
+    if (first < 0.0) {
+        return 0.0;
+    }
+    if (distance < 1e-4) {
+        return 1.0;
+    }
+    var mean = 0.0;
+    var square = 0.0;
+    for (var tap = 0u; tap < 4u; tap = tap + 1u) {
+        let word = words[tap];
+        let pair = select(word.xy, word.zw, (taps.texels[tap] & 1u) == 1u);
+        mean = mean + taps.shares[tap] * pair.x;
+        square = square + taps.shares[tap] * pair.y;
+    }
+    return probe_chebyshev(mean, square, distance);
+}
+
 // ADR-948: a probe grid relit on the card each frame from rays the game cast once. The relight
 // group: `relight_data`, written when the game's patches or rays change: eight words of counts
 // (the patches, the probes, where the offsets and the entries start, whether a next grid follows),
@@ -1790,11 +1873,28 @@ fn relight_grid_at(world: vec3<f32>, normal: vec3<f32>) -> array<vec4<f32>, 9> {
             facing = dot(toward, normal) / distance;
         }
         let half_facing = (facing + 1.0) * 0.5;
-        let weight = trilinear * (half_facing * half_facing + 0.2);
+        let probe = node.x + counts.x * (node.y + counts.y * node.z);
+        // (by what stands between, as `ambient_here` weighs it: the moments ride in
+        // `relight_out`, the game's grid copied in whole before the passes, ADR-950)
+        var visible = 1.0;
+        if (scene.probe_reach_high.w > 0.5) {
+            let at = probe_moments_at(counts) + probe * PROBE_MOMENT_WORDS;
+            let taps = probe_moment_taps(-toward / max(distance, 1e-6));
+            visible = probe_visible_by(
+                relight_out[at].x,
+                array<vec4<f32>, 4>(
+                    relight_out[at + taps.texels.x / 2u],
+                    relight_out[at + taps.texels.y / 2u],
+                    relight_out[at + taps.texels.z / 2u],
+                    relight_out[at + taps.texels.w / 2u]),
+                taps,
+                distance);
+        }
+        let weight = trilinear * (half_facing * half_facing + 0.2) * visible;
         if (weight <= 0.0) {
             continue;
         }
-        let start = (node.x + counts.x * (node.y + counts.y * node.z)) * 9u;
+        let start = probe * 9u;
         for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
             sum[coefficient] = sum[coefficient] + weight * relight_scratch[start + coefficient];
         }
@@ -4156,7 +4256,8 @@ fn environment_radiance(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
 
 // `mesh::probe_coefficients`: inside the reach of the scene's probes, the eight round the point
 // moved `bias` along the surface's normal, each by its trilinear share times DDGI's back-face
-// weight ((n · toward it + 1) / 2)² + 0.2, renormalised; elsewhere the scene's own ambient
+// weight ((n · toward it + 1) / 2)² + 0.2, and with moments times its visibility there
+// (`probe_visible_by`, ADR-950), renormalised; elsewhere the scene's own ambient
 fn ambient_here(world: vec3<f32>, normal: vec3<f32>) -> AmbientLight {
     var out: AmbientLight;
     out.sh = scene.ambient_sh;
@@ -4197,11 +4298,27 @@ fn ambient_here(world: vec3<f32>, normal: vec3<f32>) -> AmbientLight {
             facing = dot(toward, normal) / distance;
         }
         let half_facing = (facing + 1.0) * 0.5;
-        let weight = trilinear * (half_facing * half_facing + 0.2);
+        let probe = node.x + counts.x * (node.y + counts.y * node.z);
+        // (and by what stands between, when the probes say: ADR-950)
+        var visible = 1.0;
+        if (scene.probe_reach_high.w > 0.5) {
+            let at = probe_moments_at(counts) + probe * PROBE_MOMENT_WORDS;
+            let taps = probe_moment_taps(-toward / max(distance, 1e-6));
+            visible = probe_visible_by(
+                probe_sh[at].x,
+                array<vec4<f32>, 4>(
+                    probe_sh[at + taps.texels.x / 2u],
+                    probe_sh[at + taps.texels.y / 2u],
+                    probe_sh[at + taps.texels.z / 2u],
+                    probe_sh[at + taps.texels.w / 2u]),
+                taps,
+                distance);
+        }
+        let weight = trilinear * (half_facing * half_facing + 0.2) * visible;
         if (weight <= 0.0) {
             continue;
         }
-        let start = (node.x + counts.x * (node.y + counts.y * node.z)) * 9u;
+        let start = probe * 9u;
         for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
             // (between two bakes, ADR-862: the next grid's after the first's, each coefficient
             // `a (1 − t) + b t`, so a mix of 0 is the first to the bit and 1 the next)
