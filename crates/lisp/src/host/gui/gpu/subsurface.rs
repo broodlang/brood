@@ -1,13 +1,15 @@
 //! ADR-870: a skin's light scattered across the screen (`:subsurface`; Jimenez, Sun, Gutierrez's
 //! separable subsurface scattering, 2015). The colour pass writes, beside each pixel's light, the
-//! part of it that scatters under the skin (`fs_mesh_scattered`: its diffuse light, ambient and
-//! every light's, its shadows sharp) and how far it spreads (world units a millimetre of the skin
-//! profile, `:scatter` times the region's thickness). Resolved to one sample, it is blurred along
+//! light that scatters under the skin (`fs_mesh_scattered`: its diffuse irradiance, ambient and
+//! every light's, its shadows sharp, without the skin's colour) and how far it spreads (world
+//! units a millimetre of the skin profile, `:scatter` times the region's thickness), and in a
+//! third target the skin's colour there (ADR-946: the light is spread, its pigment is not). Resolved to one sample, it is blurred along
 //! the picture's rows and then its columns by the skin profile's six Gaussians (`SKIN_PROFILE`,
 //! d'Eon and Luebke) laid out in millimetres, each tap as many pixels away as those millimetres
 //! span at the pixel's distance; a tap off the skin, or on skin far nearer or further than the
 //! pixel's, counts as the pixel itself, so light never leaks across a silhouette. The finish pass
-//! then puts the blurred light in place of the sharp (`finish.rs`).
+//! then puts the blurred light, times the pixel's own colour, in place of the sharp
+//! (`finish.rs`).
 
 use super::finish::light_texture;
 use super::scenes::LIGHT_FORMAT;
@@ -177,8 +179,9 @@ pub(super) struct SubsurfacePasses {
 }
 
 /// A scene's scattering targets (ADR-870), at its picture's size: the colour pass's second
-/// target (multisampled), it resolved, after the rows' pass, after the columns' pass, and each
-/// pass's uniform.
+/// target (multisampled), it resolved, after the rows' pass, after the columns' pass, each
+/// pass's uniform, and the skin's colour (ADR-946: the colour pass's fourth target, location 3,
+/// its colour times its coverage and its coverage, multisampled and resolved).
 pub(super) struct SubsurfaceTarget {
     pub(super) size: (u32, u32),
     pub(super) multisampled: wgpu::TextureView,
@@ -186,6 +189,8 @@ pub(super) struct SubsurfaceTarget {
     rows: wgpu::TextureView,
     pub(super) blurred: wgpu::TextureView,
     uniforms: [wgpu::Buffer; 2],
+    pub(super) albedo_multisampled: wgpu::TextureView,
+    pub(super) albedo: wgpu::TextureView,
 }
 
 impl SubsurfaceTarget {
@@ -205,6 +210,8 @@ impl SubsurfaceTarget {
             rows: light_texture(device, "skin's scattering light, along its rows", size, 1),
             blurred: light_texture(device, "skin's scattering light, scattered", size, 1),
             uniforms: [uniform("scattering rows"), uniform("scattering columns")],
+            albedo_multisampled: light_texture(device, "skin's colour", size, samples),
+            albedo: light_texture(device, "skin's colour, resolved", size, 1),
         }
     }
 }

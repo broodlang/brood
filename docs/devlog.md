@@ -4638,3 +4638,10 @@ with the same one file re-checked and the same eight notes. Guard
 `a_batch_of_fingerprints_is_each_files_own_and_sees_a_shared_edit`, red with every symbol
 memoised under one key. `crates/nest/tests/check_incremental.rs` goes red (2 of 6) with the batch
 read at the wrong index. Ran: those, the eight `check_*` test binaries (15/15), `make check-desktop`.
+2026-12-12. **A skin's light is spread under it, its pigment is not (ADR-946).** `:subsurface`
+spread albedo times irradiance, so a freckle's or a lip line's pigment went soft and red at its
+edges. The colour pass now writes the irradiance alone, and the skin's colour in a fourth
+target. The finish lays the spread irradiance on each pixel's own colour. New GPU test
+`a_freckles_edge_on_skin_stays_sharp_with_subsurface_on_the_gpu`. Ran: build, fmt, womanblend's
+face stills before/after. Not run on the desktop: the GPU tests and the suites (the test
+machine, CI).

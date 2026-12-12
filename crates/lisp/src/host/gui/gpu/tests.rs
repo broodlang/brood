@@ -136,11 +136,12 @@ fn the_gtao_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
         "no inverse: no pass"
     );
     // the multi-bounce is the ambient's alone, before the skin's scattered light is taken from it
+    // (its irradiance alone since ADR-946: the skin's colour is laid on after the spread)
     let bounce = MESH_SRC
         .find("ambient_left = bounced_occlusion(occlusion, base);")
         .expect("the bounce by the surface's own colour");
     let scattered = MESH_SRC
-        .find("scattering = out;")
+        .find("scattering = ambient_irradiance;")
         .expect("the scattered light");
     assert!(bounce < scattered);
 }
@@ -462,10 +463,10 @@ fn the_ssgi_shader_validates_and_the_mesh_shader_reads_its_grid_as_it_is_built()
         .find("ambient_left = mapped * open;")
         .expect("the ambient left by the gather's own occlusion");
     let added = MESH_SRC
-        .find("var out = lit_base * (diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce);")
+        .find("let ambient_irradiance = diffuse_ambient(here, diffuse_normal) * ambient_left + screen_bounce;")
         .expect("the light found added to the ambient's");
     let scattered = MESH_SRC
-        .find("scattering = out;")
+        .find("scattering = ambient_irradiance;")
         .expect("the scattered light");
     assert!(replaced < added && added < scattered);
 }
