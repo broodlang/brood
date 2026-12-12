@@ -102,3 +102,38 @@ fn a_file_that_specializes_nothing_spends_nothing() {
          what the bound above assumes"
     );
 }
+
+/// A nest of `depth` lets, each binding a local helper that calls the one before it, under a
+/// body that calls every helper. Each helper's parameters are typed from its callers, every
+/// nested let below it. Typing a nested binder by deriving it in turn walked that binder's
+/// own callers, deriving every helper below it, then went on into the lets below and did it
+/// again: 2^depth derivations (b3d-stride's 79-binding `moved` never finished checking).
+fn nested_local_helpers(depth: usize) -> String {
+    let calls: Vec<String> = (0..depth).map(|i| format!("(h{i} x)")).collect();
+    let mut body = format!("(+ {})", calls.join(" "));
+    for i in (0..depth).rev() {
+        let helper = if i == 0 {
+            "(fn (a) (+ a 1))".to_string()
+        } else {
+            format!("(fn (a) (+ (h{} a) 1))", i - 1)
+        };
+        body = format!("(let (h{i} {helper}) {body})");
+    }
+    format!("(defmodule cost-probe-helpers)\n(defn f (x) {body})\n(f 1)\n")
+}
+
+#[test]
+fn a_nest_of_local_helpers_derives_each_once_per_reach_not_per_helper_above_it() {
+    // Each helper's derivation walks the lets below it once, binding their helpers to their
+    // own arrows. Measured at the fix: depth 6 → 6 584 visits, 12 → 7 955. Before it:
+    // 6 → 7 700, 12 → 110 636 (x14, and x2 again for every helper added).
+    let (_, shallow) = meters_for(&nested_local_helpers(6));
+    let (_, deep) = meters_for(&nested_local_helpers(12));
+    eprintln!("nested local helpers: depth 6 → {shallow} visits, depth 12 → {deep}");
+    assert!(
+        deep < shallow * 4,
+        "checking 12 nested let-bound helpers cost {deep} expression visits against {shallow} \
+         for 6 — a nested helper is being derived again under each helper above it \
+         (2^depth): the site walk must bind a nested `fn` binder to its own arrow"
+    );
+}
