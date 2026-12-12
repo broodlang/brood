@@ -10588,7 +10588,8 @@ fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the
     // probe's rays saw that patch; the right probe's saw nothing. Relit on the card frame after
     // frame, each frame one bounce more, the floor draws as every bounce worked out here (the
     // series run to its end) and handed in as a plain grid, within a level, and brighter at its
-    // left than unlit; and after one frame, as one bounce does, darker than it settles to.
+    // left than unlit; and on its first frame already so: a grid made that frame does all its
+    // settling at once, never drawn short of its bounces.
     use crate::host::gui::mesh::{Probes, Relight};
     let side = 64u32;
     let floor = Arc::new(square(0.0, 4.0));
@@ -10608,7 +10609,6 @@ fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the
         entries: vec![(0u32, basis_weights([0.0, -1.0, 0.0], 0.25))].into(),
     };
     let settled = relit_here(&dark, &relight, &[colour], 400);
-    let one_bounce = relit_here(&dark, &relight, &[colour], 1);
     let relit = Probes {
         relight: Some(Arc::new(relight)),
         ..dark.clone()
@@ -10624,7 +10624,7 @@ fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the
     let first_frame = drawn_on_every_gpu(
         side,
         &[(1, &floor)],
-        &[lit_from_below(&relit), lit_from_below(&one_bounce)],
+        &[lit_from_below(&relit), lit_from_below(&settled)],
     );
     for (name, pictures) in drawn_after_frames_on_every_gpu(
         side,
@@ -10663,18 +10663,18 @@ fn a_probe_grid_relit_on_the_card_settles_to_every_bounce_worked_out_here_on_the
             .iter()
             .find(|(first_name, _)| *first_name == name)
         {
-            let (once, one_bounce) = (across(&first[0]), across(&first[1]));
+            let (once, settled_first) = (across(&first[0]), across(&first[1]));
             let off = once
                 .iter()
-                .zip(&one_bounce)
+                .zip(&settled_first)
                 .map(|(once, wanted)| (once - wanted).abs())
                 .max()
                 .unwrap_or(0);
             eprintln!("{name}: first frame {:?}", &once[..6]);
-            if off > 1 || seen[2] - once[2] < 2 {
+            if off > 1 {
                 failures.push(format!(
-                    "{name}: its first frame off one bounce by {off}; its left {} settled against {} first",
-                    seen[2], once[2]
+                    "{name}: its first frame off the settled grid by {off}: its left {} first against {}",
+                    once[2], settled_first[2]
                 ));
             }
         }
@@ -10742,12 +10742,91 @@ fn a_light_changed_after_the_grid_settled_relights_it_on_the_gpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+// ADR-948: a relit grid is the scene's whatever size the scene is drawn at. A film draws its
+// frames as the live loop does (`:temporal` at half size) and its stills whole (`:accumulate`,
+// ADR-869): the target made again for the other size kept the grid, so the still and the frame
+// after it show the bounces settled, as the same grid handed in settled does, not the grid
+// begun again from none (womanblend's lag films, 2026-12-12: a still 6% darker than its room).
+#[test]
+fn a_relit_grid_goes_on_when_its_scene_is_drawn_at_another_size_on_the_gpu() {
+    use crate::host::gui::mesh::{Probes, Relight};
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let dark = Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
+        ..grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |_| 0.0)
+    };
+    let relight = Relight {
+        patches: vec![[
+            -3.0, -0.5, 0.0, 0.0, -1.0, 0.0, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1,
+        ]]
+        .into(),
+        offsets: vec![0u32, 1, 1].into(),
+        entries: vec![(0u32, basis_weights([0.0, -1.0, 0.0], 0.25))].into(),
+    };
+    let colour = [3.0f32, 3.0, 3.0];
+    let settled = relit_here(&dark, &relight, &[colour], 400);
+    let relit = Probes {
+        relight: Some(Arc::new(relight)),
+        ..dark.clone()
+    };
+    let drawn = |probes: &Probes, still: bool| {
+        let mut scene = ambient_floor(side, 0.0);
+        scene.lights = vec![Light::directional([0.0, 1.0, 0.0], colour)];
+        scene.probes = Some(probes.clone());
+        scene.temporal = true;
+        scene.temporal_scale = 0.5;
+        if still {
+            scene.accumulate = 16;
+        }
+        scene
+    };
+    let row = 32u32;
+    let mut failures = Vec::new();
+    let wanted = drawn_in_turn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[
+            (drawn(&settled, false), 60),
+            (drawn(&settled, true), 1),
+            (drawn(&settled, false), 60),
+        ],
+    );
+    for (name, pictures) in drawn_in_turn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[
+            (drawn(&relit, false), 60),
+            (drawn(&relit, true), 1),
+            (drawn(&relit, false), 60),
+        ],
+    ) {
+        let Some((_, wanted)) = wanted.iter().find(|(wanted_name, _)| *wanted_name == name) else {
+            continue;
+        };
+        for (index, label) in ["live", "still", "live again"].iter().enumerate() {
+            let (seen, worked_out) = (
+                grey_at(&pictures[index], side, 2, row),
+                grey_at(&wanted[index], side, 2, row),
+            );
+            eprintln!("{name}: {label} {seen}, settled handed in {worked_out}");
+            if (seen - worked_out).abs() > 1 {
+                failures.push(format!(
+                    "{name}: {label} {seen} against {worked_out} settled handed in"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn a_new_bake_of_the_same_room_goes_on_from_the_bounces_the_card_has_on_the_gpu() {
     // ADR-948: a game bakes its room again (a minute's sky: its patches' own light changed, the
     // patches and rays as many). The card writes it over the last in place and keeps its relit
     // grid: one frame after, the floor is the old bake's bounces taken one step on by the new,
-    // worked out here, not one bounce from none as a first frame draws.
+    // worked out here, not the new bake's settled at once as a grid made anew draws its first
+    // frame (the relit grid goes on from what it had; a new grid has nothing to go on from).
     use crate::host::gui::mesh::{Probes, Relight};
     let side = 64u32;
     let floor = Arc::new(square(0.0, 4.0));
@@ -10795,7 +10874,7 @@ fn a_new_bake_of_the_same_room_goes_on_from_the_bounces_the_card_has_on_the_gpu(
             "{name}: settled on the old bake {old}, a frame on the new {next}, worked out here \
              {wanted}, a fresh grid's first frame {fresh}"
         );
-        if (next - wanted).abs() > 1 || wanted - fresh < 10 {
+        if (next - wanted).abs() > 1 || (fresh - wanted).abs() < 3 {
             failures.push(format!(
                 "{name}: a frame on the new bake {next}, worked out here {wanted}, a fresh first frame {fresh}"
             ));
