@@ -41,6 +41,7 @@ wasm_unsupported_builtins!(
     gui_latency,
     gui_latency_histogram,
     gui_scene_gpu_times,
+    gui_scene_gpu_misses,
     gui_scene_push_outs,
     gui_scene_request_posed,
     gui_scene_posed,

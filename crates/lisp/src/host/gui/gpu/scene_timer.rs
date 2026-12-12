@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use crate::host::gui::scene_gpu_times::{SceneGpuSample, record};
+use crate::host::gui::scene_gpu_times::{Fate, SceneGpuSample, count, record};
 
 /// How many scenes a frame are timed; any more are drawn untimed.
 pub(super) const TIMED_SCENES: usize = 4;
@@ -159,6 +159,7 @@ impl SceneTimer {
                             .slice(..u64::from(slot.written) * 8)
                             .get_mapped_range()
                         else {
+                            count(Fate::Failed);
                             slot.buffer.unmap();
                             slot.state.store(FREE, Ordering::Release);
                             continue;
@@ -176,11 +177,15 @@ impl SceneTimer {
                     };
                     slot.buffer.unmap();
                     slot.state.store(FREE, Ordering::Release);
-                    if let Some(sample) = sample {
-                        record(sample);
+                    match sample {
+                        Some(sample) => record(sample),
+                        None => count(Fate::Unstamped),
                     }
                 }
-                FAILED => slot.state.store(FREE, Ordering::Release),
+                FAILED => {
+                    count(Fate::Failed);
+                    slot.state.store(FREE, Ordering::Release);
+                }
                 _ => {}
             }
         }
@@ -188,6 +193,10 @@ impl SceneTimer {
             .slots
             .iter()
             .position(|slot| slot.state.load(Ordering::Acquire) == FREE);
+        count(Fate::Begun);
+        if self.armed.is_none() {
+            count(Fate::NoSlot);
+        }
         self.stamps.clear();
         self.next = 0;
     }
@@ -385,6 +394,7 @@ impl SceneTimer {
             return;
         };
         if self.next == 0 {
+            count(Fate::Unstamped);
             self.armed = None;
             return;
         }
