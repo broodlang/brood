@@ -2,10 +2,12 @@
 //! general path answers** (ADR-806).
 //!
 //! The same program runs with `BROOD_NO_WASM_FAST_LISTS=1` (a `Val` per element, the general
-//! path) and without: every answer and every error message must match line for line, and the
-//! copy must be faster. A test of answers alone cannot tell the two paths apart, which is the
-//! point of the fast path; the timing line can. At 5 600 floats a call the copy measured 13x
-//! faster (439 -> 32 us), so the 3x asserted here leaves a loaded CI runner a wide margin.
+//! path) and without: every answer and every error message must match line for line. The
+//! answers cannot tell the two paths apart, which is the point of the fast path; that the copy
+//! is taken is checked where it is chosen, in the WASM host's own tests. The two times are
+//! printed, not barred: at 5 600 floats a call the copy measured 13x faster on a desktop
+//! (439 -> 32 us) and 2.93x on a shared CI runner, where the 3x once asserted here failed an
+//! unrelated branch (2026-12-12).
 //! `tests/wasm_lists_test.blsp` holds the same kernels' cases in the suite. The component's
 //! allocator wraps around, so the loop never runs out of linear memory.
 
@@ -190,10 +192,14 @@ fn numeric_lists_copy_and_answer_as_the_general_path_does() {
         answers(&fast),
         "the copy changed an answer or an error\n--- general ---\n{general}\n--- copy ---\n{fast}"
     );
+    // (the speed is reported, not barred: the copy measured 13x faster on a desktop and 2.93x
+    // on a shared CI runner, where a 3x bar failed an unrelated branch. That the fast path is
+    // TAKEN is checked where it is decided: the WASM host's
+    // `a_numeric_list_export_takes_the_copy_and_a_scalar_one_does_not`)
     let (slow, quick) = (nanos(&general), nanos(&fast));
-    assert!(
-        quick * 3 < slow,
-        "the copy is not faster: {quick} ns against the general path's {slow} ns for 300 calls \
-         of 5 600 floats — is the fast path taken?"
+    eprintln!(
+        "the copy: {quick} ns against the general path's {slow} ns for 300 calls of 5 600 floats \
+         ({:.1}x)",
+        slow as f64 / quick.max(1) as f64
     );
 }

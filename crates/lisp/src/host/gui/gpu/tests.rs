@@ -1164,10 +1164,15 @@ fn the_mesh_shader_validates() {
     use crate::host::gui::mesh::{MAX_LIGHTS, MAX_SHADOW_VIEWS};
     assert!(MESH_SRC.contains(&format!("lights: array<Light, {MAX_LIGHTS}>")));
     assert!(MESH_SRC.contains(&format!("shadows: array<ShadowView, {MAX_SHADOW_VIEWS}>")));
-    // ADR-805/810/816: the contact list and its depths, sized by the constant the CPU packs to (six
-    // vec4 a contact), and both loops bounded by it — the WGSL spells them as literals
+    // ADR-805/810/816/949: the contact list and its depths, sized by the constant the CPU packs to
+    // (seven vec4 a contact, `scenes::CONTACT_FLOATS`), and both loops bounded by it — the WGSL
+    // spells them as literals
     use crate::host::gui::mesh::MAX_CONTACTS;
-    assert!(MESH_SRC.contains(&format!("shapes: array<vec4<f32>, {}>", MAX_CONTACTS * 6)));
+    assert!(MESH_SRC.contains(&format!(
+        "shapes: array<vec4<f32>, {}>",
+        MAX_CONTACTS * scenes::CONTACT_FLOATS / 4
+    )));
+    assert!(MESH_SRC.contains(&format!("slot * {}u", scenes::CONTACT_FLOATS / 4)));
     // (and one word more: the push-out net's count after the depths, ADR-839)
     assert!(MESH_SRC.contains(&format!(
         "contact_depths: array<atomic<u32>, {}>",
@@ -2159,14 +2164,26 @@ fn a_garments_contact_is_flagged_in_its_drags_fourth_float() {
             },
         ],
         contact_garments: vec![true, false],
+        // ADR-949: the first a body's, on the scene's second palette, the second no body's
+        contact_owners: vec![Some(1), None],
         ..scenes::bare_scene()
     };
-    let words = scenes::contact_words(&scene);
+    let words = scenes::contact_words(&scene, &[0, 40]);
     let float =
         |at: usize| f32::from_le_bytes(words[at * 4..at * 4 + 4].try_into().expect("a float"));
-    // (16 bytes of count, then six vec4 a contact; the drag is the third)
+    // (16 bytes of count, then seven vec4 a contact; the drag is the third)
+    let stride = scenes::CONTACT_FLOATS;
+    assert_eq!(stride, 28);
     assert_eq!(float(4 + 11), 1.0, "the garment's flag");
-    assert_eq!(float(4 + 24 + 11), 0.0, "an ordinary contact's");
+    assert_eq!(float(4 + stride + 11), 0.0, "an ordinary contact's");
+    // and the seventh vec4 its owner: where its palette starts among the frame's, -1 no body's
+    assert_eq!(
+        float(4 + 24),
+        40.0,
+        "the first's owner, its palette's start"
+    );
+    assert_eq!(float(4 + stride + 24), -1.0, "no body's");
+    assert!(MESH_SRC.contains("array<vec4<f32>, 448>"));
     assert!(MESH_SRC.contains("fn cs_garment_push_out("));
     assert!(MESH_SRC.contains("fn cs_garment_carry("));
     assert!(MESH_SRC.contains(&format!(

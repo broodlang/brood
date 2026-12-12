@@ -2738,6 +2738,11 @@ pub struct Scene {
     /// capsules that pushes `:garment` draws out of her (the push-out net) and presses nothing
     /// else, her skin never. One a contact, or none (no garment contacts).
     pub contact_garments: Vec<bool>,
+    /// The body each contact belongs to (`:palette`, ADR-949): the index in `palettes` of the
+    /// skeleton whose skin alone it presses, every other draw's skin passed by; none: every
+    /// draw's (a floor, a wall, a seat). One woman's limbs press her own skin, never another
+    /// woman's drawn in the same scene, whose joints are numbered as hers. One a contact, or none.
+    pub contact_owners: Vec<Option<usize>>,
 }
 
 /// The most colliders a mesh carries for the push-out net (ADR-839).
@@ -5514,6 +5519,20 @@ pub fn skipped_by(mesh: &Mesh, index: usize, skips: &[[u16; 4]], onlys: &[[u16; 
     bits
 }
 
+/// Which contacts belong to another body than the one on `palette` (a draw's palette index), as
+/// bits by contact: each contact with an owner (`:palette`, ADR-949) presses only the skin of the
+/// draws on its owner's palette, so every other draw passes it by, as [`skipped_by`]'s own limb.
+pub fn owned_elsewhere(owners: &[Option<usize>], palette: Option<usize>) -> u64 {
+    owners
+        .iter()
+        .take(MAX_CONTACTS)
+        .enumerate()
+        .fold(0u64, |bits, (slot, owner)| match owner {
+            Some(owner) if Some(*owner) != palette => bits | (1u64 << slot),
+            _ => bits,
+        })
+}
+
 /// The scene's `:deform` draws' posed vertices pressed by its contacts (ADR-805): each
 /// contact's deepest press found over them all, then each vertex laid onto what it passed into
 /// and lifted in a ring round it ([`deform_by_contacts`]), its tangent kept square to its new
@@ -5536,6 +5555,8 @@ fn press_posed(scene: &Scene, posed: &mut [Posed]) {
     // each contact's deepest press, over the soft skin it does press (not its own limb's)
     let mut depths = vec![0.0f32; contacts.len()];
     for item in posed.iter().filter(|item| pressed(item.draw)) {
+        // (another body's contacts press none of this draw's skin, ADR-949)
+        let elsewhere = owned_elsewhere(&scene.contact_owners, item.draw.palette);
         for (index, vertex) in item.vertices.iter().enumerate() {
             if softness_at(&item.mesh, index) <= 0.0 {
                 continue;
@@ -5545,7 +5566,8 @@ fn press_posed(scene: &Scene, posed: &mut [Posed]) {
                 index,
                 &scene.contact_skips,
                 &scene.contact_onlys,
-            ) | garments;
+            ) | garments
+                | elsewhere;
             for (slot, (depth, contact)) in depths.iter_mut().zip(contacts).enumerate() {
                 if skipped & (1u64 << slot) == 0 {
                     // (as far as it acts there: its `:within` side, ADR-816)
@@ -5558,6 +5580,7 @@ fn press_posed(scene: &Scene, posed: &mut [Posed]) {
         }
     }
     for item in posed.iter_mut().filter(|item| pressed(item.draw)) {
+        let elsewhere = owned_elsewhere(&scene.contact_owners, item.draw.palette);
         for (index, vertex) in item.vertices.iter_mut().enumerate() {
             let softness = softness_at(&item.mesh, index);
             let (world, normal) = deform_by_contacts(
@@ -5573,7 +5596,8 @@ fn press_posed(scene: &Scene, posed: &mut [Posed]) {
                     index,
                     &scene.contact_skips,
                     &scene.contact_onlys,
-                ) | garments,
+                ) | garments
+                    | elsewhere,
             );
             let tangent = [vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]];
             let square = normalize(
@@ -5813,6 +5837,7 @@ mod tests {
             contact_garments: Vec::new(),
             contact_onlys: Vec::new(),
             contact_withins: Vec::new(),
+            contact_owners: Vec::new(),
             draws: vec![draw],
         }
     }
@@ -7129,6 +7154,32 @@ mod tests {
         // past its end, from the end's cap
         let (past, _) = finger.signed_distance([0.06, 0.0, 0.0]);
         assert!((past - 0.002).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_contact_of_one_body_passes_every_other_bodys_skin_by() {
+        // ADR-949: two women in one scene number their joints alike, so a contact names its body
+        // (`:palette`). Contact 0 is the first woman's (palette 0), 1 the second's, 2 no body's
+        // (the floor), and at slot 40 the first's again, past a u16 or u32 mask
+        let mut owners = vec![Some(0), Some(1), None];
+        owners.resize(41, None);
+        owners[40] = Some(0);
+        let first = owned_elsewhere(&owners, Some(0));
+        let second = owned_elsewhere(&owners, Some(1));
+        assert_eq!(
+            first, 0b010,
+            "the first woman's skin: only the second's contact passes it by"
+        );
+        assert_eq!(
+            second,
+            0b001 | (1u64 << 40),
+            "the second's: the first's contacts pass it by"
+        );
+        // a draw of no body (no palette) is pressed by no body's contact, only by the floor
+        assert_eq!(owned_elsewhere(&owners, None), 0b011 | (1u64 << 40));
+        // and a scene whose contacts name no body presses every draw as before
+        assert_eq!(owned_elsewhere(&[None, None], Some(3)), 0);
+        assert_eq!(owned_elsewhere(&[], Some(0)), 0);
     }
 
     #[test]

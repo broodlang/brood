@@ -339,7 +339,10 @@ mod tests {
             Readers(readers).read(numbered(&made), Duration::from_secs(60), |handle| *handle),
             Err(Busy)
         );
-        assert!(started.elapsed() < Duration::from_millis(100));
+        // (queued behind the wedged read it would wait out the 60 s deadline: a bar far
+        // below that and far above a shared runner's stalls; 100 ms here was a runner's
+        // scheduling, not the clipboard's)
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     // Once the wedged read has held the reader past the deadline it is given up on: the next
