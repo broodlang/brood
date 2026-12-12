@@ -4568,3 +4568,11 @@ the checker's `stacker` segments; time phases with `Instant` marks instead.)
 bedit's loading time was one probe: `%module-findable?` of a module named `editor`, asked once
 per file, each time re-reading every `.blsp` on the load path (ADR-942). It is now remembered
 per file while the file's modification time and size stand: 54.3 s → 0.97 s of probes.
+2026-12-12. **The path tracer sees a distant draw round the eye, never in the world (ADR-943).**
+The tracer placed a `:distant` draw where its model's translation put it, so womanblend's café
+had its sun's card, 2.6 cm across and as bright as the sun, 1 m from its floor inside the room. It
+lit a pool there where the sun cannot reach (the café against the trace: 225 to 0 in that pool).
+Distant draws now keep their own hierarchies, posed by turn and scale. Only a camera ray that
+leaves the world meets them, by its direction. New test
+`a_distant_draw_is_seen_round_the_eye_and_lights_and_hides_nothing_in_the_world`. Ran: build,
+fmt, the test binary compiled. Not run on the desktop: the test itself and the suites (CI).
