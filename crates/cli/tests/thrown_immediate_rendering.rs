@@ -48,10 +48,11 @@ fn an_uncaught_thrown_immediate_renders_its_value() {
 /// message, read in the dying process while its heap still lives.
 #[test]
 fn a_process_killed_by_a_thrown_keyword_names_it_in_its_reason() {
+    // (spawned and monitored in one step: a `spawn` then a `monitor` let a worker that threw
+    // first be watched only as already gone, a `:noproc` down with no message, in CI 2026-12-13)
     let path = script(
         "throw-reason",
-        "(let (worker (spawn (fn () (throw :worker-gave-up)))
-      ref (monitor worker))
+        "(let ([_worker _ref] (spawn-monitor (throw :worker-gave-up)))
   (receive
     ([:down _ _ reason] (io/puts (str \"reason: \" (get (second reason) :message))))))\n",
     );
