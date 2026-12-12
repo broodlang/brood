@@ -382,6 +382,16 @@ What remains O(project) per edit, largest first at scale. Each needs design, not
 - **`nest eval`/`nest repl` load everything** by design. A lazy eval (ADR-335's first-use loads)
   would pay for what the expression reaches.
 
+- **The fingerprint batch renders a fact for every observed spelling, and 89% are unbound.**
+  On brood's own check manifest, 3 891 of the 34 205 distinct observed names are bound. The
+  rest are spellings the resolver probed, recorded so the file is re-checked if one becomes
+  bound. Each still goes through `value::intern` (a permanent symbol), the KI-421 rooted-site
+  fallback and the digest probe to arrive at `U`. That is ~55% of the batch. A shortcut for a
+  spelling this process never interned is NOT sound as it stands: in a fresh process the
+  written spelling can be absent while a rooted definition exists (KI-421's case), and
+  answering `U` for both the stamp and the test would reuse a stale verdict. It needs the
+  rooted lookup to work from the spelling, not from an interned symbol.
+
 The long-term answer to all of these is the same: **a resident process**. An LSP, a `--watch`
 or an attached image already holds the loaded heap, so an edit needs only the reload of the
 edited module (hot reload, ADR-013) and a re-check of its dependents. That is O(changed) by
