@@ -6,6 +6,12 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Added: `file/stat` gives `:ino`, `:dev` and `:mtime-ns`.** The inode and device numbers say
+which file a path names (the same pair before and after a write: it was written into; a new one:
+it was replaced by a rename), and `:mtime-ns` is the last-modified time in epoch nanoseconds, as
+fine as the file system keeps it, so two writes inside one millisecond are told apart. Off unix
+`:ino` and `:dev` are nil.
+
 **Added: bracket errors say where the bracket belongs (ADR-789).** An unclosed delimiter names
 the later line its body was left at, read from the indentation: ``unclosed list: `(let` opened at
 2:3 is still open when line 5 starts `(defn b` at column 1 — `))` are missing before line 5``.

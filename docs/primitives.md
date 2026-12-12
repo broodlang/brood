@@ -159,7 +159,7 @@ arg silently becoming `nil`.
 | | `file/slurp` | 1 | read a whole file into a string (read-side of `file/spit`; unlike `reflect/load`, does not evaluate) |
 | | `file/mtime` | 1 | last-modified time as epoch-milliseconds, or nil if missing (cheap stat; pair with `reflect/load` for hot-reload) |
 | | `file/set-mtime` | 2 | set the last-modified time to epoch-milliseconds — the portable `touch -t` (no program needed) |
-| | `file/stat` | 1 | one-stat metadata map `{:dir? :size :mtime :atime :symlink? :exec? :mode :nlink :uid :gid :owner :group}`, or nil if missing (collapses `file/dir?`+`file/size`+`file/mtime` for a directory lister + a recency sort) |
+| | `file/stat` | 1 | one-stat metadata map `{:dir? :size :mtime :mtime-ns :atime :symlink? :exec? :mode :nlink :uid :gid :ino :dev :owner :group}`, or nil if missing (collapses `file/dir?`+`file/size`+`file/mtime` for a directory lister + a recency sort) |
 | | `file/read-link` | 1 | a symlink's target as stored (unresolved; a dangling link answers too), or nil when the path is missing or not a link (ADR-697) |
 | | `file/symlink` | 2–3 | make `path` a symlink to `target` → nil, or a failure (name taken, directory missing, Windows without Developer Mode / the symlink privilege); `{:replace true}` replaces atomically by a temp link renamed over, a real directory refused. Windows picks `symlink_dir` / `symlink_file` by the target (ADR-697) |
 | | `file/chmod` | 2 | set the permission bits (int, 0..0o7777, following a link) → nil or a failure; on Windows the read-only attribute from the owner-write bit (0o200), the rest ignored (ADR-697) |
