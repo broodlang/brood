@@ -1076,6 +1076,49 @@ mod tests {
             .any(|(entry_key, _)| *entry_key == key)
     }
 
+    /// `twice(xs: list<float64>) -> list<float64>` beside a scalar export.
+    const LISTS_WAT: &str = r#"(component
+      (core module $m
+        (memory (export "mem") 1)
+        (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const 1024)
+        (func (export "twice") (param i32 i32) (result i32) i32.const 16)
+        (func (export "one") (result i32) i32.const 1))
+      (core instance $i (instantiate $m))
+      (func $twice (param "xs" (list float64)) (result (list float64))
+        (canon lift (core func $i "twice") (memory (core memory $i "mem"))
+          (realloc (core func $i "realloc"))))
+      (func $one (result s32) (canon lift (core func $i "one")))
+      (export "twice" (func $twice))
+      (export "one" (func $one)))"#;
+
+    /// Numeric lists cross by copy (ADR-806): a list-of-floats export is given the copy's
+    /// shape at load, which is what `call` takes the fast path on, and a scalar one is not.
+    /// This is the check that the fast path is TAKEN; `cli/tests/wasm_fast_lists.rs` checks
+    /// that it answers as the general path does. (That test once asked the copy to run 3x
+    /// faster instead: 13x on a desktop, 2.93x on a shared CI runner, a red on an unrelated
+    /// branch.)
+    #[test]
+    fn a_numeric_list_export_takes_the_copy_and_a_scalar_one_does_not() {
+        if !crate::diagnostics::debug_flags::wasm_fast_lists() {
+            return; // BROOD_NO_WASM_FAST_LISTS asks for the general path
+        }
+        let id = load(LISTS_WAT.as_bytes(), 0, None).expect("load");
+        let instance = instance("test", id).expect("live instance");
+        let instance = lock_inst(&instance);
+        assert!(
+            instance
+                .exports
+                .get("twice")
+                .expect("twice")
+                .lists
+                .is_some(),
+            "list<float64> -> list<float64> was not given the copy's shape"
+        );
+        assert!(instance.exports.get("one").expect("one").lists.is_none());
+        drop(instance);
+        close(id);
+    }
+
     #[test]
     fn reloading_the_same_source_reuses_the_compiled_component_but_not_its_state() {
         let source = COUNTER_WAT.as_bytes();

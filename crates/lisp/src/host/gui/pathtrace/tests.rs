@@ -133,6 +133,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         contact_garments: Vec::new(),
         contact_onlys: Vec::new(),
         contact_withins: Vec::new(),
+        contact_owners: Vec::new(),
         draws: vec![Draw {
             mesh: 1,
             model: [
