@@ -2240,6 +2240,121 @@ pub struct Probes {
     /// Metres a point is moved along its surface's normal before it looks its probes up.
     pub bias: f32,
     pub reach: [f32; 6],
+    /// The scene's own lights' share of the grid, worked out on the card each frame from the
+    /// rays the game cast once (`:relight`, ADR-948), added to `sh` (and to `next`'s): what the
+    /// game bakes then leaves the scene's lights out.
+    pub relight: Option<Arc<Relight>>,
+}
+
+/// The most patches a `:relight` holds (ADR-948).
+pub const MAX_RELIGHT_PATCHES: usize = 4096;
+
+/// The most of the light falling on it a relit patch gives off again, channel by channel
+/// (ADR-948): its albedo is held under it, so the bounces fed back frame by frame converge
+/// whatever the game hands in (a white room's light grows to its limit and stays there). The
+/// shader's `RELIGHT_MOST_ALBEDO`.
+pub const RELIGHT_MOST_ALBEDO: f32 = 0.95;
+
+/// How far the bounced light must be from settled for a relight to work on (ADR-948): a
+/// thousandth of the brightest patch's light. A light moved so little that no patch's light
+/// leaving it changes by as much relights nothing; one moved more is relit until what is left of
+/// its change is under it.
+pub const RELIGHT_SETTLED: f32 = 1e-3;
+
+/// The light the scene's `lights` give each of `relight`'s patches before shadows, as the
+/// shader's `relight_direct` gives it unshadowed (ADR-948): what the host compares from frame to
+/// frame to learn whether the lights moved enough to change the bounce.
+pub fn relight_direct_unshadowed(relight: &Relight, lights: &[Light]) -> Vec<[f32; 3]> {
+    relight
+        .patches
+        .iter()
+        .map(|patch| {
+            let normal = [patch[3], patch[4], patch[5]];
+            let point = [
+                patch[0] + normal[0] * 0.02,
+                patch[1] + normal[1] * 0.02,
+                patch[2] + normal[2] * 0.02,
+            ];
+            lights.iter().fold([0.0f32; 3], |lit, light| {
+                let (to_light, amount) = match light.kind {
+                    LightKind::Directional => (
+                        normalize([
+                            -light.direction[0],
+                            -light.direction[1],
+                            -light.direction[2],
+                        ]),
+                        1.0,
+                    ),
+                    LightKind::Point | LightKind::Spot => {
+                        let toward = subtract(light.position, point);
+                        let to_light = normalize(toward);
+                        let mut amount = distance_falloff(dot(toward, toward).sqrt(), light.range);
+                        if light.kind == LightKind::Spot {
+                            let axis = normalize(light.direction);
+                            amount *= cone_falloff(-dot(to_light, axis), light.cone);
+                        }
+                        (to_light, amount)
+                    }
+                };
+                let facing = dot(normal, to_light);
+                if facing <= 0.0 || amount <= 0.0 {
+                    return lit;
+                }
+                let weight = amount * facing;
+                [
+                    lit[0] + light.color[0] * weight,
+                    lit[1] + light.color[1] * weight,
+                    lit[2] + light.color[2] * weight,
+                ]
+            })
+        })
+        .collect()
+}
+
+/// How much the light leaving `relight`'s patches changes when the light falling on them goes
+/// from `before` to `after` (each from [`relight_direct_unshadowed`]), as a share of the
+/// brightest patch's light leaving it: the largest change of any patch's albedo times its light,
+/// over the largest of any patch's own light plus its albedo times its light (ADR-948).
+pub fn relight_change(relight: &Relight, before: &[[f32; 3]], after: &[[f32; 3]]) -> f32 {
+    let mut largest_change = 0.0f32;
+    let mut brightest = 0.0f32;
+    for ((patch, before), after) in relight.patches.iter().zip(before).zip(after) {
+        for channel in 0..3 {
+            let albedo = patch[6 + channel].clamp(0.0, RELIGHT_MOST_ALBEDO);
+            largest_change = largest_change.max(albedo * (after[channel] - before[channel]).abs());
+            brightest = brightest
+                .max(patch[9 + channel].max(0.0) + albedo * after[channel].max(before[channel]));
+        }
+    }
+    if brightest > 0.0 {
+        largest_change / brightest
+    } else {
+        0.0
+    }
+}
+
+/// What a probe grid is relit from on the card (`:probes :relight`, ADR-948): the room's surfaces
+/// cut into patches, and what each probe's rays, cast once by the game, saw of them. Each frame
+/// the card lights every patch by the scene's lights as the colour pass lights a surface (its
+/// cosine, falloff, cone and shadow map), adds the light it gives off of itself (the sky's on it,
+/// which the game worked out) and its albedo times what last frame's relit grid lights it with
+/// where it stands, and gathers that into each probe by its weights: one bounce more each frame,
+/// so every bounce of every light the patches give off (the series converges: each albedo is
+/// held under [`RELIGHT_MOST_ALBEDO`]), added to the grid the game baked of what the probes see
+/// of their own (the sky through an opening). The rooms do not move, so the rays do not change;
+/// the lights do (a key that follows her, a sun, a lamp).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relight {
+    /// Each patch's centre, unit normal, albedo, and the light it gives off of itself before any
+    /// bounce (linear light, albedo already in it: the sky's on it): twelve numbers.
+    pub patches: Arc<[[f32; 12]]>,
+    /// Probe `q`'s entries are `entries[offsets[q] .. offsets[q + 1]]`: one more than the grid's
+    /// probes.
+    pub offsets: Arc<[u32]>,
+    /// Each entry: the patch a probe's rays met, and the nine basis values times those rays'
+    /// share of the sphere (a probe inside a block may take its free neighbours' mean: the
+    /// weights are linear, so the game folds that in).
+    pub entries: Arc<[(u32, [f32; 9])]>,
 }
 
 impl Probes {
@@ -5713,6 +5828,40 @@ mod tests {
         assert!(!curved(5.0));
     }
 
+    // ADR-948: a room's key drifting a millimetre changes its patches' light by less than
+    // `RELIGHT_SETTLED`, so nothing is relit; moved 10 cm it changes it by more, and a relight
+    // follows. Patches: a wall 2 m off and a floor under the key, grey.
+    #[test]
+    fn a_key_moved_a_millimetre_relights_nothing_and_moved_ten_centimetres_relights() {
+        let relight = Relight {
+            patches: vec![
+                [2.0, 1.5, 0.0, -1.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0],
+            ]
+            .into(),
+            offsets: vec![0u32].into(),
+            entries: vec![].into(),
+        };
+        let key_at = |x: f32| vec![Light::point([x, 1.5, 0.0], [4.0, 4.0, 4.0], 0.0)];
+        let before = relight_direct_unshadowed(&relight, &key_at(0.0));
+        let millimetre = relight_change(
+            &relight,
+            &before,
+            &relight_direct_unshadowed(&relight, &key_at(0.001)),
+        );
+        let ten_centimetres = relight_change(
+            &relight,
+            &before,
+            &relight_direct_unshadowed(&relight, &key_at(0.1)),
+        );
+        assert!(
+            millimetre < RELIGHT_SETTLED && ten_centimetres > RELIGHT_SETTLED,
+            "a millimetre {millimetre}, ten centimetres {ten_centimetres}, settled under {RELIGHT_SETTLED}"
+        );
+        // the same lights: no change at all
+        assert_eq!(relight_change(&relight, &before, &before), 0.0);
+    }
+
     #[test]
     fn a_strand_lod_share_is_its_width_in_pixels_held_to_an_eighth_and_all() {
         // ADR-881: a camera at the origin looking down −z, its vertical scale 2 (a 53° field), the
@@ -7806,6 +7955,7 @@ mod tests {
             mix: 0.0,
             bias: 0.1,
             reach: Probes::default_reach([0.0; 3], [1.0; 3], counts),
+            relight: None,
         }
     }
 

@@ -1695,6 +1695,166 @@ fn cs_strand_lit(@builtin(global_invocation_id) id: vec3<u32>) {
 
 
 
+// ADR-948: a probe grid relit on the card each frame from rays the game cast once. The relight
+// group: `relight_data`, written when the game's patches or rays change: eight words of counts
+// (the patches, the probes, where the offsets and the entries start, whether a next grid follows),
+// then twelve numbers a patch (its centre, normal, albedo and the light it gives off of itself),
+// then one more offset than probes (each probe's first entry), then ten words an entry (its
+// surface_patch, its nine weights); `relight_scratch`, the relit grid's coefficients (nine a probe:
+// every patch's light gathered, kept from frame to frame, each frame's one bounce more) and then
+// each patch's light leaving it; `relight_out`, the game's grid copied in before the passes, the
+// relit grid added to it (and to the next grid's) by the last
+@group(1) @binding(20) var<storage, read> relight_data: array<u32>;
+@group(1) @binding(21) var<storage, read_write> relight_scratch: array<vec4<f32>>;
+@group(1) @binding(22) var<storage, read_write> relight_out: array<vec4<f32>>;
+
+fn relight_number(at: u32) -> f32 {
+    return bitcast<f32>(relight_data[at]);
+}
+
+fn relight_patch_vector(surface_patch: u32, part: u32) -> vec3<f32> {
+    let at = 8u + surface_patch * 12u + part * 3u;
+    return vec3<f32>(relight_number(at), relight_number(at + 1u), relight_number(at + 2u));
+}
+
+// the most of the light on it a patch gives off again (`mesh::RELIGHT_MOST_ALBEDO`): the
+// bounces fed back frame by frame converge whatever albedo the game hands in
+const RELIGHT_MOST_ALBEDO: f32 = 0.95;
+
+fn relight_albedo(surface_patch: u32) -> vec3<f32> {
+    return min(max(relight_patch_vector(surface_patch, 2u), vec3<f32>(0.0)), vec3<f32>(RELIGHT_MOST_ALBEDO));
+}
+
+// the light falling on a patch from the scene's lights, as `womanblend`'s bake and the colour
+// pass light a surface there: each light's colour times its arrival (falloff and cone) times the
+// cosine, and times its shadow map where it casts one (`cs_strand_lit`'s read)
+fn relight_direct(surface_patch: u32) -> vec3<f32> {
+    let centre = relight_patch_vector(surface_patch, 0u);
+    let normal = relight_patch_vector(surface_patch, 1u);
+    let point = centre + normal * 0.02;
+    let count = u32(scene.params.y);
+    var lit = vec3<f32>(0.0);
+    for (var slot = 0u; slot < count; slot = slot + 1u) {
+        let light = scene.lights[slot];
+        let arrival = light_arrival(light, point);
+        let facing = dot(normal, arrival.to_light);
+        if (facing <= 0.0 || arrival.amount <= 0.0) {
+            continue;
+        }
+        var seen = 1.0;
+        if (light.shadow.z > 0u) {
+            seen = shadow_sample(light_view(light, point), point + arrival.to_light * 0.01);
+        }
+        lit = lit + light.color.rgb * (arrival.amount * facing * seen);
+    }
+    return lit;
+}
+
+// one probe's coefficients gathered from the patches' light, `leaving_at` where that starts in
+// `relight_scratch`
+fn relight_gather(probe: u32, leaving_at: u32) -> array<vec4<f32>, 9> {
+    var sum: array<vec4<f32>, 9>;
+    let offsets = relight_data[2u];
+    let entries = relight_data[3u];
+    let first = relight_data[offsets + probe];
+    let last = relight_data[offsets + probe + 1u];
+    for (var entry = first; entry < last; entry = entry + 1u) {
+        let at = entries + entry * 10u;
+        let light = relight_scratch[leaving_at + relight_data[at]];
+        for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
+            sum[coefficient] = sum[coefficient] + light * relight_number(at + 1u + coefficient);
+        }
+    }
+    return sum;
+}
+
+// `ambient_here`'s lookup of the grid at a point, of the relit grid's coefficients (last frame's)
+fn relight_grid_at(world: vec3<f32>, normal: vec3<f32>) -> array<vec4<f32>, 9> {
+    var sum: array<vec4<f32>, 9>;
+    let point = world + normal * scene.probe_origin.w;
+    let counts = max(scene.probe_counts.xyz, vec3<u32>(1u));
+    let last = counts - vec3<u32>(1u);
+    let along = (point - scene.probe_origin.xyz) / scene.probe_spacing.xyz;
+    let base = min(vec3<u32>(max(floor(along), vec3<f32>(0.0))), last);
+    let fraction = clamp(along - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
+    var total = 0.0;
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let offset = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
+        let node = min(base + offset, last);
+        let shares = select(vec3<f32>(1.0) - fraction, fraction, offset == vec3<u32>(1u));
+        let trilinear = shares.x * shares.y * shares.z;
+        let toward = scene.probe_origin.xyz + vec3<f32>(node) * scene.probe_spacing.xyz - point;
+        let distance = length(toward);
+        var facing = 1.0;
+        if (distance > 1e-4) {
+            facing = dot(toward, normal) / distance;
+        }
+        let half_facing = (facing + 1.0) * 0.5;
+        let weight = trilinear * (half_facing * half_facing + 0.2);
+        if (weight <= 0.0) {
+            continue;
+        }
+        let start = (node.x + counts.x * (node.y + counts.y * node.z)) * 9u;
+        for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
+            sum[coefficient] = sum[coefficient] + weight * relight_scratch[start + coefficient];
+        }
+        total = total + weight;
+    }
+    for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
+        sum[coefficient] = sum[coefficient] / max(total, 1e-6);
+    }
+    return sum;
+}
+
+// 1: each patch's light leaving it: its own (the sky's on it), and its albedo times the scene's
+// lights' light on it and the relit grid's where it stands (last frame's: one bounce more than
+// it held), the irradiance over π (`sh_irradiance`)
+@compute @workgroup_size(64)
+fn cs_relight_leaving(@builtin(global_invocation_id) id: vec3<u32>) {
+    // (this frame's slice of the patches, from header word 5)
+    let surface_patch = relight_data[5u] + id.x;
+    if (surface_patch >= relight_data[0u]) {
+        return;
+    }
+    let normal = relight_patch_vector(surface_patch, 1u);
+    let bounced = sh_irradiance(relight_grid_at(relight_patch_vector(surface_patch, 0u), normal), normal);
+    let falling = relight_direct(surface_patch) + max(bounced, vec3<f32>(0.0));
+    let leaving = relight_patch_vector(surface_patch, 3u) + relight_albedo(surface_patch) * falling;
+    relight_scratch[relight_data[1u] * 9u + surface_patch] = vec4<f32>(leaving, 0.0);
+}
+
+// 2: the patches' light gathered by each probe: the relit grid, kept for the next frame
+@compute @workgroup_size(64)
+fn cs_relight_gather(@builtin(global_invocation_id) id: vec3<u32>) {
+    // (this frame's slice of the probes, from header word 6)
+    let probes = relight_data[1u];
+    let probe = relight_data[6u] + id.x;
+    if (probe >= probes) {
+        return;
+    }
+    let sum = relight_gather(probe, probes * 9u);
+    for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
+        relight_scratch[probe * 9u + coefficient] = sum[coefficient];
+    }
+}
+
+// 3: the relit grid added to the game's, and to its next grid's
+@compute @workgroup_size(64)
+fn cs_relight_add(@builtin(global_invocation_id) id: vec3<u32>) {
+    let probes = relight_data[1u];
+    if (id.x >= probes) {
+        return;
+    }
+    for (var coefficient = 0u; coefficient < 9u; coefficient = coefficient + 1u) {
+        let at = id.x * 9u + coefficient;
+        let relit = relight_scratch[at];
+        relight_out[at] = relight_out[at] + relit;
+        if (relight_data[4u] == 1u) {
+            relight_out[probes * 9u + at] = relight_out[probes * 9u + at] + relit;
+        }
+    }
+}
+
 // a pressed mesh's squeezed skin relaxed (ADR-822), from two buffers (the contact group may hold
 // only eight storage buffers): its indices (the point and vertex counts, each vertex's point, each
 // point's first vertex, each point's ring as `points + 1` offsets, then the rings) and its vec4s
