@@ -1,0 +1,47 @@
+;;; `project-check/project-require-closures` gives every file its transitive require closure:
+;;; the KI-17 reachability set `nest check` hands each file's check, and the set the check
+;;; cache stores and compares. Walked over a stack since 2026-12-12 (the frontier had been
+;;; copied at every step); this pins the answer the walk must keep giving — a chain, a
+;;; diamond reached twice, a cycle that must terminate, and a file outside any module.
+
+(defmodule check-require-closure-test (:use test) (:use suite-helpers))
+
+(purge-stale-temp "chkclo-")
+(def- *dir* (temp-dir "chkclo-"))
+(file/mkdir *dir*)
+
+(defn- module! (name uses)
+  (let (path (path/join *dir* (str name ".blsp")))
+    (file/spit path
+      (str "(defmodule "
+        name
+        (string/join (map uses (fn (used) (str " (:use " used ")"))) "")
+        ")\n"
+        "(defn "
+        name
+        "-value () 1)\n"))
+    path))
+
+(describe "a file's require closure is every module it reaches, its own included"
+  (test "a chain, a diamond and a cycle"
+    ;; top -> left, right; left -> base; right -> base; base -> leaf; leaf -> ring;
+    ;; ring -> leaf (a cycle). loner uses nothing.
+    (let (top (module! "chkclo-top" ["chkclo-left" "chkclo-right"])
+          left (module! "chkclo-left" ["chkclo-base"])
+          right (module! "chkclo-right" ["chkclo-base"])
+          base (module! "chkclo-base" ["chkclo-leaf"])
+          leaf (module! "chkclo-leaf" ["chkclo-ring"])
+          ring (module! "chkclo-ring" ["chkclo-leaf"])
+          loner (module! "chkclo-loner" [])
+          script (path/join *dir* "chkclo-script.blsp")
+          _ (file/spit script "(io/puts 1)\n")
+          closures (project-check/project-require-closures [top
+                                                             left right base leaf ring loner script])
+          names (fn (path) (vec (map (get closures path) ->string))))
+      (assert= ["chkclo-base" "chkclo-leaf" "chkclo-left" "chkclo-right" "chkclo-ring" "chkclo-top"]
+        (names top))
+      (assert= ["chkclo-base" "chkclo-leaf" "chkclo-left" "chkclo-ring"] (names left))
+      (assert= ["chkclo-leaf" "chkclo-ring"] (names leaf))
+      (assert= ["chkclo-leaf" "chkclo-ring"] (names ring))
+      (assert= ["chkclo-loner"] (names loner))
+      (assert= [] (names script)))))
