@@ -366,6 +366,55 @@ fn a_white_skin_sphere_in_a_white_furnace_comes_out_white() {
 }
 
 #[test]
+fn a_distant_draw_is_seen_round_the_eye_and_lights_and_hides_nothing_in_the_world() {
+    // ADR-943: the white sphere, lit by nothing, and a `:distant` unlit sphere a fifth its size
+    // whose model sets it between the camera and the white one. The GPU draws a distant draw about
+    // the eye, its translation unused, behind every solid; so must the tracer: the middle pixel
+    // shows the white sphere, dark, neither hidden nor lit by the distant one (before, the tracer
+    // placed it in the world, where it covered the middle and lit what was near it, as the café's
+    // sun card 1 m from its floor lit its floor); the corner, where the rays leave the world,
+    // shows the distant sphere's light, covered.
+    let glow = [0.3, 0.6, 0.9];
+    let white = Material {
+        specular: 0.0,
+        roughness: 1.0,
+        ..Material::default()
+    };
+    let mut scene = sphere_scene(16.0, white, Vec::new(), 0.0);
+    let distant = Material {
+        unlit: true,
+        distant: true,
+        color: [glow[0], glow[1], glow[2], 1.0],
+        ..Material::default()
+    };
+    scene.draws.push(Draw {
+        mesh: 1,
+        model: [
+            0.2, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, -1.5, 1.0,
+        ],
+        palette: None,
+        morphs: Vec::new(),
+        material: distant,
+        loose: None,
+    });
+    let picture = render_sphere(&scene, 16);
+    let middle = picture.light[8 * 16 + 8];
+    assert_eq!(picture.coverage[8 * 16 + 8], 1.0);
+    assert!(
+        middle.iter().all(|channel| *channel < 1e-3),
+        "the white sphere shows {middle:?}: the distant one hid it or lit it"
+    );
+    let corner = picture.light[0];
+    assert_eq!(picture.coverage[0], 1.0);
+    for (channel, wanted) in corner.iter().zip(glow) {
+        assert!(
+            (channel - wanted).abs() < 1e-3,
+            "the corner shows {corner:?}"
+        );
+    }
+}
+
+#[test]
 fn a_directional_light_lights_a_white_card_square_to_it_by_its_colour() {
     // ADR-786: no 1/π on the diffuse, so a white matte surface facing a directional light of
     // colour C shows C. The sphere's middle faces the camera (−z); the light travels +z.

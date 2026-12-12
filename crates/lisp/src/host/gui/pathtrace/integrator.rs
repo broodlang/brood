@@ -5,6 +5,7 @@
 //! where it leaves by its profile's probe (`subsurface.rs`) and the path goes on from there.
 //! Russian roulette after a few bounces keeps it unbiased and finite.
 
+use super::geometry::intersect_triangle;
 use super::material::{
     FibreBsdf, Sampled, Scattering, SurfaceBsdf, exit_bsdf, scatter, shadow_opacity,
 };
@@ -213,6 +214,47 @@ pub fn first_shading_normal(
     None
 }
 
+/// What a camera ray that has left the world shows of the `:distant` draws (ADR-856, ADR-943)
+/// along unit `direction`: each met by the direction alone, as if from its own middle (the GPU
+/// draws one about the eye, its translation unused), the last drawn over the rest (ADR-939), a
+/// blended one's light or the ones beneath it by its alpha as at any surface. None where none
+/// covers the direction: the environment's backdrop shows there.
+fn distant_seen(prepared: &Prepared, direction: Vector, random: &mut Random) -> Option<Vector> {
+    for layer in prepared.distant.iter().rev() {
+        let mut found = None;
+        let Some((distance, local)) =
+            layer
+                .hierarchy
+                .closest(Vector::ZERO, direction, f32::INFINITY, |local, bound| {
+                    let hit = intersect_triangle(
+                        Vector::ZERO,
+                        direction,
+                        &prepared.triangle_corners[(layer.first + local) as usize],
+                        0.0,
+                        bound,
+                    )?;
+                    found = Some((local, hit));
+                    Some(hit.distance)
+                })
+        else {
+            continue;
+        };
+        let Some((_, triangle_hit)) = found.filter(|(met, _)| *met == local) else {
+            continue;
+        };
+        let hit = Hit {
+            distance,
+            kind: HitKind::Triangle(layer.first + local, triangle_hit),
+        };
+        if let (_, Scattering::Emit(light)) =
+            scatter(prepared, &hit, Vector::ZERO, direction, random.pair())
+        {
+            return Some(light);
+        }
+    }
+    None
+}
+
 /// One sample's light along the ray from `origin` along unit `direction`, and whether it met
 /// a surface (the picture's coverage).
 pub fn trace(
@@ -244,12 +286,16 @@ pub fn trace(
             }
         }
         let Some(hit) = hit else {
-            // (a camera ray: the environment drawn where nothing is, ADR-893, covers its pixel)
-            if bounces == 0
-                && let Some(seen) = prepared.environment.backdrop(direction, random.pair())
-            {
-                radiance += throughput * seen;
-                covered = true;
+            // (a camera ray: the `:distant` draws, ADR-943, and under them the environment
+            // drawn where nothing is, ADR-893, cover its pixel)
+            if bounces == 0 {
+                if let Some(seen) = distant_seen(prepared, direction, random) {
+                    radiance += throughput * seen;
+                    covered = true;
+                } else if let Some(seen) = prepared.environment.backdrop(direction, random.pair()) {
+                    radiance += throughput * seen;
+                    covered = true;
+                }
             }
             if bounces > 0 {
                 let environment = prepared.environment.radiance(direction);

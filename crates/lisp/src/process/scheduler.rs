@@ -915,7 +915,8 @@ impl Process {
     /// Trim this process's heap as it parks — see [`Heap::trim_parked`]. Kept here rather
     /// than in `pool` so the `heap` field stays private to this module.
     fn trim_on_park(&mut self) {
-        self.heap.trim_parked();
+        let heap = &mut self.heap;
+        collecting_for(self.pid, || heap.trim_parked());
     }
 
     /// Would [`trim_on_park`](Self::trim_on_park) do anything? See [`Heap::park_trim_due`].
@@ -932,7 +933,8 @@ impl Process {
     /// Run that collection now, while the process has nothing to do. See
     /// [`Heap::collect_on_park`].
     fn collect_on_park(&mut self) {
-        self.heap.collect_on_park();
+        let heap = &mut self.heap;
+        collecting_for(self.pid, || heap.collect_on_park());
     }
 
     /// Stash a captured continuation back into the process before it parks or re-queues
@@ -1062,6 +1064,27 @@ pub(super) fn current_process() -> CurrentProcess {
 /// liveness (ADR-091 Stage 3c); a single thread-local borrow, no allocation.
 pub fn current_pid() -> Option<u64> {
     CURRENT.with(|c| c.borrow().as_ref().map(|ctx| ctx.pid))
+}
+
+thread_local! {
+    /// The process whose heap the scheduler is collecting as it parks (`trim_on_park`,
+    /// `collect_on_park`): no process runs on the worker then, so `current_pid` is `None`.
+    static COLLECTING_FOR: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The process whose heap is being collected: the running one, or the one the scheduler is
+/// collecting as it parks (ADR-727). For what a collection reports about itself (the GC trace,
+/// the system monitor's `:gc` event), which put a park's collection under no process before.
+pub fn collecting_pid() -> Option<u64> {
+    current_pid().or_else(|| COLLECTING_FOR.with(std::cell::Cell::get))
+}
+
+/// Run `collection` as the scheduler collecting `pid`'s heap at its park.
+fn collecting_for<T>(pid: u64, collection: impl FnOnce() -> T) -> T {
+    let before = COLLECTING_FOR.with(|cell| cell.replace(Some(pid)));
+    let answer = collection();
+    COLLECTING_FOR.with(|cell| cell.set(before));
+    answer
 }
 
 /// Run `f` on the current process's mailbox, without the registry lock — `None` on a
@@ -1574,5 +1597,25 @@ mod charge_tests {
             mailbox_sz < 4096,
             "Mailbox grew to {mailbox_sz} bytes; paid per live process"
         );
+    }
+}
+
+#[cfg(test)]
+mod collecting_pid_tests {
+    use super::*;
+
+    /// A collection the scheduler runs as a process parks reports that process: no process
+    /// runs on the worker then, and the GC trace and the system monitor's `:gc` event put it
+    /// under no process (`pid=0`) before, which read as another process's collections.
+    #[test]
+    fn a_park_collection_reports_the_parked_process() {
+        assert_eq!(collecting_pid(), None, "no process, no collection");
+        assert_eq!(collecting_for(7, collecting_pid), Some(7));
+        assert_eq!(
+            collecting_for(7, || collecting_for(9, collecting_pid)),
+            Some(9),
+            "the innermost"
+        );
+        assert_eq!(collecting_pid(), None, "and none after");
     }
 }

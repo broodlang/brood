@@ -23,6 +23,17 @@ pub struct Triangle {
     pub draw: u32,
 }
 
+/// A `:distant` draw (ADR-856) as the tracer sees it (ADR-943): its triangles, the run of
+/// [`Prepared::triangles`] from `first`, posed by its model's turn and scale alone (its
+/// translation unused, as the GPU's vertex stage places it about the eye), and a hierarchy of its
+/// own over them. It has no place in the world: no ray but a camera's that leaves the world meets
+/// it, and that one by its direction alone.
+#[derive(Debug)]
+pub struct DistantLayer {
+    pub first: u32,
+    pub hierarchy: Bvh,
+}
+
 /// What a strand's segment carries besides its shape.
 #[derive(Clone, Copy, Debug)]
 pub struct SegmentInfo {
@@ -218,7 +229,11 @@ pub struct Prepared<'t> {
     pub vertices: Vec<WorldVertex>,
     pub triangles: Vec<Triangle>,
     pub triangle_corners: Vec<[Vector; 3]>,
+    /// Over the world's triangles alone, the first of [`Prepared::triangles`]; the `:distant`
+    /// draws' follow them, each in a [`DistantLayer`].
     pub triangle_hierarchy: Bvh,
+    /// The `:distant` draws, in the order they are drawn (the last lies over the rest, ADR-939).
+    pub distant: Vec<DistantLayer>,
     pub segments: Vec<Segment>,
     pub segment_info: Vec<SegmentInfo>,
     pub segment_hierarchy: Bvh,
@@ -255,17 +270,38 @@ impl<'t> Prepared<'t> {
             height,
             lens: None,
         };
-        let posed = pose_in_world(scene, meshes);
+        // (the world's draws first, then the `:distant` ones, each kept in the order drawn: the
+        // world's hierarchy is built over the triangles before the first distant one)
+        let (distant_posed, world_posed): (Vec<_>, Vec<_>) =
+            pose_in_world(scene, meshes).into_iter().partition(|item| {
+                let material = &scene.draws[item.draw_index].material;
+                material.distant && !is_strands(material)
+            });
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
         let mut segments = Vec::new();
         let mut segment_info = Vec::new();
         let mut draws = Vec::new();
-        for item in posed {
+        let mut world_triangles = None;
+        let mut distant_runs = Vec::new();
+        for mut item in world_posed.into_iter().chain(distant_posed) {
             let draw = &scene.draws[item.draw_index];
             let material = &draw.material;
             let draw_slot = draws.len() as u32;
             let base = vertices.len() as u32;
+            if material.distant && !is_strands(material) {
+                world_triangles.get_or_insert(triangles.len());
+                // (placed about the eye by its turn and scale: its translation taken back off)
+                let moved = [draw.model[12], draw.model[13], draw.model[14]];
+                for vertex in &mut item.vertices {
+                    for axis in 0..3 {
+                        vertex.world[axis] -= moved[axis];
+                    }
+                }
+                let first = triangles.len() as u32;
+                let count = item.mesh.indices.len() / 3;
+                distant_runs.push((first, count));
+            }
             if is_strands(material) {
                 strand_segments(
                     &item.vertices,
@@ -326,9 +362,18 @@ impl<'t> Prepared<'t> {
             .collect();
         let opacity = scene.background[3].clamp(0.0, 1.0);
         let shown = |channel: usize| srgb_to_linear(scene.background[channel].clamp(0.0, 1.0));
+        let world_triangles = world_triangles.unwrap_or(triangles.len());
+        let distant = distant_runs
+            .into_iter()
+            .map(|(first, count): (u32, usize)| DistantLayer {
+                first,
+                hierarchy: Bvh::build(&triangle_bounds[first as usize..first as usize + count]),
+            })
+            .collect();
         let mut prepared = Prepared {
             camera,
-            triangle_hierarchy: Bvh::build(&triangle_bounds),
+            triangle_hierarchy: Bvh::build(&triangle_bounds[..world_triangles]),
+            distant,
             segment_hierarchy: Bvh::build(&segment_bounds),
             vertices,
             triangles,
