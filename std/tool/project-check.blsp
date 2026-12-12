@@ -63,15 +63,19 @@ project's module index (a file is parsed only when its size or mtime moved); the
 ;; names) over `module->deps` (module-name -> [direct-dep …]). Breadth-first; a module
 ;; absent from the graph is treated as a leaf.
 (defn- project-close-modules (seeds module->deps)
-  (letrec (go (fn (frontier seen)
-                (if (empty? frontier)
-                  seen
-                  (let (m (first frontier))
-                    (if (contains? seen m)
-                      (go (rest frontier) seen)
-                      (go (append (rest frontier) (or (%map-get module->deps m nil) []))
-                        (conj seen m)))))))
-    (go seeds #{})))
+  ;; A depth-first walk over a stack: pushing a module's requires costs their count. The
+  ;; frontier used to grow by `(append (rest frontier) deps)`, which copies the whole frontier
+  ;; at every step — 228 ms for bedit's 527 closures, most of a warm check's require-closures.
+  ;; The closure is a set, so the visiting order is not part of the answer.
+  (let (push (fn (stack modules) (fold (or modules []) stack (fn (acc m) (cons m acc)))))
+    (letrec (go (fn (stack seen)
+                  (if (empty? stack)
+                    seen
+                    (let (m (first stack))
+                      (if (contains? seen m)
+                        (go (rest stack) seen)
+                        (go (push (rest stack) (%map-get module->deps m nil)) (conj seen m)))))))
+      (go (push nil seeds) #{}))))
 
 ;; {file -> [reachable-module-name …]} : each file's transitive require-closure
 ;; (including its own module), built from the whole `files` universe. Passed to
@@ -633,7 +637,12 @@ against the fully-loaded state is also what a live image would see. Returns nil.
               #{}
               (fn (acc key-value)
                 (let (m (%map-get (second key-value) :module nil)) (if m (conj acc m) acc))))
-        listed (project-require-closures files)
+        ;; Only a listed file the project's closures do not cover has its header closure
+        ;; computed here (`nest check tools/x.blsp` names one outside the source paths): the
+        ;; project's own files already have theirs in `closures`, and computing every file's
+        ;; again was a second whole-project pass on every check.
+        listed (project-require-closures (seq/filter files
+                                           (fn (f) (nil? (%map-get closures f nil)))))
         ;; From the module index's `:refs` (the prefixes of a file's qualified references),
         ;; not a re-parse: parsing every file here was the check's peak memory — the garbage
         ;; of 18 MB of source parsed in the driver at once (large-project-scaling.md, item 4).

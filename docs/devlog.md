@@ -4645,3 +4645,14 @@ target. The finish lays the spread irradiance on each pixel's own colour. New GP
 `a_freckles_edge_on_skin_stays_sharp_with_subsurface_on_the_gpu`. Ran: build, fmt, womanblend's
 face stills before/after. Not run on the desktop: the GPU tests and the suites (the test
 machine, CI).
+
+### 2026-12-12 — a require closure is walked over a stack, and computed once per check
+
+`project-check/project-require-closures` walked each file's closure with `(append (rest
+frontier) deps)`, which copies the frontier at every step: 228 ms for bedit's 527 files (18 557
+closure members, 12 µs each). It now pushes a module's requires onto a stack (80 ms, the same
+closure for every file, compared against the old walk over all 527). `project-preload!` then
+computed every listed file's closure a second time. It now computes them only for a file the
+project's closures do not cover, one outside the source paths, so a plain `nest check` skips
+that second pass. Guard `tests/check_require_closure_test.blsp` covers a chain, a diamond, a
+cycle and a module-less script, and goes red with the transitive step removed.
