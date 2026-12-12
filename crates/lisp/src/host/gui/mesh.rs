@@ -2249,17 +2249,27 @@ pub struct Probes {
 /// The most patches a `:relight` holds (ADR-948).
 pub const MAX_RELIGHT_PATCHES: usize = 4096;
 
+/// The most of the light falling on it a relit patch gives off again, channel by channel
+/// (ADR-948): its albedo is held under it, so the bounces fed back frame by frame converge
+/// whatever the game hands in (a white room's light grows to its limit and stays there). The
+/// shader's `RELIGHT_MOST_ALBEDO`.
+pub const RELIGHT_MOST_ALBEDO: f32 = 0.95;
+
 /// What a probe grid is relit from on the card (`:probes :relight`, ADR-948): the room's surfaces
 /// cut into patches, and what each probe's rays, cast once by the game, saw of them. Each frame
 /// the card lights every patch by the scene's lights as the colour pass lights a surface (its
-/// cosine, falloff, cone and shadow map), gathers that into each probe by its weights, lights each
-/// patch again by those probes where it stands (the second bounce), and gathers again: the scene's
-/// lights' two bounces, added to the grid the game baked without them. The rooms do not move, so
-/// the rays do not change; the lights do (a key that follows her, a sun, a lamp).
+/// cosine, falloff, cone and shadow map), adds the light it gives off of itself (the sky's on it,
+/// which the game worked out) and its albedo times what last frame's relit grid lights it with
+/// where it stands, and gathers that into each probe by its weights: one bounce more each frame,
+/// so every bounce of every light the patches give off (the series converges: each albedo is
+/// held under [`RELIGHT_MOST_ALBEDO`]), added to the grid the game baked of what the probes see
+/// of their own (the sky through an opening). The rooms do not move, so the rays do not change;
+/// the lights do (a key that follows her, a sun, a lamp).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Relight {
-    /// Each patch's centre, unit normal and albedo (linear light): nine numbers.
-    pub patches: Arc<[[f32; 9]]>,
+    /// Each patch's centre, unit normal, albedo, and the light it gives off of itself before any
+    /// bounce (linear light, albedo already in it: the sky's on it): twelve numbers.
+    pub patches: Arc<[[f32; 12]]>,
     /// Probe `q`'s entries are `entries[offsets[q] .. offsets[q + 1]]`: one more than the grid's
     /// probes.
     pub offsets: Arc<[u32]>,
