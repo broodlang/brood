@@ -146,6 +146,8 @@ pub(super) struct GpuMesh {
     has_cover: bool,
     /// For a mesh that can be pressed: its part of its scene's ring (ADR-822, ADR-852).
     ring: Option<MeshRing>,
+    /// For a mesh that can be pressed and has a cage: its part of its scene's Delta Mush (ADR-951).
+    cage: Option<MeshCage>,
     /// Which upload of its handle this is: a scene ring composed from an earlier one is stale.
     serial: u64,
     /// For a garment's mesh: the vertex count of the skin its vertices pair with, when they do
@@ -374,6 +376,167 @@ pub(super) struct MeshRing {
     normals: Vec<[f32; 3]>,
 }
 
+/// What a pressed mesh with a cage brings to its scene's Delta Mush (ADR-951), built once at upload:
+/// each vertex's base-mesh parents and its strength, each base point's own vertex's rest place
+/// (a base point with none has none: the smoothing fills it from its neighbours), and the cage's
+/// edges, one for each edge point (two parents at ½): the base mesh's edges.
+pub(super) struct MeshCage {
+    parents: Vec<crate::host::gui::mesh::MushParents>,
+    strength: Vec<f32>,
+    /// (base point, its own vertex's rest place), a base point once.
+    own: Vec<(u32, [f32; 3])>,
+    edges: Vec<(u32, u32)>,
+}
+
+/// A mesh's cage (ADR-951), when it has one.
+fn mesh_cage(mesh: &Mesh) -> Option<MeshCage> {
+    if mesh.cage.is_empty() {
+        return None;
+    }
+    let mut own = std::collections::BTreeMap::new();
+    let mut edges = std::collections::BTreeSet::new();
+    for (vertex, parents) in mesh.cage.iter().enumerate() {
+        let [first, second, ..] = parents.points;
+        let [first_share, second_share, third_share, _] = parents.shares;
+        if first_share > 0.999 {
+            own.entry(first).or_insert(mesh.positions[vertex]);
+        } else if (first_share - 0.5).abs() < 1.0e-4
+            && (second_share - 0.5).abs() < 1.0e-4
+            && third_share == 0.0
+            && first != second
+        {
+            edges.insert((first.min(second), first.max(second)));
+        }
+    }
+    Some(MeshCage {
+        parents: mesh.cage.clone(),
+        strength: mesh.mush_strength.clone(),
+        own: own.into_iter().collect(),
+        edges: edges.into_iter().collect(),
+    })
+}
+
+/// One pressed draw's part in its scene's Delta Mush (ADR-951): its mesh's cage, where its vertices
+/// start in the scene's posed buffer, and its weld group (as its ring's: one skin's draws, her
+/// body's materials, share one cage; another woman's, under another palette, never).
+struct CageMember<'a> {
+    cage: &'a MeshCage,
+    posed_start: u32,
+    group: (u32, bool),
+}
+
+/// A scene's Delta Mush cage composed from its draws' (ADR-951), appended to its ring's two buffers
+/// (the contact group may hold no more): the index words (the cage's point count, its passes, where
+/// its vertices' words start counted from the cage's first, each point's neighbours as `points + 1`
+/// offsets, the neighbours; then five words a scene vertex: its four parents, `RING_NONE` first for
+/// a vertex not mushed, and its strength's bits) and the data floats (each point at rest, its rest
+/// place's mean and the mean of its square length smoothed as the frame's field is, a vec4; room for
+/// the frame's two halves of four vec4 a point; each scene vertex's four shares). `vertices` is the
+/// scene's pressed vertex count, `steps` the passes. With no members, the header alone (no points).
+fn compose_cage(members: &[CageMember], vertices: u32, steps: u32) -> (Vec<u32>, Vec<f32>, u32) {
+    let mut points: std::collections::HashMap<((u32, bool), u32), u32> =
+        std::collections::HashMap::new();
+    let mut global = |group: (u32, bool), point: u32, neighbours: &mut Vec<Vec<u32>>| {
+        let next = points.len() as u32;
+        let id = *points.entry((group, point)).or_insert(next);
+        if id as usize == neighbours.len() {
+            neighbours.push(Vec::new());
+        }
+        id
+    };
+    let mut neighbours: Vec<Vec<u32>> = Vec::new();
+    let mut rest: Vec<Option<[f32; 3]>> = Vec::new();
+    let mut parents = vec![[RING_NONE, 0, 0, 0]; vertices as usize];
+    let mut strengths = vec![0.0f32; vertices as usize];
+    let mut shares = vec![[0.0f32; 4]; vertices as usize];
+    for member in members {
+        let cage = member.cage;
+        for &(point, place) in &cage.own {
+            let id = global(member.group, point, &mut neighbours) as usize;
+            rest.resize(neighbours.len(), None);
+            rest[id].get_or_insert(place);
+        }
+        for &(first, second) in &cage.edges {
+            let first = global(member.group, first, &mut neighbours);
+            let second = global(member.group, second, &mut neighbours);
+            if !neighbours[first as usize].contains(&second) {
+                neighbours[first as usize].push(second);
+                neighbours[second as usize].push(first);
+            }
+        }
+        for (vertex, (parent, strength)) in cage.parents.iter().zip(&cage.strength).enumerate() {
+            let at = member.posed_start as usize + vertex;
+            if at >= parents.len() {
+                continue;
+            }
+            parents[at] = parent
+                .points
+                .map(|point| global(member.group, point, &mut neighbours));
+            shares[at] = parent.shares;
+            strengths[at] = *strength;
+        }
+        rest.resize(neighbours.len(), None);
+    }
+    let count = neighbours.len();
+    // (each point's rest field, `[u, |u|², weight]`, smoothed as the frame's is: ½ itself and ½ its
+    // neighbours' mean, `steps` times; a point with no vertex of its own starts at weight 0)
+    let mut field: Vec<[f64; 5]> = rest
+        .iter()
+        .map(|place| match place {
+            Some(place) => {
+                let [x, y, z] = place.map(f64::from);
+                [x, y, z, x * x + y * y + z * z, 1.0]
+            }
+            None => [0.0; 5],
+        })
+        .collect();
+    for _ in 0..steps {
+        field = (0..count)
+            .map(|point| {
+                let near = &neighbours[point];
+                if near.is_empty() {
+                    return field[point];
+                }
+                let mut mean = [0.0; 5];
+                for &other in near {
+                    for (slot, value) in mean.iter_mut().zip(field[other as usize]) {
+                        *slot += value / near.len() as f64;
+                    }
+                }
+                std::array::from_fn(|slot| 0.5 * field[point][slot] + 0.5 * mean[slot])
+            })
+            .collect();
+    }
+    let mut offsets = Vec::with_capacity(count + 1);
+    let mut ring = Vec::new();
+    for near in &neighbours {
+        offsets.push(ring.len() as u32);
+        ring.extend_from_slice(near);
+    }
+    offsets.push(ring.len() as u32);
+    let mut index = vec![count as u32, steps, 0];
+    index.extend_from_slice(&offsets);
+    index.extend_from_slice(&ring);
+    index[2] = index.len() as u32;
+    for (parent, strength) in parents.iter().zip(&strengths) {
+        index.extend_from_slice(parent);
+        index.push(strength.to_bits());
+    }
+    let mut data = Vec::with_capacity((count * 9 + vertices as usize) * 4);
+    for [x, y, z, square, weight] in field {
+        if weight > 1.0e-9 {
+            data.extend_from_slice(&[x, y, z, square].map(|value| (value / weight) as f32));
+        } else {
+            data.extend_from_slice(&[0.0; 4]);
+        }
+    }
+    data.resize(count * 9 * 4, 0.0);
+    for share in &shares {
+        data.extend_from_slice(share);
+    }
+    (index, data, count as u32)
+}
+
 /// A scene's ring on the device (ADR-852), composed from its pressed draws' mesh rings: one
 /// index buffer (the point count and the scene's pressed vertex count, then each pressed vertex's
 /// point by its place in the scene's posed buffer, `RING_NONE` for a draw without rings, each
@@ -384,10 +547,13 @@ pub(super) struct MeshRing {
 struct SceneRing {
     /// What it was composed from: each ringed pressed draw's mesh (handle and upload), first
     /// posed vertex and weld group; a frame whose pressed draws differ composes it again.
-    key: Vec<(u32, u64, u32, (u32, bool))>,
+    key: Vec<(u32, u64, u32, (u32, bool), u32)>,
     index: wgpu::Buffer,
     data: wgpu::Buffer,
     points: u32,
+    /// Its Delta Mush cage's points and passes (ADR-951): 0 points without one.
+    cage_points: u32,
+    mush_steps: u32,
 }
 
 /// A vertex of a draw with no rings, in the scene ring's weld table (the shader's `RING_NONE`).
@@ -543,6 +709,9 @@ fn refresh_scene_ring(
     slot: &mut Option<SceneRing>,
 ) {
     let mut members = Vec::new();
+    let mut cages = Vec::new();
+    // (a scene's cages smoothed alike, by the most passes any of its draws asks, ADR-951)
+    let mut steps = 0u32;
     let mut key = Vec::new();
     let mut vertices = 0u32;
     for draw in plan.iter().filter(|draw| draw.pressed) {
@@ -552,12 +721,28 @@ fn refresh_scene_ring(
         vertices = vertices.max(draw.posed_start + mesh.vertex_count);
         if let Some(ring) = &mesh.ring {
             let group = (draw.palette, draw.garment);
-            key.push((draw.mesh, mesh.serial, draw.posed_start, group));
+            // (its cage, when its material asks for Delta Mush, ADR-951)
+            let mushed = mesh.cage.as_ref().filter(|_| draw.mush > 0);
+            key.push((
+                draw.mesh,
+                mesh.serial,
+                draw.posed_start,
+                group,
+                mushed.map_or(0, |_| draw.mush),
+            ));
             members.push(RingMember {
                 ring,
                 posed_start: draw.posed_start,
                 group,
             });
+            if let Some(cage) = mushed {
+                cages.push(CageMember {
+                    cage,
+                    posed_start: draw.posed_start,
+                    group,
+                });
+                steps = steps.max(draw.mush);
+            }
         }
     }
     if members.is_empty() {
@@ -567,7 +752,11 @@ fn refresh_scene_ring(
     if slot.as_ref().is_some_and(|ring| ring.key == key) {
         return;
     }
-    let (index, data, points) = compose_ring(&members, vertices);
+    let (mut index, mut data, points) = compose_ring(&members, vertices);
+    // (then its Delta Mush cage, ADR-951: the shader finds it after the rings)
+    let (cage_index, cage_data, cage_points) = compose_cage(&cages, vertices, steps);
+    index.extend_from_slice(&cage_index);
+    data.extend_from_slice(&cage_data);
     let store = |label: &str, bytes: &[u8]| {
         let made = buffer(
             device,
@@ -584,6 +773,8 @@ fn refresh_scene_ring(
         index: store("scene ring index", &words),
         data: store("scene ring data", &floats_bytes(&data)),
         points,
+        cage_points,
+        mush_steps: if cage_points > 0 { steps } else { 0 },
     });
 }
 
@@ -1198,6 +1389,8 @@ pub(super) struct MeshGpu {
     contact_press_pipelines: [wgpu::ComputePipeline; 4],
     /// the press ring along the skin (ADR-849): spread out, back, mark, lift
     skin_ring_pipelines: [wgpu::ComputePipeline; 4],
+    /// Delta Mush over the skinned surface (ADR-951): clear, gather, even, odd, place.
+    contact_mush_pipelines: [wgpu::ComputePipeline; 5],
     no_ring: wgpu::Buffer,
     no_ring_work: wgpu::Buffer,
     no_posed: wgpu::Buffer,
@@ -2784,6 +2977,13 @@ impl MeshGpu {
             contact_pipeline("cs_press_smooth_back"),
             contact_pipeline("cs_press_scatter"),
         ];
+        let contact_mush_pipelines = [
+            contact_pipeline("cs_mush_clear"),
+            contact_pipeline("cs_mush_gather"),
+            contact_pipeline("cs_mush_even"),
+            contact_pipeline("cs_mush_odd"),
+            contact_pipeline("cs_mush_place"),
+        ];
         let skin_ring_pipelines = [
             contact_pipeline("cs_skin_ring_out"),
             contact_pipeline("cs_skin_ring_back"),
@@ -2811,6 +3011,7 @@ impl MeshGpu {
             contact_relax_pipelines,
             contact_press_pipelines,
             skin_ring_pipelines,
+            contact_mush_pipelines,
             no_posed,
             no_ring,
             no_ring_work,
@@ -3131,6 +3332,8 @@ impl MeshGpu {
         });
         // (and, for a mesh that can be pressed, what its squeezed skin is relaxed by, ADR-822)
         let ring = if has_softness { mesh_ring(mesh) } else { None };
+        // (and its base mesh's cage, for Delta Mush over its skinned surface, ADR-951)
+        let cage = if has_softness { mesh_cage(mesh) } else { None };
         self.meshes.insert(
             handle,
             GpuMesh {
@@ -3147,6 +3350,7 @@ impl MeshGpu {
                 has_softness,
                 has_cover,
                 ring,
+                cage,
                 serial: {
                     static UPLOADS: std::sync::atomic::AtomicU64 =
                         std::sync::atomic::AtomicU64::new(0);
@@ -4143,6 +4347,7 @@ impl MeshGpu {
                     garment: material.garment,
                     posed_start: deform[1],
                     palette: palette_start,
+                    mush: if pressed { material.mush } else { 0 },
                     strand_share,
                     strand_curved,
                     hair_bounds: if material.fibres && material.cast_shadow {
@@ -5176,7 +5381,7 @@ impl MeshGpu {
                 let [gather, mask, even, odd, scatter] = &self.contact_relax_pipelines;
                 let [press_gather, press_out, press_back, press_scatter] =
                     &self.contact_press_pipelines;
-                // (`BROOD_GUI_CONTACT_SKIP=relax,smooth,ring`: a diagnostic, those passes left out)
+                // (`BROOD_GUI_CONTACT_SKIP=relax,smooth,ring,mush`: a diagnostic, those passes left out)
                 let skipped = contact_skips();
                 // (first the kept strands' points, once a frame: nothing else here reads or
                 // writes their range, ADR-921)
@@ -5191,21 +5396,43 @@ impl MeshGpu {
                         pass.dispatch_workgroups(vertex_count.div_ceil(64), 1, 1);
                     }
                 }
-                let mut steps: Vec<(&wgpu::ComputePipeline, bool, bool)> =
-                    vec![(&self.contact_depth_pipeline, false, false)];
+                let mut steps: Vec<(&wgpu::ComputePipeline, Reach, bool)> =
+                    vec![(&self.contact_depth_pipeline, Reach::Vertices, false)];
+                // (then her skinned surface smoothed by Delta Mush over its cage, ADR-951: the
+                // cage's field cleared, gathered from each base point's own vertex, smoothed
+                // `:mush` passes between two halves, each vertex placed by its parents' fit;
+                // before the relax, which then works on the smoothed surface)
+                let mush_steps = target.ring.as_ref().map_or(0, |ring| ring.mush_steps);
+                if mush_steps > 0 && !skipped.mush {
+                    let [clear, gather, even, odd, place] = &self.contact_mush_pipelines;
+                    steps.push((clear, Reach::CagePoints, true));
+                    steps.push((gather, Reach::Vertices, true));
+                    for iteration in 0..mush_steps {
+                        steps.push((
+                            if iteration % 2 == 0 { even } else { odd },
+                            Reach::CagePoints,
+                            true,
+                        ));
+                    }
+                    steps.push((place, Reach::Vertices, true));
+                }
                 if !skipped.relax {
-                    steps.push((gather, true, true));
-                    steps.push((mask, true, true));
+                    steps.push((gather, Reach::Points, true));
+                    steps.push((mask, Reach::Points, true));
                 }
                 for iteration in 0..if skipped.relax { 0 } else { RELAX_ITERATIONS } {
-                    steps.push((if iteration % 2 == 0 { even } else { odd }, true, true));
+                    steps.push((
+                        if iteration % 2 == 0 { even } else { odd },
+                        Reach::Points,
+                        true,
+                    ));
                 }
                 if !skipped.relax {
-                    steps.push((scatter, false, true));
+                    steps.push((scatter, Reach::Vertices, true));
                 }
-                steps.push((&self.contact_deform_pipeline, false, false));
+                steps.push((&self.contact_deform_pipeline, Reach::Vertices, false));
                 if !skipped.smooth {
-                    steps.push((press_gather, true, true));
+                    steps.push((press_gather, Reach::Points, true));
                 }
                 for iteration in 0..if skipped.smooth {
                     0
@@ -5218,12 +5445,12 @@ impl MeshGpu {
                         } else {
                             press_back
                         },
-                        true,
+                        Reach::Points,
                         true,
                     ));
                 }
                 if !skipped.smooth {
-                    steps.push((press_scatter, false, true));
+                    steps.push((press_scatter, Reach::Vertices, true));
                 }
                 // (the press's ring along the skin, ADR-849: its distance spread, each point's ring
                 // marked, each vertex lifted)
@@ -5235,25 +5462,31 @@ impl MeshGpu {
                         } else {
                             ring_back
                         },
-                        true,
+                        Reach::Points,
                         true,
                     ));
                 }
                 if !skipped.ring {
-                    steps.push((ring_mark, true, true));
-                    steps.push((ring_lift, false, true));
+                    steps.push((ring_mark, Reach::Points, true));
+                    steps.push((ring_lift, Reach::Vertices, true));
                 }
                 // (a garment carried by its skin, every draw's own passes done, ADR-846)
-                steps.push((&self.garment_carry_pipeline, false, false));
-                steps.push((&self.garment_push_out_pipeline, false, false));
-                for (pipeline, by_point, needs_ring) in steps.iter() {
+                steps.push((&self.garment_carry_pipeline, Reach::Vertices, false));
+                steps.push((&self.garment_push_out_pipeline, Reach::Vertices, false));
+                for (pipeline, reach, needs_ring) in steps.iter() {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
                     pass.set_bind_group(2, &contact_morph_group, &[]);
                     // (a by-point step runs once over the scene's ring, bound through its first
                     // ringed draw: its points span the draws, ADR-852; a vertex step runs a draw)
-                    if *by_point {
-                        let points = target.ring.as_ref().map_or(0, |ring| ring.points);
+                    if *reach != Reach::Vertices {
+                        let points = target.ring.as_ref().map_or(0, |ring| {
+                            if *reach == Reach::CagePoints {
+                                ring.cage_points
+                            } else {
+                                ring.points
+                            }
+                        });
                         if let Some((at, _, _, group, _)) =
                             pressed.iter().find(|(_, _, ringed, _, _)| *ringed)
                             && points > 0
@@ -7091,6 +7324,15 @@ fn see_through_share(material: &crate::host::gui::mesh::Material) -> f32 {
     }
 }
 
+/// What a contact step runs over (ADR-852, ADR-951): each vertex of each pressed draw, each point of
+/// the scene's ring, or each point of its Delta Mush cage.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Vertices,
+    Points,
+    CagePoints,
+}
+
 /// One draw of a scene as the passes issue it.
 struct DrawPlan {
     /// Its `DrawU`'s slot in the frame's draw buffer.
@@ -7125,6 +7367,8 @@ struct DrawPlan {
     /// its place in the scene's ring and its weld group (ADR-852).
     posed_start: u32,
     palette: u32,
+    /// Its Delta Mush passes (`:mush`, ADR-951), 0 none: what its cage joins the scene's with.
+    mush: u32,
     /// The share of a `:fibres` draw's strands the camera's fibre passes draw (ADR-881: 1 unless
     /// `:strand-lod` finds them thin on screen), its leading triangles.
     strand_share: f32,
@@ -7319,9 +7563,11 @@ struct ContactSkips {
     relax: bool,
     smooth: bool,
     ring: bool,
+    /// Delta Mush over the skinned surface (ADR-951): its before and after on one build.
+    mush: bool,
 }
 
-/// `BROOD_GUI_CONTACT_SKIP=relax,smooth,ring` read once: which of the press's passes to leave out.
+/// `BROOD_GUI_CONTACT_SKIP=relax,smooth,ring,mush` read once: which of the press's passes to leave out.
 fn contact_skips() -> ContactSkips {
     static SKIPS: std::sync::OnceLock<ContactSkips> = std::sync::OnceLock::new();
     *SKIPS.get_or_init(|| {
@@ -7331,6 +7577,7 @@ fn contact_skips() -> ContactSkips {
             relax: names.contains(&"relax"),
             smooth: names.contains(&"smooth"),
             ring: names.contains(&"ring"),
+            mush: names.contains(&"mush"),
         }
     })
 }
@@ -7840,6 +8087,96 @@ mod scene_ring_tests {
         assert_eq!(data.len(), 4 * 7 * 4);
         // (point 0's ring is 1 and 2, its rest centroid (0.5, 0.5): the offset across the strip)
         assert!((data[3] - 1.0).abs() < 1e-6, "mean edge length {}", data[3]);
+    }
+
+    // ADR-951: a skin of two draws shares one cage (her body's materials); another palette's draw
+    // (another woman's) has a cage of its own; edges come from the edge points, rest from the base
+    // points' own vertices
+    #[test]
+    fn a_cage_welds_one_skins_draws_and_parts_two_bodies() {
+        use crate::host::gui::mesh::MushParents;
+        let base = |point: u32| MushParents {
+            points: [point, 0, 0, 0],
+            shares: [1.0, 0.0, 0.0, 0.0],
+        };
+        let edge = |first: u32, second: u32| MushParents {
+            points: [first, second, 0, 0],
+            shares: [0.5, 0.5, 0.0, 0.0],
+        };
+        // (a square of base points 0 1 2 3, its sides 0-1 1-2 2-3 3-0, over two draws)
+        let first = MeshCage {
+            parents: vec![base(0), base(1), edge(0, 1)],
+            strength: vec![1.0, 0.5, 0.75],
+            own: vec![(0, [0.0, 0.0, 0.0]), (1, [1.0, 0.0, 0.0])],
+            edges: vec![(0, 1)],
+        };
+        let second = MeshCage {
+            parents: vec![base(2), base(3), edge(1, 2), edge(2, 3), edge(3, 0)],
+            strength: vec![1.0; 5],
+            own: vec![(2, [1.0, 1.0, 0.0]), (3, [0.0, 1.0, 0.0])],
+            edges: vec![(1, 2), (2, 3), (0, 3)],
+        };
+        let other = MeshCage {
+            parents: vec![base(0)],
+            strength: vec![1.0],
+            own: vec![(0, [5.0, 0.0, 0.0])],
+            edges: vec![],
+        };
+        let members = [
+            CageMember {
+                cage: &first,
+                posed_start: 0,
+                group: (0, false),
+            },
+            CageMember {
+                cage: &second,
+                posed_start: 3,
+                group: (0, false),
+            },
+            CageMember {
+                cage: &other,
+                posed_start: 8,
+                group: (16, false),
+            },
+        ];
+        let (index, data, points) = compose_cage(&members, 10, 0);
+        assert_eq!(points, 5, "the square's 4 and the other body's 1");
+        assert_eq!(index[..2], [5, 0]);
+        let vertex_words = index[2] as usize;
+        let parents =
+            |vertex: usize| &index[vertex_words + vertex * 5..vertex_words + vertex * 5 + 4];
+        let point_of = |vertex: usize| parents(vertex)[0];
+        // (a base point is one point whichever draw it is in; the other body's base 0 is not hers)
+        assert_eq!(parents(2)[..2], [point_of(0), point_of(1)]);
+        assert_ne!(point_of(8), point_of(0));
+        // (each point's neighbours: the square's two sides at it, none for the lone point)
+        let neighbours = |point: u32| {
+            let at = 3 + point as usize;
+            let span = index[at] as usize..index[at + 1] as usize;
+            let mut near = index[3 + points as usize + 1..][span].to_vec();
+            near.sort_unstable();
+            near
+        };
+        let mut wanted = vec![point_of(1), point_of(4)];
+        wanted.sort_unstable();
+        assert_eq!(neighbours(point_of(0)), wanted);
+        assert!(neighbours(point_of(8)).is_empty());
+        // (a vertex of no mushed draw has none; each has its strength's bits after its parents)
+        assert_eq!(parents(9)[0], RING_NONE);
+        assert_eq!(f32::from_bits(index[vertex_words + 5 + 4]), 0.5);
+        // (the data: each point at rest, room for two halves of four vec4, each vertex's shares)
+        assert_eq!(data.len(), (5 * 9 + 10) * 4);
+        let rest = |point: u32| &data[point as usize * 4..point as usize * 4 + 4];
+        // (base point 2 is the second draw's first vertex, 3 in the scene)
+        assert_eq!(rest(point_of(3)), [1.0, 1.0, 0.0, 2.0]);
+        assert_eq!(rest(point_of(8)), [5.0, 0.0, 0.0, 25.0]);
+        assert_eq!(data[(5 * 9 + 2) * 4..(5 * 9 + 2) * 4 + 2], [0.5, 0.5]);
+        // (smoothed once: half each point, half its neighbours' mean, the rest moments alike)
+        let (index, data, _) = compose_cage(&members, 10, 1);
+        assert_eq!(index[1], 1);
+        let point = point_of(0) as usize;
+        // (point 0 at the origin, its neighbours at (1, 0) and (0, 1): its mean place (¼, ¼))
+        assert!((data[point * 4] - 0.25).abs() < 1e-6 && (data[point * 4 + 1] - 0.25).abs() < 1e-6);
     }
 }
 
