@@ -4712,3 +4712,25 @@ changed, edited, pinned and invalid sets (`[image] partial:`), and time `write-i
 
 Left: grouping globals into sections (~15 ms) and the KI-357 credits walk (~21 ms). Both are
 O(project) and want the kept modules' answers carried from the previous record (Finding 4).
+
+### 2026-12-12 — a module's contract sweep reads an owner index, not every declaration
+
+Under `nest test` and `nest run` (contracts armed), `provide` offers each module's declared names
+to the contract policy (`%contracts-sweep!`). It found them by collecting every declaration in
+both sig stores and keeping the ones spelled `module/name`, allocating each name's string, once
+per provided module: 25 ms of bedit's 280 ms one-file `nest test`, 37 ms of `nest run
+--check-boot`, and quadratic in a project's size (modules × declarations). The store's two
+writers (`set_declared_sig`, `env_undefine`) now keep an owner index beside it, and the frozen
+prelude store's is built once per runtime. `Heap::declared_sig_names_of` reads it: 25 → 17 ms
+and 37 → 19 ms. What is left is the shims themselves, proportional to the module's own
+declarations. Found by timing each step of a materialise from the prelude: the section load
+is ~95 ms of the one-file test, registrations and impls 4 ms, `provide` 26 ms.
+
+Guard `contract_sweep_index` (two tests, one with eight processes declaring at once) holds the
+index to the old walk after declarations, a re-declaration, a nested module, a root name, an
+alias and an undefine. It reds with the insert-side index update removed (both tests) and with
+the undefine-side one removed (one). The contract test files pass armed and unarmed.
+
+Also measured: JIT compilation is off a start's critical path. `BROOD_TIER=1` leaves the
+one-file test's wall time at 0.30 s and takes CPU from 0.43 to 0.28 s; the background
+compiler uses a spare core.

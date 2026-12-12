@@ -755,23 +755,12 @@ fn contract_forced_p(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
 /// `owner/…` — or, for `owner` None, the ROOT names (no slash), which is what the prelude
 /// declares. Reads both stores, so a prelude declaration and a runtime one answer alike.
 fn declared_names_of(heap: &Heap, owner: Option<&str>) -> Vec<Symbol> {
-    let prefix = owner.map(|m| format!("{m}/"));
-    heap.declared_sigs_everywhere()
+    heap.declared_sig_names_of(owner)
         .into_iter()
-        .map(|(name, _)| name)
+        // A `deftype` alias rides the same store under its own key; it has no binding to
+        // offer a contract.
         .filter(|name| {
-            let text = value::symbol_name(*name);
-            // A `deftype` alias rides the same store under its own key; it has no binding to
-            // offer a contract.
-            if text.starts_with(super::modules::TYPE_ALIAS_KEY_PREFIX) {
-                return false;
-            }
-            match &prefix {
-                Some(p) => text
-                    .strip_prefix(p.as_str())
-                    .is_some_and(|rest| !rest.contains('/')),
-                None => !text.contains('/'),
-            }
+            !value::symbol_name(*name).starts_with(super::modules::TYPE_ALIAS_KEY_PREFIX)
         })
         .collect()
 }

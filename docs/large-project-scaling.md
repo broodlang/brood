@@ -335,6 +335,9 @@ three — it is paid once — but at 300M lines an hour becomes five minutes on 
    2026-12-12.** ADR-419's dependency rule (every module prefix in a file's text, closed
    transitively) makes 263 of bedit's 312 modules reload 251+ modules when edited. Two designs,
    both below; neither is started.
+9. **A start costs what it can reach, not what it calls** (Finding 6) — **open, 2026-12-12.**
+   Every warm command in bedit costs ~290 ms against ~20 ms outside a project. The contract
+   sweep's quadratic walk is fixed (25 → 17 ms); the rest is materialising reachable modules.
 
 ## Finding 4 — after an edit, the project sets the cost, not the edit (2026-12-12)
 
@@ -470,6 +473,38 @@ reload. The requires graph already carries the interface edges (resolution goes 
 
 A is the bigger win and the smaller change. It is an owner decision because it changes what
 ADR-419's soundness argument rests on.
+
+## Finding 6 — a start costs what it can reach, not what it calls (2026-12-12)
+
+Warm, on the bedit copy with the `release-fast` `nest`: `nest eval '(+ 1 1)'`, a one-file
+`nest test tests/about_test.blsp` and `nest run --check-boot` each take ~0.29–0.31 s. Outside a
+project, `nest eval` takes 0.02 s. Timestamping the `BROOD_IMAGE_TRACE` lines shows the one-file
+test as a continuous stream of materialisations, 70 std modules and ~146 project modules (220
+project sections), with the test itself at the very end. `about` `(:use …)`s `keymaps`, and
+from there most of the project is reachable.
+
+Where the one-file test's time goes, by instrumenting the prelude's image branch (temporary):
+the section loads 95 ms (decode 21, rebuilding values from the decoded messages 47, define 5,
+over 20 000 entries and 11 MB), `provide` 26 ms, registrations and impls 4 ms. Of `provide`,
+25 ms was the contract sweep: under `nest test`/`nest run` each module's declared names are
+offered to the contract policy, and finding them walked every declaration in the runtime, once
+per module. That is fixed (an owner index, 25 → 17 ms; 37 → 19 ms for `--check-boot`, where it
+would have grown as modules × declarations). JIT compilation is not on the path: with
+`BROOD_TIER=1` the wall time is unchanged and CPU drops from 0.43 to 0.28 s.
+
+Levers, largest first:
+
+- **Materialise what is called, not what is reachable.** On an imaged start every module's
+  registrations already arrive in the root section, so materialising a module mostly defines
+  its bindings. If `(:use b)` resolved names against b's export list (the module index has it)
+  and left b's bindings behind autoload stubs (ADR-246), a start would pay for the functions it
+  calls. This changes when a `:use`d module's bindings appear, so it is a language decision.
+- **Decode straight into the heap.** A section entry is decoded into a `Message` tree and then
+  rebuilt from it (`build_shared`), cloning every string on the way. A fused decoder would save
+  the intermediate tree, worth an estimated 10–15% of section time, at the cost of a second
+  decoder to keep in step with the wire format.
+- **The contract shims themselves** (the 17 ms left of the sweep): installed per declared name
+  at `provide`; they could be installed at first call.
 
 ## Load- and check-path work removed, 2026-10-23 — NOT MEASURED
 

@@ -612,6 +612,15 @@ pub struct RuntimeCode {
     /// Bumped on every `declared_sigs` insert. What a per-process cache over the store
     /// (`Heap::type_alias_cache`, the contract's alias lookup) checks before trusting itself.
     pub(super) declared_sigs_version: AtomicU64,
+    /// `declared_sigs`' names grouped by the module that owns them (the spelling before the
+    /// last `/`; `""` for a root name), kept beside the store by its two writers
+    /// (`Heap::set_declared_sig`, `Heap::env_undefine`). What a module's contract sweep reads
+    /// (`Heap::declared_sig_names_of`): it used to walk every declaration in the runtime once
+    /// per provided module, quadratic in a project's size.
+    pub(super) declared_sig_owners: RwLock<HashMap<Box<str>, Vec<Symbol>>>,
+    /// The same grouping over the frozen prelude store, built on first use: that store never
+    /// changes after the freeze.
+    pub(super) prelude_sig_owners: std::sync::OnceLock<HashMap<Box<str>, Vec<Symbol>>>,
     /// Which modules each module `(:use …)`s, by namespace: recorded by `%refer` while the
     /// using module compiles. A bare type name in a `sig` resolves in its own module, then
     /// in these (`builtins::type_scope`); nothing else reads it.
@@ -921,6 +930,8 @@ impl Default for RuntimeCode {
             suspend_latches: Mutex::new(SuspendLatches::default()),
             declared_sigs: RwLock::new(SymbolMap::default()),
             declared_sigs_version: AtomicU64::new(0),
+            declared_sig_owners: RwLock::new(HashMap::new()),
+            prelude_sig_owners: std::sync::OnceLock::new(),
             module_uses: RwLock::new(SymbolMap::default()),
             type_scope_pending: RwLock::new(SymbolMap::default()),
             image_files: Mutex::new(HashMap::new()),
@@ -1077,6 +1088,8 @@ impl RuntimeCode {
             suspend_latches: Mutex::new(SuspendLatches::default()),
             declared_sigs: RwLock::new(SymbolMap::default()),
             declared_sigs_version: AtomicU64::new(0),
+            declared_sig_owners: RwLock::new(HashMap::new()),
+            prelude_sig_owners: std::sync::OnceLock::new(),
             module_uses: RwLock::new(SymbolMap::default()),
             type_scope_pending: RwLock::new(SymbolMap::default()),
             image_files: Mutex::new(HashMap::new()),
