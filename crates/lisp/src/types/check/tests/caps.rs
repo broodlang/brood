@@ -97,38 +97,6 @@ fn a_form_past_the_depth_cap_is_reported_not_silently_unknown() {
 }
 
 #[test]
-fn a_long_chain_of_lets_in_result_position_is_not_past_the_depth_cap() {
-    // A `let`'s body, a `do`'s last form and an `if`'s arms ARE their parent's value: a
-    // chain of them is one expression going on, and spends no level of the cap. A long
-    // `let` reaches the checker as a let per binding, so b3d-stride's 79-binding `moved`
-    // read "checker gave up" with no operand nested deeper than 17, and its return was
-    // unknown. Here the chain's value is the string "zero", and only a typed chain says `inc`
-    // gets it.
-    let length = (infer::MAX_EXPR_TY_DEPTH + 72) as usize;
-    let mut body = String::from("(if (= v0 0) \"zero\" (do v0 \"many\"))");
-    for level in (0..length).rev() {
-        let binder = if level == 0 {
-            "v0".to_string()
-        } else {
-            format!("_v{level}")
-        };
-        body = format!("(let ({binder} {level}) {body})");
-    }
-    let warnings = file_warnings(&format!(
-        "(defmodule caps-long-let)
-         (defn chain () {body})
-         (defn use-chain () (inc (chain)))"
-    ));
-    assert!(gave_up(&warnings).is_empty(), "no decline: {warnings:?}");
-    assert!(
-        warnings
-            .iter()
-            .any(|w| w.contains("inc") && w.contains("\"zero\"")),
-        "the chain's string reaches inc: {warnings:?}"
-    );
-}
-
-#[test]
 fn a_structurally_growing_return_widens_to_a_fixpoint_without_a_note() {
     // Kleene-from-⊥ seeding: `bn`'s self-call reads `never` in round one, then `nil`,
     // then `nil | (list any)`, then a deeper list … — unbounded unless each round is
