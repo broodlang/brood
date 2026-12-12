@@ -6600,8 +6600,10 @@ fn fs_fibre_front(fragment: VertexOut, @builtin(front_facing) front: bool) -> @l
 }
 
 // ADR-884: the fibres' front pass in a scene with `:temporal`: beside the colour sum, each
-// fragment's motion weighed as its colour is, and that weight (`temporal.rs` divides them out:
-// the motion of the hair a pixel shows, its nearer strands counting more)
+// fragment's motion weighed as its colour is, that weight, and its distance weighed the same
+// (`temporal.rs` divides them out: the motion and the distance of the hair a pixel shows, its
+// nearer strands counting more; the distance is what the history keeps where hair covers the
+// pixel, so the background it uncovers is not taken for having been there)
 struct FibreMoving {
     @location(0) color: vec4<f32>,
     @location(1) motion: vec4<f32>,
@@ -6611,7 +6613,7 @@ struct FibreMoving {
 fn fs_fibre_front_moving(fragment: VertexOut, @builtin(front_facing) front: bool) -> FibreMoving {
     let added = fibre_front(fragment, front);
     let moved = motion(fragment);
-    return FibreMoving(added, vec4<f32>(moved.xy * added.a, added.a, 0.0));
+    return FibreMoving(added, vec4<f32>(moved.xy * added.a, added.a, moved.w * added.a));
 }
 
 // `fs_fibre_front`'s work, for it and `fs_fibre_front_moving`
