@@ -60,6 +60,9 @@ pub(in crate::builtins) fn gui_face(heap: &Heap, face: Value) -> crate::host::gu
 /// Upper bound on a face's `:scale` (a `:scale 3` glyph already covers 9 cells; the
 /// cap keeps a stray huge value from blowing up framebuffer work + the glyph cache).
 const GUI_MAX_SCALE: u16 = 16;
+/// The most Delta Mush passes a material may ask for (`:mush`, ADR-951): each is one dispatch over
+/// the scene's cages, and ten on a base mesh smooth as forty on the mesh it is subdivided into.
+const MUSH_STEPS_MOST: u32 = 64;
 
 /// Read a window-id argument (the integer `gui-open` returned) for the windowed
 /// primitives. Negative ids clamp to 0 (no such window → a clean "not open" error).
@@ -2991,6 +2994,13 @@ fn scene_spec(
             matches!(get(material_map, "double-sided"), Some(Value::Bool(true)));
         // its skin pressed by the scene's `:contacts` (ADR-805)
         material.deform = matches!(get(material_map, "deform"), Some(Value::Bool(true)));
+        // and its skinned surface smoothed by Delta Mush over its mesh's cage, `:mush` passes (ADR-951)
+        material.mush = match get(material_map, "mush") {
+            Some(Value::Int(steps)) if material.deform => {
+                u32::try_from(steps.clamp(0, i64::from(MUSH_STEPS_MOST))).unwrap_or(0)
+            }
+            _ => 0,
+        };
         // a garment (ADR-839): with `:deform`, pushed out of the scene's garment contacts
         material.garment = matches!(get(material_map, "garment"), Some(Value::Bool(true)));
         // and the mesh's garment cover in force over her skin (ADR-839)
@@ -4918,6 +4928,24 @@ fn mesh_bytes(
     }
 }
 
+/// A mesh's `:mush-joints` (ADR-951) as f32 bytes, one a joint: given as a vector of numbers, the
+/// game's way, or as f32 bytes; empty without it.
+fn mush_joint_bytes(heap: &mut Heap, map: crate::core::value::MapId) -> Result<Vec<u8>, LispError> {
+    match heap.map_get(map, value::kw("mush-joints")) {
+        Some(Value::Vector(id)) => heap
+            .vector(id)
+            .to_vec()
+            .into_iter()
+            .map(|strength| {
+                num_to_f64(heap, "%gui-mesh :mush-joints", strength)
+                    .map(|value| (value as f32).to_le_bytes())
+            })
+            .collect::<Result<Vec<[u8; 4]>, LispError>>()
+            .map(|words| words.concat()),
+        _ => mesh_bytes(heap, map, "mush-joints"),
+    }
+}
+
 /// A sparse morph target's vertex list under `key` as u32 bytes, whatever width the spec says
 /// it holds them at (`type_key`: `:u8`, `:u16` or `:u32`, the default), as a glTF sparse
 /// accessor's indices come: a loader hands them on as the file has them and they are widened
@@ -5039,6 +5067,10 @@ fn mesh_of_spec(
             Some(Value::Int(count)) if count >= 0 => Some(count as u32),
             _ => None,
         },
+        // (its base mesh's cage and each joint's Delta Mush strength, ADR-951)
+        cage_parents: mesh_bytes(heap, map, "cage-parents")?,
+        cage_shares: mesh_bytes(heap, map, "cage-shares")?,
+        mush_joints: mush_joint_bytes(heap, map)?,
     };
     if let Some(Value::Vector(morphs)) = heap.map_get(map, value::kw("morphs")) {
         let targets = heap.vector(morphs).to_vec();
