@@ -100,3 +100,22 @@ What the first runs found: a test asserted `/tmp` where macOS's `pwd` says `/pri
 clipboard — by design, so the reading tests run `:isolated`; and, from bedit's smoke job on
 Windows, `os/cmd` there killed only its child, leaving a grandchild running and holding the
 pipes — the Job Object of ADR-592.
+
+## A test never bars on speed (the runners are shared)
+
+The suite runs on shared CI runners, whose speed swings with their neighbours' work: a copy
+measured 13x faster than the general path on a desktop measured 2.93x on a runner, and the 3x
+bar `wasm_fast_lists` held failed an unrelated branch (2026-12-12). So a test asserts what a
+thing DOES, never how fast it does it:
+
+- **"The fast path is taken"** is checked where the path is chosen (a flag, a shape, a counter
+  the code keeps), not by timing it against the slow path. A speed claim is a bench's
+  (`docs/benchmarking.md`), or a time printed beside the test's answers.
+- **"It returns at once"** (does not queue, does not wait on itself) is checked against the
+  wait it would do if wrong: the time-out's own note or panic, or a bar that is a large fraction
+  of that time-out. Never a bar of tens of milliseconds: a runner can stall a thread that long,
+  and a global lock another test holds on purpose (`monitor.rs`'s in-flight tests) can too.
+- **A liveness bound** (it finished, it did not diverge) is fine, set far above any honest run:
+  seconds against milliseconds.
+- **A ratio of two runs in one test** (`monitor_scaling`'s 8x, `tree_walker_frames`' 10x plus
+  2 s) checks an order of growth, not a speed, and stays, with its margin stated in the message.

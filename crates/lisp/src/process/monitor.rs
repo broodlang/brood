@@ -703,12 +703,13 @@ mod in_flight_tests {
     }
 
     #[test]
-    fn demonitor_of_a_registered_monitor_returns_at_once_and_forgets_it() {
+    fn demonitor_of_a_registered_monitor_forgets_it() {
+        // (no time bar: demonitor is one take of `MONITORS`, a lock the test beside this
+        // holds 40 ms on purpose while both run in parallel, so a 50 ms bar here measured
+        // that test and a shared runner's scheduling, never demonitor)
         let (watcher, target, mref) = (u64::MAX - 53, u64::MAX - 54, u64::MAX - 55);
         test_insert_local(target, watcher, mref);
-        let started = std::time::Instant::now();
         demonitor_for(watcher, mref);
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
         assert!(
             crate::core::sync::lock(&MONITORS)
                 .take_target(target)
