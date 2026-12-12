@@ -4596,3 +4596,11 @@ lifted outright, which won no row and was not kept).
 Guard: `tests/jit_staged_head_spill_test.blsp` (two arms native, answers before and after
 tiering, six workers), red with the fix removed in both contract modes. Ran: `make test`
 2786/2786, the guard both ways, `make check-desktop`, `make ab --floor` twice.
+2026-12-12. **The path tracer sees a distant draw round the eye, never in the world (ADR-943).**
+The tracer placed a `:distant` draw where its model's translation put it, so womanblend's café
+had its sun's card, 2.6 cm across and as bright as the sun, 1 m from its floor inside the room. It
+lit a pool there where the sun cannot reach (the café against the trace: 225 to 0 in that pool).
+Distant draws now keep their own hierarchies, posed by turn and scale. Only a camera ray that
+leaves the world meets them, by its direction. New test
+`a_distant_draw_is_seen_round_the_eye_and_lights_and_hides_nothing_in_the_world`. Ran: build,
+fmt, the test binary compiled. Not run on the desktop: the test itself and the suites (CI).

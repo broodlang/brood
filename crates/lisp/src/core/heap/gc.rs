@@ -122,7 +122,7 @@ impl Heap {
                 eprintln!(
                     "[gc] collect: {}us in all pid={}",
                     ns / 1000,
-                    crate::process::current_pid().unwrap_or(0)
+                    crate::process::collecting_pid().unwrap_or(0)
                 );
             }
             // System-monitor GC event (the observability event stream). Emitted
@@ -131,7 +131,7 @@ impl Heap {
             // subscriber's own collections are excluded inside emit_gc (its
             // event traffic would otherwise re-trigger itself forever).
             if crate::process::sysmon::armed()
-                && let Some(pid) = crate::process::current_pid()
+                && let Some(pid) = crate::process::collecting_pid()
             {
                 crate::process::sysmon::emit_gc(
                     pid,
@@ -565,7 +565,7 @@ impl Heap {
                 us(t_positions, t_install),
                 t_install.elapsed().as_micros(),
                 if handed { "reclaimer" } else { "inline" },
-                crate::process::current_pid().unwrap_or(0),
+                crate::process::collecting_pid().unwrap_or(0),
             );
         }
     }
