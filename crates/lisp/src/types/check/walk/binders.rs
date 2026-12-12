@@ -1748,6 +1748,14 @@ fn collect_let_lambda_sites(
                     // Each binder in scope for what follows it, so a site under
                     // `(let ([line from to] (nth rows k)) (row-op k line from to))` types
                     // its arguments — the same sequential binding `expr_ty`'s `let` does.
+                    // A `fn` binder here is bound to its literal's own arrow, never to one
+                    // derived from ITS callers: the scope `check_let` types every site in
+                    // binds them so too. Deriving it here walked its reach, deriving each
+                    // `fn` binder there in turn, so a nest of lets was derived once per
+                    // helper above it: 2^depth along a chain of local helpers calling local
+                    // helpers (b3d-stride's 79-binding `moved` did not finish in ten
+                    // minutes). Its name is bound first, as `let_rhs_ty` does, so a
+                    // self-call reads the local, not a global of the same spelling.
                     let mut inner = scope.clone();
                     let mut j = 0;
                     while j < binds.len() {
@@ -1755,7 +1763,12 @@ fn collect_let_lambda_sites(
                         {
                             return false;
                         }
-                        let rhs_ty = let_rhs_ty(heap, &binds, j, &items, &inner);
+                        let rhs_ty = match binds[j] {
+                            Value::Sym(binder) if fn_form_items(heap, binds[j + 1]).is_some() => {
+                                expr_ty(heap, binds[j + 1], &inner.clone().bind(binder, None))
+                            }
+                            _ => expr_ty(heap, binds[j + 1], &inner),
+                        };
                         match binds[j] {
                             Value::Sym(b) => inner = inner.bind(b, rhs_ty),
                             pat => {
