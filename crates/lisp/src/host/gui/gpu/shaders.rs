@@ -4118,6 +4118,27 @@ fn ltc_across(normal: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
 
 // the emitter a shaped light is the shape of (`facing.w`, one past its light's index), or the
 // emitter count when none
+// whether a plain surface at `world` takes nothing of `emitter`'s light (ADR-945): the whole shape
+// (within the sphere that holds it) behind the plane of both its normals, or the point behind a
+// disc's or a rectangle's face, which light one way only (`emitter_polygon` is empty there)
+fn shape_turned_away(emitter: Emitter, world: vec3<f32>, diffuse_normal: vec3<f32>, normal: vec3<f32>) -> bool {
+    let shape = u32(emitter.centre.w);
+    let toward = emitter.centre.xyz - world;
+    if ((shape == 1u || shape == 2u) && dot(-toward, emitter.facing.xyz) <= 0.0) {
+        return true;
+    }
+    var reach = emitter.right.w;
+    if (shape == 1u) {
+        reach = reach * DISC_RADIUS_SCALE;
+    } else if (shape == 2u) {
+        reach = length(vec2<f32>(emitter.right.w, emitter.radiance.w));
+    } else if (shape != 3u) {
+        return false;
+    }
+    return dot(diffuse_normal, toward) + reach * length(diffuse_normal) <= 0.0
+        && dot(normal, toward) + reach * length(normal) <= 0.0;
+}
+
 fn shaped_emitter(slot: u32) -> u32 {
     let count = u32(scene.picture.z);
     for (var index = 0u; index < count; index = index + 1u) {
@@ -5450,7 +5471,17 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             && !fibre_draw() && under_cornea.w == 0.0 && !scatters && !has_sheen();
         let turned_away = light.shadow.w == 0u && plain
             && dot(diffuse_normal, arrival.to_light) <= 0.0 && dot(normal, arrival.to_light) <= 0.0;
-        if ((arriving <= 0.0 || turned_away) && shown == 0u) {
+        // (ADR-945: and a shaped light the same, by its shape: all of it behind the plane of both
+        // normals, or this point behind its face; its shape's integral and its highlight are nothing
+        // there, though its centre's way alone could not say so)
+        var shape_away = false;
+        if (light.shadow.w != 0u && light.shadow.x != 0u && plain) {
+            let index = shaped_emitter(slot);
+            if (index < u32(scene.picture.z)) {
+                shape_away = shape_turned_away(scene.emitters[index], world, diffuse_normal, normal);
+            }
+        }
+        if ((arriving <= 0.0 || turned_away || shape_away) && shown == 0u) {
             if (light.shadow.z > 0u) {
                 shadowed = shadowed + 1u;
             }
@@ -5481,6 +5512,12 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 // hair shades hair by how much of it the light crossed, not in or out
                 seen = hair_shadow(light, world, turn) * hair_through;
             } else {
+                // (ADR-945: the map first: where it hides the light whole from a plain surface every
+                // term below is times nothing, so neither the march nor the shape's integral is made)
+                let visible = shadow_visibility(light, world, surface_normal, arrival.to_light, turn);
+                if (visible <= 0.0 && plain && shown == 0u) {
+                    continue;
+                }
                 // (and the shadow of what is too near and small for its map, ADR-818)
                 // (never on skin: light travels millimetres under it, so its own creases never show
                 // shadows this sharp: on her neck and collarbones they drew hard dark lines)
@@ -5491,7 +5528,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 } else if (marched_on_skin) {
                     contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);
                 }
-                seen = shadow_visibility(light, world, surface_normal, arrival.to_light, turn) * contact * hair_through;
+                seen = visible * contact * hair_through;
             }
         } else if (surface_kind() == 0u) {
             // skin under an unshadowed light: only what the casters' view holds (ADR-837)
