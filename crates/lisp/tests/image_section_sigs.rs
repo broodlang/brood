@@ -127,3 +127,62 @@ fn the_unnamed_root_section_still_takes_every_sig() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+/// The bytes just before an image's 8-byte footer pointer: the tail of its std signature
+/// index (v7), which is written last and holds thousands of entries, so these lie inside it.
+fn signature_index_tail(path: &str) -> Vec<u8> {
+    let bytes = std::fs::read(path).expect("reading the image back");
+    let end = bytes.len() - 8;
+    bytes[end - 4096..end].to_vec()
+}
+
+#[test]
+fn a_write_that_copies_a_section_keeps_the_signature_index_it_copied_from() {
+    // The partial rebuild (ADR-419) writes the image again with its unchanged sections copied,
+    // and takes the std signature index from the image it copies from instead of scanning
+    // every baked-in module again. The index must come out as a fresh scan writes it: a
+    // shorter or empty one leaves the checker without std's signatures, which no error
+    // reports (the failure mode of the test above).
+    let path = tmp_image("copied");
+    let mut w = Interp::new();
+    w.eval_str(&format!(
+        r#"
+        (defn zz-copy-kept (a) a)
+        (%image-write "{path}" [["kept" ['zz-copy-kept]]] "copy-fp")
+        "#
+    ))
+    .expect("writing the first image, its index scanned fresh");
+    let scanned = signature_index_tail(&path);
+    assert!(
+        scanned.iter().any(|byte| *byte != 0),
+        "the freshly scanned signature index is empty — the comparison below would be vacuous"
+    );
+    w.eval_str(&format!(
+        r#"
+        (defn zz-copy-reloaded (a) a)
+        (let (idx (%image-index "{path}" "copy-fp")
+              kept (get idx "kept"))
+          (%image-write "{path}"
+            [["reloaded" ['zz-copy-reloaded]] ["kept" [:copy (first kept) (second kept)]]]
+            "copy-fp"))
+        "#
+    ))
+    .expect("writing the image again with one section copied");
+    assert_eq!(
+        signature_index_tail(&path),
+        scanned,
+        "a write that copied a section wrote a different signature index than a fresh scan"
+    );
+    let mut r = Interp::new();
+    let restored = r
+        .eval_str(&format!(
+            r#"
+            (let (idx (%image-index "{path}" "copy-fp") sec (get idx "kept"))
+              (%image-load-section "{path}" (first sec) (second sec))
+              (zz-copy-kept 7))
+            "#
+        ))
+        .expect("loading the copied section");
+    assert_eq!(r.print(restored), "7", "the copied section did not restore");
+    let _ = std::fs::remove_file(&path);
+}

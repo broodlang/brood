@@ -167,6 +167,15 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    `registrations-by-module`; kept modules could come from the previous record), the
    whole-project lints, and the 7.8 MB text manifest. A resident checker is the O(changed)
    endgame.
+9a. **DECISION WANTED — an edit reloads the project, not the edit** (2026-12-12,
+   `docs/large-project-scaling.md` Finding 5, queue item 8). Under ADR-419's dependency rule
+   (every module prefix in a file's text, transitively) an edit to 263 of bedit's 312 modules
+   reloads 251 or more of them; a comment edit to `codefold` cost 1.25 s of a 2.5 s check.
+   Design A (count what a load reads: interface edges for resolution, macros and types, value
+   edges for load-time calls) would bring the mean from ~260 modules to ≤14. A read-only audit
+   says sections carry no compiled state, so it is feasible. It changes ADR-419's soundness
+   argument, which is why it waits for the owner. Design B (early cutoff) needs reproducible
+   sections first.
 
 **b3d** (`~/src/broodlang/b3d`; no tracker of its own, so listed here)
 

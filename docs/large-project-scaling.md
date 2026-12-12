@@ -331,6 +331,10 @@ three — it is paid once — but at 300M lines an hour becomes five minutes on 
    were made cheaper the same day: the fingerprint batch, the closure walk, the listing memo.
    Still open, in order: the preload of every module, the image rewrite's whole-heap walks,
    the whole-project lints and the text manifest. Beyond those, a resident checker.
+8. **An edit reloads the project, not the edit** (Finding 5) — **open, needs a decision,
+   2026-12-12.** ADR-419's dependency rule (every module prefix in a file's text, closed
+   transitively) makes 263 of bedit's 312 modules reload 251+ modules when edited. Two designs,
+   both below; neither is started.
 
 ## Finding 4 — after an edit, the project sets the cost, not the edit (2026-12-12)
 
@@ -396,6 +400,76 @@ The long-term answer to all of these is the same: **a resident process**. An LSP
 or an attached image already holds the loaded heap, so an edit needs only the reload of the
 edited module (hot reload, ADR-013) and a re-check of its dependents. That is O(changed) by
 construction, and no per-invocation cache can match it at 100 000 files.
+
+## Finding 5 — an edit reloads the project, not the edit (2026-12-12)
+
+Measured on a scratch copy of bedit (312 modules) with the `release-fast` `nest`. A `nest
+check` after a comment edit to `src/codefold.blsp` took 2.5 s, and 1.25 s of that was
+`ensure-loaded`: `Rebuilt bedit: 305 modules from source in 878ms (+396ms image)`. `codefold`
+has four direct dependents (`modes`, `languages/core`, `languages/lisps`, `languages/brood`), and
+those are mentioned by nearly everything, so the reverse closure is 305. Across all 312 modules:
+
+| edges counted | edit reloads 1 | 2–10 | 11–100 | 101–250 | 251+ | mean |
+|---|---|---|---|---|---|---|
+| ADR-419 (mentions + requires + load-time requires) | 41 | 8 | 0 | 0 | 263 | ~260 |
+| requires + load-time requires only | 159 | 101 | 34 | 18 | 0 | 14 |
+
+So the partial rebuild is, for most edits, a whole rebuild. At the startup target (16 300
+modules) that would be seconds of reload per edit, for every command run after it. The
+`BROOD_IMAGE_TRACE` line `[image] partial: N changed file(s) …, edited …, pinned N, invalid N`
+(added the same day) shows the set for any edit.
+
+The mention that pulls `codefold` in is real code, not a comment: `modes` binds keys to the
+QUOTED symbols `'codefold/cmd-hs-…`, which are resolved at a keypress. Late binding means that
+load read nothing of `codefold`. Most mentions are like this, or calls inside function bodies.
+Dropping comments from the scan would be sound but gains little here.
+
+**Design A — count what a load reads, not what its text names.** Record, per module, the
+globals read while its top-level forms run (evaluation at any call depth, macro expansions),
+and close over those instead of mentions. The requires-only row above is an upper bound of
+what that graph reaches (a requires edge already over-counts a load-time read), so the typical
+edit's reload falls by ~20×. What must be audited first: whether a restored section's
+COMPILED code bakes in anything from another module (an inlined callee, a known arity or a
+constant) that is not re-validated once that module reloads in a fresh process. Within one
+process the epochs handle a rebind; across an image they may not. A miss here is a stale value
+nothing reports, which is why ADR-419 read the text wide. Also: reads through
+`reflect/bound-value` or `symbol` on a string would need the same recording.
+
+**Design B — early cutoff.** Reload in dependency waves, compare each reloaded module's new
+section with its old one, and stop propagating where they are equal. Sound without new
+recording, but sections are not reproducible today. Reloading 305 modules from unchanged
+source left 13 of 310 sections byte-identical. 105 more differed only in gensym numbering
+(`text__11473` against `text__11550`, from a process-wide counter). The other 192 differ in map
+and set order (symbol interning order) and in compiled code. B therefore needs a canonical
+section encoding first: renumbered gensyms, sorted maps, and reproducible compilation. That
+is worth having anyway (reproducible images), but it is the larger job.
+
+**What a section freezes from other modules (audit, 2026-12-12, read only).** No compiled
+state: a closure is encoded as its body forms (`ClosureMsg`, `process/message.rs`), rebuilt as
+a plain closure on load (`boot/image.rs` `load_section_entries`), and every chunk, call IC,
+leaf-inline and JIT arm is rebuilt per process and validated there. So late-bound runtime calls
+are safe to restore. What the restored AST does freeze, with nothing re-validating it on
+restore:
+
+- **macro expansions** (`macros/resolve.rs`), which may name another module's private helpers;
+- **name resolution**: bare names were rewritten to `b/foo` against B's exports and the
+  `(:use …)` imports, and the ambiguity and privacy checks ran then (`resolve.rs`); likewise the
+  type names in sigs (`builtins/type_scope.rs`) and whether a fold/range rewrite fired
+  (`macros.rs`, `namespace_rebinds_rewrite_names`);
+- **values a load captured** by calling into B: a top-level `(def h {:k b/f})` carries B's old
+  closure as data, and registry entries the load wrote ride the root section until their
+  writer is invalidated.
+
+So Design A has two kinds of edge. An **interface** edge (A resolved names against B, expanded
+B's macros, scoped B's types) needs a reload only when B's interface moved: its exported
+names, privacy, macros and deftypes. A **value** edge (A's load called or read B) needs one
+whenever B reloaded. A body-only edit to B, the common case, would then reload B and only the
+modules whose load called into it. B's interface is cheap to compare before and after its
+reload. The requires graph already carries the interface edges (resolution goes through
+`:use`); the value edges need recording at load.
+
+A is the bigger win and the smaller change. It is an owner decision because it changes what
+ADR-419's soundness argument rests on.
 
 ## Load- and check-path work removed, 2026-10-23 — NOT MEASURED
 
