@@ -17,6 +17,9 @@ use std::collections::HashMap;
 /// How many of the commonest keys, names and lengths a census line lists.
 const LISTED: usize = 12;
 
+/// How many of a map node's keys its shape names.
+const SHAPE_KEYS: usize = 6;
+
 /// Whether `BROOD_GC_CENSUS` is set (to anything but empty or `0`): read once.
 pub(super) fn census_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -53,10 +56,15 @@ pub(super) fn tenured(old: &Slabs, before: &OldLengths) -> String {
     let fresh = |len: usize, from: usize| len.saturating_sub(from);
     let maps = old.maps.get(before.maps..).unwrap_or(&[]);
     let mut keys: HashMap<String, usize> = HashMap::new();
+    let mut shapes: HashMap<String, usize> = HashMap::new();
     for node in maps {
-        for (key, _) in &node.data {
-            *keys.entry(key_name(key)).or_default() += 1;
+        let mut node_keys: Vec<String> = node.data.iter().map(|(key, _)| key_name(key)).collect();
+        for key in &node_keys {
+            *keys.entry(key.clone()).or_default() += 1;
         }
+        node_keys.sort();
+        node_keys.dedup();
+        *shapes.entry(shape_of(&node_keys)).or_default() += 1;
     }
     let mut names: HashMap<String, usize> = HashMap::new();
     for closure in old.closures.get(before.closures..).unwrap_or(&[]) {
@@ -73,7 +81,7 @@ pub(super) fn tenured(old: &Slabs, before: &OldLengths) -> String {
             .or_default() += 1;
     }
     format!(
-        "pairs={} vectors={} maps={} strings={} closures={} envs={} | keys {} | fns {} | vector lengths {}",
+        "pairs={} vectors={} maps={} strings={} closures={} envs={} | keys {} | shapes {} | fns {} | vector lengths {}",
         fresh(old.pairs.len(), before.pairs),
         fresh(old.vectors.len(), before.vectors),
         maps.len(),
@@ -81,9 +89,26 @@ pub(super) fn tenured(old: &Slabs, before: &OldLengths) -> String {
         fresh(old.closures.len(), before.closures),
         fresh(old.envs.len(), before.envs),
         commonest(keys),
+        commonest(shapes),
         commonest(names),
         commonest(lengths),
     )
+}
+
+/// A map node's keys as one name, `{:a :b …}`: the first `SHAPE_KEYS` of them sorted, and how
+/// many more. A small map is one node, so its shape is the map's.
+fn shape_of(sorted_keys: &[String]) -> String {
+    let shown: Vec<&str> = sorted_keys
+        .iter()
+        .take(SHAPE_KEYS)
+        .map(String::as_str)
+        .collect();
+    let more = sorted_keys.len().saturating_sub(SHAPE_KEYS);
+    if more > 0 {
+        format!("{{{} +{more}}}", shown.join(" "))
+    } else {
+        format!("{{{}}}", shown.join(" "))
+    }
 }
 
 /// A map key as the census names it: a keyword or symbol by its name, anything else by its kind.
@@ -128,5 +153,12 @@ mod tests {
             .collect();
         assert_eq!(commonest(counts), "c 5, a 2, b 2");
         assert_eq!(commonest(HashMap::new()), "-");
+    }
+
+    #[test]
+    fn a_shape_names_its_first_keys_and_how_many_more() {
+        let keys: Vec<String> = (0..8).map(|index| format!(":k{index}")).collect();
+        assert_eq!(shape_of(&keys[..2]), "{:k0 :k1}");
+        assert_eq!(shape_of(&keys), "{:k0 :k1 :k2 :k3 :k4 :k5 +2}");
     }
 }
