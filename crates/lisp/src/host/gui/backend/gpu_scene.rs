@@ -102,6 +102,7 @@ fn scene() -> Scene {
         contact_garments: Vec::new(),
         contact_onlys: Vec::new(),
         contact_withins: Vec::new(),
+        contact_owners: Vec::new(),
         draws: vec![Draw {
             loose: None,
             mesh: 1,
@@ -1728,7 +1729,9 @@ fn a_scene_is_timed_on_the_gpu_a_few_frames_late() {
 
 /// ADR-805: a soft slab facing the camera with a ball pressed 5 cm into it. Its skin is laid onto
 /// the ball (a bowl, facing into it) and rises in a ring round it; the same slab unpressed (no
-/// contacts, or not `:deform`) is drawn as before.
+/// contacts, or not `:deform`) is drawn as before. ADR-949: the ball owned by a body (`:palette 0`)
+/// dents the slab drawn on that palette and leaves the slab drawn on another (a second woman, her
+/// joints numbered as the first's) as unpressed, pixel for pixel.
 #[test]
 fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
     use crate::host::gui::mesh::Contact;
@@ -1812,6 +1815,25 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
     // unpressed slab
     let mut half = pressed.clone();
     half.contact_withins = vec![[1.0, 0.0, 0.0, 0.0]];
+    // ADR-949: two bodies' palettes (each one still joint), the ball the first's; the slab drawn
+    // on the first's palette, then on the second's, beside the second's slab unpressed
+    let on_palette = |scene: &Scene, palette: usize, owned: bool| {
+        let mut scene = scene.clone();
+        let still: Arc<[f32]> = Arc::from(
+            &[
+                1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ][..],
+        );
+        scene.palettes = vec![still.clone(), still];
+        scene.draws[0].palette = Some(palette);
+        if owned {
+            scene.contact_owners = vec![Some(0)];
+        }
+        scene
+    };
+    let owned_mine = on_palette(&pressed, 0, true);
+    let owned_other = on_palette(&pressed, 1, true);
+    let plain_other = on_palette(&plain, 1, false);
     let difference = |a: &[u8], b: &[u8]| -> u64 {
         a.chunks(3)
             .zip(b.chunks(3))
@@ -1828,7 +1850,15 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
         let info = adapter.get_info();
         let name = format!("{} ({:?})", info.name, info.backend);
         let mut frames = Vec::new();
-        for scene in [&pressed, &plain, &not_deformed, &half] {
+        for scene in [
+            &pressed,
+            &plain,
+            &not_deformed,
+            &half,
+            &owned_mine,
+            &owned_other,
+            &plain_other,
+        ] {
             let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
                 continue;
             };
@@ -1839,7 +1869,7 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
                 .expect("an offscreen frame is never skipped");
             frames.push(gpu.read_pixels());
         }
-        if frames.len() < 4 {
+        if frames.len() < 7 {
             continue;
         }
         let dent = difference(&frames[0], &frames[1]);
@@ -1850,14 +1880,25 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
             .filter(|at| frames[3][at * 3].abs_diff(frames[1][at * 3]) > 4)
             .count();
         let near_dent = difference(&frames[3], &frames[1]);
+        // its owner's slab dented as the ball dents it, another body's left as unpressed
+        let owner_dent = difference(&frames[4], &frames[1]);
+        let other_apart = difference(&frames[5], &frames[6]);
         eprintln!(
             "{name}: dent {dent}, unpressed apart {unchanged}; within: far side {left_apart} \
-             pixels apart, near side dent {near_dent}"
+             pixels apart, near side dent {near_dent}; owned: its body's dent {owner_dent}, \
+             another body's apart {other_apart}"
         );
-        if dent < 500 || unchanged > 0 || left_apart >= 20 || near_dent <= 100 {
+        if dent < 500
+            || unchanged > 0
+            || left_apart >= 20
+            || near_dent <= 100
+            || owner_dent < 500
+            || other_apart > 0
+        {
             failures.push(format!(
                 "{name}: dent {dent}, unpressed apart {unchanged}; within: far side \
-                 {left_apart} pixels apart, near side dent {near_dent}"
+                 {left_apart} pixels apart, near side dent {near_dent}; owned: its body's dent \
+                 {owner_dent}, another body's apart {other_apart}"
             ));
         }
     }

@@ -3673,6 +3673,9 @@ fn scene_spec(
     let mut contact_withins = Vec::new();
     // and whether each is a garment's (`:garment true`, ADR-839): it pushes garments out of her skin
     let mut contact_garments = Vec::new();
+    // and the body each belongs to (`:palette n`, ADR-949): it presses that palette's draws' skin
+    // alone; none: every draw's
+    let mut contact_owners = Vec::new();
     if let Some(given) = get(map, "contacts") {
         let Value::Vector(list) = given else {
             return Err(":contacts is a vector of contact maps".into());
@@ -3713,6 +3716,14 @@ fn scene_spec(
             }
             contact_onlys.push(only);
             contact_garments.push(matches!(get(contact, "garment"), Some(Value::Bool(true))));
+            contact_owners.push(match get(contact, "palette") {
+                None | Some(Value::Nil) => None,
+                Some(Value::Int(palette)) if palette >= 0 => Some(palette as usize),
+                Some(_) => return Err(
+                    "a contact's :palette is the index of the palette whose skin alone it presses"
+                        .into(),
+                ),
+            });
             contact_withins.push(match numbers(get(contact, "within"), 6) {
                 None => [0.0; 4],
                 Some(within) => {
@@ -3803,6 +3814,7 @@ fn scene_spec(
         contact_skips,
         contact_onlys,
         contact_withins,
+        contact_owners,
         contact_garments,
     }))
 }
