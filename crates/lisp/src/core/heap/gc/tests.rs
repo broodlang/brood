@@ -1484,3 +1484,144 @@ fn steady_work_is_still_compacted_once_grown_past_the_measured_load() {
         "the major kept the dropped rounds"
     );
 }
+
+/// One frame of a game, for the frame cadence's tests (ADR-944): `garbage` pairs that die in the
+/// frame, and a state list of `state` pairs that lives two frames (rooted in the heap's roots,
+/// slot 0 the frame before's, slot 1 this one's), with a safepoint collection whenever the
+/// nursery is due mid-frame. Then the frame's end: `proc/frame-end` for a framed process, else a
+/// collection at every frame's end, as ADR-727's park collect ran in womanblend's game.
+fn frame_of_a_game(h: &mut Heap, framed: bool, garbage: usize, state: usize) {
+    let mut list = Value::nil();
+    for index in 0..garbage {
+        let _ = h.alloc_pair(Value::int(index as i64), Value::nil());
+        if index % 256 == 0 && h.gc_due() {
+            h.roots.push(list);
+            h.collect(&mut [], &mut []);
+            list = h.root_at(h.roots.len() - 1);
+            h.roots.truncate(h.roots.len() - 1);
+        }
+        if index < state {
+            list = h.alloc_pair(Value::int(index as i64), list);
+        }
+    }
+    // the frame before's state dies; this frame's lives on into the next
+    let this_one = list;
+    let before = h.root_at(1);
+    h.set_root_at(0, before);
+    h.set_root_at(1, this_one);
+    if framed {
+        h.frame_end();
+    } else {
+        h.collect(&mut [], &mut []);
+    }
+}
+
+fn a_game_heap() -> Heap {
+    let mut h = Heap::new();
+    h.gc_enabled = true;
+    // womanblend's game process: the 64 K floor shared among 7 processes, the byte floor ample
+    h.gc_threshold = 9_362;
+    h.nursery_budget_left = u32::MAX;
+    h.roots.push(Value::nil());
+    h.roots.push(Value::nil());
+    h
+}
+
+/// A game's state lives two frames. Collected at every frame's end it lives through two
+/// minors and is tenured; a framed process (ADR-944) collects at most every other frame end,
+/// so the same frames tenure none of it.
+#[test]
+fn a_framed_process_tenures_none_of_its_frames_state() {
+    let tenured_over = |framed: bool| {
+        let mut h = a_game_heap();
+        for _ in 0..10 {
+            frame_of_a_game(&mut h, framed, 20_000, 400);
+        }
+        let old_before = h.old_live_count();
+        let runs_before = h.gc_runs;
+        for _ in 0..40 {
+            frame_of_a_game(&mut h, framed, 20_000, 400);
+        }
+        (h.old_live_count() - old_before, h.gc_runs - runs_before)
+    };
+    let (tenured, minors) = tenured_over(false);
+    assert!(
+        tenured >= 400 && minors >= 40,
+        "collected at every frame's end, a frame's state is tenured: {tenured} in {minors} minors"
+    );
+    let (tenured, minors) = tenured_over(true);
+    assert!(
+        minors >= 10,
+        "a framed process still collects: {minors} minors in 40 frames"
+    );
+    assert_eq!(tenured, 0, "a framed process tenures none of it");
+}
+
+/// A framed process's minors fall at its frames' ends, a few frames apart, and none inside a
+/// frame while its frames stay the size they were.
+#[test]
+fn a_framed_process_collects_between_frames_every_few_frames() {
+    let mut h = a_game_heap();
+    for _ in 0..10 {
+        frame_of_a_game(&mut h, true, 20_000, 400);
+    }
+    let runs_before = h.gc_runs;
+    let mut inside = 0;
+    for _ in 0..30 {
+        let runs = h.gc_runs;
+        let mut list = Value::nil();
+        for index in 0..20_000 {
+            let _ = h.alloc_pair(Value::int(index), Value::nil());
+            if index < 400 {
+                list = h.alloc_pair(Value::int(index), list);
+            }
+        }
+        if h.gc_due() {
+            inside += 1;
+        }
+        assert_eq!(h.gc_runs, runs, "nothing collects inside a frame here");
+        let before = h.root_at(1);
+        h.set_root_at(0, before);
+        h.set_root_at(1, list);
+        h.frame_end();
+    }
+    let minors = h.gc_runs - runs_before;
+    assert_eq!(inside, 0, "the nursery never came due inside a frame");
+    assert!(
+        (8..=15).contains(&minors),
+        "a minor every two or three frames, not one a frame: {minors} in 30"
+    );
+}
+
+/// A burst frame (a load) overruns the nursery and collects inside the frame as an ordinary
+/// process does; the frames after it have room for it.
+#[test]
+fn a_framed_process_grows_its_room_after_a_burst() {
+    let mut h = a_game_heap();
+    for _ in 0..10 {
+        frame_of_a_game(&mut h, true, 20_000, 400);
+    }
+    let runs_before = h.gc_runs;
+    frame_of_a_game(&mut h, true, 150_000, 400);
+    assert!(h.gc_runs > runs_before, "the burst collected");
+    assert!(
+        h.gc_threshold >= 3 * 150_000,
+        "the room is three of the burst's frames now: {}",
+        h.gc_threshold
+    );
+}
+
+/// A framed process's parks inside a frame neither collect nor trim: its frames' ends do
+/// (ADR-944). ADR-727's park collect is unchanged for every other process
+/// (`park_collect_fires_near_the_trigger_and_not_twice`).
+#[test]
+fn a_framed_process_does_not_collect_at_its_parks() {
+    let mut h = a_game_heap();
+    h.frame_end();
+    h.gc_threshold = 1000;
+    while h.local_live_count() < 999 {
+        let _ = h.alloc_pair(Value::int(1), Value::int(2));
+    }
+    assert!(!h.park_collect_due(), "near its trigger, but framed");
+    assert!(!h.park_trim_due(), "nor a trim");
+}

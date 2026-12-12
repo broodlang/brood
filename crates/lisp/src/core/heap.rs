@@ -555,6 +555,10 @@ pub(crate) struct HeapExtras {
     /// young. Zero after a tenure-everything minor and at start.
     pub(crate) aged_marks: gc::AgedMarks,
 
+    /// The frame cadence of a process that names its frames (`proc/frame-end`, ADR-944):
+    /// its nursery sized to its frames, its minors at a frame's end. `None` for every other.
+    pub(crate) frame: Option<gc::FrameCadence>,
+
     /// Per-process heap limit (bytes) — set by
     /// this process on itself via `(proc/flag :max-heap n)`, `None` = unlimited
     /// (the default; the ADR-043 global soft/hard cap is separate). Checked

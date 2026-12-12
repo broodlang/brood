@@ -4,6 +4,8 @@
 use super::*;
 
 mod accounting;
+mod frames;
+pub(crate) use frames::FrameCadence;
 mod flush;
 mod reclaim;
 mod roots;
@@ -208,6 +210,8 @@ impl Heap {
         let old_mark = self.old_opt().map_or_default(buffer_mark);
         let old_before = self.old_live_count();
         let mode = if tenure { Minor::Age } else { Minor::Flip };
+        // (a framed process carries what its frame made so far past the minor, ADR-944)
+        self.frame_before_minor();
         self.minor_collect_as(mode, extra_roots, extra_envs);
         let tenured = self.old_live_count().saturating_sub(old_before);
         // The old generation's buffer bytes, kept in the extras: only a collection touches
@@ -287,6 +291,8 @@ impl Heap {
             }
         }
         self.extras_mut().old_buffer_bytes = old_bytes;
+        // a framed process's triggers, sized to its frames over what this kept (ADR-944)
+        self.frame_after_minor();
     }
 
     /// Live objects in the **old generation** (`Σ old.slab.len()`). Old is

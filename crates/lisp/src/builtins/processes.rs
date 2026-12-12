@@ -79,6 +79,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "Whether a PRIORITY-lane message (`proc/send-priority`: whatever a window delivers as input — keys, clicks, pointer motion, scroll steps) is queued in pid's mailbox — the calling process's when pid is omitted — without taking it. O(1), and false for a pid that is not a live local process. It counts what is queued, so a key repeat taken back before it was read (`proc/take-priority` drops it) still counts until then: the answer errs towards stopping. What a UI loop asks between slices of long background work, so a key that arrived stops the work at the next slice instead of waiting it out (ADR-490's input-first rule, inside a turn).\n\n    (do (proc/send-priority (self) :key) [(proc/priority-pending?) (proc/take-priority) (proc/priority-pending?)])   ;=> [true [:key] false]",
         priority_pending);
     primitives.def(
+        "proc/frame-end",
+        Arity::exact(0),
+        Sig::nullary(bool_ty.clone()),
+        &[],
+        "Say that a frame's work is done: what the calling process made for it is about to die. Call it once a frame, after the draw (b2d's loop does). The process's nursery is then sized to a few frames of what it makes, and its minor collection runs here, between frames, when the next frame would overrun the nursery: a frame's state then meets at most one minor and dies young instead of being tenured (ADR-944). Answers whether it collected. A process that stops calling it is an ordinary one again a quarter of a second later; one that never calls it is unchanged.\n\n    (boolean? (proc/frame-end))   ;=> true",
+        frame_end);
+    primitives.def(
         "proc/receive-lane",
         Arity::exact(1),
         Sig::new(vec![int.union(nil_ty.clone())], vec_ty.union(nil_ty)),
@@ -479,6 +486,11 @@ pub(super) fn take_priority(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResul
 
 /// `(proc/priority-pending? [pid])` — whether a priority-lane message waits in pid's mailbox
 /// (the caller's by default); false for a pid that is not a live local process.
+/// `(proc/frame-end)`: a frame's work is done (ADR-944, `Heap::frame_end`).
+pub(super) fn frame_end(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    Ok(Value::boolean(heap.frame_end()))
+}
+
 pub(super) fn priority_pending(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let id = match args.first() {
         None => crate::process::self_pid(),

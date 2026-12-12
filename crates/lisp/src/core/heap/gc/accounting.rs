@@ -148,6 +148,11 @@ impl Heap {
     /// absolute threshold fails in both directions (`PARK_TRIM_GROWTH_SLOTS`). Asked on its
     /// own by the park, which runs the trim itself outside the mailbox lock.
     pub fn park_trim_due(&self) -> bool {
+        // (a framed process collects at its frames' ends, not at the parks inside a frame:
+        // waiting on its workers is not the end of its work, ADR-944)
+        if self.framed().is_some() {
+            return false;
+        }
         park_trim_due(park_trim_probe(&self.local), self.park_trim_mark)
     }
 
@@ -160,7 +165,7 @@ impl Heap {
     /// trigger (the threshold is `growth × live`), so this cannot fire twice in a row.
     pub fn park_collect_due(&self) -> bool {
         let fraction = park_collect_fraction();
-        if !self.gc_enabled || fraction >= 1.0 {
+        if !self.gc_enabled || fraction >= 1.0 || self.framed().is_some() {
             return false;
         }
         let objects_near = self.local_live_count() as f64 >= self.gc_threshold as f64 * fraction;
