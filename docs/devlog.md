@@ -4604,3 +4604,11 @@ Distant draws now keep their own hierarchies, posed by turn and scale. Only a ca
 leaves the world meets them, by its direction. New test
 `a_distant_draw_is_seen_round_the_eye_and_lights_and_hides_nothing_in_the_world`. Ran: build,
 fmt, the test binary compiled. Not run on the desktop: the test itself and the suites (CI).
+
+2026-12-12. **A skin's light is spread under it, its pigment is not (ADR-946).** `:subsurface`
+spread albedo times irradiance, so a freckle's or a lip line's pigment went soft and red at its
+edges. The colour pass now writes the irradiance alone, and the skin's colour in a fourth
+target. The finish lays the spread irradiance on each pixel's own colour. New GPU test
+`a_freckles_edge_on_skin_stays_sharp_with_subsurface_on_the_gpu`. Ran: build, fmt, womanblend's
+face stills before/after. Not run on the desktop: the GPU tests and the suites (the test
+machine, CI).
