@@ -1735,6 +1735,11 @@ fn a_scene_is_timed_on_the_gpu_a_few_frames_late() {
 /// joints numbered as the first's) as unpressed, pixel for pixel.
 #[test]
 fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
+    // (it draws pressed skin, and a frame that does serves whatever read-back is asked for that
+    // draw (ADR-841, ADR-847, ADR-848): it takes its turn even if it asks for none)
+    let _turn = READBACK_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use crate::host::gui::mesh::Contact;
     let side = 96u32;
     // a 1 × 1 slab at z = 0.5 facing the camera (−z), 48 × 48 squares, all soft
@@ -1913,6 +1918,11 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
 /// be the ball alone.
 #[test]
 fn contacts_past_sixteen_press_and_drag_on_the_gpu() {
+    // (it draws pressed skin, and a frame that does serves whatever read-back is asked for that
+    // draw (ADR-841, ADR-847, ADR-848): it takes its turn even if it asks for none)
+    let _turn = READBACK_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use crate::host::gui::mesh::Contact;
     let side = 96u32;
     let cells = 48usize;
@@ -2065,6 +2075,11 @@ fn contacts_past_sixteen_press_and_drag_on_the_gpu() {
 /// its own palette puts it.
 #[test]
 fn loose_flesh_follows_its_lagging_bones_on_the_gpu() {
+    // (it draws pressed skin, and a frame that does serves whatever read-back is asked for that
+    // draw (ADR-841, ADR-847, ADR-848): it takes its turn even if it asks for none)
+    let _turn = READBACK_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use crate::host::gui::mesh::Loose;
     let side = 96u32;
     let cells = 48usize;
@@ -3654,8 +3669,10 @@ fn a_knit_lets_through_only_what_it_lies_on_on_the_gpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The process-wide read-backs (ADR-841's posed positions, ADR-847's displacement watch) serve one
-/// asker: GPU tests that use them hold this while they do, or each reads the other's sample.
+/// The process-wide read-backs (ADR-841's posed positions, ADR-847's displacement watch, ADR-848's
+/// watched places) serve one asker, from whichever window next draws the draw asked for pressed:
+/// every GPU test that asks for one, or that draws pressed skin (and so can serve another test's
+/// request), holds this while it does, or each reads the other's sample.
 static READBACK_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -5509,6 +5526,11 @@ fn a_blocker_beside_the_lights_disc_does_not_widen_a_near_shadow_on_the_gpu() {
 
 #[test]
 fn a_pressed_skin_lays_its_detail_tile_at_its_true_size_as_an_unpressed_one_on_the_gpu() {
+    // (it draws pressed skin, and a frame that does serves whatever read-back is asked for that
+    // draw (ADR-841, ADR-847, ADR-848): it takes its turn even if it asks for none)
+    let _turn = READBACK_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // ADR-865: a quad of a unit of surface a unit of its UVs (its span 1), a detail tile of stripes
     // laid at `:detail-size` 0.25 (four repeats), lit from the side: drawn pressed (`:deform`, a
     // contact far off so nothing moves) it must show the same stripes as unpressed. The pressed
@@ -11309,6 +11331,11 @@ fn a_white_room_relit_on_the_card_settles_and_does_not_grow_on_the_gpu() {
 // it or without, and `:mush-joints` of 0 leaves the skin as its bones put it.
 #[test]
 fn delta_mush_places_a_bent_tube_as_its_fit_on_the_gpu() {
+    // (it draws pressed skin, and a frame that does serves whatever read-back is asked for that
+    // draw (ADR-841, ADR-847, ADR-848): it takes its turn even if it asks for none)
+    let _turn = READBACK_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     use crate::host::gui::mesh::Contact;
     use crate::host::gui::scene_posed;
     let (rings, sides) = (25usize, 16usize);
