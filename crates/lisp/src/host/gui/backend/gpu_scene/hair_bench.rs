@@ -738,6 +738,12 @@ fn a_sheet_of_fibres_shines_and_glows_from_behind_as_the_path_tracer_draws_it_on
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A strand's bake (ADR-952's form, `gui/strand-visibility-format` 2: `[T̄(1) T̄(¼) open crossed]`)
+/// that says no hair and nothing opaque lies about it: every ray open, none crossed. (These tests'
+/// bakes were ADR-813's `[crossings, toward …]`: `[1e-3 0 0 0]` read in the new form saw nothing
+/// open, and the sheets drew near black.)
+const OPEN_BAKE: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+
 #[test]
 fn a_strand_with_no_hair_behind_it_takes_no_back_scatter_on_the_gpu() {
     // ADR-914: dual scattering's backscatter is the light the fibres behind a strand send back,
@@ -750,15 +756,25 @@ fn a_strand_with_no_hair_behind_it_takes_no_back_scatter_on_the_gpu() {
     let strands = sheet_strands(24);
     let to_light = [0.0f32, 0.35f32.sin(), 0.35f32.cos()];
     let points: usize = strands.iter().map(Vec::len).sum();
+    // (bakes in ADR-952's form, `[T̄(1) T̄(¼) open crossed]`: alone, every ray open; backed,
+    // the half of the sphere behind it through twenty hairs, e^(−20) and e^(−5) of it, the side
+    // toward the light open)
     let alone = Arc::new(strand_mesh(
         &strands,
-        Some(&vec![[1e-3, 0.0, 0.0, 0.0]; points]),
+        Some(&vec![OPEN_BAKE; points]),
         true,
     ));
-    let behind = to_light.map(|axis| -10.0 * axis);
     let backed = Arc::new(strand_mesh(
         &strands,
-        Some(&vec![[10.0, behind[0], behind[1], behind[2]]; points]),
+        Some(&vec![
+            [
+                0.5 * (1.0 + (-20.0f32).exp()),
+                0.5 * (1.0 + (-5.0f32).exp()),
+                1.0,
+                0.0
+            ];
+            points
+        ]),
         true,
     ));
     let ginger = [0.32, 0.1, 0.035];
@@ -817,7 +833,7 @@ fn a_dyed_fibre_keeps_its_dye_in_its_light_on_the_gpu() {
     let points: usize = strands.iter().map(Vec::len).sum();
     let sheet = Arc::new(strand_mesh(
         &strands,
-        Some(&vec![[1e-3, 0.0, 0.0, 0.0]; points]),
+        Some(&vec![OPEN_BAKE; points]),
         true,
     ));
     let orange = [0.6, 0.15, 0.015];
@@ -867,7 +883,7 @@ fn a_fibre_with_a_melanin_map_keeps_what_its_melanins_cannot_make_on_the_gpu() {
     let points: usize = strands.iter().map(Vec::len).sum();
     let sheet = Arc::new(strand_mesh(
         &strands,
-        Some(&vec![[1e-3, 0.0, 0.0, 0.0]; points]),
+        Some(&vec![OPEN_BAKE; points]),
         true,
     ));
     let neutral: Vec<u8> = [128u8, 128, 0, 128].repeat(16);
