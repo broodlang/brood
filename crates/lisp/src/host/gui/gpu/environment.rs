@@ -359,7 +359,7 @@ impl EnvironmentPipelines {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         EnvironmentPipelines {
@@ -594,7 +594,7 @@ impl Backdrop {
                     targets,
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         Backdrop {

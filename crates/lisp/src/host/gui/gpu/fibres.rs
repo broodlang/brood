@@ -296,7 +296,7 @@ impl FibreFullScreen {
                     targets,
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         let write_depth = Some(wgpu::DepthStencilState {

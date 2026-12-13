@@ -70,6 +70,8 @@ mod local_exposure;
 mod motion_blur;
 mod passes;
 mod pipelines;
+// the pipelines' compiled code kept on disk between runs (ADR-953)
+mod pipeline_cache;
 mod run_cache;
 mod scene_timer;
 // the push-out net's count read back (ADR-839)
@@ -305,6 +307,14 @@ pub struct GpuWindow {
     /// to see that a sequence it compares replayed anything at all.
     #[cfg(test)]
     last_fragments: (u32, u32),
+}
+
+impl Drop for GpuWindow {
+    /// The device's pipeline cache let go with it (it is written after every frame that made
+    /// a pipeline, so nothing is lost here).
+    fn drop(&mut self) {
+        pipeline_cache::close(&self.device);
+    }
 }
 
 /// Whether a quad at `(x, y)` sized `w x h` could put any pixel inside a `fw x fh`
@@ -939,6 +949,8 @@ impl GpuWindow {
         if let Some(scenes) = self.scenes.as_mut() {
             scenes.after_submit();
         }
+        // (the pipelines this frame made, kept on disk for the next run: `pipeline_cache`)
+        pipeline_cache::save(&self.device);
         if let Some(path) = dump_path() {
             dump_frame(
                 &self.device,

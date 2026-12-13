@@ -75,7 +75,7 @@ pub(super) fn pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: super::pipeline_cache::of(device).as_ref(),
     })
 }
 
