@@ -995,8 +995,7 @@ pub(crate) fn hof_apply_step(
     // `vm_apply` when the arm isn't natively callable (not tiered yet / over the native cap /
     // shape) or deopts.
     #[cfg(feature = "jit")]
-    if let Some(r) = hof_apply_native(heap, hof.arm.arc(), args, cenv, hof.bases)
-    {
+    if let Some(r) = hof_apply_native(heap, hof.arm.arc(), args, cenv, hof.bases) {
         return Some(r);
     }
     Some(vm_apply(heap, hof.arm.clone(), args, cenv))

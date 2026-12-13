@@ -2225,8 +2225,7 @@ impl CopyTarget for IntoHeap<'_> {
         id: ClosureId,
         _depth: u32,
     ) -> Result<Value, Declined> {
-        if id.region() == crate::core::value::RUNTIME && src.shares_runtime_with(self.dst)
-        {
+        if id.region() == crate::core::value::RUNTIME && src.shares_runtime_with(self.dst) {
             // The wire path's `FnShared` arm does the same: `dst` may have acked a drain
             // of this handle's generation clean, and now holds a handle into it (KI-188).
             self.dst.rearm_drain_ack();

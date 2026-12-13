@@ -6809,11 +6809,7 @@ impl MeshGpu {
                     }
                     let mesh = &self.meshes[&draw.mesh];
                     pass.set_pipeline(&colour.hair_depth[draw.double_sided as usize]);
-                    pass.set_bind_group(
-                        1,
-                        &draw_group,
-                        &[(draw.at as u64 * DRAW_BYTES) as u32],
-                    );
+                    pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
                     pass.set_bind_group(2, &morph_group, &[]);
                     pass.set_bind_group(3, material, &[]);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));

@@ -6,8 +6,8 @@ use super::*;
 use super::jit_plan::chunk_in_jit_subset;
 use super::jit_plan::codegen::{
     inst_allocates_hot, inst_may_allocate, inst_opcode_name, invariant_global_vecs,
-    invariant_param_slots, plan_general_lowering,
-    straight_line_vector_hoist_slots, vector_base_hoist_safe,
+    invariant_param_slots, plan_general_lowering, straight_line_vector_hoist_slots,
+    vector_base_hoist_safe,
 };
 
 // The unboxed scalar (i64/f64) register worker, tried first by `jit_lower_arm`.
