@@ -199,8 +199,9 @@ impl ShadowMaskTarget {
         self.size == grid(width, height)
     }
 
-    /// The pass, through the camera `view_proj` (the depth view's); nothing when it has no
-    /// inverse.
+    /// The pass, through the camera `view_proj` (the depth view's), stamped by `timestamp_writes`
+    /// when the frame is timed; nothing when it has no inverse.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &self,
         device: &wgpu::Device,
@@ -209,6 +210,7 @@ impl ShadowMaskTarget {
         pipelines: &ShadowMaskPipelines,
         inputs: &ShadowMaskSceneInputs,
         view_proj: &[f32; 16],
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
         let Some(unproject) = super::subsurface::inverse(view_proj) else {
             return;
@@ -267,7 +269,7 @@ impl ShadowMaskTarget {
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("shadow mask"),
-            timestamp_writes: None,
+            timestamp_writes,
         });
         pass.set_pipeline(&pipelines.pipeline);
         pass.set_bind_group(0, &scene_group, &[inputs.scene_offset]);

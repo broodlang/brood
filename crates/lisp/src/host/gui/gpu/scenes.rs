@@ -6204,6 +6204,10 @@ impl MeshGpu {
                 (target.shadow_mask.as_ref(), &self.shadow_mask_pipelines)
                 && target.shadow.is_some()
             {
+                let mask_stamps = self
+                    .timer
+                    .as_mut()
+                    .and_then(|timer| timer.shadow_mask_stamps(index));
                 mask.encode(
                     device,
                     queue,
@@ -6218,6 +6222,9 @@ impl MeshGpu {
                         ranges: ranges_buffer,
                     },
                     &scene.view_proj,
+                    mask_stamps.and_then(|pair| {
+                        self.timer.as_ref().map(|timer| timer.compute_writes(pair))
+                    }),
                 );
             }
             let mask_buffer = target
