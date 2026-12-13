@@ -5928,12 +5928,15 @@ fn fibre_sky(here: AmbientLight, base: vec3<f32>, tangent: vec3<f32>, view: vec3
 fn fibre_sky_share(base: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
     let sin_view = clamp(dot(tangent, view), -1.0, 1.0);
     let cos_view = sqrt(max(1.0 - sin_view * sin_view, 0.0));
-    let colour = max(base, vec3<f32>(1e-4));
     let reflected = hair_fresnel(0.7 * cos_view) * draw.material.y * 2.0;
+    return vec3<f32>(reflected) + fibre_sky_second(base, cos_view);
+}
+// (its TRT alone: the light passed into a fibre, reflected inside it once, and out again)
+fn fibre_sky_second(base: vec3<f32>, cos_view: f32) -> vec3<f32> {
+    let colour = max(base, vec3<f32>(1e-4));
     let inside = hair_fresnel(0.5 * max(cos_view, 0.05));
     let twice = pow(colour, vec3<f32>(0.8 / max(cos_view, 0.05)));
-    let second = 0.76 * (1.0 - inside) * (1.0 - inside) * inside * twice;
-    return vec3<f32>(reflected) + second;
+    return 0.76 * (1.0 - inside) * (1.0 - inside) * inside * twice;
 }
 // (`diffuse_normal` is what the light falls on and `mirror_surface` the surface a reflection must
 // not go under: `normal` and `surface_normal` but for an `:eye` under its cornea, ADR-796)
@@ -6029,18 +6032,24 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // opaque (`fibre_visibility.z`: her head and body, cosine-weighted about the side most open),
     // as deep as the strand lies in the hair: through the hairs between it and that open side
     // (`fibre_visibility.w`, so many crossed, cosine-weighted the same way; on the hair's surface
-    // none), at a hair's grey loss. Grey: the albedo's colour is the light's after its whole walk
-    // in the hair, the walk down to this strand with it, and coloured again by that walk the gaps
-    // between locks went olive. Chiang's albedo times what the strand saw open through the hair
+    // none), at a hair's own loss each channel, as the path tracer's light is filtered by each
+    // hair it crosses down to the strand (a grey loss left her shade's sky too grey; the olive
+    // gaps it once cured were Chiang's colour tie's, gone with ADR-952's measured one). Chiang's albedo times what the strand saw open through the hair
     // took the hair's loss twice, the albedo holding it already: her shade's sky a quarter of the
     // path tracer's (75, 2026-12-13). Less the highlights of the sky `fibre_sky` draws below (its
     // R and TRT, which the albedo holds too), which take the same sky
     var ambient_straight = 1.0;
     if (fibre_draw() && dot(fibre_visibility, fibre_visibility) > 0.0) {
-        let depth = exp(-max(fibre_visibility.w, 0.0) * loss_grey(fibre_loss()));
-        ambient_straight = clamp(fibre_visibility.z, 0.0, 1.0) * depth;
-        let highlights = fibre_sky_share(base, strand, view);
-        out = max(lit_base - highlights, vec3<f32>(0.0)) * ambient_irradiance * ambient_straight;
+        let crossed = max(fibre_visibility.w, 0.0);
+        let open = clamp(fibre_visibility.z, 0.0, 1.0);
+        ambient_straight = open * exp(-crossed * loss_grey(fibre_loss()));
+        let depth = exp(-crossed * fibre_loss());
+        // (the albedo's own share of the fibres' surface reflection is its floor, 0.0218, the
+        // same over every view: R at this view, up to `draw.material.y` × 2 × Fresnel, took away
+        // all of a dark brown's red, 0.066, and her shade was the highlights' grey alone)
+        let along = clamp(dot(strand, view), -1.0, 1.0);
+        let highlights = vec3<f32>(0.0218) + fibre_sky_second(base, sqrt(max(1.0 - along * along, 0.0)));
+        out = max(lit_base - highlights, vec3<f32>(0.0)) * ambient_irradiance * open * depth;
         if (shown >= 5u) {
             out = vec3<f32>(0.0);
         }
