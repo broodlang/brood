@@ -42,10 +42,9 @@ tests/corpus/gabriel/reference/
 # path, never a `brood` file or directory elsewhere in the tree.
 /brood
 
-# A captured build transcript at the root (one was committed by accident) and the log
+# Captured build transcripts at the root (four were committed by accident) and the log
 # `scripts/nextest-no-flakes.sh` writes.
-/install.log
-/nextest.log
+/*.log
 
 # Local debug artifacts (never commit)
 .brood_crash_dump
