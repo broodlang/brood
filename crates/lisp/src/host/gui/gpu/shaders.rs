@@ -4947,14 +4947,19 @@ const SHADOW_MASK_NARROWEST: f32 = 2.0;
 // below 0 for a light the mask cannot stand for here (too little agrees, or the texels differ by
 // a step), whose shadow the fragment then runs itself. All below 0 without a mask
 // (`SceneU::keep_off_count.y` 0; 2: not on skin)
+// TRIAL ONLY: why the mask did or did not stand for the fragment (`TRIAL_HARD_FALLBACK` 2)
+var<private> mask_reason: u32 = 0u;
+
 fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
     let none = vec4<f32>(-1.0);
     let wanted = scene.keep_off_count.y;
     let at = u32(scene.occlusion.z);
     if (wanted == 0u || at == 0u || (wanted == 2u && surface_kind() == 0u)) {
+        mask_reason = select(1u, 7u, at == 0u);
         return none;
     }
     if (abs(dot(surface_normal, safe_normalize(scene.eye.xyz - world))) < SHADOW_MASK_FACING) {
+        mask_reason = 2u;
         return none;
     }
     let clip = scene.shadows[at - 1u].view_proj * vec4<f32>(world, 1.0);
@@ -4994,9 +4999,13 @@ fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
         high = max(high, seen);
     }
     if (weights < SHADOW_MASK_AGREEING) {
+        mask_reason = 3u;
         return none;
     }
-    let sharp = high - low > vec4<f32>(SHADOW_MASK_STEP) | high > vec4<f32>(SHADOW_MASK_HIGHEST);
+    let stepped = high - low > vec4<f32>(SHADOW_MASK_STEP);
+    let narrow = high > vec4<f32>(SHADOW_MASK_HIGHEST);
+    let sharp = stepped | narrow;
+    mask_reason = select(select(6u, 4u, stepped.x), 5u, narrow.x);
     return select(total / weights, none, sharp);
 }
 
@@ -7350,6 +7359,22 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
         // (through the fog as the rest: its light let through whole, the fog's over its coverage)
         return vec4<f32>(exposed(diffuse_alone * alpha + reflected) * air.a + exposed(air.rgb) * alpha, alpha);
+    }
+    if (TRIAL_HARD_FALLBACK == 2u) {
+        // 0 never asked (grey), 1 no mask flag (white), 2 edge-on (yellow), 3 too little agrees
+        // (red), 4 a step (magenta), 5 narrow (blue), 6 stood for light 0 (green), 7 no depth view (cyan)
+        var shown = vec3<f32>(0.3);
+        switch (mask_reason) {
+            case 1u: { shown = vec3<f32>(1.0); }
+            case 2u: { shown = vec3<f32>(1.0, 1.0, 0.0); }
+            case 3u: { shown = vec3<f32>(1.0, 0.0, 0.0); }
+            case 4u: { shown = vec3<f32>(1.0, 0.0, 1.0); }
+            case 5u: { shown = vec3<f32>(0.0, 0.0, 1.0); }
+            case 6u: { shown = vec3<f32>(0.0, 1.0, 0.0); }
+            case 7u: { shown = vec3<f32>(0.0, 1.0, 1.0); }
+            default: {}
+        }
+        return vec4<f32>(shown * alpha, alpha);
     }
     return vec4<f32>(lit * alpha, alpha);
 }
