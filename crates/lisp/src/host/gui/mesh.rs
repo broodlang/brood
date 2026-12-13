@@ -6177,6 +6177,89 @@ pub fn pose_in_world(scene: &Scene, meshes: &dyn Fn(u32) -> Option<Arc<Mesh>>) -
         .collect()
 }
 
+/// A tress laid out as her hair's glb lays it out (ADR-960's cure: the stored path's curves): 12
+/// wavy strands of 24 points across a 7 m square (seen from above at 32 pixels a metre, each segment
+/// about 10 pixels, so drawn as curves), two vertices a point at sides −1 and +1, each point's normal
+/// its strand's direction, skinned to joint 0, a `_STRAND` value and a self-shadow bake a vertex, u16
+/// joints and u32 indices. `loose_weighted`: every vertex given the whole of its draw's lag, which draws
+/// nothing differently but keeps the mesh out of a store once a point (`strand_points`).
+#[cfg(test)]
+pub(crate) fn wavy_tress(loose_weighted: bool) -> Mesh {
+    let (strands, points) = (12u32, 24u32);
+    let float_bytes = |values: &[f32]| -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    };
+    let (mut positions, mut normals, mut uvs, mut values, mut visibility) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut joints, mut weights) = (Vec::new(), Vec::new());
+    let place = |strand: u32, point: u32| {
+        let z = -3.5 + 7.0 * point as f32 / (points - 1) as f32;
+        let x = -2.2 + 0.4 * strand as f32 + 0.5 * (1.3 * z + strand as f32).sin();
+        [x, 0.0, z]
+    };
+    for strand in 0..strands {
+        for point in 0..points {
+            let here = place(strand, point);
+            let (from, to) = (
+                place(strand, point.saturating_sub(1)),
+                place(strand, (point + 1).min(points - 1)),
+            );
+            let chord = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+            let length = (chord[0] * chord[0] + chord[1] * chord[1] + chord[2] * chord[2]).sqrt();
+            for side in [-1.0f32, 1.0] {
+                positions.extend_from_slice(&here);
+                normals.extend(chord.map(|value| value / length));
+                uvs.extend_from_slice(&[side, 1.0 - point as f32 / (points - 1) as f32]);
+                values.push(0.2 + 0.05 * strand as f32);
+                visibility.extend_from_slice(&[1.0e-3f32, 0.0, 0.0, 0.0]);
+                joints.extend([0u16; 4].iter().flat_map(|joint| joint.to_le_bytes()));
+                weights.extend_from_slice(&[1.0f32, 0.0, 0.0, 0.0]);
+            }
+        }
+    }
+    let mut indices: Vec<u32> = Vec::new();
+    for strand in 0..strands {
+        let first = strand * points * 2;
+        for segment in 0..points - 1 {
+            let corner = first + 2 * segment;
+            indices.extend_from_slice(&[
+                corner,
+                corner + 1,
+                corner + 2,
+                corner + 1,
+                corner + 3,
+                corner + 2,
+            ]);
+        }
+    }
+    let vertex_count = positions.len() / 3;
+    Mesh::from_parts(MeshParts {
+        positions: float_bytes(&positions),
+        normals: float_bytes(&normals),
+        uvs: float_bytes(&uvs),
+        strand: float_bytes(&values),
+        visibility: float_bytes(&visibility),
+        joints,
+        joints_wide: true,
+        weights: float_bytes(&weights),
+        indices: indices
+            .iter()
+            .flat_map(|index| index.to_le_bytes())
+            .collect(),
+        indices_wide: true,
+        loose_weight: if loose_weighted {
+            float_bytes(&vec![1.0f32; vertex_count])
+        } else {
+            Vec::new()
+        },
+        ..MeshParts::default()
+    })
+    .expect("a wavy tress")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
