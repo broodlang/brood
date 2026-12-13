@@ -4910,6 +4910,10 @@ const SHADOW_MASK_REACH: f32 = 0.004;
 const SHADOW_MASK_REACH_SHARE: f32 = 0.01;
 const SHADOW_MASK_STEP: f32 = 0.25;
 const SHADOW_MASK_AGREEING: f32 = 0.5;
+// … and how squarely a surface must face the eye for the mask to stand for it: turned edge-on,
+// the depth view's texels round it lie on its outline and what is behind (its points and normals
+// there are ill-made), and the outline took the wall's or the floor's shadow
+const SHADOW_MASK_FACING: f32 = 0.25;
 
 // ADR-956: the first four shadowed lights' soft shadows at `world`, a point of a surface whose
 // own normal is `surface_normal`, from the mask's 2×2 texels round where it falls in the picture,
@@ -4922,6 +4926,9 @@ fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
     let wanted = scene.keep_off_count.y;
     let at = u32(scene.occlusion.z);
     if (wanted == 0u || at == 0u || (wanted == 2u && surface_kind() == 0u)) {
+        return none;
+    }
+    if (abs(dot(surface_normal, safe_normalize(scene.eye.xyz - world))) < SHADOW_MASK_FACING) {
         return none;
     }
     let clip = scene.shadows[at - 1u].view_proj * vec4<f32>(world, 1.0);
