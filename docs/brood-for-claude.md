@@ -937,6 +937,11 @@ code paints to a terminal or a GUI window unchanged.
   histograms add and subtract (`gui/latency-merge`, `gui/latency-since`), so an app keeps one
   across sessions (ADR-612). `gui/key-repeat? id` says whether the press being folded is an OS
   repeat, and `gui/reduce-motion?` reads the desktop's reduced-motion switch.
+- **The GPU's pipelines are kept between runs** (ADR-953) = on Vulkan a wgpu pipeline cache is
+  read from `$XDG_CACHE_HOME/brood/gpu-pipelines/<adapter>.bin` at start and written after any
+  frame that made a pipeline, so a new build compiles only the pipelines whose shaders changed (a
+  scene's mesh variant is ~12 s cold on an RTX 5060). `BROOD_GUI_PIPELINE_CACHE=DIR` keeps it in
+  DIR, `=off` keeps none (a cold measure); a damaged file is refused and the cache starts empty.
 - **Input before background** (ADR-490) = a display's `:poll-input` answers queued USER
   input without waiting (a window delivers it on the mailbox's priority lane,
   `proc/send-priority` / `proc/take-priority`), and its `:poll-tagged` answers
