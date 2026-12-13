@@ -7873,7 +7873,7 @@ struct ShadowOut {
 
 fn kept_strand_shadow(index: u32, uv: vec2<f32>, view_index: u32) -> ShadowOut {
     let at = kept_strand_at(index);
-    let world = strand_vertex(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
+    let world = strand_vertex(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, uv, draw.strand.xy * draw.clamp_info.z).world;
     var kept: ShadowOut;
     kept.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);
     kept.uv = uv;
@@ -7910,7 +7910,7 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
         // the ribbon as the camera sees it
         let clamped = clamped_strand(world, safe_normalize((posed.matrix * vec4<f32>(posed.normal, 0.0)).xyz));
         // (a `:fibres` strand standing for `clamp_info.z` of them, as many times as wide)
-        world = strand_vertex(clamped.centre, clamped.direction, input.uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
+        world = strand_vertex(clamped.centre, clamped.direction, input.uv, draw.strand.xy * draw.clamp_info.z).world;
     }
     out.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);
     out.uv = input.uv;

@@ -8032,9 +8032,10 @@ pub(super) fn draw_uniform(
     // (and for a `:fibres` draw, how many of its strands the shadow pass stands each one it draws
     // for: `FIBRE_SHADOW_SHARE`, ADR-813)
     // (a `:strand-lod` draw's strands already stand for 1 / `strand_share` each, ADR-881: the shadow's
-    // eighth of all of them is then `FIBRE_SHADOW_SHARE × strand_share` of theirs, never under one)
+    // eighth of all of them is then `FIBRE_SHADOW_SHARE × strand_share` of theirs: under one where the
+    // camera draws fewer than an eighth, so the shadow's strands stay eight times their own width)
     let shadow_share = if material.fibres {
-        (FIBRE_SHADOW_SHARE as f32 * strand_share).max(1.0)
+        FIBRE_SHADOW_SHARE as f32 * strand_share
     } else {
         1.0
     };
