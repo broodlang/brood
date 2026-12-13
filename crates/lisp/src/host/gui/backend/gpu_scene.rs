@@ -103,6 +103,7 @@ fn scene() -> Scene {
         contact_onlys: Vec::new(),
         contact_withins: Vec::new(),
         contact_owners: Vec::new(),
+        cords: Vec::new(),
         draws: vec![Draw {
             loose: None,
             mesh: 1,
@@ -11710,4 +11711,318 @@ fn delta_mush_places_a_bent_tube_as_its_fit_on_the_gpu() {
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// b3d's `cord_solved` (`b3d/native/src/cords.rs`) in f32, ends carried or sewn as given: what the
+/// GPU's solve is held to (ADR-955).
+fn cord_reference(
+    begun: &[[f32; 3]],
+    near: &[Vec<[f32; 6]>],
+    passes: u32,
+    pull: f32,
+    step: f32,
+    radius: f32,
+    tries: u32,
+) -> Vec<[f32; 3]> {
+    let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let subtract = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let scale = |a: [f32; 3], factor: f32| [a[0] * factor, a[1] * factor, a[2] * factor];
+    let length = |a: [f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let out_of_skin = |mut point: [f32; 3], candidates: &[[f32; 6]]| {
+        if candidates.is_empty() {
+            return point;
+        }
+        for _ in 0..tries {
+            let place = |vertex: &[f32; 6]| [vertex[0], vertex[1], vertex[2]];
+            let nearest = candidates.iter().fold(candidates[0], |best, vertex| {
+                if length(subtract(point, place(vertex))) < length(subtract(point, place(&best))) {
+                    *vertex
+                } else {
+                    best
+                }
+            });
+            let normal = [nearest[3], nearest[4], nearest[5]];
+            let depth = radius - dot(subtract(point, place(&nearest)), normal);
+            if depth <= 1.0e-7 {
+                return point;
+            }
+            point = add(point, scale(normal, depth));
+        }
+        point
+    };
+    let last = begun.len() - 1;
+    let mut points = begun.to_vec();
+    for _ in 0..passes {
+        points[0] = begun[0];
+        points[last] = begun[last];
+        for k in 1..last {
+            let point = points[k];
+            let toward = subtract(scale(add(points[k - 1], points[k + 1]), 0.5), point);
+            let distance = length(toward);
+            if distance < 1.0e-9 {
+                continue;
+            }
+            let moved = (pull * distance).min(step);
+            points[k] = add(point, scale(toward, moved / distance));
+        }
+        for k in 0..=last {
+            points[k] = out_of_skin(points[k], &near[k]);
+        }
+        for k in 1..last.saturating_sub(1) {
+            let (a, b) = (points[k], points[k + 1]);
+            let middle = scale(add(a, b), 0.5);
+            let both: Vec<[f32; 6]> = near[k].iter().chain(&near[k + 1]).copied().collect();
+            let moved = subtract(out_of_skin(middle, &both), middle);
+            points[k] = add(a, moved);
+            points[k + 1] = add(b, moved);
+        }
+    }
+    points
+}
+
+#[test]
+fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
+    let _turn = READBACK_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // ADR-955: a flat pressed slab facing -z at z 0.5, a cord of nine points lying 2 cm inside it
+    // with one end sewn to a vertex of the slab; solved, every point is cleared out of the slab by
+    // the cord's radius and pulled taut, as b3d's solve does. Its bones are read through a pressed
+    // pointer mesh on the cord's palette, a vertex at each joint's rest head: posed again after the
+    // solve, each lies where the solve put its point.
+    use crate::host::gui::mesh::{Cord, CordEnd};
+    use crate::host::gui::scene_posed;
+    let side = 64u32;
+    let cells = 24usize;
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    for row in 0..=cells {
+        for column in 0..=cells {
+            positions.extend_from_slice(&[
+                column as f32 / cells as f32 - 0.5,
+                row as f32 / cells as f32 - 0.5,
+                0.5,
+            ]);
+            normals.extend_from_slice(&[0.0, 0.0, -1.0]);
+        }
+    }
+    let mut indices = Vec::new();
+    for row in 0..cells {
+        for column in 0..cells {
+            let corner = (row * (cells + 1) + column) as u32;
+            let next = corner + (cells + 1) as u32;
+            indices.extend_from_slice(&[corner, corner + 1, next, corner + 1, next + 1, next]);
+        }
+    }
+    let skin_count = (cells + 1) * (cells + 1);
+    let skin = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&positions),
+            normals: bytes_of(&normals),
+            indices: indices
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            indices_wide: true,
+            softness: bytes_of(&vec![0.0; skin_count]),
+            ..MeshParts::default()
+        })
+        .expect("a slab"),
+    );
+    let points = 9usize;
+    let bones = points - 1;
+    let rest: Vec<[f32; 3]> = (0..points)
+        .map(|k| {
+            [
+                -0.2 + 0.4 * k as f32 / bones as f32,
+                0.03 * (k as f32 - 4.0).abs(),
+                0.52,
+            ]
+        })
+        .collect();
+    // (the pointer mesh: vertex k at point k, on joint k, the last on the last joint)
+    let pointer = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&rest.iter().flatten().copied().collect::<Vec<_>>()),
+            normals: bytes_of(&[0.0, 0.0, -1.0].repeat(points)),
+            joints: (0..points)
+                .flat_map(|k| [k.min(bones - 1) as u8, 0, 0, 0])
+                .collect(),
+            weights: bytes_of(&[1.0, 0.0, 0.0, 0.0].repeat(points)),
+            softness: bytes_of(&vec![0.0; points]),
+            ..MeshParts::default()
+        })
+        .expect("a pointer mesh"),
+    );
+    // each point's slab vertices: the nearest 9 by place
+    let slab_vertex = |vertex: usize| -> [f32; 6] {
+        [
+            positions[vertex * 3],
+            positions[vertex * 3 + 1],
+            positions[vertex * 3 + 2],
+            0.0,
+            0.0,
+            -1.0,
+        ]
+    };
+    let near: Vec<Vec<u32>> = rest
+        .iter()
+        .map(|point| {
+            let mut by_gap: Vec<(f32, u32)> = (0..skin_count)
+                .map(|vertex| {
+                    let place = slab_vertex(vertex);
+                    let gap = (place[0] - point[0]).powi(2) + (place[1] - point[1]).powi(2);
+                    (gap, vertex as u32)
+                })
+                .collect();
+            by_gap.sort_by(|a, b| a.0.total_cmp(&b.0));
+            by_gap.iter().take(9).map(|&(_, vertex)| vertex).collect()
+        })
+        .collect();
+    let sewn_vertex = near[0][0];
+    let identity = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0f32,
+    ];
+    let translated = |by: [f32; 3]| {
+        let mut matrix = identity;
+        matrix[12] = by[0];
+        matrix[13] = by[1];
+        matrix[14] = by[2];
+        matrix
+    };
+    let (passes, pull, step, radius, tries) = (12u32, 0.5f32, 0.01f32, 0.0022f32, 4u32);
+    let cord = Cord {
+        palette: 1,
+        joints: (0..bones as u32).collect(),
+        inverse_binds: rest[..bones]
+            .iter()
+            .map(|head| translated([-head[0], -head[1], -head[2]]))
+            .collect(),
+        rotations: vec![[0.0, 0.0, 0.0, 1.0]; bones],
+        rest: rest.clone(),
+        skins: vec![[(0, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]; points],
+        carried_by: 0,
+        ends: [
+            Some(CordEnd {
+                draw: 0,
+                vertices: [sewn_vertex, sewn_vertex, sewn_vertex],
+                weights: [1.0, 0.0, 0.0],
+            }),
+            None,
+        ],
+        skin: 0,
+        near: near.clone(),
+        passes,
+        pull,
+        step,
+        radius,
+        tries,
+    };
+    let mut begun = rest.clone();
+    let sewn = slab_vertex(sewn_vertex as usize);
+    begun[0] = [sewn[0], sewn[1], sewn[2]];
+    let expected = cord_reference(
+        &begun,
+        &near
+            .iter()
+            .map(|list| {
+                list.iter()
+                    .map(|&vertex| slab_vertex(vertex as usize))
+                    .collect()
+            })
+            .collect::<Vec<_>>(),
+        passes,
+        pull,
+        step,
+        radius,
+        tries,
+    );
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    scene.palettes = vec![
+        Arc::from(identity.to_vec()),
+        Arc::from(identity.repeat(bones)),
+    ];
+    let pressed = Material {
+        deform: true,
+        double_sided: true,
+        ..Material::default()
+    };
+    scene.draws = vec![
+        Draw {
+            loose: None,
+            mesh: 1,
+            model: identity,
+            palette: None,
+            morphs: vec![],
+            material: pressed.clone(),
+        },
+        Draw {
+            loose: None,
+            mesh: 2,
+            model: identity,
+            palette: Some(1),
+            morphs: vec![],
+            material: pressed,
+        },
+    ];
+    scene.cords = vec![cord];
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &skin);
+        gpu.upload_mesh(2, &pointer);
+        scene_posed::request(1);
+        let sample = (0..8).find_map(|_| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            scene_posed::latest()
+                .filter(|sample| sample.draw == 1 && scene_posed::requested().is_none())
+        });
+        let Some(sample) = sample else {
+            failures.push(format!("{name}: the pointer mesh was never read back"));
+            continue;
+        };
+        let worst = (0..bones)
+            .map(|k| {
+                (0..3)
+                    .map(|axis| (sample.positions[k * 3 + axis] - expected[k][axis]).abs())
+                    .fold(0.0f32, f32::max)
+            })
+            .fold(0.0f32, f32::max);
+        eprintln!(
+            "{name}: the cord's first point at {:?}, its middle at z {:.5} (b3d's {:.5}), the worst {worst:e} m from b3d's solve",
+            &sample.positions[0..3],
+            sample.positions[4 * 3 + 2],
+            expected[4][2]
+        );
+        if worst > 1.0e-5 {
+            failures.push(format!(
+                "{name}: the GPU's cord is {worst} m from b3d's solve (points {:?}, b3d's {:?})",
+                sample.positions.chunks(3).take(bones).collect::<Vec<_>>(),
+                &expected[..bones]
+            ));
+        }
+        // (cleared out of the slab: every point the cord's radius in front of it)
+        if (expected[4][2] - (0.5 - radius)).abs() > 1.0e-4 {
+            failures.push(format!(
+                "{name}: b3d's solve left the middle at z {}, not out of the slab",
+                expected[4][2]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

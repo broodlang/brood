@@ -55,6 +55,7 @@ mod area_lights;
 mod atlas;
 mod auto_exposure;
 mod bloom;
+mod cords;
 mod depth_of_field;
 mod effects;
 mod environment;
