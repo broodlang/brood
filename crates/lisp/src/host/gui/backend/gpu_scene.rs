@@ -11929,7 +11929,7 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
             .collect(),
         rotations: vec![[0.0, 0.0, 0.0, 1.0]; bones],
         rest: rest.clone(),
-        skins: vec![[(0, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]; points],
+        skins: vec![std::array::from_fn(|slot| (0, if slot == 0 { 1.0 } else { 0.0 })); points],
         carried_by: 0,
         ends: [
             Some(CordEnd {

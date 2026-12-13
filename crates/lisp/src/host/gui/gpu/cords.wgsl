@@ -8,8 +8,8 @@
 //   [8..28) its two ends, each [sewn, v0, v1, v2, w0, w1, w2, ox, oy, oz] (vertices: indices in the
 //   posed buffer; the offset added, world space)
 //   then each joint's matrix index (points - 1), each joint's inverse bind (16 floats), each joint's
-//   rest rotation (4 floats), each point's rest (3 floats), each point's skin (4 matrix indices,
-//   4 weights), each point's near vertices ([count, MAX_NEAR indices in the posed buffer]).
+//   rest rotation (4 floats), each point's rest (3 floats), each point's skin (8 matrix indices,
+//   8 weights), each point's near vertices ([count, MAX_NEAR indices in the posed buffer]).
 
 const MAX_POINTS: u32 = 64u;
 const MAX_NEAR: u32 = 256u;
@@ -207,7 +207,7 @@ fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
     let rotations_at = inverse_at + bones * 16u;
     let rest_at = rotations_at + bones * 4u;
     let skins_at = rest_at + points * 3u;
-    let near_at = skins_at + points * 8u;
+    let near_at = skins_at + points * 16u;
     let near_stride = 1u + MAX_NEAR;
     let last = points - 1u;
 
@@ -223,10 +223,10 @@ fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
         for (var k = 0u; k < points; k++) {
             let rest = vec4<f32>(read_three(rest_at + k * 3u), 1.0);
             var sum = vec3<f32>(0.0);
-            for (var slot = 0u; slot < 4u; slot++) {
-                let weight = word_float(skins_at + k * 8u + 4u + slot);
+            for (var slot = 0u; slot < 8u; slot++) {
+                let weight = word_float(skins_at + k * 16u + 8u + slot);
                 if weight != 0.0 {
-                    sum += (palette[words[skins_at + k * 8u + slot]] * rest).xyz * weight;
+                    sum += (palette[words[skins_at + k * 16u + slot]] * rest).xyz * weight;
                 }
             }
             begun[k] = sum;
