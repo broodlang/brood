@@ -310,16 +310,15 @@ fn fn_last_body(heap: &Heap, v: Value) -> Option<Value> {
 fn find_op_key(heap: &Heap, form: Value) -> Option<(String, String)> {
     crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
         let items = list_items(heap, form)?;
-        if let Some(&Value::Sym(h)) = items.first() {
-            if crate::symbol_is!(h, "%dispatch")
-                && let Some(Value::Vector(vid)) = items.get(2).and_then(|&v| unquote(heap, v))
+        if let Some(&Value::Sym(h)) = items.first()
+            && crate::symbol_is!(h, "%dispatch")
+            && let Some(Value::Vector(vid)) = items.get(2).and_then(|&v| unquote(heap, v))
+        {
+            let vec = heap.vector(vid);
+            if let (Some(&a), Some(&o)) = (vec.first(), vec.get(1))
+                && let (Some(an), Some(on)) = (sym_name(a), sym_name(o))
             {
-                let vec = heap.vector(vid);
-                if let (Some(&a), Some(&o)) = (vec.first(), vec.get(1))
-                    && let (Some(an), Some(on)) = (sym_name(a), sym_name(o))
-                {
-                    return Some((an, on));
-                }
+                return Some((an, on));
             }
         }
         items.iter().find_map(|&item| find_op_key(heap, item))

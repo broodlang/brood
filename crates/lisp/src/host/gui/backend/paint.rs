@@ -1737,40 +1737,39 @@ pub(super) fn paint(
         r.retained.damage_ring.drain(0..drop);
     }
     let age = buf.age() as usize;
-    let rects: Vec<DamageRect> =
-        if resized || age == 0 || age > r.retained.damage_ring.len() {
-            vec![full]
-        } else {
-            let mut acc: Vec<DamageRect> = r
-                .retained
-                .damage_ring
-                .iter()
-                .rev()
-                .take(age)
-                .flatten()
-                .copied()
-                .filter(|d| !d.is_empty())
-                .collect();
-            // Sort + merge so each pixel is copied once: rects that share rows become their
-            // bounding box, and a rect that continues the one above over the same columns
-            // extends it (the canvas is the truth everywhere, so a larger copy is exact).
-            acc.sort_by_key(|d| (d.y0, d.x0));
-            let mut merged: Vec<DamageRect> = Vec::new();
-            for d in acc {
-                match merged.last_mut() {
-                    Some(last)
-                        if d.y0 < last.y1
-                            || (d.y0 == last.y1 && d.x0 == last.x0 && d.x1 == last.x1) =>
-                    {
-                        last.x0 = last.x0.min(d.x0);
-                        last.x1 = last.x1.max(d.x1);
-                        last.y1 = last.y1.max(d.y1);
-                    }
-                    _ => merged.push(d),
+    let rects: Vec<DamageRect> = if resized || age == 0 || age > r.retained.damage_ring.len() {
+        vec![full]
+    } else {
+        let mut acc: Vec<DamageRect> = r
+            .retained
+            .damage_ring
+            .iter()
+            .rev()
+            .take(age)
+            .flatten()
+            .copied()
+            .filter(|d| !d.is_empty())
+            .collect();
+        // Sort + merge so each pixel is copied once: rects that share rows become their
+        // bounding box, and a rect that continues the one above over the same columns
+        // extends it (the canvas is the truth everywhere, so a larger copy is exact).
+        acc.sort_by_key(|d| (d.y0, d.x0));
+        let mut merged: Vec<DamageRect> = Vec::new();
+        for d in acc {
+            match merged.last_mut() {
+                Some(last)
+                    if d.y0 < last.y1
+                        || (d.y0 == last.y1 && d.x0 == last.x0 && d.x1 == last.x1) =>
+                {
+                    last.x0 = last.x0.min(d.x0);
+                    last.x1 = last.x1.max(d.x1);
+                    last.y1 = last.y1.max(d.y1);
                 }
+                _ => merged.push(d),
             }
-            merged
-        };
+        }
+        merged
+    };
     for d in &rects {
         for y in d.y0..d.y1 {
             let (a, b) = (y * fb_w + d.x0, y * fb_w + d.x1);

@@ -1388,12 +1388,7 @@ pub(super) fn set_slot_flags(b: &FunctionBuilder, dst: i64, op: Op, f: Frame) {
         // slot bool; a real `i64` int does not — and only a real `i64` is cached as one.
         Op::Int(v) => {
             let is_i8 = b.func.dfg.value_type(v) == types::I8;
-            (
-                false,
-                is_i8,
-                None,
-                (!is_i8).then_some(v),
-            )
+            (false, is_i8, None, (!is_i8).then_some(v))
         }
         Op::Float(v) => (true, false, Some(v), None),
         Op::Bool(_) => (false, true, None, None),

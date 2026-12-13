@@ -1199,4 +1199,3 @@ const DAMAGE_HISTORY: usize = 8;
 /// thread panic takes the window's event loop with it and no Brood `try` is anywhere
 /// on that stack, so this has to be impossible rather than unlikely.
 const MAX_SCROLL_PX: isize = 1 << 24;
-
