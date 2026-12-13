@@ -4221,15 +4221,34 @@ fn shadow_visibility(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, 
     return mix(here, onward, onward_share);
 }
 
-// `shadow_visibility` read from shadow view `at` of the light
-fn shadow_visibility_in(light: Light, at: u32, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
+// the point a shadow view `at` of `light` is read at for `world`: moved off its surface by the
+// light's normal bias along `surface_normal` and its depth bias toward the light, both in texels
+// of the view where the point stands, the depth bias growing with the slope the surface is seen
+// at from the light (to four times). The soft filter and the hard read (ADR-957's fallback) read
+// from the same point: the hard read moved 2 mm along the normal alone acned in the tight creases
+// of her laugh's mouth corners, torn brown patches the soft path never drew (c5, 2026-12-13)
+fn shadow_biased(light: Light, at: u32, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>) -> vec3<f32> {
     let view = scene.shadows[at];
     let texel = view.info.x * max((view.view_proj * vec4<f32>(world, 1.0)).w, 0.0);
     let facing = clamp(abs(dot(surface_normal, to_light)), 1e-3, 1.0);
     let slope = min(sqrt(max(1.0 - facing * facing, 0.0)) / facing, 4.0);
     let toward = light.cone.z * texel * (1.0 + slope);
     let along = light.cone.w * texel;
-    let biased = world + surface_normal * along + to_light * toward;
+    return world + surface_normal * along + to_light * toward;
+}
+
+// a light's hard shadow at `world` (ADR-957's fallback where the frame has a mask): one read of
+// its shadow view there, from the point the soft filter reads from (`shadow_biased`)
+fn shadow_hard(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>) -> f32 {
+    let at = light_view(light, world);
+    return shadow_sample(at, shadow_biased(light, at, world, surface_normal, to_light));
+}
+
+// `shadow_visibility` read from shadow view `at` of the light
+fn shadow_visibility_in(light: Light, at: u32, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
+    let view = scene.shadows[at];
+    let texel = view.info.x * max((view.view_proj * vec4<f32>(world, 1.0)).w, 0.0);
+    let biased = shadow_biased(light, at, world, surface_normal, to_light);
     // `shadow_softness`: the softness in metres as texels where the receiver stands,
     // held to 1 … 32, or 32 for a light with a size and no softness
     var softness = 0.0;
@@ -6558,7 +6577,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 }
                 if (visible < 0.0) {
                     if (hard_fallback) {
-                        visible = shadow_sample(light_view(light, world), world + surface_normal * 0.002);
+                        visible = shadow_hard(light, world, surface_normal, arrival.to_light);
                     } else {
                         visible = shadow_visibility(light, world, surface_normal, arrival.to_light, turn);
                     }
@@ -6704,7 +6723,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 // (ADR-930: by default the point's own shadow, `:skin-shadows {:lifted true}`)
                 if (!skin_shadow_lifted()) {
                     if (hard_fallback) {
-                        lifted = contact * shadow_sample(light_view(light, came_in), came_in + surface_normal * 0.002);
+                        lifted = contact * shadow_hard(light, came_in, surface_normal, arrival.to_light);
                     } else {
                         lifted = contact * shadow_visibility(light, came_in, surface_normal, arrival.to_light, turn);
                     }
