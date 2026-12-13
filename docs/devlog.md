@@ -4778,3 +4778,29 @@ not stand for takes the hard read, since the soft filter's presence, not its wor
 pass's cost. Womanblend's room: the mask stands for 94 % of the pixels, the colour pass 7.4 →
 5.7 ms, the face view's 3.3 → 2.4, the error against path traces unchanged in the room, face
 view, café and treadmill. `BROOD_GUI_SHADOW_MASK=off|why` in place of the two trial switches.
+
+### 2026-12-13 — a cleanup pass: flags, dead builtins, unused std, one-off tooling
+
+Surveyed the tree for what nothing needs, checked each find against brood and every
+downstream project, and removed:
+- **23 `BROOD_*` flags nothing sets**, with the code path only each selected: opt-outs for
+  long-default features (`NO_I64`, `NO_HOF`, `NO_HOF_JIT`, `NO_INT_SLOT_CACHE`,
+  `NO_JIT_COMPUTED`, `NO_TW_REENTRY`, `NO_RECV_MARK`, `NO_SHARE_FN`), A/B levers for landed
+  changes (`GC_TENURE_RESERVE`, `GC_RECLAIM_INLINE`, `L1_BUDGET`), tracers for closed issues
+  (`TRACE_GLOBAL`, `REG_TRACE`) and the painter's escape hatches and measuring switches
+  (`GUI_DAMAGE`, `GUI_BLIT`, `GUI_COLUMNS`, `GUI_THREADS`, `GUI_HAIR_PREPASS`,
+  `GUI_NO_DUAL_SOURCE`, `GUI_CONTACT_SKIP`, `GUI_HAIR_TRIAL`, `HAIR_SKY_BOXES`,
+  `GUI_MAIN_THREAD`).
+- **Builtins:** `%git-changed-files` (replaced by `vcs/git-changed`) and `%locals` (a second
+  name for `%scope`). The checker's `find_op_key` stopped reading the pre-ADR-172 `%impl-for`
+  shape, which had made `json`'s private `custom` read as an ability op.
+- **std:** `os/user-home`, `version/compare-cores`, `version/match-parts?`,
+  `multimap/map-vals`, `tempo/tempo?`, `reload/code-version`, `editor/treesit/face-of-kinds`,
+  `gui/mesh-influences`, and the test runner's legacy `:slow` (use `:slowest 5`).
+- **Tooling:** four build logs committed by accident (root `*.log` is ignored now), ADR-952's
+  scratch scripts, `diagnose.yml`'s KI-307/308 jobs and their repro, `migrate-adr-512.pl`,
+  `stress/idle_backoff_probe.blsp`.
+Fixed on the way: `BROOD_GC_TRACE=0` read as on in one of its two readers. Kept on a second
+look: `gui/free-mesh` (the only way to release a GPU mesh), `gui/drag-move`,
+`gui/strand-visibility-format` (ADR-952's version probe) and `telemetry/subscribe-remote`
+(the entry point of a tested feature).
