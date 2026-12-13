@@ -33,7 +33,11 @@ pub(super) fn grid(width: u32, height: u32) -> [u32; 2] {
 /// Whether a light's shadow is soft (`shadow_visibility_in` filters it: a softness, or a size),
 /// as `light_soft` in `MESH_SRC` says.
 fn soft(light: &Light) -> bool {
-    light.shadow.as_ref().is_some_and(|shadow| shadow.softness > 0.0) || light.size > 0.0
+    light
+        .shadow
+        .as_ref()
+        .is_some_and(|shadow| shadow.softness > 0.0)
+        || light.size > 0.0
 }
 
 /// What a scene's mask is for (`SceneU::keep_off_count.y`): 0 none (no camera depth view, or no
