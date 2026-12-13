@@ -66,6 +66,10 @@ fn paired_points(mesh: &Mesh) -> bool {
 /// strand's random number, so the first share is an even choice), each drawn this many times as
 /// wide, so the shadow covers as much (ADR-813): the shadow pass was most of a head's cost.
 pub(super) const FIBRE_SHADOW_SHARE: u32 = 8;
+/// The most times fewer than `FIBRE_SHADOW_SHARE`'s share of a `:fibres` mesh's strands a shadow
+/// view's opacity maps draw, each as many times wider again (`opacity_thinning`, ADR-963): a
+/// thirty-second of her strands, a thousand or more of a woman's long hair.
+pub(super) const FIBRE_SHADOW_THINNEST: f32 = 4.0;
 /// The side of a scene's hair opacity maps (ADR-827), one layer a shadow view whatever its own
 /// resolution: hair's density through the light is smooth, so it needs fewer texels than a
 /// depth does. Its four slices behind the nearest hair are `HAIR_SLICES` in the shader. 512
@@ -706,8 +710,15 @@ fn first_use_order(indices: &[u32], vertex_count: usize, paired: bool) -> (Vec<u
 
 /// How many of `mesh`'s vertices a kept strand draw's passes reach this frame (ADR-921): the
 /// fibres' colour passes draw the leading `strand_share` of its indices (ADR-881) and their
-/// shadows the leading `FIBRE_SHADOW_SHARE`th (ADR-813); every other strand draw is drawn whole.
-fn kept_strand_reach(mesh: &GpuMesh, fibres: bool, casts: bool, strand_share: f32) -> u32 {
+/// shadows the leading `FIBRE_SHADOW_SHARE`th (ADR-813), fewer by `shadow_thinning` (the least
+/// any shadow view seeing the hair thins them by, ADR-963); every other strand draw is drawn whole.
+fn kept_strand_reach(
+    mesh: &GpuMesh,
+    fibres: bool,
+    casts: bool,
+    strand_share: f32,
+    shadow_thinning: f32,
+) -> u32 {
     if !fibres || mesh.index_count == 0 || mesh.reach.is_empty() {
         return kept_points(mesh);
     }
@@ -717,7 +728,8 @@ fn kept_strand_reach(mesh: &GpuMesh, fibres: bool, casts: bool, strand_share: f3
         mesh.index_count
     };
     let shadow = if casts {
-        (mesh.index_count / FIBRE_SHADOW_SHARE).max(3) / 3 * 3
+        let share = f64::from(FIBRE_SHADOW_SHARE) * f64::from(shadow_thinning.max(1.0));
+        ((f64::from(mesh.index_count) / share).ceil() as u32).max(3) / 3 * 3
     } else {
         0
     };
@@ -4275,6 +4287,8 @@ impl MeshGpu {
         // each scene's pressed vertices, all its `:deform` draws' (ADR-805): its posed buffer's size
         let mut pressed_totals: Vec<u32> = Vec::new();
         let mut shadow_plans: Vec<ShadowPlan> = Vec::new();
+        // (and each plan's views' thinning of the hair they draw into their opacity maps, ADR-963)
+        let mut hair_thinnings: Vec<Vec<f32>> = Vec::new();
         // each scene's women's boxes for the sky through their hair (ADR-958: the first scene
         // that has hair has the frame's boxes)
         let mut hair_skies: Vec<Vec<super::hair_sky::HairBox>> = Vec::new();
@@ -4397,6 +4411,46 @@ impl MeshGpu {
                         .and_then(|mesh| draw_bounds(scene, draw, &mesh.bounds));
                     union(bounds, more)
                 });
+            // (and how much fewer of its strands each view draws into its opacity maps, ADR-963:
+            // by the widest of them, whose ribbons fill a texel first)
+            let widest_root = scene
+                .draws
+                .iter()
+                .filter(|draw| draw.material.fibres && draw.material.cast_shadow)
+                .map(|draw| draw.material.strand_width[0])
+                .fold(0.0f32, f32::max);
+            let thinning: Vec<f32> = shadows
+                .views
+                .iter()
+                .map(|view| opacity_thinning(&view.view_proj, hair, widest_root))
+                .collect();
+            // (the least of them over the views that see the hair: how far its kept strands'
+            // points reach for the shadows, `kept_strand_reach`; none fewer while a casting
+            // strand draw's box is not known, which every view draws)
+            let boxes_known = scene
+                .draws
+                .iter()
+                .filter(|draw| draw.material.fibres && draw.material.cast_shadow)
+                .all(|draw| {
+                    self.meshes
+                        .get(&draw.mesh)
+                        .and_then(|mesh| draw_bounds(scene, draw, &mesh.bounds))
+                        .is_some()
+                });
+            let least_thinning = if !boxes_known {
+                1.0
+            } else {
+                shadows
+                    .views
+                    .iter()
+                    .zip(&thinning)
+                    .filter(|(view, _)| {
+                        hair.is_some_and(|bounds| seen_by(&view.view_proj, bounds, 0.05))
+                    })
+                    .map(|(_, thin)| *thin)
+                    .fold(f32::MAX, f32::min)
+                    .clamp(1.0, FIBRE_SHADOW_THINNEST)
+            };
             // what its last frame left for its screen-space reflections (ADR-897): kept while its
             // picture's size stays
             let reflected = self
@@ -4412,12 +4466,14 @@ impl MeshGpu {
                 &shadows,
                 &emitter_plan(scene),
                 hair,
+                &thinning,
                 round,
                 motion.as_ref(),
                 reflected,
                 fog_grid.as_ref(),
             ));
             shadow_plans.push(shadows);
+            hair_thinnings.push(thinning);
             // (each hair draw's own box, the women found from them: `hair_sky::boxes_round`)
             let hair_draws: Vec<Bounds> = scene
                 .draws
@@ -4773,6 +4829,7 @@ impl MeshGpu {
                         material.fibres,
                         material.cast_shadow,
                         strand_share,
+                        least_thinning,
                     );
                 }
                 // (`DrawU::loose`'s fourth word: where it starts in the scene ring's per-vertex
@@ -6561,11 +6618,25 @@ impl MeshGpu {
                     })
                     .map(|(view_index, _)| view_index)
                     .collect();
+                // (and only those views' maps drawn, ADR-963: no receiver reads another's, which
+                // has no pyramid and no hair in its `hair_rect`; with none, the last redrawn view's
+                // maps alone, cleared, for the shadow passes' span to end)
+                let drawn_views: Vec<usize> = if filled.is_empty() {
+                    vec![last_view]
+                } else {
+                    filled.clone()
+                };
                 for (view_index, view) in shadow_plans[index].views.iter().enumerate() {
-                    if !redrawn[view_index] {
+                    if !drawn_views.contains(&view_index) {
                         continue;
                     }
                     let instance = view_index as u32;
+                    // (how many times fewer of the hair's strands this view draws, each as many
+                    // times wider: `opacity_thinning`, ADR-963)
+                    let thin = hair_thinnings[index]
+                        .get(view_index)
+                        .copied()
+                        .unwrap_or(1.0);
                     // (only the hair this view can see: a box beyond its frustum is not drawn;
                     // one with no bounds known always is)
                     let in_view: Vec<_> = hair
@@ -6598,7 +6669,9 @@ impl MeshGpu {
                                 );
                                 // (the first share of its strands, ordered at random, each drawn as
                                 // wide as the strands it stands for)
-                                let drawn = (mesh.index_count / FIBRE_SHADOW_SHARE).max(3) / 3 * 3;
+                                let share = f64::from(FIBRE_SHADOW_SHARE) * f64::from(thin);
+                                let drawn =
+                                    ((f64::from(mesh.index_count) / share) as u32).max(3) / 3 * 3;
                                 pass.draw_indexed(0..drawn, 0, instance..instance + 1);
                             }
                         };
@@ -8371,13 +8444,14 @@ fn scene_uniform(
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
+    thinning: &[f32],
     round: u32,
     motion: Option<&super::temporal::SceneMotion>,
     reflected: Option<super::ssr::History>,
     fog: Option<&super::fog::FogGrid>,
 ) -> Vec<u8> {
     let mut bytes = words_bytes(&scene_words(
-        scene, shadows, emitters, hair, round, motion, reflected, fog,
+        scene, shadows, emitters, hair, thinning, round, motion, reflected, fog,
     ));
     bytes.resize(SCENE_BYTES as usize, 0);
     bytes
@@ -8447,6 +8521,7 @@ pub(super) fn scene_uniform_len() -> usize {
         &shadow_plan(&scene, None),
         &emitter_plan(&scene),
         None,
+        &[],
         0,
         None,
         None,
@@ -8467,6 +8542,7 @@ pub(super) fn scene_words_for_tests(
         &shadow_plan(scene, None),
         &emitter_plan(scene),
         None,
+        &[],
         0,
         motion,
         None,
@@ -8485,6 +8561,7 @@ fn scene_words(
     shadows: &ShadowPlan,
     emitters: &EmitterPlan,
     hair: Option<Bounds>,
+    thinning: &[f32],
     round: u32,
     motion: Option<&super::temporal::SceneMotion>,
     reflected: Option<super::ssr::History>,
@@ -8799,7 +8876,43 @@ fn scene_words(
     // `SceneU::fog_forward`, `fog_grid` and `fog_depths` (ADR-900): the grid the colour pass
     // reads its fog from. Zeros without `:fog`
     words.extend(super::fog::scene_words(fog));
+    // `SceneU::hair_thin` (ADR-963): how many times fewer of a `:fibres` hair's strands each
+    // shadow view draws into its opacity maps than `FIBRE_SHADOW_SHARE`'s share, each as many
+    // times wider; 1 for a view not given
+    let thin: Vec<f32> = (0..MAX_SHADOW_VIEWS)
+        .map(|view| thinning.get(view).copied().unwrap_or(1.0))
+        .collect();
+    floats(&mut words, &thin);
     words
+}
+
+/// How many times fewer of a `:fibres` hair's strands a shadow view draws into its opacity maps
+/// (ADR-827) than `FIBRE_SHADOW_SHARE`'s share, each as many times wider (ADR-963): the maps'
+/// texel at the nearest of the casting hair's world box `hair` over the ribbon each shadow strand
+/// is drawn as (`FIBRE_SHADOW_SHARE` times `root_width`, the widest casting root), held to
+/// `1 ..= FIBRE_SHADOW_THINNEST`. A ribbon narrower than a texel lays its density in a texel as
+/// often as its width over the texel's: fewer, wider ribbons lay the same on the mean, up to a
+/// texel wide, and the strands' cost (their triangles, mostly under a texel each) falls with their
+/// number. A view far from the hair (the room's lamp, the sun's cascades) has texels of a
+/// centimetre against ribbons of 1.4 mm; a portrait's key, half a millimetre, is not thinned.
+fn opacity_thinning(view_proj: &[f32; 16], hair: Option<Bounds>, root_width: f32) -> f32 {
+    let Some(bounds) = hair else {
+        return 1.0;
+    };
+    // (the box's nearest depth from the view: its texels' smallest there; w is linear in the
+    // point, so its least is at a corner; a corner behind a perspective view's eye, none thinned)
+    let nearest = box_corners(bounds, 0.0)
+        .iter()
+        .map(|corner| transform(view_proj, *corner, 1.0)[3])
+        .fold(f32::MAX, f32::min);
+    // (the projection's vertical scale, as `mesh::strand_share` reads it: for an orthographic
+    // view 2 over its extent, w 1)
+    let scale = (view_proj[1].powi(2) + view_proj[5].powi(2) + view_proj[9].powi(2)).sqrt();
+    if nearest <= 1e-6 || !scale.is_finite() || scale <= 0.0 || root_width <= 0.0 {
+        return 1.0;
+    }
+    let texel = 2.0 * nearest / (scale * HAIR_OPACITY_SIDE as f32);
+    (texel / (FIBRE_SHADOW_SHARE as f32 * root_width)).clamp(1.0, FIBRE_SHADOW_THINNEST)
 }
 
 /// Round `k` of an accumulated still (ADR-869): how far the picture is moved, in pixels (each

@@ -1215,6 +1215,10 @@ struct SceneU {
     fog_forward: vec4<f32>,
     fog_grid: vec4<u32>,
     fog_depths: vec4<f32>,
+    // ADR-963 (`scenes::opacity_thinning`): how many times fewer of a `:fibres` hair's strands each
+    // shadow view draws into its opacity maps than `FIBRE_SHADOW_SHARE`'s share, each as many times
+    // wider: view v's is `[v / 4][v % 4]`
+    hair_thin: array<vec4<f32>, 6>,
 };
 struct DrawU {
     model: mat4x4<f32>,
@@ -7864,6 +7868,40 @@ fn fibre_front(fragment: VertexOut, front: bool) -> vec4<f32> {
     return vec4<f32>(lit.rgb * weight, weight);
 }
 
+// ADR-963: how many times fewer of a `:fibres` hair's strands shadow view `view_index` draws into
+// its opacity maps, each as many times wider (1: none fewer; a `:fibres` strand is in no other map)
+fn hair_thinning(view_index: u32) -> f32 {
+    return max(scene.hair_thin[view_index / 4u][view_index % 4u], 1.0);
+}
+
+// ADR-963: a `:fibres` strand's corner in shadow view `view_index`'s clip space: its ribbon laid
+// across the strand as the LIGHT sees it, exactly `widths` (root, tip) wide, a round fibre's
+// shadow from any side. Its density is counted a fragment a texel it covers (`fs_hair_opacity`),
+// so the ribbon carries no margin: `strand_vertex`'s, the camera's 0.7 of a pixel each side and
+// its narrowing end-on to the camera, laid the camera's pixels into every light's maps (in the
+// room, 1.4 pixels at her distance against a shadow ribbon of 1.4 mm: her hair's shadow several
+// times as dense as its strands, and denser the farther the camera)
+fn shadow_strand_clip(view_index: u32, centre: vec3<f32>, direction: vec3<f32>, uv: vec2<f32>, widths: vec2<f32>) -> vec4<f32> {
+    let view_proj = scene.shadows[view_index].view_proj;
+    let width = widths.y + (widths.x - widths.y) * clamp(uv.y, 0.0, 1.0);
+    let here = view_proj * vec4<f32>(centre, 1.0);
+    let ahead = view_proj * vec4<f32>(centre + direction * 0.01, 1.0);
+    // (the strand's way on the map; seen end-on, any)
+    var along = vec2<f32>(0.0, 1.0);
+    if (here.w > 1e-6 && ahead.w > 1e-6) {
+        let moved = ahead.xy / ahead.w - here.xy / here.w;
+        if (dot(moved, moved) > 1e-20) {
+            along = normalize(moved);
+        }
+    }
+    let across = vec2<f32>(-along.y, along.x);
+    // (a metre across at its depth is the projection's scale over w on the map: in clip space,
+    // the scale itself, as `scenes::opacity_thinning` reads it)
+    let scale = length(vec3<f32>(view_proj[0][1], view_proj[1][1], view_proj[2][1]));
+    let side = select(-1.0, 1.0, uv.x >= 0.0);
+    return here + vec4<f32>(across * (side * 0.5 * width * scale), 0.0, 0.0);
+}
+
 struct ShadowOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -7873,9 +7911,16 @@ struct ShadowOut {
 
 fn kept_strand_shadow(index: u32, uv: vec2<f32>, view_index: u32) -> ShadowOut {
     let at = kept_strand_at(index);
-    let world = strand_vertex(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
+    // (a `:fibres` strand standing for `clamp_info.z` of them, as many times as wide, and for as
+    // many times more again in a view that thins them, ADR-963; as the light sees it)
+    let widths = draw.strand.xy * max(draw.clamp_info.z, 1.0) * hair_thinning(view_index);
     var kept: ShadowOut;
-    kept.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);
+    if (fibre_draw()) {
+        kept.clip = shadow_strand_clip(view_index, posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, uv, widths);
+    } else {
+        let world = strand_vertex(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, uv, widths).world;
+        kept.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);
+    }
     kept.uv = uv;
     kept.view = view_index;
     return kept;
@@ -7906,13 +7951,14 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
     let posed = pose(input);
     var out: ShadowOut;
     var world = (posed.matrix * vec4<f32>(posed.position, 1.0)).xyz;
-    if (surface_kind() == 5u) {
-        // the ribbon as the camera sees it
-        let clamped = clamped_strand(world, safe_normalize((posed.matrix * vec4<f32>(posed.normal, 0.0)).xyz));
-        // (a `:fibres` strand standing for `clamp_info.z` of them, as many times as wide)
-        world = strand_vertex(clamped.centre, clamped.direction, input.uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
-    }
     out.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);
+    if (surface_kind() == 5u) {
+        // the strand as the light sees it, kept to the planes as the camera's is
+        let clamped = clamped_strand(world, safe_normalize((posed.matrix * vec4<f32>(posed.normal, 0.0)).xyz));
+        // (a `:fibres` strand standing for `clamp_info.z` of them, as many times as wide, and
+        // for as many times more again in a view that thins them, ADR-963)
+        out.clip = shadow_strand_clip(view_index, clamped.centre, clamped.direction, input.uv, draw.strand.xy * max(draw.clamp_info.z, 1.0) * hair_thinning(view_index));
+    }
     out.uv = input.uv;
     out.view = view_index;
     return out;
