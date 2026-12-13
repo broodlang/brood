@@ -433,7 +433,7 @@ impl GpuWindow {
             .map(|pixels| (w, h, pixels))
     }
 
-    /// Turn the reuse (`reuse_enabled`) on or off for this target alone — fragment
+    /// Turn the reuse (the run and fragment caches) on or off for this target alone — fragment
     /// replay with it.
     #[cfg(test)]
     pub(crate) fn set_reuse(&mut self, on: bool) {
