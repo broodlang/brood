@@ -4767,3 +4767,14 @@ whenever the child holds its runtime alone, and it clears the compiled-body cach
 read-only probe then reads as "dropped, never recompiled". It is a test fault: the loop summed
 right every time. The case's child now pins `BROOD_RT_GC_FLOOR=1M`: 400 of 400 loaded stress runs
 pass, and it is red with the handoff sabotaged.
+### 2026-12-13 — the soft shadows' mask stands for what it should, and saves its cost (ADR-957)
+
+The mask (78's first cut) stood for almost no lit point: `shadow_visibility`'s no-blocker read
+recorded a texel and a half of penumbra at every fully lit point, under the mask's narrow limit,
+so every lit fragment ran its own soft shadow (49 % of the room "narrow"). The edge is now kept
+only where the smallest filter finds one; the narrow test measures a grid texel on the surface
+(÷ its facing), which replaces the edge-on rule; and where a frame has a mask, a fragment it does
+not stand for takes the hard read, since the soft filter's presence, not its work, was the colour
+pass's cost. Womanblend's room: the mask stands for 94 % of the pixels, the colour pass 7.4 →
+5.7 ms, the face view's 3.3 → 2.4, the error against path traces unchanged in the room, face
+view, café and treadmill. `BROOD_GUI_SHADOW_MASK=off|why` in place of the two trial switches.
