@@ -4013,12 +4013,15 @@ fn scene_spec(
 }
 
 /// A scene's `:cords` (ADR-955), each `{:palette p :joints [j …] :inverse-binds f32s :rotations f32s
-/// :rest f32s :skin-joints [j …] :skin-weights f32s :carried-by p :ends [end end] :skin d :near [[v …] …]
+/// :rest f32s :skin-joints [j …] :skin-weights f32s (eight a point, unused ones weighed 0)
+/// :carried-by p :ends [end end] :skin d :near [[v …] …]
 /// :passes :pull :step :radius :tries}`, an end `{:draw d :vertices [a b c] :weights [x y z] :offset [x y z]}`
 /// (the offset optional) or nil;
 /// the numbers a vector or f32 bytes. Anything else is refused, naming what is wrong.
 fn cords_spec(heap: &Heap, given: Value) -> Result<Vec<crate::host::gui::mesh::Cord>, String> {
-    use crate::host::gui::mesh::{Cord, CordEnd, MAX_CORD_NEAR, MAX_CORD_POINTS, MAX_CORDS};
+    use crate::host::gui::mesh::{
+        CORD_SKIN_SLOTS, Cord, CordEnd, MAX_CORD_NEAR, MAX_CORD_POINTS, MAX_CORDS,
+    };
     let Value::Vector(list) = given else {
         return Err(":cords is a vector of cord maps".into());
     };
@@ -4102,11 +4105,16 @@ fn cords_spec(heap: &Heap, given: Value) -> Result<Vec<crate::host::gui::mesh::C
             .map(|chunk| chunk.try_into().expect("3"))
             .collect();
         let skin_joints = indices(get("skin-joints"), ":skin-joints")?;
-        let skin_weights = floats(get("skin-weights"), ":skin-weights", 4, points)?;
-        if skin_joints.len() != 4 * points {
+        let skin_weights = floats(
+            get("skin-weights"),
+            ":skin-weights",
+            CORD_SKIN_SLOTS,
+            points,
+        )?;
+        if skin_joints.len() != CORD_SKIN_SLOTS * points {
             return Err(format!(
-                "a cord's :skin-joints are four a point, {} for its {points} points, not {}",
-                4 * points,
+                "a cord's :skin-joints are {CORD_SKIN_SLOTS} a point, {} for its {points} points, not {}",
+                CORD_SKIN_SLOTS * points,
                 skin_joints.len()
             ));
         }
@@ -4114,8 +4122,8 @@ fn cords_spec(heap: &Heap, given: Value) -> Result<Vec<crate::host::gui::mesh::C
             .map(|point| {
                 std::array::from_fn(|slot| {
                     (
-                        skin_joints[4 * point + slot],
-                        skin_weights[4 * point + slot],
+                        skin_joints[CORD_SKIN_SLOTS * point + slot],
+                        skin_weights[CORD_SKIN_SLOTS * point + slot],
                     )
                 })
             })

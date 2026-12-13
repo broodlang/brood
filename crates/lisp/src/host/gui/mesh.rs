@@ -3187,6 +3187,9 @@ pub struct Scene {
 /// one workgroup holds and searches.
 pub const MAX_CORD_POINTS: usize = 64;
 pub const MAX_CORD_NEAR: usize = 256;
+/// The joints a cord's point is carried by, at most: as many as a vertex of `gui/mesh` (ADR-845),
+/// and as many as b3d gives a point of her back cord (three skin spheres' skins blended).
+pub const CORD_SKIN_SLOTS: usize = 8;
 /// The most cords a scene solves.
 pub const MAX_CORDS: usize = 64;
 
@@ -3211,10 +3214,10 @@ pub struct Cord {
     pub joints: Vec<u32>,
     pub inverse_binds: Vec<[f32; 16]>,
     pub rotations: Vec<[f32; 4]>,
-    /// Its points in the bind pose, and each one's joints and weights (at most four) in palette
-    /// `carried_by`: where a point starts.
+    /// Its points in the bind pose, and each one's joints and weights (`CORD_SKIN_SLOTS`, unused
+    /// ones weighed 0) in palette `carried_by`: where a point starts.
     pub rest: Vec<[f32; 3]>,
-    pub skins: Vec<[(u32, f32); 4]>,
+    pub skins: Vec<[(u32, f32); CORD_SKIN_SLOTS]>,
     pub carried_by: usize,
     /// Its two ends, each sewn to a pressed draw's vertices or carried as the rest.
     pub ends: [Option<CordEnd>; 2],
