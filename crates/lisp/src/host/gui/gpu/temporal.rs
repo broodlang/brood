@@ -880,7 +880,7 @@ impl TemporalPasses {
                     ],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         let pipeline = resolve("fs_resolve", HISTORY_DEPTH_FORMAT);

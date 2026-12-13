@@ -282,7 +282,7 @@ impl FogPipelines {
             module: mesh_module,
             entry_point: Some("cs_fog_light"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: super::pipeline_cache::of(device).as_ref(),
         });
         let integrate_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fog integration"),
@@ -308,7 +308,7 @@ impl FogPipelines {
             module: &integrate_module,
             entry_point: Some("integrate"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: super::pipeline_cache::of(device).as_ref(),
         });
         FogPipelines {
             scene_layout,

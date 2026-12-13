@@ -318,7 +318,7 @@ impl ParticlesGpu {
             module: &step_module,
             entry_point: Some("cs_step"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: super::pipeline_cache::of(device).as_ref(),
         });
         let instances = || wgpu::VertexBufferLayout {
             array_stride: (crate::host::gui::effects::PARTICLE_FLOATS * 4) as u64,

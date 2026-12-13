@@ -765,7 +765,7 @@ impl FinishPass {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         let pipeline = |entry: &str, format: wgpu::TextureFormat| {
@@ -905,7 +905,7 @@ impl FinishPass {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: super::pipeline_cache::of(device).as_ref(),
         })
     }
 

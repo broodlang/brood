@@ -1947,7 +1947,7 @@ impl ColourPipelines {
                     targets: colour_target,
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         let make = |double_sided: bool, blended: bool| {
@@ -2098,7 +2098,7 @@ fn fibre_pipeline(
             targets,
         }),
         multiview_mask: None,
-        cache: None,
+        cache: super::pipeline_cache::of(device).as_ref(),
     })
 }
 
@@ -2523,7 +2523,7 @@ impl MeshGpu {
                     targets: &[],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         let shadow_pipeline = shadow_pipeline_culling("mesh shadow", None);
@@ -2562,7 +2562,7 @@ impl MeshGpu {
                     targets: &[],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             });
         let opacity_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hair opacity"),
@@ -2610,7 +2610,7 @@ impl MeshGpu {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: super::pipeline_cache::of(device).as_ref(),
         });
         // what is bound for the hair's nearest depths and its pyramid (ADR-879) where a scene
         // has no shadow view: one layer each, which no receiver reads
@@ -2717,7 +2717,7 @@ impl MeshGpu {
                 module: &pyramid_module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         let pyramid_first_pipeline = pyramid_pipeline(&pyramid_first_layout, "first");
@@ -2775,7 +2775,7 @@ impl MeshGpu {
                 module: &module,
                 entry_point: Some("cs_shadow_range"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         // the hair's opacity pyramid (ADR-879): its own module too
@@ -2840,7 +2840,7 @@ impl MeshGpu {
                 module: &hair_pyramid_module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         let hair_pyramid_first_pipeline =
@@ -2900,7 +2900,7 @@ impl MeshGpu {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         let contact_depth_pipeline = contact_pipeline("cs_contact_depth");
@@ -2925,7 +2925,7 @@ impl MeshGpu {
                 module: &module,
                 entry_point: Some("cs_strand_lit"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             });
         // (ADR-948: a probe grid's relight, on the colour scene's group too, its shadow maps drawn
         // by then, and a group of its own: its patches and rays, its scratch, the grid it adds to)
@@ -2961,7 +2961,7 @@ impl MeshGpu {
                     module: &module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: super::pipeline_cache::of(device).as_ref(),
                 })
             });
         let contact_deform_pipeline = contact_pipeline("cs_contact_deform");

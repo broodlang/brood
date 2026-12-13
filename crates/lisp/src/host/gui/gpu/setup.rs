@@ -78,6 +78,7 @@ impl GpuWindow {
         .map_err(|e| format!("gpu adapter: {e}"))?;
         refuse_software(&adapter)?;
         let (device, queue) = request_device(&adapter)?;
+        super::pipeline_cache::open(&adapter, &device);
         // The driver is loaded now: shut the GUI thread's gate before its exit handler runs.
         crate::host::gui::backend::close_at_exit();
 
@@ -166,6 +167,7 @@ impl GpuWindow {
     /// device, on nobody's screen.
     pub(crate) fn offscreen(adapter: &wgpu::Adapter, w: u32, h: u32) -> Result<GpuWindow, String> {
         let (device, queue) = request_device(adapter)?;
+        super::pipeline_cache::open(adapter, &device);
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let linear_format = linear_view_format(format, true);
         let config = wgpu::SurfaceConfiguration {
@@ -351,7 +353,7 @@ impl GpuWindow {
                     targets: &target,
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(&device).as_ref(),
             })
         };
         let solid_pipeline = solid_quads("solid quads", format, "fs_solid");
@@ -402,7 +404,7 @@ impl GpuWindow {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(&device).as_ref(),
             })
         };
         // Text into a target format: `fs_tex{suffix}` for colour and grey glyphs, and the
@@ -572,6 +574,10 @@ pub(super) fn request_device(
             // and the depth test before a fragment runs where it has it: the fibres' passes,
             // whose atomics otherwise ran every hidden strand fragment (ADR-888)
             | (adapter.features() & wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+            // and a pipeline cache where it has one (Vulkan): the pipelines' compiled code kept
+            // on disk between runs, so a new build's first frame is not every pipeline compiled
+            // from nothing (`pipeline_cache`)
+            | super::pipeline_cache::feature(adapter)
             // and inside passes, only when each draw is to be timed: BROOD_GUI_GPU_TIMES=draws
             | (if std::env::var("BROOD_GUI_GPU_TIMES").as_deref() == Ok("draws") {
                 adapter.features() & wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES

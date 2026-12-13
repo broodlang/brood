@@ -204,7 +204,7 @@ impl BloomPasses {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
             })
         };
         // (clamped at the picture's edges: no light comes from past them)
