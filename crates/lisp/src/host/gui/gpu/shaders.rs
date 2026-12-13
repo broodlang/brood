@@ -3983,20 +3983,38 @@ fn cascade_pick(light: Light, world: vec3<f32>) -> CascadePick {
 // directional light with cascades (ADR-899) read from the one that holds the point, blended
 // toward the next in its band, each with its own texel's biases and filter widths, so a soft
 // penumbra keeps its width in the world across the boundary
+// (its one or two views, a cascade's own and the next it blends to, read at one call of
+// `shadow_visibility_in`: the driver inlines each call, and three of the filter's taps made the
+// colour pass's pipelines four times as slow to compile, measured as ADR-953 does)
 fn shadow_visibility(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
-    if (light.shadow.x == 0u && light.shadow.z > 1u) {
+    let cascaded = light.shadow.x == 0u && light.shadow.z > 1u;
+    var first = 0u;
+    var count = 1u;
+    var onward_share = 0.0;
+    if (cascaded) {
         let pick = cascade_pick(light, world);
-        let here = shadow_visibility_in(light, pick.view, world, surface_normal, to_light, turn);
-        if (pick.onward <= 0.0) {
-            return here;
+        first = pick.view;
+        onward_share = pick.onward;
+        if (pick.onward > 0.0 && pick.view + 1u < light.shadow.y + light.shadow.z) {
+            count = 2u;
         }
-        var onward = 1.0;
-        if (pick.view + 1u < light.shadow.y + light.shadow.z) {
-            onward = shadow_visibility_in(light, pick.view + 1u, world, surface_normal, to_light, turn);
-        }
-        return mix(here, onward, pick.onward);
+    } else {
+        first = light_view(light, world);
     }
-    return shadow_visibility_in(light, light_view(light, world), world, surface_normal, to_light, turn);
+    var here = 1.0;
+    var onward = 1.0;
+    for (var index = 0u; index < count; index = index + 1u) {
+        let seen = shadow_visibility_in(light, first + index, world, surface_normal, to_light, turn);
+        if (index == 0u) {
+            here = seen;
+        } else {
+            onward = seen;
+        }
+    }
+    if (!cascaded || onward_share <= 0.0) {
+        return here;
+    }
+    return mix(here, onward, onward_share);
 }
 
 // `shadow_visibility` read from shadow view `at` of the light
@@ -7014,7 +7032,24 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // (`:show`: one term alone. The light alone is every diffuse term on a white surface)
     shown = u32(scene.picture.w);
     let shaded_base = select(base, vec3<f32>(1.0), shown == 4u);
-    let shaded = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, specular_kept, diffuse_normal, mirror_surface, under_cornea, unshadowed);
+    var see_through = select(draw.material.z, 0.0, fibre_draw() || stretch_view);
+    // (and a knit's own: its opened loops over the skin it lies on, ADR-842)
+    if (!stretch_view) {
+        see_through = max(see_through, knit_through(fragment, surface_normal));
+    }
+    // shaded once, and a `:blend` surface a second time with its reflections held back (below):
+    // one call of `shade`, so the driver compiles it once
+    let shaded_twice = surface_kind() == 3u && shown == 0u && see_through <= 0.0;
+    var shaded = vec3<f32>(0.0);
+    var diffuse_alone = vec3<f32>(0.0);
+    for (var round = 0u; round < select(1u, 2u, shaded_twice); round = round + 1u) {
+        let light = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, select(specular_kept, 0.0, round == 1u), diffuse_normal, mirror_surface, under_cornea, unshadowed);
+        if (round == 0u) {
+            shaded = light;
+        } else {
+            diffuse_alone = light;
+        }
+    }
     var lit = exposed(shaded);
     // (a term drawn alone is a displayed picture: the albedo as displayed, the rest as values;
     // drawn into the light as the light the finish pass shows as it, ADR-859)
@@ -7041,11 +7076,6 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // `:fibres`): opaque, its colour mixed by the share toward what was drawn behind it at this
     // pixel before the see-through draws (never another of them: the colour pass is split), both
     // light (ADR-859); none while its stretch is shown
-    var see_through = select(draw.material.z, 0.0, fibre_draw() || stretch_view);
-    // (and a knit's own: its opened loops over the skin it lies on, ADR-842)
-    if (!stretch_view) {
-        see_through = max(see_through, knit_through(fragment, surface_normal));
-    }
     if (see_through > 0.0) {
         let behind = textureLoad(behind_picture, vec2<i32>(fragment.clip.xy), 0).rgb;
         lit = mix(lit, behind, see_through);
@@ -7056,7 +7086,6 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // the lobes' surroundings, emitters and highlights), the difference is what it reflects; a
     // pane at coverage 0.06 shows the room at its Fresnel, not at 6 % of it
     if (surface_kind() == 3u && shown == 0u && see_through <= 0.0) {
-        let diffuse_alone = shade(shaded_base, normal, view, fragment.world, surface_normal, occlusion, turn, strand, curvature, 0.0, diffuse_normal, mirror_surface, under_cornea, unshadowed);
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
         // (through the fog as the rest: its light let through whole, the fog's over its coverage)
         return vec4<f32>(exposed(diffuse_alone * alpha + reflected) * air.a + exposed(air.rgb) * alpha, alpha);
