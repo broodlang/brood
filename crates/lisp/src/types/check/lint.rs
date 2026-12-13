@@ -80,6 +80,10 @@ lints! {
     UnusedPrivate => "unused-private",
     /// A `let` binding, parameter or pattern binder the body never reads.
     UnusedBinding => "unused-binding",
+    /// A `let` binder spelled like a local of an enclosing scope, the two of types that share
+    /// no value (ADR-956): a split or a moved form that brings a name in under one already
+    /// meant something else there.
+    ShadowedLocal => "shadowed-local",
     /// A `(:use …)` import none of whose names the file references.
     UnusedImport => "unused-import",
     /// A `(:use m :only [...])` name the module does not define publicly.

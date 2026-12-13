@@ -582,7 +582,9 @@ bare `map` stood, a value sig on a `defdyn`), **`:pure`** and **`:total`** (ADR-
 [type-properties.md](type-properties.md)), **`:single-dispatch`** (ADR-523 — a `defmulti`
 whose methods vary only the first argument, kept on purpose), **`:list-truthiness`** (ADR-620
 — a truthiness test on a value that may be an empty list or another collection, kept on
-purpose), and
+purpose), **`:shadowed-local`** (ADR-956 — a `let` binder that rebinds an enclosing local's
+name to a value of another kind, the old value meant to be gone below it; renaming one of the
+two is usually the better answer), and
 **`:constant-condition`** (2026-09-20 — a test the checker can prove is always true,
 because its type admits neither `nil` nor `false`. The class it exists for is the
 SENTINEL return: `index-of` answers `-1` for "not found", `-1` is truthy, and

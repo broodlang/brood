@@ -4748,3 +4748,12 @@ is now a `table`, and each directory's entry is put on its own. Guard: a new tes
 directories at once, each through the settled sequence, and fails on the old memo (126 to 166
 of 480 stale in ten rounds; 0 with the table). The first describe's two tests share one
 directory and the second starts where the first left off, so it is now `:serial`.
+### 2026-12-13 — `:shadowed-local`: a `let` binder that rebinds an enclosing local to another kind
+
+womanblend's viewer split bound a map as `worn` in a `let` where `worn` already held a number.
+Every drawn frame failed, while every headless baseline still passed. `nest check` now warns on a
+`let` binder (pattern binders included) that rebinds an enclosing lexical local when the two
+bindings' known types are of different kinds (`nil` left out), unless the new value reads the
+old name. Counted on brood (582 files) and womanblend (241 files): 13 findings at first, 9 of them
+literal values of one kind, then 6, all values made from the old one, then 0. The `worn` line,
+put back, is the one finding. ADR-956.

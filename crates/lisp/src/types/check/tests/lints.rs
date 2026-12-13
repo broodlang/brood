@@ -776,3 +776,67 @@ fn an_or_whose_first_value_is_a_number_never_falls_back() {
         "{quiet:?}"
     );
 }
+
+/// The shadowed-local lint's findings in `source` alone (ADR-956).
+fn shadowed_local_warnings(source: &str) -> Vec<String> {
+    file_warnings(source)
+        .into_iter()
+        .filter(|warning| warning.contains("rebinds the enclosing local"))
+        .collect()
+}
+
+#[test]
+fn shadowed_local_lint_flags_a_rebinding_of_another_kind() {
+    // womanblend's viewer split, 2026-12-13: the bikini's worn share, a number or nil, bound
+    // over by a part's map of ties, hair and cover in the same `let`.
+    let plain = "(defn f (flag) (let (worn (when flag 1.0) worn {:ties 3}) (get worn :ties)))";
+    let w = shadowed_local_warnings(plain);
+    assert!(
+        w.len() == 1 && w[0].contains("`worn`") && w[0].contains("nil | float"),
+        "a map over a number in one let is flagged, got {w:?}"
+    );
+    // The outer one bound by destructuring, the case the split hit (the `let` is lowered).
+    let destructured =
+        "(defn f (flag) (let ([loaded worn] [flag 1.0] worn {:ties 3}) [loaded (get worn :ties)]))";
+    assert_eq!(
+        shadowed_local_warnings(destructured).len(),
+        1,
+        "after a pattern binder"
+    );
+    // An inner `let` rebinding an enclosing one.
+    let inner = "(defn f (flag) (let (worn 1.0) (let (worn {:ties 3}) (get worn :ties))))";
+    assert_eq!(shadowed_local_warnings(inner).len(), 1, "an inner let");
+}
+
+#[test]
+fn shadowed_local_lint_leaves_a_rebinding_of_the_same_thing_alone() {
+    for (source, why) in [
+        // the same kind, a new value: `1` and `2` are both ints
+        ("(defn f () (let (x 1) (let (x 2) x)))", "the same kind"),
+        // a nil names no kind: an accumulator started empty
+        (
+            "(defn f () (let (x nil) (let (x {:a 1}) x)))",
+            "an outer nil",
+        ),
+        // a value made from the old one: the same thing in another form
+        (
+            "(defn f () (let (s \"ab\") (let (s [s]) s)))",
+            "made from the old one",
+        ),
+        // said on purpose
+        (
+            "(defn f () (let (x 1.0) (check-allow :shadowed-local (let (x {:a 1}) x))))",
+            "check-allow",
+        ),
+        // a `_` name is one the author does not mean to read
+        (
+            "(defn f () (let (_x 1.0) (let (_x {:a 1}) _x)))",
+            "a `_` name",
+        ),
+        // a parameter of no known type: nothing to say the two differ
+        ("(defn f (x) (let (x {:a 1}) x))", "an untyped parameter"),
+    ] {
+        let w = shadowed_local_warnings(source);
+        assert!(w.is_empty(), "{why}: expected no finding, got {w:?}");
+    }
+}

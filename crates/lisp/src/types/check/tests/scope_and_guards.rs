@@ -281,8 +281,11 @@ fn rebinding_the_guard_name_clears_the_alias() {
 
 #[test]
 fn rebinding_to_a_non_guard_value_clears_the_alias() {
-    // Same as above but with an int literal rather than an unknown var.
-    let w = warnings("(let (cond (int? x)) (let (cond 1) (if cond (first x) nil)))");
+    // Same as above but with an int literal rather than an unknown var. The rebinding to
+    // another kind is the point, so it is said on purpose (ADR-956's `:shadowed-local`).
+    let w = warnings(
+        "(let (cond (int? x)) (check-allow :shadowed-local (let (cond 1) (if cond (first x) nil))))",
+    );
     assert!(
         w.is_empty(),
         "shadowing with a non-guard value must drop the alias: {:?}",
