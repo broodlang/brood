@@ -684,7 +684,7 @@ impl GpuWindow {
         &mut self,
         scene: &crate::host::gui::mesh::Scene,
         draws: &[usize],
-    ) -> Result<Vec<crate::host::gui::scene_posed::PosedSample>, String> {
+    ) -> Result<crate::host::gui::scene_posed::Posed, String> {
         let Some(window_scenes) = self.scenes.as_mut() else {
             return Err("this window has no mesh uploaded".to_string());
         };
@@ -743,7 +743,13 @@ impl GpuWindow {
         std::mem::swap(&mut posing.meshes, &mut window_scenes.meshes);
         // (its target kept for the next call: the ring and buffers made from the meshes, by their
         // uploads' serials, never a result: the contact depths are cleared every pass)
-        let Some((buffer, ranges)) = posing.last_posed.take() else {
+        let Some(LastPosed {
+            posed: buffer,
+            ranges,
+            palette,
+            palettes,
+        }) = posing.last_posed.take()
+        else {
             return Err("the scene posed nothing (no draw of it is pressed)".to_string());
         };
         let wanted: Vec<(usize, u32, u32)> = draws
@@ -756,10 +762,23 @@ impl GpuWindow {
                 )),
             })
             .collect::<Result<_, _>>()?;
-        let total: u64 = wanted
+        // (each part copied into one read-back buffer: the draws' posed vertices, then the palettes)
+        let mut parts: Vec<(&wgpu::Buffer, u64, u64)> = wanted
             .iter()
-            .map(|&(_, _, count)| u64::from(count) * POSED_BYTES)
-            .sum();
+            .map(|&(_, start, count)| {
+                (
+                    &buffer,
+                    u64::from(start) * POSED_BYTES,
+                    u64::from(count) * POSED_BYTES,
+                )
+            })
+            .collect();
+        parts.extend(
+            palettes
+                .iter()
+                .map(|&(start, count)| (&palette, u64::from(start) * 64, u64::from(count) * 64)),
+        );
+        let total: u64 = parts.iter().map(|&(_, _, size)| size).sum();
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gui/posed read-back"),
             size: total.max(4),
@@ -770,9 +789,10 @@ impl GpuWindow {
             label: Some("gui/posed copy"),
         });
         let mut at = 0u64;
-        for &(_, start, count) in &wanted {
-            let size = u64::from(count) * POSED_BYTES;
-            encoder.copy_buffer_to_buffer(&buffer, u64::from(start) * POSED_BYTES, &read, at, size);
+        for &(source, offset, size) in &parts {
+            if size > 0 {
+                encoder.copy_buffer_to_buffer(source, offset, &read, at, size);
+            }
             at += size;
         }
         queue.submit([encoder.finish()]);
@@ -819,7 +839,19 @@ impl GpuWindow {
                 normals,
             });
         }
-        Ok(samples_out)
+        let palettes_out = palettes
+            .iter()
+            .map(|&(_, count)| {
+                let words = count as usize * 16;
+                let palette = floats[offset..offset + words].to_vec();
+                offset += words;
+                palette
+            })
+            .collect();
+        Ok(crate::host::gui::scene_posed::Posed {
+            draws: samples_out,
+            palettes: palettes_out,
+        })
     }
 
     /// `gui-mesh-free`: drop mesh `handle` (a later draw naming it draws nothing).

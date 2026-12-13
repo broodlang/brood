@@ -201,9 +201,9 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     primitives.def(
         "%gui-posed",
         Arity::exact(3),
-        Sig::new(vec![int, any, vec_ty], vec_ty),
+        Sig::new(vec![int, any, vec_ty], map_ty),
         &["id", "scene", "draws"],
-        "The stated scene `scene` (a [:scene x y w h spec] op) posed by window id's GPU with its meshes, as a frame's posing pass places them (skinned about its centres, morphed, its flesh lagging, its Delta Mush, relax and rings, pressed by its contacts, a garment pushed out), its `draws` (indices in :draws, each pressed: :deform) read back before it answers: [{:draw i :positions bytes :normals bytes} …], little-endian f32, three a vertex, world space. Nothing kept between calls, nothing read from a frame: the same scene gives the same answer every call. A window the GPU does not draw is an error, never an answer from the CPU. ADR-954.",
+        "The stated scene `scene` (a [:scene x y w h spec] op) posed by window id's GPU with its meshes, as a frame's posing pass places them (skinned about its centres, morphed, its flesh lagging, its Delta Mush, relax and rings, pressed by its contacts, a garment pushed out), its `draws` (indices in :draws, each pressed: :deform) read back before it answers: {:draws [{:draw i :positions bytes :normals bytes} …] :palettes [bytes …]}, the draws' vertices little-endian f32, three a vertex, world space, and every palette of the scene as the frame left it (its cords' bones written, ADR-955), 16 f32 a joint. Nothing kept between calls, nothing read from a frame: the same scene gives the same answer every call. A window the GPU does not draw is an error, never an answer from the CPU. ADR-954.",
         gui_posed);
     primitives.def(
         "%gui-mesh-influences",

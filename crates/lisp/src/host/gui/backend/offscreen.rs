@@ -128,7 +128,7 @@ pub(super) enum Request {
         id: u64,
         scene: Box<crate::host::gui::mesh::Scene>,
         draws: Vec<usize>,
-        reply: Sender<Result<Vec<crate::host::gui::scene_posed::PosedSample>, String>>,
+        reply: Sender<Result<crate::host::gui::scene_posed::Posed, String>>,
     },
     Render {
         ops: Vec<Op>,
