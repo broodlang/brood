@@ -1941,6 +1941,7 @@ impl ColourPipelines {
                         constants: &[
                             ("SAMPLES", f64::from(samples)),
                             ("HAIR_TRIAL", f64::from(hair_trial())),
+                            ("TRIAL_SHADOW", trial_shadow()),
                         ],
                         ..Default::default()
                     },
@@ -2091,6 +2092,7 @@ fn fibre_pipeline(
                 constants: &[
                     ("SAMPLES", f64::from(samples)),
                     ("HAIR_TRIAL", f64::from(hair_trial())),
+                    ("TRIAL_SHADOW", trial_shadow()),
                     ("FIBRE_PASS", 1.0),
                 ],
                 ..Default::default()
@@ -8450,4 +8452,12 @@ mod kept_strand_tests {
         let across = Mesh::from_parts(parts(&[0, 1, 4, 1, 5, 4])).expect("a mesh");
         assert!(strand_curve(&across).is_none());
     }
+}
+
+/// TRIAL ONLY (not for main): `BROOD_TRIAL_SHADOW=N`, the shadow ablation (shaders.rs `TRIAL_SHADOW`).
+fn trial_shadow() -> f64 {
+    std::env::var("BROOD_TRIAL_SHADOW")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0.0)
 }

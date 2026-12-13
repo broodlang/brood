@@ -3874,7 +3874,7 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
         }
     }
     var radius = softness;
-    if (size > 0.0) {
+    if (size > 0.0 && TRIAL_SHADOW != 3u) {
         let receiver = view_distance(view, perspective, depth);
         var texel = view.info.x;
         if (perspective) {
@@ -3986,7 +3986,12 @@ fn cascade_pick(light: Light, world: vec3<f32>) -> CascadePick {
 // (its one or two views, a cascade's own and the next it blends to, read at one call of
 // `shadow_visibility_in`: the driver inlines each call, and three of the filter's taps made the
 // colour pass's pipelines four times as slow to compile, measured as ADR-953 does)
+// TRIAL ONLY: 1 lit, 2 hard, 3 soft without the blocker search
+override TRIAL_SHADOW: u32 = 0u;
 fn shadow_visibility(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
+    if (TRIAL_SHADOW == 1u) {
+        return 1.0;
+    }
     let cascaded = light.shadow.x == 0u && light.shadow.z > 1u;
     var first = 0u;
     var count = 1u;
@@ -4034,7 +4039,7 @@ fn shadow_visibility_in(light: Light, at: u32, world: vec3<f32>, surface_normal:
     } else if (light.direction.w > 0.0) {
         softness = 32.0;
     }
-    if (softness > 0.0) {
+    if (softness > 0.0 && TRIAL_SHADOW != 2u) {
         let receiver_plane = receiver_slope(view, biased, surface_normal, to_light);
         return soft_shadow(at, light.shadow.x != 0u, biased, light.direction.w, softness, turn, receiver_plane);
     }
