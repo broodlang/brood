@@ -21,6 +21,8 @@
                (fn (path) (string/substring path (+ 1 (count *dir*))))))))
 
 (describe "a source listing follows the tree, never an older listing of it"
+  :serial
+  ;; (serial: both tests change the one `*dir*`, the second from where the first left it)
   (test "a created, a deleted and a nested file each show in the next listing"
     (put! "a.blsp")
     (put! "b.blsp")
@@ -69,6 +71,31 @@
       (assert= ["added.blsp" "gone.blsp" "kept.blsp"] (names))
       (file/rm (path/join settled "gone.blsp"))
       (assert= ["added.blsp" "kept.blsp"] (names)))))
+
+(describe "listings taken at once in several processes never bring back one another's old listing"
+  (test "each of many directories listed at the same time follows its own changes"
+    ;; One image lists in several processes at once (a test file's tests, the loader's
+    ;; workers). The memo was a global map each listing read and `def`d back whole, so a
+    ;; listing in one process wrote back a map from before another's latest listing and
+    ;; brought that directory's older one back: with the directory's mtime then put back
+    ;; to that older listing's (a restore, a checkout), the files since were missing.
+    (let (long-ago (- (os/now) 60000)
+          follows? (fn (_)
+                     (let (directory (temp-dir "prjlist-concurrent-")
+                           names (fn ()
+                                   (vec (sort (map (project/collect-sources directory)
+                                                (fn (path)
+                                                  (string/substring path (+ 1 (count directory)))))))))
+                       (file/mkdir directory)
+                       (file/spit (path/join directory "kept.blsp") "(def kept 1)\n")
+                       (file/set-mtime directory long-ago)
+                       (names)
+                       (names)
+                       (file/spit (path/join directory "added.blsp") "(def added 1)\n")
+                       (names)
+                       (file/set-mtime directory long-ago)
+                       (= ["added.blsp" "kept.blsp"] (names)))))
+      (assert= (vec (map (range 48) (fn (_) true))) (vec (seq/pmap (range 48) follows?))))))
 
 (describe "a listing is not trusted while its directory's mtime could still be hiding a change"
   (test "a change inside the same clock tick as the listing, and an mtime moved into the past"

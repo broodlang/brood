@@ -617,7 +617,12 @@ manifest is read, naming the key, not later inside whoever consumes the map."
 ;; git does for its index, a listing is reused only when it was taken comfortably after the
 ;; directory last changed — `*listing-settle-ns*` — so a directory being written to right
 ;; now is listed afresh each time and only a settled one is served from memory.
-(def- *dir-listings* {})
+;;
+;; A table, each directory's entry put by itself: one image lists in several processes at
+;; once (a test file's tests, the loader's workers), and a global map read and `def`d back
+;; whole lost entries to each concurrent listing, bringing back a directory's older listing
+;; in their place, served again when the directory's mtime came back to that listing's.
+(def- *dir-listings* (table/new))
 
 (def- *listing-settle-ns* 2000000000)
 
@@ -625,7 +630,7 @@ manifest is read, naming the key, not later inside whoever consumes the map."
 ;; `[:file path]` (a regular file) or `[:link path]` (a symlink, resolved by the walk);
 ;; anything else (a device, a socket, an entry gone since the listing) is left out.
 (defn- dir-items (dir stamp)
-  (let (known (get *dir-listings* dir))
+  (let (known (table/get *dir-listings* dir))
     (if (and known (= (first known) stamp) (> (- (second known) stamp) *listing-settle-ns*))
       (nth known 2)
       (let (listed-at (os/now-ns)
@@ -639,7 +644,7 @@ manifest is read, naming the key, not later inside whoever consumes the map."
                           (get stat :dir?) [:dir child]
                           (file/regular? child) [:file child]
                           else nil)))))
-        (def *dir-listings* (assoc *dir-listings* dir [stamp listed-at items]))
+        (table/put *dir-listings* dir [stamp listed-at items])
         items))))
 
 ;; Every regular file under `dir`, in the order `file/walk-files` gives (the last entry
