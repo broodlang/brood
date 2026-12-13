@@ -5598,6 +5598,45 @@ fn fibre_passed(absorption: vec3<f32>) -> vec3<f32> {
     return forward + (vec3<f32>(1.0) - forward) * fibre_colour(absorption) * draw.fibre_cut.w;
 }
 
+// ADR-914: dual scattering's local backscatter (Zinke et al. 2008), A_b = a_b a_f² / (1 − a_f²) +
+// a_b³ a_f² / (1 − a_f²)³: of the light reaching a strand deep in hair, what the fibres behind it
+// send back, its melanins' a_f and a_b (`fibre_forward`, `fibre_backward`)
+fn fibre_back_sum(absorption: vec3<f32>) -> vec3<f32> {
+    let passed = fibre_forward(absorption);
+    let backward = fibre_backward(absorption);
+    let squared = passed * passed;
+    let open = vec3<f32>(1.0) - squared;
+    return backward * squared / open + backward * backward * backward * squared / (open * open * open);
+}
+
+// ADR-952: what one hair of this draw takes of the light crossing it, per channel: all but its
+// forward share (ADR-914's a_f, `fibre_passed`), and the 0.03 scattered out of the way; its
+// absorption made as `shade` makes it (its melanins' fit unless dyed or mapped, ADR-918, ADR-920),
+// from the draw's colour
+fn fibre_loss() -> vec3<f32> {
+    var absorption = fibre_absorption(draw.color.rgb);
+    if (draw.fibre_dye.w < 0.5 && (draw.flags.y & 2048u) == 0u) {
+        absorption = melanin_fit(absorption);
+    }
+    return max(vec3<f32>(1.03) - fibre_passed(absorption), vec3<f32>(1e-4));
+}
+fn loss_grey(loss: vec3<f32>) -> f32 {
+    return max(dot(loss, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+}
+
+// ADR-952: what a strand sees of the sky through the hair and her head, by its bake `[T̄(1) T̄(¼)
+// _ _]` (the mean over the bake's rays of the light passed at a loss of 1 and of ¼ a hair), at its
+// own loss a hair per channel, `1.03 − fibre_passed` (ADR-914's forward share and the 0.03
+// scattered away): between the two by log k, past ¼ toward T̄(0) = 1
+fn fibre_sky_through(visibility: vec4<f32>, absorption: vec3<f32>) -> vec3<f32> {
+    let one = clamp(visibility.x, 1e-6, 1.0);
+    let quarter = clamp(visibility.y, one, 1.0);
+    let loss = max(vec3<f32>(1.03) - fibre_passed(absorption), vec3<f32>(1e-4));
+    let above = exp(log(one) + (log(quarter) - log(one)) * log(loss) / log(0.25));
+    let below = pow(vec3<f32>(quarter), loss * 4.0);
+    return select(above, below, loss < vec3<f32>(0.25));
+}
+
 // eumelanin's and pheomelanin's absorption a unit of each (d'Eon et al. 2011, as pbrt holds them)
 const EUMELANIN: vec3<f32> = vec3<f32>(0.419, 0.697, 1.37);
 const PHEOMELANIN: vec3<f32> = vec3<f32>(0.187, 0.4, 1.05);
@@ -5725,7 +5764,7 @@ fn hair_fresnel(cosine: f32) -> f32 {
 // when not: then it lights the strand only by what faces it (R, TRT, the scatter toward the
 // viewer), never THROUGH it, since nothing says her head is not in the way (39, 2026-11-26: a
 // shadowless fill behind her head lit the back of her hair near white through it)
-fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>, to_light: vec3<f32>, seen: f32, known: f32) -> vec3<f32> {
+fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>, to_light: vec3<f32>, arrived: vec3<f32>, straight: f32, known: f32) -> vec3<f32> {
     // each strand a little rougher or smoother than the next (`_STRAND`, ADR-813; `:roughness-spread`),
     // as the path tracer varies its β (ADR-913): β times its melanin map's scale and the square root
     // of its spread, so the lobes' widths vary by the spread as before
@@ -5786,17 +5825,19 @@ fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: 
     let twice = exp(-absorption * (4.0 * inside_cosine * slant));
     let second = hair_lobe(width * 2.0, sin_light, cos_light, sin_view, cos_view, -4.0 * tilt)
         * 0.0557 * hair_gaussian(max(beta, 0.35), phi) * twice;
-    let colour = max(base, vec3<f32>(1e-4));
-    // light scattered through many fibres
     let facing = safe_normalize(view - tangent * sin_view);
-    let wrapped = clamp((dot(facing, to_light) + 1.0) * 0.25, 0.0, 1.0);
-    let scatter = 0.31830989 * mix(wrapped, 1.0 - abs(sin_light), 0.33 * known) * draw.fibre_look.x;
-    // (in shade the light has come through more hair: darker and a little deeper in colour, its
-    // colour raised to `:scatter-depth` times the shaded share, ADR-825. Divided by its own
-    // luminance, as it was, the shade kept its brightness and red went past red: red hair
-    // crimson where real hair goes dark auburn, 39's photo patches)
-    let tint = pow(colour, vec3<f32>(draw.fibre_look.y * (1.0 - clamp(seen, 0.0, 1.0))));
     let shine = vec3<f32>(reflected * draw.material.y * 2.0) + transmitted + second;
+    // ADR-952: dual scattering's global part (Zinke et al. 2008). Of the light that reached the
+    // strand through the hair in its way, `arrived` (T_f: each hair crossed passing on its forward
+    // share a_f), only `straight` (T_s: crossed no hair at all) still comes from the light's
+    // direction and lights the lobes above. The rest, T_f − T_s, was scattered on by the hairs it
+    // crossed, its direction spread past any lobe's width: the strand scatters it as a fibre lit
+    // from all round, d_f 0.7 of it, its whole share a_f + a_b spread evenly over the sphere
+    // (π S = a / π, S integrating to a over the cylinder's cos-weighted sphere, π²). Hair in
+    // shade is lit by it: Karis's `:scatter-strength` term stood in for it, and with the
+    // backscatter below counted fair hair's light twice
+    let scattered = max(arrived - vec3<f32>(straight), vec3<f32>(0.0))
+        * 0.7 * (fibre_forward(absorption) + fibre_backward(absorption)) * 0.31830989;
     // ADR-882, ADR-914: dual scattering's local backscatter (Zinke et al. 2008): of the light
     // reaching the strand, what the fibres behind it send back, A_b = a_b a_f² / (1 − a_f²) +
     // a_b³ a_f² / (1 − a_f²)³, with a_f and a_b a fibre's forward and backward shares of its
@@ -5807,22 +5848,18 @@ fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: 
     // straight pass held to 0.9, and a_b of its colour sent fair hair white at full strength)
     var back = vec3<f32>(0.0);
     if (draw.fibre_scatter.x > 0.0) {
-        let passed = fibre_forward(absorption);
-        let backward = fibre_backward(absorption);
-        let squared = passed * passed;
-        let open = vec3<f32>(1.0) - squared;
-        let summed = backward * squared / open + backward * backward * backward * squared / (open * open * open);
+        let summed = fibre_back_sum(absorption);
         let toward_light = clamp(dot(facing, to_light) * 0.5 + 0.5, 0.0, 1.0);
         // (only as far as there are fibres behind it to send it: the bake's hairs crossed away
         // from the light, 1 − e⁻ⁿ of it. The sum is a deep head's; a strand alone over skin, at
         // her hairline, has none behind it and glowed paler than the skin beside it)
         var behind = 1.0;
         if (dot(fibre_visibility, fibre_visibility) > 0.0) {
-            behind = 1.0 - exp(-max(0.0, fibre_visibility.x - dot(fibre_visibility.yzw, to_light)));
+            behind = 1.0 - clamp(fibre_visibility.x, 0.0, 1.0);
         }
         back = draw.fibre_scatter.x * 0.7 * summed * toward_light * behind;
     }
-    return 3.14159265 * (shine + sqrt(colour) * scatter * tint) + back;
+    return 3.14159265 * shine * straight + scattered + arrived * back;
 }
 // ADR-831: an ambient `visibility` (its occlusion) with the light bounced back off surroundings
 // of `albedo`, per channel: GTAO's multi-bounce fit to path-traced references (Jimenez, Wu,
@@ -5973,11 +6010,33 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // colour's share and scattering a little away. A grey exp(-0.05 crossings) let inner strands
     // keep nearly all of it: the gaps between locks never went dark (her brown hair's shade
     // quartile L* 21 against a photograph's 13, womanblend-39)
+    //
+    // ADR-952: with the bake, the sky is light from every side, and scatters as a light's does
+    // (`karis_hair`): what of it crossed no hair, T̄_s (the bake's T̄(1)), and what came on
+    // through the hairs, T̄_f (`fibre_sky_through`, at the strand's own loss), the strand
+    // scattering its whole share a_f + a_b of the first and dual scattering's d_f 0.7 of it of the
+    // rest, evenly over its sphere (a / π a unit of light); and the backscatter A_b of the fibres
+    // behind it, toward the side it faces. The sky over the strand's whole sphere, ∫L dω, is twice
+    // the light on its two faces. The volume's albedo (Chiang's, below without a bake: what a
+    // head of hair returns of the sky) times T̄ took the light lost in the hair twice, once in the
+    // albedo, once in T̄: her shade's sky a quarter of the path tracer's (75, 2026-12-13)
     var ambient_passed = vec3<f32>(1.0);
+    var ambient_straight = 1.0;
     if (fibre_draw() && dot(fibre_visibility, fibre_visibility) > 0.0) {
-        let crossed = draw.material.z * max(fibre_visibility.x, 0.0);
-        ambient_passed = pow(fibre_passed(fibre_absorbed), vec3<f32>(crossed)) * exp(-0.03 * crossed);
-        out = out * ambient_passed;
+        ambient_passed = fibre_sky_through(fibre_visibility, fibre_absorbed);
+        ambient_straight = clamp(fibre_visibility.x, 0.0, 1.0);
+        let toward = diffuse_ambient(here, diffuse_normal) * ambient_left;
+        let away = diffuse_ambient(here, -diffuse_normal) * ambient_left;
+        let share = fibre_forward(fibre_absorbed) + fibre_backward(fibre_absorbed);
+        let reaching = vec3<f32>(ambient_straight) + 0.7 * max(ambient_passed - vec3<f32>(ambient_straight), vec3<f32>(0.0));
+        out = reaching * share * 0.31830989 * 2.0 * (toward + away);
+        if (draw.fibre_scatter.x > 0.0) {
+            out = out + draw.fibre_scatter.x * 0.7 * fibre_back_sum(fibre_absorbed) * (1.0 - ambient_straight)
+                * ambient_passed * (1.5 * toward + 0.5 * away);
+        }
+        if (shown >= 5u) {
+            out = vec3<f32>(0.0);
+        }
     }
     let f0 = draw.lobes.w;
     // a `:hair` surface's highlights: as sharp as its roughness asks
@@ -6054,7 +6113,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             let view_index = light_view(light, world);
             let shadowed_here = shadowed;
             shadowed = shadowed + 1u;
-            if (!fibre_baked) {
+            {
                 hair_through = hair_transmittance(light, view_index, world);
             }
             if (surface_kind() == 5u) {
@@ -6156,17 +6215,21 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // Either way under what is opaque in its way: the bake counts hair alone, so without
             // it the key in front of her lit the back of her hair through her head, a brighter,
             // purer red the more hair it crossed (ADR-827)
-            var through = vec3<f32>(seen);
-            // the shaded share the scattered light's tint is raised by (ADR-825): none where the
-            // bake already coloured the light by the fibres it crossed, or it was coloured twice,
-            // each channel apart the second time (the under-layer behind her jaw a near-black
-            // crimson, G/R 0.10)
-            if (fibre_baked) {
-                let crossed = draw.material.z * max(0.0, fibre_visibility.x + dot(fibre_visibility.yzw, to_light));
-                through = pow(fibre_passed(fibre_absorbed), vec3<f32>(crossed)) * exp(-0.03 * crossed) * opaque;
+            // (the maps' light came through the hairs at their grey loss: at this strand's own
+            // loss per channel, the same hairs pass e^(−n k) of it, ADR-952)
+            let own_loss = fibre_loss();
+            var through = opaque * pow(vec3<f32>(max(hair_through, 1e-6)), own_loss / loss_grey(own_loss));
+            // (a light with no maps: what the strand sees open of the sky, the bake's, ADR-952)
+            if (fibre_baked && light.shadow.z == 0u) {
+                through = fibre_sky_through(fibre_visibility, fibre_absorbed);
             }
-            let shadowed = select(dot(through, vec3<f32>(0.2126, 0.7152, 0.0722)), 1.0, fibre_baked);
-            out = out + light.color.rgb * arriving * through * karis_hair(base, fibre_absorbed, strand, view, to_light, shadowed, select(0.0, 1.0, light.shadow.z > 0u));
+            // (T_s, what crossed no hair: the maps' grey loss a hair undone, e^(−n); for a light with
+            // no maps the mean of what a strand sees open, the bake's T̄(1), ADR-952)
+            var straight = opaque * pow(max(hair_through, 1e-6), 1.0 / loss_grey(own_loss));
+            if (fibre_baked && light.shadow.z == 0u) {
+                straight = clamp(fibre_visibility.x, 0.0, 1.0);
+            }
+            out = out + light.color.rgb * arriving * karis_hair(base, fibre_absorbed, strand, view, to_light, through, straight, select(0.0, 1.0, light.shadow.z > 0u));
             continue;
         }
         if (surface_kind() == 4u || surface_kind() == 5u) {
@@ -6265,7 +6328,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // a `:fibres` strand's highlights of the sky (ADR-882), through the hair round it as its
     // ambient comes
     if (fibre_draw()) {
-        out = out + fibre_sky(here, base, strand, view) * occlusion * ambient_passed;
+        out = out + fibre_sky(here, base, strand, view) * occlusion * ambient_straight;
     }
     if (!reflects) {
         return out;
@@ -7358,7 +7421,13 @@ fn fs_hair_opacity(fragment: ShadowOut) -> @location(0) vec4<f32> {
     let perspective = view.map.w > 0.5;
     let nearest = textureLoad(hair_nearest, vec2<i32>(fragment.clip.xy), i32(fragment.view), 0);
     let beyond = view_distance(view, perspective, fragment.clip.z) - view_distance(view, perspective, nearest);
-    let density = -log(1.0 - clamp(draw.clamp_info.w, 0.0, 0.99));
+    // (a `:fibres` strand: each fragment one hair crossed on the mean, its ribbon as wide as the
+    // strands it stands for and hitting a texel as often as a ray through it meets one of them;
+    // each adds its hair's grey loss, ADR-952. Any other surface its `:shadow-keep`'s)
+    var density = -log(1.0 - clamp(draw.clamp_info.w, 0.0, 0.99));
+    if (surface_kind() == 5u) {
+        density = loss_grey(fibre_loss());
+    }
     return density * select(vec4<f32>(0.0), vec4<f32>(1.0), vec4<f32>(beyond) < HAIR_SLICES);
 }
 "#
