@@ -2955,8 +2955,8 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
   expression in a breakpoint's captured scope — the *explicitly named* `break` locals).
   ✅ **Automatic locals capture (`eval-at` path B) — shipped 2026-08-01.** `eval-at` now
   sees EVERY in-scope local at a breakpoint, not just the values named at `break`. The
-  mechanism is the **`(%scope)` / `(%locals)` compiler intrinsic**: the VM compiles either
-  0-arg call straight into a fresh `{:name → value}` map read from the compile-time
+  mechanism is the **`(%scope)` compiler intrinsic** (`%locals` was a second name for it,
+  removed 2026-12-13): the VM compiles the 0-arg call straight into a fresh `{:name → value}` map read from the compile-time
   lexical-scope table (`compile_scope_map` in `eval/compile/mod.rs`, keyed by the name as a
   keyword so a named `:val` cleanly overrides a captured local on `merge`), with the
   env-frame builtin as the tree-walker fallback so both engines agree. `break`/`break-when`

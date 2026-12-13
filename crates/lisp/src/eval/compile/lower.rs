@@ -346,7 +346,7 @@ pub(crate) fn const_truthiness(n: &Node) -> Option<bool> {
     }
 }
 
-/// Compile `(%scope)` / `(%locals)` (ADR-174 path B): a fresh map of every in-scope
+/// Compile `(%scope)` (ADR-174 path B): a fresh map of every in-scope
 /// local, `{:name → Local(slot)}`, read from the compile-time lexical-scope table.
 /// Shadowing follows `Scope::lookup` (newest binding of a name wins — the reversed scan
 /// keeps the first-seen, i.e. innermost, slot per symbol). Slots still mid-`letrec`
@@ -1237,17 +1237,14 @@ fn compile_node_inner(heap: &Heap, form: Value, scope: &mut Scope, tail: bool) -
                 {
                     return Some(node);
                 }
-                // `(%scope)` / `(%locals)` — the debugger locals intrinsic (ADR-174
+                // `(%scope)` — the debugger locals intrinsic (ADR-174
                 // path B). Compile it straight from the live lexical-scope table into a
                 // fresh `{name → value}` map (name = the local's symbol, value read from
                 // its frame slot), so `eval-at` sees EVERY in-scope local under the VM —
                 // not just the values named at `break`. Only the 0-arg form is the
                 // intrinsic; anything else falls through to the builtin (tree-walker path).
                 #[cfg(feature = "dev-tools")]
-                if items.len() == 1
-                    && (crate::symbol_is!(h, kw::SCOPE_PRIM)
-                        || crate::symbol_is!(h, kw::LOCALS_PRIM))
-                {
+                if items.len() == 1 && crate::symbol_is!(h, kw::SCOPE_PRIM) {
                     return Some(compile_scope_map(heap, scope));
                 }
                 // Any *other* special form (`def`/`quasiquote`/`binding`) is outside

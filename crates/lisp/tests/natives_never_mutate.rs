@@ -121,7 +121,6 @@ const EFFECTFUL: &[&str] = &[
     "%tls-listen",
     "%tls-request",
     "%tls-self-signed",
-    "%git-changed-files",
     "%git-clone",
     "%git-list-tags",
     "%git-resolve-ref",
