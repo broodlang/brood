@@ -5643,17 +5643,12 @@ fn loss_grey(loss: vec3<f32>) -> f32 {
     return max(dot(loss, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
 }
 
-// ADR-952: what a strand sees of the sky through the hair and her head, by its bake `[T̄(1) T̄(¼)
-// _ _]` (the mean over the bake's rays of the light passed at a loss of 1 and of ¼ a hair), at its
-// own loss a hair per channel, `1.03 − fibre_passed` (ADR-914's forward share and the 0.03
-// scattered away): between the two by log k, past ¼ toward T̄(0) = 1
+// ADR-952 (format 3): what a strand sees of a light with no opacity maps through the hair round
+// it: the hairs its bake found crossed toward the side open past her body (`w`), at its own loss
+// a hair per channel, `1.03 − fibre_passed` (ADR-914's forward share and the 0.03 scattered away)
 fn fibre_sky_through(visibility: vec4<f32>, absorption: vec3<f32>) -> vec3<f32> {
-    let one = clamp(visibility.x, 1e-6, 1.0);
-    let quarter = clamp(visibility.y, one, 1.0);
     let loss = max(vec3<f32>(1.03) - fibre_passed(absorption), vec3<f32>(1e-4));
-    let above = exp(log(one) + (log(quarter) - log(one)) * log(loss) / log(0.25));
-    let below = pow(vec3<f32>(quarter), loss * 4.0);
-    return select(above, below, loss < vec3<f32>(0.25));
+    return exp(-max(visibility.w, 0.0) * loss);
 }
 
 // eumelanin's and pheomelanin's absorption a unit of each (d'Eon et al. 2011, as pbrt holds them)
@@ -5874,7 +5869,7 @@ fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: 
         // her hairline, has none behind it and glowed paler than the skin beside it)
         var behind = 1.0;
         if (dot(fibre_visibility, fibre_visibility) > 0.0) {
-            behind = 1.0 - clamp(fibre_visibility.x, 0.0, 1.0);
+            behind = 1.0 - exp(-max(fibre_visibility.w, 0.0));
         }
         back = draw.fibre_scatter.x * 0.7 * summed * toward_light * behind;
     }
@@ -6040,7 +6035,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     //
     // ADR-952: with the bake, the sky a deep head of hair returns of it (`lit_base`, `fibre_colour`:
     // the path tracer's fibre's, every scattering in the hair counted), of the sky open past what is
-    // opaque (`fibre_visibility.z`: her head and body, cosine-weighted about the side most open),
+    // opaque (`length(fibre_visibility.xyz)`: her head and body, cosine-weighted about the side most open),
     // as deep as the strand lies in the hair: through the hairs between it and that open side
     // (`fibre_visibility.w`, so many crossed, cosine-weighted the same way; on the hair's surface
     // none), at a hair's own loss each channel, as the path tracer's light is filtered by each
@@ -6052,7 +6047,9 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     var ambient_straight = 1.0;
     if (fibre_draw() && dot(fibre_visibility, fibre_visibility) > 0.0) {
         let crossed = max(fibre_visibility.w, 0.0);
-        let open = clamp(fibre_visibility.z, 0.0, 1.0);
+        // (format 3: xyz the way most open past her body, as long as how much is open)
+        let open_way = fibre_visibility.xyz;
+        let open = clamp(length(open_way), 0.0, 1.0);
         let absorbed = fibre_absorbed_share();
         ambient_straight = open * exp(-crossed * loss_grey(absorbed));
         let depth = exp(-crossed * absorbed);
@@ -6061,7 +6058,11 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         // all of a dark brown's red, 0.066, and her shade was the highlights' grey alone)
         let along = clamp(dot(strand, view), -1.0, 1.0);
         let highlights = vec3<f32>(0.0218) + fibre_sky_second(base, sqrt(max(1.0 - along * along, 0.0)));
-        out = max(lit_base - highlights, vec3<f32>(0.0)) * ambient_irradiance * open * depth;
+        // (the sky's irradiance on the side the strand is open to, its bent normal: about the
+        // ribbon's normal, which faces the eye, a lock open only below, toward a dark floor, was lit
+        // as if it faced the window: Amy's locks beside her neck, 75, 2026-12-13)
+        let open_irradiance = diffuse_ambient(here, safe_normalize(open_way)) * ambient_left + screen_bounce;
+        out = max(lit_base - highlights, vec3<f32>(0.0)) * open_irradiance * open * depth;
         if (shown >= 5u) {
             out = vec3<f32>(0.0);
         }
@@ -6252,10 +6253,10 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 through = fibre_sky_through(fibre_visibility, fibre_absorbed);
             }
             // (T_s, what crossed no hair: the maps' grey loss a hair undone, e^(−n); for a light with
-            // no maps the mean of what a strand sees open, the bake's T̄(1), ADR-952)
+            // no maps what crosses the bake's hairs toward the open side, e^(−w), ADR-952)
             var straight = opaque * pow(max(hair_through, 1e-6), 1.0 / loss_grey(own_loss));
             if (fibre_baked && light.shadow.z == 0u) {
-                straight = clamp(fibre_visibility.x, 0.0, 1.0);
+                straight = exp(-max(fibre_visibility.w, 0.0));
             }
             out = out + light.color.rgb * arriving * karis_hair(base, fibre_absorbed, strand, view, to_light, through, straight, select(0.0, 1.0, light.shadow.z > 0u));
             continue;
