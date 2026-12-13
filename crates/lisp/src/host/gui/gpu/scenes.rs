@@ -95,8 +95,11 @@ pub(super) const KEEP_OFF_MOST: usize = crate::host::gui::mesh::KEEP_OFF_MOST;
 pub(super) const DRAW_BYTES: u64 = 768;
 /// The sampled textures a fragment of the mesh pipeline reads with a skin's flush map among them
 /// (ADR-876): one over wgpu's baseline of 16, asked of the adapter where it has it
-/// (`setup::request_device`); a device without it draws no flush (`shaders::mesh_source`).
-pub(crate) const MESH_SAMPLED_TEXTURES: u32 = 17;
+/// (`setup::request_device`); a device without it draws no flush (`shaders::mesh_source`). And
+/// the sky through the hair's box (ADR-953), one more: 18.
+pub(crate) const MESH_SAMPLED_TEXTURES: u32 = 18;
+/// The sampled textures with the flush map but not the hair's sky (ADR-876).
+pub(crate) const FLUSH_SAMPLED_TEXTURES: u32 = 17;
 /// The storage buffers a fragment of the mesh pipeline reads with the shadow maps' ranges among
 /// them (ADR-929): one over wgpu's baseline of 8, asked of the adapter where it has it
 /// (`setup::request_device`); a device without it filters every soft shadow whole
@@ -1447,6 +1450,9 @@ pub(super) struct MeshGpu {
     /// `:ssgi`, and what `ssgi_light` reads in a scene without it: one texel.
     ssgi_pipelines: Option<super::ssgi::SsgiPipelines>,
     no_ssgi: wgpu::Buffer,
+    /// The sky through the hair (ADR-953): the box round the frame's hair, its density
+    /// `cs_strand_lit` lays the strands into, and the walk that makes each voxel's light of it.
+    hair_sky: super::hair_sky::HairSky,
     /// The fog's light pass and integration (ADR-900), made the first frame a scene has `:fog`,
     /// and what `fog_volume` reads in a scene without it: one texel.
     fog_pipelines: Option<super::fog::FogPipelines>,
@@ -2127,7 +2133,7 @@ impl MeshGpu {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue, samples: u32) -> MeshGpu {
         // whether this device has the slot a skin's flush map takes (ADR-876)
         let flush_slot =
-            device.limits().max_sampled_textures_per_shader_stage >= MESH_SAMPLED_TEXTURES;
+            device.limits().max_sampled_textures_per_shader_stage >= FLUSH_SAMPLED_TEXTURES;
         // … and the slot the shadow maps' ranges take (ADR-929)
         let range_slot =
             device.limits().max_storage_buffers_per_shader_stage >= MESH_STORAGE_BUFFERS;
@@ -2325,6 +2331,18 @@ impl MeshGpu {
                 count: None,
             },
         ];
+        // the sky through the hair (ADR-953): a 3D texture (the stage's storage buffers are all
+        // taken), read by the colour pass and by `cs_strand_lit`
+        scene_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 19,
+            visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        });
         // the shadow maps' ranges (ADR-929), read by index, where the device has the slot
         if range_slot {
             scene_entries.push(wgpu::BindGroupLayoutEntry {
@@ -2417,6 +2435,8 @@ impl MeshGpu {
                 // (its squeezed skin relaxed, ADR-822: its ring index and its rest and work)
                 compute_storage(17, true),
                 compute_storage(18, false),
+                // (the sky's density `cs_strand_lit` adds each kept point to, ADR-953)
+                compute_storage(19, false),
             ],
         });
         let mut material_entries = vec![
@@ -3119,6 +3139,7 @@ impl MeshGpu {
             shadow_range_pipeline,
             shadow_range_layout,
             ssgi_pipelines: None,
+            hair_sky: super::hair_sky::HairSky::new(device),
             no_ssgi: buffer(
                 device,
                 "no screen-space global illumination",
@@ -3832,6 +3853,8 @@ impl MeshGpu {
         // each scene's pressed vertices, all its `:deform` draws' (ADR-805): its posed buffer's size
         let mut pressed_totals: Vec<u32> = Vec::new();
         let mut shadow_plans: Vec<ShadowPlan> = Vec::new();
+        // each scene's hair's world box, for the sky through it (ADR-953: the first that has one)
+        let mut hair_skies: Vec<Option<Bounds>> = Vec::new();
         // each scene's fog grid, while it has `:fog` (ADR-900)
         let mut fog_grids: Vec<Option<super::fog::FogGrid>> = Vec::new();
         // each scene's palettes' starts among the frame's, for its contacts' owners (ADR-949)
@@ -3972,6 +3995,7 @@ impl MeshGpu {
                 fog_grid.as_ref(),
             ));
             shadow_plans.push(shadows);
+            hair_skies.push(hair);
             fog_grids.push(fog_grid);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
@@ -5469,6 +5493,10 @@ impl MeshGpu {
                                         .map_or(&self.no_ring_work, |ring| &ring.data)
                                         .as_entire_binding(),
                                 },
+                                wgpu::BindGroupEntry {
+                                    binding: 19,
+                                    resource: self.hair_sky.density.as_entire_binding(),
+                                },
                             ],
                         });
                         Some((
@@ -6406,6 +6434,10 @@ impl MeshGpu {
                                 resource: fog_buffer.as_entire_binding(),
                             },
                             wgpu::BindGroupEntry {
+                                binding: 19,
+                                resource: wgpu::BindingResource::TextureView(&self.hair_sky.view),
+                            },
+                            wgpu::BindGroupEntry {
                                 binding: 18,
                                 resource: ranges_buffer.as_entire_binding(),
                             },
@@ -6482,6 +6514,13 @@ impl MeshGpu {
                     relight.out.size(),
                 );
             }
+            // the sky through the hair (ADR-953): its box set and its density cleared before
+            // `cs_strand_lit` lays the strands into it, below; the first scene with hair has it
+            let hair_sky_scene = hair_skies.iter().position(Option::is_some);
+            let sky_hair = hair_skies[index].filter(|_| hair_sky_scene == Some(index));
+            if sky_hair.is_some() || (hair_sky_scene.is_none() && index == 0) {
+                self.hair_sky.begin(queue, encoder, sky_hair);
+            }
             // the kept strands' points' opaque shadow (ADR-926), now that the shadow maps are
             // drawn: once a point, for every fragment of the ribbons between (timed with the
             // fibres, `:fibres` in `gui/scene-gpu-times`)
@@ -6503,6 +6542,10 @@ impl MeshGpu {
                     pass.set_bind_group(3, group, &[]);
                     pass.dispatch_workgroups(points.div_ceil(64), 1, 1);
                 }
+            }
+            // (each voxel's light through the hair, walked from what `cs_strand_lit` laid in)
+            if sky_hair.is_some() {
+                self.hair_sky.encode(encoder);
             }
             // (the background is a displayed colour: the light the finish pass shows as it)
             let clear = super::finish::background_light(scene.background, scene.tone);
@@ -6831,6 +6874,10 @@ impl MeshGpu {
                         wgpu::BindGroupEntry {
                             binding: 6,
                             resource: fibre_target.layers.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 19,
+                            resource: wgpu::BindingResource::TextureView(&self.hair_sky.view),
                         },
                         wgpu::BindGroupEntry {
                             binding: 18,
