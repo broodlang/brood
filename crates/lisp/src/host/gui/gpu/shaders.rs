@@ -5609,6 +5609,21 @@ fn fibre_back_sum(absorption: vec3<f32>) -> vec3<f32> {
     return backward * squared / open + backward * backward * backward * squared / (open * open * open);
 }
 
+// ADR-952: what a deep head of fibres of `absorption` (a radius) returns of a sky over it, the
+// path tracer's own fibre (pbrt's, ADR-886) measured in a half-space of them at roughness β
+// (`deep_albedo_fit` in pathtrace/hair.rs, its test holding the two together): their surface's
+// reflection, 0.0218, and what comes back out of them, e^−(a√σ + cσ), a and c quadratic in β;
+// within 5% of the measure from σ 0.001 to 16, β 0.1 to 1. Chiang's albedo, the colour asked,
+// is his fit for his renders: this fibre's head of hair returns more, the more so the more it
+// absorbs (Krotua's brown 0.14 0.07 0.054 where he says 0.08 0.026 0.0155)
+fn fibre_deep_albedo(absorption: vec3<f32>) -> vec3<f32> {
+    let b = clamp(draw.material.x, 0.0, 1.0);
+    let root = sqrt(max(absorption, vec3<f32>(0.0)));
+    let exponent = root * (5.2803 - 0.1482 * b - 2.1499 * b * b)
+        + absorption * (-0.4807 + 0.7501 * b + 0.2157 * b * b);
+    return vec3<f32>(0.0218) + 0.9782 * exp(-max(exponent, vec3<f32>(0.0)));
+}
+
 // ADR-952: what one hair of this draw takes of the light crossing it, per channel: all but its
 // forward share (ADR-914's a_f, `fibre_passed`), and the 0.03 scattered out of the way; its
 // absorption made as `shade` makes it (its melanins' fit unless dyed or mapped, ADR-918, ADR-920),
@@ -5914,13 +5929,18 @@ fn fibre_sky(here: AmbientLight, base: vec3<f32>, tangent: vec3<f32>, view: vec3
     let cos_view = sqrt(max(1.0 - sin_view * sin_view, 0.0));
     let facing = safe_normalize(view - tangent * sin_view);
     let mirrored = safe_normalize(facing * cos_view - tangent * sin_view);
-    let sky = ambient(here, mirrored);
+    return ambient(here, mirrored) * fibre_sky_share(base, tangent, view);
+}
+// (what of a uniform sky `fibre_sky` sends the eye: its R and TRT at this view)
+fn fibre_sky_share(base: vec3<f32>, tangent: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    let sin_view = clamp(dot(tangent, view), -1.0, 1.0);
+    let cos_view = sqrt(max(1.0 - sin_view * sin_view, 0.0));
     let colour = max(base, vec3<f32>(1e-4));
     let reflected = hair_fresnel(0.7 * cos_view) * draw.material.y * 2.0;
     let inside = hair_fresnel(0.5 * max(cos_view, 0.05));
     let twice = pow(colour, vec3<f32>(0.8 / max(cos_view, 0.05)));
     let second = 0.76 * (1.0 - inside) * (1.0 - inside) * inside * twice;
-    return sky * (vec3<f32>(reflected) + second);
+    return vec3<f32>(reflected) + second;
 }
 // (`diffuse_normal` is what the light falls on and `mirror_surface` the surface a reflection must
 // not go under: `normal` and `surface_normal` but for an `:eye` under its cornea, ADR-796)
@@ -6011,29 +6031,22 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // keep nearly all of it: the gaps between locks never went dark (her brown hair's shade
     // quartile L* 21 against a photograph's 13, womanblend-39)
     //
-    // ADR-952: with the bake, the sky is light from every side, and scatters as a light's does
-    // (`karis_hair`): what of it crossed no hair, T̄_s (the bake's T̄(1)), and what came on
-    // through the hairs, T̄_f (`fibre_sky_through`, at the strand's own loss), the strand
-    // scattering its whole share a_f + a_b of the first and dual scattering's d_f 0.7 of it of the
-    // rest, evenly over its sphere (a / π a unit of light); and the backscatter A_b of the fibres
-    // behind it, toward the side it faces. The sky over the strand's whole sphere, ∫L dω, is twice
-    // the light on its two faces. The volume's albedo (Chiang's, below without a bake: what a
-    // head of hair returns of the sky) times T̄ took the light lost in the hair twice, once in the
-    // albedo, once in T̄: her shade's sky a quarter of the path tracer's (75, 2026-12-13)
-    var ambient_passed = vec3<f32>(1.0);
+    // ADR-952: with the bake, the sky a deep head of hair returns of it (`fibre_deep_albedo`: the
+    // path tracer's fibre's, every scattering in the hair counted), of the sky open past what is
+    // opaque (`fibre_visibility.z`: her head and body, cosine-weighted about the side most open),
+    // as deep as the strand lies in the hair: a strand on its surface sees its outer half of the
+    // sky open and its inner half through the deep hair, T̄_f ½ (`fibre_sky_through`, at its own
+    // loss); one down a gap between locks less, by as much as its T̄_f is less. Chiang's albedo
+    // times T̄ took the hair's loss twice, the albedo holding it already: her shade's sky a
+    // quarter of the path tracer's (75, 2026-12-13). Less the highlights of the sky `fibre_sky`
+    // draws below (its R and TRT, which the albedo holds too), which take the same sky
     var ambient_straight = 1.0;
     if (fibre_draw() && dot(fibre_visibility, fibre_visibility) > 0.0) {
-        ambient_passed = fibre_sky_through(fibre_visibility, fibre_absorbed);
-        ambient_straight = clamp(fibre_visibility.x, 0.0, 1.0);
-        let toward = diffuse_ambient(here, diffuse_normal) * ambient_left;
-        let away = diffuse_ambient(here, -diffuse_normal) * ambient_left;
-        let share = fibre_forward(fibre_absorbed) + fibre_backward(fibre_absorbed);
-        let reaching = vec3<f32>(ambient_straight) + 0.7 * max(ambient_passed - vec3<f32>(ambient_straight), vec3<f32>(0.0));
-        out = reaching * share * 0.31830989 * 2.0 * (toward + away);
-        if (draw.fibre_scatter.x > 0.0) {
-            out = out + draw.fibre_scatter.x * 0.7 * fibre_back_sum(fibre_absorbed) * (1.0 - ambient_straight)
-                * ambient_passed * (1.5 * toward + 0.5 * away);
-        }
+        let depth = min(vec3<f32>(1.0), 2.0 * fibre_sky_through(fibre_visibility, fibre_absorbed));
+        let open = clamp(fibre_visibility.z, 0.0, 1.0);
+        ambient_straight = open * luminance(depth);
+        let highlights = fibre_sky_share(base, strand, view);
+        out = max(fibre_deep_albedo(fibre_absorbed) - highlights, vec3<f32>(0.0)) * ambient_irradiance * open * depth;
         if (shown >= 5u) {
             out = vec3<f32>(0.0);
         }

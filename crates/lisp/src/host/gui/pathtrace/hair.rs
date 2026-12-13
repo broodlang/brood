@@ -97,6 +97,21 @@ pub fn fibre_absorption_of(colour: Vector, roughness: f32, whole: bool) -> Vecto
     }
 }
 
+/// What a deep head of fibres of `absorption` returns of a uniform sky over it at `roughness`
+/// (ADR-952): this BSDF measured in a half-space of them (`deep_hair` below), fitted: the
+/// surface's reflection 0.0218 and e^−(a√σ + cσ), a and c quadratic in β. The shader's
+/// `fibre_deep_albedo`, which must say the same.
+pub fn deep_albedo_fit(absorption: Vector, roughness: f32) -> Vector {
+    let b = roughness.clamp(0.0, 1.0);
+    let along = 5.2803 - 0.1482 * b - 2.1499 * b * b;
+    let linear = -0.4807 + 0.7501 * b + 0.2157 * b * b;
+    absorption.map(|sigma| {
+        let sigma = sigma.max(0.0);
+        let exponent = (sigma.sqrt() * along + sigma * linear).max(0.0);
+        0.0218 + 0.9782 * (-exponent).exp()
+    })
+}
+
 /// The albedo of a hair of colour `base` whose pigment a melanin map's texel `[melanin redness
 /// dye roughness]` (each 0 … 1) changes (ADR-880), `dye` the `:dye-color` if any: the shader's
 /// `fibre_pigmented`, at roughness `roughness` (its Chiang denominator's).
@@ -415,5 +430,91 @@ impl HairBsdf {
         let incoming = Vector::new(sin_in, cos_in * phi_in.cos(), cos_in * phi_in.sin());
         let (value, pdf) = self.eval(outgoing, incoming);
         (pdf > 0.0).then_some((incoming, value, pdf))
+    }
+}
+
+#[cfg(test)]
+mod deep_hair {
+    use super::*;
+    use crate::host::gui::pathtrace::sampling::{cosine_hemisphere, Random};
+
+    /// What a deep head of fibres of `absorption` returns of a uniform sky (ADR-952): paths from
+    /// above, cosine-weighted, through a half-space of parallel fibres lying along +x (a fibre
+    /// met as often as its width faces the path, √(1 − (d·x)²)), each meeting scattered by this
+    /// BSDF struck at a uniform `h`, until it leaves upward (the sky, 1) or is spent.
+    fn deep_albedo(absorption: Vector, roughness: f32, paths: u32) -> Vector {
+        let mut random = Random::new(952, 1);
+        let mut total = Vector::ZERO;
+        for _ in 0..paths {
+            let start = cosine_hemisphere(random.pair());
+            let mut direction = Vector::new(start.x, start.y, -start.z);
+            let mut height = 0.0f32;
+            let mut throughput = Vector::new(1.0, 1.0, 1.0);
+            for bounce in 0..400 {
+                let facing = (1.0 - direction.x * direction.x).max(1e-6).sqrt();
+                let distance = -(1.0 - random.next()).ln() / facing;
+                height += distance * direction.z;
+                if height > 0.0 {
+                    total += throughput;
+                    break;
+                }
+                let across = 2.0 * random.next() - 1.0;
+                let fibre = HairBsdf::new(across, absorption, roughness, 0.035);
+                let outgoing = direction * -1.0;
+                let numbers = [random.next(), random.next(), random.next(), random.next()];
+                let Some((incoming, value, pdf)) = fibre.sample(outgoing, numbers) else {
+                    break;
+                };
+                throughput *= value * (1.0 / pdf);
+                direction = incoming;
+                if bounce > 8 {
+                    let keep = throughput.largest().clamp(0.05, 1.0);
+                    if random.next() > keep {
+                        break;
+                    }
+                    throughput *= 1.0 / keep;
+                }
+            }
+        }
+        total * (1.0 / paths as f32)
+    }
+
+    /// The fit the GPU's sky on hair reads (`deep_albedo_fit`, the shader's `fibre_deep_albedo`)
+    /// says what this BSDF does in a deep head of hair, within 8%: her two hair colours, a dark
+    /// one and a black lash, at a smooth and a rough fibre
+    #[test]
+    fn the_deep_albedo_fit_follows_the_fibre() {
+        for roughness in [0.2f32, 0.6] {
+            for colour in [
+                Vector::new(0.080, 0.026, 0.0155),
+                Vector::new(0.72, 0.17, 0.013),
+                Vector::new(0.01, 0.006, 0.004),
+            ] {
+                let absorption = absorption_of_colour(colour, roughness);
+                let measured = deep_albedo(absorption, roughness, 20_000);
+                let fitted = deep_albedo_fit(absorption, roughness);
+                for channel in 0..3 {
+                    let ratio = fitted[channel] / measured[channel];
+                    assert!(
+                        (ratio - 1.0).abs() < 0.08,
+                        "β {roughness} colour {colour:?} channel {channel}: fit {} measured {}",
+                        fitted[channel],
+                        measured[channel]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "the measurement the fit was made from (ADR-952), run by hand: cargo test deep_hair -- --ignored --nocapture"]
+    fn what_a_deep_head_of_fibres_returns() {
+        for roughness in [0.1f32, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0] {
+            for root in [0.02f32, 0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2, 3.0, 4.0] {
+                let sigma = root * root;
+                let albedo = deep_albedo(Vector::splat(sigma), roughness, 40_000).x;
+                println!("sweep {roughness} {sigma} {albedo}");
+            }
+        }
     }
 }
