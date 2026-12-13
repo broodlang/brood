@@ -83,7 +83,7 @@ mod posed_reader;
 mod scenes;
 mod setup;
 mod shaders;
-// the soft shadows from a screen-space mask (ADR-956)
+// the soft shadows from a screen-space mask (ADR-957)
 mod shadow_mask;
 mod ssgi;
 mod ssr;
