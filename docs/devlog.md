@@ -4757,3 +4757,13 @@ bindings' known types are of different kinds (`nil` left out), unless the new va
 old name. Counted on brood (582 files) and womanblend (241 files): 13 findings at first, 9 of them
 literal values of one kind, then 6, all values made from the old one, then 0. The `worn` line,
 put back, is the one finding. ADR-956.
+
+### 2026-12-13 — KI-423: the ADR-366 loop probe and the RUNTIME compaction
+
+The 2026-12-09 full run's one red, which nobody had filed: under `make gcstress-all`,
+`lazy_load_test`'s loop case read `stale=nil`. Reproduced only under stress and load (the child
+at eight in parallel, 40 of 1 200). Under stress the RUNTIME compaction runs at 256 closures,
+whenever the child holds its runtime alone, and it clears the compiled-body cache, which the
+read-only probe then reads as "dropped, never recompiled". It is a test fault: the loop summed
+right every time. The case's child now pins `BROOD_RT_GC_FLOOR=1M`: 400 of 400 loaded stress runs
+pass, and it is red with the handoff sabotaged.
