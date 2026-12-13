@@ -1387,6 +1387,7 @@ pub(super) fn check_let(
         // call-result or global reference — the reload-safe subset the dead-clause
         // lint may key off (ADR-131).
         let rhs_precise = is_precise(heap, rhs, &scope);
+        check_shadowed_local(heap, form, pat, rhs, rhs_ty.as_ref(), &scope, out);
         scope = let_bind_scope(heap, scope, pat, rhs, rhs_ty.clone());
         // Dead-clause lint eligibility: a surface (non-gensym), precisely-typed
         // `let`-local joins the set the dead-clause lint may flag, so a later guard
@@ -1469,6 +1470,72 @@ pub(super) fn check_let(
             j += 2;
         }
     }
+}
+
+/// **Shadowed-local lint** (ADR-956): a user-written `let` binder spelled like a lexical
+/// local already in scope, where the outer binding's type and the new one's share no value.
+/// A form moved into a scope that already had the name (a function split in parts, a helper
+/// inlined) silently reads the new value where the old was meant: womanblend's viewer split
+/// bound a fresh `worn` over the number `worn` and failed every drawn frame (2026-12-13).
+fn check_shadowed_local(
+    heap: &Heap,
+    form: Value,
+    pat: Value,
+    rhs: Value,
+    rhs_ty: Option<&Ty>,
+    scope: &Ctx,
+    out: &mut Vec<Finding>,
+) {
+    let Value::Sym(name) = pat else {
+        return;
+    };
+    if is_gensym_sym(name)
+        || !scope.is_lexical_local(name)
+        || scope.is_file_global(name)
+        || scope.is_suppressed(crate::types::check::ctx::SUPPRESS_SHADOWED_LOCAL)
+    {
+        return;
+    }
+    let nm = crate::core::value::symbol_name_ref(name);
+    if nm.starts_with('_') {
+        return;
+    }
+    let (Some(outer), Some(inner)) = (scope.get(name), rhs_ty) else {
+        return;
+    };
+    if outer.is_any() || inner.is_any() || outer.is_never() || inner.is_never() {
+        return;
+    }
+    if !outer.is_of_another_kind_than(inner) {
+        return;
+    }
+    // A value made FROM the old one (`(let (s (string->bytes s)) …)`, `(let (xs (vec xs)) …)`)
+    // is the same thing in another form, and the old one is meant to be gone: every finding
+    // in brood's and womanblend's trees without this rule was one (ADR-956).
+    if sym_appears_in(heap, rhs, name) {
+        return;
+    }
+    let Some(pos) = heap.form_pos_only(form) else {
+        return;
+    };
+    // (a record's full type runs to thousands of characters: its head says which kind it is)
+    let short = |ty: &Ty| {
+        let text = ty.to_string();
+        match text.char_indices().nth(60) {
+            Some((cut, _)) => format!("{}…", &text[..cut]),
+            None => text,
+        }
+    };
+    out.push(Finding::new(
+        Lint::ShadowedLocal,
+        Some(pos),
+        format!(
+            "let binder `{nm}` rebinds the enclosing local `{nm}`, of another kind: was {}, now {} \
+             (rename one, or `(check-allow :shadowed-local …)` if the old value is meant to be gone)",
+            short(&outer),
+            short(inner),
+        ),
+    ));
 }
 
 /// A `let`-bound `fn` literal's caller-derived parameter types and, under them, its result —
