@@ -4939,6 +4939,10 @@ const SHADOW_MASK_LIGHT_FACING: f32 = 0.1;
 // shadow on the floor it stands on, hardening to a pixel's line at the contact, fell between its
 // texels and was drawn lit)
 const SHADOW_MASK_HIGHEST: f32 = 65534.0 / 65535.0;
+// … and the line between it and the mark, half a step above it: a channel read back is its
+// step times 1/65535 as the card works it out, which can lie a rounding above
+// `SHADOW_MASK_HIGHEST` (every lit texel read as marked, and the mask stood for nothing lit)
+const SHADOW_MASK_MARKED: f32 = 65534.5 / 65535.0;
 const SHADOW_MASK_NARROWEST: f32 = 2.0;
 
 // ADR-957: the first four shadowed lights' soft shadows at `world`, a point of a surface whose
@@ -5003,7 +5007,7 @@ fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
         return none;
     }
     let stepped = high - low > vec4<f32>(SHADOW_MASK_STEP);
-    let narrow = high > vec4<f32>(SHADOW_MASK_HIGHEST);
+    let narrow = high > vec4<f32>(SHADOW_MASK_MARKED);
     let sharp = stepped | narrow;
     mask_reason = select(select(6u, 4u, stepped.x), 5u, narrow.x);
     return select(total / weights, none, sharp);
