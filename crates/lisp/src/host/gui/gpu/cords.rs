@@ -102,11 +102,11 @@ pub(super) fn cord_words(
                         block.push(1);
                         block.extend(end.vertices.map(|vertex| start + vertex));
                         block.extend(end.weights.map(float));
-                        block.push(0);
+                        block.extend(end.offset.map(float));
                     }
                     _ => sewn_well = false,
                 },
-                None => block.extend([0; 8]),
+                None => block.extend([0; 10]),
             }
         }
         if !sewn_well {

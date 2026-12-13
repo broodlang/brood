@@ -3,7 +3,8 @@
 // then each cord's block:
 //   [0] its palette's first matrix  [1] its carrier palette's first matrix  [2] points  [3] passes
 //   [4] tries  [5] pull  [6] step  [7] radius (f32 bits)
-//   [8..24) its two ends, each [sewn, v0, v1, v2, w0, w1, w2, 0] (vertices: indices in the posed buffer)
+//   [8..28) its two ends, each [sewn, v0, v1, v2, w0, w1, w2, ox, oy, oz] (vertices: indices in the
+//   posed buffer; the offset added, world space)
 //   then each joint's matrix index (points - 1), each joint's inverse bind (16 floats), each joint's
 //   rest rotation (4 floats), each point's rest (3 floats), each point's skin (4 matrix indices,
 //   4 weights), each point's near vertices ([count, MAX_NEAR indices in the posed buffer]).
@@ -176,7 +177,7 @@ fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>) {
     let step_limit = word_float(base + 6u);
     let radius = word_float(base + 7u);
     let bones = points - 1u;
-    let joints_at = base + 24u;
+    let joints_at = base + 28u;
     let inverse_at = joints_at + bones;
     let rotations_at = inverse_at + bones * 16u;
     let rest_at = rotations_at + bones * 4u;
@@ -200,11 +201,12 @@ fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>) {
     }
     // (its ends where they are sewn, as drawn)
     for (var side_index = 0u; side_index < 2u; side_index++) {
-        let at = base + 8u + side_index * 8u;
+        let at = base + 8u + side_index * 10u;
         if words[at] != 0u {
             let place = posed_place(words[at + 1u]) * word_float(at + 4u)
                 + posed_place(words[at + 2u]) * word_float(at + 5u)
-                + posed_place(words[at + 3u]) * word_float(at + 6u);
+                + posed_place(words[at + 3u]) * word_float(at + 6u)
+                + read_three(at + 7u);
             if side_index == 0u {
                 begun[0] = place;
             } else {
