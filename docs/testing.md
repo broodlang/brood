@@ -693,6 +693,20 @@ When you add a language feature, add an in-language case to the relevant
 `tests/*_test.blsp` file (or a new one) and/or a Rust case in `basic.rs` (see the
 checklist in `CLAUDE.md`).
 
+### The GPU's tests (`host::gui::backend::gpu_scene`)
+
+They draw on every hardware adapter the machine has (NVIDIA and an Intel iGPU on a laptop: each
+test runs on both) and skip without one, so CI, which has none, never runs them. A filter of
+`gpu_scene::` runs about 110 of them:
+
+- **Memory:** in parallel they peak at about 7 GB resident (2026-12-13, an RTX 5060 and an Intel
+  RPL-S). Do not cap them with `ulimit -v`: the drivers reserve far more address space than they
+  use, and under a 16 GB cap the run dies of SIGSEGV. Cap real memory with a cgroup
+  (`systemd-run --user --scope -p MemoryMax=24G …`) or run fewer at once (`--test-threads=2`).
+- **One read-back at a time:** the posed, displacement and position read-backs (ADR-841, ADR-847,
+  ADR-848) are one per process and served by whichever window next draws the draw asked for
+  pressed, so a test that asks for one, or that draws pressed skin, takes `READBACK_TURN` first.
+
 ## The kernel's sanitizers and model checkers
 
 The Rust kernel has its own tools beside the suite. Each is a `make` target; the slow ones
