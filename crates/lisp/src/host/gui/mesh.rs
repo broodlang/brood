@@ -3184,9 +3184,9 @@ pub struct Scene {
 }
 
 /// The most points a cord has, and the most skin vertices a point is kept out of (ADR-955): what
-/// one invocation holds.
+/// one workgroup holds and searches.
 pub const MAX_CORD_POINTS: usize = 64;
-pub const MAX_CORD_NEAR: usize = 32;
+pub const MAX_CORD_NEAR: usize = 256;
 /// The most cords a scene solves.
 pub const MAX_CORDS: usize = 64;
 

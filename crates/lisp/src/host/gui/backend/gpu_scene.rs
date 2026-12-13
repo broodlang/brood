@@ -11813,8 +11813,10 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
     let _turn = READBACK_TURN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // ADR-955: a flat pressed slab facing -z at z 0.5, a cord of nine points lying 2 cm inside it
-    // with one end sewn to a vertex of the slab; solved, every point is cleared out of the slab by
+    // ADR-955: a pressed dome facing -z, z 0.5 at its middle and curving away (so each vertex is a
+    // half-space of its own and the wrong nearest one shows), a cord of nine points lying 2 cm
+    // inside it, each kept out of its nearest 200 vertices (more than the solve's 64 searchers), with
+    // one end sewn to a vertex of the dome; solved, every point is cleared out of the dome by
     // the cord's radius and pulled taut, as b3d's solve does. Its bones are read through a pressed
     // pointer mesh on the cord's palette, a vertex at each joint's rest head: posed again after the
     // solve, each lies where the solve put its point.
@@ -11826,12 +11828,11 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
     let mut normals = Vec::new();
     for row in 0..=cells {
         for column in 0..=cells {
-            positions.extend_from_slice(&[
-                column as f32 / cells as f32 - 0.5,
-                row as f32 / cells as f32 - 0.5,
-                0.5,
-            ]);
-            normals.extend_from_slice(&[0.0, 0.0, -1.0]);
+            let x = column as f32 / cells as f32 - 0.5;
+            let y = row as f32 / cells as f32 - 0.5;
+            positions.extend_from_slice(&[x, y, 0.5 + 0.3 * (x * x + y * y)]);
+            let size = (0.36 * (x * x + y * y) + 1.0).sqrt();
+            normals.extend_from_slice(&[0.6 * x / size, 0.6 * y / size, -1.0 / size]);
         }
     }
     let mut indices = Vec::new();
@@ -11882,15 +11883,15 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
         })
         .expect("a pointer mesh"),
     );
-    // each point's slab vertices: the nearest 9 by place
+    // each point's dome vertices: the nearest 200 by place
     let slab_vertex = |vertex: usize| -> [f32; 6] {
         [
             positions[vertex * 3],
             positions[vertex * 3 + 1],
             positions[vertex * 3 + 2],
-            0.0,
-            0.0,
-            -1.0,
+            normals[vertex * 3],
+            normals[vertex * 3 + 1],
+            normals[vertex * 3 + 2],
         ]
     };
     let near: Vec<Vec<u32>> = rest
@@ -11904,7 +11905,7 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
                 })
                 .collect();
             by_gap.sort_by(|a, b| a.0.total_cmp(&b.0));
-            by_gap.iter().take(9).map(|&(_, vertex)| vertex).collect()
+            by_gap.iter().take(200).map(|&(_, vertex)| vertex).collect()
         })
         .collect();
     let sewn_vertex = near[0][0];
@@ -12072,12 +12073,16 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
             }
             Err(why) => failures.push(format!("{name}: gui/posed refused: {why}")),
         }
-        // (cleared out of the slab: every point the cord's radius in front of it)
-        if (expected[4][2] - (0.5 - radius)).abs() > 1.0e-4 {
-            failures.push(format!(
-                "{name}: b3d's solve left the middle at z {}, not out of the slab",
-                expected[4][2]
-            ));
+        // (cleared out of the dome: every inner point in front of it by at least half the cord's
+        // radius, the vertices' half-spaces standing in for the curve)
+        for (k, point) in expected.iter().enumerate().take(points - 1).skip(1) {
+            let surface = 0.5 + 0.3 * (point[0] * point[0] + point[1] * point[1]);
+            if surface - point[2] < 0.5 * radius {
+                failures.push(format!(
+                    "{name}: b3d's solve left point {k} {} m in front of the dome, not out of it",
+                    surface - point[2]
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
