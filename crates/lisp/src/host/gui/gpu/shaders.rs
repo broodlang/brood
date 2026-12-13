@@ -3864,6 +3864,11 @@ fn skin_shadow_lifted() -> bool {
 // `soft_shadow`: a disc of `soft_taps` bilinear taps, its radius `softness` texels, or with a
 // light `size` the penumbra its blockers cast there (percentage-closer soft shadows), each tap
 // compared against the receiver's plane where it reads
+// ADR-956: the narrowest penumbra, in metres across the receiver, of the soft shadows filtered
+// since it was last set high (`soft_shadow` lowers it where a point's square holds both light and
+// shade); what tells the mask's pass a shadow's edge sharper than its grid lies at a texel
+var<private> soft_shadow_width: f32 = 1e30;
+
 fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, softness_given: f32, turn: f32, slope: vec2<f32>) -> f32 {
     let view = scene.shadows[view_index];
     let projected = project_into(view, point);
@@ -3956,10 +3961,19 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
         // drawn fully lit, a speck at random pixels as the taps turn (ADR-867): the smallest filter,
         // round the point itself, says how lit it is
         if (found == 0u) {
+            // (the smallest filter's edge: a texel and a half)
+            soft_shadow_width = min(soft_shadow_width, 1.5 * texel);
             return shadow_sample(view_index, point);
         }
         let blocker = blockers / f32(found);
         radius = clamp(light_cone(size, perspective, receiver, blocker, texel), 1.0, softness);
+        soft_shadow_width = min(soft_shadow_width, 2.0 * radius * texel);
+    } else {
+        var texel = view.info.x;
+        if (perspective) {
+            texel = texel * view_distance(view, perspective, depth);
+        }
+        soft_shadow_width = min(soft_shadow_width, 2.0 * radius * texel);
     }
     var lit = 0.0;
     for (var index = 0u; index < 32u; index = index + 1u) {
@@ -4918,6 +4932,12 @@ const SHADOW_MASK_FACING: f32 = 0.25;
 // its terminator and beyond, its own shadow turns faster than the grid holds (the underside of a
 // toe curled to the floor took the lit front's), and only skin, scattering, reads it there
 const SHADOW_MASK_LIGHT_FACING: f32 = 0.1;
+// the highest visibility a channel keeps (the step above, 1, says an edge sharper than the grid
+// lies here); how many grid texels across a penumbra must be for the grid to hold it (a toe's
+// shadow on the floor it stands on, hardening to a pixel's line at the contact, fell between its
+// texels and was drawn lit)
+const SHADOW_MASK_HIGHEST: f32 = 65534.0 / 65535.0;
+const SHADOW_MASK_NARROWEST: f32 = 2.0;
 
 // ADR-956: the first four shadowed lights' soft shadows at `world`, a point of a surface whose
 // own normal is `surface_normal`, from the mask's 2×2 texels round where it falls in the picture,
@@ -4974,7 +4994,8 @@ fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
     if (weights < SHADOW_MASK_AGREEING) {
         return none;
     }
-    return select(total / weights, none, high - low > vec4<f32>(SHADOW_MASK_STEP));
+    let sharp = high - low > vec4<f32>(SHADOW_MASK_STEP) | high > vec4<f32>(SHADOW_MASK_HIGHEST);
+    return select(total / weights, none, sharp);
 }
 
 // the screen-space global illumination at `world` (ADR-898): the grid's 2×2 texels round where
@@ -6688,7 +6709,12 @@ fn cs_shadow_mask(@builtin(global_invocation_id) id: vec3<u32>) {
         normal = -normal;
     }
     let turn = 6.28318531 * pixel_noise(vec2<f32>(id.xy) + bitcast<f32>(scene.still.y));
-    var seen = array<f32, 4>(1.0, 1.0, 1.0, 1.0);
+    // a grid texel's width in metres where the point stands: two of the picture's pixels (the
+    // camera's x row's length is its projection's scale)
+    let clip_w = (scene.view_proj * vec4<f32>(world, 1.0)).w;
+    let across_scale = length(vec3<f32>(scene.view_proj[0].x, scene.view_proj[1].x, scene.view_proj[2].x));
+    let grid_span = 4.0 * clip_w / max(across_scale * scene.picture.x, 1e-6);
+    var seen = array<f32, 4>(SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST);
     var shadowed = 0u;
     let count = u32(scene.params.y);
     for (var slot = 0u; slot < count; slot = slot + 1u) {
@@ -6708,7 +6734,13 @@ fn cs_shadow_mask(@builtin(global_invocation_id) id: vec3<u32>) {
         if (arrival.amount <= 0.0) {
             continue;
         }
-        seen[channel] = shadow_visibility(light, world, normal, arrival.to_light, turn);
+        soft_shadow_width = 1e30;
+        // (the top step a channel holds is kept for "an edge sharper than the grid here": a
+        // fragment runs that light's shadow itself)
+        seen[channel] = min(shadow_visibility(light, world, normal, arrival.to_light, turn), SHADOW_MASK_HIGHEST);
+        if (soft_shadow_width < SHADOW_MASK_NARROWEST * grid_span) {
+            seen[channel] = 1.0;
+        }
     }
     shadow_mask_out[mask_index] = vec4<u32>(
         pack2x16unorm(octahedral_square(normal)),
