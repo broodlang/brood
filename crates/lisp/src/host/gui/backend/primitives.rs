@@ -62,6 +62,44 @@ pub fn capture(id: u64) -> Result<super::super::FrameImage, String> {
         .map_err(|_| "gui thread did not reply".to_string())?
 }
 
+/// `(gui/posed id scene draws)` — the stated `scene`'s `draws` posed by window `id`'s GPU with its
+/// meshes, as a frame's posing pass places them, read back before it answers (ADR-954). A window
+/// the GPU does not draw (the CPU painter's, a plain headless one) is an error saying so: never an
+/// answer from another path.
+pub fn posed(
+    id: u64,
+    scene: super::super::mesh::Scene,
+    draws: Vec<usize>,
+) -> Result<Vec<super::super::scene_posed::PosedSample>, String> {
+    if !lock(windows()).contains_key(&id) {
+        return Err("gui window not open".into());
+    }
+    let scene = Box::new(scene);
+    if headless_paint() {
+        return offscreen::ask(|reply| offscreen::Request::Posed {
+            id,
+            scene,
+            draws,
+            reply,
+        })?;
+    }
+    if headless() {
+        return Err(offscreen::posed_needs_gpu());
+    }
+    let (reply_tx, reply_rx) = mpsc::channel();
+    lock(gui()?)
+        .send_event(UserEvent::Posed {
+            id,
+            scene,
+            draws,
+            reply: reply_tx,
+        })
+        .map_err(|_| "gui thread is gone".to_string())?;
+    reply_rx
+        .recv()
+        .map_err(|_| "gui thread did not reply".to_string())?
+}
+
 /// `(gui/windows)` — the ids of the windows open in this runtime, oldest first: how a
 /// driver finds the window an app's loop opened, to `gui/capture` it.
 pub fn window_ids() -> Vec<u64> {

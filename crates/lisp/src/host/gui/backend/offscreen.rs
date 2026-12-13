@@ -124,6 +124,12 @@ pub(super) enum Request {
         id: u64,
         reply: Sender<Result<FrameImage, String>>,
     },
+    Posed {
+        id: u64,
+        scene: Box<crate::host::gui::mesh::Scene>,
+        draws: Vec<usize>,
+        reply: Sender<Result<Vec<crate::host::gui::scene_posed::PosedSample>, String>>,
+    },
     Render {
         ops: Vec<Op>,
         spec: RenderSpec,
@@ -555,6 +561,26 @@ impl Painter {
                          (BROOD_GUI_HEADLESS=paint or =gpu)"
                         .to_string()),
                 };
+                let _ = reply.send(answer);
+            }
+            // (ADR-954: posed by the window's GPU, its meshes uploaded by the requests before)
+            Request::Posed {
+                id,
+                scene,
+                draws,
+                reply,
+            } => {
+                let answer = match self.windows.get_mut(&id) {
+                    #[cfg(feature = "gui-gpu")]
+                    Some(window) if window.gpu.is_some() => window
+                        .gpu
+                        .as_mut()
+                        .map_or_else(|| Err(String::new()), |gpu| gpu.posed(&scene, &draws)),
+                    Some(_) => Err(posed_needs_gpu()),
+                    None => Err("gui window not open".to_string()),
+                };
+                #[cfg(not(feature = "gui-gpu"))]
+                let _ = (&scene, &draws);
                 let _ = reply.send(answer);
             }
             Request::Render { ops, spec, reply } => {
@@ -1251,4 +1277,12 @@ mod tests {
             assert_eq!(halves_seen, (true, true), "px {px}: both sides of the rule");
         }
     }
+}
+
+/// Why `gui/posed` has no answer in a window the GPU does not draw (ADR-954): the posed skin is the
+/// GPU's passes; the CPU's `gui/posed-positions` skins only, and is asked by name.
+pub(super) fn posed_needs_gpu() -> String {
+    "gui/posed: no GPU draws this window (the posed skin needs the GPU's passes: run headless with \
+     BROOD_GUI_HEADLESS=gpu or in a GPU window; gui/posed-positions skins on the CPU, without them)"
+        .to_string()
 }

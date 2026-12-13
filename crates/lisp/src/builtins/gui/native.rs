@@ -5711,6 +5711,67 @@ pub(in crate::builtins) fn gui_scene_posed(_: &[Value], _: EnvId, heap: &mut Hea
     ]))
 }
 
+/// `(%gui-posed id scene draws)` — the stated `scene` (a `[:scene …]` op) posed by window `id`'s GPU,
+/// its `draws` read back (ADR-954).
+pub(in crate::builtins) fn gui_posed(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let who = "%gui-posed";
+    let window = gui_window_id(heap, who, arg(args, 0))?;
+    let tags = GuiOpTags::new();
+    let ops = parse_gui_ops(
+        heap,
+        tagged_ops(heap, vec![arg(args, 1)]),
+        &tags,
+        &mut fragments::FragmentPass::empty(),
+    );
+    tags.refused(who)?;
+    let Some(crate::host::gui::Op::Scene(scene)) = ops.into_iter().next() else {
+        return Err(LispError::wrong_type(
+            heap,
+            who,
+            "a [:scene x y w h spec] op with a :camera",
+            arg(args, 1),
+        ));
+    };
+    let draws: Vec<usize> = match arg(args, 2) {
+        Value::Vector(id) => heap
+            .vector(id)
+            .iter()
+            .map(|item| match item {
+                Value::Int(draw) if *draw >= 0 => Some(*draw as usize),
+                _ => None,
+            })
+            .collect::<Option<_>>(),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        LispError::runtime(format!(
+            "{who}: draws is a vector of draw indices in the scene's :draws, 0 or more"
+        ))
+    })?;
+    let samples = crate::host::gui::posed(window, std::sync::Arc::unwrap_or_clone(scene), draws)
+        .map_err(LispError::runtime)?;
+    let bytes_of = |floats: &[f32]| -> Vec<u8> {
+        floats
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    };
+    let answers = samples
+        .into_iter()
+        .map(|sample| {
+            let positions =
+                crate::builtins::bytes::bytes_to_value(bytes_of(&sample.positions), heap);
+            let normals = crate::builtins::bytes::bytes_to_value(bytes_of(&sample.normals), heap);
+            heap.map_from_pairs(vec![
+                (value::kw("draw"), Value::int(sample.draw as i64)),
+                (value::kw("positions"), positions),
+                (value::kw("normals"), normals),
+            ])
+        })
+        .collect();
+    Ok(heap.alloc_vector(answers))
+}
+
 /// `(%gui-mesh-influences)` — how many skin influences a vertex gui/mesh takes (ADR-845).
 pub(in crate::builtins) fn gui_mesh_influences(_: &[Value], _: EnvId, _: &mut Heap) -> LispResult {
     Ok(Value::int(8))

@@ -159,6 +159,10 @@
     (gui/scene-request-posed 0)   ;=> nil"
   (%gui-scene-request-posed draw))
 
+(defn posed (window scene draws)
+  "The stated `scene`, a `[:scene x y w h spec]` op, posed by `window`'s GPU with its meshes as a frame's posing pass places them (skinned about its centres, morphed, its flesh lagging, smoothed by its Delta Mush, relaxed, pressed by its contacts, a garment pushed out), and its `draws` (their indices in `:draws`, each pressed) read back before it answers: `[{:draw i :positions bytes :normals bytes} …]`, little-endian f32, three a vertex, in world space. Nothing is kept between calls and nothing is read from a frame, so the same scene gives the same answer every call: what a probe judges her skin by. A window the GPU does not draw is an error, never an answer from the CPU (ADR-954)."
+  (%gui-posed window scene draws))
+
 (defn scene-posed ()
   "The newest posed vertices read back for `gui/scene-request-posed`: `{:draw i :positions bytes :normals bytes}`, little-endian f32, three a vertex, in world space; nil until one has been read. Only a pressed (`:deform`) draw's vertices are kept on the GPU, so a request for any other is never served (ADR-841).
 
