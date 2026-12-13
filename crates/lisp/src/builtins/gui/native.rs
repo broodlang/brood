@@ -4806,7 +4806,9 @@ fn lights_spec(
 ///
 /// `:color` (linear, 0 or more; white by default) is a point or spot light's light 1 m away.
 /// `:size` (a point or spot light's diameter, metres) or `:angle` (a directional light's apparent
-/// diameter, radians), 0 or more, softens its shadow by distance (ADR-793).
+/// diameter, radians), 0 or more, softens its shadow by distance (ADR-793). A `:shape :rect`
+/// takes no `:size`: its `:extent` is its face, which softens its shadow as the disc of its area
+/// (ADR-959).
 /// `:range` (above 0) windows its falloff to nothing there. `:shadow` is `true`, `false` or a
 /// map of `:resolution` (texels, 16 … 4096), `:bias` and `:normal-bias` (texels, 0 or more),
 /// `:softness` (metres, 0 or more: the radius its edge is filtered over at the receiver; with
@@ -4815,6 +4817,13 @@ fn lights_spec(
 /// `:cascades` (1 … `MAX_CASCADES` maps along the camera's view, not with `:extent` or
 /// `:center`), `:split` (0 … 1, where they are cut, with cascades) and `:distance` (metres, above
 /// 0: how far from the camera they reach), for a spot or point light `:near` (metres, above 0).
+/// ADR-959: the size a `:shape :rect` light's shadow is softened by, from its sides: the
+/// diameter of the disc of the same area, which lets through as much of the light past an edge
+/// on the mean (the shadow filter takes a light as round).
+pub(crate) fn rect_size(width: f32, height: f32) -> f32 {
+    2.0 * (width * height / std::f32::consts::PI).sqrt()
+}
+
 fn light_spec(
     heap: &Heap,
     given: Value,
@@ -4890,6 +4899,7 @@ fn light_spec(
     let mut shape = None;
     let mut extent = None;
     let mut up = None;
+    let mut size_given = false;
     for (key, value) in heap.map_entries(map) {
         let key_name = match key {
             Value::Keyword(symbol) => value::symbol_name_ref(symbol),
@@ -4955,6 +4965,7 @@ fn light_spec(
                 up = Some(heading);
             }
             "size" | "angle" => {
+                size_given = true;
                 light.size = number(value)
                     .filter(|amount| *amount >= 0.0)
                     .ok_or_else(|| {
@@ -5121,6 +5132,19 @@ fn light_spec(
     let is_rect = shape == Some(EmitterShape::Rect);
     if !is_rect && (extent.is_some() || up.is_some()) {
         return Err(":extent and :up are a :shape :rect's".to_string());
+    }
+    // (ADR-959: a light is one face, which both painters light from: a rectangle's shadow is
+    // its own, so it takes no :size beside it, which once softened the GPU's shadows as a 2 m
+    // light while the path tracer lit from a 55 × 40 cm one)
+    // (a rectangle with no :extent is told so first, below)
+    if is_rect && size_given && extent.is_some() {
+        return Err(
+            "a :shape :rect is as big as its :extent, which softens its shadow too: drop its :size"
+                .to_string(),
+        );
+    }
+    if let (true, Some([width, height])) = (is_rect, extent) {
+        light.size = rect_size(width, height);
     }
     if let Some(shape) = shape {
         match (kind, shape) {
@@ -7934,7 +7958,7 @@ mod gui_scene_light_tests {
         assert!(plain.emitters.is_empty());
         assert_eq!(plain.draws[0].material, Material::default());
         let scene = scene_keyed(
-            "[{:position [0 2 1] :direction [0 -1 -1] :cone [0.5 0.8] :size 0.3
+            "[{:position [0 2 1] :direction [0 -1 -1] :cone [0.5 0.8]
                :shape :rect :extent [1.2 0.8] :up [0 0 1]}
               {:position [0 2 1] :direction [0 -1 -1] :cone [0.5 0.8] :shape :rect :extent [1 2]}
               {:position [0 2 0] :size 0.1 :shape :sphere}
@@ -7957,7 +7981,14 @@ mod gui_scene_light_tests {
                 up: [0.0, 0.0, 1.0]
             })
         );
-        assert_eq!(scene.lights[0].size, 0.3, "its shadow's softness still");
+        // (ADR-959: its shadow is softened by its own face, the disc of its area)
+        let round = 2.0 * (1.2_f32 * 0.8 / std::f32::consts::PI).sqrt();
+        assert!(
+            (scene.lights[0].size - round).abs() < 1e-6,
+            "{}",
+            scene.lights[0].size
+        );
+        assert!((scene.lights[1].size - super::rect_size(1.0, 2.0)).abs() < 1e-6);
         assert_eq!(
             scene.lights[1].shape,
             Some(LightShape {
@@ -8084,6 +8115,13 @@ mod gui_scene_light_tests {
         refused(
             lights(&format!("[{spot} :up [0 1 0]}}]")),
             ":extent and :up are a :shape :rect's",
+        );
+        // ADR-959: a rectangle is one face, its shadow's too: no second size beside it
+        refused(
+            lights(&format!(
+                "[{spot} :size 2.0 :shape :rect :extent [0.55 0.4]}}]"
+            )),
+            "drop its :size",
         );
         refused(
             lights("[{:position [0 2 0] :shape :rect :extent [1 2]}]"),
