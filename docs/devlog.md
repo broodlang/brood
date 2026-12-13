@@ -4734,3 +4734,17 @@ the undefine-side one removed (one). The contract test files pass armed and unar
 Also measured: JIT compilation is off a start's critical path. `BROOD_TIER=1` leaves the
 one-file test's wall time at 0.30 s and takes CPU from 0.43 to 0.28 s; the background
 compiler uses a spare core.
+
+### 2026-12-13 — the listing memo is a table: concurrent listings lost one another's entries
+
+`project_listing_test.blsp`'s settled test failed in CI on a branch that never touched the
+listing: a directory listed from memory was missing a file created since. The memo was a
+global map that each listing read and `def`d back whole, and one image lists in several
+processes at once (a test file's tests run in parallel, the loader's workers). A listing in one
+process wrote back a map taken before another process's latest listing, which brought that
+directory's older listing back; when the directory's mtime returned to that older listing's
+(the test sets it back, as a restore or an archive does), the older listing was served. The memo
+is now a `table`, and each directory's entry is put on its own. Guard: a new test lists 48
+directories at once, each through the settled sequence, and fails on the old memo (126 to 166
+of 480 stale in ten rounds; 0 with the table). The first describe's two tests share one
+directory and the second starts where the first left off, so it is now `:serial`.
