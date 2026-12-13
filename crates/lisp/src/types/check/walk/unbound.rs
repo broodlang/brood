@@ -133,6 +133,8 @@ pub(super) fn lint_allow_mask(category: Option<Value>) -> u16 {
         crate::types::check::ctx::SUPPRESS_CONSTANT_COND
     } else if crate::symbol_is!(k, "list-truthiness") {
         crate::types::check::ctx::SUPPRESS_LIST_TRUTHINESS
+    } else if crate::symbol_is!(k, "shadowed-local") {
+        crate::types::check::ctx::SUPPRESS_SHADOWED_LOCAL
     } else {
         0
     }

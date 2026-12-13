@@ -4734,3 +4734,13 @@ the undefine-side one removed (one). The contract test files pass armed and unar
 Also measured: JIT compilation is off a start's critical path. `BROOD_TIER=1` leaves the
 one-file test's wall time at 0.30 s and takes CPU from 0.43 to 0.28 s; the background
 compiler uses a spare core.
+
+### 2026-12-13 — `:shadowed-local`: a `let` binder that rebinds an enclosing local to another kind
+
+womanblend's viewer split bound a map as `worn` in a `let` where `worn` already held a number.
+Every drawn frame failed, while every headless baseline still passed. `nest check` now warns on a
+`let` binder (pattern binders included) that rebinds an enclosing lexical local when the two
+bindings' known types are of different kinds (`nil` left out), unless the new value reads the
+old name. Counted on brood (582 files) and womanblend (241 files): 13 findings at first, 9 of them
+literal values of one kind, then 6, all values made from the old one, then 0. The `worn` line,
+put back, is the one finding. ADR-956.

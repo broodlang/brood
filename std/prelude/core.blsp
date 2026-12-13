@@ -859,7 +859,9 @@ purpose — normally an ability, ADR-523), `:pure` (a
 `:total` (a `:total`-declared function
 the checker cannot see terminate or cover its cases), `:constant-condition` (a test the checker
 can prove always true, where that is the point), `:list-truthiness` (a truthiness test on
-a value that may be a list or another collection, kept on purpose) or `:trusted` (a declared return the
+a value that may be a list or another collection, kept on purpose), `:shadowed-local` (a `let`
+binder rebinding an enclosing local's name to a value of another kind, the old value meant to be
+gone, ADR-956) or `:trusted` (a declared return the
 checker cannot verify — the body's result is a kernel message or a primitive with no
 signature — which `--strict` otherwise reports as trusted, not verified). A runtime
 no-op; the marker is read only by the type checker (`nest check`).

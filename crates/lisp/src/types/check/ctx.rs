@@ -382,6 +382,9 @@ pub(super) const SUPPRESS_CONSTANT_COND: u16 = 1 << 9;
 /// another collection (ADR-620). Suppressed where the asymmetry is the point: a test pinning
 /// that `()` is `nil` while `[]` is truthy.
 pub(super) const SUPPRESS_LIST_TRUTHINESS: u16 = 1 << 10;
+/// `(check-allow :shadowed-local …)` — a `let` binder that rebinds an enclosing local's name
+/// to a value of another type on purpose (ADR-956): the old value is not wanted below it.
+pub(super) const SUPPRESS_SHADOWED_LOCAL: u16 = 1 << 11;
 
 /// One step of a narrowable access path: a keyword field (`(get x :k)`) or a
 /// fixed integer index (`(nth x 0)` / `(first x)` / `(second x)` / `(third x)`).
