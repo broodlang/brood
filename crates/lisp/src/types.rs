@@ -769,6 +769,17 @@ impl Ty {
         }
     }
 
+    /// Are this type and `other` of different kinds: each admits some value other than `nil`,
+    /// and no kind (a tag) but `nil` is admitted by both, whatever their refinements? `1` and
+    /// `2` are not, both ints; a string and a vector are; so are `nil | float` and `nil | map`,
+    /// since a `nil` either may be (an absent value, the empty list) says nothing of what the
+    /// two are. A type that is only `nil` names no kind, and differs from nothing. The
+    /// shadowed-local lint's test (ADR-956).
+    pub fn is_of_another_kind_than(&self, other: &Ty) -> bool {
+        let (mine, theirs) = (self.all_tags() & !NIL_BIT, other.all_tags() & !NIL_BIT);
+        mine != 0 && theirs != 0 && mine & theirs == 0
+    }
+
     /// Does this type admit a value with `tag`?
     pub fn contains_tag(&self, tag: Tag) -> bool {
         self.all_tags() & (1u32 << bit(tag)) != 0
