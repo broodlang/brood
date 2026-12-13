@@ -278,7 +278,10 @@ impl HairSky {
             },
         );
         let box_words: [f32; 4] = [low[0], low[1], low[2], voxel];
-        let box_bytes: Vec<u8> = box_words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let box_bytes: Vec<u8> = box_words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
         queue.write_buffer(&self.uniform, 0, &box_bytes);
         encoder.clear_buffer(&self.density, 0, None);
     }
