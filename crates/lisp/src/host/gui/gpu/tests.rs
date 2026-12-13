@@ -914,10 +914,10 @@ fn the_casters_pyramid_texels_read_cover_the_whole_reach() {
 fn the_mesh_shader_without_the_flush_slot_validates() {
     assert_eq!(MESH_SRC.matches(FLUSH_BINDING).count(), 1);
     assert_eq!(MESH_SRC.matches(FLUSH_READ).count(), 1);
-    let without = mesh_source(false, true, false);
+    let without = mesh_source(false, true, true, false);
     assert!(!without.contains("flush_map"));
     validate_wgsl(&without, wgpu::naga::valid::Capabilities::default());
-    assert_eq!(mesh_source(true, true, false), MESH_SRC);
+    assert_eq!(mesh_source(true, true, true, false), MESH_SRC);
 }
 
 /// ADR-929: a device without the slot the shadow maps' ranges take has the mesh shader with
@@ -1042,11 +1042,23 @@ fn a_strands_last_segment_curls_into_its_tip_as_its_curve_does() {
 fn the_mesh_shader_without_the_shadow_ranges_slot_validates() {
     assert_eq!(MESH_SRC.matches(SHADOW_RANGE_BINDING).count(), 1);
     assert_eq!(MESH_SRC.matches(SHADOW_RANGE_READ).count(), 1);
-    let without = mesh_source(true, false, false);
+    let without = mesh_source(true, false, false, false);
     assert!(!without.contains("var<storage, read> shadow_ranges"));
     assert!(!without.contains("shadow_ranges["));
     validate_wgsl(&without, wgpu::naga::valid::Capabilities::default());
     validate_wgsl(SHADOW_RANGE_SRC, wgpu::naga::valid::Capabilities::default());
+}
+
+/// ADR-957: without the tenth storage buffer the soft shadows' mask leaves the colour pass, its
+/// read finds no surface, and the source still validates.
+#[test]
+fn the_mesh_shader_without_the_shadow_mask_slot_validates() {
+    assert_eq!(MESH_SRC.matches(SHADOW_MASK_BINDING).count(), 1);
+    assert_eq!(MESH_SRC.matches(SHADOW_MASK_READ).count(), 1);
+    let without = mesh_source(true, true, false, false);
+    assert!(!without.contains("var<storage, read> shadow_mask"));
+    assert!(!without.contains("shadow_mask["));
+    validate_wgsl(&without, wgpu::naga::valid::Capabilities::default());
 }
 
 /// ADR-888, ADR-947: with early depth tests, each fibre entry of `FIBRE_EARLY_ENTRIES` and each
@@ -1054,7 +1066,7 @@ fn the_mesh_shader_without_the_shadow_ranges_slot_validates() {
 /// (with the capability); nothing else changes.
 #[test]
 fn the_mesh_shader_tests_the_fibres_depth_first_where_the_device_can() {
-    let early = mesh_source(true, true, true);
+    let early = mesh_source(true, true, true, true);
     assert_eq!(
         early.matches("@early_depth_test(force)").count(),
         FIBRE_EARLY_ENTRIES.len() + SURE_EARLY_ENTRIES.len()
