@@ -759,11 +759,7 @@ fn a_strand_with_no_hair_behind_it_takes_no_back_scatter_on_the_gpu() {
     // (bakes in ADR-952's form, `[T̄(1) T̄(¼) open crossed]`: alone, every ray open; backed,
     // the half of the sphere behind it through twenty hairs, e^(−20) and e^(−5) of it, the side
     // toward the light open)
-    let alone = Arc::new(strand_mesh(
-        &strands,
-        Some(&vec![OPEN_BAKE; points]),
-        true,
-    ));
+    let alone = Arc::new(strand_mesh(&strands, Some(&vec![OPEN_BAKE; points]), true));
     let backed = Arc::new(strand_mesh(
         &strands,
         Some(&vec![
@@ -831,11 +827,7 @@ fn a_dyed_fibre_keeps_its_dye_in_its_light_on_the_gpu() {
     let strands = sheet_strands(24);
     let to_light = [0.0f32, 0.35f32.sin(), 0.35f32.cos()];
     let points: usize = strands.iter().map(Vec::len).sum();
-    let sheet = Arc::new(strand_mesh(
-        &strands,
-        Some(&vec![OPEN_BAKE; points]),
-        true,
-    ));
+    let sheet = Arc::new(strand_mesh(&strands, Some(&vec![OPEN_BAKE; points]), true));
     let orange = [0.6, 0.15, 0.015];
     let lit = |dye: Option<[f32; 3]>| {
         let mut scene = sheet_scene(side, to_light.map(|axis| -axis), orange, 0.035);
@@ -881,11 +873,7 @@ fn a_fibre_with_a_melanin_map_keeps_what_its_melanins_cannot_make_on_the_gpu() {
     let strands = sheet_strands(24);
     let to_light = [0.0f32, 0.35f32.sin(), 0.35f32.cos()];
     let points: usize = strands.iter().map(Vec::len).sum();
-    let sheet = Arc::new(strand_mesh(
-        &strands,
-        Some(&vec![OPEN_BAKE; points]),
-        true,
-    ));
+    let sheet = Arc::new(strand_mesh(&strands, Some(&vec![OPEN_BAKE; points]), true));
     let neutral: Vec<u8> = [128u8, 128, 0, 128].repeat(16);
     let orange = [0.6, 0.15, 0.015];
     let lit = |map: Option<u32>| {
