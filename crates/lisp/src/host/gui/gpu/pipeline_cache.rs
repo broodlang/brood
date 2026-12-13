@@ -39,7 +39,21 @@ struct Kept {
     dirty: bool,
 }
 
-static CACHES: Mutex<Option<HashMap<wgpu::Device, Kept>>> = Mutex::new(None);
+/// Each device's cache, by the device's `identity`.
+static CACHES: Mutex<Option<HashMap<usize, Kept>>> = Mutex::new(None);
+
+/// What tells one device from every other in the process: the address of its Vulkan device
+/// (`None` off Vulkan, where there is no pipeline cache). Not `wgpu::Device` itself, whose
+/// equality is its id within its own instance alone: each window (and each GPU test) makes an
+/// instance of its own, whose first devices share an id, so a device was handed another's
+/// cache and wgpu panicked on an id it does not hold. An entry's cache holds its device alive,
+/// so no other device can take that address while the entry stands.
+fn identity(device: &wgpu::Device) -> Option<usize> {
+    // SAFETY: only the Vulkan device's address is read; nothing is called on it, and the guard
+    // is let go at once.
+    let raw = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    Some(&*raw as *const _ as usize)
+}
 
 /// Where the cache file for `info`'s adapter lives, or `None`: switched off, a backend with no
 /// pipeline cache, or no cache folder.
@@ -104,6 +118,9 @@ pub(super) fn open(adapter: &wgpu::Adapter, device: &wgpu::Device) {
     let Some(path) = path_for(&adapter.get_info()) else {
         return;
     };
+    let Some(identity) = identity(device) else {
+        return;
+    };
     let read = std::fs::read(&path);
     let data = match &read {
         Ok(bytes) => match unframed(bytes) {
@@ -144,7 +161,7 @@ pub(super) fn open(adapter: &wgpu::Adapter, device: &wgpu::Device) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(
-            device.clone(),
+            identity,
             Kept {
                 cache,
                 path,
@@ -159,7 +176,7 @@ pub(super) fn of(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
     let mut caches = CACHES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let kept = caches.as_mut()?.get_mut(device)?;
+    let kept = caches.as_mut()?.get_mut(&identity(device)?)?;
     kept.dirty = true;
     Some(kept.cache.clone())
 }
@@ -172,7 +189,9 @@ pub(super) fn save(device: &wgpu::Device) {
         let mut caches = CACHES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(kept) = caches.as_mut().and_then(|caches| caches.get_mut(device)) else {
+        let Some(kept) = identity(device)
+            .and_then(|identity| caches.as_mut().and_then(|caches| caches.get_mut(&identity)))
+        else {
             return;
         };
         if !kept.dirty {
@@ -208,12 +227,15 @@ pub(super) fn save(device: &wgpu::Device) {
 
 /// Forget `device`'s cache (the device is going away).
 pub(super) fn close(device: &wgpu::Device) {
+    let Some(identity) = identity(device) else {
+        return;
+    };
     if let Some(caches) = CACHES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
     {
-        caches.remove(device);
+        caches.remove(&identity);
     }
 }
 

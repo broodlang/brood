@@ -154,7 +154,7 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
     ("host/gui/backend/degradation.rs", "D", OneMachine),
     // the GPU's time on recent frames' scenes (ADR-801): a log a person reads, one GPU per process
     ("host/gui/scene_gpu_times.rs", "LOG", Diagnostic),
-    // Each GPU device's pipeline cache (ADR-953), keyed by the wgpu device, which is unique
+    // Each GPU device's pipeline cache (ADR-953), keyed by its Vulkan device's address, unique
     // across the OS process; it holds compiled pipelines, nothing a runtime decided.
     (
         "host/gui/gpu/pipeline_cache.rs",
