@@ -434,11 +434,12 @@ fn mesh_cage(mesh: &Mesh) -> Option<MeshCage> {
 }
 
 /// One pressed draw's part in its scene's Delta Mush (ADR-951): its mesh's cage, where its vertices
-/// start in the scene's posed buffer, and its weld group (as its ring's: one skin's draws, her
+/// start in the scene's per-vertex tables, and its weld group (as its ring's: one skin's draws, her
 /// body's materials, share one cage; another woman's, under another palette, never).
 struct CageMember<'a> {
     cage: &'a MeshCage,
-    posed_start: u32,
+    /// Where its vertices start in the scene's per-vertex tables (its ring's, `RingMember`'s).
+    table_start: u32,
     group: (u32, bool),
 }
 
@@ -448,8 +449,10 @@ struct CageMember<'a> {
 /// offsets, the neighbours; then five words a scene vertex: its four parents, `RING_NONE` first for
 /// a vertex not mushed, and its strength's bits) and the data floats (each point at rest, its rest
 /// place's mean and the mean of its square length smoothed as the frame's field is, a vec4; room for
-/// the frame's two halves of four vec4 a point; each scene vertex's four shares). `vertices` is the
-/// scene's pressed vertex count, `steps` the passes. With no members, the header alone (no points).
+/// the frame's two halves of four vec4 a point; each scene vertex's four shares). A "scene vertex"
+/// is a ringed draw's vertex in the scene's per-vertex tables (`RingMember::table_start`), and
+/// `vertices` is how many the tables hold, `steps` the passes. With no members, the header alone
+/// (no points).
 fn compose_cage(members: &[CageMember], vertices: u32, steps: u32) -> (Vec<u32>, Vec<f32>, u32) {
     let mut points: std::collections::HashMap<((u32, bool), u32), u32> =
         std::collections::HashMap::new();
@@ -482,7 +485,7 @@ fn compose_cage(members: &[CageMember], vertices: u32, steps: u32) -> (Vec<u32>,
             }
         }
         for (vertex, (parent, strength)) in cage.parents.iter().zip(&cage.strength).enumerate() {
-            let at = member.posed_start as usize + vertex;
+            let at = member.table_start as usize + vertex;
             if at >= parents.len() {
                 continue;
             }
@@ -563,8 +566,9 @@ fn compose_cage(members: &[CageMember], vertices: u32, steps: u32) -> (Vec<u32>,
 /// the frame's work). One of each, as the contact group may hold only eight storage buffers.
 struct SceneRing {
     /// What it was composed from: each ringed pressed draw's mesh (handle and upload), first
-    /// posed vertex and weld group; a frame whose pressed draws differ composes it again.
-    key: Vec<(u32, u64, u32, (u32, bool), u32)>,
+    /// posed vertex, first place in the per-vertex tables, weld group and mush passes; a frame
+    /// whose pressed draws differ composes it again.
+    key: Vec<(u32, u64, u32, u32, (u32, bool), u32)>,
     index: wgpu::Buffer,
     data: wgpu::Buffer,
     points: u32,
@@ -582,11 +586,18 @@ const RING_NONE: u32 = u32::MAX;
 struct RingMember<'a> {
     ring: &'a MeshRing,
     posed_start: u32,
+    /// Where its vertices start in the scene's per-vertex tables (the weld table, the cage's
+    /// parents, strengths and shares): the ringed draws' vertices alone, one after another, so a
+    /// draw with no ring (a strand draw's kept points, ADR-921) takes no room in them however much
+    /// of the posed buffer it holds (`DrawPlan::ring_start`, the shader's `ring_start`).
+    table_start: u32,
     group: (u32, bool),
 }
 
 /// A scene's ring composed from its pressed draws' (ADR-852): the index words and data floats of
-/// [`SceneRing`], and its point count. `vertices` is the scene's pressed vertex count. Points of
+/// [`SceneRing`], and its point count. `vertices` is how many vertices the per-vertex tables hold
+/// (the ringed draws', `RingMember::table_start`); each point's first vertex stays a place in the
+/// posed buffer, where its posed place is read. Points of
 /// one weld group at one rest place (to a micrometre) are one point, its ring the union of its
 /// copies' rings, its rest offsets measured over that union.
 fn compose_ring(members: &[RingMember], vertices: u32) -> (Vec<u32>, Vec<f32>, u32) {
@@ -627,7 +638,7 @@ fn compose_ring(members: &[RingMember], vertices: u32) -> (Vec<u32>, Vec<f32>, u
             }
         }
         for (vertex, &point) in ring.welds.iter().enumerate() {
-            if let Some(slot) = welds.get_mut(member.posed_start as usize + vertex) {
+            if let Some(slot) = welds.get_mut(member.table_start as usize + vertex) {
                 *slot = global[point as usize];
             }
         }
@@ -730,13 +741,14 @@ fn refresh_scene_ring(
     // (a scene's cages smoothed alike, by the most passes any of its draws asks, ADR-951)
     let mut steps = 0u32;
     let mut key = Vec::new();
+    // (how many vertices the per-vertex tables hold: the ringed draws' alone, ADR-852 amended)
     let mut vertices = 0u32;
     for draw in plan.iter().filter(|draw| draw.pressed) {
         let Some(mesh) = meshes.get(&draw.mesh) else {
             continue;
         };
-        vertices = vertices.max(draw.posed_start + mesh.vertex_count);
-        if let Some(ring) = &mesh.ring {
+        if let (Some(ring), Some(table_start)) = (&mesh.ring, draw.ring_start) {
+            vertices = vertices.max(table_start + mesh.vertex_count);
             let group = (draw.palette, draw.garment);
             // (its cage, when its material asks for Delta Mush, ADR-951)
             let mushed = mesh.cage.as_ref().filter(|_| draw.mush > 0);
@@ -744,18 +756,20 @@ fn refresh_scene_ring(
                 draw.mesh,
                 mesh.serial,
                 draw.posed_start,
+                table_start,
                 group,
                 mushed.map_or(0, |_| draw.mush),
             ));
             members.push(RingMember {
                 ring,
                 posed_start: draw.posed_start,
+                table_start,
                 group,
             });
             if let Some(cage) = mushed {
                 cages.push(CageMember {
                     cage,
-                    posed_start: draw.posed_start,
+                    table_start,
                     group,
                 });
                 steps = steps.max(draw.mush);
@@ -4044,6 +4058,8 @@ impl MeshGpu {
             hair_skies.push(boxes);
             fog_grids.push(fog_grid);
             let mut pressed_vertices = 0u32;
+            // (the ringed draws' vertices so far: where the next one starts in the ring's tables)
+            let mut ring_vertices = 0u32;
             // the scene's palettes, placed after the ones before
             let mut palette_starts = Vec::with_capacity(scene.palettes.len());
             let scene_palette_base = (palette_floats.len() / 16) as u32;
@@ -4272,6 +4288,7 @@ impl MeshGpu {
                 // (a strand draw kept off the scene's capsules or laid against its planes: its
                 // points kept so once a frame by `cs_strand_kept`, ADR-921)
                 let kept_strands = !pressed && kept_strands(material);
+                let mut ring_start = None;
                 let mut deform = if kept_strands {
                     let start = pressed_vertices;
                     let points = kept_points(mesh);
@@ -4287,6 +4304,10 @@ impl MeshGpu {
                 } else if pressed {
                     let start = pressed_vertices;
                     pressed_vertices += mesh.vertex_count;
+                    if mesh.ring.is_some() {
+                        ring_start = Some(ring_vertices);
+                        ring_vertices += mesh.vertex_count;
+                    }
                     posed_ranges.push((std::ptr::from_ref(draw), start, mesh.vertex_count));
                     if plans.is_empty()
                         && let Some((asked, _)) = &watched
@@ -4374,6 +4395,10 @@ impl MeshGpu {
                         strand_share,
                     );
                 }
+                // (`DrawU::loose`'s fourth word: where it starts in the scene ring's per-vertex
+                // tables, `RING_NONE` without a ring; ADR-852 amended)
+                let mut loose = loose.unwrap_or([0.0; 4]);
+                loose[3] = f32::from_bits(ring_start.unwrap_or(RING_NONE));
                 let mut bytes = draw_uniform(
                     draw,
                     strand_share,
@@ -4385,7 +4410,7 @@ impl MeshGpu {
                         morph_start,
                     ],
                     deform,
-                    loose.unwrap_or([0.0; 4]),
+                    loose,
                     None,
                 );
                 bytes.resize(DRAW_BYTES as usize, 0);
@@ -4449,7 +4474,7 @@ impl MeshGpu {
                             morph_start,
                         ],
                         deform,
-                        loose.unwrap_or([0.0; 4]),
+                        loose,
                         carrier,
                         skin_count,
                     ));
@@ -4470,6 +4495,7 @@ impl MeshGpu {
                     see_through: see_through_share(material) > 0.0 || material.knit_through(),
                     garment: material.garment,
                     posed_start: deform[1],
+                    ring_start,
                     palette: palette_start,
                     palette_index: draw.palette,
                     mush: if pressed { material.mush } else { 0 },
@@ -7565,7 +7591,8 @@ pub(super) fn draw_uniform(
     // softness, its vertex count (ADR-805)
     bytes.extend(words_bytes(&deform));
     // `DrawU::loose`: its flesh lagging its bones, the amount (0 none), its lagging palette's
-    // offset and joint count (ADR-812)
+    // offset and joint count (ADR-812); then the bits of where it starts in the scene ring's
+    // per-vertex tables (ADR-852 amended)
     bytes.extend(floats_bytes(&loose));
     // `DrawU::clamp_info` and `clamps`: the planes its strands keep to (ADR-813)
     // (none on an `:eye`: its pupils ride in the planes' place, ADR-835)
@@ -7777,6 +7804,10 @@ struct DrawPlan {
     /// Where a pressed draw's vertices start in the scene's posed buffer and its palette's start:
     /// its place in the scene's ring and its weld group (ADR-852).
     posed_start: u32,
+    /// Where a pressed draw with a ring starts in the scene ring's per-vertex tables, which hold
+    /// the ringed draws' vertices alone (ADR-852 amended: `RingMember::table_start`); `None` for any
+    /// other draw. Also in its uniform, `DrawU::loose`'s fourth word.
+    ring_start: Option<u32>,
     palette: u32,
     /// Its palette's index in the scene's `:palettes`, when it has one: whether a cord writes it
     /// (ADR-955).
@@ -8479,11 +8510,13 @@ mod scene_ring_tests {
             RingMember {
                 ring: &body,
                 posed_start: 0,
+                table_start: 0,
                 group: (0, false),
             },
             RingMember {
                 ring: &lips,
                 posed_start: 4,
+                table_start: 4,
                 group: (0, false),
             },
         ];
@@ -8515,11 +8548,13 @@ mod scene_ring_tests {
                 RingMember {
                     ring: &body,
                     posed_start: 0,
+                    table_start: 0,
                     group: (0, false),
                 },
                 RingMember {
                     ring: &cloth,
                     posed_start: 4,
+                    table_start: 4,
                     group,
                 },
             ];
@@ -8529,19 +8564,32 @@ mod scene_ring_tests {
         }
     }
 
-    // a draw without rings keeps its vertices out of the ring, and one mesh alone is its own ring
+    // a draw without rings takes no room in the ring's tables, however much of the posed buffer it
+    // holds (ADR-852 amended: a strand draw's kept points before a body), and one mesh alone is its
+    // own ring
     #[test]
-    fn a_draw_without_rings_has_no_points_and_one_mesh_is_its_own_ring() {
+    fn a_draw_without_rings_takes_no_room_and_one_mesh_is_its_own_ring() {
         let body = strip(0.0);
+        // (her body after a million posed places of another woman's kept strand points)
         let members = [RingMember {
             ring: &body,
-            posed_start: 3,
+            posed_start: 1_000_000,
+            table_start: 0,
             group: (0, false),
         }];
-        let (index, data, points) = compose_ring(&members, 7);
+        let (index, data, points) = compose_ring(&members, 4);
         assert_eq!(points, 4);
-        assert!(index[2..5].iter().all(|&weld| weld == RING_NONE));
-        assert_eq!(index[2 + 3..2 + 7], [0, 1, 2, 3]);
+        assert_eq!(index[..2], [4, 4], "4 points, a table of 4 vertices");
+        assert_eq!(index[2..2 + 4], [0, 1, 2, 3]);
+        // (each point's first vertex is still its place in the posed buffer)
+        assert_eq!(
+            index[2 + 4..2 + 8],
+            [1_000_000, 1_000_001, 1_000_002, 1_000_003]
+        );
+        assert!(
+            index.len() < 64,
+            "the tables hold her 4 vertices, not the posed buffer's million"
+        );
         assert_eq!(data.len(), 4 * 7 * 4);
         // (point 0's ring is 1 and 2, its rest centroid (0.5, 0.5): the offset across the strip)
         assert!((data[3] - 1.0).abs() < 1e-6, "mean edge length {}", data[3]);
@@ -8583,17 +8631,17 @@ mod scene_ring_tests {
         let members = [
             CageMember {
                 cage: &first,
-                posed_start: 0,
+                table_start: 0,
                 group: (0, false),
             },
             CageMember {
                 cage: &second,
-                posed_start: 3,
+                table_start: 3,
                 group: (0, false),
             },
             CageMember {
                 cage: &other,
-                posed_start: 8,
+                table_start: 8,
                 group: (16, false),
             },
         ];
@@ -8635,6 +8683,48 @@ mod scene_ring_tests {
         let point = point_of(0) as usize;
         // (point 0 at the origin, its neighbours at (1, 0) and (0, 1): its mean place (¼, ¼))
         assert!((data[point * 4] - 0.25).abs() < 1e-6 && (data[point * 4 + 1] - 0.25).abs() < 1e-6);
+    }
+
+    // ADR-852 amended: a cage's vertex words and shares are a table slot each, from its draw's
+    // table start, not its place in the posed buffer: a body after a million posed places of kept
+    // strand points holds no more of them
+    #[test]
+    fn a_cages_tables_hold_the_ringed_draws_vertices_alone() {
+        use crate::host::gui::mesh::MushParents;
+        let cage = MeshCage {
+            parents: vec![
+                MushParents {
+                    points: [0, 0, 0, 0],
+                    shares: [1.0, 0.0, 0.0, 0.0],
+                },
+                MushParents {
+                    points: [0, 1, 0, 0],
+                    shares: [0.5, 0.5, 0.0, 0.0],
+                },
+            ],
+            strength: vec![1.0, 0.25],
+            own: vec![(0, [0.0, 0.0, 0.0]), (1, [1.0, 0.0, 0.0])],
+            edges: vec![(0, 1)],
+        };
+        let members = [CageMember {
+            cage: &cage,
+            table_start: 0,
+            group: (0, false),
+        }];
+        let (index, data, points) = compose_cage(&members, 2, 0);
+        assert_eq!(points, 2);
+        let vertex_words = index[2] as usize;
+        assert_eq!(
+            index.len(),
+            vertex_words + 2 * 5,
+            "two vertices' words, no more"
+        );
+        assert_eq!(f32::from_bits(index[vertex_words + 5 + 4]), 0.25);
+        assert_eq!(
+            data.len(),
+            (2 * 9 + 2) * 4,
+            "two points' room and two vertices' shares"
+        );
     }
 }
 
