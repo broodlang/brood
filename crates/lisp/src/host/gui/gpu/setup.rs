@@ -511,6 +511,7 @@ impl GpuWindow {
             effects: None,
             particles: None,
             scenes: None,
+            posing: None,
             scene_samples,
             runs: RunCache::default(),
             fragments: FragmentCache::default(),

@@ -283,6 +283,10 @@ pub struct GpuWindow {
     /// The 3D meshes and the targets `[:scene …]` ops render into, made the first time a
     /// mesh is uploaded or a frame carries a scene (ADR-786).
     scenes: Option<MeshGpu>,
+    /// What `gui/posed` poses a stated scene with (ADR-954): scenes' passes of their own, on this
+    /// device, lent the window's meshes for each call, so nothing a window's frames keep (their
+    /// history, their lights, their reads) is touched. Made at the first call.
+    posing: Option<MeshGpu>,
     /// The samples a pixel those scenes are drawn with: 8 where the adapter can, else 4
     /// (`scenes::scene_samples`, ADR-799).
     scene_samples: u32,
@@ -668,6 +672,153 @@ impl GpuWindow {
         self.scenes
             .get_or_insert_with(|| MeshGpu::new(device, queue, samples))
             .upload(device, queue, handle, mesh);
+    }
+
+    /// `gui/posed`: the stated `scene`'s `draws` as its posing pass places them (ADR-954), its
+    /// meshes this window's: posed by scenes' passes of their own, the same pipelines a frame's,
+    /// with nothing of the picture drawn (no light, no effect, a picture of 8 × 8), its posed
+    /// vertices copied and read back before it answers. An error names a draw not posed (not
+    /// pressed, or past the scene's draws) or a window with no mesh.
+    pub fn posed(
+        &mut self,
+        scene: &crate::host::gui::mesh::Scene,
+        draws: &[usize],
+    ) -> Result<Vec<crate::host::gui::scene_posed::PosedSample>, String> {
+        let Some(window_scenes) = self.scenes.as_mut() else {
+            return Err("this window has no mesh uploaded".to_string());
+        };
+        let (device, queue, samples) = (&self.device, &self.queue, self.scene_samples);
+        let posing = self
+            .posing
+            .get_or_insert_with(|| MeshGpu::new(device, queue, samples));
+        // (only what the posing reads: the picture's passes, and all they keep, left out)
+        let stated = std::sync::Arc::new(crate::host::gui::mesh::Scene {
+            x: 0.0,
+            y: 0.0,
+            w: 8.0,
+            h: 8.0,
+            lights: Vec::new(),
+            probes: None,
+            environment: None,
+            ambient_occlusion: None,
+            gtao: None,
+            contact_shadows: None,
+            ssr: None,
+            ssgi: None,
+            fog: None,
+            depth_of_field: None,
+            motion_blur: None,
+            emitters: Vec::new(),
+            auto_exposure: None,
+            film_grain: None,
+            chromatic_aberration: None,
+            vignette: None,
+            lens_flare: None,
+            local_exposure: None,
+            bloom: None,
+            accumulate: 1,
+            cut: true,
+            subsurface: false,
+            temporal: false,
+            ..scene.clone()
+        });
+        // (the window's meshes lent for the call, and given back whatever happens)
+        std::mem::swap(&mut posing.meshes, &mut window_scenes.meshes);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("gui/posed"),
+        });
+        posing.render(
+            device,
+            queue,
+            &mut encoder,
+            std::slice::from_ref(&stated),
+            &self.textures,
+            &self.tex_layout,
+            &self.smooth_sampler,
+            0,
+        );
+        queue.submit([encoder.finish()]);
+        posing.after_submit();
+        std::mem::swap(&mut posing.meshes, &mut window_scenes.meshes);
+        // (its target kept for the next call: the ring and buffers made from the meshes, by their
+        // uploads' serials, never a result: the contact depths are cleared every pass)
+        let Some((buffer, ranges)) = posing.last_posed.take() else {
+            return Err("the scene posed nothing (no draw of it is pressed)".to_string());
+        };
+        let wanted: Vec<(usize, u32, u32)> = draws
+            .iter()
+            .map(|&draw| match ranges.get(draw).copied().flatten() {
+                Some((start, count)) => Ok((draw, start, count)),
+                None => Err(format!(
+                    "draw {draw} is not posed (its material is not :deform, or the scene has {} draws)",
+                    ranges.len()
+                )),
+            })
+            .collect::<Result<_, _>>()?;
+        let total: u64 = wanted
+            .iter()
+            .map(|&(_, _, count)| u64::from(count) * POSED_BYTES)
+            .sum();
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gui/posed read-back"),
+            size: total.max(4),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("gui/posed copy"),
+        });
+        let mut at = 0u64;
+        for &(_, start, count) in &wanted {
+            let size = u64::from(count) * POSED_BYTES;
+            encoder.copy_buffer_to_buffer(&buffer, u64::from(start) * POSED_BYTES, &read, at, size);
+            at += size;
+        }
+        queue.submit([encoder.finish()]);
+        let slice = read.slice(..total.max(4));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .map_err(|why| format!("the GPU did not finish: {why}"))?;
+        receiver
+            .recv()
+            .map_err(|_| "the read-back was dropped".to_string())?
+            .map_err(|why| format!("the read-back failed: {why}"))?;
+        let view = slice
+            .get_mapped_range()
+            .map_err(|why| format!("the read-back could not be mapped: {why}"))?;
+        let floats: Vec<f32> = view
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| f32::from_le_bytes(*word))
+            .collect();
+        drop(view);
+        read.unmap();
+        let mut samples_out = Vec::with_capacity(wanted.len());
+        let mut offset = 0usize;
+        for &(draw, _, count) in &wanted {
+            let words = count as usize * (POSED_BYTES as usize / 4);
+            let mut positions = Vec::with_capacity(count as usize * 3);
+            let mut normals = Vec::with_capacity(count as usize * 3);
+            for vertex in floats[offset..offset + words].as_chunks::<20>().0 {
+                positions.extend_from_slice(&vertex[0..3]);
+                normals.extend_from_slice(&vertex[4..7]);
+            }
+            offset += words;
+            samples_out.push(crate::host::gui::scene_posed::PosedSample {
+                draw,
+                positions,
+                normals,
+            });
+        }
+        Ok(samples_out)
     }
 
     /// `gui-mesh-free`: drop mesh `handle` (a later draw naming it draws nothing).

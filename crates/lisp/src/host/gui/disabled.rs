@@ -177,6 +177,13 @@ pub fn render_frame(_ops: Vec<Op>, _spec: super::RenderSpec) -> Result<super::Fr
 pub fn capture(_id: u64) -> Result<super::FrameImage, String> {
     Err(NOT_COMPILED.into())
 }
+pub fn posed(
+    _id: u64,
+    _scene: super::mesh::Scene,
+    _draws: Vec<usize>,
+) -> Result<Vec<super::scene_posed::PosedSample>, String> {
+    Err(NOT_COMPILED.into())
+}
 /// No backend, so no window is ever open.
 pub fn window_ids() -> Vec<u64> {
     Vec::new()
