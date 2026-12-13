@@ -939,16 +939,18 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 /// `scenes::MESH_SAMPLED_TEXTURES`), else without that binding, its map read as no flush anywhere:
 /// such a device (wgpu's baseline of 16) draws everything else as before. Likewise the ninth
 /// storage buffer a stage the shadow maps' ranges are (`range_slot`, ADR-929,
-/// `scenes::MESH_STORAGE_BUFFERS`): without it every soft shadow is filtered whole. Where the
+/// `scenes::MESH_STORAGE_BUFFERS`): without it every soft shadow is filtered whole; and the tenth
+/// the soft shadows' mask is (`mask_slot`, ADR-957): without it every fragment runs its own. Where the
 /// device has `SHADER_EARLY_DEPTH_TEST` (`early_depth`), the fibres' layer and front passes test
 /// depth before their fragments run (ADR-888), and so do the opaque draws that never discard
 /// (ADR-947).
 pub(super) fn mesh_source(
     flush_slot: bool,
     range_slot: bool,
+    mask_slot: bool,
     early_depth: bool,
 ) -> std::borrow::Cow<'static, str> {
-    if flush_slot && range_slot && !early_depth {
+    if flush_slot && range_slot && mask_slot && !early_depth {
         return MESH_SRC.into();
     }
     let mut source = MESH_SRC.to_string();
@@ -961,6 +963,12 @@ pub(super) fn mesh_source(
         source = source
             .replace(SHADOW_RANGE_BINDING, "")
             .replace(SHADOW_RANGE_READ, "return vec2<f32>(-1.0, 0.0);");
+    }
+    if !mask_slot {
+        source = source.replace(SHADOW_MASK_BINDING, "").replace(
+            SHADOW_MASK_READ,
+            "let record = vec4<u32>(0u, 0xffffffffu, 0u, 0u);",
+        );
     }
     if early_depth {
         for entry in FIBRE_EARLY_ENTRIES.iter().chain(&SURE_EARLY_ENTRIES) {
@@ -997,6 +1005,12 @@ pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampl
 pub(super) const SHADOW_RANGE_BINDING: &str =
     "@group(0) @binding(18) var<storage, read> shadow_ranges: array<vec2<f32>>;\n";
 pub(super) const SHADOW_RANGE_READ: &str = "return shadow_ranges[index];";
+/// ADR-957: the soft shadows' mask's binding and its one read, which `mesh_source` takes out where
+/// the device has no tenth storage buffer a stage (the read then finds no surface, and every
+/// fragment runs its soft shadows itself)
+pub(super) const SHADOW_MASK_BINDING: &str =
+    "@group(0) @binding(20) var<storage, read> shadow_mask: array<vec4<u32>>;\n";
+pub(super) const SHADOW_MASK_READ: &str = "let record = shadow_mask[mask_index];";
 
 /// ADR-900 (`fog.rs`): the froxel passes' settings and the grid's geometry, the same in the
 /// light pass (`cs_fog_light`, in `MESH_SRC`, which lights each froxel as a surface is lit) and
@@ -1316,6 +1330,13 @@ const SSGI_GRID_SCALE: i32 = 2;
 const HAIR_SKY_SIDE: u32 = 32u;
 const HAIR_SKY_BOXES: u32 = 8u;
 const HAIR_SKY_DIRECTIONS: u32 = 14u;
+// ADR-957: the soft shadows' screen-space mask (`shadow_mask.rs`, written by `cs_shadow_mask`):
+// a texel each half-pixel pair each way, the picture's rows top to bottom, each its point's
+// normal (`octahedral_square`, two unorm16), its plane (an f32's bits, `dot(normal, point)`; all
+// bits set: no surface), then the first four shadowed lights' visibilities (two unorm16 a word).
+// A storage buffer, for the same reason; a device with too few of those has none, and every
+// fragment runs its soft shadows itself (`mesh_source`)
+@group(0) @binding(20) var<storage, read> shadow_mask: array<vec4<u32>>;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
@@ -3457,6 +3478,9 @@ override HAIR_TRIAL: u32 = 0u;
 // what a GPU keeps in flight at once is what its longest path needs: the fibres ran with the
 // registers of the whole uber-shader
 override FIBRE_PASS: bool = false;
+// ADR-957's debug view (`BROOD_GUI_SHADOW_MASK=why`): each fragment painted by why the soft
+// shadows' mask stood for it or not, in place of its light
+override SHADOW_MASK_WHY: bool = false;
 
 // a draw's surface (`DrawU::flags.x`): a `:fibres` strand's in the fibres' own pipelines
 fn surface_kind() -> u32 {
@@ -3930,6 +3954,11 @@ fn skin_shadow_lifted() -> bool {
 // `soft_shadow`: a disc of `soft_taps` bilinear taps, its radius `softness` texels, or with a
 // light `size` the penumbra its blockers cast there (percentage-closer soft shadows), each tap
 // compared against the receiver's plane where it reads
+// ADR-957: the narrowest penumbra, in metres across the receiver, of the soft shadows filtered
+// since it was last set high (`soft_shadow` lowers it where a point's square holds both light and
+// shade); what tells the mask's pass a shadow's edge sharper than its grid lies at a texel
+var<private> soft_shadow_width: f32 = 1e30;
+
 fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, softness_given: f32, turn: f32, slope: vec2<f32>) -> f32 {
     let view = scene.shadows[view_index];
     let projected = project_into(view, point);
@@ -4022,10 +4051,24 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
         // drawn fully lit, a speck at random pixels as the taps turn (ADR-867): the smallest filter,
         // round the point itself, says how lit it is
         if (found == 0u) {
-            return shadow_sample(view_index, point);
+            let nearest = shadow_sample(view_index, point);
+            // (the smallest filter's edge, a texel and a half, only where that filter finds one:
+            // all lit or all dark it has none, and every fully lit point was taken for an edge
+            // narrower than the mask's grid, so the mask (ADR-957) stood for no lit pixel)
+            if (nearest > 0.0 && nearest < 1.0) {
+                soft_shadow_width = min(soft_shadow_width, 1.5 * texel);
+            }
+            return nearest;
         }
         let blocker = blockers / f32(found);
         radius = clamp(light_cone(size, perspective, receiver, blocker, texel), 1.0, softness);
+        soft_shadow_width = min(soft_shadow_width, 2.0 * radius * texel);
+    } else {
+        var texel = view.info.x;
+        if (perspective) {
+            texel = texel * view_distance(view, perspective, depth);
+        }
+        soft_shadow_width = min(soft_shadow_width, 2.0 * radius * texel);
     }
     var lit = 0.0;
     for (var index = 0u; index < 32u; index = index + 1u) {
@@ -4947,6 +4990,123 @@ fn gtao_here(world: vec3<f32>) -> f32 {
     return select(1.0, total / weights, weights > 0.0);
 }
 
+// ADR-957 (`shadow_mask.rs`): the mask's grid, half the picture each way, rounded up
+fn shadow_mask_grid() -> vec2<u32> {
+    return (vec2<u32>(scene.picture.xy) + vec2<u32>(1u)) / 2u;
+}
+
+// whether a light's shadow is soft (`shadow_visibility_in` filters it): a softness or a size
+// (`shadow_mask::soft`)
+fn light_soft(light: Light) -> bool {
+    return light.color.w > 0.0 || light.direction.w > 0.0;
+}
+
+// `octahedral_square`'s way back: the unit direction a point of the square stands for
+fn octahedral_direction(square: vec2<f32>) -> vec3<f32> {
+    let folded = square * 2.0 - vec2<f32>(1.0);
+    var direction = vec3<f32>(folded.x, 1.0 - abs(folded.x) - abs(folded.y), folded.y);
+    let under = max(-direction.y, 0.0);
+    direction.x = direction.x + select(under, -under, direction.x >= 0.0);
+    direction.z = direction.z + select(under, -under, direction.z >= 0.0);
+    return safe_normalize(direction);
+}
+
+// how far, in metres, a mask texel's plane may lie from a point `distance` from the eye and
+// still stand for it; how far apart two of its texels' visibilities may be before a fragment
+// between them runs its shadow itself (an edge sharper than the grid); the least share of the
+// 2×2 texels' weight that must agree with the fragment
+const SHADOW_MASK_REACH: f32 = 0.004;
+const SHADOW_MASK_REACH_SHARE: f32 = 0.01;
+const SHADOW_MASK_STEP: f32 = 0.25;
+const SHADOW_MASK_AGREEING: f32 = 0.5;
+// … and how squarely toward a light a surface must face for the mask to stand for its shadow: at
+// its terminator and beyond, its own shadow turns faster than the grid holds (the underside of a
+// toe curled to the floor took the lit front's), and only skin, scattering, reads it there
+const SHADOW_MASK_LIGHT_FACING: f32 = 0.1;
+// the highest visibility a channel keeps (the step above, 1, says an edge sharper than the grid
+// lies here); how many grid texels across a penumbra must be for the grid to hold it (a toe's
+// shadow on the floor it stands on, hardening to a pixel's line at the contact, fell between its
+// texels and was drawn lit)
+const SHADOW_MASK_HIGHEST: f32 = 65534.0 / 65535.0;
+// … and the line between it and the mark, half a step above it: a channel read back is its
+// step times 1/65535 as the card works it out, which can lie a rounding above
+// `SHADOW_MASK_HIGHEST` (every lit texel read as marked, and the mask stood for nothing lit)
+const SHADOW_MASK_MARKED: f32 = 65534.5 / 65535.0;
+const SHADOW_MASK_NARROWEST: f32 = 2.0;
+
+// ADR-957: the first four shadowed lights' soft shadows at `world`, a point of a surface whose
+// own normal is `surface_normal`, from the mask's 2×2 texels round where it falls in the picture,
+// each weighed by its bilinear share and by how near its plane and normal lie to the point's;
+// below 0 for a light the mask cannot stand for here (too little agrees, or the texels differ by
+// a step), whose shadow the fragment then runs itself. All below 0 without a mask
+// (`SceneU::keep_off_count.y` 0)
+// why the mask did or did not stand for the fragment (`SHADOW_MASK_WHY`): 0 never asked, 1 no
+// mask for this surface, 3 too little agrees, 4 a step, 5 narrow, 6 stood (for the first light),
+// 7 no depth view
+var<private> mask_reason: u32 = 0u;
+// whether this frame has a mask for this surface: where it has, a light's soft shadow the mask
+// does not stand for at a point (an edge sharper than its grid, or too little agrees) is that
+// light's hard shadow there, `shadow_sample`, not the soft filter: with the soft filter in reach
+// of every fragment, the colour pass ran at the cost of its registers whatever the mask stood for,
+// and the mask saved nothing (c5, 2026-12-13). Where it has none, the soft filter as before
+var<private> mask_covers: bool = false;
+
+fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
+    let none = vec4<f32>(-1.0);
+    let wanted = scene.keep_off_count.y;
+    let at = u32(scene.occlusion.z);
+    if (wanted == 0u || at == 0u) {
+        mask_reason = select(1u, 7u, at == 0u);
+        return none;
+    }
+    mask_covers = true;
+    let clip = scene.shadows[at - 1u].view_proj * vec4<f32>(world, 1.0);
+    if (clip.w <= 1e-6) {
+        return none;
+    }
+    let grid = shadow_mask_grid();
+    let unit = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    // (a texel stands for its centre)
+    let place = unit * vec2<f32>(grid) - vec2<f32>(0.5);
+    let corner = floor(place);
+    let share = place - corner;
+    let reach = SHADOW_MASK_REACH + SHADOW_MASK_REACH_SHARE * clip.w;
+    var total = vec4<f32>(0.0);
+    var weights = 0.0;
+    var low = vec4<f32>(2.0);
+    var high = vec4<f32>(-1.0);
+    for (var tap = 0; tap < 4; tap = tap + 1) {
+        let offset = vec2<i32>(tap % 2, tap / 2);
+        let texel = clamp(vec2<i32>(corner) + offset, vec2<i32>(0), vec2<i32>(grid) - vec2<i32>(1));
+        let mask_index = u32(texel.y) * grid.x + u32(texel.x);
+        let record = shadow_mask[mask_index];
+        if (record.y == 0xffffffffu) {
+            continue;
+        }
+        let normal = octahedral_direction(unpack2x16unorm(record.x));
+        let apart = abs(dot(normal, world) - bitcast<f32>(record.y)) / reach;
+        let agree = smoothstep(0.7, 0.9, dot(normal, surface_normal)) / (1.0 + apart * apart * apart * apart);
+        let bilinear = select(1.0 - share.x, share.x, offset.x == 1) * select(1.0 - share.y, share.y, offset.y == 1);
+        if (agree < 0.5 || bilinear <= 0.0) {
+            continue;
+        }
+        let seen = vec4<f32>(unpack2x16unorm(record.z), unpack2x16unorm(record.w));
+        total = total + bilinear * agree * seen;
+        weights = weights + bilinear * agree;
+        low = min(low, seen);
+        high = max(high, seen);
+    }
+    if (weights < SHADOW_MASK_AGREEING) {
+        mask_reason = 3u;
+        return none;
+    }
+    let stepped = high - low > vec4<f32>(SHADOW_MASK_STEP);
+    let narrow = high > vec4<f32>(SHADOW_MASK_MARKED);
+    let sharp = stepped | narrow;
+    mask_reason = select(select(6u, 4u, stepped.x), 5u, narrow.x);
+    return select(total / weights, none, sharp);
+}
+
 // the screen-space global illumination at `world` (ADR-898): the grid's 2×2 texels round where
 // it falls in the camera's depth view, each weighed by its bilinear share and by how near the
 // depth its texel stands for lies to this point's (as `gtao_here`): rgb the light found, a the
@@ -5482,7 +5642,9 @@ fn hair_sky_through(here: AmbientLight, world: vec3<f32>, normal: vec3<f32>) -> 
     }
     let room = f32(HAIR_SKY_SIDE);
     let width = room * f32(HAIR_SKY_BOXES);
-    let depth = room * f32(HAIR_SKY_DIRECTIONS) + 1.0;
+    // (the texture's own depth, not its ways' and header's slices counted here: what else the
+    // box comes to hold after them must not move where each way is read)
+    let depth = f32(textureDimensions(hair_sky).z);
     let inside = clamp(found.place, vec3<f32>(0.5), vec3<f32>(found.side - 0.5));
     var through = vec3<f32>(0.0);
     var open = vec3<f32>(0.0);
@@ -6238,6 +6400,12 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // whether it marches through the camera's depth view toward each light and along its
     // reflection (`:contact-shadows`, ADR-878: bit 1048576 says not)
     let marches = (draw.flags.y & 1048576u) == 0u;
+    // the soft shadows the mask holds here (ADR-957): for an opaque surface the camera's depth
+    // view holds, not hair, fibres or what blends
+    var masked = vec4<f32>(-1.0);
+    if (surface_kind() != 3u && surface_kind() != 4u && surface_kind() != 5u && !fibre_draw()) {
+        masked = shadow_mask_here(world, surface_normal);
+    }
     // every light's light arriving here, whatever stands in its way (ADR-875)
     var entering = vec3<f32>(0.0);
     // (the shadowed lights met so far: a kept strand carries the first `KEPT_STRAND_LIT`'s opaque
@@ -6274,12 +6442,16 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         }
         // what is opaque in a strand's way (ADR-827): her head shadows her hair
         var opaque = 1.0;
+        // (ADR-957: whether this light's shadow, where the mask does not stand for it, is its hard
+        // one, `mask_covers`)
+        var hard_fallback = false;
         if (light.shadow.z > 0u) {
             // the `:fibres` hair in the way (ADR-827: its opacity maps; none, 1). Not read for a
             // strand shaded by its bake, which takes the bake in the maps' place (ADR-877)
             let view_index = light_view(light, world);
             let shadowed_here = shadowed;
             shadowed = shadowed + 1u;
+            hard_fallback = mask_covers && shadowed_here < 4u && light_soft(light);
             {
                 hair_through = hair_transmittance(light, view_index, world);
             }
@@ -6307,7 +6479,20 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 } else if (marched_on_skin) {
                     contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);
                 }
-                seen = shadow_visibility(light, world, surface_normal, arrival.to_light, turn) * contact * hair_through;
+                // (ADR-957: from the soft shadows' mask, where it stands for this point)
+                var visible = -1.0;
+                if (shadowed_here < 4u && light_soft(light)
+                    && dot(surface_normal, arrival.to_light) > SHADOW_MASK_LIGHT_FACING) {
+                    visible = masked[shadowed_here];
+                }
+                if (visible < 0.0) {
+                    if (hard_fallback) {
+                        visible = shadow_sample(light_view(light, world), world + surface_normal * 0.002);
+                    } else {
+                        visible = shadow_visibility(light, world, surface_normal, arrival.to_light, turn);
+                    }
+                }
+                seen = visible * contact * hair_through;
             }
         } else if (surface_kind() == 0u) {
             // skin under an unshadowed light: only what the casters' view holds (ADR-837)
@@ -6447,7 +6632,11 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 let came_in = world + along_skin * (SKIN_SPREAD_MM.x * draw.skin.x * region.y);
                 // (ADR-930: by default the point's own shadow, `:skin-shadows {:lifted true}`)
                 if (!skin_shadow_lifted()) {
-                    lifted = contact * shadow_visibility(light, came_in, surface_normal, arrival.to_light, turn);
+                    if (hard_fallback) {
+                        lifted = contact * shadow_sample(light_view(light, came_in), came_in + surface_normal * 0.002);
+                    } else {
+                        lifted = contact * shadow_visibility(light, came_in, surface_normal, arrival.to_light, turn);
+                    }
                 }
             }
             let scattered_seen = mix(lifted, seen, smoothstep(0.0, 0.3, facing));
@@ -6727,6 +6916,108 @@ fn fog_history_at(world: vec3<f32>) -> vec4<f32> {
         result = result + fog_history_texel(base + vec3<i32>(offset)) * (shares.x * shares.y * shares.z);
     }
     return result;
+}
+
+// ADR-957 (`shadow_mask.rs`): the pass's own uniform, the inverse of the camera's matrix, and the
+// grid it writes (`shadow_mask` in the colour pass)
+struct ShadowMaskU {
+    unproject: mat4x4<f32>,
+};
+@group(1) @binding(23) var<uniform> shadow_mask_pass: ShadowMaskU;
+@group(1) @binding(24) var<storage, read_write> shadow_mask_out: array<vec4<u32>>;
+
+// the point the camera's depth view (`view`) holds at its texel `texel`, through the pass's
+// inverse
+fn shadow_mask_point(view: ShadowView, texel: vec2<i32>) -> vec4<f32> {
+    let side = i32(view.info.y);
+    let clamped = clamp(texel, vec2<i32>(0), vec2<i32>(side - 1));
+    let depth = map_load(view.map, clamped);
+    let unit = (vec2<f32>(clamped) + vec2<f32>(0.5)) / view.info.y;
+    let ndc = vec4<f32>(unit.x * 2.0 - 1.0, 1.0 - unit.y * 2.0, depth, 1.0);
+    let point = shadow_mask_pass.unproject * ndc;
+    return vec4<f32>(point.xyz / point.w, depth);
+}
+
+// ADR-957: a texel of the soft shadows' mask. The point the camera's depth view holds at its
+// centre, the normal its neighbours give (each way the nearer one's, so no silhouette bends it),
+// toward the eye; then each of the first four shadowed lights' soft shadows there, by the same
+// `shadow_visibility` a fragment runs, its taps turned by the texel's own noise. A light that
+// does not reach it, or whose shadow is hard, is left lit (a fragment does not read it)
+@compute @workgroup_size(8, 8)
+fn cs_shadow_mask(@builtin(global_invocation_id) id: vec3<u32>) {
+    let grid = shadow_mask_grid();
+    if (any(id.xy >= grid)) {
+        return;
+    }
+    let mask_index = id.y * grid.x + id.x;
+    let at = u32(scene.occlusion.z);
+    if (at == 0u) {
+        shadow_mask_out[mask_index] = vec4<u32>(0u, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+        return;
+    }
+    let view = scene.shadows[at - 1u];
+    let unit = (vec2<f32>(id.xy) + vec2<f32>(0.5)) / vec2<f32>(grid);
+    let texel = vec2<i32>(unit * view.info.y);
+    let middle = shadow_mask_point(view, texel);
+    if (middle.w >= 1.0) {
+        shadow_mask_out[mask_index] = vec4<u32>(0u, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+        return;
+    }
+    let world = middle.xyz;
+    let right = shadow_mask_point(view, texel + vec2<i32>(1, 0)).xyz;
+    let left = shadow_mask_point(view, texel - vec2<i32>(1, 0)).xyz;
+    let below = shadow_mask_point(view, texel + vec2<i32>(0, 1)).xyz;
+    let above = shadow_mask_point(view, texel - vec2<i32>(0, 1)).xyz;
+    let across = select(world - left, right - world, distance(right, world) < distance(left, world));
+    let down = select(world - above, below - world, distance(below, world) < distance(above, world));
+    var normal = safe_normalize(cross(across, down));
+    if (dot(normal, scene.eye.xyz - world) < 0.0) {
+        normal = -normal;
+    }
+    let turn = 6.28318531 * pixel_noise(vec2<f32>(id.xy) + bitcast<f32>(scene.still.y));
+    // a grid texel's width in metres where the point stands: two of the picture's pixels (the
+    // camera's x row's length is its projection's scale)
+    let clip_w = (scene.view_proj * vec4<f32>(world, 1.0)).w;
+    let across_scale = length(vec3<f32>(scene.view_proj[0].x, scene.view_proj[1].x, scene.view_proj[2].x));
+    // … and on the surface itself, which a texel crosses at a slant: one turned from the eye
+    // takes 1/facing of that (the floor's far band, the walls at a grazing angle), and a penumbra
+    // narrow there for the grid is found narrow, and run by the fragment, as it is face on
+    let facing_eye = max(dot(normal, safe_normalize(scene.eye.xyz - world)), 1e-3);
+    let grid_span = 4.0 * clip_w / max(across_scale * scene.picture.x * facing_eye, 1e-6);
+    var seen = array<f32, 4>(SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST);
+    var shadowed = 0u;
+    let count = u32(scene.params.y);
+    for (var slot = 0u; slot < count; slot = slot + 1u) {
+        let light = scene.lights[slot];
+        if (light.shadow.z == 0u) {
+            continue;
+        }
+        let channel = shadowed;
+        shadowed = shadowed + 1u;
+        if (channel >= 4u) {
+            break;
+        }
+        if (!light_soft(light)) {
+            continue;
+        }
+        let arrival = light_arrival(light, world);
+        if (arrival.amount <= 0.0) {
+            continue;
+        }
+        soft_shadow_width = 1e30;
+        // (the top step a channel holds is kept for "an edge sharper than the grid here": a
+        // fragment runs that light's shadow itself)
+        seen[channel] = min(shadow_visibility(light, world, normal, arrival.to_light, turn), SHADOW_MASK_HIGHEST);
+        if (soft_shadow_width < SHADOW_MASK_NARROWEST * grid_span) {
+            seen[channel] = 1.0;
+        }
+    }
+    shadow_mask_out[mask_index] = vec4<u32>(
+        pack2x16unorm(octahedral_square(normal)),
+        bitcast<u32>(dot(normal, world)),
+        pack2x16unorm(vec2<f32>(seen[0], seen[1])),
+        pack2x16unorm(vec2<f32>(seen[2], seen[3])),
+    );
 }
 
 // ADR-900: the fog's light pass, before the colour pass: each froxel's light scattered toward the
@@ -7319,6 +7610,21 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
         let reflected = max(shaded - diffuse_alone, vec3<f32>(0.0));
         // (through the fog as the rest: its light let through whole, the fog's over its coverage)
         return vec4<f32>(exposed(diffuse_alone * alpha + reflected) * air.a + exposed(air.rgb) * alpha, alpha);
+    }
+    if (SHADOW_MASK_WHY) {
+        // 0 never asked (grey), 1 no mask for this surface (white), 3 too little agrees (red), 4 a
+        // step (magenta), 5 narrow (blue), 6 stood for light 0 (green), 7 no depth view (cyan)
+        var shown = vec3<f32>(0.3);
+        switch (mask_reason) {
+            case 1u: { shown = vec3<f32>(1.0); }
+            case 3u: { shown = vec3<f32>(1.0, 0.0, 0.0); }
+            case 4u: { shown = vec3<f32>(1.0, 0.0, 1.0); }
+            case 5u: { shown = vec3<f32>(0.0, 0.0, 1.0); }
+            case 6u: { shown = vec3<f32>(0.0, 1.0, 0.0); }
+            case 7u: { shown = vec3<f32>(0.0, 1.0, 1.0); }
+            default: {}
+        }
+        return vec4<f32>(shown * alpha, alpha);
     }
     return vec4<f32>(lit * alpha, alpha);
 }
