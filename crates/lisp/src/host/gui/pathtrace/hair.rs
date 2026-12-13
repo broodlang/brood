@@ -32,29 +32,42 @@ const PATHS: usize = 3;
 pub const EUMELANIN: Vector = Vector::new(0.419, 0.697, 1.37);
 pub const PHEOMELANIN: Vector = Vector::new(0.187, 0.4, 1.05);
 
-/// Chiang's denominator at roughness `roughness`: what ties a hair's albedo to its absorption.
-fn chiang_denominator(roughness: f32) -> f32 {
-    let beta = roughness.clamp(0.0, 1.0);
-    let squared = beta * beta;
-    5.969 - 0.215 * beta + 2.532 * squared - 10.73 * squared * beta
-        + 5.574 * squared * squared
-        + 0.245 * squared * squared * beta
+/// What a deep head of fibres returns of a uniform sky over it (ADR-952), `0.0218 + 0.9782 e^−(a√σ
+/// + cσ)` channel by channel: this BSDF measured in a half-space of fibres of absorption σ at
+/// roughness β (`deep_hair` below, its sweep), a and c fitted quadratic in β, within 5% of the
+/// measure from σ 0.001 to 16 and β 0.1 to 1; 0.0218 the fibres' surface reflection. The two
+/// coefficients at `roughness`.
+fn deep_albedo_terms(roughness: f32) -> (f32, f32) {
+    let b = roughness.clamp(0.0, 1.0);
+    (5.2803 - 0.1482 * b - 2.1499 * b * b, -0.4807 + 0.7501 * b + 0.2157 * b * b)
 }
+const SURFACE_REFLECTION: f32 = 0.0218;
 
-/// The absorption whose multiply scattered albedo is `colour`, channel by channel (Chiang et
-/// al. 2016, eq. 9): `σa = (ln A / d(β))²`. The shader's `fibre_absorption`.
+/// The absorption whose deep head of hair returns `colour` of a sky, channel by channel:
+/// [`colour_of_absorption`]'s inverse, `√σ = 2y / (a + √(a² + 4cy))`, y = −ln((A − 0.0218) /
+/// 0.9782); a colour darker than the fibres' surface reflection is the most absorbing fibre the
+/// fit holds. The shader's `fibre_absorption`. (Chiang et al. 2016's eq. 9 did this by their fit
+/// of their renders: this fibre's head of hair returned up to three times the colour asked, a
+/// dark brown drawn a light pink-brown, ADR-952)
 pub fn absorption_of_colour(colour: Vector, roughness: f32) -> Vector {
-    let denominator = chiang_denominator(roughness);
+    let (along, linear) = deep_albedo_terms(roughness);
     colour.map(|channel| {
-        let ratio = channel.clamp(1e-4, 1.0).ln() / denominator;
-        ratio * ratio
+        let left = ((channel.clamp(0.0, 1.0) - SURFACE_REFLECTION) / (1.0 - SURFACE_REFLECTION)).max(1e-4);
+        let depth = -left.ln();
+        let root = 2.0 * depth / (along + (along * along + 4.0 * linear * depth).max(0.0).sqrt());
+        root * root
     })
 }
 
-/// The colour of a hair whose absorption is `absorption`: [`absorption_of_colour`]'s inverse.
+/// What a deep head of hair of absorption `absorption` returns of a sky: the measured fit above.
+/// The shader's `fibre_colour`.
 pub fn colour_of_absorption(absorption: Vector, roughness: f32) -> Vector {
-    let denominator = chiang_denominator(roughness);
-    absorption.map(|channel| (-channel.max(0.0).sqrt() * denominator).exp())
+    let (along, linear) = deep_albedo_terms(roughness);
+    absorption.map(|sigma| {
+        let sigma = sigma.max(0.0);
+        let exponent = (sigma.sqrt() * along + sigma * linear).max(0.0);
+        SURFACE_REFLECTION + (1.0 - SURFACE_REFLECTION) * (-exponent).exp()
+    })
 }
 
 /// The amounts of eumelanin and pheomelanin whose absorptions sum nearest `wanted` by least
@@ -95,21 +108,6 @@ pub fn fibre_absorption_of(colour: Vector, roughness: f32, whole: bool) -> Vecto
     } else {
         melanin_absorption(colour, roughness)
     }
-}
-
-/// What a deep head of fibres of `absorption` returns of a uniform sky over it at `roughness`
-/// (ADR-952): this BSDF measured in a half-space of them (`deep_hair` below), fitted: the
-/// surface's reflection 0.0218 and e^−(a√σ + cσ), a and c quadratic in β. The shader's
-/// `fibre_deep_albedo`, which must say the same.
-pub fn deep_albedo_fit(absorption: Vector, roughness: f32) -> Vector {
-    let b = roughness.clamp(0.0, 1.0);
-    let along = 5.2803 - 0.1482 * b - 2.1499 * b * b;
-    let linear = -0.4807 + 0.7501 * b + 0.2157 * b * b;
-    absorption.map(|sigma| {
-        let sigma = sigma.max(0.0);
-        let exponent = (sigma.sqrt() * along + sigma * linear).max(0.0);
-        0.0218 + 0.9782 * (-exponent).exp()
-    })
 }
 
 /// The albedo of a hair of colour `base` whose pigment a melanin map's texel `[melanin redness
@@ -479,7 +477,8 @@ mod deep_hair {
         total * (1.0 / paths as f32)
     }
 
-    /// The fit the GPU's sky on hair reads (`deep_albedo_fit`, the shader's `fibre_deep_albedo`)
+    /// The fit both painters read a hair's colour by (`colour_of_absorption`, the shader's
+    /// `fibre_colour`)
     /// says what this BSDF does in a deep head of hair, within 8%: her two hair colours, a dark
     /// one and a black lash, at a smooth and a rough fibre
     #[test]
@@ -492,7 +491,7 @@ mod deep_hair {
             ] {
                 let absorption = absorption_of_colour(colour, roughness);
                 let measured = deep_albedo(absorption, roughness, 20_000);
-                let fitted = deep_albedo_fit(absorption, roughness);
+                let fitted = colour_of_absorption(absorption, roughness);
                 for channel in 0..3 {
                     let ratio = fitted[channel] / measured[channel];
                     assert!(
@@ -501,6 +500,20 @@ mod deep_hair {
                         fitted[channel],
                         measured[channel]
                     );
+                }
+            }
+        }
+    }
+
+    /// A colour asked comes back: the absorption made of it returns it, for every colour the
+    /// fibres can return (above their surface reflection)
+    #[test]
+    fn a_colour_asked_is_what_its_hair_returns() {
+        for roughness in [0.2f32, 0.6] {
+            for colour in [Vector::new(0.080, 0.026, 0.03), Vector::new(0.72, 0.17, 0.05), Vector::new(0.9, 0.5, 0.25)] {
+                let back = colour_of_absorption(absorption_of_colour(colour, roughness), roughness);
+                for channel in 0..3 {
+                    assert!((back[channel] - colour[channel]).abs() < 1e-3 * colour[channel].max(0.05), "β {roughness} {colour:?} → {back:?}");
                 }
             }
         }

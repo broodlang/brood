@@ -5556,21 +5556,29 @@ fn eye_seen(centre: vec4<f32>, frame_axis: vec3<f32>, frame_up: vec3<f32>, world
 // facing the viewer, tinted deeper the more it was shadowed. `tangent` the strand's direction,
 // `seen` how much of the light its shadow lets through. Brood's lights put no 1/π on diffuse,
 // so the whole is π times UE's.
-// Chiang & Bitterli 2016's ("A practical and controllable hair and fur model") tie between a
-// hair's albedo A and its absorption at its roughness β: σa = (ln A / d(β))², d(β) = 5.969 −
-// 0.215β + 2.532β² − 10.73β³ + 5.574β⁴ + 0.245β⁵; `fibre_absorption` one way, `fibre_colour` the
-// other (exactly its inverse, A = exp(−√σa · d(β)))
-fn chiang_denominator() -> f32 {
+// ADR-952: a hair's colour, what a deep head of it returns of a sky, and its fibres' absorption a
+// radius, tied as the path tracer's own fibre measured in a half-space of them ties them
+// (`colour_of_absorption` and `absorption_of_colour` in pathtrace/hair.rs, which this must say
+// the same as, its tests holding the fit to the fibre): A = 0.0218 + 0.9782 e^−(a√σ + cσ), a and
+// c quadratic in the roughness β, 0.0218 the fibres' surface reflection; `fibre_colour` one way,
+// `fibre_absorption` the other. Chiang & Bitterli 2016's tie, their fit of their renders, made
+// fibres whose head of hair returned up to three times the colour asked: Krotua's dark brown a
+// light pink-brown in the path tracer
+fn deep_albedo_terms() -> vec2<f32> {
     let b = clamp(draw.material.x, 0.0, 1.0);
-    let b2 = b * b;
-    return 5.969 - 0.215 * b + 2.532 * b2 - 10.73 * b2 * b + 5.574 * b2 * b2 + 0.245 * b2 * b2 * b;
+    return vec2<f32>(5.2803 - 0.1482 * b - 2.1499 * b * b, -0.4807 + 0.7501 * b + 0.2157 * b * b);
 }
 fn fibre_absorption(colour: vec3<f32>) -> vec3<f32> {
-    let ratio = log(clamp(colour, vec3<f32>(1e-4), vec3<f32>(1.0))) / chiang_denominator();
-    return ratio * ratio;
+    let terms = deep_albedo_terms();
+    let left = max((clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)) - vec3<f32>(0.0218)) / 0.9782, vec3<f32>(1e-4));
+    let depth = -log(left);
+    let root = 2.0 * depth / (terms.x + sqrt(max(terms.x * terms.x + 4.0 * terms.y * depth, vec3<f32>(0.0))));
+    return root * root;
 }
 fn fibre_colour(absorption: vec3<f32>) -> vec3<f32> {
-    return exp(-sqrt(max(absorption, vec3<f32>(0.0))) * chiang_denominator());
+    let terms = deep_albedo_terms();
+    let sigma = max(absorption, vec3<f32>(0.0));
+    return vec3<f32>(0.0218) + 0.9782 * exp(-max(sqrt(sigma) * terms.x + sigma * terms.y, vec3<f32>(0.0)));
 }
 
 // ADR-914: of the light a fibre of `absorption` (a radius, its melanins') is struck by, the share
@@ -5607,21 +5615,6 @@ fn fibre_back_sum(absorption: vec3<f32>) -> vec3<f32> {
     let squared = passed * passed;
     let open = vec3<f32>(1.0) - squared;
     return backward * squared / open + backward * backward * backward * squared / (open * open * open);
-}
-
-// ADR-952: what a deep head of fibres of `absorption` (a radius) returns of a sky over it, the
-// path tracer's own fibre (pbrt's, ADR-886) measured in a half-space of them at roughness β
-// (`deep_albedo_fit` in pathtrace/hair.rs, its test holding the two together): their surface's
-// reflection, 0.0218, and what comes back out of them, e^−(a√σ + cσ), a and c quadratic in β;
-// within 5% of the measure from σ 0.001 to 16, β 0.1 to 1. Chiang's albedo, the colour asked,
-// is his fit for his renders: this fibre's head of hair returns more, the more so the more it
-// absorbs (Krotua's brown 0.14 0.07 0.054 where he says 0.08 0.026 0.0155)
-fn fibre_deep_albedo(absorption: vec3<f32>) -> vec3<f32> {
-    let b = clamp(draw.material.x, 0.0, 1.0);
-    let root = sqrt(max(absorption, vec3<f32>(0.0)));
-    let exponent = root * (5.2803 - 0.1482 * b - 2.1499 * b * b)
-        + absorption * (-0.4807 + 0.7501 * b + 0.2157 * b * b);
-    return vec3<f32>(0.0218) + 0.9782 * exp(-max(exponent, vec3<f32>(0.0)));
 }
 
 // ADR-952: what one hair of this draw takes of the light crossing it, per channel: all but its
@@ -6031,22 +6024,23 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // keep nearly all of it: the gaps between locks never went dark (her brown hair's shade
     // quartile L* 21 against a photograph's 13, womanblend-39)
     //
-    // ADR-952: with the bake, the sky a deep head of hair returns of it (`fibre_deep_albedo`: the
-    // path tracer's fibre's, every scattering in the hair counted), of the sky open past what is
+    // ADR-952: with the bake, the sky a deep head of hair returns of it (`lit_base`, `fibre_colour`:
+    // the path tracer's fibre's, every scattering in the hair counted), of the sky open past what is
     // opaque (`fibre_visibility.z`: her head and body, cosine-weighted about the side most open),
-    // as deep as the strand lies in the hair: a strand on its surface sees its outer half of the
-    // sky open and its inner half through the deep hair, T̄_f ½ (`fibre_sky_through`, at its own
-    // loss); one down a gap between locks less, by as much as its T̄_f is less. Chiang's albedo
-    // times T̄ took the hair's loss twice, the albedo holding it already: her shade's sky a
-    // quarter of the path tracer's (75, 2026-12-13). Less the highlights of the sky `fibre_sky`
-    // draws below (its R and TRT, which the albedo holds too), which take the same sky
+    // as deep as the strand lies in the hair: through the hairs between it and that open side
+    // (`fibre_visibility.w`, so many crossed, cosine-weighted the same way; on the hair's surface
+    // none), at a hair's grey loss. Grey: the albedo's colour is the light's after its whole walk
+    // in the hair, the walk down to this strand with it, and coloured again by that walk the gaps
+    // between locks went olive. Chiang's albedo times what the strand saw open through the hair
+    // took the hair's loss twice, the albedo holding it already: her shade's sky a quarter of the
+    // path tracer's (75, 2026-12-13). Less the highlights of the sky `fibre_sky` draws below (its
+    // R and TRT, which the albedo holds too), which take the same sky
     var ambient_straight = 1.0;
     if (fibre_draw() && dot(fibre_visibility, fibre_visibility) > 0.0) {
-        let depth = min(vec3<f32>(1.0), 2.0 * fibre_sky_through(fibre_visibility, fibre_absorbed));
-        let open = clamp(fibre_visibility.z, 0.0, 1.0);
-        ambient_straight = open * luminance(depth);
+        let depth = exp(-max(fibre_visibility.w, 0.0) * loss_grey(fibre_loss()));
+        ambient_straight = clamp(fibre_visibility.z, 0.0, 1.0) * depth;
         let highlights = fibre_sky_share(base, strand, view);
-        out = max(fibre_deep_albedo(fibre_absorbed) - highlights, vec3<f32>(0.0)) * ambient_irradiance * open * depth;
+        out = max(lit_base - highlights, vec3<f32>(0.0)) * ambient_irradiance * ambient_straight;
         if (shown >= 5u) {
             out = vec3<f32>(0.0);
         }
