@@ -164,12 +164,12 @@
 ;; file run in-process — materialises every module a LOADED module's bodies name, `use-a`
 ;; and `hot-pick` included. In this process the fixtures are therefore loaded by the time
 ;; these units run; only a fresh runtime can show the deferral.
-(defn- in-child (src)
+(defn- in-child (src &optional (env []))
   (let (exe (sibling-binary "brood"))
     (when exe
       (let (prog (path/temp "lazyload-child-"))
         (file/spit prog (str "(reflect/add-load-path \"" *dir* "\")\n" src))
-        (let (r (os/cmd "env" ["BROOD_NO_CHECK=1" exe prog]))
+        (let (r (os/cmd "env" (into (conj env "BROOD_NO_CHECK=1") [exe prog])))
           (if (= 0 (get r :exit))
             (os/cmd-out r)
             (str "CHILD FAILED: " (get r :stderr ""))))))))
@@ -275,6 +275,13 @@
   ;; one — read WITHOUT touching it (`%vm-arm-ops` would itself recompile a stale arm). A
   ;; child, as above: the runner loads the fixture eagerly before a test body runs. The probe
   ;; is dev-tools only, so a lean sibling `brood` answers `:no-probe` and asserts nothing.
+  ;;
+  ;; No RUNTIME compaction in the child (KI-423): under `BROOD_GC_STRESS` its floor is 256
+  ;; closures, and it runs at any safepoint where the child alone holds its runtime, which
+  ;; under load is a matter of timing. It clears the compiled-body cache by design, so a
+  ;; compaction between the loop and the probe read `nil` (nothing cached), the state this
+  ;; probe means as "the old body dropped and nothing recompiled": 34 runs in 1 200 under
+  ;; stress at eight in parallel, none with the floor out of reach.
   (test "a loop that loaded the module on its first iteration finishes on the recompiled body"
     (let (out (in-child
                 (str "(defn spin-drive (i acc) (if (< i 40) (spin-drive (+ i 1) (+ acc (apply lazyprobe-spin/answer nil))) acc))\n"
@@ -285,7 +292,8 @@
                   ;; `BROOD_TIER=0`, inherited by the child), so the probe would answer nil there
                   ;; for the wrong reason: say so instead.
                   " \" stale=\" (cond (not (bound? '%vm-arm-stale?)) :no-probe"
-                  " (%tree-walker?) :tree-walker" " else (%vm-arm-stale? spin-drive 2))))\n")))
+                  " (%tree-walker?) :tree-walker" " else (%vm-arm-stale? spin-drive 2))))\n")
+                ["BROOD_RT_GC_FLOOR=1M"]))
       (when out
         (is (includes? out "before=false"))
         (is (includes? out "sum=40"))

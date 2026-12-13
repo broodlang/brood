@@ -5,6 +5,38 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-423 — `lazy_load_test`'s ADR-366 loop probe read `stale=nil` under GC stress ✅ fixed 2026-12-13
+
+**Symptom.** `full.yml` run 48304026043 (2026-12-09, `bc4cd08a`), job "GC stress + verify":
+`gcstress-all: 1 of 390 files FAILED`, `tests/lazy_load_test.blsp:297: test failed: a body
+compiled before its module loaded is recompiled once it has (ADR-366) › a loop that loaded the
+module on its first iteration finishes on the recompiled body`, `assert: (is (includes? out
+"stale=false"))`. The child's other lines (`before=false`, `sum=40`, `after=true`) held. Nobody
+filed it, and no full run happened after it for four days. Reproduced 2026-12-13: the whole file
+under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1` at six in parallel, 2 of 200 runs red; the child
+program alone at eight in parallel, 40 of 1 200 printed `stale=nil`, and 0 of 1 200 without
+stress or with only `BROOD_GC_VERIFY`. Alone and idle it passed 60 of 60.
+
+**Cause.** A test fault. Under `BROOD_GC_STRESS` the RUNTIME compaction's floor is 256 closures
+(`rt_gc_floor`; the child has ~300), and it runs at any safepoint where the process holds its
+runtime's `Arc` alone (`runtime_collect_with`'s `Arc::get_mut`). In the child that depends on
+when the scheduler's threads let go of their clones, so under load it sometimes lands after the
+loop. It clears the compiled-body cache by design (`clear_private_code_caches`,
+`shared_closures_clear`), and the next call recompiles. `%vm-arm-stale?` reads the cache without
+syncing or compiling, and it reads `nil` as "the old body dropped and nothing recompiled", the
+state the guard exists to catch. With `BROOD_RT_GC_FLOOR=10000000` the child read `stale=false`
+in 2 400 of 2 400 loaded stress runs. The loop itself was right every time (`sum=40`).
+
+**Fix.** That case's child runs with `BROOD_RT_GC_FLOOR=1M` (`in-child` takes extra environment
+now): its subject is ADR-366's handoff, and the compaction only makes the probe's answer
+ambiguous.
+
+**Guard.** The same case. 400 of 400 loaded stress runs of the file pass. With the SelfCall
+handoff sabotaged (`still_us` always true) it is red with and without stress and with contracts
+armed.
+
+---
+
 ## KI-421 — `nest check` replayed a script's verdict after a project function it calls had changed ✅ fixed 2026-12-12
 
 **Symptom.** womanblend's `tools/clip-read.blsp`, checked with `nest check tools/clip-read.blsp`,
