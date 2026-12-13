@@ -258,11 +258,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "LOCAL collection threshold floor — sweep it to test whether a row is GC-frequency-bound",
     ),
     f(
-        "BROOD_GC_PARK_EARLY",
-        GC,
-        "fraction of its trigger past which a parking process collects young (default 0.75; 1.0 off) — ADR-727",
-    ),
-    f(
         "BROOD_RT_GC_FLOOR",
         GC,
         "RUNTIME code-region reclamation threshold; a huge value effectively disables compaction",
@@ -372,16 +367,6 @@ pub const FLAGS: &[DebugFlag] = &[
         OPTOUT,
         "opt out of the in-IR call-site fast-link; every call takes `brood_rt_call_slow` (fib ~20%)",
     ),
-    f(
-        "BROOD_INLINE_DEPTH",
-        OPTOUT,
-        "`=<n>`: recursion levels the self-inliner splices (default 2) — the A/B knob",
-    ),
-    f(
-        "BROOD_INLINE_MAXBODY",
-        OPTOUT,
-        "`=<n>`: body-size ceiling for self-inline expansion past the first pass",
-    ),
     // ---- GC / memory (added when the catalogue was completed) ----
     f(
         "BROOD_GC_MAJOR",
@@ -398,11 +383,6 @@ pub const FLAGS: &[DebugFlag] = &[
         GC,
         "`=<factor>`: minor-threshold growth per collection, 1.05–8.0 (default 2.0)",
     ),
-    f(
-        "BROOD_MAJOR_GROWTH",
-        GC,
-        "`=<factor>`: old-gen growth allowed before the next major, >=2 (default 4)",
-    ),
     // ---- scheduler / messaging / distribution (added when the catalogue was completed) ----
     f(
         "BROOD_J",
@@ -413,11 +393,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "BROOD_REDUCTIONS",
         SCHED,
         "`=<n>`: eval iterations a process runs before it must yield (default 2000; huge ≈ no preemption)",
-    ),
-    f(
-        "BROOD_STEAL_GRACE_NS",
-        SCHED,
-        "`=<ns>`: a spawner's first refusal on its own child before a peer may steal it (default 5000; 0 off)",
     ),
     f(
         "BROOD_NO_MESH",
@@ -479,11 +454,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "BROOD_NO_DERIVE_CACHE",
         DIAG,
         "opt OUT of memoising the checker's site walk per form across the derivation's rounds (the A/B and bisect lever; identical verdicts by construction, gated by the differential)",
-    ),
-    f(
-        "BROOD_CHECK_CACHE_MAX",
-        DIAG,
-        "`=<n>`: project file count above which the check cache stands aside (default 50000)",
     ),
     f(
         "BROOD_NO_RELOAD_DIAG",

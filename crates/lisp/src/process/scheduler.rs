@@ -572,15 +572,8 @@ const IDLE_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_millis(5
 /// within microseconds and its child should run locally on a warm cache; one that keeps
 /// running won't yield for a quantum and its child should go to an idle peer. A few
 /// microseconds of first refusal separates the two without predicting which we have.
-/// `BROOD_STEAL_GRACE_NS=<n>` overrides it (0 disables first refusal). Read once.
 fn steal_grace_ns() -> u64 {
-    static G: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *G.get_or_init(|| {
-        std::env::var("BROOD_STEAL_GRACE_NS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(5_000)
-    })
+    5_000
 }
 
 /// The running process's `spawns_since_park`, held in a thread-local for the duration of a
