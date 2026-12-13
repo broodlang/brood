@@ -697,6 +697,14 @@ fn frame_image(r: &Renderer, rgba: Vec<u8>, w: usize, h: usize) -> FrameImage {
     }
 }
 
+/// Why `gui/posed` has no answer in a window the GPU does not draw (ADR-954): the posed skin is the
+/// GPU's passes; the CPU's `gui/posed-positions` skins only, and is asked by name.
+pub(super) fn posed_needs_gpu() -> String {
+    "gui/posed: no GPU draws this window (the posed skin needs the GPU's passes: run headless with \
+     BROOD_GUI_HEADLESS=gpu or in a GPU window; gui/posed-positions skins on the CPU, without them)"
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1277,12 +1285,4 @@ mod tests {
             assert_eq!(halves_seen, (true, true), "px {px}: both sides of the rule");
         }
     }
-}
-
-/// Why `gui/posed` has no answer in a window the GPU does not draw (ADR-954): the posed skin is the
-/// GPU's passes; the CPU's `gui/posed-positions` skins only, and is asked by name.
-pub(super) fn posed_needs_gpu() -> String {
-    "gui/posed: no GPU draws this window (the posed skin needs the GPU's passes: run headless with \
-     BROOD_GUI_HEADLESS=gpu or in a GPU window; gui/posed-positions skins on the CPU, without them)"
-        .to_string()
 }
