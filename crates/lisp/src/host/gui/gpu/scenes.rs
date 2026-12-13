@@ -1477,6 +1477,10 @@ pub(super) struct MeshGpu {
     pub(super) push_outs: super::push_outs::PushOutReader,
     /// A pressed draw's posed vertices read back for a probe (ADR-841).
     pub(super) posed_reader: super::posed_reader::PosedReader,
+    /// The last frame's first scene's posed buffer and where each of its draws lies in it (by its
+    /// index in `:draws`; None where not pressed), after its contact passes: what `gui/posed`
+    /// copies once that frame is submitted (ADR-954).
+    pub(super) last_posed: Option<(wgpu::Buffer, Vec<Option<(u32, u32)>>)>,
     /// A pressed draw's displacement at listed vertices read back (ADR-847).
     pub(super) displacement_reader: super::displacement_reader::DisplacementReader,
     /// the watched draws' listed vertices at their drawn places (ADR-848)
@@ -3147,6 +3151,7 @@ impl MeshGpu {
             timer: super::scene_timer::SceneTimer::new(device, queue),
             push_outs: super::push_outs::PushOutReader::new(device),
             posed_reader: super::posed_reader::PosedReader::new(),
+            last_posed: None,
             displacement_reader: super::displacement_reader::DisplacementReader::new(),
             position_reader: super::displacement_reader::DisplacementReader::new(),
         }
@@ -3812,6 +3817,9 @@ impl MeshGpu {
         let posed_asked =
             crate::host::gui::scene_posed::requested().filter(|_| self.posed_reader.free());
         let mut posed_wanted: Option<(usize, u32, u32)> = None;
+        // (and every draw's posed range in the first scene, for `gui/posed`, ADR-954)
+        let mut first_posed_ranges: Vec<Option<(u32, u32)>> = Vec::new();
+        self.last_posed = None;
         // and the draw whose listed vertices' displacements are watched (ADR-847)
         let watched = crate::host::gui::scene_displacements::watched()
             .filter(|_| self.displacement_reader.free());
@@ -4361,6 +4369,18 @@ impl MeshGpu {
                         None
                     },
                 });
+            }
+            if plans.is_empty() {
+                first_posed_ranges = scene
+                    .draws
+                    .iter()
+                    .map(|wanted| {
+                        posed_ranges
+                            .iter()
+                            .find(|(seen, _, _)| std::ptr::eq(*seen, wanted))
+                            .map(|&(_, start, count)| (start, count))
+                    })
+                    .collect();
             }
             // the carried garments' uniforms again, with their carrier's posed range (ADR-846): only
             // a carrier that is pressed in this scene and whose mesh has the vertex count the
@@ -5563,6 +5583,10 @@ impl MeshGpu {
                 drop(pass);
                 // (the push-out net's count, read back at a later frame, ADR-839)
                 self.push_outs.copy(encoder, &contacts.depths);
+                // (the first scene's posed buffer kept, for `gui/posed` to copy, ADR-954)
+                if index == 0 {
+                    self.last_posed = Some((contacts.posed.clone(), first_posed_ranges.clone()));
+                }
                 // (and the posed vertices a probe asked for, the first scene's, ADR-841)
                 if index == 0
                     && let Some((draw, start, count)) = posed_wanted

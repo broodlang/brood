@@ -3800,6 +3800,62 @@ fn a_carried_garment_keeps_its_offset_over_the_pressed_skin_on_the_gpu() {
             failures.push(format!("{name}: the posed slabs were never read back"));
             continue;
         };
+        // (and the same scene stated to `gui/posed`, ADR-954: each slab's vertices equal to the bit
+        // to the frame's read-back of them, and the same on a second call)
+        let frame_samples: Vec<Option<scene_posed::PosedSample>> = [0, 1]
+            .into_iter()
+            .map(|draw| {
+                scene_posed::request(draw);
+                (0..8).find_map(|_| {
+                    let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+                    gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                        .expect("an offscreen frame is never skipped");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    scene_posed::latest()
+                        .filter(|sample| sample.draw == draw && scene_posed::requested().is_none())
+                })
+            })
+            .collect();
+        let stated = gpu.posed(&scene, &[0, 1]);
+        let again = gpu.posed(&scene, &[0, 1]);
+        match (&stated, &again) {
+            (Ok(stated), Ok(again)) if stated == again => {
+                for (draw, frame) in frame_samples.iter().enumerate() {
+                    match (frame, stated.get(draw)) {
+                        (Some(frame), Some(posed)) if frame == posed => {}
+                        (Some(frame), Some(posed)) => {
+                            let worst = frame
+                                .positions
+                                .iter()
+                                .zip(&posed.positions)
+                                .map(|(a, b)| (a - b).abs())
+                                .fold(0.0f32, f32::max);
+                            failures.push(format!(
+                                "{name}: gui/posed's draw {draw} is not the frame's: {} and {} floats, the worst {worst} apart",
+                                posed.positions.len(),
+                                frame.positions.len()
+                            ));
+                        }
+                        _ => failures.push(format!(
+                            "{name}: draw {draw} was not read back from the frame or posed"
+                        )),
+                    }
+                }
+            }
+            other => failures.push(format!(
+                "{name}: gui/posed did not answer the same twice: {:?}",
+                (
+                    other.0.as_ref().map(Vec::len),
+                    other.1.as_ref().map(Vec::len)
+                )
+            )),
+        }
+        // (a draw that is not pressed, or past the scene's, is refused by name)
+        if gpu.posed(&scene, &[7]).is_ok() {
+            failures.push(format!(
+                "{name}: gui/posed answered for a draw the scene does not have"
+            ));
+        }
         // (and the skin's middle watched for its displacement, ADR-847: what the press moved it by)
         crate::host::gui::scene_displacements::watch(Some((0, vec![middle as u32])));
         let mut displaced = None;

@@ -199,6 +199,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "The newest posed vertices read back for gui/scene-request-posed: {:draw i :positions bytes :normals bytes}, little-endian f32, three a vertex, world space; nil until one is read. Only a pressed (:deform) draw's vertices are kept on the GPU: a request for any other is never served. ADR-841.",
         gui_scene_posed);
     primitives.def(
+        "%gui-posed",
+        Arity::exact(3),
+        Sig::new(vec![int, any, vec_ty], vec_ty),
+        &["id", "scene", "draws"],
+        "The stated scene `scene` (a [:scene x y w h spec] op) posed by window id's GPU with its meshes, as a frame's posing pass places them (skinned about its centres, morphed, its flesh lagging, its Delta Mush, relax and rings, pressed by its contacts, a garment pushed out), its `draws` (indices in :draws, each pressed: :deform) read back before it answers: [{:draw i :positions bytes :normals bytes} …], little-endian f32, three a vertex, world space. Nothing kept between calls, nothing read from a frame: the same scene gives the same answer every call. A window the GPU does not draw is an error, never an answer from the CPU. ADR-954.",
+        gui_posed);
+    primitives.def(
         "%gui-mesh-influences",
         Arity::exact(0),
         Sig::new(vec![], int),
