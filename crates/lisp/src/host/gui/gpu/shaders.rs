@@ -3718,10 +3718,17 @@ fn pixel_noise(pixel: vec2<f32>) -> f32 {
 // driver minutes to compile, and a picture drawn in a loop showed nothing)
 var<private> soft_taps: u32 = 32u;
 fn disc_tap(index: u32, turn: f32) -> vec2<f32> {
-    let radius = sqrt((f32(index) + 0.5) / f32(soft_taps));
+    return disc_tap_of(index, soft_taps, turn);
+}
+fn disc_tap_of(index: u32, count: u32, turn: f32) -> vec2<f32> {
+    let radius = sqrt((f32(index) + 0.5) / f32(count));
     let angle = f32(index) * 2.399963 + turn;
     return radius * vec2<f32>(cos(angle), sin(angle));
 }
+// the taps a soft shadow's blocker search takes, its filter's or fewer (ADR-930, amended
+// 2026-12-13): the search only learns how far its blockers stand, an average a sparse disc gives
+// as well, and on her skin 8 taps of a 16-tap filter came as near the path-traced penumbra as 16
+const BLOCKER_SEARCH_TAPS: u32 = 8u;
 
 // `ShadowView::distance`: a clip depth back to a distance along the view's axis
 fn view_distance(view: ShadowView, perspective: bool, depth: f32) -> f32 {
@@ -3888,13 +3895,14 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
         }
         // the whole disc, to learn how far out anything nearer the light stands in front of the
         // light's own disc as the point sees it (ADR-873): `reach`, the widest of those cones
+        let search_taps = min(soft_taps, BLOCKER_SEARCH_TAPS);
         var reach = 0.0;
         var nearer = 0u;
         for (var index = 0u; index < 32u; index = index + 1u) {
-            if (index >= soft_taps) {
+            if (index >= search_taps) {
                 break;
             }
-            let offset = disc_tap(index, turn) * softness;
+            let offset = disc_tap_of(index, search_taps, turn) * softness;
             let stored = stored_depth(view_index, floor(projected.at + offset));
             if (stored < depth + dot(slope, offset)) {
                 let across = light_cone(size, perspective, receiver, view_distance(view, perspective, stored), texel);
@@ -3908,10 +3916,10 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
         if (nearer > 0u) {
             reach = clamp(reach, 1.0, softness);
             for (var index = 0u; index < 32u; index = index + 1u) {
-            if (index >= soft_taps) {
-                break;
-            }
-                let offset = disc_tap(index, turn) * reach;
+                if (index >= search_taps) {
+                    break;
+                }
+                let offset = disc_tap_of(index, search_taps, turn) * reach;
                 let stored = stored_depth(view_index, floor(projected.at + offset));
                 if (stored < depth + dot(slope, offset)) {
                     let distance = view_distance(view, perspective, stored);
