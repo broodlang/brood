@@ -737,6 +737,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "for measuring the sky through the hair (ADR-958): `=N` (1 … 8) walks the first woman's box N times, the walk's cost for N near women",
     ),
     f(
+        "BROOD_BODY_VOLUME",
+        HOST,
+        "prototype (large-light shadows): `=0` leaves her body out of her box, for a timing pair",
+    ),
+    f(
         "BROOD_GUI_CONTACT_SKIP",
         HOST,
         "a diagnostic for stills: `=relax,smooth,ring` (any of them) leaves out those passes of the contact press on the GPU: the squeezed skin's relax (ADR-822), the press's smoothing (ADR-844), the ring along the skin (ADR-849) — to show which of them makes a fault",

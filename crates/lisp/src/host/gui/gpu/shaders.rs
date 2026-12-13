@@ -1738,6 +1738,86 @@ fn hair_sky_place(world: vec3<f32>) -> HairSkyPlace {
     return found;
 }
 
+// PROTOTYPE (75, the large-light shadows' gate 2): her body and hair in her box as a chain of
+// levels after the header (`hair_sky::LEVELS`), each voxel twice the last: the hair's crossings a
+// metre (rgb) and her body's share of the voxel (a); a cone toward a large light read through them
+const BODY_LEVELS: u32 = 4u;
+const BODY_CONE_STEPS: u32 = 10u;
+// a light this much wider than it is far (its size over its distance) is a large one, whose
+// shadow her own box casts
+const BODY_CONE_WIDEST: f32 = 0.2;
+
+fn body_level_start(level: u32) -> u32 {
+    var start = HAIR_SKY_SIDE * HAIR_SKY_DIRECTIONS + 1u;
+    var size = HAIR_SKY_SIDE;
+    for (var before = 0u; before < level; before = before + 1u) {
+        start = start + size;
+        size = size / 2u;
+    }
+    return start;
+}
+
+// a level's voxel at `place` (in the box's own voxels), filtered, held a half voxel inside it
+fn body_level_at(box: i32, place: vec3<f32>, level: u32) -> vec4<f32> {
+    let size = f32(HAIR_SKY_SIDE >> level);
+    let inside = clamp(place / f32(1u << level), vec3<f32>(0.5), vec3<f32>(size - 0.5));
+    let texel = vec3<f32>(f32(box) * f32(HAIR_SKY_SIDE) + inside.x, inside.y, f32(body_level_start(level)) + inside.z);
+    return textureSampleLevel(hair_sky, texture_sampler, texel / vec3<f32>(textureDimensions(hair_sky)), 0.0);
+}
+
+// the share of a large light (`size` metres across, `distance` away, toward `to_light`) her own
+// body and hair leave to `world` (or −1): a cone as wide as the light marched through her box's levels,
+// her body blocking the share of the cone it fills, her hair passing e^(−crossed)
+fn body_cone_through(world: vec3<f32>, normal: vec3<f32>, to_light: vec3<f32>, size: f32, distance: f32) -> f32 {
+    // (not in a near woman's box: −1, the shadow map's alone; a woman far on the picture has a
+    // box of `FAR_SIDE` voxels and no body in it, the switch `hair_sky::FAR_PIXELS` sets)
+    let found = hair_sky_place(world);
+    if (found.box < 0 || found.side < f32(HAIR_SKY_SIDE)) {
+        return -1.0;
+    }
+    let spread = size * 0.5 / max(distance, 1e-3);
+    let start = found.place + normal;
+    var travelled = 1.0;
+    var visible = 1.0;
+    var crossed = 0.0;
+    for (var step = 0u; step < BODY_CONE_STEPS; step = step + 1u) {
+        let width = max(2.0 * travelled * spread, 1.0);
+        let at = start + to_light * travelled;
+        if (any(at < vec3<f32>(0.0)) || any(at >= vec3<f32>(found.side))) {
+            break;
+        }
+        let level = clamp(log2(width), 0.0, f32(BODY_LEVELS - 1u));
+        let lower = u32(floor(level));
+        let upper = min(lower + 1u, BODY_LEVELS - 1u);
+        let held = mix(body_level_at(found.box, at, lower), body_level_at(found.box, at, upper), level - f32(lower));
+        let length_here = width * 0.5;
+        // (the sample's body less her own under the receiver's tangent plane, which never stands
+        // between it and a light above that plane: the share of a ball as big as the sample's
+        // voxels that lies under the plane, a spherical cap, (1 − x)²(2 + x)/4 at x its centre's
+        // height over the plane in radii)
+        let radius = 0.62 * width;
+        let height = clamp(dot(at - found.place, normal) / radius, -1.0, 1.0);
+        let own = (1.0 - height) * (1.0 - height) * (2.0 + height) * 0.25;
+        let blockers = clamp((held.a - own) / max(1.0 - own, 1e-3), 0.0, 0.999);
+        // (each sample stands for half the cone's width along it: its share counted so)
+        visible = visible * pow(1.0 - blockers, length_here / width);
+        crossed = crossed + dot(held.rgb, vec3<f32>(1.0 / 3.0)) * length_here * found.voxel;
+        travelled = travelled + length_here;
+    }
+    return visible * exp(-crossed);
+}
+
+// PROTOTYPE (75): her body drawn into her box along each axis (the instance: box × 3 + axis), as
+// seen down the axis at a pixel a voxel; how far along the axis each fragment lies, in voxels
+@group(0) @binding(21) var<storage, read_write> body_bits: array<atomic<u32>>;
+@group(0) @binding(22) var<uniform> body_boxes: array<vec4<f32>, 16>;
+
+struct BodyVolumeOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) along: f32,
+    @location(1) @interpolate(flat) slot: u32,
+};
+
 // ADR-958: a kept point's share of its strand in the sky's box: the fibre length it stands for
 // (its Catmull-Rom tangent, half the chord across it, `strand_curve_tangent`: about one segment)
 // times its width and π/4 (the mean of |sin| between a ray and a fibre of any way) over the
@@ -5642,7 +5722,8 @@ fn hair_sky_through(here: AmbientLight, world: vec3<f32>, normal: vec3<f32>) -> 
     }
     let room = f32(HAIR_SKY_SIDE);
     let width = room * f32(HAIR_SKY_BOXES);
-    let depth = room * f32(HAIR_SKY_DIRECTIONS) + 1.0;
+    // (the texture's own depth: the cone's levels follow the header, 75's prototype)
+    let depth = f32(textureDimensions(hair_sky).z);
     let inside = clamp(found.place, vec3<f32>(0.5), vec3<f32>(found.side - 0.5));
     var through = vec3<f32>(0.0);
     var open = vec3<f32>(0.0);
@@ -6491,6 +6572,15 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                     }
                 }
                 seen = visible * contact * hair_through;
+                // (PROTOTYPE, 75: a large light's share her own body and hair leave, by a cone
+                // through her box, in place of the hair's maps, which see it from its centre alone)
+                let away = length(light.position.xyz - world);
+                if (light.shadow.x != 0u && light.direction.w > BODY_CONE_WIDEST * away) {
+                    let cone = body_cone_through(world, surface_normal, arrival.to_light, light.direction.w, away);
+                    if (cone >= 0.0) {
+                        seen = visible * contact * cone;
+                    }
+                }
             }
         } else if (surface_kind() == 0u) {
             // skin under an unshadowed light: only what the casters' view holds (ADR-837)
@@ -7852,6 +7942,56 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
     out.uv = input.uv;
     out.view = view_index;
     return out;
+}
+
+// PROTOTYPE (75): `vs_shadow`'s posing, down one axis of a woman's box; not a near box, nothing
+@vertex
+fn vs_body_volume(input: VertexIn, @builtin(instance_index) slot: u32) -> BodyVolumeOut {
+    var world: vec3<f32>;
+    if (draw.deform.x == 1u) {
+        world = posed_vertices[(draw.deform.y + input.index) * POSED_STRIDE].xyz;
+    } else {
+        let posed = pose(input);
+        world = (posed.matrix * vec4<f32>(posed.position, 1.0)).xyz;
+    }
+    let box = slot / 3u;
+    let axis = slot % 3u;
+    let corner = body_boxes[box * 2u];
+    let shape = body_boxes[box * 2u + 1u];
+    var out: BodyVolumeOut;
+    out.slot = slot;
+    out.along = 0.0;
+    out.clip = vec4<f32>(2.0, 2.0, 0.5, 1.0);
+    if (shape.y < 0.5 || u32(shape.x) < HAIR_SKY_SIDE) {
+        return out;
+    }
+    let place = (world - corner.xyz) / max(corner.w, 1e-6);
+    var across = place.yz;
+    if (axis == 1u) {
+        across = place.xz;
+    } else if (axis == 2u) {
+        across = place.xy;
+    }
+    let side = f32(HAIR_SKY_SIDE);
+    out.along = place[axis];
+    out.clip = vec4<f32>(across.x / side * 2.0 - 1.0, 1.0 - across.y / side * 2.0, 0.5, 1.0);
+    return out;
+}
+
+// … each fragment flips its column's bits beyond it: a column's bits are then the parity of her
+// surface before each voxel (one before the box flips them all; one past it, none)
+@fragment
+fn fs_body_volume(fragment: BodyVolumeOut) {
+    let column = vec2<u32>(fragment.clip.xy);
+    if (any(column >= vec2<u32>(HAIR_SKY_SIDE))) {
+        return;
+    }
+    let first = ceil(fragment.along - 0.5);
+    if (first >= f32(HAIR_SKY_SIDE)) {
+        return;
+    }
+    let flipped = select(0xFFFFFFFFu << u32(first), 0xFFFFFFFFu, first <= 0.0);
+    atomicXor(&body_bits[fragment.slot * HAIR_SKY_SIDE * HAIR_SKY_SIDE + column.y * HAIR_SKY_SIDE + column.x], flipped);
 }
 
 // a `:cutout`, `:blend` or `:hair` surface casts only where its alpha (read at the texture's
