@@ -3,22 +3,32 @@
 //! depth the fibres are never drawn into (they are drawn after the colour pass, ADR-813), and
 //! the hair's opacity maps (ADR-827) are a light's, one set a shadow view, 24 views a scene.
 //!
-//! So each frame the scene's hair is laid into a box of `SIDE`³ voxels round it: `cs_strand_lit`
-//! (`MESH_SRC`), which reads each kept strand point once, adds its share of fibre length times its
-//! width and π/4 over the voxel's volume (the hairs a ray crosses a metre there), times its own
-//! loss a hair per channel (`fibre_loss`), into `density`. Then `depths` (here) walks from each
-//! voxel along each of `DIRECTIONS` ways to the box's edge and keeps e^(−crossed) per channel in a
-//! 3D texture, a block of `SIDE` slices a way, after them one slice of header (the box's low
-//! corner and a voxel's side; whether the scene has hair). A surface that is not hair takes its
-//! sky's share as those ways' light weighted by its cosine and the sky's irradiance about each
-//! (`hair_sky_through`). The light comes through coloured, as the path tracer's does: a hair
-//! passes on what it scatters forward.
+//! So each frame each woman's hair is laid into a box of voxels round it (`HairBox`, as many as
+//! `BOXES`, one for each cluster of hair draws whose boxes meet, `boxes_round`): `cs_strand_lit`
+//! (`MESH_SRC`), which reads each kept strand point once, adds its share of fibre length times
+//! its width and π/4 over the voxel's volume (the hairs a ray crosses a metre there), times what
+//! a hair of it absorbs per channel (`fibre_absorbed_share`), into `density`. Then `depths`
+//! (here) walks from each voxel along each of `DIRECTIONS` ways to the box's edge and keeps
+//! e^(−crossed) per channel in a 3D texture: box after box along x, `SIDE` texels each, a block of
+//! `SIDE` slices a way along z, then one slice of header (each box's low corner and voxel, its
+//! side and whether it is there). A surface that is not hair takes its sky's share as those
+//! ways' light weighted by its cosine and the sky's irradiance about each (`hair_sky_through`).
 //!
-//! One box for the frame (the first scene that has hair): more women, more boxes, is the next
-//! step (each woman her own, smaller for a woman far off).
+//! Only what a hair absorbs is lost: what it scatters, forward, aside or back, goes on through the
+//! hair round it toward the skin, as the path tracer's does (the strands' own depth, ADR-952,
+//! loses the same share). Losing all but the forward share took Amy's neck 10 to 21 L* under the
+//! trace; losing the absorbed share, within 0 to 9.
+//!
+//! A woman small on the picture has a box of `FAR_SIDE` voxels a side, an eighth of the walk.
 
-/// Voxels along each side of the box.
+/// Voxels along each side of a near woman's box: the texture's room for each box.
 pub(super) const SIDE: u32 = 32;
+/// … and of a woman's box under `FAR_PIXELS` across on the picture.
+pub(super) const FAR_SIDE: u32 = 16;
+/// How wide on the picture (pixels) a woman's hair is before her box is `SIDE`.
+pub(super) const FAR_PIXELS: f32 = 160.0;
+/// How many boxes a frame holds: as many women as a scene draws in full.
+pub(super) const BOXES: u32 = 8;
 /// The ways a voxel's light is walked (`hair_sky_direction` in `MESH_SRC`): the box's six axes,
 /// then its eight corners.
 pub(super) const DIRECTIONS: u32 = 14;
@@ -26,16 +36,20 @@ pub(super) const DIRECTIONS: u32 = 14;
 pub(super) const FIXED: f32 = 64.0;
 /// The texture's format: filterable, and written by a compute pass.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Voxels of margin round the hair's box, so the skin beside the outermost locks is inside.
+/// Voxels of margin round a woman's hair, so the skin beside her outermost locks is inside.
 const MARGIN_VOXELS: f32 = 2.0;
+/// How near two hair draws' boxes come (metres) and are still one woman's.
+const SAME_WOMAN: f32 = 0.05;
 
 pub(super) const HAIR_SKY_SRC: &str = r#"
 const SIDE: u32 = 32u;
+const BOXES: u32 = 8u;
 const DIRECTIONS: u32 = 14u;
 const FIXED: f32 = 64.0;
 @group(0) @binding(0) var<storage, read> density: array<u32>;
 @group(0) @binding(1) var sky: texture_storage_3d<rgba16float, write>;
-@group(0) @binding(2) var<uniform> box: vec4<f32>;
+// two vec4 a box: its low corner and voxel; its side and 1 when it is there
+@group(0) @binding(2) var<uniform> boxes: array<vec4<f32>, 16>;
 
 fn direction_of(way: u32) -> vec3<f32> {
     if (way < 6u) {
@@ -50,8 +64,8 @@ fn direction_of(way: u32) -> vec3<f32> {
         select(1.0, -1.0, (corner & 4u) != 0u)));
 }
 
-fn crossed_at(cell: vec3<i32>) -> vec3<f32> {
-    let index = (u32(cell.z) * SIDE * SIDE + u32(cell.y) * SIDE + u32(cell.x)) * 3u;
+fn crossed_at(box: u32, cell: vec3<i32>) -> vec3<f32> {
+    let index = ((box * SIDE + u32(cell.z)) * SIDE * SIDE + u32(cell.y) * SIDE + u32(cell.x)) * 3u;
     return vec3<f32>(f32(density[index]), f32(density[index + 1u]), f32(density[index + 2u])) / FIXED;
 }
 
@@ -59,27 +73,100 @@ fn crossed_at(cell: vec3<i32>) -> vec3<f32> {
 // to the box's edge, the crossings a metre of each voxel stepped through times the step
 @compute @workgroup_size(4, 4, 4)
 fn depths(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (any(id >= vec3<u32>(SIDE))) {
+    let box = id.z / SIDE;
+    let cell = vec3<u32>(id.x, id.y, id.z % SIDE);
+    if (box >= BOXES) {
         return;
     }
-    let side = f32(SIDE);
-    let start = vec3<f32>(id) + vec3<f32>(0.5);
+    let shape = boxes[box * 2u + 1u];
+    let side = u32(shape.x);
+    if (shape.y < 0.5 || any(cell >= vec3<u32>(side))) {
+        return;
+    }
+    let voxel = boxes[box * 2u].w;
+    let start = vec3<f32>(cell) + vec3<f32>(0.5);
     for (var way = 0u; way < DIRECTIONS; way = way + 1u) {
         let direction = direction_of(way);
-        var crossed = crossed_at(vec3<i32>(id)) * 0.5;
+        var crossed = crossed_at(box, vec3<i32>(cell)) * 0.5;
         var place = start;
-        for (var step = 0u; step < SIDE * 2u; step = step + 1u) {
+        for (var step = 0u; step < side * 2u; step = step + 1u) {
             place = place + direction;
-            if (any(place < vec3<f32>(0.0)) || any(place >= vec3<f32>(side))) {
+            if (any(place < vec3<f32>(0.0)) || any(place >= vec3<f32>(f32(side)))) {
                 break;
             }
-            crossed = crossed + crossed_at(vec3<i32>(floor(place)));
+            crossed = crossed + crossed_at(box, vec3<i32>(floor(place)));
         }
-        let through = exp(-crossed * box.w);
-        textureStore(sky, vec3<u32>(id.x, id.y, id.z + way * SIDE), vec4<f32>(through, 1.0));
+        let through = exp(-crossed * voxel);
+        textureStore(sky, vec3<u32>(box * SIDE + cell.x, cell.y, cell.z + way * SIDE), vec4<f32>(through, 1.0));
     }
 }
 "#;
+
+/// A woman's box this frame: its low corner, a voxel's side (metres), how many voxels a side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct HairBox {
+    pub(super) low: [f32; 3],
+    pub(super) voxel: f32,
+    pub(super) side: u32,
+}
+
+/// The boxes round a scene's hair draws' world boxes (`hairs`, low and high corners): the draws
+/// whose boxes come within `SAME_WOMAN` of each other are one woman's, and each woman's box is a
+/// cube round hers (`cube_round`), `SIDE` voxels a side, or `FAR_SIDE` where `pixels` (how wide a
+/// world box is on the picture) finds hers under `FAR_PIXELS`. The `BOXES` widest on the picture.
+pub(super) fn boxes_round(
+    hairs: &[[[f32; 3]; 2]],
+    pixels: impl Fn([[f32; 3]; 2]) -> f32,
+) -> Vec<HairBox> {
+    let mut women: Vec<[[f32; 3]; 2]> = Vec::new();
+    for hair in hairs {
+        let mut merged = *hair;
+        // (a draw may join two women's boxes into one: merged until none meets another)
+        loop {
+            let meeting = women.iter().position(|woman| {
+                (0..3).all(|axis| {
+                    woman[0][axis] - SAME_WOMAN <= merged[1][axis]
+                        && merged[0][axis] - SAME_WOMAN <= woman[1][axis]
+                })
+            });
+            match meeting {
+                Some(index) => {
+                    let woman = women.swap_remove(index);
+                    merged = [
+                        std::array::from_fn(|axis| woman[0][axis].min(merged[0][axis])),
+                        std::array::from_fn(|axis| woman[1][axis].max(merged[1][axis])),
+                    ];
+                }
+                None => break,
+            }
+        }
+        women.push(merged);
+    }
+    let mut widths: Vec<(f32, [[f32; 3]; 2])> =
+        women.into_iter().map(|woman| (pixels(woman), woman)).collect();
+    widths.sort_by(|first, second| second.0.total_cmp(&first.0));
+    widths
+        .into_iter()
+        .take(BOXES as usize)
+        .map(|(width, woman)| {
+            let side = if width < FAR_PIXELS { FAR_SIDE } else { SIDE };
+            let (low, voxel) = cube_round(woman, side);
+            HairBox { low, voxel, side }
+        })
+        .collect()
+}
+
+/// The box round `hair` (a world box, low and high corners) at `side` voxels a side: a cube,
+/// centred on it, a voxel its longest extent and the margin over `side`; its low corner and voxel.
+pub(super) fn cube_round(hair: [[f32; 3]; 2], side: u32) -> ([f32; 3], f32) {
+    let extent = (0..3)
+        .map(|axis| hair[1][axis] - hair[0][axis])
+        .fold(0.0f32, f32::max);
+    let voxel = extent / (side as f32 - 2.0 * MARGIN_VOXELS);
+    let half = voxel * side as f32 * 0.5;
+    let low = std::array::from_fn(|axis| (hair[0][axis] + hair[1][axis]) * 0.5 - half);
+    (low, voxel)
+}
 
 /// The box, its texture, its density and the pass that walks it.
 pub(super) struct HairSky {
@@ -91,18 +178,6 @@ pub(super) struct HairSky {
     uniform: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
-}
-
-/// The box round `hair` (a world box, low and high corners): a cube, centred on it, a voxel's
-/// side its longest extent and the margin over `SIDE`; its low corner and that side.
-pub(super) fn cube_round(hair: [[f32; 3]; 2]) -> ([f32; 3], f32) {
-    let extent = (0..3)
-        .map(|axis| hair[1][axis] - hair[0][axis])
-        .fold(0.0f32, f32::max);
-    let voxel = extent / (SIDE as f32 - 2.0 * MARGIN_VOXELS);
-    let half = voxel * SIDE as f32 * 0.5;
-    let low = std::array::from_fn(|axis| (hair[0][axis] + hair[1][axis]) * 0.5 - half);
-    (low, voxel)
 }
 
 /// `value` as a half float's bits, rounded to the nearest; past a half's range, its largest, and
@@ -127,7 +202,7 @@ impl HairSky {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hair sky"),
             size: wgpu::Extent3d {
-                width: SIDE,
+                width: SIDE * BOXES,
                 height: SIDE,
                 depth_or_array_layers: SIDE * DIRECTIONS + 1,
             },
@@ -143,13 +218,13 @@ impl HairSky {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let density = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hair sky density"),
-            size: u64::from(SIDE * SIDE * SIDE * 3 * 4),
+            size: u64::from(BOXES * SIDE * SIDE * SIDE * 3 * 4),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("hair sky box"),
-            size: 16,
+            label: Some("hair sky boxes"),
+            size: u64::from(BOXES) * 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -234,23 +309,26 @@ impl HairSky {
         }
     }
 
-    /// Sets the frame's box round `hair` (none: no hair, every surface its whole sky) and clears
-    /// the density `cs_strand_lit` adds to; before the frame's command buffer runs.
+    /// Sets the frame's boxes (none: no hair, every surface its whole sky) and clears the
+    /// density `cs_strand_lit` adds to; before the frame's command buffer runs.
     pub(super) fn begin(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        hair: Option<[[f32; 3]; 2]>,
+        boxes: &[HairBox],
     ) {
-        let (low, voxel, active) = match hair {
-            Some(hair) => {
-                let (low, voxel) = cube_round(hair);
-                (low, voxel, 1.0)
-            }
-            None => ([0.0; 3], 0.0, 0.0),
-        };
-        let header: [f32; 8] = [low[0], low[1], low[2], voxel, active, 0.0, 0.0, 0.0];
-        let halves: Vec<u8> = header
+        let mut words = vec![0.0f32; BOXES as usize * 8];
+        for (index, hair_box) in boxes.iter().take(BOXES as usize).enumerate() {
+            words[index * 8..index * 8 + 6].copy_from_slice(&[
+                hair_box.low[0],
+                hair_box.low[1],
+                hair_box.low[2],
+                hair_box.voxel,
+                hair_box.side as f32,
+                1.0,
+            ]);
+        }
+        let halves: Vec<u8> = words
             .iter()
             .flat_map(|value| half_bits(*value).to_le_bytes())
             .collect();
@@ -268,21 +346,17 @@ impl HairSky {
             &halves,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(16),
+                bytes_per_row: Some(BOXES * 2 * 8),
                 rows_per_image: Some(1),
             },
             wgpu::Extent3d {
-                width: 2,
+                width: BOXES * 2,
                 height: 1,
                 depth_or_array_layers: 1,
             },
         );
-        let box_words: [f32; 4] = [low[0], low[1], low[2], voxel];
-        let box_bytes: Vec<u8> = box_words
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
-        queue.write_buffer(&self.uniform, 0, &box_bytes);
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        queue.write_buffer(&self.uniform, 0, &bytes);
         encoder.clear_buffer(&self.density, 0, None);
     }
 
@@ -295,7 +369,7 @@ impl HairSky {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         let groups = SIDE.div_ceil(4);
-        pass.dispatch_workgroups(groups, groups, groups);
+        pass.dispatch_workgroups(groups, groups, groups * BOXES);
     }
 }
 
@@ -305,11 +379,28 @@ mod tests {
 
     #[test]
     fn the_box_is_a_cube_round_the_hair_with_its_margin() {
-        let (low, voxel) = cube_round([[0.0, 1.0, -0.1], [0.3, 1.6, 0.2]]);
+        let (low, voxel) = cube_round([[0.0, 1.0, -0.1], [0.3, 1.6, 0.2]], SIDE);
         let side = voxel * SIDE as f32;
         assert!((voxel - 0.6 / (SIDE as f32 - 4.0)).abs() < 1e-6);
         assert!((low[1] + side * 0.5 - 1.3).abs() < 1e-5);
         assert!(low[0] < 0.0 && low[0] + side > 0.3);
+    }
+
+    #[test]
+    fn each_woman_has_a_box_of_her_own_and_a_far_one_a_smaller() {
+        let woman = |x: f32| [[x, 1.3, -0.1], [x + 0.3, 1.8, 0.2]];
+        // (her hair in two draws that touch: one woman)
+        let near = [woman(0.0), [[0.25, 1.2, -0.1], [0.4, 1.7, 0.2]], woman(2.0)];
+        let boxes = boxes_round(&near, |hair| if hair[0][0] < 1.0 { 400.0 } else { 90.0 });
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0].side, SIDE);
+        assert_eq!(boxes[1].side, FAR_SIDE);
+        assert!(boxes[0].low[0] < 0.0 && boxes[0].low[0] + boxes[0].voxel * SIDE as f32 > 0.4);
+        // (nine women: the eight widest)
+        let crowd: Vec<_> = (0..9).map(|index| woman(index as f32)).collect();
+        let boxes = boxes_round(&crowd, |hair| 1000.0 - hair[0][0]);
+        assert_eq!(boxes.len(), BOXES as usize);
+        assert!(boxes.iter().all(|hair_box| hair_box.low[0] < 7.5));
     }
 
     #[test]
@@ -318,6 +409,8 @@ mod tests {
         assert!(mesh.contains(&format!("const HAIR_SKY_SIDE: u32 = {SIDE}u;")));
         assert!(mesh.contains(&format!("const HAIR_SKY_DIRECTIONS: u32 = {DIRECTIONS}u;")));
         assert!(mesh.contains(&format!("const HAIR_SKY_FIXED: f32 = {FIXED:.1};")));
+        assert!(mesh.contains(&format!("const HAIR_SKY_BOXES: u32 = {BOXES}u;")));
+        assert!(HAIR_SKY_SRC.contains(&format!("const BOXES: u32 = {BOXES}u;")));
         assert!(HAIR_SKY_SRC.contains(&format!("const SIDE: u32 = {SIDE}u;")));
         assert!(HAIR_SKY_SRC.contains(&format!("const DIRECTIONS: u32 = {DIRECTIONS}u;")));
         assert!(HAIR_SKY_SRC.contains(&format!("const FIXED: f32 = {FIXED:.1};")));
