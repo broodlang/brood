@@ -10938,6 +10938,69 @@ fn a_light_changed_after_the_grid_settled_relights_it_on_the_gpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+// ADR-907 and ADR-948: an accumulated still (and a cut) drops the relit grid the frames before
+// it kept, as it drops the temporal history, and settles it whole from the lights as they are.
+// Kept, the still went on from wherever the slices had reached, so a still taken cold under load,
+// with fewer frames drawn on the way to it, was another picture each time (womanblend's
+// same-still check, 2026-12-13: five stills, five pictures, at most a level apart)
+#[test]
+fn an_accumulated_still_is_the_same_picture_however_its_relit_grid_was_reached_on_the_gpu() {
+    use crate::host::gui::mesh::{Probes, Relight};
+    let side = 64u32;
+    let floor = Arc::new(square(0.0, 4.0));
+    let dark = Probes {
+        reach: [-4.0, -1.0, -4.0, 4.0, 1.0, 4.0],
+        ..grey_probes([-3.0, 0.5, 0.0], [6.0, 1.0, 1.0], [2, 1, 1], |_| 0.0)
+    };
+    let relight = Relight {
+        patches: vec![[
+            -3.0, -0.5, 0.0, 0.0, -1.0, 0.0, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1,
+        ]]
+        .into(),
+        offsets: vec![0u32, 1, 1].into(),
+        entries: vec![(0u32, basis_weights([0.0, -1.0, 0.0], 0.25))].into(),
+    };
+    let relit = Probes {
+        relight: Some(Arc::new(relight)),
+        moments: None,
+        ..dark
+    };
+    let lit_from_below = |colour: [f32; 3], accumulate: u32| {
+        let mut scene = ambient_floor(side, 0.0);
+        scene.lights = vec![Light::directional([0.0, 1.0, 0.0], colour)];
+        scene.probes = Some(relit.clone());
+        scene.accumulate = accumulate;
+        scene
+    };
+    let (strong, weak) = ([3.0f32, 3.0, 3.0], [1.5f32, 1.5, 1.5]);
+    // (settled under the strong light, then two frames into settling under the weak one, then
+    // the still; and the same still drawn first)
+    let reached = drawn_in_turn_on_every_gpu(
+        side,
+        &[(1, &floor)],
+        &[
+            (lit_from_below(strong, 1), 80),
+            (lit_from_below(weak, 1), 2),
+            (lit_from_below(weak, 4), 1),
+        ],
+    );
+    let first = drawn_in_turn_on_every_gpu(side, &[(1, &floor)], &[(lit_from_below(weak, 4), 1)]);
+    let mut failures = Vec::new();
+    for ((name, pictures), (_, alone)) in reached.iter().zip(&first) {
+        let (still, wanted) = (&pictures[2], &alone[0]);
+        let differing = still.iter().zip(wanted).filter(|(a, b)| a != b).count();
+        eprintln!(
+            "{name}: the still after frames against the still drawn first: {differing} bytes differ (left {} against {})",
+            grey_at(still, side, 2, 32),
+            grey_at(wanted, side, 2, 32)
+        );
+        if differing > 0 {
+            failures.push(format!("{name}: {differing} bytes differ"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 // ADR-948: a relit grid is the scene's whatever size the scene is drawn at. A film draws its
 // frames as the live loop does (`:temporal` at half size) and its stills whole (`:accumulate`,
 // ADR-869): the target made again for the other size kept the grid, so the still and the frame

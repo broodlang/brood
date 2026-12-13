@@ -1519,6 +1519,8 @@ struct RelightBuffers {
     /// own light changed, goes on from the bounces the card has, not from none)
     data: wgpu::Buffer,
     words: usize,
+    /// `relight_scratch`: cleared when a cut drops what the frames before kept (ADR-907)
+    scratch: wgpu::Buffer,
     base: wgpu::Buffer,
     out: wgpu::Buffer,
     group: wgpu::BindGroup,
@@ -4959,7 +4961,7 @@ impl MeshGpu {
                                 device,
                                 "probe relight scratch",
                                 (probe_count as u64 * 9 + relight.patches.len() as u64) * 16,
-                                wgpu::BufferUsages::STORAGE,
+                                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                             );
                             let base = buffer(
                                 device,
@@ -4995,6 +4997,7 @@ impl MeshGpu {
                                 source: relight.clone(),
                                 data,
                                 words: words.len(),
+                                scratch,
                                 base,
                                 out,
                                 group,
@@ -5096,6 +5099,23 @@ impl MeshGpu {
                                     relight.left =
                                         relight.left.max(relight_settle(&relight.source, change));
                                 }
+                            }
+                            // (a picture's first after a cut, and every accumulated still, ADR-907:
+                            // the relit grid kept from the frames before is dropped too, as the
+                            // temporal history is. It starts from none and settles whole from the
+                            // lights as they are, as a grid made this frame does: kept, its last
+                            // bits were those of whichever frames had been drawn on the way, so a
+                            // still taken cold under load was another picture each time)
+                            if (scene.cut || scene.accumulate > 1) && round == 0 {
+                                let none = vec![0u8; relight.scratch.size() as usize];
+                                queue.write_buffer(&relight.scratch, 0, &none);
+                                relight.direct = crate::host::gui::mesh::relight_direct_unshadowed(
+                                    &relight.source,
+                                    &scene.lights,
+                                );
+                                relight.lights = scene.lights.clone();
+                                relight.left = relight_settle(&relight.source, 1.0);
+                                relight.fresh = true;
                             }
                             relight.work = if relight.fresh {
                                 // (a grid made this frame: all its settling now, whole bounces
