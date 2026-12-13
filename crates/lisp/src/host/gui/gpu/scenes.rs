@@ -144,7 +144,12 @@ pub(super) struct LastPosed {
 
 /// A mesh on the device.
 pub(super) struct GpuMesh {
-    vertices: wgpu::Buffer,
+    /// Its vertices, `VERTEX_FLOATS` floats each. A strand mesh stored once a point (`points`,
+    /// ADR-960) has none until a draw drawn from them asks (`MeshGpu::expand_strands`).
+    vertices: Option<wgpu::Buffer>,
+    /// A strand mesh's points, `STRAND_POINT_WORDS` words each (`strand_points`, ADR-960): what
+    /// `cs_strand_kept` reads, and the fibres' passes draw it by its vertex index alone.
+    points: Option<wgpu::Buffer>,
     indices: wgpu::Buffer,
     index_count: u32,
     vertex_count: u32,
@@ -183,6 +188,205 @@ pub(super) struct GpuMesh {
     /// Its strands as curves (ADR-931), when it is paired and every triangle of it lies between
     /// two neighbouring points of one strand: what `vs_fibre_curve` draws in place of its indices.
     curve: Option<StrandCurve>,
+}
+
+impl GpuMesh {
+    /// Its vertex buffer. A mesh stored once a point has one only once a draw drawn from it has
+    /// asked (`MeshGpu::expand_strands` runs before any pass of a frame binds it), so a pass that
+    /// reaches here without one is a fault in that frame's plan.
+    fn vertex_buffer(&self) -> &wgpu::Buffer {
+        self.vertices.as_ref().expect(
+            "a strand mesh stored once a point drawn from its vertices before they were made",
+        )
+    }
+}
+
+/// A strand mesh stored once a point made back into its vertices (ADR-960): what a draw drawn from
+/// its vertex buffer reads, word for word the vertex-at-a-time upload's (`strand_points`). Its own
+/// module, two bindings: the points, and the vertices it writes; and how many vertices and points.
+const STRAND_EXPAND_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read> points: array<u32>;
+@group(0) @binding(1) var<storage, read_write> vertices: array<u32>;
+@group(0) @binding(2) var<uniform> counts: vec4<u32>;
+
+const POINT_WORDS: u32 = 29u;
+const VERTEX_WORDS: u32 = 43u;
+
+@compute @workgroup_size(64)
+fn cs_strand_expand(@builtin(global_invocation_id) id: vec3<u32>) {
+    // (vertices beyond 65535 workgroups go on in rows, `counts.z` vertices a row)
+    let vertex = id.y * counts.z + id.x;
+    if (id.x >= counts.z || vertex >= counts.x) {
+        return;
+    }
+    let point = vertex / 2u;
+    let at = point * POINT_WORDS;
+    let out = vertex * VERTEX_WORDS;
+    // place, direction
+    for (var word = 0u; word < 6u; word++) {
+        vertices[out + word] = points[at + word];
+    }
+    // its side (b3d's: -1 then 1) and how far along its strand
+    vertices[out + 6u] = bitcast<u32>(select(-1.0, 1.0, (vertex & 1u) != 0u));
+    vertices[out + 7u] = points[at + 25u];
+    // baked visibility, the tangent's place
+    for (var word = 0u; word < 4u; word++) {
+        vertices[out + 8u + word] = points[at + 6u + word];
+    }
+    // its first four joints, a word each, and weights
+    let joints = points[at + 10u];
+    let joints_more = points[at + 11u];
+    vertices[out + 12u] = joints & 65535u;
+    vertices[out + 13u] = joints >> 16u;
+    vertices[out + 14u] = joints_more & 65535u;
+    vertices[out + 15u] = joints_more >> 16u;
+    for (var word = 0u; word < 4u; word++) {
+        vertices[out + 16u + word] = points[at + 14u + word];
+    }
+    // its strand's value, centre, its UVs again as its second, all its draw's lag, no standoff
+    vertices[out + 20u] = points[at + 26u];
+    vertices[out + 21u] = points[at + 22u];
+    vertices[out + 22u] = points[at + 23u];
+    vertices[out + 23u] = points[at + 24u];
+    vertices[out + 24u] = vertices[out + 6u];
+    vertices[out + 25u] = vertices[out + 7u];
+    vertices[out + 26u] = bitcast<u32>(1.0);
+    vertices[out + 27u] = 0u;
+    // its second four joints and weights
+    let joints1 = points[at + 12u];
+    let joints1_more = points[at + 13u];
+    vertices[out + 28u] = joints1 & 65535u;
+    vertices[out + 29u] = joints1 >> 16u;
+    vertices[out + 30u] = joints1_more & 65535u;
+    vertices[out + 31u] = joints1_more >> 16u;
+    for (var word = 0u; word < 4u; word++) {
+        vertices[out + 32u + word] = points[at + 18u + word];
+    }
+    // word 36: the vertex-th point of the first-use order, for the leading points' count of
+    // vertices (`first_use_order`); 37 its point's neighbours; no carrying skin; no UV span
+    vertices[out + 36u] = select(0u, points[vertex * POINT_WORDS + 27u], vertex < counts.y);
+    vertices[out + 37u] = points[at + 28u];
+    for (var word = 38u; word < 43u; word++) {
+        vertices[out + word] = 0u;
+    }
+}
+"#;
+
+/// The pass that makes a stored strand mesh's vertices back from its points (ADR-960).
+struct StrandExpand {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+impl StrandExpand {
+    fn new(device: &wgpu::Device) -> StrandExpand {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("strand expand"),
+            source: wgpu::ShaderSource::Wgsl(STRAND_EXPAND_WGSL.into()),
+        });
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("strand expand"),
+            entries: &[
+                entry(0, wgpu::BufferBindingType::Storage { read_only: true }),
+                entry(1, wgpu::BufferBindingType::Storage { read_only: false }),
+                entry(2, wgpu::BufferBindingType::Uniform),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("strand expand"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("strand expand"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("cs_strand_expand"),
+            compilation_options: Default::default(),
+            cache: super::pipeline_cache::of(device).as_ref(),
+        });
+        StrandExpand { layout, pipeline }
+    }
+
+    /// `mesh`'s vertex buffer made from its points in `encoder`, before anything after it there
+    /// reads it.
+    fn expand(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        mesh: &mut GpuMesh,
+    ) {
+        let Some(points) = mesh.points.as_ref() else {
+            return;
+        };
+        let vertices = buffer(
+            device,
+            "mesh vertices",
+            u64::from(mesh.vertex_count) * VERTEX_FLOATS as u64 * 4,
+            // (copied out by its test)
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        const GROUP: u32 = 64;
+        const MOST_GROUPS: u32 = 65535;
+        let groups = mesh.vertex_count.div_ceil(GROUP);
+        let row_groups = groups.clamp(1, MOST_GROUPS);
+        let rows = groups.div_ceil(row_groups).max(1);
+        let counts = buffer(
+            device,
+            "strand expand counts",
+            16,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        queue.write_buffer(
+            &counts,
+            0,
+            &words_bytes(&[
+                mesh.vertex_count,
+                mesh.vertex_count / 2,
+                row_groups * GROUP,
+                0,
+            ]),
+        );
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("strand expand"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: points.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: vertices.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: counts.as_entire_binding(),
+                },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("strand expand"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(row_groups, rows, 1);
+        }
+        mesh.vertices = Some(vertices);
+    }
 }
 
 /// A strand mesh's segments for `vs_fibre_curve` (ADR-931): its triangles again, a segment cut
@@ -306,6 +510,169 @@ const REACH_STEPS: usize = 256;
 /// that order's reach, as `GpuMesh::reach` holds it (ADR-921): entry `k` how many of the order's
 /// vertices the leading `(k + 1) / REACH_STEPS` of the indices use. With `paired`, of their points,
 /// two vertices a point (ADR-923).
+/// Words a strand mesh stored once a point keeps a point (ADR-960, the shader's
+/// `STRAND_POINT_WORDS`, `point_vertex`): place 3, direction 3, baked visibility 4, eight joints
+/// two to a word 4, eight weights 8, centre 3, along its strand 1, its strand's value 1, the point
+/// its first-use order puts in this place 1, its neighbours on its strand 1.
+pub(super) const STRAND_POINT_WORDS: usize = 29;
+
+/// `mesh` stored once a point (ADR-960), when it is a strand mesh whose two vertices a point
+/// (`paired`) differ only in their side, vertex `2k` side -1 and `2k + 1` side 1 (b3d's), and it
+/// gives nothing a point record leaves out: no morphs, skin pairs, second UVs of its own (a mesh
+/// that gives none has its first again, `Mesh::from_parts`), lag shares,
+/// standoffs, UV spans, softness, cover or push colliders. Every word is the one its first vertex
+/// has in the vertex-at-a-time upload, so a vertex buffer made back from it (`cs_strand_expand`)
+/// is that upload's to the bit. `first_use` is its points' first-use order, `neighbours` each
+/// point's on its strand (ADR-931), empty when it has none.
+fn strand_points(
+    mesh: &Mesh,
+    paired: bool,
+    first_use: &[u32],
+    neighbours: &[f32],
+) -> Option<Vec<u8>> {
+    let count = mesh.positions.len();
+    let points = count / 2;
+    let sides = mesh.uvs.len() == count
+        && (0..points)
+            .all(|point| mesh.uvs[2 * point][0] == -1.0 && mesh.uvs[2 * point + 1][0] == 1.0);
+    let left_out = !mesh.morphs.is_empty()
+        || !mesh.skin_pairs.is_empty()
+        || mesh.uvs2 != mesh.uvs
+        || !mesh.loose_weight.is_empty()
+        || !mesh.standoff.is_empty()
+        || !mesh.uv_span.is_empty()
+        || !mesh.softness.is_empty()
+        || !mesh.cover.is_empty()
+        || !mesh.push_colliders.is_empty();
+    if !paired || !sides || left_out || first_use.len() != points || points == 0 {
+        return None;
+    }
+    let mut words: Vec<u32> = Vec::with_capacity(points * STRAND_POINT_WORDS);
+    let float = |value: f32| value.to_bits();
+    for point in 0..points {
+        let index = 2 * point;
+        words.extend(mesh.positions[index].map(float));
+        words.extend(mesh.normals[index].map(float));
+        let tangent = mesh
+            .tangents
+            .as_ref()
+            .map_or([1.0, 0.0, 0.0, 1.0], |tangents| tangents[index]);
+        words.extend(tangent.map(float));
+        let joints = mesh.joints.get(index).copied().unwrap_or([0u16; 4]);
+        let joints1 = mesh.joints1.get(index).copied().unwrap_or([0u16; 4]);
+        let pair = |low: u16, high: u16| u32::from(low) | (u32::from(high) << 16);
+        words.extend([
+            pair(joints[0], joints[1]),
+            pair(joints[2], joints[3]),
+            pair(joints1[0], joints1[1]),
+            pair(joints1[2], joints1[3]),
+        ]);
+        let weights = if mesh.joints.is_empty() {
+            [0.0f32; 4]
+        } else {
+            mesh.weights[index]
+        };
+        words.extend(weights.map(float));
+        words.extend(
+            mesh.weights1
+                .get(index)
+                .copied()
+                .unwrap_or([0.0f32; 4])
+                .map(float),
+        );
+        words.extend(
+            mesh.centres
+                .get(index)
+                .unwrap_or(&mesh.positions[index])
+                .map(float),
+        );
+        words.push(float(mesh.uvs[index][1]));
+        words.push(float(mesh.curvature[index]));
+        words.push(float(first_use[point] as f32));
+        words.push(float(neighbours.get(point).copied().unwrap_or(0.0)));
+    }
+    Some(words_bytes(&words))
+}
+
+/// `mesh`'s vertices as the upload writes them, `VERTEX_FLOATS` words each: `first_use` its
+/// first-use order (ADR-921) in the skin pairs' words of a mesh without them, `curve_neighbours`
+/// each point's neighbours (ADR-931).
+fn mesh_vertex_bytes(mesh: &Mesh, first_use: &[u32], curve_neighbours: &[f32]) -> Vec<u8> {
+    let count = mesh.positions.len();
+    let mut vertices = Vec::with_capacity(count * VERTEX_FLOATS * 4);
+    for index in 0..count {
+        let tangent = mesh
+            .tangents
+            .as_ref()
+            .map_or([1.0, 0.0, 0.0, 1.0], |tangents| tangents[index]);
+        let (joints, weights) = if mesh.joints.is_empty() {
+            ([0u16; 4], [0.0f32; 4])
+        } else {
+            (mesh.joints[index], mesh.weights[index])
+        };
+        let mut floats = Vec::with_capacity(16);
+        floats.extend_from_slice(&mesh.positions[index]);
+        floats.extend_from_slice(&mesh.normals[index]);
+        floats.extend_from_slice(&mesh.uvs[index]);
+        floats.extend_from_slice(&tangent);
+        vertices.extend(floats_bytes(&floats));
+        vertices.extend(words_bytes(&joints.map(u32::from)));
+        vertices.extend(floats_bytes(&weights));
+        vertices.extend(mesh.curvature[index].to_le_bytes());
+        // its centre of rotation (ADR-814; its own place when it has none, unread then)
+        vertices.extend(floats_bytes(
+            mesh.centres.get(index).unwrap_or(&mesh.positions[index]),
+        ));
+        // its second UV set (ADR-817)
+        vertices.extend(floats_bytes(&mesh.uvs2[index]));
+        // how much of its draw's lag it takes (ADR-823; all when the mesh gives none)
+        vertices.extend(
+            mesh.loose_weight
+                .get(index)
+                .copied()
+                .unwrap_or(1.0)
+                .to_le_bytes(),
+        );
+        // how far short of a contact's surface it stops (ADR-824; none when the mesh gives none)
+        vertices.extend(
+            mesh.standoff
+                .get(index)
+                .copied()
+                .unwrap_or(0.0)
+                .to_le_bytes(),
+        );
+        // its second four joints and weights (ADR-845; none, all weight 0, for four)
+        let (joints1, weights1) = (
+            mesh.joints1.get(index).copied().unwrap_or([0u16; 4]),
+            mesh.weights1.get(index).copied().unwrap_or([0.0f32; 4]),
+        );
+        vertices.extend(words_bytes(&joints1.map(u32::from)));
+        vertices.extend(floats_bytes(&weights1));
+        // the skin it lies on, for a garment carried by it (ADR-846): three vertex indices as
+        // floats (exact below 2^24) and their barycentric weights; weights 0: not carried
+        let (skin, bary) = mesh
+            .skin_pairs
+            .get(index)
+            .copied()
+            .unwrap_or(([first_use.get(index).copied().unwrap_or(0), 0, 0], [0.0; 3]));
+        let mut skin = skin.map(|vertex| vertex as f32);
+        if let Some(neighbours) = curve_neighbours.get(index / 2) {
+            skin[1] = *neighbours;
+        }
+        vertices.extend(floats_bytes(&skin));
+        vertices.extend(floats_bytes(&bary));
+        // how much surface a unit of its UVs spans on its island (ADR-865; none: 0)
+        vertices.extend(
+            mesh.uv_span
+                .get(index)
+                .copied()
+                .unwrap_or(0.0)
+                .to_le_bytes(),
+        );
+    }
+    vertices
+}
+
 fn first_use_order(indices: &[u32], vertex_count: usize, paired: bool) -> (Vec<u32>, Vec<u32>) {
     let (indices, vertex_count): (Vec<u32>, usize) = if paired {
         (
@@ -1352,7 +1719,7 @@ pub(super) struct MeshGpu {
     moving_colour: Option<ColourPipelines>,
     scattered_moving_colour: Option<ColourPipelines>,
     fibre_layout: wgpu::PipelineLayout,
-    fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; 4]>,
+    fibre_front_moving_pipelines: Option<[wgpu::RenderPipeline; FIBRE_WAYS]>,
     temporal_passes: Option<super::temporal::TemporalPasses>,
     /// The pass that draws a scene's environment where nothing is (ADR-893), made the first
     /// frame a scene has `:environment` with `:background`.
@@ -1376,8 +1743,8 @@ pub(super) struct MeshGpu {
     /// The fibres' scene group layout, their layer and front passes, and their full-screen passes
     /// (ADR-813: `fibres.rs`).
     fibre_scene_layout: wgpu::BindGroupLayout,
-    fibre_layers_pipelines: [wgpu::RenderPipeline; 4],
-    fibre_front_pipelines: [wgpu::RenderPipeline; 4],
+    fibre_layers_pipelines: [wgpu::RenderPipeline; FIBRE_WAYS],
+    fibre_front_pipelines: [wgpu::RenderPipeline; FIBRE_WAYS],
     fibre_full: super::fibres::FibreFullScreen,
     /// The finish pass (ADR-859): each scene's light toned into its picture.
     finish: super::finish::FinishPass,
@@ -1390,8 +1757,10 @@ pub(super) struct MeshGpu {
     /// The hair's opacity maps (ADR-827): its nearest depth, then its density in slices behind
     /// it (its own scene group: the nearest depth read); and the nearest depths and the opacity
     /// pyramid (ADR-879) bound where a scene has no shadow view.
-    opacity_front_pipeline: wgpu::RenderPipeline,
-    opacity_pipeline: wgpu::RenderPipeline,
+    /// The hair's opacity maps' nearest depth and density (ADR-827): each drawn from a vertex
+    /// buffer, then by its vertex index alone (`drawn_by_index`, ADR-960).
+    opacity_front_pipelines: [wgpu::RenderPipeline; 2],
+    opacity_pipelines: [wgpu::RenderPipeline; 2],
     opacity_scene_layout: wgpu::BindGroupLayout,
     no_opacity_front: wgpu::TextureView,
     no_hair_pyramid: wgpu::TextureView,
@@ -1399,6 +1768,8 @@ pub(super) struct MeshGpu {
     /// scene presses nothing.
     contact_morph_layout: wgpu::BindGroupLayout,
     contact_layout: wgpu::BindGroupLayout,
+    /// A stored strand mesh's vertices made back from its points, when a draw asks (ADR-960).
+    strand_expand: StrandExpand,
     contact_depth_pipeline: wgpu::ComputePipeline,
     /// A kept strand draw's points kept off the scene's capsules once a frame (ADR-921).
     strand_kept_pipeline: wgpu::ComputePipeline,
@@ -2060,27 +2431,66 @@ impl ColourPipelines {
     }
 }
 
-/// The ways a fibre pass's pipelines are made, in the order its four are kept: one-sided and
-/// double-sided, each straight from point to point and as curves through them (ADR-931).
-const FIBRE_PIPELINE_WAYS: [(bool, bool); 4] =
-    [(false, false), (true, false), (false, true), (true, true)];
+/// Where a fibre pass's pipeline reads a strand's vertices from: its mesh's vertex buffer, straight
+/// from point to point; curves through its kept points (ADR-931); or its kept points straight,
+/// by its vertex index alone, for a mesh stored once a point (ADR-960).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FibreVertices {
+    Mesh,
+    Curve,
+    Kept,
+}
 
-/// Which of a fibre pass's four pipelines (`FIBRE_PIPELINE_WAYS`) draws a draw of these sides,
-/// straight or as curves.
-fn fibre_pipeline_way(double_sided: bool, curve: bool) -> usize {
-    usize::from(double_sided) + 2 * usize::from(curve)
+/// How many pipelines a fibre pass keeps: each of `FIBRE_PIPELINE_WAYS`.
+const FIBRE_WAYS: usize = 6;
+
+/// The ways a fibre pass's pipelines are made, in the order they are kept: one-sided and
+/// double-sided, each from each source of its vertices (`FibreVertices`).
+const FIBRE_PIPELINE_WAYS: [(bool, FibreVertices); FIBRE_WAYS] = [
+    (false, FibreVertices::Mesh),
+    (true, FibreVertices::Mesh),
+    (false, FibreVertices::Curve),
+    (true, FibreVertices::Curve),
+    (false, FibreVertices::Kept),
+    (true, FibreVertices::Kept),
+];
+
+/// Which of a fibre pass's pipelines (`FIBRE_PIPELINE_WAYS`) draws a draw of these sides from
+/// these vertices.
+fn fibre_pipeline_way(double_sided: bool, vertices: FibreVertices) -> usize {
+    let source = match vertices {
+        FibreVertices::Mesh => 0,
+        FibreVertices::Curve => 1,
+        FibreVertices::Kept => 2,
+    };
+    usize::from(double_sided) + 2 * source
+}
+
+/// Whether `draw` is drawn from its kept points by its vertex index alone, no vertex buffer bound
+/// (ADR-960): a kept strand draw of a mesh stored once a point. Its fibre passes and opacity maps
+/// draw it so; any other pass a draw of such a mesh is drawn in reads the vertex buffer made back
+/// from its points (`MeshGpu::expand_strands`).
+fn drawn_by_index(draw: &DrawPlan, mesh: &GpuMesh) -> bool {
+    draw.kept_strands && mesh.points.is_some()
+}
+
+/// Whether `draw` is drawn anywhere from its mesh's vertex buffer (ADR-960): every draw but a
+/// `:fibres` one drawn by its vertex index alone.
+fn reads_vertex_buffer(draw: &DrawPlan, mesh: &GpuMesh) -> bool {
+    !(draw.fibres && drawn_by_index(draw, mesh))
 }
 
 /// A fibre pass's pipeline (ADR-813, `fibres.rs`): single-sample, against the fibres' own depth,
-/// never writing it; its faces, its fragment `entry`, its depth test and its colour targets. With
-/// `curve` its vertices are `vs_fibre_curve`'s, read from no vertex buffer (ADR-931).
+/// never writing it; its faces, its fragment `entry`, its depth test and its colour targets. Its
+/// vertices from a vertex buffer, or `vs_fibre_curve`'s (ADR-931) or `vs_strand_kept`'s (ADR-960),
+/// read from none.
 #[allow(clippy::too_many_arguments)]
 fn fibre_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     samples: u32,
-    (double_sided, curve): (bool, bool),
+    (double_sided, vertices): (bool, FibreVertices),
     entry: &str,
     depth_compare: wgpu::CompareFunction,
     targets: &[Option<wgpu::ColorTargetState>],
@@ -2091,16 +2501,20 @@ fn fibre_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(if curve { "vs_fibre_curve" } else { "vs_mesh" }),
+            entry_point: Some(match vertices {
+                FibreVertices::Mesh => "vs_mesh",
+                FibreVertices::Curve => "vs_fibre_curve",
+                FibreVertices::Kept => "vs_strand_kept",
+            }),
             // (the fibres' own: their surface known as the shader is made, ADR-926)
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &[("FIBRE_PASS", 1.0)],
                 ..Default::default()
             },
-            buffers: if curve {
-                &[]
-            } else {
+            buffers: if vertices == FibreVertices::Mesh {
                 std::slice::from_ref(&vertex_layout)
+            } else {
+                &[]
             },
         },
         primitive: wgpu::PrimitiveState {
@@ -2603,16 +3017,26 @@ impl MeshGpu {
             shadow_pipeline_culling("mesh shadow exit", Some(wgpu::Face::Front));
         // the hair's opacity maps (ADR-827): its nearest depth, every fragment kept, then its
         // density, each fragment added into the slices behind that depth it falls before
-        let opacity_front_pipeline =
+        // (each from a vertex buffer, then by its vertex index alone, ADR-960)
+        let opacity_vertices = |by_index: bool| wgpu::VertexState {
+            module: &module,
+            entry_point: Some(if by_index {
+                "vs_shadow_strand_kept"
+            } else {
+                "vs_shadow"
+            }),
+            compilation_options: Default::default(),
+            buffers: if by_index {
+                &[]
+            } else {
+                std::slice::from_ref(&vertex_layout)
+            },
+        };
+        let opacity_front_pipelines = [false, true].map(|by_index| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("hair nearest depth"),
                 layout: Some(&shadow_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_shadow"),
-                    compilation_options: Default::default(),
-                    buffers: std::slice::from_ref(&vertex_layout),
-                },
+                vertex: opacity_vertices(by_index),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     front_face: wgpu::FrontFace::Ccw,
@@ -2635,7 +3059,8 @@ impl MeshGpu {
                 }),
                 multiview_mask: None,
                 cache: super::pipeline_cache::of(device).as_ref(),
-            });
+            })
+        });
         let opacity_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hair opacity"),
             bind_group_layouts: &[
@@ -2651,38 +3076,35 @@ impl MeshGpu {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        let opacity_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hair opacity"),
-            layout: Some(&opacity_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: std::slice::from_ref(&vertex_layout),
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_hair_opacity"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HAIR_OPACITY_FORMAT,
-                    blend: Some(wgpu::BlendState {
-                        color: adding,
-                        alpha: adding,
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: super::pipeline_cache::of(device).as_ref(),
+        let opacity_pipelines = [false, true].map(|by_index| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("hair opacity"),
+                layout: Some(&opacity_layout),
+                vertex: opacity_vertices(by_index),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_hair_opacity"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HAIR_OPACITY_FORMAT,
+                        blend: Some(wgpu::BlendState {
+                            color: adding,
+                            alpha: adding,
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: super::pipeline_cache::of(device).as_ref(),
+            })
         });
         // what is bound for the hair's nearest depths and its pyramid (ADR-879) where a scene
         // has no shadow view: one layer each, which no receiver reads
@@ -3076,6 +3498,7 @@ impl MeshGpu {
             samples,
             contact_morph_layout,
             contact_layout,
+            strand_expand: StrandExpand::new(device),
             contact_depth_pipeline,
             strand_kept_pipeline,
             strand_lit_pipeline,
@@ -3120,8 +3543,8 @@ impl MeshGpu {
             shadow_pipeline,
             shadow_exit_pipeline,
             shadow_scene_layout,
-            opacity_front_pipeline,
-            opacity_pipeline,
+            opacity_front_pipelines,
+            opacity_pipelines,
             opacity_scene_layout,
             no_opacity_front,
             no_hair_pyramid,
@@ -3277,7 +3700,13 @@ impl MeshGpu {
         // `Mesh::from_parts` keeps a mesh under the limits every device allows; a device that
         // allows less leaves the mesh undrawn here rather than failing validation on this thread
         let limits = device.limits();
-        let vertex_bytes = (count * VERTEX_FLOATS * 4) as u64;
+        // (a strand mesh stored once a point, ADR-960)
+        let point_bytes = strand_points(mesh, paired, &first_use, &curve_neighbours);
+        let vertex_bytes = point_bytes
+            .as_ref()
+            .map_or((count * VERTEX_FLOATS * 4) as u64, |bytes| {
+                bytes.len() as u64
+            });
         let index_bytes = (mesh.indices.len() * 4) as u64;
         // its morph offsets, one frame's, are a storage binding of their own
         let morph_bytes = if mesh.morphs.is_empty() {
@@ -3294,85 +3723,32 @@ impl MeshGpu {
             self.meshes.remove(&handle);
             return;
         }
-        let mut vertices = Vec::with_capacity(count * VERTEX_FLOATS * 4);
-        for index in 0..count {
-            let tangent = mesh
-                .tangents
-                .as_ref()
-                .map_or([1.0, 0.0, 0.0, 1.0], |tangents| tangents[index]);
-            let (joints, weights) = if mesh.joints.is_empty() {
-                ([0u16; 4], [0.0f32; 4])
-            } else {
-                (mesh.joints[index], mesh.weights[index])
-            };
-            let mut floats = Vec::with_capacity(16);
-            floats.extend_from_slice(&mesh.positions[index]);
-            floats.extend_from_slice(&mesh.normals[index]);
-            floats.extend_from_slice(&mesh.uvs[index]);
-            floats.extend_from_slice(&tangent);
-            vertices.extend(floats_bytes(&floats));
-            vertices.extend(words_bytes(&joints.map(u32::from)));
-            vertices.extend(floats_bytes(&weights));
-            vertices.extend(mesh.curvature[index].to_le_bytes());
-            // its centre of rotation (ADR-814; its own place when it has none, unread then)
-            vertices.extend(floats_bytes(
-                mesh.centres.get(index).unwrap_or(&mesh.positions[index]),
-            ));
-            // its second UV set (ADR-817)
-            vertices.extend(floats_bytes(&mesh.uvs2[index]));
-            // how much of its draw's lag it takes (ADR-823; all when the mesh gives none)
-            vertices.extend(
-                mesh.loose_weight
-                    .get(index)
-                    .copied()
-                    .unwrap_or(1.0)
-                    .to_le_bytes(),
+        let points = point_bytes.map(|bytes| {
+            let points = buffer(
+                device,
+                "strand points",
+                bytes.len() as u64,
+                wgpu::BufferUsages::STORAGE,
             );
-            // how far short of a contact's surface it stops (ADR-824; none when the mesh gives none)
-            vertices.extend(
-                mesh.standoff
-                    .get(index)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .to_le_bytes(),
+            queue.write_buffer(&points, 0, &bytes);
+            points
+        });
+        let vertices = if points.is_none() {
+            mesh_vertex_bytes(mesh, &first_use, &curve_neighbours)
+        } else {
+            Vec::new()
+        };
+        let vertex_buffer = points.is_none().then(|| {
+            let vertex_buffer = buffer(
+                device,
+                "mesh vertices",
+                vertices.len() as u64,
+                // (read as storage too by the contact passes, ADR-805)
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
             );
-            // its second four joints and weights (ADR-845; none, all weight 0, for four)
-            let (joints1, weights1) = (
-                mesh.joints1.get(index).copied().unwrap_or([0u16; 4]),
-                mesh.weights1.get(index).copied().unwrap_or([0.0f32; 4]),
-            );
-            vertices.extend(words_bytes(&joints1.map(u32::from)));
-            vertices.extend(floats_bytes(&weights1));
-            // the skin it lies on, for a garment carried by it (ADR-846): three vertex indices as
-            // floats (exact below 2^24) and their barycentric weights; weights 0: not carried
-            let (skin, bary) = mesh
-                .skin_pairs
-                .get(index)
-                .copied()
-                .unwrap_or(([first_use.get(index).copied().unwrap_or(0), 0, 0], [0.0; 3]));
-            let mut skin = skin.map(|vertex| vertex as f32);
-            if let Some(neighbours) = curve_neighbours.get(index / 2) {
-                skin[1] = *neighbours;
-            }
-            vertices.extend(floats_bytes(&skin));
-            vertices.extend(floats_bytes(&bary));
-            // how much surface a unit of its UVs spans on its island (ADR-865; none: 0)
-            vertices.extend(
-                mesh.uv_span
-                    .get(index)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .to_le_bytes(),
-            );
-        }
-        let vertex_buffer = buffer(
-            device,
-            "mesh vertices",
-            vertices.len() as u64,
-            // (read as storage too by the contact passes, ADR-805)
-            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
-        );
-        queue.write_buffer(&vertex_buffer, 0, &vertices);
+            queue.write_buffer(&vertex_buffer, 0, &vertices);
+            vertex_buffer
+        });
         let indices = words_bytes(&mesh.indices);
         let index_buffer = buffer(
             device,
@@ -3437,6 +3813,7 @@ impl MeshGpu {
             handle,
             GpuMesh {
                 vertices: vertex_buffer,
+                points,
                 indices: index_buffer,
                 index_count: mesh.indices.len() as u32,
                 vertex_count: count as u32,
@@ -4294,11 +4671,14 @@ impl MeshGpu {
                     let points = kept_points(mesh);
                     pressed_vertices += kept_strand_room(points);
                     // (`deform.z` bit 1: its first-use order is in its vertices' words 36; bit 2:
-                    // two vertices a point, ADR-923)
+                    // two vertices a point, ADR-923; bit 4: its mesh stored once a point, its
+                    // order and neighbours in its points' words 27 and 28, ADR-960)
                     [
                         2,
                         start,
-                        u32::from(!mesh.reach.is_empty()) | (u32::from(mesh.paired) << 1),
+                        u32::from(!mesh.reach.is_empty())
+                            | (u32::from(mesh.paired) << 1)
+                            | (u32::from(mesh.points.is_some()) << 2),
                         points,
                     ]
                 } else if pressed {
@@ -4587,6 +4967,25 @@ impl MeshGpu {
             );
             plans.push(plan);
             pressed_totals.push(pressed_vertices);
+        }
+        // a stored strand mesh's vertices made back from its points, the first frame a draw of it
+        // is drawn from them (ADR-960), before any pass below binds them
+        let wanting: Vec<u32> = plans
+            .iter()
+            .flatten()
+            .filter(|draw| {
+                self.meshes
+                    .get(&draw.mesh)
+                    .is_some_and(|mesh| mesh.vertices.is_none() && reads_vertex_buffer(draw, mesh))
+            })
+            .map(|draw| draw.mesh)
+            .collect();
+        for handle in wanting {
+            if let Some(mesh) = self.meshes.get_mut(&handle)
+                && mesh.vertices.is_none()
+            {
+                self.strand_expand.expand(device, queue, encoder, mesh);
+            }
         }
         // grow the buffers as the frame needs
         let grow = |device: &wgpu::Device,
@@ -5551,9 +5950,16 @@ impl MeshGpu {
                             label: Some("contacts"),
                             layout: &self.contact_layout,
                             entries: &[
+                                // (a kept strand draw of a mesh stored once a point reads its
+                                // points, ADR-960)
                                 wgpu::BindGroupEntry {
                                     binding: 8,
-                                    resource: mesh.vertices.as_entire_binding(),
+                                    resource: if draw.kept_strands {
+                                        mesh.points.as_ref().unwrap_or_else(|| mesh.vertex_buffer())
+                                    } else {
+                                        mesh.vertex_buffer()
+                                    }
+                                    .as_entire_binding(),
                                 },
                                 wgpu::BindGroupEntry {
                                     binding: 9,
@@ -6038,7 +6444,7 @@ impl MeshGpu {
                         );
                         pass.set_bind_group(2, &morph_group, &[]);
                         pass.set_bind_group(3, material, &[]);
-                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer().slice(..));
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
                     }
@@ -6169,27 +6575,33 @@ impl MeshGpu {
                                 .is_none_or(|bounds| seen_by(&view.view_proj, bounds, 0.05))
                         })
                         .collect();
-                    let draw_hair = |pass: &mut wgpu::RenderPass| {
-                        for (draw, material) in &in_view {
-                            let mesh = &self.meshes[&draw.mesh];
-                            pass.set_bind_group(
-                                1,
-                                &draw_group,
-                                &[(draw.at as u64 * DRAW_BYTES) as u32],
-                            );
-                            pass.set_bind_group(2, &morph_group, &[]);
-                            pass.set_bind_group(3, *material, &[]);
-                            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                            pass.set_index_buffer(
-                                mesh.indices.slice(..),
-                                wgpu::IndexFormat::Uint32,
-                            );
-                            // (the first share of its strands, ordered at random, each drawn as
-                            // wide as the strands it stands for)
-                            let drawn = (mesh.index_count / FIBRE_SHADOW_SHARE).max(3) / 3 * 3;
-                            pass.draw_indexed(0..drawn, 0, instance..instance + 1);
-                        }
-                    };
+                    let draw_hair =
+                        |pass: &mut wgpu::RenderPass, pipelines: &[wgpu::RenderPipeline; 2]| {
+                            for (draw, material) in &in_view {
+                                let mesh = &self.meshes[&draw.mesh];
+                                // (by its vertex index alone, a mesh stored once a point, ADR-960)
+                                let by_index = drawn_by_index(draw, mesh);
+                                pass.set_pipeline(&pipelines[usize::from(by_index)]);
+                                pass.set_bind_group(
+                                    1,
+                                    &draw_group,
+                                    &[(draw.at as u64 * DRAW_BYTES) as u32],
+                                );
+                                pass.set_bind_group(2, &morph_group, &[]);
+                                pass.set_bind_group(3, *material, &[]);
+                                if !by_index {
+                                    pass.set_vertex_buffer(0, mesh.vertex_buffer().slice(..));
+                                }
+                                pass.set_index_buffer(
+                                    mesh.indices.slice(..),
+                                    wgpu::IndexFormat::Uint32,
+                                );
+                                // (the first share of its strands, ordered at random, each drawn as
+                                // wide as the strands it stands for)
+                                let drawn = (mesh.index_count / FIBRE_SHADOW_SHARE).max(3) / 3 * 3;
+                                pass.draw_indexed(0..drawn, 0, instance..instance + 1);
+                            }
+                        };
                     {
                         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("hair nearest depth"),
@@ -6210,9 +6622,8 @@ impl MeshGpu {
                         });
                         if !in_view.is_empty() {
                             pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
-                            pass.set_pipeline(&self.opacity_front_pipeline);
                             pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
-                            draw_hair(&mut pass);
+                            draw_hair(&mut pass, &self.opacity_front_pipelines);
                         }
                     }
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -6240,9 +6651,8 @@ impl MeshGpu {
                     });
                     if !in_view.is_empty() {
                         pass.set_viewport(0.0, 0.0, side, side, 0.0, 1.0);
-                        pass.set_pipeline(&self.opacity_pipeline);
                         pass.set_bind_group(0, &opacity_scene_group, &[scene_offset]);
-                        draw_hair(&mut pass);
+                        draw_hair(&mut pass, &self.opacity_pipelines);
                     }
                 }
                 // the hair's pyramid (ADR-879): each such view's layer from its maps as drawn
@@ -6838,7 +7248,7 @@ impl MeshGpu {
                     pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
                     pass.set_bind_group(2, &morph_group, &[]);
                     pass.set_bind_group(3, material, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer().slice(..));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
@@ -6870,7 +7280,7 @@ impl MeshGpu {
                     pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
                     pass.set_bind_group(2, &morph_group, &[]);
                     pass.set_bind_group(3, material, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_vertex_buffer(0, mesh.vertex_buffer().slice(..));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
@@ -7063,7 +7473,7 @@ impl MeshGpu {
                             view: &wgpu::TextureView,
                             clear: wgpu::Color,
                             motion_view: Option<&wgpu::TextureView>,
-                            pipelines: &[wgpu::RenderPipeline; 4],
+                            pipelines: &[wgpu::RenderPipeline; FIBRE_WAYS],
                             end: Option<u32>,
                             part: Option<bool>| {
                 // (`part`: the whole of each mesh's strands; or, ADR-889, its leading quarter
@@ -7095,13 +7505,21 @@ impl MeshGpu {
                     // one piece a segment, ADR-931)
                     let curve = mesh.curve.as_ref().filter(|_| draw.strand_curved);
                     let count = curve.map_or(mesh.index_count, |curve| curve.index_count);
-                    pass.set_pipeline(
-                        &pipelines[fibre_pipeline_way(draw.double_sided, curve.is_some())],
-                    );
+                    // (or by its vertex index alone, a mesh stored once a point, ADR-960)
+                    let vertices = if curve.is_some() {
+                        FibreVertices::Curve
+                    } else if drawn_by_index(draw, mesh) {
+                        FibreVertices::Kept
+                    } else {
+                        FibreVertices::Mesh
+                    };
+                    pass.set_pipeline(&pipelines[fibre_pipeline_way(draw.double_sided, vertices)]);
                     pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
                     pass.set_bind_group(2, &morph_group, &[]);
                     pass.set_bind_group(3, *material, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    if vertices == FibreVertices::Mesh {
+                        pass.set_vertex_buffer(0, mesh.vertex_buffer().slice(..));
+                    }
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     // (its leading share of strands, ordered at random, ADR-881; of its curve's
                     // codes as of its indices, ADR-931)
@@ -8894,5 +9312,203 @@ mod kept_strand_tests {
         // (a triangle from the first point to the third: no curve)
         let across = Mesh::from_parts(parts(&[0, 1, 4, 1, 5, 4])).expect("a mesh");
         assert!(strand_curve(&across).is_none());
+    }
+}
+
+#[cfg(test)]
+mod strand_point_tests {
+    use super::*;
+
+    /// Three strands of four points each, two vertices a point (b3d's: side -1 then 1), every word
+    /// of its vertices its own: joints and weights eight a vertex, a bake in its tangents, a
+    /// strand value, a centre.
+    fn strands() -> Mesh {
+        let floats = |values: &[f32]| -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect()
+        };
+        let (mut positions, mut normals, mut uvs, mut values, mut indices) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for strand in 0..3u32 {
+            let first = (positions.len() / 3) as u32;
+            for point in 0..4u32 {
+                let place = [
+                    strand as f32 * 0.1,
+                    point as f32 * 0.05,
+                    0.01 * point as f32,
+                ];
+                for side in [-1.0f32, 1.0] {
+                    positions.extend_from_slice(&place);
+                    normals.extend_from_slice(&[0.0, 1.0, 0.1 * strand as f32]);
+                    uvs.extend_from_slice(&[side, 1.0 - point as f32 / 3.0]);
+                    values.push(0.25 + 0.2 * strand as f32);
+                }
+            }
+            for segment in 0..3u32 {
+                let corner = first + 2 * segment;
+                indices.extend_from_slice(&[
+                    corner,
+                    corner + 1,
+                    corner + 2,
+                    corner + 1,
+                    corner + 3,
+                    corner + 2,
+                ]);
+            }
+        }
+        let mut mesh = Mesh::from_parts(crate::host::gui::mesh::MeshParts {
+            positions: floats(&positions),
+            normals: floats(&normals),
+            uvs: floats(&uvs),
+            strand: floats(&values),
+            indices: indices
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            indices_wide: true,
+            ..crate::host::gui::mesh::MeshParts::default()
+        })
+        .expect("three strands");
+        let count = mesh.positions.len();
+        let point = |vertex: usize| (vertex / 2) as u16;
+        mesh.joints = (0..count)
+            .map(|vertex| [point(vertex), 1, 2, 300 + point(vertex)])
+            .collect();
+        mesh.weights = (0..count)
+            .map(|vertex| [0.4, 0.3, 0.2, 0.05 + vertex as f32 * 0.0])
+            .collect();
+        mesh.joints1 = (0..count)
+            .map(|vertex| [7, 8, 9, 65535 - point(vertex)])
+            .collect();
+        mesh.weights1 = (0..count).map(|_| [0.02, 0.015, 0.01, 0.005]).collect();
+        mesh.tangents = Some(
+            (0..count)
+                .map(|vertex| [0.5 + point(vertex) as f32 * 0.01, 0.1, -0.2, 0.3])
+                .collect(),
+        );
+        mesh.centres = (0..count)
+            .map(|vertex| [0.0, point(vertex) as f32, 1.0])
+            .collect();
+        mesh
+    }
+
+    /// The point record of `mesh` as the upload makes it, with the vertex upload's words beside.
+    fn both(mesh: &Mesh) -> (Option<Vec<u8>>, Vec<u8>) {
+        let paired = paired_points(mesh);
+        let (curve_neighbours, first_use) = {
+            let neighbours = strand_curve(mesh)
+                .map(|(_, neighbours, _)| neighbours)
+                .unwrap_or_default();
+            let (order, _) = first_use_order(&mesh.indices, mesh.positions.len(), paired);
+            (neighbours, order)
+        };
+        (
+            strand_points(mesh, paired, &first_use, &curve_neighbours),
+            mesh_vertex_bytes(mesh, &first_use, &curve_neighbours),
+        )
+    }
+
+    /// ADR-960: b3d's strand mesh is stored once a point, and a mesh that gives anything a point
+    /// record leaves out, or whose pairs' sides are not -1 then 1, is stored a vertex at a time.
+    #[test]
+    fn a_strand_mesh_is_stored_once_a_point_only_when_its_points_hold_all_of_it() {
+        let mesh = strands();
+        let (points, vertices) = both(&mesh);
+        let points = points.expect("stored once a point");
+        assert_eq!(
+            points.len(),
+            mesh.positions.len() / 2 * STRAND_POINT_WORDS * 4
+        );
+        // (a quarter of the vertex upload's bytes, near enough: 29 words a point against 86)
+        assert!(points.len() * 2 < vertices.len());
+        let mut lagging = mesh.clone();
+        lagging.loose_weight = vec![1.0; mesh.positions.len()];
+        assert!(both(&lagging).0.is_none());
+        let mut second = mesh.clone();
+        second.uvs2[3] = [0.5, 0.5];
+        assert!(both(&second).0.is_none());
+        let mut swapped = mesh.clone();
+        swapped.uvs[0][0] = 1.0;
+        swapped.uvs[1][0] = -1.0;
+        assert!(both(&swapped).0.is_none());
+    }
+
+    /// ADR-960: a stored strand mesh made back into its vertices on the device (`cs_strand_expand`)
+    /// is the vertex upload's to the bit. A machine with no hardware GPU (CI) skips it, and says so.
+    #[test]
+    fn a_stored_strand_mesh_made_back_into_its_vertices_is_the_vertex_uploads_to_the_bit() {
+        let mesh = strands();
+        let (points, vertices) = both(&mesh);
+        let points = points.expect("stored once a point");
+        let adapters = super::super::hardware_adapters();
+        if adapters.is_empty() {
+            eprintln!("skipped the GPU: no hardware GPU adapter here");
+            return;
+        }
+        for adapter in &adapters {
+            let Ok((device, queue)) = super::super::setup::request_device(adapter) else {
+                continue;
+            };
+            let expand = StrandExpand::new(&device);
+            let point_buffer = buffer(
+                &device,
+                "strand points",
+                points.len() as u64,
+                wgpu::BufferUsages::STORAGE,
+            );
+            queue.write_buffer(&point_buffer, 0, &points);
+            let index_buffer = buffer(&device, "mesh indices", 4, wgpu::BufferUsages::INDEX);
+            let mut gpu_mesh = GpuMesh {
+                vertices: None,
+                points: Some(point_buffer),
+                indices: index_buffer,
+                index_count: 0,
+                vertex_count: mesh.positions.len() as u32,
+                morphs: Vec::new(),
+                has_tangents: true,
+                skinned: true,
+                turning: true,
+                bounds: mesh.bounds.clone(),
+                softness: None,
+                has_softness: false,
+                has_cover: false,
+                ring: None,
+                cage: None,
+                serial: 0,
+                skin_vertex_count: None,
+                reach: Vec::new(),
+                paired: true,
+                curve: None,
+            };
+            let mut encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            expand.expand(&device, &queue, &mut encoder, &mut gpu_mesh);
+            let read = buffer(
+                &device,
+                "read",
+                vertices.len() as u64,
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            );
+            let made = gpu_mesh.vertices.as_ref().expect("made back");
+            encoder.copy_buffer_to_buffer(made, 0, &read, 0, vertices.len() as u64);
+            queue.submit([encoder.finish()]);
+            read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("the copy");
+            let got = read.slice(..).get_mapped_range().expect("mapped").to_vec();
+            let first_wrong = (0..vertices.len() / 4)
+                .find(|word| got[word * 4..word * 4 + 4] != vertices[word * 4..word * 4 + 4]);
+            assert_eq!(
+                first_wrong,
+                None,
+                "{}: vertex {:?} word {:?} differs",
+                adapter.get_info().name,
+                first_wrong.map(|word| word / VERTEX_FLOATS),
+                first_wrong.map(|word| word % VERTEX_FLOATS)
+            );
+        }
     }
 }
