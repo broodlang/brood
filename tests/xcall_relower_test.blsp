@@ -5,8 +5,8 @@
 ;; outcome 1), an error raised through the linked callee (outcome 3), and an
 ;; effectful callee whose entry count must be EXACT (the KI-18 duplicated-effect
 ;; class). The same file must pass under BROOD_NO_XCALL=1 — the suite runs it on the
-;; default engine; the differential against the opt-out is exercised in CI by the
-;; whole suite passing in both modes.
+;; default engine only, so run it once with the opt-out by hand when changing the
+;; inline path (`BROOD_NO_XCALL=1 nest test tests/xcall_relower_test.blsp`).
 ;;
 ;; Honest caveat: whether the swap lands during the run depends on the deferred
 ;; queue's timing; if it never does, these assertions still hold on the small native

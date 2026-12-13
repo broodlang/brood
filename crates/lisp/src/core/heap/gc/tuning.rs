@@ -322,7 +322,8 @@ pub(in crate::core::heap) fn min_tenure() -> usize {
 /// cached; `(gc-trace on/off)` overrides it per process at runtime.
 pub(in crate::core::heap) fn gc_trace_default() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    crate::diagnostics::debug_flags::is_set(&ON, "BROOD_GC_TRACE")
+    // `is_armed`, as the collector's own read in `gc.rs`: `BROOD_GC_TRACE=0` is off in both.
+    crate::diagnostics::debug_flags::is_armed(&ON, "BROOD_GC_TRACE")
 }
 
 /// Whether a process still dirty via Phase 1 re-walks its seed at its `report`th drain report
