@@ -2084,20 +2084,27 @@ fn ring_point_count() -> u32 {
 }
 
 // (the scene's ring, ADR-852: one for every pressed draw of the scene, its points welded across
-// draws of one skin; a vertex is named by its place in the scene's posed buffer, and a draw with
-// no rings has `RING_NONE` for each of its vertices)
+// draws of one skin. Its per-vertex tables (the welds here, the cage's parents, strengths and
+// shares) hold the ringed draws' vertices alone, each draw's from `ring_start()`; a point's first
+// vertex is a place in the posed buffer)
 const RING_NONE: u32 = 0xffffffffu;
 
-fn ring_weld(vertex: u32) -> u32 {
-    return ring_index[2u + vertex];
+// where this draw's vertices start in the ring's per-vertex tables, `RING_NONE` when it has no ring
+// (`DrawU::loose`'s fourth word, ADR-852 amended)
+fn ring_start() -> u32 {
+    return bitcast<u32>(draw.loose.w);
+}
+
+fn ring_weld(table_slot: u32) -> u32 {
+    return ring_index[2u + table_slot];
 }
 
 // this draw's vertex `vertex`'s point in the scene's ring, `RING_NONE` when the draw has none
 fn ring_point_of(vertex: u32) -> u32 {
-    if (ring_point_count() == 0u) {
+    if (ring_point_count() == 0u || ring_start() == RING_NONE) {
         return RING_NONE;
     }
-    return ring_weld(draw.deform.y + vertex);
+    return ring_weld(ring_start() + vertex);
 }
 
 fn ring_rep(point: u32) -> u32 {
@@ -2237,10 +2244,10 @@ fn cs_relax_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
 // ADR-951: Delta Mush over the skinned surface, smoothed on its base mesh's cage. The cage follows
 // the scene ring in its two buffers (`compose_cage`): in the index, its point count, its passes,
 // where its vertices' words start (from its first), its points' neighbours as offsets and
-// neighbours, then five words a scene vertex (four parents, `RING_NONE` first for one not mushed,
-// and its strength's bits); in the data, after the ring's seven vec4 a point, each cage point at
-// rest (its smoothed rest place's mean and mean square length), two halves of four vec4 a point for
-// the frame's field, and each scene vertex's four shares.
+// neighbours, then five words a table slot (a ringed draw's vertex from its `ring_start()`: four
+// parents, `RING_NONE` first for one not mushed, and its strength's bits); in the data, after the
+// ring's seven vec4 a point, each cage point at rest (its smoothed rest place's mean and mean square
+// length), two halves of four vec4 a point for the frame's field, and each table slot's four shares.
 //
 // The field a point (all premultiplied by its weight, 1 where its own vertex gave it, 0 where none
 // did, smoothed with it): `x uᵀ` (nine), `x`, `|x|²` and the weight, `x` the vertex skinned without
@@ -2279,13 +2286,13 @@ fn mush_neighbour(slot: u32) -> u32 {
 }
 
 // scene vertex `vertex`'s parents and its strength
-fn mush_parents(vertex: u32) -> vec4<u32> {
-    let at = mush_at() + ring_index[mush_at() + 2u] + vertex * 5u;
+fn mush_parents(table_slot: u32) -> vec4<u32> {
+    let at = mush_at() + ring_index[mush_at() + 2u] + table_slot * 5u;
     return vec4<u32>(ring_index[at], ring_index[at + 1u], ring_index[at + 2u], ring_index[at + 3u]);
 }
 
-fn mush_strength(vertex: u32) -> f32 {
-    return bitcast<f32>(ring_index[mush_at() + ring_index[mush_at() + 2u] + vertex * 5u + 4u]);
+fn mush_strength(table_slot: u32) -> f32 {
+    return bitcast<f32>(ring_index[mush_at() + ring_index[mush_at() + 2u] + table_slot * 5u + 4u]);
 }
 
 fn mush_data_at() -> u32 {
@@ -2301,8 +2308,8 @@ fn mush_field_at(half: u32, point: u32, part: u32) -> u32 {
     return mush_data_at() + count + (half * count + point) * 4u + part;
 }
 
-fn mush_shares(vertex: u32) -> vec4<f32> {
-    return ring_data[mush_data_at() + 9u * mush_points() + vertex];
+fn mush_shares(table_slot: u32) -> vec4<f32> {
+    return ring_data[mush_data_at() + 9u * mush_points() + table_slot];
 }
 
 // each cage point's field cleared: a point no vertex of its own gathers into stays empty
@@ -2324,12 +2331,12 @@ fn mush_keyless(input: VertexIn, posed: Posed) -> vec3<f32> {
 // each base point's field from its own vertex (its copies at seams write the same)
 @compute @workgroup_size(64)
 fn cs_mush_gather(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= draw.deform.w || mush_points() == 0u) {
+    if (id.x >= draw.deform.w || mush_points() == 0u || ring_start() == RING_NONE) {
         return;
     }
-    let vertex = draw.deform.y + id.x;
-    let parents = mush_parents(vertex);
-    if (parents.x == RING_NONE || mush_shares(vertex).x < 0.999) {
+    let table_slot = ring_start() + id.x;
+    let parents = mush_parents(table_slot);
+    if (parents.x == RING_NONE || mush_shares(table_slot).x < 0.999) {
         return;
     }
     let input = vertex_at(id.x);
@@ -2428,16 +2435,18 @@ fn polar_turn(spread: mat3x3<f32>, start: mat3x3<f32>) -> mat3x3<f32> {
 // each vertex placed by its parents' fit, trusted as far as the fit is good
 @compute @workgroup_size(64)
 fn cs_mush_place(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= draw.deform.w || mush_points() == 0u) {
+    if (id.x >= draw.deform.w || mush_points() == 0u || ring_start() == RING_NONE) {
         return;
     }
+    // (its place in the ring's per-vertex tables, and in the posed buffer)
+    let table_slot = ring_start() + id.x;
     let vertex = draw.deform.y + id.x;
-    let parents = mush_parents(vertex);
-    let strength = mush_strength(vertex);
+    let parents = mush_parents(table_slot);
+    let strength = mush_strength(table_slot);
     if (parents.x == RING_NONE || strength <= 0.0) {
         return;
     }
-    let shares = mush_shares(vertex);
+    let shares = mush_shares(table_slot);
     let half = mush_steps() % 2u;
     var field = array<vec4<f32>, 4>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     var rest = vec4<f32>(0.0);
