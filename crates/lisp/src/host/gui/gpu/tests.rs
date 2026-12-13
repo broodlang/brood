@@ -1049,6 +1049,18 @@ fn the_mesh_shader_without_the_shadow_ranges_slot_validates() {
     validate_wgsl(SHADOW_RANGE_SRC, wgpu::naga::valid::Capabilities::default());
 }
 
+/// ADR-956: without the tenth storage buffer the soft shadows' mask leaves the colour pass, its
+/// read finds no surface, and the source still validates.
+#[test]
+fn the_mesh_shader_without_the_shadow_mask_slot_validates() {
+    assert_eq!(MESH_SRC.matches(SHADOW_MASK_BINDING).count(), 1);
+    assert_eq!(MESH_SRC.matches(SHADOW_MASK_READ).count(), 1);
+    let without = mesh_source(true, true, false, false);
+    assert!(!without.contains("var<storage, read> shadow_mask"));
+    assert!(!without.contains("shadow_mask["));
+    validate_wgsl(&without, wgpu::naga::valid::Capabilities::default());
+}
+
 /// ADR-888, ADR-947: with early depth tests, each fibre entry of `FIBRE_EARLY_ENTRIES` and each
 /// never-discarding entry of `SURE_EARLY_ENTRIES` is tagged once and the source still validates
 /// (with the capability); nothing else changes.
