@@ -3391,6 +3391,8 @@ override HAIR_TRIAL: u32 = 0u;
 // what a GPU keeps in flight at once is what its longest path needs: the fibres ran with the
 // registers of the whole uber-shader
 override FIBRE_PASS: bool = false;
+// TRIAL ONLY (not for main): 1, the colour pass's fallback shadow the hard filter
+override TRIAL_HARD_FALLBACK: u32 = 0u;
 
 // a draw's surface (`DrawU::flags.x`): a `:fibres` strand's in the fibres' own pipelines
 fn surface_kind() -> u32 {
@@ -6232,7 +6234,11 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                     visible = masked[shadowed_here];
                 }
                 if (visible < 0.0) {
-                    visible = shadow_visibility(light, world, surface_normal, arrival.to_light, turn);
+                    if (TRIAL_HARD_FALLBACK == 1u) {
+                        visible = shadow_sample(light_view(light, world), world + surface_normal * 0.002);
+                    } else {
+                        visible = shadow_visibility(light, world, surface_normal, arrival.to_light, turn);
+                    }
                 }
                 seen = visible * contact * hair_through;
             }
@@ -6370,7 +6376,11 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 let came_in = world + along_skin * (SKIN_SPREAD_MM.x * draw.skin.x * region.y);
                 // (ADR-930: by default the point's own shadow, `:skin-shadows {:lifted true}`)
                 if (!skin_shadow_lifted()) {
-                    lifted = contact * shadow_visibility(light, came_in, surface_normal, arrival.to_light, turn);
+                    if (TRIAL_HARD_FALLBACK == 1u) {
+                        lifted = contact * shadow_sample(light_view(light, came_in), came_in + surface_normal * 0.002);
+                    } else {
+                        lifted = contact * shadow_visibility(light, came_in, surface_normal, arrival.to_light, turn);
+                    }
                 }
             }
             let scattered_seen = mix(lifted, seen, smoothstep(0.0, 0.3, facing));
