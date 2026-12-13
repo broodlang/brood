@@ -1805,7 +1805,7 @@ pub(super) fn hair_trial() -> u32 {
     std::env::var("BROOD_GUI_HAIR_TRIAL")
         .ok()
         .and_then(|text| text.trim().parse::<u32>().ok())
-        .filter(|trial| *trial <= 2)
+        .filter(|trial| *trial <= 4)
         .unwrap_or(0)
 }
 

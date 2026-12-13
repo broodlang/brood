@@ -27,8 +27,8 @@
 //! its column of voxels beyond it (`body_bits`, a word a column), so a column's bits are the parity
 //! of her surface before each voxel; a voxel is inside where two axes of three say so (her mesh has
 //! openings: through the bust's cut the parity along one axis turns over). Then `levels` writes a
-//! chain of `LEVELS` coarser boxes after the header, each voxel's hair density (crossings a metre
-//! times what a hair absorbs) and her body's share of it, for a cone toward a large light
+//! chain of `LEVELS` coarser boxes after the header, each voxel's light let through the hair across
+//! one of the box's voxels (the mean of theirs) and her body's share of it, for a cone toward a large light
 //! (`body_cone_through`).
 
 /// Voxels along each side of a near woman's box: the texture's room for each box.
@@ -95,8 +95,11 @@ fn body_at(box: u32, cell: vec3<u32>) -> f32 {
     return select(0.0, 1.0, along_x + along_y + along_z >= 2u);
 }
 
-// PROTOTYPE (75): a level of the cone's chain, each voxel the mean of the box's own voxels under it
-// (the hair's crossings a metre, rgb; her body's share, a)
+// PROTOTYPE (75): a level of the cone's chain, each voxel the mean of the box's own voxels under it:
+// what the hair lets through across the block's own width, rgb (the mean over its columns down each
+// axis of e^(−crossed), not e^(−mean crossed): hair is in locks, and light goes on between them,
+// which a mean density darkens away), and the share of those columns her body meets, a (what of
+// the block her body covers as the light sees it: a solid covers more of a view than of a volume)
 @compute @workgroup_size(4, 4, 4)
 fn levels(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = SIDE >> LEVEL;
@@ -111,16 +114,35 @@ fn levels(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let span = 1u << LEVEL;
-    var sum = vec4<f32>(0.0);
-    for (var z = 0u; z < span; z = z + 1u) {
-        for (var y = 0u; y < span; y = y + 1u) {
-            for (var x = 0u; x < span; x = x + 1u) {
-                let fine = cell * span + vec3<u32>(x, y, z);
-                sum = sum + vec4<f32>(crossed_at(box, vec3<i32>(fine)), body_at(box, fine));
+    let voxel = boxes[box * 2u].w;
+    // (the hair: what passes the block across its whole width, column by column down each axis,
+    // the mean of the columns' e^(−crossed): a lock in a block is one lock across it, which the
+    // light either meets or misses, not voxels met independently one after another)
+    var through = vec3<f32>(0.0);
+    var body = 0.0;
+    for (var axis = 0u; axis < 3u; axis = axis + 1u) {
+        for (var v = 0u; v < span; v = v + 1u) {
+            for (var u = 0u; u < span; u = u + 1u) {
+                var crossed = vec3<f32>(0.0);
+                var met = 0.0;
+                for (var along = 0u; along < span; along = along + 1u) {
+                    var offset = vec3<u32>(along, u, v);
+                    if (axis == 1u) {
+                        offset = vec3<u32>(u, along, v);
+                    } else if (axis == 2u) {
+                        offset = vec3<u32>(u, v, along);
+                    }
+                    let fine = cell * span + offset;
+                    crossed = crossed + lost_at(box, vec3<i32>(fine));
+                    met = max(met, body_at(box, fine));
+                }
+                through = through + exp(-crossed * voxel);
+                body = body + met;
             }
         }
     }
-    let mean = sum / f32(span * span * span);
+    let columns = f32(span * span);
+    let mean = vec4<f32>(through / (3.0 * columns), body / (3.0 * columns));
     textureStore(sky, vec3<u32>(box * SIDE + cell.x, cell.y, level_start(LEVEL) + cell.z), mean);
 }
 
@@ -138,7 +160,13 @@ fn direction_of(way: u32) -> vec3<f32> {
 }
 
 fn crossed_at(box: u32, cell: vec3<i32>) -> vec3<f32> {
-    let index = ((box * SIDE + u32(cell.z)) * SIDE * SIDE + u32(cell.y) * SIDE + u32(cell.x)) * 3u;
+    let index = ((box * SIDE + u32(cell.z)) * SIDE * SIDE + u32(cell.y) * SIDE + u32(cell.x)) * 6u;
+    return vec3<f32>(f32(density[index]), f32(density[index + 1u]), f32(density[index + 2u])) / FIXED;
+}
+
+// (PROTOTYPE, 75) the same voxel's crossings at the hairs' whole loss, for a light's shadow
+fn lost_at(box: u32, cell: vec3<i32>) -> vec3<f32> {
+    let index = ((box * SIDE + u32(cell.z)) * SIDE * SIDE + u32(cell.y) * SIDE + u32(cell.x)) * 6u + 3u;
     return vec3<f32>(f32(density[index]), f32(density[index + 1u]), f32(density[index + 2u])) / FIXED;
 }
 
@@ -310,7 +338,7 @@ impl HairSky {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let density = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hair sky density"),
-            size: u64::from(BOXES * SIDE * SIDE * SIDE * 3 * 4),
+            size: u64::from(BOXES * SIDE * SIDE * SIDE * 6 * 4),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
