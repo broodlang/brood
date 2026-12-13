@@ -712,6 +712,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "`=0`: no timestamp queries on a scene's passes (on where the adapter has them; ADR-801: `gui/scene-gpu-times`, `[gui-scene-gpu]` under BROOD_GUI_TRACE). `=draws`: also each draw of a colour pass, printed as a `[gui-scene-gpu-draws]` line a frame (`scene:mesh:surface:triangles:us`), where the adapter can stamp inside a pass",
     ),
     f(
+        "BROOD_GUI_SHADOW_MASK",
+        HOST,
+        "ADR-957: `=off`: no soft shadows' mask, every fragment runs its own soft shadows (a before/after's measure); `=why`: each fragment painted by why the mask stood for it or not (grey never asked, white no mask for the surface, red too little agrees, magenta a step, blue narrow, green stood, cyan no depth view)",
+    ),
+    f(
         "BROOD_GUI_PIPELINE_CACHE",
         HOST,
         "`=DIR`: keep the GPU's compiled pipelines (a Vulkan pipeline cache, ADR-953) in DIR rather than `$XDG_CACHE_HOME/brood/gpu-pipelines`; `=off`: keep none, every pipeline compiled from nothing (a cold start's measure). Read and written under BROOD_GUI_TRACE's eye",
