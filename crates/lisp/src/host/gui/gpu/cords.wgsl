@@ -1,9 +1,10 @@
-// Cords solved against the posed skin (ADR-955): b3d's `cord_solved` and `bone_worlds` in f32, one
-// invocation a cord. Its words (`cords::cord_words`): the count of cords, then each cord's offset,
-// then each cord's block:
+// Cords solved against the posed skin (ADR-955): b3d's `cord_solved` and `bone_worlds` in f32. One
+// workgroup a cord: its points taken in order by its first invocation, each search for the nearest
+// skin vertex shared by all 64 (each its stride of the candidates, then halved down to one, the
+// earlier candidate winning a tie as b3d's fold keeps the first it found). Its words
+// (`cords::cord_words`): the count of cords, then each cord's offset, then each cord's block:
 //   [0] its palette's first matrix  [1] its palette's first matrix of last frame, or none (all ones)
-//   [2] points  [3] passes
-//   [4] tries  [5] pull  [6] step  [7] radius (f32 bits)
+//   [2] points  [3] passes  [4] tries  [5] pull  [6] step  [7] radius (f32 bits)
 //   [8..28) its two ends, each [sewn, v0, v1, v2, w0, w1, w2, ox, oy, oz] (vertices: indices in the
 //   posed buffer; the offset added, world space)
 //   then each joint's matrix index (points - 1), each joint's inverse bind (16 floats), each joint's
@@ -11,14 +12,27 @@
 //   4 weights), each point's near vertices ([count, MAX_NEAR indices in the posed buffer]).
 
 const MAX_POINTS: u32 = 64u;
-const MAX_NEAR: u32 = 32u;
+const MAX_NEAR: u32 = 256u;
 const POSED_STRIDE: u32 = 5u;
+const LANES: u32 = 64u;
+const NONE: u32 = 0xffffffffu;
 
 @group(0) @binding(0) var<storage, read> posed: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read_write> palette: array<mat4x4<f32>>;
 @group(0) @binding(2) var<storage, read> words: array<u32>;
 // each cord's bones as last solved, MAX_POINTS a cord (by its place among the cords)
 @group(0) @binding(3) var<storage, read_write> kept: array<mat4x4<f32>>;
+
+var<workgroup> solved: array<vec3<f32>, 64>;
+var<workgroup> begun: array<vec3<f32>, 64>;
+// the point being cleared, and whether its clearing is done
+var<workgroup> clearing: vec3<f32>;
+var<workgroup> cleared: u32;
+// each lane's nearest candidate: its distance and its place among the candidates
+var<workgroup> lane_gap: array<f32, 64>;
+var<workgroup> lane_slot: array<u32, 64>;
+// the cord's counts, made uniform for the loops round the barriers
+var<workgroup> shared_counts: vec4<u32>;
 
 fn word_float(at: u32) -> f32 {
     return bitcast<f32>(words[at]);
@@ -32,6 +46,10 @@ fn posed_normal(vertex: u32) -> vec3<f32> {
     return posed[vertex * POSED_STRIDE + 1u].xyz;
 }
 
+fn read_three(at: u32) -> vec3<f32> {
+    return vec3<f32>(word_float(at), word_float(at + 1u), word_float(at + 2u));
+}
+
 fn safe_normalize(direction: vec3<f32>) -> vec3<f32> {
     let size = length(direction);
     if size < 1.0e-12 {
@@ -40,68 +58,72 @@ fn safe_normalize(direction: vec3<f32>) -> vec3<f32> {
     return direction / size;
 }
 
-// `out-of-skin`: `point` out of the posed skin at `near_at`'s vertices: the nearest vertex's
-// half-space, `radius` off it along its normal, again while it is in, until the tries run out
-fn out_of_skin(start: vec3<f32>, near_at: u32, tries: u32, radius: f32) -> vec3<f32> {
-    var point = start;
-    let count = words[near_at];
-    if count == 0u {
-        return point;
+// the candidate at `slot` of a point's near list, then (with `second_at`) the next point's
+fn candidate(slot: u32, first_at: u32, first_count: u32, second_at: u32) -> u32 {
+    if slot < first_count {
+        return words[first_at + 1u + slot];
     }
-    for (var attempt = 0u; attempt < tries; attempt++) {
-        var nearest = words[near_at + 1u];
-        var best = distance(point, posed_place(nearest));
-        for (var slot = 1u; slot < count; slot++) {
-            let vertex = words[near_at + 1u + slot];
-            let gap = distance(point, posed_place(vertex));
-            if gap < best {
-                best = gap;
-                nearest = vertex;
-            }
-        }
-        let normal = posed_normal(nearest);
-        let depth = radius - dot(point - posed_place(nearest), normal);
-        if depth <= 1.0e-7 {
-            return point;
-        }
-        point = point + normal * depth;
-    }
-    return point;
+    return words[second_at + 1u + slot - first_count];
 }
 
-// the same, out of two points' vertices together (a span's middle: its two points' near lists)
-fn out_of_skin_two(start: vec3<f32>, first_at: u32, second_at: u32, tries: u32, radius: f32) -> vec3<f32> {
-    var point = start;
+// `out-of-skin`, shared by the workgroup: `clearing` out of the posed skin at the near vertices of
+// `first_at` (and of `second_at`, unless none), the nearest vertex's half-space, `radius` off it
+// along its normal, again while it is in, until the tries run out. Every lane calls it.
+fn clear_shared(lane: u32, first_at: u32, second_at: u32, tries: u32, radius: f32) {
     let first_count = words[first_at];
-    let second_count = words[second_at];
-    let count = first_count + second_count;
-    if count == 0u {
-        return point;
+    var count = first_count;
+    if second_at != NONE {
+        count += words[second_at];
+    }
+    if lane == 0u {
+        cleared = 0u;
     }
     for (var attempt = 0u; attempt < tries; attempt++) {
-        var nearest = 0u;
+        workgroupBarrier();
+        let point = clearing;
         var best = 3.0e38;
-        for (var slot = 0u; slot < count; slot++) {
-            var vertex: u32;
-            if slot < first_count {
-                vertex = words[first_at + 1u + slot];
-            } else {
-                vertex = words[second_at + 1u + slot - first_count];
-            }
-            let gap = distance(point, posed_place(vertex));
+        var best_slot = NONE;
+        for (var slot = lane; slot < count; slot += LANES) {
+            let gap = distance(point, posed_place(candidate(slot, first_at, first_count, second_at)));
             if gap < best {
                 best = gap;
-                nearest = vertex;
+                best_slot = slot;
             }
         }
-        let normal = posed_normal(nearest);
-        let depth = radius - dot(point - posed_place(nearest), normal);
-        if depth <= 1.0e-7 {
-            return point;
+        lane_gap[lane] = best;
+        lane_slot[lane] = best_slot;
+        for (var half = LANES / 2u; half > 0u; half = half / 2u) {
+            workgroupBarrier();
+            if lane < half {
+                let other_gap = lane_gap[lane + half];
+                let other_slot = lane_slot[lane + half];
+                if other_gap < lane_gap[lane] || (other_gap == lane_gap[lane] && other_slot < lane_slot[lane]) {
+                    lane_gap[lane] = other_gap;
+                    lane_slot[lane] = other_slot;
+                }
+            }
         }
-        point = point + normal * depth;
+        workgroupBarrier();
+        if lane == 0u {
+            let slot = lane_slot[0];
+            if slot == NONE {
+                cleared = 1u;
+            } else {
+                let vertex = candidate(slot, first_at, first_count, second_at);
+                let normal = posed_normal(vertex);
+                let depth = radius - dot(point - posed_place(vertex), normal);
+                if depth <= 1.0e-7 {
+                    cleared = 1u;
+                } else {
+                    clearing = point + normal * depth;
+                }
+            }
+        }
+        if workgroupUniformLoad(&cleared) == 1u {
+            break;
+        }
     }
-    return point;
+    workgroupBarrier();
 }
 
 fn axis_angle(axis: vec3<f32>, angle: f32) -> vec4<f32> {
@@ -161,21 +183,21 @@ fn read_matrix(at: u32) -> mat4x4<f32> {
     );
 }
 
-fn read_three(at: u32) -> vec3<f32> {
-    return vec3<f32>(word_float(at), word_float(at + 1u), word_float(at + 2u));
-}
-
-@compute @workgroup_size(1)
-fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>) {
+@compute @workgroup_size(64)
+fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let cord = group.x;
     if cord >= words[0] {
         return;
     }
     let base = words[1u + cord];
+    if lane == 0u {
+        shared_counts = vec4<u32>(min(words[base + 2u], MAX_POINTS), words[base + 3u], words[base + 4u], 0u);
+    }
+    let counts = workgroupUniformLoad(&shared_counts);
+    let points = counts.x;
+    let passes = counts.y;
+    let tries = counts.z;
     let palette_start = words[base];
-    let points = min(words[base + 2u], MAX_POINTS);
-    let passes = words[base + 3u];
-    let tries = words[base + 4u];
     let pull = word_float(base + 5u);
     let step_limit = word_float(base + 6u);
     let radius = word_float(base + 7u);
@@ -188,72 +210,90 @@ fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>) {
     let near_at = skins_at + points * 8u;
     let near_stride = 1u + MAX_NEAR;
     let last = points - 1u;
-    // (its bones of last frame put back over last frame's palette, for the motion vectors)
-    let previous_start = words[base + 1u];
-    if previous_start != 0xffffffffu {
-        for (var k = 0u; k < bones; k++) {
-            palette[previous_start + words[joints_at + k]] = kept[cord * MAX_POINTS + k];
-        }
-    }
 
-    // where each point starts: its rest carried by its skin through the carrier palette
-    var begun: array<vec3<f32>, 64>;
-    for (var k = 0u; k < points; k++) {
-        let rest = vec4<f32>(read_three(rest_at + k * 3u), 1.0);
-        var sum = vec3<f32>(0.0);
-        for (var slot = 0u; slot < 4u; slot++) {
-            let weight = word_float(skins_at + k * 8u + 4u + slot);
-            if weight != 0.0 {
-                sum += (palette[words[skins_at + k * 8u + slot]] * rest).xyz * weight;
+    // (its bones of last frame put back over last frame's palette, for the motion vectors; and where
+    // each point starts: its rest carried by its skin, its ends where they are sewn, as drawn)
+    if lane == 0u {
+        let previous_start = words[base + 1u];
+        if previous_start != NONE {
+            for (var k = 0u; k < bones; k++) {
+                palette[previous_start + words[joints_at + k]] = kept[cord * MAX_POINTS + k];
             }
-        }
-        begun[k] = sum;
-    }
-    // (its ends where they are sewn, as drawn)
-    for (var side_index = 0u; side_index < 2u; side_index++) {
-        let at = base + 8u + side_index * 10u;
-        if words[at] != 0u {
-            let place = posed_place(words[at + 1u]) * word_float(at + 4u)
-                + posed_place(words[at + 2u]) * word_float(at + 5u)
-                + posed_place(words[at + 3u]) * word_float(at + 6u)
-                + read_three(at + 7u);
-            if side_index == 0u {
-                begun[0] = place;
-            } else {
-                begun[last] = place;
-            }
-        }
-    }
-    var solved = begun;
-    for (var pass_index = 0u; pass_index < passes; pass_index++) {
-        solved[0] = begun[0];
-        solved[last] = begun[last];
-        for (var k = 1u; k < last; k++) {
-            let point = solved[k];
-            let toward = (solved[k - 1u] + solved[k + 1u]) * 0.5 - point;
-            let gap = length(toward);
-            if gap < 1.0e-9 {
-                continue;
-            }
-            let moved = min(pull * gap, step_limit);
-            solved[k] = point + toward * (moved / gap);
         }
         for (var k = 0u; k < points; k++) {
-            solved[k] = out_of_skin(solved[k], near_at + k * near_stride, tries, radius);
+            let rest = vec4<f32>(read_three(rest_at + k * 3u), 1.0);
+            var sum = vec3<f32>(0.0);
+            for (var slot = 0u; slot < 4u; slot++) {
+                let weight = word_float(skins_at + k * 8u + 4u + slot);
+                if weight != 0.0 {
+                    sum += (palette[words[skins_at + k * 8u + slot]] * rest).xyz * weight;
+                }
+            }
+            begun[k] = sum;
+        }
+        for (var side_index = 0u; side_index < 2u; side_index++) {
+            let at = base + 8u + side_index * 10u;
+            if words[at] != 0u {
+                let place = posed_place(words[at + 1u]) * word_float(at + 4u)
+                    + posed_place(words[at + 2u]) * word_float(at + 5u)
+                    + posed_place(words[at + 3u]) * word_float(at + 6u)
+                    + read_three(at + 7u);
+                if side_index == 0u {
+                    begun[0] = place;
+                } else {
+                    begun[last] = place;
+                }
+            }
+        }
+        for (var k = 0u; k < points; k++) {
+            solved[k] = begun[k];
+        }
+    }
+    workgroupBarrier();
+    for (var pass_index = 0u; pass_index < passes; pass_index++) {
+        if lane == 0u {
+            solved[0] = begun[0];
+            solved[last] = begun[last];
+            for (var k = 1u; k < last; k++) {
+                let point = solved[k];
+                let toward = (solved[k - 1u] + solved[k + 1u]) * 0.5 - point;
+                let gap = length(toward);
+                if gap >= 1.0e-9 {
+                    let moved = min(pull * gap, step_limit);
+                    solved[k] = point + toward * (moved / gap);
+                }
+            }
+        }
+        for (var k = 0u; k < points; k++) {
+            if lane == 0u {
+                clearing = solved[k];
+            }
+            clear_shared(lane, near_at + k * near_stride, NONE, tries, radius);
+            if lane == 0u {
+                solved[k] = clearing;
+            }
         }
         // (and each span's middle but the two at its ends, both its points moved by what clears it)
-        if last >= 2u {
-            for (var k = 1u; k < last - 1u; k++) {
-                let middle = (solved[k] + solved[k + 1u]) * 0.5;
-                let moved = out_of_skin_two(middle, near_at + k * near_stride, near_at + (k + 1u) * near_stride, tries, radius) - middle;
+        for (var k = 1u; k + 2u <= last; k++) {
+            var middle = vec3<f32>(0.0);
+            if lane == 0u {
+                middle = (solved[k] + solved[k + 1u]) * 0.5;
+                clearing = middle;
+            }
+            clear_shared(lane, near_at + k * near_stride, near_at + (k + 1u) * near_stride, tries, radius);
+            if lane == 0u {
+                let moved = clearing - middle;
                 solved[k] += moved;
                 solved[k + 1u] += moved;
             }
         }
+        workgroupBarrier();
     }
     // each bone's world, turned from its rest direction to its segment's and stretched along +Y,
-    // times its inverse bind, into the palette
-    for (var k = 0u; k < bones; k++) {
+    // times its inverse bind, into the palette (a lane a bone)
+    workgroupBarrier();
+    let k = lane;
+    if k < bones {
         let now = solved[k + 1u] - solved[k];
         let was = read_three(rest_at + (k + 1u) * 3u) - read_three(rest_at + k * 3u);
         var heading = safe_normalize(was);
