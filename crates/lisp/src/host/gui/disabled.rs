@@ -181,7 +181,7 @@ pub fn posed(
     _id: u64,
     _scene: super::mesh::Scene,
     _draws: Vec<usize>,
-) -> Result<Vec<super::scene_posed::PosedSample>, String> {
+) -> Result<super::scene_posed::Posed, String> {
     Err(NOT_COMPILED.into())
 }
 /// No backend, so no window is ever open.

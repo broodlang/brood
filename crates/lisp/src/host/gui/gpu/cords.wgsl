@@ -1,7 +1,8 @@
 // Cords solved against the posed skin (ADR-955): b3d's `cord_solved` and `bone_worlds` in f32, one
 // invocation a cord. Its words (`cords::cord_words`): the count of cords, then each cord's offset,
 // then each cord's block:
-//   [0] its palette's first matrix  [1] its carrier palette's first matrix  [2] points  [3] passes
+//   [0] its palette's first matrix  [1] its palette's first matrix of last frame, or none (all ones)
+//   [2] points  [3] passes
 //   [4] tries  [5] pull  [6] step  [7] radius (f32 bits)
 //   [8..28) its two ends, each [sewn, v0, v1, v2, w0, w1, w2, ox, oy, oz] (vertices: indices in the
 //   posed buffer; the offset added, world space)
@@ -16,6 +17,8 @@ const POSED_STRIDE: u32 = 5u;
 @group(0) @binding(0) var<storage, read> posed: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read_write> palette: array<mat4x4<f32>>;
 @group(0) @binding(2) var<storage, read> words: array<u32>;
+// each cord's bones as last solved, MAX_POINTS a cord (by its place among the cords)
+@group(0) @binding(3) var<storage, read_write> kept: array<mat4x4<f32>>;
 
 fn word_float(at: u32) -> f32 {
     return bitcast<f32>(words[at]);
@@ -185,6 +188,13 @@ fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>) {
     let near_at = skins_at + points * 8u;
     let near_stride = 1u + MAX_NEAR;
     let last = points - 1u;
+    // (its bones of last frame put back over last frame's palette, for the motion vectors)
+    let previous_start = words[base + 1u];
+    if previous_start != 0xffffffffu {
+        for (var k = 0u; k < bones; k++) {
+            palette[previous_start + words[joints_at + k]] = kept[cord * MAX_POINTS + k];
+        }
+    }
 
     // where each point starts: its rest carried by its skin through the carrier palette
     var begun: array<vec3<f32>, 64>;
@@ -262,6 +272,8 @@ fn cs_cord_solve(@builtin(workgroup_id) group: vec3<u32>) {
             quat_multiply(turn, rest_rotation),
             vec3<f32>(1.0, length(now) / max(length(was), 1.0e-9), 1.0),
         );
-        palette[palette_start + words[joints_at + k]] = world * read_matrix(inverse_at + k * 16u);
+        let bone = world * read_matrix(inverse_at + k * 16u);
+        palette[palette_start + words[joints_at + k]] = bone;
+        kept[cord * MAX_POINTS + k] = bone;
     }
 }

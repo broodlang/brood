@@ -31,7 +31,12 @@ impl CordPipelines {
         };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cords"),
-            entries: &[storage(0, true), storage(1, false), storage(2, true)],
+            entries: &[
+                storage(0, true),
+                storage(1, false),
+                storage(2, true),
+                storage(3, false),
+            ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cords"),
@@ -54,15 +59,20 @@ impl CordPipelines {
 /// palette's first matrix among the frame's (`palette_starts`) and each draw's range of the posed
 /// buffer (`ranges`, by its index in `:draws`; None where it is not pressed): the cords whose skin
 /// and sewn ends are posed, the rest left out and named once. None when no cord is solved. The
-/// palettes the solve writes come back with it, for the draws posed again after it.
+/// palettes the solve writes come back with it, for the draws posed again after it, and the cords
+/// solved (each one's palette and joints: `same_cords`). With `previous` (where each palette of last
+/// frame lies, when those were these cords'), each cord first puts its bones of last frame back
+/// over them.
 pub(super) fn cord_words(
     scene: &Scene,
     palette_starts: &[u32],
     ranges: &[Option<(u32, u32)>],
-) -> Option<(Vec<u32>, Vec<usize>)> {
+    previous: Option<&[u32]>,
+) -> Option<(Vec<u32>, Vec<usize>, Vec<(usize, Vec<u32>)>)> {
     let float = f32::to_bits;
     let mut blocks: Vec<Vec<u32>> = Vec::new();
     let mut written = Vec::new();
+    let mut signature = Vec::new();
     for (index, cord) in scene.cords.iter().enumerate() {
         let skipped = |why: String| {
             static SAID: std::sync::Once = std::sync::Once::new();
@@ -84,9 +94,12 @@ pub(super) fn cord_words(
             skipped(format!("its skin, draw {}, is not pressed", cord.skin));
             continue;
         };
+        let previous_start = previous
+            .and_then(|starts| starts.get(cord.palette).copied())
+            .unwrap_or(NONE);
         let mut block = vec![
             palette_start,
-            carrier_start,
+            previous_start,
             points as u32,
             cord.passes,
             cord.tries,
@@ -142,6 +155,7 @@ pub(super) fn cord_words(
         if !written.contains(&cord.palette) {
             written.push(cord.palette);
         }
+        signature.push((cord.palette, cord.joints.clone()));
         blocks.push(block);
     }
     if blocks.is_empty() {
@@ -156,5 +170,18 @@ pub(super) fn cord_words(
     for block in blocks {
         words.extend(block);
     }
-    Some((words, written))
+    Some((words, written, signature))
+}
+
+/// No palette of last frame to put a cord's bones back over (`cord_words`' header word 1).
+const NONE: u32 = u32::MAX;
+
+/// Whether `kept` (the cords last solved, each one's palette and joints) are `scene`'s cords:
+/// only then are their bones of last frame put back.
+pub(super) fn same_cords(kept: &[(usize, Vec<u32>)], scene: &Scene) -> bool {
+    kept.len() == scene.cords.len()
+        && kept
+            .iter()
+            .zip(&scene.cords)
+            .all(|((palette, joints), cord)| *palette == cord.palette && *joints == cord.joints)
 }

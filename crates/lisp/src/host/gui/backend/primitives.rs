@@ -70,7 +70,7 @@ pub fn posed(
     id: u64,
     scene: super::super::mesh::Scene,
     draws: Vec<usize>,
-) -> Result<Vec<super::super::scene_posed::PosedSample>, String> {
+) -> Result<super::super::scene_posed::Posed, String> {
     if !lock(windows()).contains_key(&id) {
         return Err("gui window not open".into());
     }

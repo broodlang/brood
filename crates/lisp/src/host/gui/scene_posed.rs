@@ -18,6 +18,14 @@ pub struct PosedSample {
     pub normals: Vec<f32>,
 }
 
+/// What `gui/posed` answers for a stated scene (ADR-954): the draws asked for, posed, and every
+/// palette of the scene as its frame left it (its cords' bones written, ADR-955), 16 floats a joint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Posed {
+    pub draws: Vec<PosedSample>,
+    pub palettes: Vec<Vec<f32>>,
+}
+
 static REQUEST: Mutex<Option<usize>> = Mutex::new(None);
 static LATEST: Mutex<Option<PosedSample>> = Mutex::new(None);
 

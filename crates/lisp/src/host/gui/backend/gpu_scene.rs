@@ -3839,7 +3839,7 @@ fn a_carried_garment_keeps_its_offset_over_the_pressed_skin_on_the_gpu() {
         match (&stated, &again) {
             (Ok(stated), Ok(again)) if stated == again => {
                 for (draw, frame) in frame_samples.iter().enumerate() {
-                    match (frame, stated.get(draw)) {
+                    match (frame, stated.draws.get(draw)) {
                         (Some(frame), Some(posed)) if frame == posed => {}
                         (Some(frame), Some(posed)) => {
                             let worst = frame
@@ -3863,8 +3863,8 @@ fn a_carried_garment_keeps_its_offset_over_the_pressed_skin_on_the_gpu() {
             other => failures.push(format!(
                 "{name}: gui/posed did not answer the same twice: {:?}",
                 (
-                    other.0.as_ref().map(Vec::len),
-                    other.1.as_ref().map(Vec::len)
+                    other.0.as_ref().map(|posed| posed.draws.len()),
+                    other.1.as_ref().map(|posed| posed.draws.len())
                 )
             )),
         }
@@ -12043,6 +12043,34 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
                 sample.positions.chunks(3).take(bones).collect::<Vec<_>>(),
                 &expected[..bones]
             ));
+        }
+        // (and gui/posed's palettes, ADR-954: the cord's bones as solved, each carrying its joint's
+        // rest head to its point)
+        match gpu.posed(&scene, &[1]) {
+            Ok(posed) => {
+                let palette = &posed.palettes[1];
+                let worst = (0..bones)
+                    .map(|k| {
+                        let matrix = &palette[k * 16..k * 16 + 16];
+                        let head = rest[k];
+                        (0..3)
+                            .map(|axis| {
+                                let carried = matrix[axis] * head[0]
+                                    + matrix[4 + axis] * head[1]
+                                    + matrix[8 + axis] * head[2]
+                                    + matrix[12 + axis];
+                                (carried - expected[k][axis]).abs()
+                            })
+                            .fold(0.0f32, f32::max)
+                    })
+                    .fold(0.0f32, f32::max);
+                if worst > 1.0e-5 {
+                    failures.push(format!(
+                        "{name}: gui/posed's cord bones carry their heads {worst} m from b3d's solve"
+                    ));
+                }
+            }
+            Err(why) => failures.push(format!("{name}: gui/posed refused: {why}")),
         }
         // (cleared out of the slab: every point the cord's radius in front of it)
         if (expected[4][2] - (0.5 - radius)).abs() > 1.0e-4 {

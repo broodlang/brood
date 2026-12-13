@@ -125,6 +125,16 @@ const PREMULTIPLIED_OVER: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
+/// The last frame's first scene as `gui/posed` copies it (ADR-954): its posed buffer and where each
+/// of its draws lies in it (None where not pressed), and the palette buffer and where each of its
+/// palettes lies in it (first matrix, matrices), after its contact pass and cords (ADR-955).
+pub(super) struct LastPosed {
+    pub(super) posed: wgpu::Buffer,
+    pub(super) ranges: Vec<Option<(u32, u32)>>,
+    pub(super) palette: wgpu::Buffer,
+    pub(super) palettes: Vec<(u32, u32)>,
+}
+
 /// A mesh on the device.
 pub(super) struct GpuMesh {
     vertices: wgpu::Buffer,
@@ -1387,6 +1397,11 @@ pub(super) struct MeshGpu {
     contact_relax_pipelines: [wgpu::ComputePipeline; 5],
     /// The cords' solve (ADR-955).
     cord_pipelines: super::cords::CordPipelines,
+    /// Each scene's cords' bones as last solved (ADR-955), `MAX_CORD_POINTS` matrices a cord, and
+    /// which cords they were (each one's palette and joints): put back over last frame's palettes
+    /// as the CPU gave them, so the motion vectors (ADR-884) read a tube's place then from the bones
+    /// it was drawn with.
+    cord_kept: Vec<Option<(wgpu::Buffer, Vec<(usize, Vec<u32>)>)>>,
     /// The press smoothed so it cannot fold her skin (ADR-844): gather, out, back, scatter.
     contact_press_pipelines: [wgpu::ComputePipeline; 4],
     /// the press ring along the skin (ADR-849): spread out, back, mark, lift
@@ -1482,7 +1497,7 @@ pub(super) struct MeshGpu {
     /// The last frame's first scene's posed buffer and where each of its draws lies in it (by its
     /// index in `:draws`; None where not pressed), after its contact passes: what `gui/posed`
     /// copies once that frame is submitted (ADR-954).
-    pub(super) last_posed: Option<(wgpu::Buffer, Vec<Option<(u32, u32)>>)>,
+    pub(super) last_posed: Option<LastPosed>,
     /// A pressed draw's displacement at listed vertices read back (ADR-847).
     pub(super) displacement_reader: super::displacement_reader::DisplacementReader,
     /// the watched draws' listed vertices at their drawn places (ADR-848)
@@ -3021,6 +3036,7 @@ impl MeshGpu {
             carry_refused: false,
             contact_relax_pipelines,
             cord_pipelines: super::cords::CordPipelines::new(device),
+            cord_kept: Vec::new(),
             contact_press_pipelines,
             skin_ring_pipelines,
             contact_mush_pipelines,
@@ -3122,7 +3138,12 @@ impl MeshGpu {
             scene_capacity: SCENE_BYTES,
             draw_buffer: buffer(device, "mesh draws", DRAW_BYTES * 16, uniforms),
             draw_capacity: DRAW_BYTES * 16,
-            palette_buffer: buffer(device, "mesh palettes", 64 * 256, storage_usage),
+            palette_buffer: buffer(
+                device,
+                "mesh palettes",
+                64 * 256,
+                storage_usage | wgpu::BufferUsages::COPY_SRC,
+            ),
             palette_capacity: 64 * 256,
             morph_offset_buffer: buffer(device, "mesh morph offsets", 32 * 256, storage_usage),
             morph_offset_capacity: 32 * 256,
@@ -3818,6 +3839,8 @@ impl MeshGpu {
         // each scene's draws' ranges of its posed buffer (by index in `:draws`; None where not
         // pressed), for its cords (ADR-955)
         let mut scenes_posed_ranges: Vec<Vec<Option<(u32, u32)>>> = Vec::new();
+        // and where each scene's palettes of last frame lie, when they are laid (`:temporal`)
+        let mut scenes_previous_palettes: Vec<Option<Vec<u32>>> = Vec::new();
         let mut shadow_inputs: Vec<Option<ShadowInputs>> = Vec::new();
         // the draw a probe asked to read back (ADR-841), and where its posed vertices lie this frame
         let posed_asked =
@@ -3973,6 +3996,14 @@ impl MeshGpu {
             if let Some(drawn) = last {
                 palette_floats.extend_from_slice(&drawn.palette_floats);
             }
+            // (where last frame's palettes now lie, when they were laid: its cords' bones are put
+            // back over them, ADR-955)
+            scenes_previous_palettes.push(last.map(|_| {
+                palette_starts
+                    .iter()
+                    .map(|start| previous_palette_base + (start - scene_palette_base))
+                    .collect::<Vec<u32>>()
+            }));
             let previous_morph_base = last
                 .filter(|drawn| {
                     !drawn.morph_offsets.is_empty()
@@ -4496,7 +4527,8 @@ impl MeshGpu {
             &mut self.palette_capacity,
             palette_bytes.len().max(64) as u64,
             "mesh palettes",
-            wgpu::BufferUsages::STORAGE,
+            // (read back by `gui/posed`, its cords' bones written, ADR-954)
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         grow(
             device,
@@ -5607,7 +5639,7 @@ impl MeshGpu {
                 // (then its cords solved against the posed skin, their bones written into their
                 // palettes, ADR-955; and a pressed draw on a palette a cord writes posed again, its
                 // own vertex steps only, so what a cord carries follows it)
-                if let Some((words, written)) = super::cords::cord_words(
+                if let Some((words, written, signature)) = super::cords::cord_words(
                     scene,
                     scenes_palette_starts
                         .get(index)
@@ -5615,8 +5647,41 @@ impl MeshGpu {
                     scenes_posed_ranges
                         .get(index)
                         .map_or(&[][..], Vec::as_slice),
+                    // (last frame's bones put back only over last frame's palettes, and only when
+                    // they were these cords')
+                    scenes_previous_palettes
+                        .get(index)
+                        .cloned()
+                        .flatten()
+                        .filter(|_| {
+                            self.cord_kept
+                                .get(index)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|(_, kept)| super::cords::same_cords(kept, scene))
+                        })
+                        .as_deref(),
                 ) {
                     let cord_count = words[0];
+                    let kept_size = (crate::host::gui::mesh::MAX_CORDS
+                        * crate::host::gui::mesh::MAX_CORD_POINTS
+                        * 64) as u64;
+                    if self.cord_kept.len() <= index {
+                        self.cord_kept.resize_with(index + 1, || None);
+                    }
+                    if self.cord_kept[index].is_none() {
+                        self.cord_kept[index] = Some((
+                            device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("cords kept"),
+                                size: kept_size,
+                                usage: wgpu::BufferUsages::STORAGE,
+                                mapped_at_creation: false,
+                            }),
+                            Vec::new(),
+                        ));
+                    }
+                    let (kept_buffer, kept_signature) =
+                        self.cord_kept[index].as_mut().expect("made above");
+                    *kept_signature = signature;
                     let words_buffer = wgpu::util::DeviceExt::create_buffer_init(
                         device,
                         &wgpu::util::BufferInitDescriptor {
@@ -5640,6 +5705,10 @@ impl MeshGpu {
                             wgpu::BindGroupEntry {
                                 binding: 2,
                                 resource: words_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: kept_buffer.as_entire_binding(),
                             },
                         ],
                     });
@@ -5692,7 +5761,17 @@ impl MeshGpu {
                 self.push_outs.copy(encoder, &contacts.depths);
                 // (the first scene's posed buffer kept, for `gui/posed` to copy, ADR-954)
                 if index == 0 {
-                    self.last_posed = Some((contacts.posed.clone(), first_posed_ranges.clone()));
+                    self.last_posed = Some(LastPosed {
+                        posed: contacts.posed.clone(),
+                        ranges: first_posed_ranges.clone(),
+                        palette: self.palette_buffer.clone(),
+                        palettes: scene
+                            .palettes
+                            .iter()
+                            .zip(scenes_palette_starts.first().map_or(&[][..], Vec::as_slice))
+                            .map(|(palette, &start)| (start, (palette.len() / 16) as u32))
+                            .collect(),
+                    });
                 }
                 // (and the posed vertices a probe asked for, the first scene's, ADR-841)
                 if index == 0

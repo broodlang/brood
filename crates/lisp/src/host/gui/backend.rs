@@ -407,7 +407,7 @@ enum UserEvent {
         id: u64,
         scene: Box<super::mesh::Scene>,
         draws: Vec<usize>,
-        reply: Sender<Result<Vec<super::scene_posed::PosedSample>, String>>,
+        reply: Sender<Result<super::scene_posed::Posed, String>>,
     },
 }
 

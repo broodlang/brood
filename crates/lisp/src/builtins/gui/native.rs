@@ -5945,7 +5945,7 @@ pub(in crate::builtins) fn gui_posed(args: &[Value], _: EnvId, heap: &mut Heap) 
             "{who}: draws is a vector of draw indices in the scene's :draws, 0 or more"
         ))
     })?;
-    let samples = crate::host::gui::posed(window, std::sync::Arc::unwrap_or_clone(scene), draws)
+    let posed = crate::host::gui::posed(window, std::sync::Arc::unwrap_or_clone(scene), draws)
         .map_err(LispError::runtime)?;
     let bytes_of = |floats: &[f32]| -> Vec<u8> {
         floats
@@ -5953,7 +5953,8 @@ pub(in crate::builtins) fn gui_posed(args: &[Value], _: EnvId, heap: &mut Heap) 
             .flat_map(|value| value.to_le_bytes())
             .collect()
     };
-    let answers = samples
+    let answers = posed
+        .draws
         .into_iter()
         .map(|sample| {
             let positions =
@@ -5966,7 +5967,17 @@ pub(in crate::builtins) fn gui_posed(args: &[Value], _: EnvId, heap: &mut Heap) 
             ])
         })
         .collect();
-    Ok(heap.alloc_vector(answers))
+    let draws_value = heap.alloc_vector(answers);
+    let palettes: Vec<Value> = posed
+        .palettes
+        .iter()
+        .map(|palette| crate::builtins::bytes::bytes_to_value(bytes_of(palette), heap))
+        .collect();
+    let palettes_value = heap.alloc_vector(palettes);
+    Ok(heap.map_from_pairs(vec![
+        (value::kw("draws"), draws_value),
+        (value::kw("palettes"), palettes_value),
+    ]))
 }
 
 /// `(%gui-mesh-influences)` — how many skin influences a vertex gui/mesh takes (ADR-845).
