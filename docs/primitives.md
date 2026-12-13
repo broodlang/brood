@@ -367,7 +367,6 @@ literal — no constructor call.
 |  | `%ed25519-verify` | 3 | true when signature-bytes (64 bytes) is a valid ed25519 signature of message-bytes under the 32-byte public-bytes key, else false. Never errors — a malformed or bad signature is simply false. |
 | **Git / archives** (`%`-internal; the package manager's substrate, ADR-037) | `%git-resolve-ref` | 2 | Resolve git `ref` (tag/branch/commit) at remote `url` to a commit hash (via `git ls-remote`), or nil if not found. The package manager's ref-pinning mechanism (ADR-037). |
 |  | `%git-clone` | 4 | Shallow-clone `url` into `dest` and check out the exact `commit` (detached); `ref` is the fetch fallback. Returns :ok or throws. The package manager's fetch mechanism (ADR-037). |
-|  | `%git-changed-files` | 1 | Absolute paths of files NOT committed-clean under `dir` (modified, staged, or untracked — the union `git status --porcelain` reports). Returns a list of strings (nil when the tree is clean — an empty list is nil), or the keyword :not-a-repo when `dir` is not inside a git work tree. |
 |  | `%untar-gz` | 3 | Extract a gzip'd tar `archive` into `dest`, stripping `strip` leading path components (package convention: 1). Shells to `tar`. Returns :ok or throws. The tarball-dep delivery mechanism (ADR-037). |
 |  | `%rm-rf` | 1 | Recursively delete `path`. Bounded to paths under `_deps/` (refuses anything else). Idempotent. The package manager's cache-eviction mechanism (ADR-037). |
 | **Coverage** (ADR-148; armed by `BROOD_COVERAGE=1`) | `%coverage-lines` | 0 | Every source line recorded as EXECUTED, as a list of [file (line …)]. Empty unless the run was started with BROOD_COVERAGE=1 (`nest test --cover-lines`). |
@@ -557,7 +556,6 @@ docstring. `crates/lisp/src/` is the root of every path.
 | `%load-journal-open` | 0 | — |
 | `%load-module-source` | 1–2 | — |
 | `%load-string` | 1–2 | — |
-| `%locals` | 0 | — |
 | `%scope` | 0 | — |
 
 ### `builtins/filesystem.rs`

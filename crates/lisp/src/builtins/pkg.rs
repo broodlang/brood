@@ -6,7 +6,7 @@
 //! external-tool tradeoff both these primitives make.
 
 use crate::core::heap::Heap;
-use crate::core::value::{self, EnvId, Value};
+use crate::core::value::{EnvId, Value};
 use crate::error::{LispError, LispResult, error_codes};
 
 use super::args::{arg, expect_int, expect_string};
@@ -42,15 +42,6 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         &["url"],
         "The tag names published by the remote at `url`, as a list of strings (via `git ls-remote --tags --refs`); nil when the remote has no tags. Backs resolving a git dep's `:version` range to the newest matching tag (ADR-209).",
         git_list_tags);
-    // Files not committed-clean under a dir (modified/staged/untracked), for a
-    // git-aware `nest format --changed` narrower scope. nil if not a git repo.
-    primitives.def(
-        "%git-changed-files",
-        Arity::exact(1),
-        Sig::new(vec![string], pair.union(nil_ty).union(kw)),
-        &["dir"],
-        "Absolute paths of files NOT committed-clean under `dir` (modified, staged, or untracked — the union `git status --porcelain` reports). Returns a list of strings (nil when the tree is clean — an empty list is nil), or the keyword :not-a-repo when `dir` is not inside a git work tree. Backs `nest format --changed`.",
-        git_changed_files);
     // Extract a gzip'd tar archive into a dir, stripping N leading path components.
     // The tarball source-delivery mechanism (ADR-037 tarball deps); shells to `tar`.
     primitives.def(
@@ -221,57 +212,6 @@ pub(super) fn git_list_tags(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
         .map(|name| heap.alloc_string(name))
         .collect();
     Ok(heap.list(tags))
-}
-
-/// `(%git-changed-files dir)` — absolute paths of files that are NOT
-/// committed-clean under `dir`: modified, staged, or untracked (`git status
-/// --porcelain`, which unions all three). Returns a **list of strings** (which
-/// is `nil` when the tree is clean — an empty Brood list is nil), or the
-/// keyword **`:not-a-repo`** when `dir` is not inside a git work tree (distinct
-/// from a clean repo's empty list). The mechanism behind `nest format
-/// --changed`; the `.blsp` filter + formatting are Brood policy
-/// (std/format.blsp).
-pub(super) fn git_changed_files(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
-    let dir = expect_string(heap, "%git-changed-files", arg(args, 0))?;
-    let not_a_repo = || Ok(Value::keyword(value::intern("not-a-repo")));
-    // `--porcelain -z` gives stable, NUL-terminated `XY <path>` records (a rename
-    // adds a second NUL-separated path; we take the destination). Run from the
-    // repo TOP so paths are root-relative and match what the caller walks.
-    // `-uall` lists each untracked FILE individually — without it git collapses a
-    // wholly-untracked directory to `?? dir/`, so brand-new files in a new
-    // directory would be reported as the directory and dropped by a `.blsp`
-    // filter (a `nest format --changed` would silently skip them).
-    // A missing/un-spawnable `git` is treated as "not a repo" too (so a box
-    // without git falls back to whole-project formatting, not a hard error) —
-    // only a non-zero *exit* on a real git means a genuine "not a work tree".
-    let top = match run_git(&["-C", &dir, "rev-parse", "--show-toplevel"], None) {
-        Ok(o) if o.status.success() => o,
-        _ => return not_a_repo(),
-    };
-    let root = String::from_utf8_lossy(&top.stdout).trim().to_string();
-    let out = match run_git(&["-C", &root, "status", "--porcelain", "-z", "-uall"], None) {
-        Ok(o) if o.status.success() => o,
-        _ => return not_a_repo(),
-    };
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut paths: Vec<Value> = Vec::new();
-    // Records are NUL-separated; each is `XY <path>` (3+ chars). A rename/copy
-    // record (`R`/`C` in X) is followed by an extra NUL-separated origin path,
-    // which we skip — the record's own path is the current (destination) name.
-    let mut it = stdout.split('\0');
-    while let Some(rec) = it.next() {
-        if rec.len() < 3 {
-            continue;
-        }
-        let (status, path) = rec.split_at(3);
-        let x = status.chars().next().unwrap_or(' ');
-        if x == 'R' || x == 'C' {
-            it.next(); // consume the origin path of a rename/copy
-        }
-        let abs = std::path::Path::new(&root).join(path);
-        paths.push(heap.alloc_string(&abs.to_string_lossy()));
-    }
-    Ok(heap.list(paths))
 }
 
 /// `(%git-clone url dest ref commit)` — populate `dest` with a shallow clone of

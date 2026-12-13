@@ -286,7 +286,7 @@ fn is_rest_marker(v: Value) -> bool {
 // impl (and no `:default`) is registered.
 //
 // Soundness (the checker's no-false-positives rule): an op fn is recognised only by
-// its EXACT def symbol, fingerprinted by an `(…/impl-for (quote [A op]) …)` in its
+// its EXACT def symbol, fingerprinted by a `(%dispatch *impls* (quote [A op]) …)` in its
 // body — so a same-named non-ability function is never mistaken for one, and a
 // cross-file op call (whose def isn't in this tree) is simply not checked. An id is
 // taken only when certain. The impl set unions this file's own `register-impl` forms
@@ -305,20 +305,14 @@ fn fn_last_body(heap: &Heap, v: Value) -> Option<Value> {
 
 /// Search `form` for an ability op's dispatch call → `(ability, op)`. `defability` emits
 /// `(%dispatch *impls* (quote [A op]) id)` (the op-key at index 2, ADR-172 §7's inline
-/// cache); the older `(impl-for (quote [A op]) id)` carried it at index 1.
+/// cache). Nothing else counts: a plain `%impl-for` lookup (`json`'s `custom`) is a
+/// question about an impl, not an op.
 fn find_op_key(heap: &Heap, form: Value) -> Option<(String, String)> {
     crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
         let items = list_items(heap, form)?;
         if let Some(&Value::Sym(h)) = items.first() {
-            let opkey_idx = if crate::symbol_is!(h, "%dispatch") {
-                Some(2)
-            } else if crate::symbol_is!(h, kw::IMPL_FOR) {
-                Some(1)
-            } else {
-                None
-            };
-            if let Some(idx) = opkey_idx
-                && let Some(Value::Vector(vid)) = items.get(idx).and_then(|&v| unquote(heap, v))
+            if crate::symbol_is!(h, "%dispatch")
+                && let Some(Value::Vector(vid)) = items.get(2).and_then(|&v| unquote(heap, v))
             {
                 let vec = heap.vector(vid);
                 if let (Some(&a), Some(&o)) = (vec.first(), vec.get(1))

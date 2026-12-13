@@ -93,13 +93,11 @@ pub const REGISTER_MULTI: &str = "%register-multi";
 pub const REGISTER_SEALED: &str = "%register-sealed";
 pub const MULTI_RESOLVE: &str = "%multi-resolve";
 pub const DERIVE_INTO: &str = "%derive-into";
-pub const IMPL_FOR: &str = "%impl-for";
-/// `(%scope)` / `(%locals)` — the debugger locals intrinsic (ADR-174 path B). The VM
-/// compiles a call to either into a map of every in-scope local `{name → value}` read
+/// `(%scope)` — the debugger locals intrinsic (ADR-174 path B). The VM
+/// compiles a call to it into a map of every in-scope local `{name → value}` read
 /// straight from the compile-time lexical-scope table; the tree-walker falls back to the
 /// same-named builtin (which reads the env-frame chain). `dev-tools` only.
 pub const SCOPE_PRIM: &str = "%scope";
-pub const LOCALS_PRIM: &str = "%locals";
 pub const ERROR_OF: &str = "error-of";
 pub const ASSERT_ERROR: &str = "assert-error";
 pub const RECEIVE: &str = "receive";

@@ -146,18 +146,9 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     );
     // The debugger's eval-in-paused-context primitives (ADR-174) — capture a
     // breakpoint's locals and evaluate expressions in that scope. `dev-tools` only.
-    #[cfg(feature = "dev-tools")]
-    primitives.def(
-        "%locals",
-        Arity::exact(0),
-        Sig::new(vec![], any),
-        &[],
-        "",
-        locals,
-    );
-    // `%scope` is the same intrinsic under a name that reads as "capture the lexical
-    // scope"; the VM compiles both to the scope map (see `compile_scope_map`), and this
-    // registration is the tree-walker fallback (env-frame read) shared with `%locals`.
+    // `%scope` captures the caller's lexical scope; the VM compiles it to the scope map
+    // (see `compile_scope_map`), and this registration is the tree-walker fallback
+    // (env-frame read).
     #[cfg(feature = "dev-tools")]
     primitives.def(
         "%scope",
@@ -693,9 +684,9 @@ fn run_forms(heap: &mut Heap, root: EnvId, forms: &[Value]) -> LispResult {
     result
 }
 
-/// `(%locals)` / `(%scope)` — the CALLER's in-scope local bindings as a `{:name → value}`
+/// `(%scope)` — the CALLER's in-scope local bindings as a `{:name → value}`
 /// map (innermost binding of each name wins; globals excluded). This is the tree-walker
-/// fallback: under the VM both spellings are a compiler intrinsic that reads the
+/// fallback: under the VM it is a compiler intrinsic that reads the
 /// lexical-scope table directly (see `compile_scope_map`), which is why a compiled arm's
 /// call never reaches here. Keyed by the name as a **keyword** to match the intrinsic and
 /// the debugger's explicit `:vals`, so a named value overrides a captured local on `merge`
