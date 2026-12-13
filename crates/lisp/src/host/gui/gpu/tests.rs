@@ -952,6 +952,17 @@ fn a_skins_soft_shadow_settings_are_one_word_of_the_uniform() {
         soft_taps = skin_shadow_taps();
     }"
     ));
+    // (amended 2026-12-13: the blocker search's two passes take at most 8 of them, as their own
+    // spiral; the filter all of them)
+    assert!(MESH_SRC.contains("const BLOCKER_SEARCH_TAPS: u32 = 8u;"));
+    assert!(MESH_SRC.contains("let search_taps = min(soft_taps, BLOCKER_SEARCH_TAPS);"));
+    assert_eq!(
+        MESH_SRC
+            .matches("disc_tap_of(index, search_taps, turn)")
+            .count(),
+        2
+    );
+    assert!(MESH_SRC.contains("let offset = disc_tap(index, turn) * radius;"));
 }
 
 // ADR-931: a kept strand point is five vec4 in the shader and as the posed buffer's room is
