@@ -4914,6 +4914,10 @@ const SHADOW_MASK_AGREEING: f32 = 0.5;
 // the depth view's texels round it lie on its outline and what is behind (its points and normals
 // there are ill-made), and the outline took the wall's or the floor's shadow
 const SHADOW_MASK_FACING: f32 = 0.25;
+// … and how squarely toward a light a surface must face for the mask to stand for its shadow: at
+// its terminator and beyond, its own shadow turns faster than the grid holds (the underside of a
+// toe curled to the floor took the lit front's), and only skin, scattering, reads it there
+const SHADOW_MASK_LIGHT_FACING: f32 = 0.1;
 
 // ADR-956: the first four shadowed lights' soft shadows at `world`, a point of a surface whose
 // own normal is `surface_normal`, from the mask's 2×2 texels round where it falls in the picture,
@@ -6202,7 +6206,8 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 }
                 // (ADR-956: from the soft shadows' mask, where it stands for this point)
                 var visible = -1.0;
-                if (shadowed_here < 4u && light_soft(light)) {
+                if (shadowed_here < 4u && light_soft(light)
+                    && dot(surface_normal, arrival.to_light) > SHADOW_MASK_LIGHT_FACING) {
                     visible = masked[shadowed_here];
                 }
                 if (visible < 0.0) {
