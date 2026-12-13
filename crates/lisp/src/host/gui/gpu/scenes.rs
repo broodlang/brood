@@ -96,7 +96,7 @@ pub(super) const DRAW_BYTES: u64 = 768;
 /// The sampled textures a fragment of the mesh pipeline reads with a skin's flush map among them
 /// (ADR-876): one over wgpu's baseline of 16, asked of the adapter where it has it
 /// (`setup::request_device`); a device without it draws no flush (`shaders::mesh_source`). And
-/// the sky through the hair's box (ADR-953), one more: 18.
+/// the sky through the hair's box (ADR-958), one more: 18.
 pub(crate) const MESH_SAMPLED_TEXTURES: u32 = 18;
 /// The sampled textures with the flush map but not the hair's sky (ADR-876).
 pub(crate) const FLUSH_SAMPLED_TEXTURES: u32 = 17;
@@ -1450,7 +1450,7 @@ pub(super) struct MeshGpu {
     /// `:ssgi`, and what `ssgi_light` reads in a scene without it: one texel.
     ssgi_pipelines: Option<super::ssgi::SsgiPipelines>,
     no_ssgi: wgpu::Buffer,
-    /// The sky through the hair (ADR-953): the box round the frame's hair, its density
+    /// The sky through the hair (ADR-958): the box round the frame's hair, its density
     /// `cs_strand_lit` lays the strands into, and the walk that makes each voxel's light of it.
     hair_sky: super::hair_sky::HairSky,
     /// The fog's light pass and integration (ADR-900), made the first frame a scene has `:fog`,
@@ -2331,7 +2331,7 @@ impl MeshGpu {
                 count: None,
             },
         ];
-        // the sky through the hair (ADR-953): a 3D texture (the stage's storage buffers are all
+        // the sky through the hair (ADR-958): a 3D texture (the stage's storage buffers are all
         // taken), read by the colour pass and by `cs_strand_lit`
         scene_entries.push(wgpu::BindGroupLayoutEntry {
             binding: 19,
@@ -2435,7 +2435,7 @@ impl MeshGpu {
                 // (its squeezed skin relaxed, ADR-822: its ring index and its rest and work)
                 compute_storage(17, true),
                 compute_storage(18, false),
-                // (the sky's density `cs_strand_lit` adds each kept point to, ADR-953)
+                // (the sky's density `cs_strand_lit` adds each kept point to, ADR-958)
                 compute_storage(19, false),
             ],
         });
@@ -3853,7 +3853,7 @@ impl MeshGpu {
         // each scene's pressed vertices, all its `:deform` draws' (ADR-805): its posed buffer's size
         let mut pressed_totals: Vec<u32> = Vec::new();
         let mut shadow_plans: Vec<ShadowPlan> = Vec::new();
-        // each scene's women's boxes for the sky through their hair (ADR-953: the first scene
+        // each scene's women's boxes for the sky through their hair (ADR-958: the first scene
         // that has hair has the frame's boxes)
         let mut hair_skies: Vec<Vec<super::hair_sky::HairBox>> = Vec::new();
         // each scene's fog grid, while it has `:fog` (ADR-900)
@@ -6528,7 +6528,7 @@ impl MeshGpu {
                     relight.out.size(),
                 );
             }
-            // the sky through the hair (ADR-953): its box set and its density cleared before
+            // the sky through the hair (ADR-958): its box set and its density cleared before
             // `cs_strand_lit` lays the strands into it, below; the first scene with hair has it
             let hair_sky_scene = hair_skies.iter().position(|boxes| !boxes.is_empty());
             let sky_hair = hair_sky_scene == Some(index);
@@ -7766,7 +7766,7 @@ fn seen_by(view_proj: &[f32; 16], bounds: Bounds, margin: f32) -> bool {
 }
 
 /// How wide a world box is on a picture of `width` × `height` pixels seen through `view_proj`:
-/// the widest extent of its corners in front of the eye, across or down (ADR-953: a far
+/// the widest extent of its corners in front of the eye, across or down (ADR-958: a far
 /// woman's hair has a smaller box). A box reaching behind the eye is as wide as the picture.
 fn pixels_across(view_proj: &[f32; 16], bounds: Bounds, width: u32, height: u32) -> f32 {
     let mut low = [f32::MAX; 2];

@@ -80,7 +80,7 @@ mod push_outs;
 // a pressed draw's posed vertices read back for a probe (ADR-841)
 mod displacement_reader;
 mod gtao;
-// the sky through the hair (ADR-953)
+// the sky through the hair (ADR-958)
 mod hair_sky;
 mod posed_reader;
 mod scenes;

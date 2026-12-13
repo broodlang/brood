@@ -1,4 +1,4 @@
-//! ADR-953: the sky through the hair. Under her hair her neck and jaw took the whole sky on the
+//! ADR-958: the sky through the hair. Under her hair her neck and jaw took the whole sky on the
 //! GPU, where the path tracer has them in the hair's shade: the screen-space occlusion walks a
 //! depth the fibres are never drawn into (they are drawn after the colour pass, ADR-813), and
 //! the hair's opacity maps (ADR-827) are a light's, one set a shadow view, 24 views a scene.
