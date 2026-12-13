@@ -5628,6 +5628,17 @@ fn fibre_loss() -> vec3<f32> {
     }
     return max(vec3<f32>(1.03) - fibre_passed(absorption), vec3<f32>(1e-4));
 }
+// ADR-952: what one hair of this draw ABSORBS of the light crossing it, per channel: all but its
+// forward and backward shares (`fibre_forward`, `fibre_backward`, which sum to one with no
+// absorption). The light a lock scatters aside or back is not lost: it diffuses on down to a strand
+// deep in the hair, as the path tracer's does
+fn fibre_absorbed_share() -> vec3<f32> {
+    var absorption = fibre_absorption(draw.color.rgb);
+    if (draw.fibre_dye.w < 0.5 && (draw.flags.y & 2048u) == 0u) {
+        absorption = melanin_fit(absorption);
+    }
+    return max(vec3<f32>(1.0) - fibre_forward(absorption) - fibre_backward(absorption), vec3<f32>(1e-4));
+}
 fn loss_grey(loss: vec3<f32>) -> f32 {
     return max(dot(loss, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
 }
@@ -6042,8 +6053,9 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     if (fibre_draw() && dot(fibre_visibility, fibre_visibility) > 0.0) {
         let crossed = max(fibre_visibility.w, 0.0);
         let open = clamp(fibre_visibility.z, 0.0, 1.0);
-        ambient_straight = open * exp(-crossed * loss_grey(fibre_loss()));
-        let depth = exp(-crossed * fibre_loss());
+        let absorbed = fibre_absorbed_share();
+        ambient_straight = open * exp(-crossed * loss_grey(absorbed));
+        let depth = exp(-crossed * absorbed);
         // (the albedo's own share of the fibres' surface reflection is its floor, 0.0218, the
         // same over every view: R at this view, up to `draw.material.y` × 2 × Fresnel, took away
         // all of a dark brown's red, 0.066, and her shade was the highlights' grey alone)
