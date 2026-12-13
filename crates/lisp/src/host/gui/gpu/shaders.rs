@@ -5642,7 +5642,9 @@ fn hair_sky_through(here: AmbientLight, world: vec3<f32>, normal: vec3<f32>) -> 
     }
     let room = f32(HAIR_SKY_SIDE);
     let width = room * f32(HAIR_SKY_BOXES);
-    let depth = room * f32(HAIR_SKY_DIRECTIONS) + 1.0;
+    // (the texture's own depth, not its ways' and header's slices counted here: what else the
+    // box comes to hold after them must not move where each way is read)
+    let depth = f32(textureDimensions(hair_sky).z);
     let inside = clamp(found.place, vec3<f32>(0.5), vec3<f32>(found.side - 0.5));
     var through = vec3<f32>(0.0);
     var open = vec3<f32>(0.0);
