@@ -3873,6 +3873,9 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
             return 0.0;
         }
     }
+    if (TRIAL_SHADOW == 4u) {
+        return shadow_sample(view_index, point);
+    }
     var radius = softness;
     if (size > 0.0 && TRIAL_SHADOW != 3u) {
         let receiver = view_distance(view, perspective, depth);
@@ -3940,6 +3943,9 @@ fn soft_shadow(view_index: u32, perspective: bool, point: vec3<f32>, size: f32, 
         let blocker = blockers / f32(found);
         radius = clamp(light_cone(size, perspective, receiver, blocker, texel), 1.0, softness);
     }
+    if (TRIAL_SHADOW == 5u) {
+        return shadow_sample(view_index, point);
+    }
     var lit = 0.0;
     for (var index = 0u; index < 32u; index = index + 1u) {
             if (index >= soft_taps) {
@@ -3986,7 +3992,7 @@ fn cascade_pick(light: Light, world: vec3<f32>) -> CascadePick {
 // (its one or two views, a cascade's own and the next it blends to, read at one call of
 // `shadow_visibility_in`: the driver inlines each call, and three of the filter's taps made the
 // colour pass's pipelines four times as slow to compile, measured as ADR-953 does)
-// TRIAL ONLY: 1 lit, 2 hard, 3 soft without the blocker search
+// TRIAL ONLY: 1 lit, 2 hard, 3 soft without the blocker search, 4 the range test then hard, 5 the range test and search then hard
 override TRIAL_SHADOW: u32 = 0u;
 fn shadow_visibility(light: Light, world: vec3<f32>, surface_normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
     if (TRIAL_SHADOW == 1u) {
