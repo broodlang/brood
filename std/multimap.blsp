@@ -145,15 +145,6 @@ If no values remain under `k`, the key is dropped.
     (mapcat (%map-pairs (/get mm :entries))
       (fn (pair) (map (reverse (second pair)) (fn (v) [(first pair) v]))))))
 
-(defn map-vals (mm:multimap f:fn -> multimap)
-  "Return a multimap where each value list has been transformed by `(f key values-list)`.
-Note the arity: `f` receives the KEY as well as the list, not the list alone.
-
-    (multimap/->map (multimap/map-vals (multimap/assoc-all (multimap/empty) :a [1 2]) (fn (k vs) (reverse vs))))   ;=> {:a (2 1)}"
-  (multimap (fold (%map-pairs (/get mm :entries))
-              {}
-              (fn (m pair) (let (k (first pair) vs (second pair)) (/assoc m k (f k vs)))))))
-
 (defn ->map (mm:multimap -> map)
   "Flatten the multimap to a plain map from key → list-of-values (insertion order)."
   (fold (%map-pairs (/get mm :entries))

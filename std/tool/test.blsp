@@ -59,7 +59,7 @@
 ;; failed assertion (the one format for humans, LLMs and editors — see
 ;; docs/tooling.md), then a one-line summary with timing and memory. It raises an
 ;; error if anything failed (non-zero exit — how `cargo test` notices). Flags are
-;; documented on `test-apply-opts` below (`:slow`/`:slowest`, `:timeout`,
+;; documented on `test-apply-opts` below (`:slowest`, `:timeout`,
 ;; `:trace`, `:filter`, `:max-failures`, `:repeat`).
 
 ;; --- registry ----------------------------------------------------------------
@@ -722,7 +722,7 @@ the test rather than hanging the run.
 (defn option? (flag opts)
   "True if the boolean flag `flag` is present anywhere in the `run-tests` option list `opts` (e.g. `:trace`).
 
-    (test/option? :trace '(:slow :trace))   ;=> true
+    (test/option? :trace '(:repeat 2 :trace))   ;=> true
     (test/option? :trace '(:timeout 5000))   ;=> false"
   (includes? opts flag))
 
@@ -1726,7 +1726,6 @@ reads the same in the human report, TAP, JSON and the eval server.
 ;;   :timeout MS      hard per-test ceiling      (mix --timeout)
 ;;   :slow-over MS    "slow test" threshold
 ;;   :slowest N       list the N slowest         (mix --slowest)
-;;   :slow            legacy alias for :slowest 5
 ;;   :trace           print each test as it starts (mix --trace)
 ;;   :filter SPEC     selection spec, see above  (mix --only/--exclude/--include, FILE:LINE)
 ;;   :max-failures N  abandon the run after N failures (mix --max-failures)
@@ -1744,11 +1743,11 @@ reads the same in the human report, TAP, JSON and the eval server.
   (def test/*filter* (option-value :filter opts nil))
   (def test/*max-failures* (option-value :max-failures opts 0)))
 
-;; How many slowest tests to list: `:slowest N`, or 5 for the legacy `:slow`
-;; flag, else nil (list none). `:slowest 0` is nil too — otherwise the reporter
-;; printed a "Slowest 0 tests:" heading with nothing under it.
+;; How many slowest tests to list: `:slowest N`, else nil (list none). `:slowest 0`
+;; is nil too — otherwise the reporter printed a "Slowest 0 tests:" heading with
+;; nothing under it.
 (defn- test-slowest-n (opts)
-  (let (n (option-value :slowest opts (if (option? :slow opts) 5 nil)))
+  (let (n (option-value :slowest opts nil))
     (if (and (not (nil? n)) (> n 0)) n nil)))
 
 ;; Run one pass thunk up to `n` times, stopping at the first failing pass. A pass
@@ -1960,9 +1959,9 @@ read the un-imaged path as evidence about the imaged one."
     (if (> failed 0) (suite-failed (str failed " test(s) failed")) :ok)))
 
 (defn run-tests (& opts)
-  "Run every registered test once (the isolated tests first, then the parallel/serial pool), print a summary, and raise if any failed. Each test has a 120s hard timeout (killed + failed if exceeded — `:timeout MS` to change). Any test over 1s is listed automatically (`:slow-over MS` to change that threshold); `:slow` also reports the slowest 5 regardless of duration.
+  "Run every registered test once (the isolated tests first, then the parallel/serial pool), print a summary, and raise if any failed. Each test has a 120s hard timeout (killed + failed if exceeded — `:timeout MS` to change). Any test over 1s is listed automatically (`:slow-over MS` to change that threshold); `:slowest N` also reports the N slowest regardless of duration.
 
-    (test/run-tests :slow :timeout 30000)   ;~> the summary printed; raises when any test failed"
+    (test/run-tests :slowest 5 :timeout 30000)   ;~> the summary printed; raises when any test failed"
   ;; Option overrides are global rebinds — the spawned driver reads them from the
   ;; shared table.
   (test-apply-opts opts)

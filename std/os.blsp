@@ -135,14 +135,6 @@ selection or no clipboard feature (ADR-553).
     (os/env \"BROOD_SURELY_UNSET_VARIABLE\")   ;=> nil"
   (%getenv name))
 
-(defn user-home (name:string -> (or string nil))
-  "The home directory of the user called `name`, from the password database (so a user
-from LDAP or another NSS source too), or nil when there is no such user — what a
-`~name/` path names ([[path/absolute]]). The current user's is `(path/home)`.
-
-    (os/user-home \"brood-surely-no-such-user\")   ;=> nil"
-  (%user-home name))
-
 (defn user-name (-> (or string nil))
   "The name of the user this process runs as: `$USER` (Unix), `%USERNAME%` (Windows), or
 `$LOGNAME` — nil when none is set (a bare service environment).

@@ -27,11 +27,6 @@
   (:use seq)
   (:use file))
 
-(defn- cache-dir ()
-  "`$XDG_CACHE_HOME/brood` (or `~/.cache/brood`), or nil when neither is set — the kernel's
-rule, so the image is written where every process's boot looks for it."
-  (%cache-dir))
-
 (defn image-path ()
   "Where this binary's stdlib image lives, or nil if there is no cache directory.
 Named by `system/stdlib-id` — a hash of what is BAKED IN, not of this executable. `system/build-id`
