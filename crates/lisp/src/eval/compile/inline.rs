@@ -1075,37 +1075,22 @@ pub(crate) fn inline_self_calls(
 
 /// How many recursion levels to splice into a self-inlined arm. Each pass inlines one more
 /// level of the recursion (removing that level's call protocol + its call-boundary boxing)
-/// at the cost of a larger arm body / frame. **Default 2** (the shipped two-stage-tiering
-/// behaviour); `BROOD_INLINE_DEPTH` overrides for A/B measurement. Read once (all processes
-/// of a runtime must agree — the inlined native is shared across them and its frame size
-/// must be deterministic). Clamped to ≥1.
+/// at the cost of a larger arm body / frame: 2, the two-stage-tiering behaviour. A constant:
+/// every process of a runtime must agree, since the inlined native is shared across them and
+/// its frame size must be deterministic.
 #[cfg(feature = "jit")]
 pub(crate) fn self_inline_depth() -> usize {
-    static D: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *D.get_or_init(|| {
-        std::env::var("BROOD_INLINE_DEPTH")
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .map(|d| d.max(1))
-            .unwrap_or(2)
-    })
+    2
 }
 
 /// Per-pass body-size ceiling for expansion *beyond the first pass*: an extra level only
 /// splices while the body so far is ≤ this, bounding the compiled-arm blow-up (a larger
 /// arm costs more i-cache + compile time — the thing that can erase the inline win). The
 /// first pass and the initial qualify-gate stay at [`SELF_INLINE_MAX_BODY`] (a large
-/// *original* body never inlines). **Default `SELF_INLINE_MAX_BODY`** (= the shipped
-/// Level-2 gate); `BROOD_INLINE_MAXBODY` overrides for A/B measurement.
+/// *original* body never inlines): `SELF_INLINE_MAX_BODY`, the Level-2 gate.
 #[cfg(feature = "jit")]
 pub(crate) fn self_inline_expand_cap() -> usize {
-    static C: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *C.get_or_init(|| {
-        std::env::var("BROOD_INLINE_MAXBODY")
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(SELF_INLINE_MAX_BODY)
-    })
+    SELF_INLINE_MAX_BODY
 }
 
 /// Build the inlined body: splice the recursion [`self_inline_depth`] levels deep. The
