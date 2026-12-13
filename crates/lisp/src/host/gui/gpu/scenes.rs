@@ -4007,9 +4007,17 @@ impl MeshGpu {
                 })
                 .collect();
             let (picture_width, picture_height) = scene.pixel_size();
-            hair_skies.push(super::hair_sky::boxes_round(&hair_draws, |bounds| {
+            let mut boxes = super::hair_sky::boxes_round(&hair_draws, |bounds| {
                 pixels_across(&scene.view_proj, bounds, picture_width, picture_height)
-            }));
+            });
+            // (for measuring only, `BROOD_HAIR_SKY_BOXES=8`: the first box walked as many times,
+            // the walk's cost for that many near women)
+            if let Some(first) = boxes.first().copied()
+                && let Some(count) = super::hair_sky::trial_boxes()
+            {
+                boxes = vec![first; count];
+            }
+            hair_skies.push(boxes);
             fog_grids.push(fog_grid);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
@@ -6556,10 +6564,11 @@ impl MeshGpu {
                     pass.set_bind_group(3, group, &[]);
                     pass.dispatch_workgroups(points.div_ceil(64), 1, 1);
                 }
-            }
-            // (each voxel's light through the hair, walked from what `cs_strand_lit` laid in)
-            if sky_hair {
-                self.hair_sky.encode(encoder);
+                // (each voxel's light through the hair, walked from what `cs_strand_lit` laid
+                // in just now: its strands are all kept ones, ADR-923)
+                if sky_hair {
+                    self.hair_sky.walk(&mut pass);
+                }
             }
             // (the background is a displayed colour: the light the finish pass shows as it)
             let clear = super::finish::background_light(scene.background, scene.tone);

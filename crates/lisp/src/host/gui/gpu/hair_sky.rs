@@ -32,7 +32,12 @@ pub(super) const BOXES: u32 = 8;
 /// The ways a voxel's light is walked (`hair_sky_direction` in `MESH_SRC`): the box's six axes,
 /// then its eight corners.
 pub(super) const DIRECTIONS: u32 = 14;
+/// `HAIR_SKY_STRIDE` in `MESH_SRC`: one kept point in this many is laid into a near woman's box,
+/// standing for as many; four times as few into a far woman's. (The shader's copy, checked.)
+#[cfg(test)]
+pub(super) const STRIDE: u32 = 4;
 /// `HAIR_SKY_FIXED` in `MESH_SRC`: the density's words count crossings a metre in these steps.
+#[cfg(test)]
 pub(super) const FIXED: f32 = 64.0;
 /// The texture's format: filterable, and written by a compute pass.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -142,8 +147,10 @@ pub(super) fn boxes_round(
         }
         women.push(merged);
     }
-    let mut widths: Vec<(f32, [[f32; 3]; 2])> =
-        women.into_iter().map(|woman| (pixels(woman), woman)).collect();
+    let mut widths: Vec<(f32, [[f32; 3]; 2])> = women
+        .into_iter()
+        .map(|woman| (pixels(woman), woman))
+        .collect();
     widths.sort_by(|first, second| second.0.total_cmp(&first.0));
     widths
         .into_iter()
@@ -154,6 +161,19 @@ pub(super) fn boxes_round(
             HairBox { low, voxel, side }
         })
         .collect()
+}
+
+/// For measuring only (`BROOD_HAIR_SKY_BOXES`, 1 … `BOXES`): how many times the first box is
+/// walked, the walk's cost for that many near women. None: as the hair is.
+pub(super) fn trial_boxes() -> Option<usize> {
+    static COUNT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| {
+        std::env::var("BROOD_HAIR_SKY_BOXES")
+            .ok()?
+            .parse::<usize>()
+            .ok()
+            .map(|count| count.clamp(1, BOXES as usize))
+    })
 }
 
 /// The box round `hair` (a world box, low and high corners) at `side` voxels a side: a cube,
@@ -360,12 +380,9 @@ impl HairSky {
         encoder.clear_buffer(&self.density, 0, None);
     }
 
-    /// Records the walk, after `cs_strand_lit` has laid the hair into the density.
-    pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("hair sky"),
-            timestamp_writes: None,
-        });
+    /// Records the walk in `pass`, after `cs_strand_lit`'s dispatches have laid the hair into
+    /// the density (in the same compute pass, timed with them: `:fibres`).
+    pub(super) fn walk(&self, pass: &mut wgpu::ComputePass) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         let groups = SIDE.div_ceil(4);
@@ -410,6 +427,7 @@ mod tests {
         assert!(mesh.contains(&format!("const HAIR_SKY_DIRECTIONS: u32 = {DIRECTIONS}u;")));
         assert!(mesh.contains(&format!("const HAIR_SKY_FIXED: f32 = {FIXED:.1};")));
         assert!(mesh.contains(&format!("const HAIR_SKY_BOXES: u32 = {BOXES}u;")));
+        assert!(mesh.contains(&format!("const HAIR_SKY_STRIDE: u32 = {STRIDE}u;")));
         assert!(HAIR_SKY_SRC.contains(&format!("const BOXES: u32 = {BOXES}u;")));
         assert!(HAIR_SKY_SRC.contains(&format!("const SIDE: u32 = {SIDE}u;")));
         assert!(HAIR_SKY_SRC.contains(&format!("const DIRECTIONS: u32 = {DIRECTIONS}u;")));

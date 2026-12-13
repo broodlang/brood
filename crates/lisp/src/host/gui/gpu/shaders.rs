@@ -1357,6 +1357,9 @@ const PUSH_OUT_COUNTER: u32 = 64u;
 // `cs_strand_lit` as it reads each kept point, cleared each frame (`hair_sky.rs`)
 @group(3) @binding(19) var<storage, read_write> hair_sky_density: array<atomic<u32>>;
 const HAIR_SKY_FIXED: f32 = 64.0;
+// one kept point in this many is laid into a near woman's box (`hair_sky::STRIDE`), four times
+// as few into a far one's
+const HAIR_SKY_STRIDE: u32 = 4u;
 
 // (`mesh::RING_WIDTH`, `RING_SPREAD`, `RING_LIFT`, `EDGE_BAND`, `EDGE_SPREAD`, `FIRM_INSET`, `FIRM_SOFTNESS`)
 const RING_WIDTH: f32 = 0.012;
@@ -1719,10 +1722,24 @@ fn hair_sky_place(world: vec3<f32>) -> HairSkyPlace {
 // times its width and π/4 (the mean of |sin| between a ray and a fibre of any way) over the
 // voxel's volume is the hairs a ray crosses a metre through the voxel; times its loss a hair per
 // channel (`fibre_loss`: what of the light crossing one does not go on toward where it was going)
-fn hair_sky_splat(at: u32, centre: vec3<f32>) {
+fn hair_sky_splat(point: u32, at: u32, centre: vec3<f32>) {
+    // (one point in `HAIR_SKY_STRIDE` of a near woman's, one in four times that of a far one's,
+    // each standing for as many: a lock is hundreds of strands, and every point of three million
+    // added to the same few voxels cost 0.6 ms a woman)
+    let near = point % HAIR_SKY_STRIDE == 0u;
+    if (!near) {
+        return;
+    }
     let found = hair_sky_place(centre);
     if (found.box < 0) {
         return;
+    }
+    var stride = f32(HAIR_SKY_STRIDE);
+    if (found.side < f32(HAIR_SKY_SIDE)) {
+        if (point % (HAIR_SKY_STRIDE * 4u) != 0u) {
+            return;
+        }
+        stride = stride * 4.0;
     }
     let cell = vec3<u32>(floor(found.place));
     let tail = posed_out[at + 4u];
@@ -1730,7 +1747,7 @@ fn hair_sky_splat(at: u32, centre: vec3<f32>) {
     let along = unpack2x16unorm(bitcast<u32>(tail.w)).x;
     let width = draw.strand.y + (draw.strand.x - draw.strand.y) * clamp(along, 0.0, 1.0);
     let crossings = span * width * 0.785398 / (found.voxel * found.voxel * found.voxel);
-    let added = crossings * fibre_absorbed_share() * HAIR_SKY_FIXED;
+    let added = crossings * stride * fibre_absorbed_share() * HAIR_SKY_FIXED;
     let index = ((u32(found.box) * HAIR_SKY_SIDE + cell.z) * HAIR_SKY_SIDE * HAIR_SKY_SIDE + cell.y * HAIR_SKY_SIDE + cell.x) * 3u;
     atomicAdd(&hair_sky_density[index], u32(round(added.r)));
     atomicAdd(&hair_sky_density[index + 1u], u32(round(added.g)));
@@ -1747,7 +1764,7 @@ fn cs_strand_lit(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = kept_strand_at(vertex);
     strand_curve_tangent(at);
     let centre = posed_out[at].xyz;
-    hair_sky_splat(at, centre);
+    hair_sky_splat(id.x, at, centre);
     let count = u32(scene.params.y);
     var shadowed = 0u;
     for (var slot = 0u; slot < count && shadowed < KEPT_STRAND_LIT; slot = slot + 1u) {
