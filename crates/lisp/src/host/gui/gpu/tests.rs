@@ -1049,7 +1049,7 @@ fn the_mesh_shader_without_the_shadow_ranges_slot_validates() {
     validate_wgsl(SHADOW_RANGE_SRC, wgpu::naga::valid::Capabilities::default());
 }
 
-/// ADR-956: without the tenth storage buffer the soft shadows' mask leaves the colour pass, its
+/// ADR-957: without the tenth storage buffer the soft shadows' mask leaves the colour pass, its
 /// read finds no surface, and the source still validates.
 #[test]
 fn the_mesh_shader_without_the_shadow_mask_slot_validates() {

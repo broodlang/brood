@@ -1,4 +1,4 @@
-//! ADR-956: a scene's soft shadows from a screen-space visibility mask. The colour pass ran each
+//! ADR-957: a scene's soft shadows from a screen-space visibility mask. The colour pass ran each
 //! soft shadow (the range test, the blocker search, the filter: `soft_shadow` in `MESH_SRC`) at
 //! every fragment of every draw a shadowed light reaches, a fixed cost each time in a shader too
 //! large to hide it: in the room 2.2 ms of its 8.0. A compute pass of the mesh shader's own module

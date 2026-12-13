@@ -18,7 +18,7 @@ pub(super) const TIMED_SCENES: usize = 4;
 /// and two round the motion blur's (ADR-903) and two round the auto exposure's (ADR-905), a scene;
 /// and two round its kept strands' light (ADR-926, counted with the fibres), a scene; and two a
 /// frame round the passes that make its new environments (ADR-895); and two round its soft
-/// shadows' mask (ADR-956, counted with the shadow passes), a scene.
+/// shadows' mask (ADR-957, counted with the shadow passes), a scene.
 const PASS_QUERIES: u32 = 18 * TIMED_SCENES as u32 + 2;
 /// Under `BROOD_GUI_GPU_TIMES=draws`, a stamp before each draw of a colour pass and one after
 /// its last, at most this many a frame: past it the rest of the frame's draws go untimed.
@@ -51,7 +51,7 @@ struct SceneStamps {
     auto_exposure: Option<(u32, u32)>,
     /// The probe grid's relight (ADR-948), its one compute pass.
     probes: Option<(u32, u32)>,
-    /// The soft shadows' mask (ADR-956), its one compute pass: counted with the shadow passes.
+    /// The soft shadows' mask (ADR-957), its one compute pass: counted with the shadow passes.
     shadow_mask: Option<(u32, u32)>,
     /// Each timed draw of the colour pass, in order, with the stamp written before it; the
     /// stamp after the last is `draws_end`.
@@ -342,7 +342,7 @@ impl SceneTimer {
         pair
     }
 
-    /// Scene `scene`'s soft shadows' mask stamps (ADR-956), round its one compute pass.
+    /// Scene `scene`'s soft shadows' mask stamps (ADR-957), round its one compute pass.
     pub(super) fn shadow_mask_stamps(&mut self, scene: usize) -> Option<(u32, u32)> {
         if scene >= TIMED_SCENES {
             return None;
@@ -498,7 +498,7 @@ fn measure(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<SceneGp
         return None;
     }
     Some(SceneGpuSample {
-        // (the soft shadows' mask with them, ADR-956)
+        // (the soft shadows' mask with them, ADR-957)
         shadow_us: stamps
             .iter()
             .map(|scene| span(scene.shadow) + span(scene.shadow_mask))

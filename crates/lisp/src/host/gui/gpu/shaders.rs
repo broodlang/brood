@@ -940,7 +940,7 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
 /// such a device (wgpu's baseline of 16) draws everything else as before. Likewise the ninth
 /// storage buffer a stage the shadow maps' ranges are (`range_slot`, ADR-929,
 /// `scenes::MESH_STORAGE_BUFFERS`): without it every soft shadow is filtered whole; and the tenth
-/// the soft shadows' mask is (`mask_slot`, ADR-956): without it every fragment runs its own. Where the
+/// the soft shadows' mask is (`mask_slot`, ADR-957): without it every fragment runs its own. Where the
 /// device has `SHADER_EARLY_DEPTH_TEST` (`early_depth`), the fibres' layer and front passes test
 /// depth before their fragments run (ADR-888), and so do the opaque draws that never discard
 /// (ADR-947).
@@ -1005,7 +1005,7 @@ pub(super) const FLUSH_READ: &str = "textureSampleLevel(flush_map, texture_sampl
 pub(super) const SHADOW_RANGE_BINDING: &str =
     "@group(0) @binding(18) var<storage, read> shadow_ranges: array<vec2<f32>>;\n";
 pub(super) const SHADOW_RANGE_READ: &str = "return shadow_ranges[index];";
-/// ADR-956: the soft shadows' mask's binding and its one read, which `mesh_source` takes out where
+/// ADR-957: the soft shadows' mask's binding and its one read, which `mesh_source` takes out where
 /// the device has no tenth storage buffer a stage (the read then finds no surface, and every
 /// fragment runs its soft shadows itself)
 pub(super) const SHADOW_MASK_BINDING: &str =
@@ -1320,7 +1320,7 @@ const SSGI_GRID_SCALE: i32 = 2;
 // for the same reason; a device with too few of those has none, and every soft shadow is filtered
 // whole (`mesh_source`)
 @group(0) @binding(18) var<storage, read> shadow_ranges: array<vec2<f32>>;
-// ADR-956: the soft shadows' screen-space mask (`shadow_mask.rs`, written by `cs_shadow_mask`):
+// ADR-957: the soft shadows' screen-space mask (`shadow_mask.rs`, written by `cs_shadow_mask`):
 // a texel each half-pixel pair each way, the picture's rows top to bottom, each its point's
 // normal (`octahedral_square`, two unorm16), its plane (an f32's bits, `dot(normal, point)`; all
 // bits set: no surface), then the first four shadowed lights' visibilities (two unorm16 a word).
@@ -3866,7 +3866,7 @@ fn skin_shadow_lifted() -> bool {
 // `soft_shadow`: a disc of `soft_taps` bilinear taps, its radius `softness` texels, or with a
 // light `size` the penumbra its blockers cast there (percentage-closer soft shadows), each tap
 // compared against the receiver's plane where it reads
-// ADR-956: the narrowest penumbra, in metres across the receiver, of the soft shadows filtered
+// ADR-957: the narrowest penumbra, in metres across the receiver, of the soft shadows filtered
 // since it was last set high (`soft_shadow` lowers it where a point's square holds both light and
 // shade); what tells the mask's pass a shadow's edge sharper than its grid lies at a texel
 var<private> soft_shadow_width: f32 = 1e30;
@@ -4897,7 +4897,7 @@ fn gtao_here(world: vec3<f32>) -> f32 {
     return select(1.0, total / weights, weights > 0.0);
 }
 
-// ADR-956 (`shadow_mask.rs`): the mask's grid, half the picture each way, rounded up
+// ADR-957 (`shadow_mask.rs`): the mask's grid, half the picture each way, rounded up
 fn shadow_mask_grid() -> vec2<u32> {
     return (vec2<u32>(scene.picture.xy) + vec2<u32>(1u)) / 2u;
 }
@@ -4941,7 +4941,7 @@ const SHADOW_MASK_LIGHT_FACING: f32 = 0.1;
 const SHADOW_MASK_HIGHEST: f32 = 65534.0 / 65535.0;
 const SHADOW_MASK_NARROWEST: f32 = 2.0;
 
-// ADR-956: the first four shadowed lights' soft shadows at `world`, a point of a surface whose
+// ADR-957: the first four shadowed lights' soft shadows at `world`, a point of a surface whose
 // own normal is `surface_normal`, from the mask's 2×2 texels round where it falls in the picture,
 // each weighed by its bilinear share and by how near its plane and normal lie to the point's;
 // below 0 for a light the mask cannot stand for here (too little agrees, or the texels differ by
@@ -6152,7 +6152,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // whether it marches through the camera's depth view toward each light and along its
     // reflection (`:contact-shadows`, ADR-878: bit 1048576 says not)
     let marches = (draw.flags.y & 1048576u) == 0u;
-    // the soft shadows the mask holds here (ADR-956): for an opaque surface the camera's depth
+    // the soft shadows the mask holds here (ADR-957): for an opaque surface the camera's depth
     // view holds, not hair, fibres or what blends
     var masked = vec4<f32>(-1.0);
     if (surface_kind() != 3u && surface_kind() != 4u && surface_kind() != 5u && !fibre_draw()) {
@@ -6227,7 +6227,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 } else if (marched_on_skin) {
                     contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);
                 }
-                // (ADR-956: from the soft shadows' mask, where it stands for this point)
+                // (ADR-957: from the soft shadows' mask, where it stands for this point)
                 var visible = -1.0;
                 if (shadowed_here < 4u && light_soft(light)
                     && dot(surface_normal, arrival.to_light) > SHADOW_MASK_LIGHT_FACING) {
@@ -6662,7 +6662,7 @@ fn fog_history_at(world: vec3<f32>) -> vec4<f32> {
     return result;
 }
 
-// ADR-956 (`shadow_mask.rs`): the pass's own uniform, the inverse of the camera's matrix, and the
+// ADR-957 (`shadow_mask.rs`): the pass's own uniform, the inverse of the camera's matrix, and the
 // grid it writes (`shadow_mask` in the colour pass)
 struct ShadowMaskU {
     unproject: mat4x4<f32>,
@@ -6682,7 +6682,7 @@ fn shadow_mask_point(view: ShadowView, texel: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(point.xyz / point.w, depth);
 }
 
-// ADR-956: a texel of the soft shadows' mask. The point the camera's depth view holds at its
+// ADR-957: a texel of the soft shadows' mask. The point the camera's depth view holds at its
 // centre, the normal its neighbours give (each way the nearer one's, so no silhouette bends it),
 // toward the eye; then each of the first four shadowed lights' soft shadows there, by the same
 // `shadow_visibility` a fragment runs, its taps turned by the texel's own noise. A light that
