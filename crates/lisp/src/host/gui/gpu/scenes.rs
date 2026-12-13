@@ -97,11 +97,15 @@ pub(super) const DRAW_BYTES: u64 = 768;
 /// (ADR-876): one over wgpu's baseline of 16, asked of the adapter where it has it
 /// (`setup::request_device`); a device without it draws no flush (`shaders::mesh_source`).
 pub(crate) const MESH_SAMPLED_TEXTURES: u32 = 17;
-/// The storage buffers a fragment of the mesh pipeline reads with the shadow maps' ranges among
-/// them (ADR-929): one over wgpu's baseline of 8, asked of the adapter where it has it
-/// (`setup::request_device`); a device without it filters every soft shadow whole
+/// The storage buffers a fragment of the mesh pipeline reads with the shadow maps' ranges (ADR-929)
+/// and the soft shadows' mask (ADR-956) among them, in the fibres' group (the scene's, and their
+/// layers): two over wgpu's baseline of 8, asked of the adapter where it has them
+/// (`setup::request_device`). A device with one fewer has no mask, and every fragment runs its
+/// own soft shadows; with two fewer every soft shadow is also filtered whole
 /// (`shaders::mesh_source`).
-pub(crate) const MESH_STORAGE_BUFFERS: u32 = 9;
+pub(crate) const MESH_STORAGE_BUFFERS: u32 = 10;
+/// … and with the ranges alone.
+pub(crate) const MESH_STORAGE_BUFFERS_WITHOUT_MASK: u32 = 9;
 /// The samples a pixel the scene is drawn with where the adapter cannot do eight (ADR-799).
 const FALLBACK_SAMPLES: u32 = 4;
 /// The scene's light (ADR-859): linear, after `:exposure`, premultiplied by
@@ -881,6 +885,9 @@ pub(super) struct SceneTarget {
     ssr: Option<super::ssr::SsrTarget>,
     /// Its fog's froxels (ADR-900), while it has `:fog`, kept while its grid's size stays.
     fog: Option<super::fog::FogTarget>,
+    /// Its soft shadows' mask (ADR-956), while it has one (`shadow_mask::wanted`), kept while its
+    /// picture's size stays.
+    shadow_mask: Option<super::shadow_mask::ShadowMaskTarget>,
     /// Its depth of field's fields and picture (ADR-902), while it has `:depth-of-field` and the
     /// camera's depth view, at its picture's size.
     depth_of_field: Option<super::depth_of_field::DepthOfFieldTarget>,
@@ -1434,6 +1441,10 @@ pub(super) struct MeshGpu {
     /// and what `fog_volume` reads in a scene without it: one texel.
     fog_pipelines: Option<super::fog::FogPipelines>,
     no_fog: wgpu::Buffer,
+    /// The soft shadows' mask's pass (ADR-956), made the first frame a scene has a mask, and what
+    /// `shadow_mask` reads in a scene without one: one texel of no surface.
+    shadow_mask_pipelines: Option<super::shadow_mask::ShadowMaskPipelines>,
+    no_shadow_mask: wgpu::Buffer,
     /// What `shadow_ranges` reads in a scene without shadow maps (ADR-929): every view none.
     no_shadow_ranges: wgpu::Buffer,
     /// The shadow maps' ranges' pass (ADR-929, `SHADOW_RANGE_SRC`) and its layout.
@@ -1456,6 +1467,8 @@ pub(super) struct MeshGpu {
     /// Whether the device has the slot the shadow maps' ranges take (ADR-929,
     /// `MESH_STORAGE_BUFFERS`).
     range_slot: bool,
+    /// … and the slot the soft shadows' mask takes (ADR-956).
+    mask_slot: bool,
     scene_buffer: wgpu::Buffer,
     scene_capacity: u64,
     draw_buffer: wgpu::Buffer,
@@ -2112,13 +2125,17 @@ impl MeshGpu {
         let flush_slot =
             device.limits().max_sampled_textures_per_shader_stage >= MESH_SAMPLED_TEXTURES;
         // … and the slot the shadow maps' ranges take (ADR-929)
-        let range_slot =
+        let range_slot = device.limits().max_storage_buffers_per_shader_stage
+            >= MESH_STORAGE_BUFFERS_WITHOUT_MASK;
+        // … and the slot the soft shadows' mask takes (ADR-956)
+        let mask_slot =
             device.limits().max_storage_buffers_per_shader_stage >= MESH_STORAGE_BUFFERS;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("brood gui meshes"),
             source: wgpu::ShaderSource::Wgsl(mesh_source(
                 flush_slot,
                 range_slot,
+                mask_slot,
                 device
                     .features()
                     .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
@@ -2312,6 +2329,20 @@ impl MeshGpu {
         if range_slot {
             scene_entries.push(wgpu::BindGroupLayoutEntry {
                 binding: 18,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+        }
+        // the soft shadows' mask (ADR-956), read by index, where the device has the slot (and so
+        // the ranges' too)
+        if mask_slot {
+            scene_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 19,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -3086,6 +3117,18 @@ impl MeshGpu {
             ),
             fog_pipelines: None,
             no_fog: buffer(device, "no fog", 16, wgpu::BufferUsages::STORAGE),
+            shadow_mask_pipelines: None,
+            no_shadow_mask: {
+                let stand_in = buffer(
+                    device,
+                    "no shadow mask",
+                    16,
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                );
+                // (every bit set: no surface)
+                queue.write_buffer(&stand_in, 0, &[0xff; 16]);
+                stand_in
+            },
             no_shadow_ranges: {
                 let none = [-1.0f32, 0.0].repeat(MAX_SHADOW_VIEWS);
                 let buffer = buffer(
@@ -3129,6 +3172,7 @@ impl MeshGpu {
             material_layout,
             flush_slot,
             range_slot,
+            mask_slot,
             white: one_pixel(device, queue, [255, 255, 255, 255]),
             flat: one_pixel(device, queue, [128, 128, 255, 255]),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -3476,6 +3520,7 @@ impl MeshGpu {
             temporal: None,
             ssr: None,
             fog: None,
+            shadow_mask: None,
             depth_of_field: None,
             motion_blur: None,
             auto_exposure: None,
@@ -4790,6 +4835,30 @@ impl MeshGpu {
                     }
                 }
                 None => target.fog = None,
+            }
+            // its soft shadows' mask (ADR-956), at its picture's size while it has one; the pass
+            // made the first time any scene has it
+            if self.mask_slot && super::shadow_mask::wanted(scene, &shadow_plans[index]) != 0 {
+                let (width, height) = scene.pixel_size();
+                if target
+                    .shadow_mask
+                    .as_ref()
+                    .is_none_or(|mask| !mask.fits(width, height))
+                {
+                    target.shadow_mask = Some(super::shadow_mask::ShadowMaskTarget::new(
+                        device, width, height,
+                    ));
+                }
+                if self.shadow_mask_pipelines.is_none() {
+                    self.shadow_mask_pipelines =
+                        Some(super::shadow_mask::ShadowMaskPipelines::new(
+                            device,
+                            &self.mesh_module,
+                            self.range_slot,
+                        ));
+                }
+            } else {
+                target.shadow_mask = None;
             }
             // its motion and histories (ADR-884), and the pipelines and the pass that write and
             // resolve them, made the first frame any scene has `:temporal`
@@ -6129,6 +6198,32 @@ impl MeshGpu {
                 .shadow
                 .as_ref()
                 .map_or(&self.no_shadow_ranges, |shadow| &shadow.ranges.buffer);
+            // the soft shadows' mask (ADR-956): each grid texel's lights' soft shadows through
+            // this frame's maps, before the colour pass reads them
+            if let (Some(mask), Some(pipelines)) =
+                (target.shadow_mask.as_ref(), &self.shadow_mask_pipelines)
+                && target.shadow.is_some()
+            {
+                mask.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    &super::shadow_mask::ShadowMaskSceneInputs {
+                        scene_buffer: &self.scene_buffer,
+                        scene_offset,
+                        shadow_maps,
+                        smaller_shadow_maps,
+                        shadow_sampler: &self.shadow_sampler,
+                        ranges: ranges_buffer,
+                    },
+                    &scene.view_proj,
+                );
+            }
+            let mask_buffer = target
+                .shadow_mask
+                .as_ref()
+                .map_or(&self.no_shadow_mask, |mask| &mask.mask);
             // the fog's integrated grid (ADR-900), or one texel
             let fog_buffer = target
                 .fog
@@ -6226,6 +6321,12 @@ impl MeshGpu {
                         ];
                         if !self.range_slot {
                             entries.pop();
+                        }
+                        if self.mask_slot {
+                            entries.push(wgpu::BindGroupEntry {
+                                binding: 19,
+                                resource: mask_buffer.as_entire_binding(),
+                            });
                         }
                         entries
                     },
@@ -6653,6 +6754,12 @@ impl MeshGpu {
                     ];
                     if !self.range_slot {
                         entries.pop();
+                    }
+                    if self.mask_slot {
+                        entries.push(wgpu::BindGroupEntry {
+                            binding: 19,
+                            resource: mask_buffer.as_entire_binding(),
+                        });
                     }
                     entries
                 },
@@ -7964,7 +8071,13 @@ fn scene_words(
     }
     // `SceneU::keep_off_count` and `keep_off` (ADR-890): the capsules its strands are kept out of
     let capsules = &scene.keep_off[..scene.keep_off.len().min(KEEP_OFF_MOST)];
-    words.extend_from_slice(&[capsules.len() as u32, 0, 0, 0]);
+    // (y: what its soft shadows' mask is for, ADR-956)
+    words.extend_from_slice(&[
+        capsules.len() as u32,
+        super::shadow_mask::wanted(scene, shadows),
+        0,
+        0,
+    ]);
     for capsule in capsules {
         floats(
             &mut words,
