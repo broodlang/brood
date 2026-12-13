@@ -461,6 +461,25 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                 };
                 let _ = reply.send(answer);
             }
+            // ADR-954: a GPU window's meshes posed in the stated scene
+            UserEvent::Posed {
+                id,
+                scene,
+                draws,
+                reply,
+            } => {
+                let answer = match self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
+                    Some(win) => match &mut win.backend {
+                        #[cfg(feature = "gui-gpu")]
+                        Backend::Gpu(gpu) => gpu.posed(&scene, &draws),
+                        _ => Err(super::offscreen::posed_needs_gpu()),
+                    },
+                    None => Err("gui window not open".to_string()),
+                };
+                #[cfg(not(feature = "gui-gpu"))]
+                let _ = (&scene, &draws);
+                let _ = reply.send(answer);
+            }
         }
     }
 

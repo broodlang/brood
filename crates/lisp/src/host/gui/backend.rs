@@ -75,9 +75,9 @@ pub use primitives::{
     bg, busy, capture, cell_size, close, drag_move, drag_resize, draw, fg, focus, font, font_info,
     fullscreen, grab, held_key, icon, input_mode, inset, key_repeat, key_repeats, latency,
     latency_histograms, ligatures, line_height, maximize, mesh, mesh_free, minimize,
-    next_texture_id, open, refresh_hz, register_family, register_installed_family, render_frame,
-    settle, size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture,
-    texture_free, title, window_ids,
+    next_texture_id, open, posed, refresh_hz, register_family, register_installed_family,
+    render_frame, settle, size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting,
+    texture, texture_free, title, window_ids,
 };
 
 use super::{
@@ -400,6 +400,14 @@ enum UserEvent {
     Capture {
         id: u64,
         reply: Sender<Result<super::FrameImage, String>>,
+    },
+    /// Pose the stated scene with window `id`'s meshes and reply with its draws' posed
+    /// vertices. Behind `gui/posed` (ADR-954).
+    Posed {
+        id: u64,
+        scene: Box<super::mesh::Scene>,
+        draws: Vec<usize>,
+        reply: Sender<Result<Vec<super::scene_posed::PosedSample>, String>>,
     },
 }
 
