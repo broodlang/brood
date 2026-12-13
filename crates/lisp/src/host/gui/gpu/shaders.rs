@@ -1507,6 +1507,37 @@ fn vertex_at(index: u32) -> VertexIn {
     return input;
 }
 
+// A strand mesh stored once a point (ADR-960, `scenes::strand_points`): `STRAND_POINT_WORDS` words
+// a point in the buffer bound as `mesh_vertices`: its place, direction, baked visibility, eight
+// joints two to a word, eight weights, centre, how far along its strand, its strand's value, the
+// point its first-use order puts in this place (ADR-921) and its neighbours on its strand (ADR-931)
+const STRAND_POINT_WORDS: u32 = 29u;
+
+// point `point`'s first vertex as `vertex_at` reads it from a mesh stored a vertex at a time: the
+// same in every word (a stored strand mesh gives no second UVs of its own, its first again, and
+// no lag share, standoff or UV span: what the upload writes for a mesh that gives none)
+fn point_vertex(point: u32) -> VertexIn {
+    let at = point * STRAND_POINT_WORDS;
+    var input: VertexIn;
+    input.index = point * 2u;
+    input.position = vec3<f32>(mesh_vertices[at], mesh_vertices[at + 1u], mesh_vertices[at + 2u]);
+    input.normal = vec3<f32>(mesh_vertices[at + 3u], mesh_vertices[at + 4u], mesh_vertices[at + 5u]);
+    input.uv = vec2<f32>(-1.0, mesh_vertices[at + 25u]);
+    input.tangent = vec4<f32>(mesh_vertices[at + 6u], mesh_vertices[at + 7u], mesh_vertices[at + 8u], mesh_vertices[at + 9u]);
+    let joints = vec4<u32>(bitcast<u32>(mesh_vertices[at + 10u]), bitcast<u32>(mesh_vertices[at + 11u]), bitcast<u32>(mesh_vertices[at + 12u]), bitcast<u32>(mesh_vertices[at + 13u]));
+    input.joints = vec4<u32>(joints.x & 65535u, joints.x >> 16u, joints.y & 65535u, joints.y >> 16u);
+    input.joints1 = vec4<u32>(joints.z & 65535u, joints.z >> 16u, joints.w & 65535u, joints.w >> 16u);
+    input.weights = vec4<f32>(mesh_vertices[at + 14u], mesh_vertices[at + 15u], mesh_vertices[at + 16u], mesh_vertices[at + 17u]);
+    input.weights1 = vec4<f32>(mesh_vertices[at + 18u], mesh_vertices[at + 19u], mesh_vertices[at + 20u], mesh_vertices[at + 21u]);
+    input.centre = vec3<f32>(mesh_vertices[at + 22u], mesh_vertices[at + 23u], mesh_vertices[at + 24u]);
+    input.curvature = mesh_vertices[at + 26u];
+    input.uv2 = input.uv;
+    input.loose_weight = 1.0;
+    input.standoff = 0.0;
+    input.uv_span = 0.0;
+    return input;
+}
+
 // A posed vertex is five vec4 in the scene's posed buffer: its place, normal and tangent as the
 // contact passes leave them, then its place and normal as skinned, before any contact pass (ADR-846)
 const POSED_STRIDE: u32 = 5u;
@@ -1622,9 +1653,17 @@ fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= draw.deform.w) {
         return;
     }
-    let point = select(id.x, u32(mesh_vertices[id.x * 43u + 36u]), (draw.deform.z & 1u) != 0u);
+    // (`deform.z` bit 4: its mesh stored once a point, ADR-960, always two vertices a point)
+    let stored = (draw.deform.z & 4u) != 0u;
+    let order_at = select(id.x * 43u + 36u, id.x * STRAND_POINT_WORDS + 27u, stored);
+    let point = select(id.x, u32(mesh_vertices[order_at]), (draw.deform.z & 1u) != 0u);
     let vertex = select(point, point * 2u, (draw.deform.z & 2u) != 0u);
-    let input = vertex_at(vertex);
+    var input: VertexIn;
+    if (stored) {
+        input = point_vertex(point);
+    } else {
+        input = vertex_at(vertex);
+    }
     let posed = pose(input);
     let world = (posed.matrix * vec4<f32>(posed.position, 1.0)).xyz;
     let clamped = clamped_strand(world, safe_normalize((posed.matrix * vec4<f32>(posed.normal, 0.0)).xyz));
@@ -1642,7 +1681,8 @@ fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
     posed_out[at + 3u] = vec4<f32>((posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz, 1.0);
     // (its neighbours on its strand in x, from its vertex's word 37, until `cs_strand_lit` puts
     // its tangent in their place)
-    posed_out[at + 4u] = vec4<f32>(mesh_vertices[vertex * 43u + 37u], 0.0, 0.0, bitcast<f32>(pack2x16unorm(vec2<f32>(input.uv.y, input.curvature))));
+    let neighbours_at = select(vertex * 43u + 37u, point * STRAND_POINT_WORDS + 28u, stored);
+    posed_out[at + 4u] = vec4<f32>(mesh_vertices[neighbours_at], 0.0, 0.0, bitcast<f32>(pack2x16unorm(vec2<f32>(input.uv.y, input.curvature))));
 }
 
 // ADR-931: a kept strand point's tangent along the uniform Catmull-Rom curve through its strand's
@@ -3290,6 +3330,50 @@ fn previous_clip_of(input: VertexIn, world: vec3<f32>, now: Posed) -> vec4<f32> 
     return scene.previous_view_proj * vec4<f32>(world + moved, 1.0);
 }
 
+// a kept strand's vertex (ADR-923): its point as `cs_strand_kept` posed and kept it this frame,
+// nothing posed here; spread to its side by `uv.x`
+fn kept_strand_vertex(index: u32, uv: vec2<f32>, uv2: vec2<f32>, made: vec3<f32>, uv_span: f32, curvature: f32) -> VertexOut {
+    let at = kept_strand_at(index);
+    let centre = posed_vertices[at];
+    let direction = posed_vertices[at + 1u].xyz;
+    let ribbon = strand_vertex(centre.xyz, direction, uv, draw.strand.xy);
+    var kept: VertexOut;
+    kept.clip = scene.view_proj * vec4<f32>(ribbon.world, 1.0);
+    kept.world = ribbon.world;
+    kept.normal = ribbon.normal;
+    kept.uv = uv;
+    kept.uv2 = uv2;
+    kept.made = made;
+    kept.uv_span = uv_span;
+    kept.tangent = vec4<f32>(direction, ribbon.coverage);
+    kept.curvature = curvature;
+    kept.eye_centre = vec4<f32>(0.0);
+    kept.eye_axis = vec3<f32>(0.0);
+    kept.eye_up = vec3<f32>(0.0);
+    kept.strand_px = ribbon.pixels;
+    kept.visibility = vec4<f32>(0.0);
+    if ((draw.flags.y & 524288u) != 0u) {
+        kept.visibility = vec4<f32>(centre.w, posed_vertices[at + 3u].xyz);
+    }
+    kept.strand_opaque = vec4<f32>(posed_vertices[at + 1u].w, posed_vertices[at + 2u].w, posed_vertices[at + 3u].w, 1.0);
+    if (draw.previous.x != 0u) {
+        kept.previous_clip = scene.previous_view_proj * vec4<f32>(ribbon.world + posed_vertices[at + 2u].xyz, 1.0);
+    }
+    return kept;
+}
+
+// a kept strand's vertex read from no vertex buffer (ADR-960): a mesh stored once a point, its
+// vertex `2k` point k's side -1 and `2k + 1` its side 1 (b3d's strand mesh, `scenes::strand_points`
+// checks it), how far along its strand and its strand's value as `cs_strand_kept` packed them
+@vertex
+fn vs_strand_kept(@builtin(vertex_index) index: u32) -> VertexOut {
+    let packed = unpack2x16unorm(bitcast<u32>(posed_vertices[kept_strand_at(index) + 4u].w));
+    let side = select(-1.0, 1.0, (index & 1u) != 0u);
+    let centre = posed_vertices[kept_strand_at(index)].xyz;
+    let uv = vec2<f32>(side, packed.x);
+    return kept_strand_vertex(index, uv, uv, centre, 0.0, packed.y);
+}
+
 @vertex
 fn vs_mesh(input: VertexIn) -> VertexOut {
     // a pressed draw (ADR-805): its vertex as the contact passes posed and pressed it
@@ -3315,36 +3399,9 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         }
         return pressed;
     }
-    // a kept strand (ADR-923): its point as `cs_strand_kept` posed and kept it this frame, nothing
-    // posed here
+    // a kept strand (ADR-923)
     if (draw.deform.x == 2u) {
-        let at = kept_strand_at(input.index);
-        let centre = posed_vertices[at];
-        let direction = posed_vertices[at + 1u].xyz;
-        let ribbon = strand_vertex(centre.xyz, direction, input.uv, draw.strand.xy);
-        var kept: VertexOut;
-        kept.clip = scene.view_proj * vec4<f32>(ribbon.world, 1.0);
-        kept.world = ribbon.world;
-        kept.normal = ribbon.normal;
-        kept.uv = input.uv;
-        kept.uv2 = input.uv2;
-        kept.made = input.position;
-        kept.uv_span = input.uv_span;
-        kept.tangent = vec4<f32>(direction, ribbon.coverage);
-        kept.curvature = input.curvature;
-        kept.eye_centre = vec4<f32>(0.0);
-        kept.eye_axis = vec3<f32>(0.0);
-        kept.eye_up = vec3<f32>(0.0);
-        kept.strand_px = ribbon.pixels;
-        kept.visibility = vec4<f32>(0.0);
-        if ((draw.flags.y & 524288u) != 0u) {
-            kept.visibility = vec4<f32>(centre.w, posed_vertices[at + 3u].xyz);
-        }
-        kept.strand_opaque = vec4<f32>(posed_vertices[at + 1u].w, posed_vertices[at + 2u].w, posed_vertices[at + 3u].w, 1.0);
-        if (draw.previous.x != 0u) {
-            kept.previous_clip = scene.previous_view_proj * vec4<f32>(ribbon.world + posed_vertices[at + 2u].xyz, 1.0);
-        }
-        return kept;
+        return kept_strand_vertex(input.index, input.uv, input.uv2, input.position, input.uv_span, input.curvature);
     }
     let posed = pose(input);
     let world = posed.matrix * vec4<f32>(posed.position, 1.0);
@@ -7814,6 +7871,23 @@ struct ShadowOut {
     @location(1) @interpolate(flat) view: u32,
 };
 
+fn kept_strand_shadow(index: u32, uv: vec2<f32>, view_index: u32) -> ShadowOut {
+    let at = kept_strand_at(index);
+    let world = strand_vertex(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
+    var kept: ShadowOut;
+    kept.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);
+    kept.uv = uv;
+    kept.view = view_index;
+    return kept;
+}
+
+// a kept strand into a shadow view, read from no vertex buffer (ADR-960, as `vs_strand_kept`)
+@vertex
+fn vs_shadow_strand_kept(@builtin(vertex_index) index: u32, @builtin(instance_index) view_index: u32) -> ShadowOut {
+    let packed = unpack2x16unorm(bitcast<u32>(posed_vertices[kept_strand_at(index) + 4u].w));
+    return kept_strand_shadow(index, vec2<f32>(select(-1.0, 1.0, (index & 1u) != 0u), packed.x), view_index);
+}
+
 @vertex
 fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> ShadowOut {
     // a pressed draw (ADR-805): its vertex as the contact passes posed and pressed it
@@ -7827,13 +7901,7 @@ fn vs_shadow(input: VertexIn, @builtin(instance_index) view_index: u32) -> Shado
     // a kept strand (ADR-921, ADR-923): its point and direction as `cs_strand_kept` kept them this
     // frame, nothing posed here (a `:fibres` strand standing for `clamp_info.z` of them, as below)
     if (draw.deform.x == 2u) {
-        let at = kept_strand_at(input.index);
-        let world = strand_vertex(posed_vertices[at].xyz, posed_vertices[at + 1u].xyz, input.uv, draw.strand.xy * max(draw.clamp_info.z, 1.0)).world;
-        var kept: ShadowOut;
-        kept.clip = scene.shadows[view_index].view_proj * vec4<f32>(world, 1.0);
-        kept.uv = input.uv;
-        kept.view = view_index;
-        return kept;
+        return kept_strand_shadow(input.index, input.uv, view_index);
     }
     let posed = pose(input);
     var out: ShadowOut;
