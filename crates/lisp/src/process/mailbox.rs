@@ -1376,7 +1376,7 @@ fn try_deliver_local(src: &Heap, pid: u64, v: Value) -> LocalDelivery {
     // exclusive access to the parked receiver's heap — so its cost is a stall for every
     // unrelated operation on that mailbox. A message past the budget declines here and
     // takes the wire path, whose heavy work happens outside the lock. See `l1_copy_budget`.
-    let mut budget = crate::process::message::l1_copy_budget();
+    let mut budget = crate::process::message::L1_COPY_BUDGET;
     let copied = crate::process::message::copy_cross_heap(src, proc.heap_mut(), v, &mut budget);
     let Some(copied) = copied else {
         // Declined: put the process back exactly as we found it and let the caller
@@ -1669,15 +1669,6 @@ fn collect_receive_tags(heap: &Heap, tags: Value, out: &mut [u32; MAX_RECEIVE_TA
     n
 }
 
-/// Whether the receive-mark is armed (ADR-195). `BROOD_NO_RECV_MARK=1` disables it, so
-/// every receive scans from the front — the A/B and bisect lever, and the stopgap if a
-/// skipped message is ever suspected (a wrong skip does not crash; it silently fails to
-/// deliver, the hardest fault to attribute).
-fn recv_mark_enabled() -> bool {
-    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !crate::diagnostics::debug_flags::is_set(&F, "BROOD_NO_RECV_MARK")
-}
-
 /// The leading keyword of a keyword-led vector, in the receiver's heap — the in-heap
 /// counterpart of the `Message::Vector`/`Message::Keyword` peek `tag_rejects` does.
 fn leading_keyword(heap: &Heap, v: Value) -> Option<u32> {
@@ -1823,7 +1814,7 @@ fn receive_match_timed(
     // what makes a request/reply receive O(1) in a backlogged mailbox rather than O(backlog).
     // Any doubt (pin absent, not a ref, not the ref we last minted) falls back to 0.
     let mark = match pin {
-        Value::Ref(id) if recv_mark_enabled() => heap.recv_mark_for(id),
+        Value::Ref(id) => heap.recv_mark_for(id),
         _ => None,
     };
     // A native pattern spec (ADR-409) compares without an evaluator, so a pinned lazy
@@ -2201,7 +2192,7 @@ fn scan_mailbox(
                 let over = match &st.queue[*i].msg {
                     Payload::Wire(w) => !crate::process::message::message_fits(
                         w,
-                        crate::process::message::l1_copy_budget(),
+                        crate::process::message::L1_COPY_BUDGET,
                     ),
                     Payload::Local { .. } => false,
                 };

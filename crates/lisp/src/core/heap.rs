@@ -1636,7 +1636,6 @@ mod runtime_code;
 pub(crate) use self::runtime_code::SUSPEND_SWEEP_FLOOR;
 use self::runtime_code::{
     ClosureTemplateMap, ConstClosureMap, LoadStage, LoadWrite, MemberSlot, RegistryWriters,
-    reg_trace_enabled,
 };
 pub use self::runtime_code::{
     GenPin, GlobalsSnapshot, NameMeta, RegistryOp, RegistryWriter, RuntimeCode, SourceLoc,

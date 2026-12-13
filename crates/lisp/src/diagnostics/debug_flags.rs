@@ -85,19 +85,9 @@ pub const FLAGS: &[DebugFlag] = &[
         "name every closure entering the append-only RUNTIME region; per-operation promotion is a leak",
     ),
     f(
-        "BROOD_TRACE_GLOBAL",
-        ATTRIBUTION,
-        "=<name>: narrate every root write to that ONE global (define / staged swap / live swap, with pid + isolate scope) and its value at every globals restore — the tool for a registry that is full in one test file and empty in the next (KI-141)",
-    ),
-    f(
         "BROOD_FEATURES_AUDIT",
         ATTRIBUTION,
         "report (with a backtrace) the write that leaves *features* listing a module whose bindings are gone — checked after every module publish, %isolate restore and live *features* write; the cause of `[refer] … imported NOTHING` (KI-193). Cheap enough to leave armed in a full suite run",
-    ),
-    f(
-        "BROOD_REG_TRACE",
-        ATTRIBUTION,
-        "trace *record-ids* registry writes (with the writer's ancestry chain AND the isolate scope it was spawned under) and every globals restore — the KI-89 orphan-attribution tool; trace LEAN, heavy tracing suppresses the race",
     ),
     f(
         "BROOD_SCOPE_DBG",
@@ -115,11 +105,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "name each closure that defers to the tree-walker — the tw_defer counter says how many, this says WHO (one defer tree-walks its OWN body; eligible callees route back to the VM)",
     ),
     f(
-        "BROOD_NO_TW_REENTRY",
-        OPTOUT,
-        "opt OUT of the tree-walker routing VM-eligible callees back to the engine (default ON since 2026-09-04, ADR-318: 60x on the viral defer shape; startup -7%). The A/B and bisect lever; set it if a routed shape is ever implicated (KI-88's dormant signature has its own watchdog)",
-    ),
-    f(
         "BROOD_SCHED_DBG",
         SCHED,
         "trace every enqueue, quantum start (body source prefix) and quantum outcome per pid, and arm the quantum-age ledger (KI-88's tool). The stranded-work watchdog — pool-wide starvation with queued work, KI-88's never-scheduled signature — reports without this flag",
@@ -127,7 +112,7 @@ pub const FLAGS: &[DebugFlag] = &[
     f(
         "BROOD_ROUTE_DBG",
         ATTRIBUTION,
-        "name each closure the tree-walker routes to the VM (the router is default ON; BROOD_NO_TW_REENTRY disables it)",
+        "name each closure the tree-walker routes to the VM",
     ),
     f(
         "BROOD_FAULT_QUANTUM_TAIL",
@@ -190,31 +175,11 @@ pub const FLAGS: &[DebugFlag] = &[
         JIT,
         "log every JIT'd call to this function with each arg's type — for value-level corruption",
     ),
-    f(
-        "BROOD_NO_JIT_COMPUTED",
-        JIT,
-        "bail only arms containing a computed jump — narrower bisect than BROOD_TIER=1",
-    ),
     // ---- optimizer opt-outs ----
-    f(
-        "BROOD_NO_I64",
-        OPTOUT,
-        "disable the unboxed-scalar register worker (fib/pfib's path)",
-    ),
-    f(
-        "BROOD_NO_INT_SLOT_CACHE",
-        OPTOUT,
-        "disable the JIT's per-slot i64 cache (re-tag-check every read of a just-stored int slot)",
-    ),
     f(
         "BROOD_LINMAP",
         OPTOUT,
         "`=0` disables the linear-map rewrite (in-place build of a provably-linear map accumulator)",
-    ),
-    f(
-        "BROOD_NO_HOF",
-        OPTOUT,
-        "disable the higher-order-function fast path (per-element callback routing)",
     ),
     f(
         "BROOD_INLINE_DBG",
@@ -324,21 +289,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "backlog at which a spawn stops going to the spawner's own worker (default 1)",
     ),
     f(
-        "BROOD_NO_RECV_MARK",
-        SCHED,
-        "disable the receive-mark (O(1) ref-pinned receive instead of O(backlog))",
-    ),
-    f(
-        "BROOD_NO_SHARE_FN",
-        SCHED,
-        "deep-copy an already-shared closure across a local send (L1 and serialised) instead of passing it by handle",
-    ),
-    f(
-        "BROOD_L1_BUDGET",
-        SCHED,
-        "copy-work units (one heap node each, default 4096) the L1 send copy and the selective-receive rebuild may spend under the mailbox lock; past it a message takes the wire path (0 = unlimited, the pre-KI-56 behaviour)",
-    ),
-    f(
         "BROOD_NO_DROP_WARN",
         SCHED,
         "silence the once-per-name warning that a message was dropped for an unregistered name",
@@ -418,11 +368,6 @@ pub const FLAGS: &[DebugFlag] = &[
     ),
     // ---- optimizer opt-outs (added when the catalogue was completed) ----
     f(
-        "BROOD_NO_HOF_JIT",
-        OPTOUT,
-        "opt out of the higher-order call's native fast-frame (narrower than BROOD_NO_HOF)",
-    ),
-    f(
         "BROOD_NO_JIT_ICALL",
         OPTOUT,
         "opt out of the in-IR call-site fast-link; every call takes `brood_rt_call_slow` (fib ~20%)",
@@ -457,16 +402,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "BROOD_MAJOR_GROWTH",
         GC,
         "`=<factor>`: old-gen growth allowed before the next major, >=2 (default 4)",
-    ),
-    f(
-        "BROOD_GC_TENURE_RESERVE",
-        GC,
-        "restore the peak-sized nursery reservation after a tenure — the A/B lever for that RSS fix",
-    ),
-    f(
-        "BROOD_GC_RECLAIM_INLINE",
-        GC,
-        "free a collection's dead space inside its pause, not on the reclaimer thread — the A/B lever for that pause cut",
     ),
     // ---- scheduler / messaging / distribution (added when the catalogue was completed) ----
     f(
@@ -567,11 +502,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "the `major.minor` this node says in the distribution handshake instead of its own (ADR-699) — the node of another minor a test of the refusal needs",
     ),
     f(
-        "BROOD_GUI_MAIN_THREAD",
-        HOST,
-        "host the GUI event loop on the process MAIN thread instead of a dedicated one — forced on macOS/Windows, where AppKit allows nowhere else; the lever exists so Linux can exercise that path (KI-125)",
-    ),
-    f(
         "BROOD_GUI_HEADLESS",
         HOST,
         "run the GUI/display layer with no real window, and no audio — for a headless CI box; `=paint`: every window is painted in memory by the CPU painter, for `gui/capture` (ADR-609); `=gpu`: by the GPU painter into a texture on the machine's GPU, no display needed, read back by `gui/capture` and BROOD_GUI_DUMP (ADR-798)",
@@ -667,26 +597,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "`=0`: paint on the CPU (softbuffer) in a `--with-gui-gpu` build instead of the GPU (wgpu) render target it selects by default — the A/B lever, and the escape hatch for a misbehaving GPU driver; the pixel-space `:quad` / `:sprite` ops draw on both (in software here)",
     ),
     f(
-        "BROOD_GUI_DAMAGE",
-        HOST,
-        "`=0`: re-rasterise and blit the whole buffer each frame instead of the changed rows (the safe fallback)",
-    ),
-    f(
-        "BROOD_GUI_BLIT",
-        HOST,
-        "`=0`: rasterise every dirty strip instead of copying one that is a translation of old pixels (ADR-343) — the escape hatch if a blitted strip ever differs from a drawn one",
-    ),
-    f(
-        "BROOD_GUI_THREADS",
-        HOST,
-        "how many threads the CPU painter draws disjoint row bands on (ADR-737), above its pixel threshold; `=1` draws on the GUI thread alone — the A/B lever, and the escape hatch if a band ever differs from a single-threaded paint",
-    ),
-    f(
-        "BROOD_GUI_COLUMNS",
-        HOST,
-        "`=0`: re-rasterise a changed cell row across the whole window instead of only the columns its changed ops can paint (ADR-482) — the escape hatch if a leaf ever paints outside the columns it is given",
-    ),
-    f(
         "BROOD_GUI_TRACE",
         HOST,
         "`=1`: print every GUI paint's breakdown (rows repainted, clusters, timing) — BROOD_STALL_MS at threshold 0 without the per-native-call flood",
@@ -695,11 +605,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "BROOD_UI_TRACE",
         HOST,
         "`=1`: print every `ui-run` turn's Brood-side breakdown (view, draw, update in ms) — the other half of BROOD_GUI_TRACE",
-    ),
-    f(
-        "BROOD_GUI_NO_DUAL_SOURCE",
-        HOST,
-        "`=1`: the GPU painter declines dual-source blending and draws subpixel text in three passes, one per colour channel — the path an adapter without the feature takes (`lcd=` in BROOD_GUI_TRACE says which)",
     ),
     f(
         "BROOD_GUI_SAMPLES",
@@ -720,26 +625,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "BROOD_GUI_PIPELINE_CACHE",
         HOST,
         "`=DIR`: keep the GPU's compiled pipelines (a Vulkan pipeline cache, ADR-953) in DIR rather than `$XDG_CACHE_HOME/brood/gpu-pipelines`; `=off`: keep none, every pipeline compiled from nothing (a cold start's measure). Read and written under BROOD_GUI_TRACE's eye",
-    ),
-    f(
-        "BROOD_GUI_HAIR_PREPASS",
-        HOST,
-        "`=0`: a scene's `:hair`/`:strands` drawn in one pass, every layer lit, as before ADR-802 (by default its coverage goes to depth first and only the hair in front is lit) — to compare",
-    ),
-    f(
-        "BROOD_GUI_HAIR_TRIAL",
-        HOST,
-        "for measuring what hair costs on the card (ADR-802): `=1` hair drawn by its coverage alone, lit by nothing; `=2` without its hair-on-hair shadow",
-    ),
-    f(
-        "BROOD_HAIR_SKY_BOXES",
-        HOST,
-        "for measuring the sky through the hair (ADR-958): `=N` (1 … 8) walks the first woman's box N times, the walk's cost for N near women",
-    ),
-    f(
-        "BROOD_GUI_CONTACT_SKIP",
-        HOST,
-        "a diagnostic for stills: `=relax,smooth,ring` (any of them) leaves out those passes of the contact press on the GPU: the squeezed skin's relax (ADR-822), the press's smoothing (ADR-844), the ring along the skin (ADR-849) — to show which of them makes a fault",
     ),
     f(
         "BROOD_GUI_DUMP",
@@ -896,19 +781,6 @@ pub fn tier0_audit_path() -> Option<&'static str> {
     .as_deref()
 }
 
-/// `BROOD_NO_JIT_COMPUTED`: keep arms with a computed-head non-tail call on the VM.
-pub fn no_jit_computed() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    is_set(&ON, "BROOD_NO_JIT_COMPUTED")
-}
-
-/// The tree-walker routes VM-eligible callees back to the VM (ADR-318); `BROOD_NO_TW_REENTRY`
-/// opts out.
-pub fn tree_walker_reentry() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !is_set(&OFF, "BROOD_NO_TW_REENTRY")
-}
-
 /// `(get m k)` lowers to `PrimOp::MapGet` (ADR-296); `BROOD_NO_MAPGET` opts out.
 pub fn map_get_lowering() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -962,30 +834,6 @@ pub fn linmap() -> bool {
 pub fn jit_inline_call() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     !is_set(&OFF, "BROOD_NO_JIT_ICALL")
-}
-
-/// The higher-order-function cached-arm fast path; `BROOD_NO_HOF` opts out.
-pub fn higher_order_fast_path() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !is_set(&OFF, "BROOD_NO_HOF")
-}
-
-/// The higher-order call's native fast frame; `BROOD_NO_HOF_JIT` opts out.
-pub fn higher_order_native() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !is_set(&OFF, "BROOD_NO_HOF_JIT")
-}
-
-/// The unboxed-scalar register worker; `BROOD_NO_I64` opts out.
-pub fn jit_scalar_worker() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !is_set(&OFF, "BROOD_NO_I64")
-}
-
-/// The JIT's per-slot i64 cache; `BROOD_NO_INT_SLOT_CACHE` opts out.
-pub fn int_slot_cache() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !is_set(&OFF, "BROOD_NO_INT_SLOT_CACHE")
 }
 
 /// The inline fast-frame call path in hot re-lowerings; `BROOD_NO_XCALL` opts out.

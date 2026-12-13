@@ -293,8 +293,7 @@ pub(super) struct Frame<'a> {
     /// lock step with the f64 cache by [`set_slot_flags`] and the widened-join clear, so it
     /// rests on exactly the same soundness argument: a slot is only ever cached by a
     /// `store_op`, a `let` slot is written before it is read in its scope, and parameter
-    /// slots (written by `SelfCall`/entry with raw stores) are never cached. Empty (all
-    /// `None`) under `BROOD_NO_INT_SLOT_CACHE=1`.
+    /// slots (written by `SelfCall`/entry with raw stores) are never cached.
     pub slot_i64_cache: &'a std::cell::RefCell<Vec<Option<cranelift_codegen::ir::Value>>>,
     /// A slot READ as a number, kept for the rest of the straight-line run: the `f64` it
     /// reads as (a float's bits, or an int promoted with `fcvt_from_sint`) and an `i8` that
@@ -1393,8 +1392,7 @@ pub(super) fn set_slot_flags(b: &FunctionBuilder, dst: i64, op: Op, f: Frame) {
                 false,
                 is_i8,
                 None,
-                // `BROOD_NO_INT_SLOT_CACHE=1` disables the cache (the A/B and bisect lever).
-                (!is_i8 && crate::diagnostics::debug_flags::int_slot_cache()).then_some(v),
+                (!is_i8).then_some(v),
             )
         }
         Op::Float(v) => (true, false, Some(v), None),

@@ -516,8 +516,8 @@ impl GpuWindow {
             runs: RunCache::default(),
             fragments: FragmentCache::default(),
             texture_generation: 0,
-            reuse: reuse_enabled(),
-            replay_fragments: reuse_enabled(),
+            reuse: true,
+            replay_fragments: true,
             #[cfg(test)]
             last_fragments: (0, 0),
         }
@@ -559,15 +559,11 @@ pub(super) fn request_device(
         adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("brood gui"),
             // Dual-source blending where the adapter has it: subpixel text in one pass
-            // (`LCD_SRC`) rather than three (`LcdText`). `BROOD_GUI_NO_DUAL_SOURCE=1` declines
-            // it, to see the three-pass path on an adapter that has the feature.
+            // (`LCD_SRC`) rather than three (`LcdText`).
             // And the adapter's own format features where it has them: what lets a scene be
             // multisampled 8× beyond the 4× every adapter offers (ADR-799, `scenes::scene_samples`).
-            required_features: (if std::env::var("BROOD_GUI_NO_DUAL_SOURCE").as_deref() == Ok("1") {
-            wgpu::Features::empty()
-        } else {
-            adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING
-        }) | (adapter.features()
+            required_features: (adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING)
+                | (adapter.features()
             & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
             // and timestamp queries where it has them: what times a scene's passes on the card
             // (ADR-801, `scene_timer`)

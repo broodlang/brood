@@ -6,7 +6,7 @@ use super::*;
 use super::jit_plan::chunk_in_jit_subset;
 use super::jit_plan::codegen::{
     inst_allocates_hot, inst_may_allocate, inst_opcode_name, invariant_global_vecs,
-    invariant_param_slots, jit_i64_enabled, plan_general_lowering,
+    invariant_param_slots, plan_general_lowering,
     straight_line_vector_hoist_slots, vector_base_hoist_safe,
 };
 
@@ -197,9 +197,7 @@ pub(crate) fn jit_lower_arm(
     // scalar worker wins biggest on. Consult the gate first and they silently stop lowering:
     // still *correct* (they run on the VM), so the JIT differential stays green and only a
     // benchmark notices. Keep the scalar attempt first.
-    if jit_i64_enabled()
-        && let Some(p) = jit_lower_i64_arm(jit, arm)
-    {
+    if let Some(p) = jit_lower_i64_arm(jit, arm) {
         return Some(p);
     }
     // Whether the general lowering is worth doing at all is a backend-independent decision:

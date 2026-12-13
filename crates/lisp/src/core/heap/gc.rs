@@ -511,14 +511,7 @@ impl Heap {
             }
         }
         let t_positions = web_time::Instant::now();
-        // Install the relocated spaces. `BROOD_GC_TENURE_RESERVE=1` seeds an emptied
-        // nursery with the outgoing one's capacity anyway, for an A/B.
-        static RESERVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if matches!(mode, Minor::TenureAll)
-            && crate::diagnostics::debug_flags::is_set(&RESERVE, "BROOD_GC_TENURE_RESERVE")
-        {
-            young_dest = Slabs::with_capacity_like(&young);
-        }
+        // Install the relocated spaces.
         self.old = Some(Box::new(old_dest));
         self.local = young_dest;
         // Everything young now has survived this collection: the next aging minor tenures

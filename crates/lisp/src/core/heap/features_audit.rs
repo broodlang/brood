@@ -19,7 +19,7 @@
 //!
 //! Each report carries the event, pid, isolate scope and a Rust backtrace, once per module.
 //! Deliberately cheap enough to leave armed in a full suite run (one pass over the table's
-//! keys per event), because heavier tracing (`BROOD_TRACE_GLOBAL`) suppressed this race.
+//! keys per event), because heavier tracing (narrating every global write) suppressed this race.
 
 use super::*;
 use crate::core::registries as reg;

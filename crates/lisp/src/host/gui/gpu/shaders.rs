@@ -3468,9 +3468,6 @@ fn vs_fibre_curve(@builtin(vertex_index) code: u32) -> VertexOut {
 // the samples a pixel the scene is drawn with: 8 where the adapter can, else 4 (ADR-799;
 // `scenes::scene_samples` sets it when the pipeline is made)
 override SAMPLES: u32 = 4u;
-// a trial of what hair costs (`BROOD_GUI_HAIR_TRIAL`): 0 drawn as ever, 1 its coverage
-// alone (lit by nothing: its base colour), 2 with no hair-on-hair shadow
-override HAIR_TRIAL: u32 = 0u;
 // ADR-926: true in the fibres' own pipelines (their layer and front passes), which draw only
 // `:fibres` strands: the surface's kind and its fibres bit are then known as the shader is made,
 // and every other surface's paths (skin, eyes, reflections, emitters, contact marches, a
@@ -4175,9 +4172,6 @@ fn shadow_visibility_in(light: Light, at: u32, world: vec3<f32>, surface_normal:
 // before it: how far it lies behind the map's first surface, a mean of HAIR_SHADOW_TAPS (16)
 // taps of a disc HAIR_SHADOW_TEXELS (6) texels round it, absorbed at HAIR_ABSORPTION (40) a metre
 fn hair_shadow(light: Light, world: vec3<f32>, turn: f32) -> f32 {
-    if (HAIR_TRIAL == 2u) {
-        return 1.0;
-    }
     let at = light_view(light, world);
     let view = scene.shadows[at];
     let projected = project_into(view, world);
@@ -7183,12 +7177,6 @@ fn mesh_fragment(fragment: VertexOut, front: bool) -> MeshFragment {
         if (mask == 0u) {
             discard;
         }
-        if (HAIR_TRIAL == 1u) {
-            var flat: MeshFragment;
-            flat.color = vec4<f32>(untone(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0);
-            flat.mask = mask;
-            return flat;
-        }
     }
     // lit by nothing (ADR-856, bit 65536): its colour times its texture is its light, exposed as
     // everything is; no light, shadow, occlusion or reflection
@@ -7662,9 +7650,6 @@ fn hair_front(fragment: VertexOut, front: bool) -> vec4<f32> {
     let texel = select(vec4<f32>(1.0), base_texel, (draw.flags.y & 1u) != 0u);
     let uv_dx = dpdx(fragment.uv);
     let uv_dy = dpdy(fragment.uv);
-    if (HAIR_TRIAL == 1u) {
-        return vec4<f32>(untone(srgb_to_linear(texel.rgb) * draw.color.rgb), 1.0);
-    }
     return mesh_lit(fragment, front, texel, normal_texel, occlusion_texel, detail_texel, uv_dx, uv_dy, 1.0);
 }
 

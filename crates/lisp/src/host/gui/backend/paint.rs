@@ -245,42 +245,6 @@ impl StripMove {
     }
 }
 
-/// Incremental (row-diffed) painting is **on by default**; `BROOD_GUI_DAMAGE=0` opts
-/// back to re-rasterising and presenting the whole buffer every frame (the safe
-/// fallback) — a one-line escape hatch if a diff ever misses a change. Read once.
-pub(super) fn gui_damage_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("BROOD_GUI_DAMAGE")
-            .map(|v| v != "0")
-            .unwrap_or(true)
-    })
-}
-
-/// Column damage (`strip_columns`) is on by default; `BROOD_GUI_COLUMNS=0` re-rasterises a
-/// changed strip across the whole row, as before — the escape hatch if a leaf ever paints
-/// outside the columns `leaf_columns` gives it. Read once.
-pub(super) fn gui_columns_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("BROOD_GUI_COLUMNS")
-            .map(|v| v != "0")
-            .unwrap_or(true)
-    })
-}
-
-/// The scroll blit (`strip_blits`) is on by default; `BROOD_GUI_BLIT=0` rasterises
-/// every dirty strip instead — the escape hatch if a translated strip ever differs
-/// from a drawn one. Read once.
-pub(super) fn gui_blit_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("BROOD_GUI_BLIT")
-            .map(|v| v != "0")
-            .unwrap_or(true)
-    })
-}
-
 /// A region's `dy-frac` (in cell units) as a pixel offset that the coordinate math
 /// can safely subtract. A non-finite `dy-frac` casts to 0 — no scroll — which is the
 /// only defensible reading of "shift by NaN".
@@ -1419,7 +1383,6 @@ pub(super) fn raster_frame(
     let moved = r.retained.prev_rows.is_some_and(|old| old != rows);
     let relaid = (fresh || moved)
         && !force
-        && gui_damage_enabled()
         && !r.retained.prev_ops.is_empty()
         && r.retained.prev_rows.is_some();
     if fresh {
@@ -1471,7 +1434,7 @@ pub(super) fn raster_frame(
             raster,
             moves: Vec::new(),
         }
-    } else if fresh || force || r.retained.prev_ops.is_empty() || !gui_damage_enabled() {
+    } else if fresh || force || r.retained.prev_ops.is_empty() {
         Plan::whole(size)
     } else if same {
         Plan::nothing()
@@ -1587,7 +1550,7 @@ fn diff_plan(
         new.twin(pair.new, pair.old);
         true
     });
-    let switches = (gui_columns_enabled(), gui_blit_enabled());
+    let switches = (true, true);
     let mut plan = grid_plan(
         &new,
         &old,
@@ -1710,7 +1673,7 @@ fn resize_damage(
         },
         fb_w,
         across,
-        gui_columns_enabled(),
+        true,
     )
 }
 
@@ -1765,7 +1728,7 @@ pub(super) fn paint(
         }
     };
     let full = DamageRect::whole(fb_w, fb_h);
-    if resized || !gui_damage_enabled() {
+    if resized {
         r.retained.damage_ring.clear();
     }
     r.retained.damage_ring.push(bands.clone());
@@ -1775,7 +1738,7 @@ pub(super) fn paint(
     }
     let age = buf.age() as usize;
     let rects: Vec<DamageRect> =
-        if resized || !gui_damage_enabled() || age == 0 || age > r.retained.damage_ring.len() {
+        if resized || age == 0 || age > r.retained.damage_ring.len() {
             vec![full]
         } else {
             let mut acc: Vec<DamageRect> = r

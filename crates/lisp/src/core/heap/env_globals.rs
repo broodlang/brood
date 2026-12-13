@@ -748,24 +748,6 @@ impl Heap {
         }
         let seq = j.next_seq;
         j.next_seq += 1;
-        if let Some(t) = Self::global_trace_target() {
-            let hit = match &w {
-                LoadWrite::Define { sym, .. }
-                | LoadWrite::Registry { sym, .. }
-                | LoadWrite::Undefine { sym } => *sym == t,
-            };
-            if hit {
-                eprintln!(
-                    "[global] pid={:?} scope={} JOURNAL write for {} seq={} outstanding={} entries={}",
-                    crate::process::current_pid(),
-                    crate::process::self_isolate_scope(),
-                    crate::core::value::symbol_name(t),
-                    seq,
-                    j.outstanding,
-                    j.entries.len()
-                );
-            }
-        }
         j.entries
             .push((seq, crate::process::self_isolate_scope(), direct, w));
         true
@@ -835,36 +817,6 @@ impl Heap {
         // Only on the write path: a declined op leaves the registry untouched, and a name
         // that was never written has nothing for an image to carry.
         lock.insert(sym);
-        if reg_trace_enabled() && crate::core::value::symbol_name(sym) == reg::RECORD_IDS {
-            let k1 = path.first().copied().unwrap_or(Value::nil());
-            // Ancestry chain (up to 4 hops), so a leaked writer can be attributed to the
-            // unit/driver that spawned it even after intermediates exited.
-            let mut chain = String::new();
-            let mut cur = crate::process::current_pid();
-            for _ in 0..4 {
-                match cur {
-                    Some(p) => {
-                        chain.push_str(&format!("{p}<-"));
-                        cur = crate::process::parent_of(p);
-                    }
-                    None => break,
-                }
-            }
-            // The `%isolate` ownership stamp beside the chain. The chain alone could not
-            // settle KI-89: a walk that reaches the runner does not say whether the hop it
-            // arrives through was spawned INSIDE the isolate that is restoring, which is
-            // the whole question. `owner` is that answer directly.
-            eprintln!(
-                "[reg] {} {:?} {} chain={} owner={}",
-                crate::core::value::symbol_name(sym),
-                op,
-                crate::syntax::printer::print(self, k1),
-                chain,
-                crate::process::current_pid()
-                    .map(crate::process::isolate_owner_of)
-                    .unwrap_or(0),
-            );
-        }
         true
     }
 
@@ -1395,7 +1347,6 @@ impl Heap {
                     .rposition(|st| st.bindings.contains_key(&sym))
             });
             if let Some(owner) = holder {
-                self.global_trace(sym, "swap->staged", Some(new));
                 let shared = self.promote_global(new);
                 let st = &mut self.cold_mut().load_stages[owner];
                 st.writes.push(LoadWrite::Define { sym, val: shared });
@@ -1412,7 +1363,6 @@ impl Heap {
         // would clobber what other processes wrote since. The live registries that reach here
         // are bookkeeping whose transform is policy in Brood (`registry-swap!`); a registration
         // that must survive an isolate goes through `%registry-update!`'s ops instead.
-        self.global_trace(sym, "swap->LIVE", Some(new));
         let prev_suppressed = std::mem::replace(&mut self.cold_mut().journal_suppressed, true);
         self.env_define(root, sym, new);
         self.cold_mut().journal_suppressed = prev_suppressed;
@@ -1632,53 +1582,7 @@ impl Heap {
         false
     }
 
-    /// `BROOD_TRACE_GLOBAL=<name>`: the global whose every root write and every isolate
-    /// restore is narrated to stderr (`[global] …`), with the writer's pid and isolate scope
-    /// and which funnel it took (define / staged swap / live swap / restore). Read once.
-    /// The KI-141 tool: a registry that is full in one test file and empty in the next has a
-    /// timeline nothing else prints — `BROOD_REG_TRACE` watches `*record-ids*` alone.
-    fn global_trace_target() -> Option<Symbol> {
-        static TARGET: std::sync::OnceLock<Option<Symbol>> = std::sync::OnceLock::new();
-        *TARGET.get_or_init(|| {
-            std::env::var("BROOD_TRACE_GLOBAL")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| crate::core::value::intern(&s))
-        })
-    }
-
-    fn global_trace(&self, sym: Symbol, what: &str, val: Option<Value>) {
-        if Self::global_trace_target() != Some(sym) {
-            return;
-        }
-        let shown = match val {
-            Some(v) => {
-                let text = crate::syntax::printer::print(self, v);
-                let n: String = text.chars().take(120).collect();
-                format!(" {n}")
-            }
-            None => String::from(" <absent>"),
-        };
-        eprintln!(
-            "[global] pid={:?} scope={} {} {}{}",
-            crate::process::current_pid(),
-            crate::process::self_isolate_scope(),
-            what,
-            crate::core::value::symbol_name(sym),
-            shown
-        );
-    }
-
     pub fn env_define(&mut self, env: EnvId, sym: Symbol, val: Value) {
-        self.global_trace(
-            sym,
-            if env == EnvId::GLOBAL {
-                "define"
-            } else {
-                "define(non-root)"
-            },
-            Some(val),
-        );
         if env == EnvId::GLOBAL {
             // Privacy (ADR-146) is declared by the def FORM, not the name: clear any
             // prior private mark on every global def (before the dedup early-return,
@@ -1842,7 +1746,6 @@ impl Heap {
     /// staged like a define (ADR-344): the loader reads the name as unbound at once, and
     /// the table loses it when the load publishes — or never, if the load throws.
     pub fn env_undefine(&mut self, sym: Symbol) -> bool {
-        self.global_trace(sym, "undefine", None);
         self.forget_side_facts(sym);
         self.runtime.unforce_contract(sym);
         let had_sig = self
@@ -2033,16 +1936,6 @@ impl Heap {
                 j.entries.clear();
             }
             j.outstanding += 1;
-            if Self::global_trace_target().is_some() {
-                eprintln!(
-                    "[global] pid={:?} scope={} SNAPSHOT journal: mark={} outstanding={} entries={}",
-                    crate::process::current_pid(),
-                    crate::process::self_isolate_scope(),
-                    j.next_seq,
-                    j.outstanding,
-                    j.entries.len()
-                );
-            }
             j.next_seq
         };
         // KI-259: aging refuses once a snapshot is registered, but one may already be past
@@ -2521,13 +2414,6 @@ impl Heap {
         // journal replay below (the same shape `registry_update` uses).
         let rt = self.runtime.clone();
         let _registry = rt.registry_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if reg_trace_enabled() {
-            eprintln!(
-                "[reg] pid={:?} RESTORE scope={}",
-                crate::process::current_pid(),
-                crate::process::self_isolate_scope(),
-            );
-        }
         // KI-134 (ADR-339): the snapshot rolls back every write since it was taken,
         // including a MODULE LOAD's — this process's own first-use load inside the window,
         // or a concurrent process's — whose bindings and registrations other processes may
@@ -2547,11 +2433,6 @@ impl Heap {
         // or a load it discards, credited or retired a writer the restore must take back too.
         let mut writers = snapshot.writers;
         let mut rebound: Vec<Symbol> = Vec::new();
-        if let Some(t) = Self::global_trace_target() {
-            let live = self.runtime.globals_read().get(&t).copied();
-            self.global_trace(t, "restore: live value before", live);
-            self.global_trace(t, "restore: snapshot value", table.get(&t).copied());
-        }
         let replay: Vec<LoadWrite> = {
             let mut j = self
                 .runtime
@@ -2569,30 +2450,6 @@ impl Heap {
             // into the next (`nest::named_files_scoped`, `bare_names_test` — red on
             // `c8c58c41`).
             let own_direct = |scope: u64, direct: bool| direct && scope == own_scope;
-            if let Some(t) = Self::global_trace_target() {
-                let hits: Vec<String> = j
-                    .entries
-                    .iter()
-                    .filter(|(_, _, _, w)| match w {
-                        LoadWrite::Define { sym, .. }
-                        | LoadWrite::Registry { sym, .. }
-                        | LoadWrite::Undefine { sym } => *sym == t,
-                    })
-                    .map(|(seq, scope, direct, _)| {
-                        format!("seq={seq}/scope={scope}/direct={direct}")
-                    })
-                    .collect();
-                eprintln!(
-                    "[global] pid={:?} scope={} RESTORE journal: mark={} outstanding={} entries={} discard={:?} target-entries=[{}]",
-                    crate::process::current_pid(),
-                    crate::process::self_isolate_scope(),
-                    mark,
-                    j.outstanding,
-                    j.entries.len(),
-                    discard_scope,
-                    hits.join(" ")
-                );
-            }
             let writes = j
                 .entries
                 .iter()
@@ -2616,13 +2473,6 @@ impl Heap {
             writes
         };
         if !replay.is_empty() {
-            if reg_trace_enabled() {
-                eprintln!(
-                    "[reg] pid={:?} RESTORE replays {} module-load write(s)",
-                    crate::process::current_pid(),
-                    replay.len()
-                );
-            }
             for w in replay {
                 match w {
                     LoadWrite::Define { sym, val } => {
@@ -2667,9 +2517,6 @@ impl Heap {
                     }
                 }
             }
-        }
-        if let Some(t) = Self::global_trace_target() {
-            self.global_trace(t, "restore: value after replay", table.get(&t).copied());
         }
         // Wholesale table swap — invalidate every stamped global inline cache. This one
         // bumps the code epoch too (ADR-217): a restore can *replace or remove* bindings

@@ -1187,12 +1187,6 @@ pub(super) mod codegen {
             _ => false,
         }
     }
-    /// Is the unboxed-`i64` fast path enabled? Default ON; `BROOD_NO_I64` opts out. Read once:
-    /// all processes of a runtime must agree, since the code is shared and the eligibility and
-    /// frame decisions must be deterministic.
-    pub fn jit_i64_enabled() -> bool {
-        crate::diagnostics::debug_flags::jit_scalar_worker()
-    }
 
     // ===================== the go/no-go =====================
 
@@ -1233,8 +1227,8 @@ pub(super) mod codegen {
     ///   lowering walks may be a spliced body rather than `arm.chunk` (the inlined-upgrade path),
     ///   so it stays where the chunk is known. Hoisting it here would change which arms lower.
     ///
-    /// Returns `Ok(())` rather than a plan struct: the caller's only other decision is whether the
-    /// scalar path is enabled ([`jit_i64_enabled`]), and it must consult that *before* this.
+    /// Returns `Ok(())` rather than a plan struct: the caller's scalar attempt comes *before*
+    /// this.
     ///
     /// **This gate encodes a COST model, so deopt feedback cannot replace it**: an admitted
     /// call-mediated arm compiles correctly and never type-deopts, so feedback has no signal.

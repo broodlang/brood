@@ -485,7 +485,7 @@ pub(crate) const TW_REENTRY_BUDGET: u32 = 32;
 
 /// Route a tree-walked closure application onto the VM when the callee has a
 /// VM-eligible arm for this arity. `None` = not routable — tree-walk it as before.
-/// Default ON (ADR-318); `BROOD_NO_TW_REENTRY=1` opts out.
+/// (ADR-318.)
 ///
 /// Why: without it, ONE deferred call tree-walks everything beneath it transitively at
 /// ~10× cost (`BROOD_DEFER_DBG` names the entry points). A deferred arm still tree-walks
@@ -501,7 +501,6 @@ pub(crate) const TW_REENTRY_BUDGET: u32 = 32;
 ///   (IC-base save/restore, §8.1 suspend re-raise).
 fn tw_vm_route(heap: &mut Heap, id: ClosureId, argv: &[Value]) -> Option<LispResult> {
     if compile::tier_ceiling() < compile::Tier::Bytecode
-        || !crate::diagnostics::debug_flags::tree_walker_reentry()
         || heap.tw_reentry_depth.get() >= TW_REENTRY_BUDGET
     {
         return None;

@@ -346,7 +346,6 @@ pub(crate) fn jit_tier_in_frame(
         // The slow path's re-load (a peer's reset + re-election between the two reads).
         && arm.jit_code.load(Acquire) == code
         && tier_ceiling() >= Tier::Native
-        && !crate::diagnostics::debug_flags::no_jit_computed()
         && !(frame_nslots < arm.inline_nslots && frame_nslots < frame_size_for_code(arm, code))
     {
         return run_installed(arm, heap, base, env, frame_nslots, out, unwind, code);
@@ -383,22 +382,6 @@ fn jit_tier_in_frame_slow(
     // background-compile enqueue CAS, so no arm is ever handed to the compiler and no native
     // pointer is installed, so the fast-link / dispatch paths have nothing to call either.
     if tier_ceiling() < Tier::Native {
-        return None;
-    }
-    // `BROOD_NO_JIT_COMPUTED=1` (bisect): keep arms with a computed-head non-tail call on the VM.
-    if crate::diagnostics::debug_flags::no_jit_computed()
-        && let Some(c) = arm.chunk.as_ref()
-        && c.code.iter().any(|i| {
-            matches!(
-                i,
-                Inst::Call {
-                    tail: false,
-                    head: None,
-                    ..
-                }
-            )
-        })
-    {
         return None;
     }
     let mut code = arm.jit_code.load(Acquire);

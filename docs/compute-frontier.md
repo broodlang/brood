@@ -192,7 +192,7 @@
 > roots-staging / fast-link dispatch at the recursive call boundary (the Increment-0 profile showed
 > that protocol is ~55% of `fib`). Overflow-checked int → deopt to BigInt; float has no overflow
 > (IEEE inf/NaN valid); covers multi-arg, `let`/`do`, rem/quot/bitwise (int) and `+ - * /` (float); a
-> native-depth cap deopts deep recursion to the boxed path. Default-on (`BROOD_NO_I64` opts out).
+> native-depth cap deopts deep recursion to the boxed path. Always on (its opt-out flag was removed 2026-12-13).
 > Fuzz-hardened: ~1600 chaotic int+float differential programs + boundary torture + concurrency/
 > GC_STRESS, **0 bugs**; regression guard `tests/unbox_torture_test.blsp`.
 > - **`fib` 227→~52 ms (5th→2nd, beats Node and the actor runtime); `pfib` N=31 847→~152 ms (5th→2nd, 1.3× off .NET).**
@@ -937,7 +937,7 @@ reallocating. The obvious suspect was the tenure path in `minor_collect`, which 
 `Slabs::default()` (zero capacity) for the new nursery while the flip path beside it uses
 `Slabs::with_capacity_like`. That asymmetry is **deliberate and documented**: reserving there
 "holds a peak-sized allocation the next cycle may never touch", and the comment cites `sort`
-peaking at 191 MB against .NET's 30 MB as the reason. `BROOD_GC_TENURE_RESERVE=1` exists to A/B it.
+peaking at 191 MB against .NET's 30 MB as the reason. (`BROOD_GC_TENURE_RESERVE=1` A/B'd it; the flag was removed 2026-12-13.)
 
 **Measured, both arms, this tree:**
 
@@ -961,7 +961,7 @@ Three things follow, and the first two are corrections to the comment rather tha
    memory, which looks like a free win — but that is two rows, the original decision rested on
    evidence this measurement cannot reconstruct, and a GC memory policy is the wrong thing to
    change on a narrow sample. Worth revisiting with the full row set and a peak-RSS sweep;
-   `BROOD_GC_TENURE_RESERVE=1` makes that a one-flag experiment.
+   that experiment now needs the seeding put back in `gc.rs` (its flag was removed 2026-12-13).
 
 The remaining call-path item from §2d is `brood_rt_fast_frame` (10.7%) — same family as §2e's
 win, and a better next target than this at 1.3%.

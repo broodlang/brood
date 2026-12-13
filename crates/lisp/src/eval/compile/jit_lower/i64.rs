@@ -2,7 +2,7 @@
 //! arithmetic/comparison arms that stay in unboxed scalars (overflow-checked i64
 //! with deopt-to-BigInt, or f64). Used only by the `jit_lower_arm` dispatcher; it never
 //! touches `jit_lower_arm_inner`. Reaches the parent's items (IR types,
-//! `jit_i64_enabled`, subset helpers, cranelift) via `use super::*`.
+//! subset helpers, cranelift) via `use super::*`.
 use super::OrBail;
 use super::*;
 
@@ -42,13 +42,10 @@ impl Scalar {
 /// Which unboxed scalar (if any) this arm's register worker can specialize to: `Int` if the body
 /// is an int-only recursive subset, `Float` if float-only, else `None` (use the boxed path). The
 /// base-case threshold const (`(< x 2)` vs `(< x 2.0)`) pins the kind, so a terminating recursion
-/// is never ambiguous; a mixed-type body matches neither and stays boxed. Gate + single-or-more
+/// is never ambiguous; a mixed-type body matches neither and stays boxed. Single-or-more
 /// fixed args + no-capture + top-level (`dbg_name`) + recursive + not-previously-too-deep.
 #[cfg(feature = "jit")]
 fn arm_scalar_kind(arm: &CompiledArm) -> Option<Scalar> {
-    if !jit_i64_enabled() {
-        return super::bail("i64-worker-ineligible-shape");
-    }
     let kind = match *arm.scalar_kind.get_or_init(|| arm_scalar_kind_static(arm)) {
         Ok(1) => Scalar::Int,
         Ok(_) => Scalar::Float,

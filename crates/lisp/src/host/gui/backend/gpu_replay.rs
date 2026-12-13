@@ -5,7 +5,7 @@
 //! is checked pixel for pixel by `paint/strips.rs`'s tests; the replay can only be checked where
 //! the quads are drawn, on a GPU. So each hardware adapter on the machine draws one
 //! sequence of frames into an offscreen texture of a window's size and format, three
-//! ways — replay on, fragment replay alone off, every reuse off (`BROOD_GUI_DAMAGE=0`) —
+//! ways — replay on, fragment replay alone off, every reuse off —
 //! and the pixels read back must be identical, frame for frame, save the device's own
 //! noise (`DEVICE_NOISE_PIXELS`).
 //!

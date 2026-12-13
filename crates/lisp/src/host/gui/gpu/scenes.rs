@@ -1776,26 +1776,6 @@ fn never_discards(draw: &DrawPlan) -> bool {
     !draw.blended && !draw.distant && matches!(draw.surface, Surface::Skin | Surface::Standard)
 }
 
-/// Whether a scene's hair is drawn in two passes, its coverage to depth and then its colour
-/// where that depth is its own (ADR-802): on by default (on the game that asked, it cut the
-/// scene from 51 to 8 ms on the card); `BROOD_GUI_HAIR_PREPASS=0` draws it in one pass, to
-/// compare.
-pub(super) fn hair_prepass() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BROOD_GUI_HAIR_PREPASS").as_deref() != Ok("0"))
-}
-
-/// A trial of what a scene's hair costs on the card, for measuring only
-/// (`BROOD_GUI_HAIR_TRIAL`): 0 drawn as ever (the default), 1 its coverage alone, lit by
-/// nothing, 2 without its hair-on-hair shadow. The shader's `HAIR_TRIAL`.
-pub(super) fn hair_trial() -> u32 {
-    std::env::var("BROOD_GUI_HAIR_TRIAL")
-        .ok()
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .filter(|trial| *trial <= 2)
-        .unwrap_or(0)
-}
-
 /// The samples a pixel scenes are drawn with on `adapter`'s `device`: four; eight when asked
 /// (`BROOD_GUI_SAMPLES=8`) and both the scene's colour and depth formats can be multisampled 8×
 /// (the device asked for the adapter's own format features), so a `:hair` or `:strands`
@@ -1980,7 +1960,6 @@ impl ColourPipelines {
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &[
                             ("SAMPLES", f64::from(samples)),
-                            ("HAIR_TRIAL", f64::from(hair_trial())),
                             (
                                 "SHADOW_MASK_WHY",
                                 f64::from(u8::from(super::shadow_mask::why())),
@@ -2134,7 +2113,6 @@ fn fibre_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &[
                     ("SAMPLES", f64::from(samples)),
-                    ("HAIR_TRIAL", f64::from(hair_trial())),
                     (
                         "SHADOW_MASK_WHY",
                         f64::from(u8::from(super::shadow_mask::why())),
@@ -4060,16 +4038,9 @@ impl MeshGpu {
                 })
                 .collect();
             let (picture_width, picture_height) = scene.pixel_size();
-            let mut boxes = super::hair_sky::boxes_round(&hair_draws, |bounds| {
+            let boxes = super::hair_sky::boxes_round(&hair_draws, |bounds| {
                 pixels_across(&scene.view_proj, bounds, picture_width, picture_height)
             });
-            // (for measuring only, `BROOD_HAIR_SKY_BOXES=8`: the first box walked as many times,
-            // the walk's cost for that many near women)
-            if let Some(first) = boxes.first().copied()
-                && let Some(count) = super::hair_sky::trial_boxes()
-            {
-                boxes = vec![first; count];
-            }
             hair_skies.push(boxes);
             fog_grids.push(fog_grid);
             let mut pressed_vertices = 0u32;
@@ -5632,8 +5603,6 @@ impl MeshGpu {
                 let [gather, mask, even, odd, scatter] = &self.contact_relax_pipelines;
                 let [press_gather, press_out, press_back, press_scatter] =
                     &self.contact_press_pipelines;
-                // (`BROOD_GUI_CONTACT_SKIP=relax,smooth,ring,mush`: a diagnostic, those passes left out)
-                let skipped = contact_skips();
                 // (first the kept strands' points, once a frame: nothing else here reads or
                 // writes their range, ADR-921)
                 pass.set_pipeline(&self.strand_kept_pipeline);
@@ -5654,7 +5623,7 @@ impl MeshGpu {
                 // `:mush` passes between two halves, each vertex placed by its parents' fit;
                 // before the relax, which then works on the smoothed surface)
                 let mush_steps = target.ring.as_ref().map_or(0, |ring| ring.mush_steps);
-                if mush_steps > 0 && !skipped.mush {
+                if mush_steps > 0 {
                     let [clear, gather, even, odd, place] = &self.contact_mush_pipelines;
                     steps.push((clear, Reach::CagePoints, true));
                     steps.push((gather, Reach::Vertices, true));
@@ -5667,29 +5636,19 @@ impl MeshGpu {
                     }
                     steps.push((place, Reach::Vertices, true));
                 }
-                if !skipped.relax {
-                    steps.push((gather, Reach::Points, true));
-                    steps.push((mask, Reach::Points, true));
-                }
-                for iteration in 0..if skipped.relax { 0 } else { RELAX_ITERATIONS } {
+                steps.push((gather, Reach::Points, true));
+                steps.push((mask, Reach::Points, true));
+                for iteration in 0..RELAX_ITERATIONS {
                     steps.push((
                         if iteration % 2 == 0 { even } else { odd },
                         Reach::Points,
                         true,
                     ));
                 }
-                if !skipped.relax {
-                    steps.push((scatter, Reach::Vertices, true));
-                }
+                steps.push((scatter, Reach::Vertices, true));
                 steps.push((&self.contact_deform_pipeline, Reach::Vertices, false));
-                if !skipped.smooth {
-                    steps.push((press_gather, Reach::Points, true));
-                }
-                for iteration in 0..if skipped.smooth {
-                    0
-                } else {
-                    PRESS_SMOOTH_ITERATIONS
-                } {
+                steps.push((press_gather, Reach::Points, true));
+                for iteration in 0..PRESS_SMOOTH_ITERATIONS {
                     steps.push((
                         if iteration % 2 == 0 {
                             press_out
@@ -5700,13 +5659,11 @@ impl MeshGpu {
                         true,
                     ));
                 }
-                if !skipped.smooth {
-                    steps.push((press_scatter, Reach::Vertices, true));
-                }
+                steps.push((press_scatter, Reach::Vertices, true));
                 // (the press's ring along the skin, ADR-849: its distance spread, each point's ring
                 // marked, each vertex lifted)
                 let [ring_out, ring_back, ring_mark, ring_lift] = &self.skin_ring_pipelines;
-                for iteration in 0..if skipped.ring { 0 } else { SKIN_RING_PASSES } {
+                for iteration in 0..SKIN_RING_PASSES {
                     steps.push((
                         if iteration % 2 == 0 {
                             ring_out
@@ -5717,10 +5674,8 @@ impl MeshGpu {
                         true,
                     ));
                 }
-                if !skipped.ring {
-                    steps.push((ring_mark, Reach::Points, true));
-                    steps.push((ring_lift, Reach::Vertices, true));
-                }
+                steps.push((ring_mark, Reach::Points, true));
+                steps.push((ring_lift, Reach::Vertices, true));
                 // (a garment carried by its skin, every draw's own passes done, ADR-846)
                 steps.push((&self.garment_carry_pipeline, Reach::Vertices, false));
                 steps.push((&self.garment_push_out_pipeline, Reach::Vertices, false));
@@ -6694,7 +6649,6 @@ impl MeshGpu {
                 .and_then(|timer| timer.colour_stamps(index));
             let is_hair =
                 |draw: &DrawPlan| matches!(draw.surface, Surface::Hair | Surface::Strands);
-            let prepass = hair_prepass();
             // which part of a split colour pass a draw is in (ADR-842): the first, what lies
             // behind the see-through draws (opaque, not hair); the second, those and everything
             // that is drawn over them (blended, hair). Unsplit, every draw is in the one part.
@@ -6849,24 +6803,22 @@ impl MeshGpu {
                 let wanted = |draw: &DrawPlan| !split || in_first(draw) == first;
                 // the hair's coverage to depth first (ADR-802), so its colour is shaded only where
                 // it is the hair in front: every layer of wisps behind is rejected before shading
-                if prepass {
-                    for (draw, material) in plans[index].iter().zip(&materials) {
-                        if !is_hair(draw) || draw.fibres || !wanted(draw) {
-                            continue;
-                        }
-                        let mesh = &self.meshes[&draw.mesh];
-                        pass.set_pipeline(&colour.hair_depth[draw.double_sided as usize]);
-                        pass.set_bind_group(
-                            1,
-                            &draw_group,
-                            &[(draw.at as u64 * DRAW_BYTES) as u32],
-                        );
-                        pass.set_bind_group(2, &morph_group, &[]);
-                        pass.set_bind_group(3, material, &[]);
-                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                for (draw, material) in plans[index].iter().zip(&materials) {
+                    if !is_hair(draw) || draw.fibres || !wanted(draw) {
+                        continue;
                     }
+                    let mesh = &self.meshes[&draw.mesh];
+                    pass.set_pipeline(&colour.hair_depth[draw.double_sided as usize]);
+                    pass.set_bind_group(
+                        1,
+                        &draw_group,
+                        &[(draw.at as u64 * DRAW_BYTES) as u32],
+                    );
+                    pass.set_bind_group(2, &morph_group, &[]);
+                    pass.set_bind_group(3, material, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
                 for (draw, material) in plans[index].iter().zip(&materials) {
                     // (a `:fibres` draw is drawn by the fibre passes after this one, ADR-813)
@@ -6881,7 +6833,7 @@ impl MeshGpu {
                     if let (Some(query), Some(timer)) = (stamp, &self.timer) {
                         pass.write_timestamp(timer.query_set(), query);
                     }
-                    if prepass && is_hair(draw) {
+                    if is_hair(draw) {
                         pass.set_pipeline(&colour.hair_front[draw.double_sided as usize]);
                     } else {
                         let way = draw.double_sided as usize * 2 + draw.blended as usize;
@@ -8075,31 +8027,6 @@ pub(super) fn scene_words_for_tests(
         None,
         super::fog::plan(scene, None).as_ref(),
     )
-}
-
-/// The contact press's passes a diagnostic leaves out (`BROOD_GUI_CONTACT_SKIP`).
-#[derive(Clone, Copy, Default)]
-struct ContactSkips {
-    relax: bool,
-    smooth: bool,
-    ring: bool,
-    /// Delta Mush over the skinned surface (ADR-951): its before and after on one build.
-    mush: bool,
-}
-
-/// `BROOD_GUI_CONTACT_SKIP=relax,smooth,ring,mush` read once: which of the press's passes to leave out.
-fn contact_skips() -> ContactSkips {
-    static SKIPS: std::sync::OnceLock<ContactSkips> = std::sync::OnceLock::new();
-    *SKIPS.get_or_init(|| {
-        let given = std::env::var("BROOD_GUI_CONTACT_SKIP").unwrap_or_default();
-        let names: Vec<&str> = given.split(',').map(str::trim).collect();
-        ContactSkips {
-            relax: names.contains(&"relax"),
-            smooth: names.contains(&"smooth"),
-            ring: names.contains(&"ring"),
-            mush: names.contains(&"mush"),
-        }
-    })
 }
 
 /// The words of `scene`'s `SceneU`: its camera, its lights, its ambient and exposure, and the
