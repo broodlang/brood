@@ -4606,9 +4606,12 @@ pub struct ShadowPlan {
 /// (ADR-881): below it the camera draws fewer, wider strands.
 pub const STRAND_LOD_PIXELS: f32 = 1.0;
 
-/// The fewest of its strands a `:strand-lod` draw is drawn with: an eighth, the share the shadow
-/// pass draws (ADR-813), so a shadow never stands for more strands than it draws.
-pub const STRAND_LOD_LEAST: f32 = 0.125;
+/// The fewest of its strands a `:strand-lod` draw is drawn with: a thirty-second, each four times
+/// as wide as at the eighth it was held to. A woman across a room (her hair's root a twentieth of
+/// a pixel) drew an eighth of her 47 000 strands, each still well under a pixel wide, for about a
+/// millisecond of her room's frame (75, 2026-12-13). The shadow pass draws its own eighth of all
+/// of them whatever the camera draws (ADR-813), at eight times their own width.
+pub const STRAND_LOD_LEAST: f32 = 0.03125;
 
 /// The share of a `:fibres` draw's strands the camera draws (ADR-881): its root's width in pixels
 /// where its world `bounds` come nearest the eye, over [`STRAND_LOD_PIXELS`], held to
@@ -6234,7 +6237,7 @@ mod tests {
     }
 
     #[test]
-    fn a_strand_lod_share_is_its_width_in_pixels_held_to_an_eighth_and_all() {
+    fn a_strand_lod_share_is_its_width_in_pixels_held_to_its_floor_and_all() {
         // ADR-881: a camera at the origin looking down −z, its vertical scale 2 (a 53° field), the
         // picture 1000 pixels high: a strand 1 mm wide 2 m off is 0.001 × 2 / 2 × 500 = 0.5 px
         let view_proj = [
@@ -6265,7 +6268,7 @@ mod tests {
         assert_eq!(
             share(40.0, 0.001),
             super::STRAND_LOD_LEAST,
-            "never under an eighth"
+            "never under its floor, a thirty-second"
         );
         // (the eye inside the box: as near as can be, every strand)
         assert_eq!(
