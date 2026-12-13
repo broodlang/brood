@@ -5812,7 +5812,9 @@ fn a_freckles_edge_on_skin_stays_sharp_with_subsurface_on_the_gpu() {
     sharp.view_proj = [
         scale, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -scale, 0.0, 0.0, 1.5, 0.0, 0.5, 1.0,
     ];
-    sharp.lights = vec![Light::directional([0.0, -1.0, 0.0], [2.0, 2.0, 2.0])];
+    // (lit at 1, both skins stand in the tone curve's middle: at 2 the pale one stood at its
+    // shoulder, 243 of 255 beside the dark one's 208, and the two sides were too alike to tell)
+    sharp.lights = vec![Light::directional([0.0, -1.0, 0.0], [1.0, 1.0, 1.0])];
     // (the dark square 2 cm across, its right edge at x −1.5 cm, the picture's middle)
     sharp.draws = vec![
         flat_draw(1, skin(0.8), 0.0),
@@ -5846,6 +5848,11 @@ fn a_freckles_edge_on_skin_stays_sharp_with_subsurface_on_the_gpu() {
                 .count()
         };
         let (sharp_red, soft_red) = (width(&pictures[0], 0), width(&pictures[1], 0));
+        eprintln!(
+            "{name}: dark side {:.0}, pale side {:.0}",
+            at(&pictures[0], 4, 0),
+            at(&pictures[0], side as usize - 5, 0)
+        );
         eprintln!("{name}: a freckle's edge, red {sharp_red} sharp, {soft_red} with :subsurface");
         assert!(
             at(&pictures[0], 4, 0) + 40.0 < at(&pictures[0], side as usize - 5, 0),
