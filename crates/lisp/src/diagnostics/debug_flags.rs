@@ -717,6 +717,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "TRIAL (ADR-957, not for main as it stands): `=off`: no soft shadows' mask, every fragment runs its own; `=skin-direct`: the mask for all but skin",
     ),
     f(
+        "BROOD_TRIAL_HARD_FALLBACK",
+        HOST,
+        "TRIAL (ADR-957, not for main): `=1`: the colour pass's shadow where the mask does not stand for it the hard 3×3 filter; `=2`: paint each fragment by why the mask stood for it or not",
+    ),
+    f(
         "BROOD_GUI_PIPELINE_CACHE",
         HOST,
         "`=DIR`: keep the GPU's compiled pipelines (a Vulkan pipeline cache, ADR-953) in DIR rather than `$XDG_CACHE_HOME/brood/gpu-pipelines`; `=off`: keep none, every pipeline compiled from nothing (a cold start's measure). Read and written under BROOD_GUI_TRACE's eye",
