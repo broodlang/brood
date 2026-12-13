@@ -1385,6 +1385,8 @@ pub(super) struct MeshGpu {
     carry_refused: bool,
     /// The relax passes (ADR-822): gather, mask, even, odd, scatter.
     contact_relax_pipelines: [wgpu::ComputePipeline; 5],
+    /// The cords' solve (ADR-955).
+    cord_pipelines: super::cords::CordPipelines,
     /// The press smoothed so it cannot fold her skin (ADR-844): gather, out, back, scatter.
     contact_press_pipelines: [wgpu::ComputePipeline; 4],
     /// the press ring along the skin (ADR-849): spread out, back, mark, lift
@@ -3018,6 +3020,7 @@ impl MeshGpu {
             garment_carry_pipeline,
             carry_refused: false,
             contact_relax_pipelines,
+            cord_pipelines: super::cords::CordPipelines::new(device),
             contact_press_pipelines,
             skin_ring_pipelines,
             contact_mush_pipelines,
@@ -3812,6 +3815,9 @@ impl MeshGpu {
         let mut fog_grids: Vec<Option<super::fog::FogGrid>> = Vec::new();
         // each scene's palettes' starts among the frame's, for its contacts' owners (ADR-949)
         let mut scenes_palette_starts: Vec<Vec<u32>> = Vec::new();
+        // each scene's draws' ranges of its posed buffer (by index in `:draws`; None where not
+        // pressed), for its cords (ADR-955)
+        let mut scenes_posed_ranges: Vec<Vec<Option<(u32, u32)>>> = Vec::new();
         let mut shadow_inputs: Vec<Option<ShadowInputs>> = Vec::new();
         // the draw a probe asked to read back (ADR-841), and where its posed vertices lie this frame
         let posed_asked =
@@ -4156,7 +4162,11 @@ impl MeshGpu {
                             .get(asked)
                             .is_some_and(|wanted| std::ptr::eq(wanted, draw))
                     });
-                let pressed = (!scene.contacts.is_empty() || loose.is_some() || asked_here)
+                // (and in a scene with cords, which are solved against its posed skin, ADR-955)
+                let pressed = (!scene.contacts.is_empty()
+                    || !scene.cords.is_empty()
+                    || loose.is_some()
+                    || asked_here)
                     && crate::host::gui::mesh::pressed(draw);
                 // (a strand draw kept off the scene's capsules or laid against its planes: its
                 // points kept so once a frame by `cs_strand_kept`, ADR-921)
@@ -4360,6 +4370,7 @@ impl MeshGpu {
                     garment: material.garment,
                     posed_start: deform[1],
                     palette: palette_start,
+                    palette_index: draw.palette,
                     mush: if pressed { material.mush } else { 0 },
                     strand_share,
                     strand_curved,
@@ -4435,6 +4446,18 @@ impl MeshGpu {
             );
             drawn_frames.push(drawn_now);
             motions.push(motion);
+            scenes_posed_ranges.push(
+                scene
+                    .draws
+                    .iter()
+                    .map(|wanted| {
+                        posed_ranges
+                            .iter()
+                            .find(|(seen, _, _)| std::ptr::eq(*seen, wanted))
+                            .map(|&(_, start, count)| (start, count))
+                    })
+                    .collect(),
+            );
             plans.push(plan);
             pressed_totals.push(pressed_vertices);
         }
@@ -5581,6 +5604,90 @@ impl MeshGpu {
                     }
                 }
                 drop(pass);
+                // (then its cords solved against the posed skin, their bones written into their
+                // palettes, ADR-955; and a pressed draw on a palette a cord writes posed again, its
+                // own vertex steps only, so what a cord carries follows it)
+                if let Some((words, written)) = super::cords::cord_words(
+                    scene,
+                    scenes_palette_starts
+                        .get(index)
+                        .map_or(&[][..], Vec::as_slice),
+                    scenes_posed_ranges
+                        .get(index)
+                        .map_or(&[][..], Vec::as_slice),
+                ) {
+                    let cord_count = words[0];
+                    let words_buffer = wgpu::util::DeviceExt::create_buffer_init(
+                        device,
+                        &wgpu::util::BufferInitDescriptor {
+                            label: Some("cords"),
+                            contents: &words_bytes(&words),
+                            usage: wgpu::BufferUsages::STORAGE,
+                        },
+                    );
+                    let cord_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("cords"),
+                        layout: &self.cord_pipelines.layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: contacts.posed.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: self.palette_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: words_buffer.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    let mut solve = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("scene cords"),
+                        timestamp_writes: None,
+                    });
+                    solve.set_pipeline(&self.cord_pipelines.solve);
+                    solve.set_bind_group(0, &cord_group, &[]);
+                    solve.dispatch_workgroups(cord_count, 1, 1);
+                    drop(solve);
+                    let carried: Vec<usize> = plans[index]
+                        .iter()
+                        .filter(|draw| {
+                            draw.pressed
+                                && draw
+                                    .palette_index
+                                    .is_some_and(|palette| written.contains(&palette))
+                        })
+                        .map(|draw| draw.at)
+                        .collect();
+                    if !carried.is_empty() {
+                        let mut again = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("scene contacts after the cords"),
+                            timestamp_writes: None,
+                        });
+                        for (pipeline, reach, needs_ring) in steps.iter() {
+                            if *reach != Reach::Vertices || *needs_ring {
+                                continue;
+                            }
+                            again.set_pipeline(pipeline);
+                            again.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
+                            again.set_bind_group(2, &contact_morph_group, &[]);
+                            for (at, vertex_count, _, group, kept) in &pressed {
+                                if *kept || !carried.contains(at) {
+                                    continue;
+                                }
+                                again.set_bind_group(
+                                    1,
+                                    &draw_group,
+                                    &[(*at as u64 * DRAW_BYTES) as u32],
+                                );
+                                again.set_bind_group(3, group, &[]);
+                                again.dispatch_workgroups(vertex_count.div_ceil(64), 1, 1);
+                            }
+                        }
+                    }
+                }
                 // (the push-out net's count, read back at a later frame, ADR-839)
                 self.push_outs.copy(encoder, &contacts.depths);
                 // (the first scene's posed buffer kept, for `gui/posed` to copy, ADR-954)
@@ -7452,6 +7559,9 @@ struct DrawPlan {
     /// its place in the scene's ring and its weld group (ADR-852).
     posed_start: u32,
     palette: u32,
+    /// Its palette's index in the scene's `:palettes`, when it has one: whether a cord writes it
+    /// (ADR-955).
+    palette_index: Option<usize>,
     /// Its Delta Mush passes (`:mush`, ADR-951), 0 none: what its cage joins the scene's with.
     mush: u32,
     /// The share of a `:fibres` draw's strands the camera's fibre passes draw (ADR-881: 1 unless
@@ -7635,6 +7745,7 @@ pub(super) fn bare_scene() -> Scene {
         contact_onlys: Vec::new(),
         contact_withins: Vec::new(),
         contact_owners: Vec::new(),
+        cords: Vec::new(),
         draws: Vec::new(),
     }
 }

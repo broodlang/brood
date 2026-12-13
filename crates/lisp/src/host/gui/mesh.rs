@@ -3178,6 +3178,52 @@ pub struct Scene {
     /// draw's (a floor, a wall, a seat). One woman's limbs press her own skin, never another
     /// woman's drawn in the same scene, whose joints are numbered as hers. One a contact, or none.
     pub contact_owners: Vec<Option<usize>>,
+    /// Its cords (`:cords`, ADR-955): chains solved in the contact pass against the posed skin,
+    /// their bones written into a palette before anything reads it.
+    pub cords: Vec<Cord>,
+}
+
+/// The most points a cord has, and the most skin vertices a point is kept out of (ADR-955): what
+/// one invocation holds.
+pub const MAX_CORD_POINTS: usize = 64;
+pub const MAX_CORD_NEAR: usize = 32;
+/// The most cords a scene solves.
+pub const MAX_CORDS: usize = 64;
+
+/// A cord's end (ADR-955): a place among a pressed draw's posed vertices, three vertices weighted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CordEnd {
+    /// The draw's index in the scene's `:draws`.
+    pub draw: usize,
+    pub vertices: [u32; 3],
+    pub weights: [f32; 3],
+}
+
+/// A chain held taut between its ends and kept out of a pressed draw's posed skin (`:cords`,
+/// ADR-955): b3d's `cord_solved` on the GPU.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cord {
+    /// The palette its bones are written into, the joint each segment's bone is, its joints'
+    /// inverse binds and rest rotations (unit quaternions, x y z w).
+    pub palette: usize,
+    pub joints: Vec<u32>,
+    pub inverse_binds: Vec<[f32; 16]>,
+    pub rotations: Vec<[f32; 4]>,
+    /// Its points in the bind pose, and each one's joints and weights (at most four) in palette
+    /// `carried_by`: where a point starts.
+    pub rest: Vec<[f32; 3]>,
+    pub skins: Vec<[(u32, f32); 4]>,
+    pub carried_by: usize,
+    /// Its two ends, each sewn to a pressed draw's vertices or carried as the rest.
+    pub ends: [Option<CordEnd>; 2],
+    /// The pressed draw whose posed skin it is kept out of, and each point's vertices of it.
+    pub skin: usize,
+    pub near: Vec<Vec<u32>>,
+    pub passes: u32,
+    pub pull: f32,
+    pub step: f32,
+    pub radius: f32,
+    pub tries: u32,
 }
 
 /// The most colliders a mesh carries for the push-out net (ADR-839).
@@ -6353,6 +6399,7 @@ mod tests {
             contact_onlys: Vec::new(),
             contact_withins: Vec::new(),
             contact_owners: Vec::new(),
+            cords: Vec::new(),
             draws: vec![draw],
         }
     }

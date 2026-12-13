@@ -3863,6 +3863,11 @@ fn scene_spec(
     // and the body each belongs to (`:palette n`, ADR-949): it presses that palette's draws' skin
     // alone; none: every draw's
     let mut contact_owners = Vec::new();
+    // and its cords (ADR-955), solved against the posed skin
+    let cords = match get(map, "cords") {
+        None | Some(Value::Nil) => Vec::new(),
+        Some(given) => cords_spec(heap, given)?,
+    };
     if let Some(given) = get(map, "contacts") {
         let Value::Vector(list) = given else {
             return Err(":contacts is a vector of contact maps".into());
@@ -4002,8 +4007,191 @@ fn scene_spec(
         contact_onlys,
         contact_withins,
         contact_owners,
+        cords,
         contact_garments,
     }))
+}
+
+/// A scene's `:cords` (ADR-955), each `{:palette p :joints [j …] :inverse-binds f32s :rotations f32s
+/// :rest f32s :skin-joints [j …] :skin-weights f32s :carried-by p :ends [end end] :skin d :near [[v …] …]
+/// :passes :pull :step :radius :tries}`, an end `{:draw d :vertices [a b c] :weights [x y z]}` or nil;
+/// the numbers a vector or f32 bytes. Anything else is refused, naming what is wrong.
+fn cords_spec(heap: &Heap, given: Value) -> Result<Vec<crate::host::gui::mesh::Cord>, String> {
+    use crate::host::gui::mesh::{Cord, CordEnd, MAX_CORD_NEAR, MAX_CORD_POINTS, MAX_CORDS};
+    let Value::Vector(list) = given else {
+        return Err(":cords is a vector of cord maps".into());
+    };
+    let list = heap.vector(list).to_vec();
+    if list.len() > MAX_CORDS {
+        return Err(format!(
+            "{} :cords are more than the {MAX_CORDS} a scene solves",
+            list.len()
+        ));
+    }
+    let index = |value: Option<Value>, what: &str| -> Result<usize, String> {
+        match value {
+            Some(Value::Int(found)) if found >= 0 => Ok(found as usize),
+            _ => Err(format!("a cord's {what} is an index, 0 or more")),
+        }
+    };
+    let indices = |value: Option<Value>, what: &str| -> Result<Vec<u32>, String> {
+        match value {
+            Some(Value::Vector(id)) => heap
+                .vector(id)
+                .iter()
+                .map(|item| match item {
+                    Value::Int(found) if (0..=i64::from(u32::MAX)).contains(found) => {
+                        Ok(*found as u32)
+                    }
+                    _ => Err(format!("a cord's {what} are indices, 0 or more")),
+                })
+                .collect(),
+            _ => Err(format!("a cord's {what} is a vector of indices")),
+        }
+    };
+    let floats =
+        |value: Option<Value>, what: &str, each: usize, count: usize| -> Result<Vec<f32>, String> {
+            match value.and_then(|value| numbers_or_f32_bytes(heap, value)) {
+                Some(found)
+                    if found.len() == each * count && found.iter().all(|x| x.is_finite()) =>
+                {
+                    Ok(found)
+                }
+                Some(found) => Err(format!(
+                    "a cord's {what} is {count} × {each} finite numbers, not {}",
+                    found.len()
+                )),
+                None => Err(format!(
+                    "a cord's {what} is a vector of numbers or f32 bytes"
+                )),
+            }
+        };
+    let number = |value: Option<Value>, what: &str| -> Result<f32, String> {
+        match value {
+            Some(Value::Int(found)) => Ok(found as f32),
+            Some(Value::Float(found)) if found.is_finite() => Ok(found as f32),
+            _ => Err(format!("a cord's {what} is a finite number")),
+        }
+    };
+    let mut cords = Vec::with_capacity(list.len());
+    for item in list {
+        let Value::Map(cord) = item else {
+            return Err("a cord is a map (ADR-955)".into());
+        };
+        let get = |key: &str| heap.map_get(cord, value::kw(key));
+        let joints = indices(get("joints"), ":joints")?;
+        let points = joints.len() + 1;
+        if joints.is_empty() || points > MAX_CORD_POINTS {
+            return Err(format!(
+                "a cord has 1 to {} :joints (a segment each), not {}",
+                MAX_CORD_POINTS - 1,
+                joints.len()
+            ));
+        }
+        let inverse_binds = floats(get("inverse-binds"), ":inverse-binds", 16, joints.len())?
+            .chunks(16)
+            .map(|chunk| chunk.try_into().expect("16"))
+            .collect();
+        let rotations = floats(get("rotations"), ":rotations", 4, joints.len())?
+            .chunks(4)
+            .map(|chunk| chunk.try_into().expect("4"))
+            .collect();
+        let rest = floats(get("rest"), ":rest", 3, points)?
+            .chunks(3)
+            .map(|chunk| chunk.try_into().expect("3"))
+            .collect();
+        let skin_joints = indices(get("skin-joints"), ":skin-joints")?;
+        let skin_weights = floats(get("skin-weights"), ":skin-weights", 4, points)?;
+        if skin_joints.len() != 4 * points {
+            return Err(format!(
+                "a cord's :skin-joints are four a point, {} for its {points} points, not {}",
+                4 * points,
+                skin_joints.len()
+            ));
+        }
+        let skins = (0..points)
+            .map(|point| {
+                std::array::from_fn(|slot| {
+                    (
+                        skin_joints[4 * point + slot],
+                        skin_weights[4 * point + slot],
+                    )
+                })
+            })
+            .collect();
+        let end_of = |value: Value| -> Result<Option<CordEnd>, String> {
+            match value {
+                Value::Nil => Ok(None),
+                Value::Map(end) => {
+                    let get = |key: &str| heap.map_get(end, value::kw(key));
+                    let vertices = indices(get("vertices"), "end's :vertices")?;
+                    let weights = floats(get("weights"), "end's :weights", 1, 3)?;
+                    let [a, b, c] = vertices[..] else {
+                        return Err("a cord's end has three :vertices".into());
+                    };
+                    Ok(Some(CordEnd {
+                        draw: index(get("draw"), "end's :draw")?,
+                        vertices: [a, b, c],
+                        weights: [weights[0], weights[1], weights[2]],
+                    }))
+                }
+                _ => Err(
+                    "a cord's end is {:draw d :vertices [a b c] :weights [x y z]} or nil".into(),
+                ),
+            }
+        };
+        let ends = match get("ends") {
+            None | Some(Value::Nil) => [None, None],
+            Some(Value::Vector(id)) if heap.vector(id).len() == 2 => {
+                let pair = heap.vector(id).to_vec();
+                [end_of(pair[0])?, end_of(pair[1])?]
+            }
+            Some(_) => return Err("a cord's :ends is a vector of its two ends".into()),
+        };
+        let near: Vec<Vec<u32>> = match get("near") {
+            Some(Value::Vector(id)) if heap.vector(id).len() == points => heap
+                .vector(id)
+                .to_vec()
+                .into_iter()
+                .map(|list| indices(Some(list), ":near"))
+                .collect::<Result<_, _>>()?,
+            _ => {
+                return Err(format!(
+                    "a cord's :near is a vector of vertex lists, one for each of its {points} points"
+                ));
+            }
+        };
+        if let Some(long) = near.iter().find(|list| list.len() > MAX_CORD_NEAR) {
+            return Err(format!(
+                "a cord's point is kept out of at most {MAX_CORD_NEAR} :near vertices, not {}",
+                long.len()
+            ));
+        }
+        let count = |key: &str| -> Result<u32, String> {
+            match get(key) {
+                Some(Value::Int(found)) if (0..=1024).contains(&found) => Ok(found as u32),
+                _ => Err(format!("a cord's :{key} is a count, 0 to 1024")),
+            }
+        };
+        cords.push(Cord {
+            palette: index(get("palette"), ":palette")?,
+            joints,
+            inverse_binds,
+            rotations,
+            rest,
+            skins,
+            carried_by: index(get("carried-by"), ":carried-by")?,
+            ends,
+            skin: index(get("skin"), ":skin")?,
+            near,
+            passes: count("passes")?,
+            pull: number(get("pull"), ":pull")?,
+            step: number(get("step"), ":step")?,
+            radius: number(get("radius"), ":radius")?,
+            tries: count("tries")?,
+        });
+    }
+    Ok(cords)
 }
 
 /// A `:shape` read: `:disc`, `:rect` or `:sphere` (ADR-795), or why it is none of them.
