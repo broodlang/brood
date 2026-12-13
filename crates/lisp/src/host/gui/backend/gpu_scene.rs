@@ -11935,6 +11935,7 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
                 draw: 0,
                 vertices: [sewn_vertex, sewn_vertex, sewn_vertex],
                 weights: [1.0, 0.0, 0.0],
+                offset: [0.0, 0.0, -0.001],
             }),
             None,
         ],
@@ -11948,7 +11949,7 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
     };
     let mut begun = rest.clone();
     let sewn = slab_vertex(sewn_vertex as usize);
-    begun[0] = [sewn[0], sewn[1], sewn[2]];
+    begun[0] = [sewn[0], sewn[1], sewn[2] - 0.001];
     let expected = cord_reference(
         &begun,
         &near

@@ -3190,13 +3190,15 @@ pub const MAX_CORD_NEAR: usize = 32;
 /// The most cords a scene solves.
 pub const MAX_CORDS: usize = 64;
 
-/// A cord's end (ADR-955): a place among a pressed draw's posed vertices, three vertices weighted.
+/// A cord's end (ADR-955): a place among a pressed draw's posed vertices, three vertices weighted,
+/// and an offset from it (world space, as b3d's `anchor-ends` keeps the end's offset at rest).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CordEnd {
     /// The draw's index in the scene's `:draws`.
     pub draw: usize,
     pub vertices: [u32; 3],
     pub weights: [f32; 3],
+    pub offset: [f32; 3],
 }
 
 /// A chain held taut between its ends and kept out of a pressed draw's posed skin (`:cords`,

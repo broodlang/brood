@@ -4014,7 +4014,8 @@ fn scene_spec(
 
 /// A scene's `:cords` (ADR-955), each `{:palette p :joints [j …] :inverse-binds f32s :rotations f32s
 /// :rest f32s :skin-joints [j …] :skin-weights f32s :carried-by p :ends [end end] :skin d :near [[v …] …]
-/// :passes :pull :step :radius :tries}`, an end `{:draw d :vertices [a b c] :weights [x y z]}` or nil;
+/// :passes :pull :step :radius :tries}`, an end `{:draw d :vertices [a b c] :weights [x y z] :offset [x y z]}`
+/// (the offset optional) or nil;
 /// the numbers a vector or f32 bytes. Anything else is refused, naming what is wrong.
 fn cords_spec(heap: &Heap, given: Value) -> Result<Vec<crate::host::gui::mesh::Cord>, String> {
     use crate::host::gui::mesh::{Cord, CordEnd, MAX_CORD_NEAR, MAX_CORD_POINTS, MAX_CORDS};
@@ -4129,10 +4130,18 @@ fn cords_spec(heap: &Heap, given: Value) -> Result<Vec<crate::host::gui::mesh::C
                     let [a, b, c] = vertices[..] else {
                         return Err("a cord's end has three :vertices".into());
                     };
+                    let offset = match get("offset") {
+                        None | Some(Value::Nil) => [0.0; 3],
+                        given => {
+                            let offset = floats(given, "end's :offset", 1, 3)?;
+                            [offset[0], offset[1], offset[2]]
+                        }
+                    };
                     Ok(Some(CordEnd {
                         draw: index(get("draw"), "end's :draw")?,
                         vertices: [a, b, c],
                         weights: [weights[0], weights[1], weights[2]],
+                        offset,
                     }))
                 }
                 _ => Err(
