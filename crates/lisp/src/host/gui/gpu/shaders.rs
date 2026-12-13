@@ -1306,13 +1306,15 @@ const SSGI_GRID_SCALE: i32 = 2;
 // for the same reason; a device with too few of those has none, and every soft shadow is filtered
 // whole (`mesh_source`)
 @group(0) @binding(18) var<storage, read> shadow_ranges: array<vec2<f32>>;
-// ADR-953: the sky through the hair (`hair_sky.rs`). A 3D texture, HAIR_SKY_SIDE³ voxels round
-// the scene's hair, HAIR_SKY_DIRECTIONS blocks of them along z, each voxel's light let through the
-// hair toward that block's direction, per channel; then one slice of header: texel (0, 0) the
-// box's low corner and a voxel's side (metres), texel (1, 0).x 1 when the scene has hair in it.
+// ADR-953: the sky through the hair (`hair_sky.rs`). A 3D texture: each woman's box of voxels
+// round her hair, HAIR_SKY_BOXES of them along x, HAIR_SKY_SIDE texels each (a far woman's box
+// uses fewer), HAIR_SKY_DIRECTIONS blocks of HAIR_SKY_SIDE slices along z, each voxel's light let
+// through the hair toward that block's way, per channel; then one slice of header: for box b,
+// texel (2b, 0) its low corner and voxel (metres), (2b + 1, 0) its side and 1 when it is there.
 // A texture, not a buffer: a stage's eight storage buffers are all taken (the fibres' group)
 @group(0) @binding(19) var hair_sky: texture_3d<f32>;
 const HAIR_SKY_SIDE: u32 = 32u;
+const HAIR_SKY_BOXES: u32 = 8u;
 const HAIR_SKY_DIRECTIONS: u32 = 14u;
 const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
@@ -1681,29 +1683,55 @@ const KEPT_STRAND_LIT: u32 = 3u;
 // itself, four gathers a light: in the face view, three lights, a third of the fibres' light. It
 // varies over centimetres along a strand (the maps' own softness), so the ribbon carries it
 // between its points as it carries the self-shadow's bake
+// ADR-953: the first box `world` lies in (`hair_sky.rs`): its index, then where `world` lies in
+// it in voxels and the box's side; x below 0, none
+struct HairSkyPlace {
+    box: i32,
+    place: vec3<f32>,
+    side: f32,
+    voxel: f32,
+}
+
+fn hair_sky_place(world: vec3<f32>) -> HairSkyPlace {
+    let header_slice = i32(HAIR_SKY_SIDE * HAIR_SKY_DIRECTIONS);
+    var found: HairSkyPlace;
+    found.box = -1;
+    for (var box = 0; box < i32(HAIR_SKY_BOXES); box = box + 1) {
+        let shape = textureLoad(hair_sky, vec3<i32>(box * 2 + 1, 0, header_slice), 0);
+        if (shape.y < 0.5) {
+            continue;
+        }
+        let corner = textureLoad(hair_sky, vec3<i32>(box * 2, 0, header_slice), 0);
+        let place = (world - corner.xyz) / max(corner.w, 1e-6);
+        if (all(place >= vec3<f32>(0.0)) && all(place < vec3<f32>(shape.x))) {
+            found.box = box;
+            found.place = place;
+            found.side = shape.x;
+            found.voxel = corner.w;
+            return found;
+        }
+    }
+    return found;
+}
+
 // ADR-953: a kept point's share of its strand in the sky's box: the fibre length it stands for
 // (its Catmull-Rom tangent, half the chord across it, `strand_curve_tangent`: about one segment)
 // times its width and π/4 (the mean of |sin| between a ray and a fibre of any way) over the
 // voxel's volume is the hairs a ray crosses a metre through the voxel; times its loss a hair per
 // channel (`fibre_loss`: what of the light crossing one does not go on toward where it was going)
 fn hair_sky_splat(at: u32, centre: vec3<f32>) {
-    let header = textureLoad(hair_sky, vec3<i32>(0, 0, i32(HAIR_SKY_SIDE * HAIR_SKY_DIRECTIONS)), 0);
-    let present = textureLoad(hair_sky, vec3<i32>(1, 0, i32(HAIR_SKY_SIDE * HAIR_SKY_DIRECTIONS)), 0);
-    if (present.x < 0.5 || header.w <= 0.0) {
+    let found = hair_sky_place(centre);
+    if (found.box < 0) {
         return;
     }
-    let cell = floor((centre - header.xyz) / header.w);
-    let side = f32(HAIR_SKY_SIDE);
-    if (any(cell < vec3<f32>(0.0)) || any(cell >= vec3<f32>(side))) {
-        return;
-    }
+    let cell = vec3<u32>(floor(found.place));
     let tail = posed_out[at + 4u];
     let span = length(tail.xyz);
     let along = unpack2x16unorm(bitcast<u32>(tail.w)).x;
     let width = draw.strand.y + (draw.strand.x - draw.strand.y) * clamp(along, 0.0, 1.0);
-    let crossings = span * width * 0.785398 / (header.w * header.w * header.w);
+    let crossings = span * width * 0.785398 / (found.voxel * found.voxel * found.voxel);
     let added = crossings * fibre_absorbed_share() * HAIR_SKY_FIXED;
-    let index = (u32(cell.z) * HAIR_SKY_SIDE * HAIR_SKY_SIDE + u32(cell.y) * HAIR_SKY_SIDE + u32(cell.x)) * 3u;
+    let index = ((u32(found.box) * HAIR_SKY_SIDE + cell.z) * HAIR_SKY_SIDE * HAIR_SKY_SIDE + cell.y * HAIR_SKY_SIDE + cell.x) * 3u;
     atomicAdd(&hair_sky_density[index], u32(round(added.r)));
     atomicAdd(&hair_sky_density[index + 1u], u32(round(added.g)));
     atomicAdd(&hair_sky_density[index + 2u], u32(round(added.b)));
@@ -5431,19 +5459,14 @@ fn skin_diffuse_by_channel(facings: vec3<f32>, curvature: f32) -> vec3<f32> {
 // weighted by the sky's irradiance about that way (`here`) and by its cosine to the normal, over
 // the same weights with no hair. Outside the box, or with no hair: all of it
 fn hair_sky_through(here: AmbientLight, world: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    let header_slice = i32(HAIR_SKY_SIDE * HAIR_SKY_DIRECTIONS);
-    let header = textureLoad(hair_sky, vec3<i32>(0, 0, header_slice), 0);
-    let present = textureLoad(hair_sky, vec3<i32>(1, 0, header_slice), 0);
-    if (present.x < 0.5 || header.w <= 0.0) {
+    let found = hair_sky_place(world);
+    if (found.box < 0) {
         return vec3<f32>(1.0);
     }
-    let side = f32(HAIR_SKY_SIDE);
-    let place = (world - header.xyz) / header.w;
-    if (any(place < vec3<f32>(0.0)) || any(place >= vec3<f32>(side))) {
-        return vec3<f32>(1.0);
-    }
-    let depth = side * f32(HAIR_SKY_DIRECTIONS) + 1.0;
-    let inside = clamp(place, vec3<f32>(0.5), vec3<f32>(side - 0.5));
+    let room = f32(HAIR_SKY_SIDE);
+    let width = room * f32(HAIR_SKY_BOXES);
+    let depth = room * f32(HAIR_SKY_DIRECTIONS) + 1.0;
+    let inside = clamp(found.place, vec3<f32>(0.5), vec3<f32>(found.side - 0.5));
     var through = vec3<f32>(0.0);
     var open = vec3<f32>(0.0);
     for (var way = 0u; way < HAIR_SKY_DIRECTIONS; way = way + 1u) {
@@ -5453,7 +5476,10 @@ fn hair_sky_through(here: AmbientLight, world: vec3<f32>, normal: vec3<f32>) -> 
             continue;
         }
         let weight = facing * max(diffuse_ambient(here, direction), vec3<f32>(1e-4));
-        let at = vec3<f32>(inside.x / side, inside.y / side, (inside.z + f32(way) * side) / depth);
+        let at = vec3<f32>(
+            (f32(found.box) * room + inside.x) / width,
+            inside.y / room,
+            (inside.z + f32(way) * room) / depth);
         through = through + weight * textureSampleLevel(hair_sky, texture_sampler, at, 0.0).rgb;
         open = open + weight;
     }

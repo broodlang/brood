@@ -3853,8 +3853,9 @@ impl MeshGpu {
         // each scene's pressed vertices, all its `:deform` draws' (ADR-805): its posed buffer's size
         let mut pressed_totals: Vec<u32> = Vec::new();
         let mut shadow_plans: Vec<ShadowPlan> = Vec::new();
-        // each scene's hair's world box, for the sky through it (ADR-953: the first that has one)
-        let mut hair_skies: Vec<Option<Bounds>> = Vec::new();
+        // each scene's women's boxes for the sky through their hair (ADR-953: the first scene
+        // that has hair has the frame's boxes)
+        let mut hair_skies: Vec<Vec<super::hair_sky::HairBox>> = Vec::new();
         // each scene's fog grid, while it has `:fog` (ADR-900)
         let mut fog_grids: Vec<Option<super::fog::FogGrid>> = Vec::new();
         // each scene's palettes' starts among the frame's, for its contacts' owners (ADR-949)
@@ -3995,7 +3996,20 @@ impl MeshGpu {
                 fog_grid.as_ref(),
             ));
             shadow_plans.push(shadows);
-            hair_skies.push(hair);
+            // (each hair draw's own box, the women found from them: `hair_sky::boxes_round`)
+            let hair_draws: Vec<Bounds> = scene
+                .draws
+                .iter()
+                .filter(|draw| draw.material.fibres)
+                .filter_map(|draw| {
+                    let mesh = self.meshes.get(&draw.mesh)?;
+                    draw_bounds(scene, draw, &mesh.bounds)
+                })
+                .collect();
+            let (picture_width, picture_height) = scene.pixel_size();
+            hair_skies.push(super::hair_sky::boxes_round(&hair_draws, |bounds| {
+                pixels_across(&scene.view_proj, bounds, picture_width, picture_height)
+            }));
             fog_grids.push(fog_grid);
             let mut pressed_vertices = 0u32;
             // the scene's palettes, placed after the ones before
@@ -6516,10 +6530,10 @@ impl MeshGpu {
             }
             // the sky through the hair (ADR-953): its box set and its density cleared before
             // `cs_strand_lit` lays the strands into it, below; the first scene with hair has it
-            let hair_sky_scene = hair_skies.iter().position(Option::is_some);
-            let sky_hair = hair_skies[index].filter(|_| hair_sky_scene == Some(index));
-            if sky_hair.is_some() || (hair_sky_scene.is_none() && index == 0) {
-                self.hair_sky.begin(queue, encoder, sky_hair);
+            let hair_sky_scene = hair_skies.iter().position(|boxes| !boxes.is_empty());
+            let sky_hair = hair_sky_scene == Some(index);
+            if sky_hair || (hair_sky_scene.is_none() && index == 0) {
+                self.hair_sky.begin(queue, encoder, &hair_skies[index]);
             }
             // the kept strands' points' opaque shadow (ADR-926), now that the shadow maps are
             // drawn: once a point, for every fragment of the ribbons between (timed with the
@@ -6544,7 +6558,7 @@ impl MeshGpu {
                 }
             }
             // (each voxel's light through the hair, walked from what `cs_strand_lit` laid in)
-            if sky_hair.is_some() {
+            if sky_hair {
                 self.hair_sky.encode(encoder);
             }
             // (the background is a displayed colour: the light the finish pass shows as it)
@@ -7749,6 +7763,26 @@ fn seen_by(view_proj: &[f32; 16], bounds: Bounds, margin: f32) -> bool {
         || beyond(|clip| clip[1] > clip[3])
         || beyond(|clip| clip[2] < 0.0)
         || beyond(|clip| clip[2] > clip[3]))
+}
+
+/// How wide a world box is on a picture of `width` × `height` pixels seen through `view_proj`:
+/// the widest extent of its corners in front of the eye, across or down (ADR-953: a far
+/// woman's hair has a smaller box). A box reaching behind the eye is as wide as the picture.
+fn pixels_across(view_proj: &[f32; 16], bounds: Bounds, width: u32, height: u32) -> f32 {
+    let mut low = [f32::MAX; 2];
+    let mut high = [f32::MIN; 2];
+    for corner in box_corners(bounds, 0.0) {
+        let clip = transform(view_proj, corner, 1.0);
+        if clip[3] <= 1e-4 {
+            return width.max(height) as f32;
+        }
+        for axis in 0..2 {
+            let placed = clip[axis] / clip[3];
+            low[axis] = low[axis].min(placed);
+            high[axis] = high[axis].max(placed);
+        }
+    }
+    ((high[0] - low[0]) * 0.5 * width as f32).max((high[1] - low[1]) * 0.5 * height as f32)
 }
 
 /// The eight corners of a world box grown by `margin` each way.
