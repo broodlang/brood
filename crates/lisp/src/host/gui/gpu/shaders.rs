@@ -1643,6 +1643,17 @@ fn cs_contact_depth(@builtin(global_invocation_id) id: vec3<u32>) {
 // `POSED_STRIDE` five vec4, and a kept point at least one vertex.)
 const KEPT_STRAND_VEC4S: u32 = 5u;
 
+// a strand point's words its mesh keeps for it, by its vertex buffer's layout (`VERTEX_FLOATS` 43
+// a vertex, its pair's first) or, stored once a point (`deform.z` bit 4, ADR-960), its record's
+// (`STRAND_POINT_WORDS`): the place in its indices' first-use order of the `order`th point (word 36
+// of a vertex, 27 of a record), and the point's neighbours on its strand (word 37, 28)
+fn strand_order_word(order: u32) -> u32 {
+    return select(order * 43u + 36u, order * STRAND_POINT_WORDS + 27u, (draw.deform.z & 4u) != 0u);
+}
+fn strand_neighbours_word(point: u32) -> u32 {
+    return select(point * 2u * 43u + 37u, point * STRAND_POINT_WORDS + 28u, (draw.deform.z & 4u) != 0u);
+}
+
 fn kept_strand_at(index: u32) -> u32 {
     let point = select(index, index / 2u, (draw.deform.z & 2u) != 0u);
     return draw.deform.y * POSED_STRIDE + point * KEPT_STRAND_VEC4S;
@@ -1655,8 +1666,7 @@ fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // (`deform.z` bit 4: its mesh stored once a point, ADR-960, always two vertices a point)
     let stored = (draw.deform.z & 4u) != 0u;
-    let order_at = select(id.x * 43u + 36u, id.x * STRAND_POINT_WORDS + 27u, stored);
-    let point = select(id.x, u32(mesh_vertices[order_at]), (draw.deform.z & 1u) != 0u);
+    let point = select(id.x, u32(mesh_vertices[strand_order_word(id.x)]), (draw.deform.z & 1u) != 0u);
     let vertex = select(point, point * 2u, (draw.deform.z & 2u) != 0u);
     var input: VertexIn;
     if (stored) {
@@ -1681,7 +1691,8 @@ fn cs_strand_kept(@builtin(global_invocation_id) id: vec3<u32>) {
     posed_out[at + 3u] = vec4<f32>((posed.matrix * vec4<f32>(input.tangent.yzw, 0.0)).xyz, 1.0);
     // (its neighbours on its strand in x, from its vertex's word 37, until `cs_strand_lit` puts
     // its tangent in their place)
-    let neighbours_at = select(vertex * 43u + 37u, point * STRAND_POINT_WORDS + 28u, stored);
+    // (a mesh of one vertex a point, never stored, reads its vertex's own word 37)
+    let neighbours_at = select(vertex * 43u + 37u, strand_neighbours_word(point), stored);
     posed_out[at + 4u] = vec4<f32>(mesh_vertices[neighbours_at], 0.0, 0.0, bitcast<f32>(pack2x16unorm(vec2<f32>(input.uv.y, input.curvature))));
 }
 
@@ -1726,7 +1737,7 @@ fn strand_curve_end(end: vec3<f32>, neighbour: vec3<f32>, neighbour_at: u32, bey
     // (a kept point's slot is its point's: `kept_strand_at`; a curve's mesh is paired, two
     // vertices a point)
     let neighbour_point = (neighbour_at - draw.deform.y * POSED_STRIDE) / KEPT_STRAND_VEC4S;
-    let flags = u32(mesh_vertices[neighbour_point * 2u * 43u + 37u]);
+    let flags = u32(mesh_vertices[strand_neighbours_word(neighbour_point)]);
     let span = length(chord);
     if ((flags & beyond) == 0u || span <= 0.0) {
         return chord;
@@ -1820,7 +1831,7 @@ fn cs_strand_lit(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= draw.deform.w) {
         return;
     }
-    let point = select(id.x, u32(mesh_vertices[id.x * 43u + 36u]), (draw.deform.z & 1u) != 0u);
+    let point = select(id.x, u32(mesh_vertices[strand_order_word(id.x)]), (draw.deform.z & 1u) != 0u);
     let vertex = select(point, point * 2u, (draw.deform.z & 2u) != 0u);
     let at = kept_strand_at(vertex);
     strand_curve_tangent(at);

@@ -9436,6 +9436,62 @@ mod strand_point_tests {
         assert!(both(&swapped).0.is_none());
     }
 
+    /// ADR-960: a tress laid out as her hair is (`mesh::wavy_tress`) is stored once a point and
+    /// drawn as curves, and its twin given every vertex's whole lag is neither stored nor different
+    /// in anything it draws: the pair `a_stored_tress_draws_as_its_vertices_do_on_the_gpu` compares.
+    #[test]
+    fn her_hairs_layout_is_stored_once_a_point_and_its_lagging_twin_is_not() {
+        let tress = crate::host::gui::mesh::wavy_tress(false);
+        assert!(paired_points(&tress));
+        assert!(strand_curve(&tress).is_some(), "drawn as curves");
+        assert!(both(&tress).0.is_some(), "stored once a point");
+        let twin = crate::host::gui::mesh::wavy_tress(true);
+        assert!(both(&twin).0.is_none(), "kept as vertices");
+        assert_eq!(twin.positions, tress.positions);
+        assert_eq!(twin.indices, tress.indices);
+    }
+
+    /// ADR-960: the passes that read a kept strand's own words (its first-use order, its
+    /// neighbours) read them by the mesh's layout, stored once a point or a vertex at a time, never
+    /// by the vertex layout alone: `strand_curve_end` and `cs_strand_lit` read a stored mesh's words
+    /// at a vertex's places, and her hair's curves flew across the frame. (Only the fibre passes
+    /// draw what those two make, and they draw nothing in this crate's tests yet.)
+    #[test]
+    fn a_kept_strands_own_words_are_read_by_its_meshs_layout() {
+        let body = |name: &str| {
+            let from = MESH_SRC.find(&format!("fn {name}(")).expect(name);
+            let rest = &MESH_SRC[from..];
+            let end = rest[1..].find("\nfn ").map_or(rest.len(), |at| at + 1);
+            rest[..end].to_string()
+        };
+        for name in [
+            "cs_strand_kept",
+            "cs_strand_lit",
+            "strand_curve_end",
+            "strand_curve_tangent",
+        ] {
+            let source = body(name);
+            for old in ["* 43u + 36u", "* 43u + 37u", "2u * 43u"] {
+                // (`cs_strand_kept`'s one vertex a point mesh, never stored, keeps its word 37)
+                let allowed = name == "cs_strand_kept"
+                    && source.contains(
+                        "select(vertex * 43u + 37u, strand_neighbours_word(point), stored)",
+                    );
+                assert!(
+                    !source.contains(old)
+                        || (allowed && old == "* 43u + 37u" && source.matches(old).count() == 1),
+                    "{name} reads `{old}`"
+                );
+            }
+        }
+        assert!(body("cs_strand_lit").contains("mesh_vertices[strand_order_word(id.x)]"));
+        assert!(body("cs_strand_kept").contains("mesh_vertices[strand_order_word(id.x)]"));
+        assert!(
+            body("strand_curve_end")
+                .contains("mesh_vertices[strand_neighbours_word(neighbour_point)]")
+        );
+    }
+
     /// ADR-960: a stored strand mesh made back into its vertices on the device (`cs_strand_expand`)
     /// is the vertex upload's to the bit. A machine with no hardware GPU (CI) skips it, and says so.
     #[test]

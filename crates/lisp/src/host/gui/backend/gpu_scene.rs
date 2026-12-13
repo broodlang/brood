@@ -2500,6 +2500,132 @@ fn a_strand_is_kept_off_a_capsule_once_a_frame_on_the_gpu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// ADR-960: a tress laid out as her hair is (`mesh::wavy_tress`: 24 points a strand), stored once a
+/// point and drawn as a kept strand, draws as its
+/// twin kept as vertices does, half of it in a cast shadow. (What only the fibre passes draw of a
+/// stored mesh, its curves and its points' lit shadow, is held by
+/// `a_kept_strands_own_words_are_read_by_its_meshs_layout`: a `:fibres` scene draws nothing in
+/// these tests yet.)
+#[test]
+fn a_stored_tress_draws_as_its_vertices_do_on_the_gpu() {
+    let side = 256u32;
+    let stored = Arc::new(crate::host::gui::mesh::wavy_tress(false));
+    let vertices = Arc::new(crate::host::gui::mesh::wavy_tress(true));
+    // a roof out of the camera's sight, 3 m up on its left, its shadow over the tress's left half
+    let roof = Arc::new(
+        Mesh::from_parts(MeshParts {
+            positions: bytes_of(&[
+                -12.0, 3.0, -6.0, -3.0, 3.0, -6.0, -12.0, 3.0, 6.0, -3.0, 3.0, 6.0,
+            ]),
+            normals: bytes_of(&[0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
+            uvs: bytes_of(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            indices: [0u16, 2, 1, 1, 2, 3]
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect(),
+            ..MeshParts::default()
+        })
+        .expect("a roof"),
+    );
+    let mut scene = self::scene();
+    scene.w = side as f32;
+    scene.h = side as f32;
+    // seen straight down, 32 pixels a metre
+    scene.view_proj = [
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ];
+    scene.eye = [0.0, 10.0, 0.0];
+    let mut light = Light::directional([1.0, -1.0, 0.0], [0.3, 0.3, 0.3]);
+    light.shadow = Some(Shadow::default());
+    scene.lights = vec![light];
+    let identity = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let shoot = |mesh: u32| {
+        let mut scene = scene.clone();
+        scene.draws = vec![
+            Draw {
+                loose: None,
+                mesh,
+                model: identity,
+                palette: None,
+                morphs: vec![],
+                material: Material {
+                    surface: Surface::Strands,
+                    double_sided: true,
+                    strand_width: [0.12, 0.12],
+                    roughness: 0.6,
+                    specular: 0.0,
+                    color: [0.9, 0.6, 0.3, 1.0],
+                    ..Material::default()
+                },
+            },
+            Draw {
+                loose: None,
+                mesh: 3,
+                model: identity,
+                palette: None,
+                morphs: vec![],
+                material: Material::default(),
+            },
+        ];
+        scene
+    };
+    let (from_points, from_vertices) = (shoot(1), shoot(2));
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let mut failures = Vec::new();
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let Some(frames) = gpu_frames(
+            adapter,
+            side,
+            &[(1, &stored), (2, &vertices), (3, &roof)],
+            &[&from_points, &from_vertices],
+        ) else {
+            continue;
+        };
+        let red = |frame: &[u8], column: u32, row: u32| {
+            i32::from(frame[((row * side + column) * 3) as usize])
+        };
+        // (the tress's brightest red, left of the middle in the roof's shadow and right of it lit)
+        let brightest = |frame: &[u8], columns: std::ops::Range<u32>| {
+            columns
+                .flat_map(|column| (8..side - 8).map(move |row| (column, row)))
+                .map(|(column, row)| red(frame, column, row))
+                .max()
+                .unwrap_or(0)
+        };
+        let (shaded, lit) = (
+            brightest(&frames[1], 40..100),
+            brightest(&frames[1], 156..216),
+        );
+        let apart: Vec<i32> = frames[0]
+            .iter()
+            .zip(&frames[1])
+            .map(|(point, vertex)| (i32::from(*point) - i32::from(*vertex)).abs())
+            .collect();
+        let most = apart.iter().copied().max().unwrap_or(0);
+        let differing = apart.iter().filter(|levels| **levels > 2).count();
+        let drawn = frames[1].iter().filter(|level| **level > 8).count();
+        eprintln!(
+            "{name}: {drawn} channels drawn, shaded side's red {shaded}, lit side's {lit}; \
+             stored against vertices {most} levels apart at most, {differing} channels over 2"
+        );
+        if drawn < 3000 || lit < shaded + 20 || differing > drawn / 200 {
+            failures.push(format!(
+                "{name}: {drawn} channels drawn, shaded {shaded} lit {lit}; {differing} channels \
+                 over 2 levels apart (at most {most})"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// ADR-814: a tube bent 90° at its joint, seen side on, its vertices turning about their centres
 /// of rotation: fuller at the bend than the same tube with its joints' matrices blended (which
 /// collapses there).
