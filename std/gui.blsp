@@ -1142,7 +1142,9 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;;   {… :shape :disc}    a disc as wide as its `:size` (a directional light's `:angle`)
 ;;   {… :shape :sphere}  a ball of that diameter (the only shape a point light takes)
 ;;   {… :shape :rect :extent [w h] :up [x y z]}   a spot only: a softbox w × h metres facing
-;;                       the light's `:direction`, its height along `:up` (world up by default)
+;;                       the light's `:direction`, its height along `:up` (world up by default);
+;;                       no `:size`: the rectangle softens its shadow too, as the disc of its
+;;                       area (ADR-959: one face, which both painters light from)
 ;; Its image has the radiance that brings the light its `:color` (π·color / its area), so the
 ;; highlight and the diffuse light stay on one scale; it is dimmed by the light's shadow, cone
 ;; and range window. A mirror shows the shape sharply; a rougher lobe shows it blurred over the
