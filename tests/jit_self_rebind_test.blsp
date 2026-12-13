@@ -6,7 +6,7 @@
 ;;; symbol the closure was first `def`'d under, not evidence the global still binds this
 ;;; closure. Alias the closure, rebind the name, and call through the alias: the old body's
 ;;; recursive call must see the NEW binding. It didn't — `(f 12)` answered 12 where the VM
-;;; and the tree-walker both answered 1001, and `BROOD_NO_I64=1` also answered 1001.
+;;; and the tree-walker both answered 1001, as did the boxed (non-scalar) native path.
 ;;;
 ;;; Re-establishing the link on recompile does not fix it: the `def` bumps the global epoch
 ;;; and invalidates the arm, but the recompile bakes the same wrong callee back in. The arm

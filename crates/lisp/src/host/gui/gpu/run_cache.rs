@@ -144,18 +144,6 @@ impl RunCache {
     }
 }
 
-/// `BROOD_GUI_DAMAGE=0` turns the GPU target's reuse off as it does the CPU painter's
-/// row diff: every run shaped and every instance buffer written whole, each frame — the
-/// escape hatch if reuse ever shows a stale picture. Read once.
-pub(super) fn reuse_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("BROOD_GUI_DAMAGE")
-            .map(|v| v != "0")
-            .unwrap_or(true)
-    })
-}
-
 /// Push a shaped run's quads onto the frame at `(anchor_x, anchor_y)`. Each goes through
 /// the builder's own fill / textured, so culling, the clip band and batching are what
 /// they would be had the run been shaped this frame.

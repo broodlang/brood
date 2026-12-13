@@ -1200,15 +1200,3 @@ const DAMAGE_HISTORY: usize = 8;
 /// on that stack, so this has to be impossible rather than unlikely.
 const MAX_SCROLL_PX: isize = 1 << 24;
 
-/// Frames are ORDINARY BROOD DATA an application builds, so every number in one is
-/// whatever the app's own arithmetic produced — a scroll offset straight out of a
-/// physics step, a rect sized from a division that hit zero. `render_ops` must
-/// paint something, or nothing, for any of them and must never panic: it runs on
-/// the GUI thread, where a panic takes the window's event loop with it and no
-/// Brood `try` is anywhere on the stack to catch it.
-///
-/// These run the REAL renderer, which `BROOD_GUI_HEADLESS=1` cannot: headless makes
-/// every draw op a silent no-op, so an in-language headless GUI test proves exactly
-/// nothing about this code. Hence a Rust test that calls `render_ops` directly.
-#[cfg(test)]
-mod main_thread_hosting;

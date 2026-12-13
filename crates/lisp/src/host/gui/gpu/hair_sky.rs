@@ -163,19 +163,6 @@ pub(super) fn boxes_round(
         .collect()
 }
 
-/// For measuring only (`BROOD_HAIR_SKY_BOXES`, 1 … `BOXES`): how many times the first box is
-/// walked, the walk's cost for that many near women. None: as the hair is.
-pub(super) fn trial_boxes() -> Option<usize> {
-    static COUNT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    *COUNT.get_or_init(|| {
-        std::env::var("BROOD_HAIR_SKY_BOXES")
-            .ok()?
-            .parse::<usize>()
-            .ok()
-            .map(|count| count.clamp(1, BOXES as usize))
-    })
-}
-
 /// The box round `hair` (a world box, low and high corners) at `side` voxels a side: a cube,
 /// centred on it, a voxel its longest extent and the margin over `side`; its low corner and voxel.
 pub(super) fn cube_round(hair: [[f32; 3]; 2], side: u32) -> ([f32; 3], f32) {

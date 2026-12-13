@@ -19,33 +19,9 @@ const DEDICATED_THREAD_OK: bool = cfg!(any(
     target_os = "openbsd"
 ));
 
-/// `BROOD_GUI_MAIN_THREAD=1` forces the main-thread path on a platform that does not
-/// need it. It exists for one reason and it is not configuration: the main-thread path
-/// is the ONLY path macOS can take, and there is no macOS in this project's CI beyond a
-/// compile check — so without a lever it would ship having never once been run. With it
-/// the identical code is exercised on Linux, where the GUI is actually tested.
+/// Must the event loop live on the process main thread (macOS, Windows)?
 fn main_thread_hosting_required() -> bool {
-    static R: OnceLock<bool> = OnceLock::new();
-    *R.get_or_init(|| {
-        hosting_required_from(
-            DEDICATED_THREAD_OK,
-            std::env::var("BROOD_GUI_MAIN_THREAD").ok().as_deref(),
-        )
-    })
-}
-
-/// The decision itself, kept free of `cfg!`, the environment and the cache above so it
-/// can be tested for every platform from whichever one the tests happen to run on —
-/// which matters here more than usual, since the case that motivated this code
-/// (`dedicated_ok == false`) is a platform CI only ever *compiles*.
-pub(super) fn hosting_required_from(dedicated_ok: bool, lever: Option<&str>) -> bool {
-    if !dedicated_ok {
-        // Not a preference. macOS/Windows have nowhere else to put the loop, so the
-        // lever cannot switch this off — `BROOD_GUI_MAIN_THREAD=0` there would only
-        // turn a working GUI into one that fails to start.
-        return true;
-    }
-    matches!(lever, Some(v) if v != "0" && !v.is_empty())
+    !DEDICATED_THREAD_OK
 }
 
 /// What the process main thread can be asked to do while the runtime runs elsewhere.

@@ -322,20 +322,13 @@ fn prepare_glyph(r: &mut Renderer, unit: &str, face: &crate::host::gui::Face) {
     }
 }
 
-/// How many threads draw a frame's bands: `BROOD_GUI_THREADS` (1 draws on the GUI thread
-/// alone), else the machine's parallelism, at most 8. Read once.
+/// How many threads draw a frame's bands: the machine's parallelism, at most 8. Read once.
 pub(in crate::host::gui::backend) fn gui_threads() -> usize {
     static THREADS: OnceLock<usize> = OnceLock::new();
     *THREADS.get_or_init(|| {
-        std::env::var("BROOD_GUI_THREADS")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or_else(|| {
-                std::thread::available_parallelism()
-                    .map_or(1, |count| count.get())
-                    .min(8)
-            })
-            .max(1)
+        std::thread::available_parallelism()
+            .map_or(1, |count| count.get())
+            .clamp(1, 8)
     })
 }
 

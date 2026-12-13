@@ -492,8 +492,8 @@ pub fn to_message_to_runtime(
 ) -> Result<Message, LispError> {
     let mut target = IntoMessage::new(dest_runtime);
     // Within this runtime a closure with shared code keeps it, pinned for the message's
-    // life (`ClosureMsg::shared_pins`); the same off-switch as `FnShared`.
-    target.share_code = dest_runtime == Some(heap.runtime_tag()) && share_fn_enabled();
+    // life (`ClosureMsg::shared_pins`), as `FnShared` does.
+    target.share_code = dest_runtime == Some(heap.runtime_tag());
     copy_value(&mut target, heap, v, 0)
 }
 
@@ -1084,8 +1084,7 @@ impl CopyTarget for IntoMessage {
     /// in the shared region — the serialised twin of [`IntoHeap`]'s, and the guards mirror
     /// it exactly. RUNTIME only: never promote to make something shareable, which grows
     /// the append-only region per send. Same runtime only: the process registry is global,
-    /// so a second `Interp`'s handles must not cross. Plus the shared `BROOD_NO_SHARE_FN`
-    /// off-switch. `pin_gen_of` holds the handle's generation for the message's whole life.
+    /// so a second `Interp`'s handles must not cross. `pin_gen_of` holds the handle's generation for the message's whole life.
     /// Anything else is serialised as data ([`ClosureMsg`]).
     #[inline]
     fn closure(
@@ -1096,7 +1095,6 @@ impl CopyTarget for IntoMessage {
         depth: u32,
     ) -> Result<Message, LispError> {
         if let Some(tag) = self.dest_runtime
-            && share_fn_enabled()
             && id.region() == crate::core::value::RUNTIME
             && tag == src.runtime_tag()
             && let Some(pin) = src.pin_gen_of(id)
@@ -2077,10 +2075,7 @@ pub(crate) fn copy_cross_heap(
 /// Below it every ordinary message — a request, a reply, a keyword-tagged tuple, a
 /// record — keeps the fast path; above it the send is one of the rare multi-KB-to-MB
 /// payloads that would stall the lock.
-///
-/// `BROOD_L1_BUDGET=<units>` overrides it, and **`0` means unlimited** — the A/B lever,
-/// the bisect switch, and the way to run uncapped without a rebuild.
-const L1_COPY_BUDGET: i64 = 4096;
+pub(crate) const L1_COPY_BUDGET: i64 = 4096;
 
 /// The budget counts **nodes**, which bounds the copy only because no single node can carry
 /// an unbounded payload. Strings are the one kind that could: a string of
@@ -2096,37 +2091,6 @@ const _: () = assert!(
     "a node-counting L1 budget assumes an inline string is small; \
      raise SHARED_BLOB_THRESHOLD and the budget must charge string payload again"
 );
-
-/// The configured budget, or [`i64::MAX`] when disabled. Read once and cached.
-pub(crate) fn l1_copy_budget() -> i64 {
-    static B: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *B.get_or_init(|| parse_l1_budget(std::env::var("BROOD_L1_BUDGET").ok().as_deref()))
-}
-
-/// `BROOD_L1_BUDGET`'s meaning, split out so it is testable without a process-global env
-/// read. Unset keeps the default; `0` means unlimited; **anything unparseable also keeps
-/// the default** — a typo must not silently uncap the lock hold, which is the failure this
-/// whole mechanism exists to prevent.
-fn parse_l1_budget(raw: Option<&str>) -> i64 {
-    match raw.map(str::trim) {
-        None => L1_COPY_BUDGET,
-        Some("0") => i64::MAX,
-        Some(s) => match s.parse::<i64>() {
-            Ok(n) if n > 0 => n,
-            _ => L1_COPY_BUDGET,
-        },
-    }
-}
-
-/// Whether a closure crossing a **same-runtime** local send — the L1 parked-receiver copy
-/// or the serialised path — is handed over as a shared RUNTIME handle (the default)
-/// instead of being deep-copied into the receiver. `BROOD_NO_SHARE_FN=1` reverts both to
-/// the copy — the A/B and bisect lever, and the stopgap if a shared handle is ever
-/// implicated in a fault. Read once and cached.
-fn share_fn_enabled() -> bool {
-    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !crate::diagnostics::debug_flags::is_set(&F, "BROOD_NO_SHARE_FN")
-}
 
 /// The L1 copy's decline: the caller falls back to the `Message` path, which produces the
 /// user-facing error (or, past the budget, carries the value outside the lock).
@@ -2245,7 +2209,6 @@ impl CopyTarget for IntoHeap<'_> {
     ///  - `shares_runtime_with` — the process REGISTRY is global, so a second `Interp`
     ///    in the same OS process has a *different* region; its handles must not cross.
     ///    Cross-**node** sends never reach here at all (they serialise via `Message`).
-    ///  - `share_fn_enabled` — `BROOD_NO_SHARE_FN=1` reverts to the copy.
     ///  - anything else declines to the existing `Message` path unchanged.
     ///
     /// Lifetime: a shared handle retained in `dst`'s LOCAL data pins its RUNTIME
@@ -2262,9 +2225,7 @@ impl CopyTarget for IntoHeap<'_> {
         id: ClosureId,
         _depth: u32,
     ) -> Result<Value, Declined> {
-        if share_fn_enabled()
-            && id.region() == crate::core::value::RUNTIME
-            && src.shares_runtime_with(self.dst)
+        if id.region() == crate::core::value::RUNTIME && src.shares_runtime_with(self.dst)
         {
             // The wire path's `FnShared` arm does the same: `dst` may have acked a drain
             // of this handle's generation clean, and now holds a handle into it (KI-188).
@@ -2492,11 +2453,10 @@ mod shipped_module_tests {
 /// The L1 copy budget (KI-56): the cap that keeps a large local send from holding the
 /// receiver's mailbox mutex for the length of a deep copy.
 ///
-/// These call [`copy_cross_heap`] with an explicit budget rather than the env-derived one,
-/// so they pin the *mechanism* and stay deterministic whatever `BROOD_L1_BUDGET` says.
+/// These call [`copy_cross_heap`] with an explicit budget, so they pin the *mechanism*.
 #[cfg(test)]
 mod copy_budget_tests {
-    use super::{L1_COPY_BUDGET, copy_cross_heap, parse_l1_budget};
+    use super::{L1_COPY_BUDGET, copy_cross_heap};
     use crate::core::blob::SHARED_BLOB_THRESHOLD;
     use crate::core::heap::Heap;
     use crate::core::value::Value;
@@ -2624,19 +2584,6 @@ mod copy_budget_tests {
         assert!(copy_cross_heap(&src, &mut dst, v, &mut budget).is_some());
         // That it *stays* small is the `const _` assertion beside `L1_COPY_BUDGET`, which
         // fails the build rather than a test.
-    }
-
-    /// `BROOD_L1_BUDGET`'s three rules. The last one is the important one: a typo must
-    /// not silently uncap the lock hold.
-    #[test]
-    fn the_env_override_reads_as_documented() {
-        assert_eq!(parse_l1_budget(None), L1_COPY_BUDGET);
-        assert_eq!(parse_l1_budget(Some("0")), i64::MAX); // explicitly unlimited
-        assert_eq!(parse_l1_budget(Some("512")), 512);
-        assert_eq!(parse_l1_budget(Some("  512  ")), 512);
-        for bad in ["", "yes", "-1", "4096x", "1e6"] {
-            assert_eq!(parse_l1_budget(Some(bad)), L1_COPY_BUDGET, "`{bad}`");
-        }
     }
 }
 

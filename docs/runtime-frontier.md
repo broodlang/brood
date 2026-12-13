@@ -292,7 +292,7 @@ costs**, and the reason we sit ~13× off `DynamicSupervisor` after the O(N²) fi
   what `spawn` already relies on for its thunk. In `copy_cross_heap` (the L1 parked-receiver
   path — 3996 of 4000 supervisor sends were parked-but-declined *because* of the closure,
   so this is where they were being lost), guarded by `region() == RUNTIME` +
-  `shares_runtime_with` + `BROOD_NO_SHARE_FN=1` as the off-switch. Cross-node sends never
+  `shares_runtime_with` (its `BROOD_NO_SHARE_FN` off-switch removed 2026-12-13). Cross-node sends never
   reach it. Worth **2.4×** on supervised `start-child` (600 → 250 ms at N=8000) and takes
   the L1 hit rate on that path from 50% to 100%.
 

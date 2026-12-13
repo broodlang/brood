@@ -126,7 +126,7 @@ region, and a chain bottoms out at `EnvId::GLOBAL`, which routes to `runtime.glo
 - **Sending functions becomes easy:** a *top-level* function's code lives in the
   shared region and its env is the shared global, so its `ClosureId` is valid in
   *every* process — sending it is just sending the (shared) handle (shipped for a
-  closure already in RUNTIME, `BROOD_NO_SHARE_FN` turns it off). Closures that
+  closure already in RUNTIME). Closures that
   capture locals still have those captured values copied (free-variable capture),
   but the global/native-resolution problem disappears.
 

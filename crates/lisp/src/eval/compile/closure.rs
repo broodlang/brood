@@ -947,12 +947,9 @@ pub(crate) struct HofArm {
 /// arm ONCE; the driver then calls [`hof_apply_step`] per element.
 ///
 /// Resolve `f` to a cached [`HofArm`] if it's a **plain fixed-arity-`argc` VM closure** (no
-/// optional/rest) — else `None` (the driver uses its general path). Returns `None` when the gate
-/// is off (`BROOD_NO_HOF=1`). Call once, before the per-element loop.
+/// optional/rest) — else `None` (the driver uses its general path). Call once, before the
+/// per-element loop.
 pub(crate) fn hof_resolve(heap: &Heap, f: Value, argc: usize) -> Option<HofArm> {
-    if !crate::diagnostics::debug_flags::higher_order_fast_path() {
-        return None;
-    }
     let id = match f.unpack() {
         ValueRef::Fn(id) => id,
         _ => return None,
@@ -997,10 +994,8 @@ pub(crate) fn hof_apply_step(
     // trampoline + `jit_tier` every element — ~25%+ of both per the profile). Falls back to
     // `vm_apply` when the arm isn't natively callable (not tiered yet / over the native cap /
     // shape) or deopts.
-    // `BROOD_NO_HOF_JIT=1` opts out of the native fast frame alone.
     #[cfg(feature = "jit")]
-    if crate::diagnostics::debug_flags::higher_order_native()
-        && let Some(r) = hof_apply_native(heap, hof.arm.arc(), args, cenv, hof.bases)
+    if let Some(r) = hof_apply_native(heap, hof.arm.arc(), args, cenv, hof.bases)
     {
         return Some(r);
     }

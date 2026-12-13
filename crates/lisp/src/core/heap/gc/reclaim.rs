@@ -25,14 +25,13 @@
 //! so the memory held for later freeing is at most two spaces. (A rendezvous, the reclaimer
 //! taking a space only while idle, freed 3.4% of the course's minors inline, 1.7 ms each; one
 //! waiting, 1.1%, and the minor's p99 2.9 → 1.8 ms, 2026-12-03.)
-//! Freed inline also under Miri and on wasm (no threads), and with `BROOD_GC_RECLAIM_INLINE=1`
-//! (for an A/B).
+//! Freed inline also under Miri and on wasm (no threads).
 
 use super::*;
 
 /// Free `space` — a collection's source, unreachable now — off the pause where possible:
 /// true when the reclaimer took it, false when it was freed here (one space already waiting, no
-/// reclaimer thread, or `BROOD_GC_RECLAIM_INLINE`). The collector's trace says which.
+/// reclaimer thread). The collector's trace says which.
 pub(in crate::core::heap) fn release(mut space: Slabs) -> bool {
     if inline() {
         drop(space);
@@ -90,11 +89,7 @@ pub(in crate::core::heap) fn release(mut space: Slabs) -> bool {
 }
 
 fn inline() -> bool {
-    if cfg!(any(miri, target_arch = "wasm32")) {
-        return true;
-    }
-    static INLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    crate::diagnostics::debug_flags::is_set(&INLINE, "BROOD_GC_RECLAIM_INLINE")
+    cfg!(any(miri, target_arch = "wasm32"))
 }
 
 /// The way to the reclaimer: one space may wait in it (the module's doc).

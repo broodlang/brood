@@ -478,7 +478,7 @@
     ;; that CAPTURES an enclosing lexical (`bias`), folded over enough elements to JIT-tier the
     ;; step arm so the per-element call takes the native path (which fills capture slots itself,
     ;; bypassing `push_frame`). A capture-fill bug would read `bias` as nil → a wrong sum. The
-    ;; value must match the closed form regardless of engine (`BROOD_NO_HOF_JIT` on or off).
+    ;; value must match the closed form regardless of engine.
     (let (bias 7
           n 5000
           got (reduce (range n) 0 (fn (acc i) (+ acc (+ i bias)))))

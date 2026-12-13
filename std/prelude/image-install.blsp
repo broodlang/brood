@@ -15,8 +15,7 @@
 ;; of the library this very binary bakes in, or the source. There is no third state.
 ;;
 ;; The opt-out exists to A/B it, to bisect a suspected materialise fault, and as the stopgap
-;; if one is ever found — the same reason `BROOD_NO_RECV_MARK` and `BROOD_NO_SHARE_FN` have
-;; switches. `nest` builds the image when it is missing (`ensure_stdimage`), so a project gets
+;; if one is ever found. `nest` builds the image when it is missing (`ensure_stdimage`), so a project gets
 ;; this without being asked; `brood` alone installs one if present and never pays to build.
 ;;
 ;; The traced arm times the install: an install that grows costs every boot, a regression

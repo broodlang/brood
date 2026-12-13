@@ -1,7 +1,7 @@
 ;; receive_backlog — the receive-mark's benchmark (ADR-195).
 ;; BACKLOG=<n> N=<n> brood scripts/fuzz/stress/receive_backlog.blsp
-;; Expect ~4us per round trip at ANY backlog; BROOD_NO_RECV_MARK=1 restores O(backlog)
-;; (653us at 32k). If this ever goes linear again, the mark stopped applying.
+;; Expect ~4us per round trip at ANY backlog; without the mark it was O(backlog) (653us at
+;; 32k). If this ever goes linear again, the mark stopped applying.
 ;; Selective receive against a mailbox backlog. The receiver holds B messages no clause can
 ;; match (tag-rejected), then does N ref-pinned round trips through a server. Each reply scan
 ;; walks past the whole backlog, so this measures the per-candidate cost of that walk — the

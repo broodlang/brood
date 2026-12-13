@@ -4,8 +4,8 @@
 ;; ends with `OK soak complete`. Deliberate child crashes go to stdout, so filter with
 ;; `| grep -v 'died: error'` for a readable log.
 ;;
-;; Pair it with a control that reverts the mechanisms under test, e.g.
-;;   BROOD_NO_RECV_MARK=1 BROOD_NO_SHARE_FN=1 BROOD_SPAWN_SPILL=999999
+;; Pair it with a control that reverts a mechanism under test, e.g.
+;;   BROOD_SPAWN_SPILL=999999
 ;; Without a control an alarming RSS curve cannot be attributed to anything.
 ;; Soak: sustained self-checking load over every path changed on 2026-07-30.
 ;;

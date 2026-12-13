@@ -305,8 +305,8 @@ pub struct GpuWindow {
     /// according to which textures exist, so it is part of the fragment key.
     texture_generation: u64,
     /// Whether the run cache, the fragment cache and the partial instance upload are on —
-    /// `BROOD_GUI_DAMAGE` (`reuse_enabled`), per window so the headless harness can draw
-    /// one sequence both ways in one process.
+    /// always, save in the headless harness, which draws one sequence both ways in one
+    /// process.
     reuse: bool,
     /// Whether an unchanged fragment's quads are replayed (`expand_fragment`) — on with
     /// `reuse`; the harness turns it off alone, to compare replay against expansion with

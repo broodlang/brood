@@ -70,15 +70,6 @@ pub(super) type ClosureTemplateMap =
 pub(super) type ConstClosureMap =
     SmallMap<PairId, Value, std::hash::BuildHasherDefault<SymbolHasher>>;
 
-/// `BROOD_REG_TRACE=1` — name every registry write (pid, registry, op, first key) and
-/// every globals restore on stderr. The tool for attributing a leaked or orphaned
-/// registration to its writer (KI-89's class: WHO registered this id, and did a restore
-/// land between its read and its write?). One cached bool when off.
-pub(super) fn reg_trace_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BROOD_REG_TRACE").is_some())
-}
-
 /// Which update [`Heap::registry_update`] performs. See that method for why the whole
 /// One write a MODULE LOAD made to the globals table while an `%isolate` snapshot was
 /// outstanding somewhere in the runtime (KI-134, ADR-339). Replayed by `restore_globals`
