@@ -39,7 +39,10 @@ pub const PHEOMELANIN: Vector = Vector::new(0.187, 0.4, 1.05);
 /// coefficients at `roughness`.
 fn deep_albedo_terms(roughness: f32) -> (f32, f32) {
     let b = roughness.clamp(0.0, 1.0);
-    (5.2803 - 0.1482 * b - 2.1499 * b * b, -0.4807 + 0.7501 * b + 0.2157 * b * b)
+    (
+        5.2803 - 0.1482 * b - 2.1499 * b * b,
+        -0.4807 + 0.7501 * b + 0.2157 * b * b,
+    )
 }
 const SURFACE_REFLECTION: f32 = 0.0218;
 
@@ -52,7 +55,8 @@ const SURFACE_REFLECTION: f32 = 0.0218;
 pub fn absorption_of_colour(colour: Vector, roughness: f32) -> Vector {
     let (along, linear) = deep_albedo_terms(roughness);
     colour.map(|channel| {
-        let left = ((channel.clamp(0.0, 1.0) - SURFACE_REFLECTION) / (1.0 - SURFACE_REFLECTION)).max(1e-4);
+        let left =
+            ((channel.clamp(0.0, 1.0) - SURFACE_REFLECTION) / (1.0 - SURFACE_REFLECTION)).max(1e-4);
         let depth = -left.ln();
         let root = 2.0 * depth / (along + (along * along + 4.0 * linear * depth).max(0.0).sqrt());
         root * root
@@ -434,7 +438,7 @@ impl HairBsdf {
 #[cfg(test)]
 mod deep_hair {
     use super::*;
-    use crate::host::gui::pathtrace::sampling::{cosine_hemisphere, Random};
+    use crate::host::gui::pathtrace::sampling::{Random, cosine_hemisphere};
 
     /// What a deep head of fibres of `absorption` returns of a uniform sky (ADR-952): paths from
     /// above, cosine-weighted, through a half-space of parallel fibres lying along +x (a fibre
@@ -510,10 +514,17 @@ mod deep_hair {
     #[test]
     fn a_colour_asked_is_what_its_hair_returns() {
         for roughness in [0.2f32, 0.6] {
-            for colour in [Vector::new(0.080, 0.026, 0.03), Vector::new(0.72, 0.17, 0.05), Vector::new(0.9, 0.5, 0.25)] {
+            for colour in [
+                Vector::new(0.080, 0.026, 0.03),
+                Vector::new(0.72, 0.17, 0.05),
+                Vector::new(0.9, 0.5, 0.25),
+            ] {
                 let back = colour_of_absorption(absorption_of_colour(colour, roughness), roughness);
                 for channel in 0..3 {
-                    assert!((back[channel] - colour[channel]).abs() < 1e-3 * colour[channel].max(0.05), "β {roughness} {colour:?} → {back:?}");
+                    assert!(
+                        (back[channel] - colour[channel]).abs() < 1e-3 * colour[channel].max(0.05),
+                        "β {roughness} {colour:?} → {back:?}"
+                    );
                 }
             }
         }
@@ -523,7 +534,9 @@ mod deep_hair {
     #[ignore = "the measurement the fit was made from (ADR-952), run by hand: cargo test deep_hair -- --ignored --nocapture"]
     fn what_a_deep_head_of_fibres_returns() {
         for roughness in [0.1f32, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0] {
-            for root in [0.02f32, 0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2, 3.0, 4.0] {
+            for root in [
+                0.02f32, 0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2, 3.0, 4.0,
+            ] {
                 let sigma = root * root;
                 let albedo = deep_albedo(Vector::splat(sigma), roughness, 40_000).x;
                 println!("sweep {roughness} {sigma} {albedo}");
