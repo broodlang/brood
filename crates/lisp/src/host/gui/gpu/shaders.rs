@@ -5295,7 +5295,7 @@ fn ambient_occlusion(world: vec3<f32>, normal: vec3<f32>) -> f32 {
 // within the contact reach of it toward the light (`scene.screen_shade.y`, ADR-885: `CONTACT_REACH`
 // with `:ambient-occlusion`, `:contact-shadows`' own, 0 for none), as the camera's depth view holds it
 const CONTACT_REACH: f32 = 0.03;
-const CONTACT_STEPS: u32 = 12u;
+const CONTACT_STEPS: u32 = 8u;
 const CONTACT_THICKNESS: f32 = 0.03;
 // how deep a `:contact-caster` is taken to be behind its front surface (ADR-837 amended): cloth
 // a few millimetres thick (her bikini's hems 3.2 mm round, its cups lined), so a ray toward a
