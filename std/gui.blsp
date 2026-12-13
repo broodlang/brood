@@ -147,6 +147,12 @@
     (map? (gui/scene-gpu-misses))   ;=> true"
   (%gui-scene-gpu-misses))
 
+(defn strand-visibility-format ()
+  "The meaning this brood's shader gives a `:fibres` draw's `:visibility`, four floats a vertex: 2, ADR-952's `[T̄(1) T̄(¼) open depth]` (the mean light through the hair round the strand at a loss of 1 and of ¼ a hair, the sky open past the body, the effective hairs crossed toward that open side). Before ADR-952 (no such function): 1, ADR-813's fit `[mean crossings, slope x y z]`. A caller whose baked hair says which it holds refuses the other, rather than drawing it wrong.
+
+    (gui/strand-visibility-format)   ;=> 2"
+  2)
+
 (defn scene-push-outs ()
   "How many garment vertices the push-out net moved out of her skin on recent frames, oldest first (at most 256): a `:garment` draw's vertices found inside a `:garment` contact (her skin's spheres and capsules), counted on the GPU and read back a frame or two later. A safety net, never the fit: every count above 0 is a fault in the garment's build, for the clip probe and the gate. Empty where nothing counts: the CPU painter, a scene with no garment (ADR-839).
 
