@@ -345,8 +345,8 @@ body…)` lifecycle clause (sibling of `init`/`terminate`) that runs on a
 one; `(gen/code-change pid)` is the push trigger (a supervisor or `on-reload` hook
 calls it once per affected child), and a server with no clause drops the message
 as a safe no-op. The pull counterpart shipped too: `reload/*code-version*` (a plain
-global, bumped on each successful `system/reload-defs`) with a `(reload/code-version)`
-reader, so a loop can stash its start version and self-migrate when it differs.
+global, bumped on each successful `system/reload-defs`), so a loop can stash its start
+version and self-migrate when it differs.
 Covered by `tests/gen_test.blsp` "gen: code-change state migration" (inline +
 cross-process). Full release-upgrade orchestration remains deferred (see the ROADMAP
 deferred item) — unneeded here because immutable-map data removes the hardest upgrade

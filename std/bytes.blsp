@@ -58,10 +58,6 @@ binary format's float array is written as (a glTF's vertex positions).
     (bytes/scatter #b\"aaaa\" (bytes 3 1) 1 #b\"xy\")   ;=> #b\"ayax\""
   (%bytes-scatter dense indices index-width values))
 
-; An older `bytes/append` took a PATH: it appended an iolist to a FILE, which is not a bytes
-; operation at all — that is `file/spit-bytes-append`. The name now means what it reads as,
-; the bytes analogue of the bare `append` (above).
-
 (defn int (bs:bytes off:int n:int -> int)
   "Read `n` bytes (1–8) of `bs` at `off` as a big-endian signed (two's-complement) integer.
 

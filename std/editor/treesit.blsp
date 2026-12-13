@@ -28,7 +28,7 @@ point` — `point-forward` / `point-backward` (every named node),
 `point-list-forward` / `point-list-backward` (containers only),
 `point-up` / `point-up-forward` / `point-down`, and `point-defun-start` /
 `point-defun-end` — which find what each language declared a definition to be with
-`register-definitions`. `face-of` is built with `(face-of-kinds {kind face-name})`.
+`register-definitions`. `face-of` is built with `(face-of-syntax {kind face-name})`.
 A view keeps a TREE per document instead: `open-tree` parses it once, `update-tree`
 reparses it incrementally after an edit, `fontify-tree` colours a char range of it without
 parsing, and `tree-changes` says which ranges an edit recoloured (ADR-443).
@@ -470,14 +470,6 @@ that a keyword state has no `first` of.
 
 ;; ---- fontify ----------------------------------------------------------------
 
-(defn face-of-kinds (kind->face-name)
-  "A node→face function for `fontify` from a map of `{:node-kind :syntax/face-name}`:
-the node's `:kind` looked up in the map and resolved live with `(face …)`, or nil
-when the kind isn't coloured (so `fontify` descends into its children)."
-  (fn (node)
-    (let (name (get kind->face-name (get node :kind)))
-      (if (nil? name) nil (face name)))))
-
 (defn- ts-alpha? (c)
   "True if the 1-char string `c` is a letter. Brood's `<`/`<=` are numeric-only, so
 test by case-folding: a letter changes between upper- and lower-case, punctuation
@@ -497,10 +489,10 @@ anonymous tokens, operators/punctuation as anonymous non-alphabetic ones.
       (and (not (nil? t)) (> (count t) 0) (ts-alpha? (string/char-at t 0))))))
 
 (defn face-of-syntax (kind->face-name)
-  "Like `face-of-kinds`, plus the cross-language rule that an anonymous alphabetic
-token (`anonymous-keyword?`) is a `:syntax/keyword`. Most language tables need
-only name the handful of *named* nodes they colour (string/comment/number/…) and
-get keywords for free. The face is resolved live, so a `(face-set :syntax/…)`
+  "A node→face function from a table of named node kinds, plus the cross-language rule
+that an anonymous alphabetic token (`anonymous-keyword?`) is a `:syntax/keyword`. Most
+language tables need only name the handful of *named* nodes they colour
+(string/comment/number/…) and get keywords for free. The face is resolved live, so a `(face-set :syntax/…)`
 restyles the next frame drawn (under `ui-run`, the next turn that changes the model).
 
 
@@ -606,7 +598,7 @@ Takes the TABLE, not a node→face closure. The selection happens inside
 table colours — and a closure cannot say what that is. Fontify is the one consumer that
 genuinely visits every node, so it was the one paying for the whole-tree projection:
 thousands of Brood maps per keystroke, built to read `:kind` off each and discard the
-rest. `face-of-kinds` / `face-of-syntax` remain for anything that wants the node→face
+rest. `face-of-syntax` remains for anything that wants the node→face
 function itself (plain kinds only).
 
 `injections` (ADR-489) declares the code EMBEDDED in this language — a fence's body, a

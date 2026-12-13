@@ -832,7 +832,7 @@ iterating for side effects.
 ;;   (for (x xs y ys) [x y])         -> nested (y varies fastest)
 ;; Bindings may destructure: (for ([k v] (%map-pairs m)) …). Build a map from the
 ;; result with `(into {} (for …))`. Bindings are a list — code is lists, vectors
-;; are data (ADR-010); a vector is still accepted in binding position.
+;; are data (ADR-010); a vector in binding position is refused.
 
 ;; Compile the binding forms (a list: alternating pattern/coll, plus :when pred)
 ;; from the inside out, threading a single accumulator `acc` through. Each

@@ -46,14 +46,6 @@ trigger, docs/type-soundness-reload.md).")
 ;; without anyone sending it a message. See docs/live-editing.md Stage 6.
 (def *code-version* 0)
 
-(defn code-version ()
-  "The current runtime code generation (see `*code-version*`), bumped on each
-successful hot reload. Compare a stashed value against this to detect that the code
-behind a long-lived loop has changed since it started.
-
-    (reload/code-version)   ;~> an int, e.g. 3 — bumped by each hot reload"
-  *code-version*)
-
 ;; The per-file watcher loop. Tail-recursive on (path, last-seen-mtime).
 ;; Each tick:
 ;;   - stat the file (`file/mtime` is the cheap path — no read);
@@ -116,7 +108,7 @@ caller that keeps running (a watcher) catches and reports it.
     (reload/reload-file \"src/greeter.blsp\")   ;~> \"src/greeter.blsp\" — its definitions rebound"
   (reload-in-package-context path (fn () (system/reload-defs path)))
   ;; Bumped BEFORE any on-reload hook runs, so a hook (or a loop the hook wakes) that reads
-  ;; `(code-version)` already sees the new value. The push hand-off — `(gen/code-change pid)`
+  ;; `*code-version*` already sees the new value. The push hand-off — `(gen/code-change pid)`
   ;; per affected server — is the hook's job; this is the pull signal for loops that poll.
   (def *code-version* (+ 1 *code-version*))
   path)

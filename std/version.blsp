@@ -22,7 +22,7 @@
 `valid?`, `compare`, `newer?`, and `satisfies?`
 (a version against a `\">= 1.2\"`-, `\"^1.2\"`-, `\"~> 1.3\"`-, or `\">= 1.2, < 2.0\"`-style
 constraint). For repeated checks against one constraint, `compile` it once and
-match many versions with `match?` / `match-parts?` — that is the fast path
+match many versions with `match?` — that is the fast path
 the resolver runs. Comparison is on the numeric `MAJOR.MINOR.PATCH` core, then on
 PRE-RELEASE precedence when the cores tie (`1.0.0-rc.1 < 1.0.0`; `prerelease` reads
 the identifiers). A plain range excludes pre-releases; one that names a pre-release admits
@@ -140,15 +140,6 @@ nil when there is none. Everything after the first `-` (and before any `+build`)
           else
             (compare-parts (if (empty? a) a (rest a))
               (if (empty? b) b (rest b)))))))
-
-(defn compare-cores (a b)
-  "Compare two numeric cores (integer part-lists, as returned by `core`): -1, 0, or
-1. For callers that have already parsed both versions and want to avoid re-parsing — the
-resolver sorts and filters thousands of candidates this way. It takes PARSED cores, not
-version strings, and compares numerically, so 1.2 sorts below 1.10.
-
-    (version/compare-cores (version/core \"1.2.3\") (version/core \"1.10.0\"))   ;=> -1"
-  (compare-parts a b))
 
 (defn newer? (a b)
   "Whether version `a` is strictly newer than `b`. The empty string is older than
@@ -295,16 +286,6 @@ the same as `satisfies?` — compiling is where a bad constraint is caught.
          :hi (upper-bound core (bump-index op core))
          :pre-core (when pre core)}
         {:kind :cmp :op op :core core :pre pre :pre-core (when pre core)}))))
-
-(defn match-parts? (compiled parsed)
-  "Whether a version whose numeric core is `parsed` (from `core`) satisfies the
-`compiled` constraint, treating it as a RELEASE (no pre-release). The integer-only hot path;
-for pre-release-aware matching use `match?`, which has the version string.
-
-    (version/match-parts? (version/compile \"^1.0\") (version/core \"1.2.3\"))   ;=> true"
-  (if (nil? compiled)
-    true
-    (every? (get compiled :terms) (fn (term) (match-term? term parsed nil)))))
 
 ;; Compare a candidate `(core, pre)` against a term bound `(core, pre)` — core first, then
 ;; pre-release precedence when the cores tie.

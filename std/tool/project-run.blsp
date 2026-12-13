@@ -181,9 +181,9 @@ Returns the coverage percentage (nil when none was measured)."
         (_ percent)))))
 
 (defn run-tests (& opts)
-  "Discover, load (register-only), and run the project's whole test suite once, from the cwd. `opts` pass through to `run-tests` (e.g. `:slow`). Runs an advisory `check` pre-flight. Errors if not in a project; a red run raises `test/suite-failed`. Backs `nest test`.
+  "Discover, load (register-only), and run the project's whole test suite once, from the cwd. `opts` pass through to `run-tests` (e.g. `:slowest 5`). Runs an advisory `check` pre-flight. Errors if not in a project; a red run raises `test/suite-failed`. Backs `nest test`.
 
-    (project-run/run-tests :slow)   ;~> the summary printed; raises test/suite-failed on a red run"
+    (project-run/run-tests :slowest 5)   ;~> the summary printed; raises test/suite-failed on a red run"
   (let (root (project-load-for-tests "run-tests")
         all-files (project-test-files root)
         ;; `--stale` drops any test file whose transitive deps are unchanged since it last

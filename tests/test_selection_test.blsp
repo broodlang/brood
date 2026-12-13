@@ -280,7 +280,6 @@
     (assert= (test/test-slowest-n (list :slowest 0)) nil))
   (test "a negative count reports nothing"
     (assert= (test/test-slowest-n (list :slowest -1)) nil))
-  (test "the legacy :slow flag still means 5" (assert= (test/test-slowest-n (list :slow)) 5))
   (test "absent means nothing" (assert= (test/test-slowest-n nil) nil)))
 
 (describe "test selection: --max-failures budget"
