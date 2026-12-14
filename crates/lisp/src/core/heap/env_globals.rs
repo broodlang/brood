@@ -154,6 +154,10 @@ impl Heap {
         while let Some(e) = cur {
             crate::perf_bump!(env_hops);
             if e == EnvId::GLOBAL {
+                // ADR-964: a project build's module load notes what it reads.
+                if self.recording_load_reads() {
+                    self.note_global_read(sym);
+                }
                 // A dynamic var resolves to its innermost active `binding`, if
                 // any, before the shared global default. The stack is empty
                 // unless a `binding` is in scope, so this costs nothing on the

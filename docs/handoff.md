@@ -167,7 +167,10 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    `registrations-by-module`; kept modules could come from the previous record), the
    whole-project lints, and the 7.8 MB text manifest. A resident checker is the O(changed)
    endgame.
-9a. **DECISION WANTED — an edit reloads the project, not the edit** (2026-12-12,
+9a. ~~**An edit reloads the project, not the edit**~~ — done 2026-12-14 (ADR-964, the owner
+   chose Design A): an edit reloads what READ the edited module at load, and what names it only
+   when its interface moved. bedit: mean 6.4 modules (median 1), `codefold` 30 where it was 305.
+   Left: registry DATA another module wrote is still not an edge (as under ADR-419). Was: (2026-12-12,
    `docs/large-project-scaling.md` Finding 5, queue item 8). Under ADR-419's dependency rule
    (every module prefix in a file's text, transitively) an edit to 263 of bedit's 312 modules
    reloads 251 or more of them; a comment edit to `codefold` cost 1.25 s of a 2.5 s check.

@@ -703,6 +703,7 @@ pub fn resolve_bound_global(heap: &Heap, s: value::Symbol, root: EnvId) -> Optio
             }
         }
     };
+    // An evaluation read (`reflect/eval`'s fast path), so it is recorded (ADR-964).
     match heap.env_get(root, resolved) {
         Some(found) if !matches!(found.unpack(), ValueRef::Macro(_)) => Some(found),
         _ => None,
@@ -843,7 +844,7 @@ pub(super) fn resolve_sym(
     } else if heap.ns_assume_own()
         && !is_syntax_keyword(s)
         && !is_template_marker(s)
-        && heap.env_get(value::EnvId::GLOBAL, s).is_none()
+        && heap.env_get_unrecorded(value::EnvId::GLOBAL, s).is_none()
     {
         // No pre-scan behind this form (a runtime `eval`), so "will this namespace
         // define it?" has no positive evidence to consult — see `set_ns_assume_own`.
@@ -881,7 +882,7 @@ fn own_definition(
     } else {
         existing_qualified_in(ns_name, s, name)?
     };
-    heap.env_get(value::EnvId::GLOBAL, qualified)
+    heap.env_get_unrecorded(value::EnvId::GLOBAL, qualified)
         .is_some()
         .then_some(qualified)
 }

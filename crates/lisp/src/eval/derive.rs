@@ -163,11 +163,12 @@ pub fn module_to_require(heap: &Heap, s: Symbol) -> Option<Symbol> {
 /// lookup the caller made before it still stands.
 pub fn require_qualified_head(heap: &mut Heap, env: EnvId, s: Symbol) -> Result<bool, LispError> {
     // Already bound ⇒ its module is loaded (or it is a prelude/root name) — nothing to do.
-    if heap.env_get(EnvId::GLOBAL, s).is_some() {
+    // A compile-time question, not a value the load reads (ADR-964), so unrecorded.
+    if heap.env_get_unrecorded(EnvId::GLOBAL, s).is_some() {
         return Ok(false);
     }
     let rooted = heap.root_qualified_ref(s).unwrap_or(s);
-    if rooted != s && heap.env_get(EnvId::GLOBAL, rooted).is_some() {
+    if rooted != s && heap.env_get_unrecorded(EnvId::GLOBAL, rooted).is_some() {
         return Ok(false);
     }
     let Some(module) = module_to_require(heap, s) else {
@@ -253,7 +254,7 @@ pub fn embedded_macro_names(module: &str, src: &str) -> Vec<Symbol> {
 /// (`myns/foo`) is a new global, not a reference to a module that must exist. A bound target
 /// needs nothing — its module is loaded, or it is yours.
 pub fn require_def_target(heap: &mut Heap, env: EnvId, target: Symbol) -> Result<(), LispError> {
-    if heap.env_get(EnvId::GLOBAL, target).is_some() {
+    if heap.env_get_unrecorded(EnvId::GLOBAL, target).is_some() {
         return Ok(());
     }
     let Some(module) = module_to_require(heap, target) else {
@@ -555,7 +556,7 @@ pub fn drain_pending(heap: &mut Heap, env: EnvId) -> LispResult {
     let global = heap.global();
     let mut modules: Vec<Symbol> = Vec::new();
     for (module, name) in &pending {
-        if heap.env_get(global, *name).is_none() && !modules.contains(module) {
+        if heap.env_get_unrecorded(global, *name).is_none() && !modules.contains(module) {
             modules.push(*module);
         }
     }

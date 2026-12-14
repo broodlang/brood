@@ -547,6 +547,44 @@ the record the next partial rebuild reads.
                               (fn (m)
                                 (and (not (contains? reloaded m)) (contains? *module-files* m))))))))))
 
+;; What each project module's load read of the others (ADR-964): this process's recorded
+;; loads, and for a module it materialised rather than loaded, the previous record's. A module
+;; with no entry was loaded unrecorded (an unnamed project) and is decided by its text.
+(defn- project-module-reads (reloaded previous)
+  (let (live (fold (%map-pairs (%load-reads))
+               {}
+               (fn (m entry)
+                 (if (contains? *module-files* (first entry))
+                   (%map-assoc m (first entry) (vec (second entry)))
+                   m))))
+    (if (nil? reloaded)
+      live
+      (fold (%map-pairs (or (get previous :reads) {}))
+        live
+        (fn (m entry)
+          (let ([mod reads] entry)
+            (if (or (contains? m mod) (contains? reloaded mod) (not (contains? *module-files* mod)))
+              m
+              (%map-assoc m mod reads))))))))
+
+;; Each project module's interface digest (`%module-interfaces`): taken now for the modules
+;; this process loaded from source — all of them on a whole build — and carried from the
+;; previous record for the rest, whose globals a lazy start may never have materialised.
+(defn- project-module-interfaces (reloaded previous)
+  (let (own (keys (project-own-module-files))
+        live (%module-interfaces (if (nil? reloaded)
+                                   own
+                                   (seq/filter own (fn (m) (contains? reloaded m))))))
+    (if (nil? reloaded)
+      live
+      (fold (%map-pairs (or (get previous :interfaces) {}))
+        live
+        (fn (m entry)
+          (let ([mod digest] entry)
+            (if (or (contains? m mod) (not (contains? *module-files* mod)))
+              m
+              (%map-assoc m mod digest))))))))
+
 (defn- modules-record-path (root) (slot-file root ".modules"))
 
 ;; Best-effort, like the image: a record that cannot be written costs the next edit a full
@@ -568,7 +606,11 @@ the record the next partial rebuild reads.
            ;; the registries the root section carries — see `project-redeclare-registries!`
            :registries (seq/filter (%registry-names)
                          (fn (n) (not (includes? *registry-exclusions* n))))
-           :pinned (project-pinned-modules reloaded previous)}))
+           :pinned (project-pinned-modules reloaded previous)
+           ;; what each module's load read, and what each module offers a module naming it
+           ;; (ADR-964) — the two the next partial rebuild decides by
+           :reads (project-module-reads reloaded previous)
+           :interfaces (project-module-interfaces reloaded previous)}))
       (catch _ nil))))
 
 (defn- read-modules-record (root)
@@ -662,18 +704,23 @@ the record the next partial rebuild reads.
               (fold (or (get *require-edges* "") nil) nil (fn (_ d) (require-one d)))))
           (count idx)))))
 
-;; ── The partial rebuild (ADR-419) ─────────────────────────────────────────────
+;; ── The partial rebuild (ADR-419, ADR-964) ────────────────────────────────────
 ;; An edit used to throw the whole image away: the next start loaded every module from source
 ;; — 33 s of a 40 s edit loop at 1 000 × 3k lines — to re-derive one file. A module's section is
 ;; still right after an edit when nothing it was built from moved: its own file, and every
 ;; module its load could have read. So the partial rebuild reloads the edited modules and
 ;; everything that depends on them, materialises the rest, and writes the image again.
 ;;
-;; "Depends on" is read wide, because a miss here is a stale value no error ever reports:
-;; the modules a file requires, every module prefix that appears ANYWHERE in its text
-;; (`module-index/mentions-of` — code, quoted data, keywords, the insides of strings), and the
-;; requires its load actually performed (`*require-edges*`). A module whose load evaluated
-;; source text (`%dynamic-loaders`) depends on what no scan sees, so it always reloads. Any
+;; "Depends on" has two kinds (ADR-964). A VALUE edge: what a module's load read — a global of
+;; another module, a function of another module it ran, at any depth (`%load-reads`, recorded
+;; as the build loads). An INTERFACE edge: a module whose text names another (what its file
+;; requires, every module prefix ANYWHERE in its text, `module-index/mentions-of`, and the
+;; requires its load performed) resolved names against it, which matters only when that
+;; module's interface digest moved (`%module-interfaces`). An edit reloads the edited modules
+;; closed over value edges, then, wave by wave, the modules naming one whose interface moved.
+;; A module with no recorded reads (an unnamed project) is decided by its text, as ADR-419
+;; did. A module whose load evaluated source text (`%dynamic-loaders`) depends on what no
+;; scan sees, so it always reloads. Any
 ;; other change — a new binary, the contract mode, a dependency or included file, a source
 ;; file with no `defmodule`, a deleted file — rebuilds the image whole.
 
@@ -693,22 +740,45 @@ the record the next partial rebuild reads.
       (and rooted (contains? own rooted)) rooted
       else nil)))
 
-;; `module -> (modules whose load may have read it)`, over the project's own modules.
-(defn- project-dependents (root own)
-  (let (paths (seq/distinct (vals own))
+;; `module -> (project modules its text names)` for each of `modules`: what its file requires,
+;; every module prefix anywhere in its text, and the requires its load performed.
+(defn- project-named-modules (root own modules)
+  (let (paths (seq/distinct (seq/keep modules (fn (m) (get own m))))
         mentions (module-index/mentions-of root paths)
         infos (module-index/infos-of root paths))
-    (fold (%map-pairs own)
+    (fold modules
       {}
-      (fn (acc entry)
-        (let ([m f] entry
+      (fn (acc m)
+        (let (f (get own m)
               named (append (or (get mentions f) nil)
                       (or (get (get infos f) :requires) nil)
-                      (or (get *require-edges* m) nil))
-              deps (seq/distinct (seq/keep named (fn (s) (project-module-key own (->string s))))))
-          (fold deps
-            acc
-            (fn (a d) (if (= d m) a (%map-assoc a d (cons m (%map-get a d nil)))))))))))
+                      (or (get *require-edges* m) nil)))
+          (%map-assoc acc
+            m
+            (seq/distinct (seq/keep named (fn (s) (project-module-key own (->string s)))))))))))
+
+;; Turn `module -> (modules it depends on)` into `module -> (modules depending on it)`, over
+;; the project's own modules.
+(defn- project-invert-deps (deps own)
+  (fold (%map-pairs deps)
+    {}
+    (fn (acc entry)
+      (let ([m ds] entry)
+        (fold ds
+          acc
+          (fn (a d)
+            (if (or (= d m) (not (contains? own d))) a (%map-assoc a d (cons m (%map-get a d nil))))))))))
+
+;; `module -> (modules whose text names it)`: the interface edges — a module that named another
+;; resolved names, expanded macros or scoped types against it at load.
+(defn- project-dependents (root own)
+  (project-invert-deps (project-named-modules root own (keys own)) own))
+
+;; `module -> (modules whose load read it)`: the value edges (ADR-964). A module whose load was
+;; recorded depends on what it read or ran; one with no record, on everything its text names.
+(defn- project-value-dependents (root own reads)
+  (let (unrecorded (seq/reject (keys own) (fn (m) (contains? reads m))))
+    (project-invert-deps (merge reads (project-named-modules root own unrecorded)) own)))
 
 ;; Everything reachable from `seeds` over `dependents`.
 (defn- project-reverse-closure (seeds dependents)
@@ -800,6 +870,8 @@ the record the next partial rebuild reads.
                   (fn (f) (not (= (get now f) (get old-files f))))))
     (cond
       (nil? rec) nil
+      ;; a record from before ADR-964 has no reads to decide by: rebuild whole once
+      (not (and (map? (get rec :reads)) (map? (get rec :interfaces)))) nil
       (not (= (get rec :global) (image-global-key))) nil
       (empty? changed) nil
       ;; a deleted file, or one with no `defmodule`: its globals are root-level or gone
@@ -812,8 +884,8 @@ the record the next partial rebuild reads.
               n (project-install-image root
                   (get rec :fingerprint)
                   (fn (sections)
-                    (let (invalid (project-reverse-closure (append edited pinned)
-                                    (project-dependents root own))
+                    (let (value-deps (project-value-dependents root own (get rec :reads))
+                          invalid (project-reverse-closure (append edited pinned) value-deps)
                           impls (stdimage/%std-impls-by-module)
                           members (project-list-members-by-module))
                       (when (os/env "BROOD_IMAGE_TRACE")
@@ -833,6 +905,7 @@ the record the next partial rebuild reads.
                         (project-forget-module! m (or (get rec :owners) {}) impls members))
                       (let (kept (fold invalid sections (fn (secs m) (dissoc secs m))))
                         (table/put chosen :invalid invalid)
+                        (table/put chosen :value-deps value-deps)
                         (table/put chosen :kept kept)
                         kept)))))
           (when n
@@ -844,7 +917,62 @@ the record the next partial rebuild reads.
               ;; Through the cold build's pool: an edit to a module the rest of the project
               ;; mentions reloads most of it (304 of bedit's 311 modules for one in `about`).
               (project/load-modules (map (sort (seq invalid)) (fn (m) [(get own m) m])))
-              {:reloaded invalid :kept (table/get chosen :kept)}))))))
+              (let (reloaded (project-interface-waves root own rec invalid invalid chosen))
+                {:reloaded reloaded :kept (table/get chosen :kept)})))))))
+
+;; ── Interface waves (ADR-964) ─────────────────────────────────────────────────
+;; A module reloaded because something it read moved is reloaded alone when what it offers a
+;; module naming it — its names, their privacy, its macros, its declared signatures and types
+;; — is unchanged: a module that named it resolved against the same thing. When that moved,
+;; every module whose text names it reloads too, with every module whose load read one of them,
+;; and the check runs again over what that wave reloaded.
+
+;; The modules of `loaded` whose interface digest differs from the one `rec` holds.
+(defn- project-changed-interfaces (loaded rec)
+  (let (now (%module-interfaces (sort (seq loaded)))
+        was (get rec :interfaces))
+    (seq/filter (seq loaded) (fn (m) (not (= (get now m) (get was m)))))))
+
+(defn- project-interface-waves (root own rec reloaded loaded chosen)
+  (let (changed (project-changed-interfaces loaded rec))
+    (if (empty? changed)
+      reloaded
+      (let (naming (project-dependents root own)
+            seeds (seq/reject (seq/distinct (fold changed
+                                              nil
+                                              (fn (acc m) (append (or (get naming m) nil) acc))))
+                    (fn (m) (contains? reloaded m)))
+            wave (project-reverse-closure seeds (table/get chosen :value-deps)))
+        (when (os/env "BROOD_IMAGE_TRACE")
+          (io/puts (str "[image] interface moved: " (pr-str (sort changed)) ", wave " (count wave))
+            :to *err*))
+        (if (empty? wave)
+          reloaded
+          (do
+            (project-reload-modules! own rec wave chosen)
+            (project-interface-waves root own rec (into reloaded wave) wave chosen)))))))
+
+;; Load `wave` from source again, whether each module was materialised from the image or loaded
+;; from source earlier in this rebuild: its registrations taken out (the record's and the ones
+;; this process journalled), its globals removed so a name it no longer defines is gone, its
+;; feature and its image section dropped so `require` reads its source.
+(defn- project-reload-modules! (own rec wave chosen)
+  (let (impls (stdimage/%std-impls-by-module)
+        members (project-list-members-by-module)
+        live (project-module-owners (stdimage/registrations-by-module) nil nil)
+        recorded (or (get rec :owners) {})
+        globals (reflect/global-names))
+    (doseq (m wave)
+      (project-forget-module! m
+        {m (append (or (get recorded m) nil) (or (get live m) nil))}
+        impls
+        members)
+      (doseq (g globals)
+        (when (= (project-image-section-of g) m) (reflect/undef g)))
+      (%registry-update! '*features* :dissoc [m] nil))
+    (%set-image-source! *image-path* (fold wave *image-sections* (fn (secs m) (dissoc secs m))))
+    (table/put chosen :kept (fold wave (table/get chosen :kept) (fn (secs m) (dissoc secs m))))
+    (project/load-modules (map (sort (seq wave)) (fn (m) [(get own m) m])))))
 
 (defn materialize-all ()
   "Materialise every module the installed image holds — for tools that genuinely need the
@@ -941,7 +1069,8 @@ program's and the LSP's protocol channel stays clean.
               before (reflect/global-names)
               ;; An edit to some modules reloads those and their dependents (ADR-419).
               partial (if (image-usable?)
-                        (project-partial-load root files (includes? opts :lazy))
+                        (with-load-reads (fn ()
+                                           (project-partial-load root files (includes? opts :lazy))))
                         nil))
           (if partial
             ;; a partial rebuild leaves the image current for every file: the edited ones
@@ -950,6 +1079,18 @@ program's and the LSP's protocol channel stays clean.
               (project/note-image-current files)
               result)
             (project-build-whole root opts files name started before))))))
+
+;; Run `thunk` — a build's loads — with each module load recording what it reads of the
+;; project's other modules (ADR-964), under the root a named project's modules share (ADR-070).
+;; An unnamed project records nothing: its modules are decided by their text.
+(defn- with-load-reads (thunk)
+  (%load-reads-watch! (when project/*name* (str (->string project/*name*) "/")))
+  (let (result (try
+                 (thunk)
+                 (catch e
+                   (do (%load-reads-watch! nil) (throw e)))))
+    (%load-reads-watch! nil)
+    result))
 
 ;; The partial rebuild's tail: write the image again and say what was reloaded.
 (defn- project-report-partial (root name partial before started)
@@ -977,7 +1118,7 @@ program's and the LSP's protocol channel stays clean.
 (defn- project-build-whole (root opts files name started before)
   (let (n (count files)
         _ (io/puts (str "Building " name " (" n " file" (if (= n 1) "" "s") ")") :to *err*)
-        _ (/apply project/load-sources (cons root opts))
+        _ (with-load-reads (fn () (/apply project/load-sources (cons root opts))))
         t-load (math/quot (- (os/now-ns) started) 1000000)
         ;; A project whose globals are not all portable — a `table` global is the
         ;; documented mutable-state idiom, and a table is deliberately local to its

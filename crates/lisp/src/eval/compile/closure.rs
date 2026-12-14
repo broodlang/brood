@@ -835,6 +835,12 @@ pub(crate) fn cached_arm_stale(heap: &Heap, id: ClosureId, argc: usize) -> Optio
 }
 
 pub(crate) fn compiled_arm_for(heap: &Heap, id: ClosureId, argc: usize) -> Option<ArmRef> {
+    // ADR-964: while a project build's module load records what it reads, the project's own
+    // functions run where the reads are seen — on the tree-walker. Answered before the caches,
+    // so nothing is memoised and the arm is back the moment the load ends.
+    if heap.defers_for_load_reads(id) {
+        return None;
+    }
     let key = cache_key(heap, id)?;
     // (ADR-366: a body marked stale by a module load was dropped by the lookup's own sync,
     // so a hit here is never stale, and a miss recompiles with the bindings present.)

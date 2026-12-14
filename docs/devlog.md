@@ -4804,3 +4804,29 @@ Fixed on the way: `BROOD_GC_TRACE=0` read as on in one of its two readers. Kept 
 look: `gui/free-mesh` (the only way to release a GPU mesh), `gui/drag-move`,
 `gui/strand-visibility-format` (ADR-952's version probe) and `telemetry/subscribe-remote`
 (the entry point of a tested feature).
+
+### 2026-12-14 — an edit reloads what read it, not what names it (ADR-964)
+
+The owner chose Finding 5's Design A. A project build now records, for each module file it
+loads, which project modules its load read a global of or ran a function of
+(`%load-reads-watch!`, `%load-reads`), and each module's interface digest
+(`%module-interfaces`). Both go in the modules record. A partial rebuild reloads the edited
+modules closed over those value edges. Only when a reloaded module's interface moved does it
+reload the modules whose text names it (ADR-419's mention graph, now the interface graph), in
+waves. Two hooks see every read: `env_get`, and the tree-walker machine's `enter`. That holds
+because, while a load records, a project function has no compiled arm and is never skipped as a
+pass-through. The compiler's own lookups go through `env_get_unrecorded`. A first cut recorded
+`main` as reading `consumer` because the macro-head check asked whether `consumer/pick` was
+bound.
+
+`partial_image.rs`: the `geom` edit now reloads the six modules that read it, and not `mac`
+(a quoted template) or `main` (references inside a function). New cases: a top-level `def`
+read, a function `map` ran, a pass-through closure another module registered, and an interface
+that moved (the reload meets the clash a fresh build raises, and a reload under `nest eval`
+over a materialised module). Sabotaged: the `env_get` hook, the entry hook, the arm gate, the
+pass-through gate and the waves each turn a case red. A `compile::run` gate written first could
+not fail, because a VM site's first read goes through `env_get`, so it was removed.
+
+On a scratch copy of bedit (311 modules, debug `nest`): a body edit reloads 6.4 modules on
+average (median 1; 214 modules reload alone, 4 reload 101–226, none 251+), where ADR-419's text
+rule reloaded ~260. Edits for real: `codefold` 30 modules (was 305), `about` 1, `modes` 64.
