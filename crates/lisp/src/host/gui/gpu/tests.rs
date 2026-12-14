@@ -1203,12 +1203,22 @@ fn the_mesh_shader_validates() {
         MAX_CONTACTS * scenes::CONTACT_FLOATS / 4
     )));
     assert!(MESH_SRC.contains(&format!("slot * {}u", scenes::CONTACT_FLOATS / 4)));
-    // (and one word more: the push-out net's count after the depths, ADR-839)
+    // (and one word more: the push-out net's count after the depths, ADR-839; then the ring
+    // spread's two pass counts and one changed word a pass)
     assert!(MESH_SRC.contains(&format!(
         "contact_depths: array<atomic<u32>, {}>",
-        MAX_CONTACTS + 1
+        MAX_CONTACTS + 3 + scenes::SKIN_RING_PASSES as usize
     )));
     assert!(MESH_SRC.contains(&format!("const PUSH_OUT_COUNTER: u32 = {MAX_CONTACTS}u;")));
+    assert!(MESH_SRC.contains(&format!(
+        "const RING_OUT_BEGUN: u32 = {}u;",
+        MAX_CONTACTS + 1
+    )));
+    assert!(MESH_SRC.contains(&format!(
+        "const RING_BACK_BEGUN: u32 = {}u;",
+        MAX_CONTACTS + 2
+    )));
+    assert!(MESH_SRC.contains(&format!("const RING_CHANGED: u32 = {}u;", MAX_CONTACTS + 3)));
     assert_eq!(
         MESH_SRC
             .matches(&format!("min(contact_list.count.x, {MAX_CONTACTS}u)"))
@@ -2222,7 +2232,7 @@ fn a_garments_contact_is_flagged_in_its_drags_fourth_float() {
     )));
     assert!(MESH_SRC.contains(&format!(
         "var<storage, read_write> contact_depths: array<atomic<u32>, {}>;",
-        MAX_CONTACTS + 1
+        MAX_CONTACTS + 3 + scenes::SKIN_RING_PASSES as usize
     )));
     assert!(MESH_SRC.contains("if (contact_skipped(slot, input) || contact_garment(slot)) {"));
 }
