@@ -57,6 +57,10 @@ struct SceneStamps {
     /// stamp after the last is `draws_end`.
     draws: Vec<DrawStamp>,
     draws_end: Option<u32>,
+    /// Each step of the contact pass, under `BROOD_GUI_GPU_TIMES=draws` too: its name and the
+    /// stamp written before it, in order; the stamp after the last is `contact_steps_end`.
+    contact_steps: Vec<(&'static str, u32)>,
+    contact_steps_end: Option<u32>,
     /// The frame's environment passes (ADR-892, ADR-895), kept with its first scene's stamps:
     /// they run once, ahead of every scene.
     environment: Option<(u32, u32)>,
@@ -178,6 +182,9 @@ impl SceneTimer {
                         if let Some(line) = draws_line(&slot.stamps, &ticks, self.period) {
                             eprintln!("{line}");
                         }
+                        if let Some(line) = contact_steps_line(&slot.stamps, &ticks, self.period) {
+                            eprintln!("{line}");
+                        }
                         measure(&slot.stamps, &ticks, self.period)
                     };
                     slot.buffer.unmap();
@@ -245,6 +252,35 @@ impl SceneTimer {
             triangles,
             query,
         });
+        Some(query)
+    }
+
+    /// The stamp to write before step `name` of scene `scene`'s contact pass, under
+    /// `BROOD_GUI_GPU_TIMES=draws` (as `draw_stamp`): `None` when steps are not timed or the
+    /// frame's stamps are used up.
+    pub(super) fn contact_step_stamp(&mut self, scene: usize, name: &'static str) -> Option<u32> {
+        if !self.draws
+            || self.armed.is_none()
+            || scene >= TIMED_SCENES
+            || self.next + 2 > self.queries
+        {
+            return None;
+        }
+        let query = self.next;
+        self.next += 1;
+        self.scene_entry(scene).contact_steps.push((name, query));
+        Some(query)
+    }
+
+    /// The stamp to write after the last step of scene `scene`'s contact pass: `None` when none
+    /// of its steps was stamped.
+    pub(super) fn contact_steps_end_stamp(&mut self, scene: usize) -> Option<u32> {
+        if !self.draws || self.armed.is_none() || self.stamps.get(scene)?.contact_steps.is_empty() {
+            return None;
+        }
+        let query = self.next;
+        self.next += 1;
+        self.scene_entry(scene).contact_steps_end = Some(query);
         Some(query)
     }
 
@@ -485,6 +521,35 @@ fn draws_line(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<Stri
     any.then_some(line)
 }
 
+/// One frame's timed contact steps as a trace line, `[gui-scene-gpu-contact-steps] scene:step:us …`
+/// in order, a step from its stamp to the next one's. `None` when no step was timed.
+fn contact_steps_line(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<String> {
+    let mut line = String::from("[gui-scene-gpu-contact-steps]");
+    let mut any = false;
+    for (scene, stamp) in stamps.iter().enumerate() {
+        let Some(end) = stamp.contact_steps_end else {
+            continue;
+        };
+        let boundaries: Vec<u32> = stamp
+            .contact_steps
+            .iter()
+            .map(|(_, query)| *query)
+            .chain(std::iter::once(end))
+            .collect();
+        for ((name, _), pair) in stamp.contact_steps.iter().zip(boundaries.windows(2)) {
+            let (Some(start), Some(finish)) =
+                (ticks.get(pair[0] as usize), ticks.get(pair[1] as usize))
+            else {
+                continue;
+            };
+            let micros = finish.saturating_sub(*start) as f64 * period / 1000.0;
+            line.push_str(&format!(" {scene}:{name}:{micros:.1}"));
+            any = true;
+        }
+    }
+    any.then_some(line)
+}
+
 fn measure(stamps: &[SceneStamps], ticks: &[u64], period: f64) -> Option<SceneGpuSample> {
     let span = |pair: Option<(u32, u32)>| -> f64 {
         pair.and_then(|(start, end)| {
@@ -576,6 +641,25 @@ mod tests {
             Some("[gui-scene-gpu-draws] 0:4:Skin:10:3.0 0:7:Strands:10:5.0")
         );
         assert_eq!(draws_line(&[SceneStamps::default()], &ticks, 1.0), None);
+    }
+
+    #[test]
+    fn contact_steps_line_times_each_step_to_the_next_stamp() {
+        let stamps = [SceneStamps {
+            contact_steps: vec![("depth", 0), ("deform", 1)],
+            contact_steps_end: Some(2),
+            ..SceneStamps::default()
+        }];
+        // a tick of 1 ns: steps of 2 us and 6 us
+        let ticks = [1_000, 3_000, 9_000];
+        assert_eq!(
+            contact_steps_line(&stamps, &ticks, 1.0).as_deref(),
+            Some("[gui-scene-gpu-contact-steps] 0:depth:2.0 0:deform:6.0")
+        );
+        assert_eq!(
+            contact_steps_line(&[SceneStamps::default()], &ticks, 1.0),
+            None
+        );
     }
 
     #[test]
