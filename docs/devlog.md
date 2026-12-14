@@ -4830,3 +4830,15 @@ not fail, because a VM site's first read goes through `env_get`, so it was remov
 On a scratch copy of bedit (311 modules, debug `nest`): a body edit reloads 6.4 modules on
 average (median 1; 214 modules reload alone, 4 reload 101–226, none 251+), where ADR-419's text
 rule reloaded ~260. Edits for real: `codefold` 30 modules (was 305), `about` 1, `modes` 64.
+### 2026-12-14 — the tenure census lands (ADR-965, `BROOD_GC_CENSUS`)
+
+The census of what a minor tenures (written 2026-12-12 on `75/tenure-census` as ADR-943, a
+number the path tracer's distant draws took on `main` since) is on `main` as ADR-965.
+`BROOD_GC_CENSUS=1` prints a `[gc-census]` line for each minor that tenured anything: counts by
+kind, the tenured map nodes' commonest keys and shapes, the tenured closures' names, the
+tenured vectors' commonest lengths. New guard `census::tests::a_census_reads_what_the_minor_just_tenured`
+runs a real tenuring minor and reads the line; sabotage-verified (reading the old generation
+from its start instead of past its earlier length lists the map tenured before, and the test
+goes red). Not carried: the frame cadence (`proc/frame-end`), which sat in the same
+abandoned worktree but was withdrawn on the `75/frame-nursery` branch (its premise was a misread
+trace).
