@@ -152,7 +152,9 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    under `B3D_NATIVE=0` — on b3d pinned at `B3D_REF`, checked out with the `B3D_TOKEN` secret.
    **It waits on the owner adding that secret** (a fine-grained token, broodlang/b3d only,
    Contents: read-only; `docs/working-in-the-repo.md`); until then it passes with a notice
-   and runs nothing. The GPU painter is tested on no machine but the owner's (CI has no adapter, and
+   and runs nothing. **With the secret, it fails at the pin until b3d moves:** b3d `686b717c`'s
+   `nest check` warns once (`b3d-walk.blsp:448`, `ahead` shadows a local — ADR-956's lint), a
+   b3d fix, then `B3D_REF` to that commit (`make smoke-b3d` first). The GPU painter is tested on no machine but the owner's (CI has no adapter, and
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
    shared session shows no scenes. A viewer without the GPU painter says so up front: `:scene` is in
    its attach identity's `:can` only when it draws scenes, and a session sends it none, drawing a
