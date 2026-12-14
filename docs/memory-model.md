@@ -21,7 +21,8 @@
 > else is the same operand-stack-rooted copy described in the next banner. Handles
 > carry an age bit + per-generation epoch (the nursery and old epochs bump
 > independently). Observability: `(gc-stats)`, `(gc-collect)` (force a collection),
-> `(gc-trace on?)` + `BROOD_GC_TRACE`; thresholds tune via
+> `(gc-trace on?)` + `BROOD_GC_TRACE`, and `BROOD_GC_CENSUS` for what each minor tenures
+> (counts by kind, map keys and shapes, closure names, ADR-965); thresholds tune via
 > `BROOD_GC_FLOOR`/`BROOD_GC_TENURE`/`BROOD_GC_MAJOR`. Both triggers also fire on bytes:
 > a minor once a process has made enough fresh vector, string and byte buffers, a major
 > once the old generation's buffers have grown 4× (ADR-509). So where the banners below
