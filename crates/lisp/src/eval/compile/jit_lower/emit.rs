@@ -197,6 +197,8 @@ pub(super) struct Funcs {
     /// `brood_rt_fastlink_base` / `brood_rt_fast_frame` — the in-IR epoch-guarded fast link.
     pub flbase: FuncRef,
     pub fastframe: FuncRef,
+    /// `brood_rt_tail_call` — a tail call by name made in place (ADR-966).
+    pub tailcall: FuncRef,
     /// `brood_rt_xcall_latch` / `brood_rt_xcall_cold` — the inline fast-frame path's
     /// cold callbacks (§7.5).
     pub xlatch: FuncRef,

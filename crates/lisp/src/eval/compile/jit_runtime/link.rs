@@ -662,6 +662,62 @@ mod tests {
         );
     }
 
+    /// A linked callee's tail call by name is made in place (ADR-966). Its caller would
+    /// otherwise have followed the staged call as a computed-head call (`finish_nested` →
+    /// `jit_dispatch_call`), which memoises the callee per process; made in place, the call
+    /// links through the tail site's own fast link and memoises nothing. So: once the tail
+    /// site has its link, a whole run that leaves the memo empty proves every one of its
+    /// tail calls went in place. A run can still take the staged exit for a moment while a
+    /// peer upgrade waits for its driver entry, so the run is tried a few times, and passing
+    /// needs ONE clean run — the old route makes the memo entry on every run. Sabotaged
+    /// (2026-12-14): `emit_tail_in_place` sending every activation to `staged_exit` fails the
+    /// wait for the link, which only a call made by `brood_rt_tail_call` publishes.
+    #[test]
+    fn a_linked_callees_tail_call_by_name_is_made_in_place() {
+        let step = value::intern("tl-step");
+        set_forced_ceiling(Some(Tier::Native));
+        let mut interp = crate::Interp::new();
+        interp
+            .eval_str(
+                "(do (defn tl-step (x) (if (> x -1) (+ x 1) (tl-step (- x 1)))) \
+                     (defn tl-hop (x) (tl-step (+ x 1))) \
+                     (defn tl-spin (n acc) (if (= n 0) acc (tl-spin (- n 1) (tl-hop acc)))))",
+            )
+            .expect("define the three");
+        // Only tl-hop's tail site calls tl-step, and nothing but the in-place route publishes
+        // a link for a tail site: its link IS the route being armed.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while !interp
+            .heap
+            .vm_fast_links_published()
+            .iter()
+            .any(|(_, link)| link.sym == step)
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "tl-hop's tail site never published a link for tl-step in 90 s"
+            );
+            interp.eval_str("(tl-spin 20000 0)").expect("run");
+        }
+        let global = interp.heap.global();
+        let Some(ValueRef::Fn(step_id)) = interp.heap.env_get(global, step).map(|v| v.unpack())
+        else {
+            panic!("tl-step is not a closure");
+        };
+        let clean = (0..20).any(|_| {
+            interp.heap.computed_calls_forget();
+            let answer = interp.eval_str("(tl-spin 2000 0)").expect("run").as_int();
+            assert_eq!(answer, Some(4000), "each hop adds two");
+            let epoch = interp.heap.global_epoch();
+            interp.heap.computed_call_probe(step_id, 1, epoch).is_none()
+        });
+        assert!(
+            clean,
+            "every run followed tl-hop's tail call as a computed-head call: the tail site's \
+             link was published but no call went through it in place"
+        );
+    }
+
     /// A thin wrapper called BY NAME from native code links like any callee. The interpreter
     /// caches such a callee on the call IC without its arm (it runs the wrapper through the
     /// dispatcher's redirect, ADR-069), and the caller runs interpreted until it tiers, so

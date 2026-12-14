@@ -47,6 +47,7 @@ pub(super) struct CallbackIds {
     call_native_flat: FuncId,
     fastlink_base: FuncId,
     fast_frame: FuncId,
+    tail_call: FuncId,
     xcall_latch: FuncId,
     xcall_cold: FuncId,
     vector_ref: FuncId,
@@ -105,6 +106,7 @@ pub(super) struct CallbackRefs {
     pub(super) call_native_flat: FuncRef,
     pub(super) fastlink_base: FuncRef,
     pub(super) fast_frame: FuncRef,
+    pub(super) tail_call: FuncRef,
     pub(super) xcall_latch: FuncRef,
     pub(super) xcall_cold: FuncRef,
     pub(super) arm_function: SigRef,
@@ -328,6 +330,13 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         "brood_rt_fast_frame",
         &signature(module, &[pointer, pointer, i32, pointer, pointer], &[i64]),
     )?;
+    // brood_rt_tail_call(heap, out, site, head, argc, ctx) -> status: a tail call by name
+    // made in place (ADR-966). 0 = done, nonzero = error parked.
+    let tail_call = import(
+        module,
+        "brood_rt_tail_call",
+        &signature(module, &[pointer, pointer, i32, i32, i32, pointer], &[i64]),
+    )?;
     // §7.5 — the inline fast-frame path's two cold callbacks.
     // brood_rt_xcall_latch(heap, code, site<<32|head, argc, epoch, ctx): suspend-host latch
     // resolution after the gateway-token compare matched.
@@ -454,6 +463,7 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         call_native_flat,
         fastlink_base,
         fast_frame,
+        tail_call,
         xcall_latch,
         xcall_cold,
         vector_ref,
@@ -514,6 +524,7 @@ pub(super) fn import_callbacks(
     let call_native_flat = declare(ids.call_native_flat, b.func);
     let fastlink_base = declare(ids.fastlink_base, b.func);
     let fast_frame = declare(ids.fast_frame, b.func);
+    let tail_call = declare(ids.tail_call, b.func);
     let xcall_latch = declare(ids.xcall_latch, b.func);
     let xcall_cold = declare(ids.xcall_cold, b.func);
     let arm_function = b.import_signature(ids.arm_function.clone());
@@ -573,6 +584,7 @@ pub(super) fn import_callbacks(
         call_native_flat,
         fastlink_base,
         fast_frame,
+        tail_call,
         xcall_latch,
         xcall_cold,
         arm_function,

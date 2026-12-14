@@ -160,6 +160,11 @@ pub(crate) mod status {
     pub(crate) const DEOPT: i64 = 1;
     /// A real error is parked in `jit_pending_error`; the arm exits via its error block.
     pub(crate) const ERROR: i64 = 2;
+    /// `brood_rt_tail_call` alone: the error came from a BUILTIN this arm called in tail
+    /// position. The arm exits via its error block, which records its frame by name, as the
+    /// VM records a frame whose builtin tail call raised (ADR-811); a Brood callee's error
+    /// (ERROR) leaves the frame out, as the VM's tail call replaced it.
+    pub(crate) const TAIL_BUILTIN_ERROR: i64 = 3;
 }
 
 /// The answering half of the [`status`] protocol: `Ok` writes `*out` and returns DONE; `Err`
@@ -1914,6 +1919,124 @@ pub unsafe extern "C" fn brood_rt_fast_frame(
             }
             FastLinkOutcome::Fallthrough => 2,
         }
+    }
+}
+
+/// A tail call by name, made in place (ADR-966), from an activation whose entry would make
+/// the staged call nested anyway (`JitCallCtx::nested_tail`). The emitted code has staged
+/// the arguments at its own frame's base (the frame is dead); the callee's value comes back
+/// in `*out`, and the arm returns it as its own.
+///
+/// A linked Brood callee — the site's fast-link slot current for this head, arity and epoch
+/// — is entered as [`brood_rt_fast_frame`] enters it, and a builtin's cell is called as
+/// [`brood_rt_call_native_fl`] calls it. Anything else (a cold site, a contract shim, a callee with no native code, a link the fast frame declines past the
+/// native-depth cap) is called as a non-tail named call's miss path calls it
+/// ([`crate::eval::compile::jit_dispatch_call`]), with the arguments where they are — nested,
+/// as `finish_nested` followed the staged call. That call fills the site's IC and publishes
+/// its link, which the staged route never did for a tail site (it followed with no site),
+/// so the second call through a site finds it.
+///
+/// What the staged route did, kept: the callee may not preempt by unwinding (no journal
+/// records the calling activation paused at a tail call, so it could not be rebuilt;
+/// `finish_nested` followed with `unwind = false` for the same reason). An error is parked;
+/// the trace records the activation that tail-called out only when its callee was a builtin,
+/// by name, as `brood_rt_tail_native` did and as the VM does. The [`status`] protocol: DONE
+/// with the value in `*out`; ERROR (a Brood callee's error) or TAIL_BUILTIN_ERROR (a
+/// builtin's) with the error parked.
+///
+/// # Safety
+/// As [`brood_rt_fast_frame`]: `heap` live; `out` writable for one `Value`; `ctx` the running
+/// activation's context; the top `argc` roots are the call's arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn brood_rt_tail_call(
+    heap: *mut Heap,
+    out: *mut crate::core::value::Value,
+    site: u32,
+    head: u32,
+    argc: u32,
+    ctx: *const crate::jit::JitCallCtx,
+) -> i64 {
+    // SAFETY: contracts heap, out and ctx; the slot is copied by value before anything can
+    // grow the table it points into.
+    unsafe {
+        crate::jit::JitCallCtx::assert_into(ctx, &mut *heap);
+        use crate::eval::compile::FastLinkOutcome;
+        let _caller = crate::diagnostics::profile::NativeCallerScope::enter(ctx.cast());
+        let argc = argc as usize;
+        let linked = {
+            let heap = &*heap;
+            let epoch = heap.global_epoch();
+            let current = |link: &FastLink| {
+                link.epoch == epoch && link.sym == head && link.argc as usize == argc
+            };
+            let (table, length) = heap.vm_fast_links_base_for(heap.ic_bases().0);
+            ((site as usize) < length)
+                .then(|| std::ptr::read(table.add(site as usize)))
+                .filter(current)
+        };
+        // A builtin's cell (`nslots == u32::MAX`, arity validated when it was published): call
+        // its fn pointer as a non-tail builtin call from native code does, with the arguments
+        // where they are — what `brood_rt_tail_native` did for the staged exit (ADR-811),
+        // without the head's resolve. Its error is parked; no frame is recorded for it.
+        if let Some(link) = linked
+            && link.nslots == u32::MAX
+        {
+            let top = (*heap).roots_len();
+            let arguments = (*heap).roots_slice(top - argc, top).as_ptr();
+            let answer = brood_rt_call_native_fl(heap, out, link.code, arguments, argc as u32, ctx);
+            return builtin_tail_status(&mut *heap, answer);
+        }
+        if let Some(link) = linked {
+            match crate::eval::compile::jit_dispatch_fast_frame(
+                &mut *heap,
+                site,
+                link.sym,
+                argc,
+                link.nslots as usize,
+                link.code as usize,
+                link.env,
+                (link.callee_ic_base, link.callee_gic_base),
+                out,
+                false,
+            ) {
+                FastLinkOutcome::Done => return status::DONE,
+                FastLinkOutcome::Error => return status::ERROR,
+                FastLinkOutcome::Fallthrough => {}
+            }
+        }
+        match crate::eval::compile::jit_dispatch_call(&mut *heap, argc, site, head, false) {
+            Some(value) => {
+                *out = value;
+                status::DONE
+            }
+            // Cold path: was the callee a builtin? What the call just resolved it to.
+            None => {
+                let heap = &mut *heap;
+                let epoch = heap.global_epoch();
+                let callee = match heap.vm_call_ic_probe(site, head, argc as u32, epoch) {
+                    Some((callee, _)) => Some(callee),
+                    None => heap.env_get(heap.read_root_env(heap.jit_call_env), head),
+                };
+                match callee {
+                    Some(crate::core::value::Value::Native(_)) => {
+                        builtin_tail_status(heap, status::ERROR)
+                    }
+                    _ => status::ERROR,
+                }
+            }
+        }
+    }
+}
+
+/// A builtin's answer to a tail call made in place: its error is reported as
+/// TAIL_BUILTIN_ERROR, with the mark `brood_rt_tail_native` sets for the same case, so the
+/// arm's error block records its frame by name alone (ADR-811).
+fn builtin_tail_status(heap: &mut Heap, answer: i64) -> i64 {
+    if answer == status::ERROR {
+        heap.jit_tail_native_error = true;
+        status::TAIL_BUILTIN_ERROR
+    } else {
+        answer
     }
 }
 

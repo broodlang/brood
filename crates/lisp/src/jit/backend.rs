@@ -156,6 +156,13 @@ pub(crate) struct JitCallCtx {
     /// native call site of an arm that can be rebuilt passes its `unwind` on directly, and
     /// one that cannot passes 0. The unboxed register worker reaches neither.
     pub no_child_unwind: u8,
+    /// 1 when the code that entered this activation follows a tail call it stages (outcome
+    /// [`outcome::TAIL`]) by making that call itself, nested, as every native→native entry
+    /// does (`finish_nested`); 0 when a bytecode driver entered it and runs the staged call
+    /// in this frame's place. At 1 the activation makes a tail call to a linked callee in
+    /// place instead of staging it: the caller would call it nested all the same, so the
+    /// exit, the cold path and the general dispatch it went through bought nothing (ADR-966).
+    pub nested_tail: u8,
     /// The activation that called this one, for the sampling profiler (ADR-791): a native
     /// call site stores its own context here, so a sample taken in native code walks the
     /// native callers' names without any per-call bookkeeping beyond this one store. Not a
@@ -219,6 +226,7 @@ impl JitCallCtx {
             dbg_fn: heap.jit_dbg_fn,
             unwind: 0,
             no_child_unwind: 0,
+            nested_tail: 0,
             parent: std::ptr::null(),
         }
     }

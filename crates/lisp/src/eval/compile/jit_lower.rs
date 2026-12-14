@@ -848,6 +848,7 @@ fn jit_lower_arm_inner(
         errsite: callbacks.note_error_site,
         flbase: callbacks.fastlink_base,
         fastframe: callbacks.fast_frame,
+        tailcall: callbacks.tail_call,
         xlatch: callbacks.xcall_latch,
         xcold: callbacks.xcall_cold,
         armfn_sig: callbacks.arm_function,
