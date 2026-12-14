@@ -5194,8 +5194,12 @@ impl MeshGpu {
                         depths: buffer(
                             device,
                             "contact depths",
-                            // (and the push-out net's count after them, ADR-839)
-                            (crate::host::gui::mesh::MAX_CONTACTS as u64 + 1) * 4,
+                            // (and the push-out net's count after them, ADR-839; then the ring
+                            // spread's two pass counts and one changed word a pass)
+                            (crate::host::gui::mesh::MAX_CONTACTS as u64
+                                + 3
+                                + u64::from(SKIN_RING_PASSES))
+                                * 4,
                             storage | wgpu::BufferUsages::COPY_SRC,
                         ),
                     });

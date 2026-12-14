@@ -1369,9 +1369,16 @@ struct ContactList {
 };
 @group(3) @binding(8) var<storage, read> mesh_vertices: array<f32>;
 @group(3) @binding(9) var<uniform> contact_list: ContactList;
-@group(3) @binding(10) var<storage, read_write> contact_depths: array<atomic<u32>, 65>;
+@group(3) @binding(10) var<storage, read_write> contact_depths: array<atomic<u32>, 91>;
 // (its 65th: how many garment vertices the push-out net moved this frame, ADR-839)
 const PUSH_OUT_COUNTER: u32 = 64u;
+// The ring's spread (ADR-849) after the push-out count, cleared with it each frame: how many of its
+// `out` and `back` passes have begun (each kind counted by its own word, read only by the other kind,
+// so no pass reads a word its own threads write), then one word a pass, 1 when that pass changed
+// any point's distance (`SKIN_RING_PASSES` of them)
+const RING_OUT_BEGUN: u32 = 65u;
+const RING_BACK_BEGUN: u32 = 66u;
+const RING_CHANGED: u32 = 67u;
 @group(3) @binding(11) var<storage, read_write> posed_out: array<vec4<f32>>;
 // each vertex's softness (ADR-805) and its garment cover (ADR-839), a vec4 a vertex (two spare); after
 // the vertices (`draw.deform.w` of them) its push-out colliders: a vec4 of how many, then three vec4 a
@@ -2748,34 +2755,57 @@ fn cs_press_scatter(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // the ring along the skin (ADR-849): one pass of each point's distance from the nearest pressed patch
 // (its seed `x`, the patch's crest `y` and width `z`), from the work's fourth set into its fifth or back
-fn skin_ring_spread(id: u32, read_from: u32, write_to: u32) {
+// Pass `step` of the spread: when the pass before it changed no point, its two sets are the same
+// and this pass would only copy one onto the other, so it returns at once (and changes nothing, so
+// every pass after it returns too): the sets end as they would after every pass, bit for bit
+fn skin_ring_spread(id: u32, read_from: u32, write_to: u32, step: u32) {
     let count = ring_point_count();
     if (id >= count) {
         return;
     }
+    if (step > 0u && atomicLoad(&contact_depths[RING_CHANGED + step - 1u]) == 0u) {
+        return;
+    }
     var best = ring_work(read_from * count + id);
+    var changed = false;
     let here = ring_posed(id);
     let start = ring_offset(id);
     let end = ring_offset(id + 1u);
     for (var slot = start; slot < end; slot = slot + 1u) {
         let other = ring_neighbour(slot);
         let seen = ring_work(read_from * count + other);
-        let reached = seen.x + length(ring_posed(other) - here);
-        if (seen.x < SKIN_RING_FAR && reached < best.x) {
-            best = vec4<f32>(reached, seen.y, seen.z, 0.0);
+        if (seen.x < SKIN_RING_FAR) {
+            let reached = seen.x + length(ring_posed(other) - here);
+            if (reached < best.x) {
+                best = vec4<f32>(reached, seen.y, seen.z, 0.0);
+                changed = true;
+            }
         }
     }
     ring_set_work(write_to * count + id, best);
+    if (changed) {
+        atomicStore(&contact_depths[RING_CHANGED + step], 1u);
+    }
 }
 
+// (each kind's pass number from the other kind's count: the out passes are 0, 2, 4 …, the back
+// passes 1, 3, 5 …; the first thread counts its own pass for the other kind)
 @compute @workgroup_size(64)
 fn cs_skin_ring_out(@builtin(global_invocation_id) id: vec3<u32>) {
-    skin_ring_spread(id.x, 3u, 4u);
+    let step = 2u * atomicLoad(&contact_depths[RING_BACK_BEGUN]);
+    if (id.x == 0u) {
+        atomicAdd(&contact_depths[RING_OUT_BEGUN], 1u);
+    }
+    skin_ring_spread(id.x, 3u, 4u, step);
 }
 
 @compute @workgroup_size(64)
 fn cs_skin_ring_back(@builtin(global_invocation_id) id: vec3<u32>) {
-    skin_ring_spread(id.x, 4u, 3u);
+    let step = 2u * atomicLoad(&contact_depths[RING_OUT_BEGUN]) - 1u;
+    if (id.x == 0u) {
+        atomicAdd(&contact_depths[RING_BACK_BEGUN], 1u);
+    }
+    skin_ring_spread(id.x, 4u, 3u, step);
 }
 
 // the ring's lift at a point `seed` (distance along the skin, crest, width): rising from nothing at
