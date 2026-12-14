@@ -739,12 +739,19 @@ fn the_environment_shader_validates_and_the_mesh_shader_reads_its_buffer_as_it_i
     let mut scene = scenes::bare_scene();
     let none = scenes::scene_words_for_tests(&scene, None);
     // (counted back from the screen reflections' 24 words, ADR-897, the screen-space global
-    // illumination's four, ADR-898, and the fog's twelve that end the uniform, ADR-900)
-    let ssr_words = 24 + super::ssgi::SCENE_WORDS + super::fog::SCENE_WORDS;
+    // illumination's four, ADR-898, the fog's twelve, ADR-900, and the hair's thinning a shadow
+    // view that end the uniform, ADR-963: 1 for a view not given)
+    let hair_words = crate::host::gui::mesh::MAX_SHADOW_VIEWS;
+    let ssr_words = 24 + super::ssgi::SCENE_WORDS + super::fog::SCENE_WORDS + hair_words;
     assert!(
-        none[none.len() - ssr_words - 28..]
+        none[none.len() - ssr_words - 28..none.len() - hair_words]
             .iter()
             .all(|word| *word == 0)
+    );
+    assert!(
+        none[none.len() - hair_words..]
+            .iter()
+            .all(|word| f32::from_bits(*word) == 1.0)
     );
     scene.environment = Some(crate::host::gui::mesh::Environment {
         width: 16,
@@ -2580,10 +2587,21 @@ fn the_temporal_resolve_validates_and_the_colour_pass_writes_the_motion_it_reads
         fog_at as usize,
         "SceneU's fog follows its screen-space global illumination"
     );
+    // … then the hair's thinning a shadow view (ADR-963) ends it
+    let hair_thin_at = scene_members
+        .iter()
+        .find(|member| member.name.as_deref() == Some("hair_thin"))
+        .map(|member| member.offset)
+        .expect("SceneU::hair_thin");
     assert_eq!(
         fog_at as usize + super::fog::SCENE_WORDS * 4,
+        hair_thin_at as usize,
+        "SceneU's hair thinning follows its fog"
+    );
+    assert_eq!(
+        hair_thin_at as usize + crate::host::gui::mesh::MAX_SHADOW_VIEWS * 4,
         *span as usize,
-        "SceneU ends in its fog"
+        "SceneU ends in its hair thinning"
     );
     // a temporal scene's words, up to its capsules, end in last frame's camera, its eye and
     // the jitter in pixels down
