@@ -149,6 +149,27 @@ pub(super) fn emit_call(
     // The reserved slots are live roots holding uninitialised memory until the stores below
     // complete, so **nothing between here and them may allocate or collect** — they are pure
     // stores, and `Heap::push_roots_room` documents the invariant.
+    // A tail call by name from an activation whose entry would follow the staged call
+    // nested anyway is made here, in place (ADR-966). A driver's activation falls through to
+    // the staged exit below, which reads the words read above.
+    if tail
+        && let Some(head_symbol) = head
+        && stack.is_empty()
+        && crate::diagnostics::debug_flags::jit_inline_call()
+    {
+        let staged_exit = b.create_block();
+        emit_tail_in_place(
+            b,
+            &worded,
+            argc,
+            call_site,
+            head_symbol,
+            staged_exit,
+            frame,
+            funcs,
+        );
+        b.switch_to_block(staged_exit);
+    }
     // For a free-global tail call, jit_dispatch_tail reads [callee, args…] from roots —
     // but the elided head is never staged. Resolve it via the global IC, at the slot the
     // arm reserves for this call site's head, and put it at slot 0, args after.
@@ -581,6 +602,11 @@ pub(super) fn emit_call(
                 b.ins().stack_store(pt, mine, ctx_slot, unw_o);
                 let z8 = b.ins().iconst(types::I8, 0);
                 b.ins().stack_store(pt, z8, ctx_slot, pin_o);
+                // This call site finishes a tail call the callee stages nested (the cold
+                // outcome below), so the callee may make it in place (ADR-966).
+                let nested_o = std::mem::offset_of!(JitCallCtx, nested_tail) as i32;
+                let one8 = b.ins().iconst(types::I8, 1);
+                b.ins().stack_store(pt, one8, ctx_slot, nested_o);
                 // ADR-791: this activation's own context is the callee's parent, so the
                 // sampling profiler can name the native callers of a sample taken in it.
                 // One store; nothing reads it unless a sample is taken.
@@ -703,6 +729,118 @@ pub(super) fn emit_call(
         stack.push(handle_from_out_slot(b, out_slot));
     }
     Some(Flow::Fall)
+}
+
+/// A tail call by name made in place (ADR-966): when this activation's entry would follow
+/// the staged tail call nested anyway (`JitCallCtx::nested_tail`), stage the arguments at
+/// this frame's own base (the frame is dead), make the call through `brood_rt_tail_call`,
+/// and return its value as this arm's own. A driver's activation jumps to `staged_exit`,
+/// where the tail call is staged and returned as before.
+///
+/// From a nested entry the staged exit cost ~780 instructions over a non-tail call of the
+/// same callee: the outcome went back through the caller's cold path
+/// (`fast_link_cold_outcome` → `finish_nested`), which re-read the head it had staged and
+/// made a general computed-head call (`jit_dispatch_call`) to reach the native code the
+/// site could have linked to.
+///
+/// The probe of the site's fast link is the callback's, not inline: every arm with a named
+/// tail call emits this, and an inline guard chain cost more to compile than it saved (the
+/// json row's compile thread, +50 %).
+///
+/// A Brood callee's error leaves through a block of its own that records nothing: the calling
+/// frame has tail-called out, so it is not in the error's trace (the staged exit's caller
+/// never saw it either), and its call sites tag nothing. A builtin callee's error goes
+/// through the arm's error block, which records the frame by name, as the VM does.
+#[allow(clippy::too_many_arguments)]
+fn emit_tail_in_place(
+    b: &mut FunctionBuilder,
+    worded: &[[Value; 3]],
+    argc: usize,
+    site: u32,
+    head: Symbol,
+    staged_exit: Block,
+    frame: Frame,
+    funcs: Funcs,
+) {
+    let heap = funcs.heap;
+    let trusted = MemFlagsData::trusted();
+    // Only where the entry nests a staged tail call: a driver's activation keeps the staged
+    // exit, so the driver runs the callee in this frame's place (a tail-recursive loop at
+    // the driver stays flat, preemptible and free to `receive`).
+    let nested = b.ins().load(
+        types::I8,
+        trusted,
+        funcs.ctx,
+        std::mem::offset_of!(crate::jit::JitCallCtx, nested_tail) as i32,
+    );
+    let call_block = b.create_block();
+    b.ins().brif(nested, call_block, &[], staged_exit, &[]);
+
+    // Stage the arguments where the callee's frame begins and make the call. Nothing between
+    // the room's reservation and the stores may allocate (`Heap::push_roots_room`).
+    b.switch_to_block(call_block);
+    // This frame is dead — the arguments are in registers and nothing after the call reads
+    // a slot — so the callee's frame takes its place, as a tail call's does on the VM: the
+    // roots stack does not grow along a chain of such calls, and nothing this frame held is
+    // kept alive while the callee runs.
+    let roots_length_offset = crate::core::heap::jit_ceremony_offsets().roots as i32 + 8;
+    b.ins()
+        .store(trusted, frame.base, heap, roots_length_offset);
+    let count = b.ins().iconst(types::I64, argc as i64);
+    let room = b.ins().call(funcs.pushroom, &[heap, count]);
+    let room = b.inst_results(room)[0];
+    for (index, words) in worded.iter().enumerate() {
+        let offset = index as i32 * STRIDE as i32;
+        b.ins().store(trusted, words[0], room, offset);
+        b.ins()
+            .store(trusted, words[1], room, offset + PAYLOAD_OFFSET as i32);
+        b.ins()
+            .store(trusted, words[2], room, offset + PAYLOAD_OFFSET as i32 + 8);
+    }
+    let out_address = b.ins().stack_addr(funcs.ptr_ty, funcs.out_slot, 0);
+    let site_value = b.ins().iconst(types::I32, site as i64);
+    let head_value = b.ins().iconst(types::I32, head as i64);
+    let argc_value = b.ins().iconst(types::I32, argc as i64);
+    let call = b.ins().call(
+        funcs.tailcall,
+        &[
+            heap,
+            out_address,
+            site_value,
+            head_value,
+            argc_value,
+            funcs.ctx,
+        ],
+    );
+    let status = b.inst_results(call)[0];
+    // The callee may have moved `roots`.
+    let roots_base = super::emit::load_roots_base(b, heap);
+    b.def_var(frame.rb_var, roots_base);
+    let returned = b.create_block();
+    let failed = b.create_block();
+    b.ins().brif(status, failed, &[], returned, &[]);
+
+    // A Brood callee's error leaves this frame out of the trace (its tail call replaced the
+    // frame); a builtin's goes through the arm's error block, which records the frame by name,
+    // as the VM does and the staged exit's builtin call did (ADR-811).
+    b.switch_to_block(failed);
+    b.set_cold_block(failed);
+    let replaced = b.create_block();
+    b.set_cold_block(replaced);
+    let builtin = b.ins().icmp_imm_s(
+        IntCC::Equal,
+        status,
+        crate::jit::rt::status::TAIL_BUILTIN_ERROR,
+    );
+    b.ins().brif(builtin, funcs.error, &[], replaced, &[]);
+    b.switch_to_block(replaced);
+    let error = b.ins().iconst(types::I64, crate::jit::outcome::ERROR);
+    b.ins().return_(&[error]);
+
+    b.switch_to_block(returned);
+    let value = handle_from_out_slot(b, funcs.out_slot);
+    super::emit::store_result(b, value, frame.out_ptr, frame);
+    b.ins().jump(frame.done, &[]);
 }
 
 /// `Inst::SelfCall { argc }` — a direct `letrec` self-tail call (the loop back-edge).

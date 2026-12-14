@@ -13,6 +13,13 @@ still returns through `out`. **C1** has not landed in this form: `TraceFrame` is
 though it now shares its file as an `Arc<str>`. Part C's second half, `%try` as a frame
 marker, shipped as `Inst::TryEnter` (ADR-400).
 
+**2026-12-14 (ADR-966): a tail call by name from a nested activation is made in place.** The
+context gained `nested_tail` (1 from every `EntryFrom::Native` entry and the inline blob, 0
+from the driver). At 1, a tail call whose site's `FastLink` names a linked Brood callee stages
+its arguments at the caller's own frame base and calls through `brood_rt_tail_frame`, instead of
+returning outcome 4 for the caller's cold path to follow with a computed-head
+`jit_dispatch_call`. See §9.
+
 ## 1. Why this, now
 
 Three of the four widest gaps to the reference VM are one mechanism. Per-row compute vs
@@ -204,3 +211,33 @@ repo's standing rule).
 4. **`%try` as a frame marker** (Part C's second half) is bytecode-compiler work with its own
    semantics questions (a `finally` under a suspend); it was not in this ladder. Shipped
    separately as ADR-400.
+
+## 9. Tail calls out of a nested activation (ADR-966, 2026-12-14)
+
+Outcome 4 is the driver's protocol: the driver runs the staged `[callee, args…]` in the frame's
+place, which keeps a tail-recursive loop flat. Every other native entry follows a staged call
+nested (`finish_nested`), and did it the expensive way: back through the caller's cold path
+(`brood_rt_xcall_cold` → `fast_link_cold_outcome` → `finish_nested`), the head the callee had
+staged re-read, and a general computed-head `jit_dispatch_call`. Counted on a native loop
+calling a linked callee that ends in a call to a second one: 1 223 instructions an iteration
+against 469 for the same call not in tail position.
+
+Now an activation whose context says `nested_tail` makes such a call itself:
+
+| step | where |
+|---|---|
+| `ctx.nested_tail` (0 → the staged exit, unchanged) | one byte load |
+| `roots.len = frame base`, then `push_room(argc)` and the argument stores — the callee's frame takes the dead caller's | inline |
+| the site's `FastLink` current (this head, arity and epoch) and a Brood callee's: `jit_dispatch_fast_frame(unwind = false)` | `brood_rt_tail_call` |
+| anything else — a cold site, a builtin, a shim, a decline past the cap: `jit_dispatch_call` by name, as a non-tail call's miss, which fills the IC and publishes the site's link (the staged route followed with no site, so no tail site had one) | `brood_rt_tail_call` |
+| the value stored through `out`, jump to the arm's Done; a Brood callee's error returns outcome 3 without a trace frame; a builtin's goes through the arm's error block, which records the frame by name (ADR-811) | inline |
+
+The probe is in the callback, not inline: every arm with a named tail call emits this, and an
+inline guard chain raised the json row's compile-thread instructions by half for no run-time
+gain (594 an iteration inline, 587 in Rust).
+
+The invariants of §6 hold as the staged route held them: the callee may not unwind (no journal
+pauses a frame at a tail call), the depth rises by one per hop (KI-11), the suspend latch and the
+effect-once handling are `jit_run_fast_link`'s. The `tail` loop: 1 227 → 587 instructions an
+iteration. What is left between it and a non-tail call (449) is the callback against the inline
+xcall blob: a tail site is not given the blob (`xcall_wanted` asks for a non-tail named call).

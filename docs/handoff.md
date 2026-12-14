@@ -117,11 +117,16 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    (~2 000 instructions each way; `vm_run_bc` + `exec_chunk` ~37% of such a loop). Lifting
    the gate outright halves that case (7 389 → 3 599 an iteration) but won no benchmark row
    and has the 11-27 costs (process floor, native frames under `receive`). The structural
-   fixes are a cheaper nested VM entry, or a native tail call that does not leave native code
-   (a tail call from a linked callee re-enters `jit_dispatch_call` through
-   `fast_link_cold_outcome`, ~475 instructions more than a non-tail call); and below both, the
-   native→native link itself (`brood_rt_fast_frame` + `jit_run_fast_link`, a third of a
-   one-call loop: `docs/call-convention.md`).
+   fixes are a cheaper nested VM entry, or a native tail call that does not leave native code;
+   and below both, the native→native link itself (`brood_rt_fast_frame` + `jit_run_fast_link`,
+   a third of a one-call loop: `docs/call-convention.md`). **The tail call: done 2026-12-14
+   (ADR-966)** — a linked callee's tail call by name is made in place (`JitCallCtx::nested_tail`,
+   `emit_tail_in_place`): a native loop over a callee ending in a tail call 1 227 → 587
+   instructions an iteration (a non-tail call of the same callee is 449). **Still open:** the
+   refused forwarder between native neighbours (lever a: 3 549 an iteration, its cost spread over
+   `exec_chunk` 23 %, `vm_run_bc` 16 %, `push_frame`, `jit_tier_in_frame`, `stacker`'s probe and
+   the IC lookups — no single piece); a tail site's call through the callback rather than the
+   inline xcall blob (`xcall_wanted` asks for a non-tail call); and lever (c).
 5. ~~A closure handed to `spawn`/`seq/pmap` copies everything it names~~ — done 2026-12-07
    (ADR-908): a large captured value is promoted once into the RUNTIME region and shared.
 6. **3D in the runtime — decided 2026-12-07 by the owner:** 3D code belongs to b3d, written in

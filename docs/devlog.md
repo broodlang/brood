@@ -4842,3 +4842,31 @@ from its start instead of past its earlier length lists the map tenured before, 
 goes red). Not carried: the frame cadence (`proc/frame-end`), which sat in the same
 abandoned worktree but was withdrawn on the `75/frame-nursery` branch (its premise was a misread
 trace).
+### 2026-12-14 — a linked callee's tail call by name is made in place (ADR-966)
+
+Handoff item 4's tail-call lever. A native arm's tail call by name staged `[callee, args…]` and
+returned outcome 4. Only the driver runs that in the frame's place; every native entry (the
+fast frame, `jit_run_fast_link`, a computed-head link, `hof_apply_native`) followed it nested,
+through the caller's cold path and a general computed-head `jit_dispatch_call`. Now the
+activation knows how it was entered (`JitCallCtx::nested_tail`, 1 from a native entry and the
+inline blob), and from a native entry makes the call itself (`emit_tail_in_place` →
+`brood_rt_tail_call`): arguments staged at its own frame base, the callee entered through the
+site's fast link (a builtin's cell called directly), anything else through `jit_dispatch_call`
+with the site, which now publishes a tail site's link too. A driver's activation keeps the
+staged exit, so a tail-recursive loop at the driver stays flat and preemptible. The trace is
+the VM's: a Brood callee's error leaves the tail-calling frame out, a builtin's records it by
+name (`jit_error_position_test` caught the first cut dropping that frame under `error`).
+
+Instructions an iteration (a 1M- and a 3M-iteration run subtracted, perf-symbols builds):
+`tail` (a native loop calling a linked callee that ends in a tail call) 1 225 → 569; a mutual
+tail chain of 100 hops under a native caller 913 → 366 a hop; past the cap (5 000 hops, drained
+on the VM) 1 099 → 965; `one` 223 → 228, `nontail` 448 → 430, a builtin in tail position
+555 → 555, the refused forwarder (`fwd`, lever a) 3 549 → 3 574: unchanged.
+
+Two cuts measured and dropped on the way: the non-tail fast link's guard chain inline at every
+tail site (the json row's compile thread +50 %, its instructions +6 %), and publishing a missing
+link from the callback before calling (a builtin or arm-less callee re-installed its IC entry
+on every call: nqueens +4.5 %). Left open: the refused forwarder (lever a: no single piece of its
+nested VM entry is worth a structural change), a tail site's call through the callback rather
+than the inline xcall blob, and a named self-tail loop entered from native code, which is a
+native frame an iteration (up to the cap) rather than a loop.

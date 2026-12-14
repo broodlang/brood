@@ -108,6 +108,9 @@ pub(crate) fn enter_native(heap: &mut Heap, entry: NativeEntry, out: *mut Value)
     let saved_gw = std::mem::replace(&mut heap.cur_native_gateway, gateway);
     let mut ctx = crate::jit::JitCallCtx::from_heap(heap);
     ctx.unwind = entry.unwind as u8;
+    // Every native entry finishes a staged tail call nested (`finish_nested`), so its
+    // activation may make the call in place; a driver trampolines it (ADR-966).
+    ctx.nested_tail = matches!(entry.from, EntryFrom::Native) as u8;
     // The sampling profiler's chain (ADR-791): a driver's activation ends at the driver; one
     // entered on a native caller's behalf continues into that caller, when a runtime
     // callback has named it (`profile::NativeCallerScope`).

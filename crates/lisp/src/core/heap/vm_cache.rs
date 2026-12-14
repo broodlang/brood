@@ -401,6 +401,13 @@ impl Heap {
         hit
     }
 
+    /// Forget every computed-head call this process memoised, so a test can ask whether a
+    /// run made one (ADR-966's guard: a tail call made in place makes none).
+    #[cfg(all(test, feature = "jit"))]
+    pub(crate) fn computed_calls_forget(&self) {
+        self.vm_cache.calls.set(None);
+    }
+
     /// Remember what a computed-head call to `callee` just resolved to — after the resolve,
     /// which may itself have written the body cache (and so dropped the memo).
     #[cfg(feature = "jit")]
