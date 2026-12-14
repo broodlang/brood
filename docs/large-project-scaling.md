@@ -371,7 +371,11 @@ bedit's check after an edit went from 2.2 s to 1.56 s.
 
 What remains O(project) per edit, largest first at scale. Each needs design, not a tweak:
 
-- **The preload materialises every module** (bedit 0.49 s, rig +0.16 s per 1 000). A stored
+- **The preload materialises every module** (bedit 0.49 s, rig +0.16 s per 1 000). Its walk
+  for referenced modules picked each round's globals by testing every name against every
+  loaded module's prefix, quadratic in the project: 97 ms of the first round at 2 000 modules.
+  A set probe per `/`-prefix of the name made it linear (2026-12-14): `preload-materialise`
+  256 → 186 ms at 2 000 modules, 82 ms at 500 as before. A stored
   fingerprint is stamped in a fully loaded heap (ADR-485), so the reuse test has to read the
   same heap. A fact that does not depend on load state, such as an unloaded std global's
   kind taken from the stdlib image's signature index, would let the preload cover only the

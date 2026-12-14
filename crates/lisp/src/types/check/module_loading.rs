@@ -142,16 +142,21 @@ pub fn materialise_referenced_modules(heap: &mut Heap) {
         if unscanned.is_empty() {
             return;
         }
-        // One pass over the globals for all of this round's modules.
-        let prefixes: Vec<String> = unscanned
+        // One pass over the globals for all of this round's modules. A global is a member when
+        // one of its `/`-prefixes (`editor` and `editor/buffer` for `editor/buffer/point`) is
+        // a module of the round: a set probe per prefix, where testing every module's prefix
+        // against every name made the first round of a 2 000-module project cost 97 ms.
+        let modules: HashSet<String> = unscanned
             .iter()
-            .map(|m| format!("{}/", value::symbol_name(*m)))
+            .map(|m| value::symbol_name(*m).to_string())
             .collect();
         let mut wanted: HashSet<Symbol> = HashSet::new();
         let mut names: HashSet<Symbol> = HashSet::new();
         let global_env = heap.global();
-        let members =
-            heap.global_symbols_where(|name| prefixes.iter().any(|p| name.starts_with(p.as_str())));
+        let members = heap.global_symbols_where(|name| {
+            name.match_indices('/')
+                .any(|(slash, _)| slash > 0 && modules.contains(&name[..slash]))
+        });
         for g in members {
             let Some(Value::Fn(cid)) = heap.env_get(global_env, g) else {
                 continue;

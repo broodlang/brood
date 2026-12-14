@@ -4885,3 +4885,17 @@ into `:can [:scene]`, the attach identity carries it, and a session sends a `[:s
 to a client that said `:scene` — any other gets the frame with a line where the scene was, and
 the daemon's stderr says so once per client. A hand-over holds a frame with a scene until the new
 client says what it can do.
+
+### 2026-12-14 — the check's preload walk picks its globals in linear time
+
+Measured after ADR-964 on the generated rig, a one-module edit then `nest check`: 0.52 s at 500
+modules, 1.85 s at 2 000. The reload itself is 11 ms at 2 000; the rest is the whole project —
+`materialize-all` 461 ms (a check wants every module in the heap), the preload 322 ms, the
+whole-project lints 266 ms, the image rewrite 219 ms. Inside the preload,
+`materialise_referenced_modules` chose each round's globals by testing every global name against
+every loaded module's prefix: 2 042 prefixes × ~50 000 names, 97 ms of the first round. A set
+probe per `/`-prefix of the name selects the same globals: `preload-materialise` 256 → 186 ms
+at 2 000 modules (82 ms at 500, unchanged). Guarded by `transitive_scan_loads_without_the_trace`
+(red with the selection emptied). What remains is linear and needs the designs in
+`docs/large-project-scaling.md` Finding 4.
+
