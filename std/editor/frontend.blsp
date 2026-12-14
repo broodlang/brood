@@ -412,6 +412,10 @@ their input. Both are deferred trade-offs (ADR-059), fine for the observer.
        ;; unchanged in its own window or in a thin client's.
        :texture (fn (tex rgba w h filter) (%gui-texture id tex rgba w h filter))
        :texture-free (fn (tex) (%gui-texture-free id tex))
+       ;; what this window can be sent beyond keys and frames, which a thin client says in
+       ;; its attach identity: `:scene` when it draws `[:scene …]` ops — the GPU paints it
+       ;; (ADR-967; the CPU painter refuses one, ADR-909)
+       :can (fn () (if (nil? (gui/scene-refusal id)) [:scene] []))
        ;; a mesh for `[:scene …]` ops (ADR-786), crossing the wire as a texture does
        :mesh (fn (handle spec) (%gui-mesh id handle spec))
        :mesh-free (fn (handle) (%gui-mesh-free id handle))
@@ -433,6 +437,18 @@ their input. Both are deferred trade-offs (ADR-059), fine for the observer.
        :focus (fn () (gui/focus id))
        :window id}
       (display-polls ui-receive-tagged))))
+
+(defn display-can (display)
+  "What `display` can be sent beyond keys and frames — its `:can`, a 0-arg fn answering a
+vector: `[:scene]` for a GUI window the GPU paints, which draws `[:scene …]` ops (ADR-967) —
+or `[]` for a display without one (the terminal, a window the CPU painter paints). A thin
+client says it up front in its attach identity, so a session sends scenes only where they
+can be drawn.
+
+    (editor/frontend/display-can {:can (fn () [:scene])})   ;=> [:scene]
+    (editor/frontend/display-can {})   ;=> []"
+  (let (can (get display :can))
+    (if can (vec (can)) [])))
 
 (defn display-key-held? (display)
   "Whether a key is down in `display` — its `:key-held?`, which a GUI window answers from

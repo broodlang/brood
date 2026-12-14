@@ -1638,9 +1638,9 @@ pub use disabled::{
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
     input_mode, inset, key_repeat, key_repeats, latency, latency_histograms, ligatures,
     line_height, lose_display, maximize, mesh, mesh_free, minimize, next_texture_id, open, posed,
-    refresh_hz, register_family, register_installed_family, render_frame, settle, size, size_px,
-    sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free, title,
-    window_ids,
+    refresh_hz, register_family, register_installed_family, render_frame, scene_refusal, settle,
+    size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
+    title, window_ids,
 };
 
 #[cfg(feature = "gui")]
@@ -1649,7 +1649,7 @@ pub use backend::{
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
     input_mode, inset, key_repeat, key_repeats, latency, latency_histograms, ligatures,
     line_height, lose_display, maximize, mesh, mesh_free, minimize, next_texture_id, open, posed,
-    refresh_hz, register_family, register_installed_family, render_frame, settle, size, size_px,
-    sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free, title,
-    window_ids,
+    refresh_hz, register_family, register_installed_family, render_frame, scene_refusal, settle,
+    size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
+    title, window_ids,
 };

@@ -150,6 +150,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "The refresh rate of the monitor window id is on, in hertz (59.951, 144.0) as the platform reports it, or nil when it does not say and headless — what a game pacing itself by `[:presented t-ns]` snaps its frame times to.",
         gui_refresh_hz);
     primitives.def(
+        "%gui-scene-refusal",
+        Arity::exact(1),
+        Sig::new(vec![int], string.union(nil_ty)),
+        &["id"],
+        "Why window id cannot draw a [:scene …] op — the error gui-draw would refuse one with, naming why the CPU painter paints the window (a build without gui-gpu, BROOD_GUI_GPU=0, no GPU render target, BROOD_GUI_HEADLESS=paint) — or nil when it can: the GPU paints it, or nothing does (plain headless). What a viewer advertises in its attach identity as :can [:scene]. Wrapped as gui/scene-refusal. ADR-909, ADR-967.",
+        gui_scene_refusal);
+    primitives.def(
         "%gui-latency",
         Arity::exact(1),
         Sig::new(vec![int], vec_ty),

@@ -76,8 +76,8 @@ pub use primitives::{
     fullscreen, grab, held_key, icon, input_mode, inset, key_repeat, key_repeats, latency,
     latency_histograms, ligatures, line_height, maximize, mesh, mesh_free, minimize,
     next_texture_id, open, posed, refresh_hz, register_family, register_installed_family,
-    render_frame, settle, size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting,
-    texture, texture_free, title, window_ids,
+    render_frame, scene_refusal, settle, size, size_px, sound, sound_free, text_aa, text_contrast,
+    text_hinting, texture, texture_free, title, window_ids,
 };
 
 use super::{

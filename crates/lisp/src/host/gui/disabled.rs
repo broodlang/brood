@@ -100,6 +100,9 @@ pub fn latency_histograms(
 ) -> Result<(super::LatencyHistogram, super::LatencyHistogram), String> {
     Err(NOT_COMPILED.into())
 }
+pub fn scene_refusal(_id: u64) -> Result<Option<String>, String> {
+    Err(NOT_COMPILED.into())
+}
 pub fn key_repeat(_id: u64) -> bool {
     false
 }

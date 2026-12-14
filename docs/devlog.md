@@ -4870,3 +4870,18 @@ on every call: nqueens +4.5 %). Left open: the refused forwarder (lever a: no si
 nested VM entry is worth a structural change), a tail site's call through the callback rather
 than the inline xcall blob, and a named self-tail loop entered from native code, which is a
 native frame an iteration (up to the cap) rather than a loop.
+### 2026-12-14 — b3d in CI behind a token; a viewer says up front whether it draws scenes (ADR-967)
+
+**CI's `downstream-b3d` job** runs `scripts/smoke-b3d.sh --require` (b3d's kernels built, `nest
+check`, the suite with the library and under `B3D_NATIVE=0`) on b3d pinned at `B3D_REF`
+(`686b717c`), built as bedit's job builds brood. b3d is private: it is checked out with the
+`B3D_TOKEN` secret (a fine-grained token, broodlang/b3d only, Contents: read-only). Without the
+secret — a fork, or before the owner adds it — the job prints a notice and passes with every
+other step skipped. It is in `last-green`'s needs, as bedit's is.
+
+**ADR-967.** A window the CPU painter paints used to refuse the first scene a session sent it
+(ADR-909). Now `gui/scene-refusal` answers that refusal before any frame, `gui-display` turns it
+into `:can [:scene]`, the attach identity carries it, and a session sends a `[:scene …]` op only
+to a client that said `:scene` — any other gets the frame with a line where the scene was, and
+the daemon's stderr says so once per client. A hand-over holds a frame with a scene until the new
+client says what it can do.

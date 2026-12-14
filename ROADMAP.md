@@ -3314,6 +3314,9 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
     scene it would paint is refused at `gui/draw` and `gui/render-frame`, naming the GPU
     painter); `:sky`/`:ground` are refused, pointing to `:environment`, and a scene with no
     ambient key has none; `:exposure` is compensation on the `:physical-camera`'s exposure.
+  - ✅ **A viewer says up front whether it draws scenes** (ADR-967, 2026-12-14) —
+    `gui/scene-refusal`; `:scene` in a GPU window's attach `:can`; a session sends scenes only
+    to a client that said it, a line in their place for any other.
 - ✅ **Rounded quads and pixel-sized text** (ADR-832, ADR-833, 2026-11-27) — `:quad` takes an
   optional radius (anti-aliased, a pill or disc) and outline; a text-px face's `:px` draws a run
   at that pixel size, laid out by the font. GPU painter only.
