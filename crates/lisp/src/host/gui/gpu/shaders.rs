@@ -2598,13 +2598,21 @@ fn cs_contact_deform(@builtin(global_invocation_id) id: vec3<u32>) {
     var crest_here = 0.0;
     var width_here = 0.0;
     for (var slot = 0u; slot < count; slot = slot + 1u) {
+        // (as far as skin can be squashed, never a raw depth: `mesh::deform_by_contacts`)
+        let depth = min(bitcast<f32>(atomicLoad(&contact_depths[slot])), MAX_SQUASH);
+        let reached = contact_distance(slot, point);
+        // (a contact that presses nothing, with no drag, and lies past its edge band from here
+        // moves nothing here: its eased edge is the surface itself, its inset, ring and turn
+        // nothing. Passed by before its limbs are read, the dearest test here: most contacts
+        // are far from most of her)
+        if (depth == 0.0 && all(contact_list.shapes[slot * 7u + 2u].xyz == vec3<f32>(0.0))
+            && reached.w - vertex_standoff(id.x, input) >= EDGE_BAND) {
+            continue;
+        }
         // (a garment's contact pushes garments out, never her skin in, ADR-839)
         if (contact_skipped(slot, input) || contact_garment(slot)) {
             continue;
         }
-        // (as far as skin can be squashed, never a raw depth: `mesh::deform_by_contacts`)
-        let depth = min(bitcast<f32>(atomicLoad(&contact_depths[slot])), MAX_SQUASH);
-        let reached = contact_distance(slot, point);
         // (stopping its standoff short of the surface: hair lying between, ADR-824)
         let measured = vec4<f32>(reached.xyz, reached.w - vertex_standoff(id.x, input));
         // (how much it acts here: on its `:within` side only, `mesh::within_weight`, ADR-816)
