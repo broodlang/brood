@@ -1011,8 +1011,10 @@ code paints to a terminal or a GUI window unchanged.
   (`:pupil`), the highlights the cornea's — and is refused without it, ADR-796), composited in op order — 2D
   before it is behind, after it in front (ADR-786). A malformed light raises from `gui/draw`. The GPU painter alone draws it:
   `gui/draw` into a CPU-painted window (`BROOD_GUI_GPU=0`, `BROOD_GUI_HEADLESS=paint`, no GPU)
-  and `gui/render-frame` refuse a frame holding one (ADR-909); draw it headless under
-  `BROOD_GUI_HEADLESS=gpu`. The browser tab does not draw it.
+  and `gui/render-frame` refuse a frame holding one (ADR-909); `gui/scene-refusal` asks first.
+  Draw it headless under `BROOD_GUI_HEADLESS=gpu`. The browser tab does not draw it. A served
+  session sends a scene only to a thin client whose attach `:can` says `:scene` (a GPU window);
+  any other gets a line in its place (`editor/serve/served-client-can? :scene`, ADR-967).
 - **A picture** (a page, a photo) = `(editor/display/image row col w h source opts)`: PNG / JPEG
   bytes in a cell block, painted at full pixel resolution by both window painters and in
   half-block cells by a terminal (pixels through the kitty graphics protocol where the terminal

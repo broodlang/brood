@@ -367,6 +367,16 @@ pub fn refresh_hz(id: u64) -> Result<Option<f64>, String> {
     Ok((millihertz > 0).then(|| f64::from(millihertz) / 1000.0))
 }
 
+/// `(gui-scene-refusal id)` — what `gui-draw` would refuse a `[:scene …]` op for window `id`
+/// with (ADR-909: the CPU painter draws no 3D, and the error names why it paints the window),
+/// `None` when the window takes one: the GPU paints it, or nothing does (plain headless). What
+/// a viewer says up front in its attach identity (`:can [:scene]`, ADR-967).
+pub fn scene_refusal(id: u64) -> Result<Option<String>, String> {
+    let w = lock(windows());
+    let h = w.get(&id).ok_or("gui window not open")?;
+    Ok(h.cpu_painter.as_deref().map(scene_refused))
+}
+
 /// `(gui-key-repeat? id)` — whether the last key press window `id`'s app took from its
 /// mailbox was an OS auto-repeat (ADR-612): exact for the press the app is folding, since
 /// the mark is set as the press leaves the mailbox. False for a window not open (one

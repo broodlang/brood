@@ -222,6 +222,18 @@ pub(in crate::builtins) fn gui_refresh_hz(args: &[Value], _: EnvId, heap: &mut H
     Ok(hertz.map_or(Value::Nil, Value::float))
 }
 
+/// `(%gui-scene-refusal id)` — the error `gui-draw` would refuse a `[:scene …]` op for window
+/// `id` with (ADR-909), or nil when the window draws scenes (ADR-967).
+pub(in crate::builtins) fn gui_scene_refusal(
+    args: &[Value],
+    _: EnvId,
+    heap: &mut Heap,
+) -> LispResult {
+    let id = gui_window_id(heap, "%gui-scene-refusal", arg(args, 0))?;
+    let refusal = crate::host::gui::scene_refusal(id).map_err(LispError::runtime)?;
+    Ok(refusal.map_or(Value::Nil, |why| heap.alloc_string_owned(why)))
+}
+
 /// `(%gui-settle id)` — window `id`'s app finished a turn with nothing new to draw (ADR-444).
 pub(in crate::builtins) fn gui_settle(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let id = gui_window_id(heap, "%gui-settle", arg(args, 0))?;

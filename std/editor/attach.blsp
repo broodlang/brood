@@ -54,16 +54,18 @@ waits for the answer anyway (`client-clipboard-ask`). Always answers. Returns ni
              (send from [(:answer row) asked (if (string? text) text nil)]))))
   nil)
 
-(defn- attach-handshake (peer cols rows &optional opts)
+(defn- attach-handshake (peer cols rows display &optional opts)
   "Report our `cols`×`rows` (and, when given, our identity `opts` map — e.g.
 `{:name \"alice\"}`) and ask `peer`'s session manager to attach us; return the
 session pid it replies with, nil if the link drops first (`[:nodedown]`), or error on
 timeout. The connect handshake shared by the terminal (`attach`) and GUI
 (`attach-display`) clients — the only difference between them is the frontend, not the
 protocol. The identity always goes, carrying `:can` — what this client can be asked beyond keys
-and frames (its PRIMARY selection, ADR-562); every daemon since the identity attach reads it."
+and frames: its PRIMARY selection (ADR-562), and what `display` draws (`display-can`: `:scene`
+for a window the GPU paints, ADR-967), so a session sends scenes only to a client that can
+draw them. Every daemon since the identity attach reads it."
   (send {:name serve-name :node peer}
-    [:attach (self) cols rows (client-identity opts)])
+    [:attach (self) cols rows (client-identity opts (display-can display))])
   (receive
     ([:attached session] session)
     ([:nodedown ^peer] nil)
@@ -393,7 +395,7 @@ them, else the OS clipboard. Its PRIMARY selection likewise (ADR-562): `client-p
     ((get display :enter))
     (try
       (let ([cols rows] ((get display :size))
-            session (attach-handshake peer cols rows opts))
+            session (attach-handshake peer cols rows display opts))
         (when session (monitor session) (attach-display-loop peer session display))
         (table/put attach-frames (self) nil)
         (attach-forget-session)
@@ -410,8 +412,9 @@ peer — there is no node to go down) until the window closes (`:close`) or the 
 (`[:bye]`). Blocks. Precondition: `(serve …)` or `(serve-shared …)` already ran in this runtime.
 Composes with both: under `serve` the host gets its own session; under `serve-shared` it joins
 the one shared model — its own view of the collaborative doc. `opts` is the optional identity
-map (see `attach`) — the host is a participant too. The display is always torn down (`:leave`)
-on exit.
+map (see `attach`) — the host is a participant too. Its identity says what `display` draws
+(`:can`, `display-can`: `:scene` for a window the GPU paints, ADR-967), so the host's own
+window is sent the scenes it can draw. The display is always torn down (`:leave`) on exit.
 
     (editor/attach/attach-display-local (editor/frontend/gui-display) {:name \"host\"})   ;~> blocks until the window closes or the app quits"
   ((get display :enter))
@@ -422,9 +425,14 @@ on exit.
       ;; addressee, and the failure read as a type error in `send`.
       (if (nil? manager)
         (error "attach-display-local: no serve session in this runtime — run `(serve …)` first")
-        (if (and (map? opts) (not (empty? opts)))
-          (send manager [:attach (self) cols rows opts])
-          (send manager [:attach (self) cols rows])))
+        (let (can (display-can display)
+              identity (cond
+                         (empty? can) opts
+                         (map? opts) (assoc opts :can can)
+                         else {:can can}))
+          (if (and (map? identity) (not (empty? identity)))
+            (send manager [:attach (self) cols rows identity])
+            (send manager [:attach (self) cols rows]))))
       (let (session (receive
                       ([:attached s] s)
                       (after 5000
