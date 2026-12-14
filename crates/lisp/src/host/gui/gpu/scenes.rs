@@ -6105,8 +6105,12 @@ impl MeshGpu {
                         pass.dispatch_workgroups(vertex_count.div_ceil(64), 1, 1);
                     }
                 }
-                let mut steps: Vec<(&wgpu::ComputePipeline, Reach, bool)> =
-                    vec![(&self.contact_depth_pipeline, Reach::Vertices, false)];
+                let mut steps: Vec<(&wgpu::ComputePipeline, Reach, bool, &'static str)> = vec![(
+                    &self.contact_depth_pipeline,
+                    Reach::Vertices,
+                    false,
+                    "depth",
+                )];
                 // (then her skinned surface smoothed by Delta Mush over its cage, ADR-951: the
                 // cage's field cleared, gathered from each base point's own vertex, smoothed
                 // `:mush` passes between two halves, each vertex placed by its parents' fit;
@@ -6114,29 +6118,36 @@ impl MeshGpu {
                 let mush_steps = target.ring.as_ref().map_or(0, |ring| ring.mush_steps);
                 if mush_steps > 0 {
                     let [clear, gather, even, odd, place] = &self.contact_mush_pipelines;
-                    steps.push((clear, Reach::CagePoints, true));
-                    steps.push((gather, Reach::Vertices, true));
+                    steps.push((clear, Reach::CagePoints, true, "mush-clear"));
+                    steps.push((gather, Reach::Vertices, true, "mush-gather"));
                     for iteration in 0..mush_steps {
                         steps.push((
                             if iteration % 2 == 0 { even } else { odd },
                             Reach::CagePoints,
                             true,
+                            "mush-smooth",
                         ));
                     }
-                    steps.push((place, Reach::Vertices, true));
+                    steps.push((place, Reach::Vertices, true, "mush-place"));
                 }
-                steps.push((gather, Reach::Points, true));
-                steps.push((mask, Reach::Points, true));
+                steps.push((gather, Reach::Points, true, "relax-gather"));
+                steps.push((mask, Reach::Points, true, "relax-mask"));
                 for iteration in 0..RELAX_ITERATIONS {
                     steps.push((
                         if iteration % 2 == 0 { even } else { odd },
                         Reach::Points,
                         true,
+                        "relax",
                     ));
                 }
-                steps.push((scatter, Reach::Vertices, true));
-                steps.push((&self.contact_deform_pipeline, Reach::Vertices, false));
-                steps.push((press_gather, Reach::Points, true));
+                steps.push((scatter, Reach::Vertices, true, "relax-scatter"));
+                steps.push((
+                    &self.contact_deform_pipeline,
+                    Reach::Vertices,
+                    false,
+                    "deform",
+                ));
+                steps.push((press_gather, Reach::Points, true, "press-gather"));
                 for iteration in 0..PRESS_SMOOTH_ITERATIONS {
                     steps.push((
                         if iteration % 2 == 0 {
@@ -6146,9 +6157,10 @@ impl MeshGpu {
                         },
                         Reach::Points,
                         true,
+                        "press-smooth",
                     ));
                 }
-                steps.push((press_scatter, Reach::Vertices, true));
+                steps.push((press_scatter, Reach::Vertices, true, "press-scatter"));
                 // (the press's ring along the skin, ADR-849: its distance spread, each point's ring
                 // marked, each vertex lifted)
                 let [ring_out, ring_back, ring_mark, ring_lift] = &self.skin_ring_pipelines;
@@ -6161,14 +6173,34 @@ impl MeshGpu {
                         },
                         Reach::Points,
                         true,
+                        "ring-spread",
                     ));
                 }
-                steps.push((ring_mark, Reach::Points, true));
-                steps.push((ring_lift, Reach::Vertices, true));
+                steps.push((ring_mark, Reach::Points, true, "ring-mark"));
+                steps.push((ring_lift, Reach::Vertices, true, "ring-lift"));
                 // (a garment carried by its skin, every draw's own passes done, ADR-846)
-                steps.push((&self.garment_carry_pipeline, Reach::Vertices, false));
-                steps.push((&self.garment_push_out_pipeline, Reach::Vertices, false));
-                for (pipeline, reach, needs_ring) in steps.iter() {
+                steps.push((
+                    &self.garment_carry_pipeline,
+                    Reach::Vertices,
+                    false,
+                    "garment-carry",
+                ));
+                steps.push((
+                    &self.garment_push_out_pipeline,
+                    Reach::Vertices,
+                    false,
+                    "garment-push-out",
+                ));
+                for (pipeline, reach, needs_ring, name) in steps.iter() {
+                    // each step's own time on the card, under BROOD_GUI_GPU_TIMES=draws (the
+                    // contact pass's share, step by step)
+                    let stamp = self
+                        .timer
+                        .as_mut()
+                        .and_then(|timer| timer.contact_step_stamp(index, name));
+                    if let (Some(query), Some(timer)) = (stamp, &self.timer) {
+                        pass.write_timestamp(timer.query_set(), query);
+                    }
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &shadow_scene_group, &[scene_offset]);
                     pass.set_bind_group(2, &contact_morph_group, &[]);
@@ -6205,6 +6237,13 @@ impl MeshGpu {
                         pass.set_bind_group(3, group, &[]);
                         pass.dispatch_workgroups(vertex_count.div_ceil(64), 1, 1);
                     }
+                }
+                let end = self
+                    .timer
+                    .as_mut()
+                    .and_then(|timer| timer.contact_steps_end_stamp(index));
+                if let (Some(query), Some(timer)) = (end, &self.timer) {
+                    pass.write_timestamp(timer.query_set(), query);
                 }
                 drop(pass);
                 // (then its cords solved against the posed skin, their bones written into their
@@ -6306,7 +6345,7 @@ impl MeshGpu {
                             label: Some("scene contacts after the cords"),
                             timestamp_writes: None,
                         });
-                        for (pipeline, reach, needs_ring) in steps.iter() {
+                        for (pipeline, reach, needs_ring, _) in steps.iter() {
                             if *reach != Reach::Vertices || *needs_ring {
                                 continue;
                             }
