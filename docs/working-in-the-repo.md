@@ -37,9 +37,14 @@ boot-checks the binary it wrote and deletes it on failure; `--no-smoke` opts out
   "green" when CI has concluded nothing recent (KI-68/KI-69).
 - **A change to `native/call`, its layouts, `native/written` or the loader: `make smoke-b3d`.**
   b3d's kernels (the hair, cords and skin centres moved out of the runtime) are their callers,
-  and b3d has no CI and CI does not build it (it is private). The smoke builds them and runs
-  b3d's suite twice, with the library and under `B3D_NATIVE=0`, so a kernel and its Brood
-  reference cannot part silently (~2.5 min; in `make green-all`).
+  and b3d has no CI of its own. The smoke builds them and runs b3d's suite twice, with the
+  library and under `B3D_NATIVE=0`, so a kernel and its Brood reference cannot part silently
+  (~2.5 min; in `make green-all`). CI's `downstream-b3d` job runs the same script on b3d at
+  `B3D_REF` (top of `ci.yml`; bump it as `BEDIT_REF`). b3d is private, so the job checks it out
+  with the **`B3D_TOKEN` repository secret** — a fine-grained personal access token, resource
+  owner broodlang, repository access b3d only, permission Contents: read-only. Without the
+  secret (a fork, or before it is added) the job prints a notice and passes with every step
+  skipped.
 - **Clippy: `--all-features` is load-bearing.** CI runs
   `cargo clippy --all-targets --all-features -- -D warnings`; a plain
   `cargo clippy --all-targets` passes code CI rejects. A failing clippy step skips every

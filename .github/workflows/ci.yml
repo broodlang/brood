@@ -37,6 +37,11 @@ env:
   # `make smoke-bedit` against that checkout first — bump it whenever bedit adopts a
   # brood change (a rename wave, a new std name) that its previous commit predates.
   BEDIT_REF: b4b1a51144897e166d31e2620c787c0b09a10c89
+  # The b3d commit the `downstream-b3d` job checks out, pinned for the same reason. b3d is
+  # PRIVATE: the job reads it with the `B3D_TOKEN` secret (a fine-grained token with read
+  # access to broodlang/b3d's contents) and skips with a notice where the secret is absent.
+  # To bump: `git -C ../b3d rev-parse HEAD`, paste it here, and run `make smoke-b3d` first.
+  B3D_REF: 686b717c606b86b780886bc3b280067d7b36482d
 
 jobs:
   # Is the version in Cargo.toml actually released? Not a gate — a NOTICE, because the
@@ -704,6 +709,83 @@ jobs:
           NEST: ${{ github.workspace }}/brood/target/release/nest
         run: ./scripts/smoke-bedit.sh --require
 
+  # DOWNSTREAM smoke: b3d (github.com/broodlang/b3d) against the brood under test — the CI half
+  # of `make smoke-b3d`. b3d holds the 3D kernels moved out of the runtime (handoff item 6),
+  # called through `native/call` and its layouts; nothing in brood's own gates calls them, and
+  # b3d has no CI of its own. Pinned at `B3D_REF` (top of file) like bedit, so only brood can
+  # turn it red; bump the pin in the brood commit whose change b3d adopts.
+  #
+  # b3d is a PRIVATE repository, so the checkout needs a credential: the `B3D_TOKEN` secret, a
+  # fine-grained personal access token with read-only Contents access to broodlang/b3d
+  # (organisation deploy keys are disabled, 2026-12-08). Secrets are not handed to runs from
+  # forks, and the secret may not be set yet: then the job prints a notice and passes, every
+  # other step skipped — an absent credential is not a brood regression.
+  #
+  # The build is bedit's (`INSTALL_FEATURES` with gui, which carries `native-kernels` and the
+  # `gui/mesh` family b3d calls); the script is the single definition of the four gates:
+  # b3d's kernels (cargo build --release in native/, uncapped), `nest check`, `nest test` with
+  # the library, and `nest test` under `B3D_NATIVE=0` on the Brood versions.
+  downstream-b3d:
+    name: downstream smoke (b3d @ B3D_REF)
+    runs-on: ubuntu-latest
+    env:
+      B3D_TOKEN: ${{ secrets.B3D_TOKEN }}
+    steps:
+      - name: Is the B3D_TOKEN secret set?
+        id: token
+        shell: bash
+        run: |
+          if [ -n "$B3D_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=downstream-b3d skipped::no B3D_TOKEN secret (a fork, or not added yet): b3d is private and cannot be checked out. Add a fine-grained token with read access to broodlang/b3d as the B3D_TOKEN repository secret."
+          fi
+
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v7
+        with:
+          path: brood
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: broodlang/b3d
+          ref: ${{ env.B3D_REF }}
+          token: ${{ secrets.B3D_TOKEN }}
+          path: b3d
+
+      - name: Install system dependencies
+        if: steps.token.outputs.present == 'true'
+        run: brood/scripts/ci/install-gui-deps.sh
+
+      - if: steps.token.outputs.present == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.token.outputs.present == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            brood
+            b3d/native
+          cache-on-failure: true
+
+      # Build UNCAPPED; the script caps every run step (and builds b3d's kernels uncapped).
+      - name: Build brood + nest (INSTALL_FEATURES — the `make install` toolchain, with gui)
+        if: steps.token.outputs.present == 'true'
+        working-directory: brood
+        run: |
+          features=$(make -s WITH_GUI=1 WITH_GUI_GPU=0 WITH_AUDIO=0 install-features)
+          echo "features: $features"
+          cargo build --release -p cli -p nest $features
+
+      - name: Smoke b3d (kernels, nest check, nest test with the library and under B3D_NATIVE=0)
+        if: steps.token.outputs.present == 'true'
+        working-directory: brood
+        env:
+          B3D_DIR: ${{ github.workspace }}/b3d
+          NEST: ${{ github.workspace }}/brood/target/release/nest
+          BROOD_GUI_HEADLESS: 1
+        run: ./scripts/smoke-b3d.sh --require
+
   # The `breakage/` suite: deliberately abusive programs that try to make the JIT diverge
   # from the VM, overflow the eval stack, corrupt the heap or deadlock the scheduler. It is
   # NOT part of `make test` on purpose (slow, and abusive by design) — but that meant
@@ -776,7 +858,7 @@ jobs:
   last-green:
     name: advance last-green
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [fmt, msrv, deny, wasm, lint, build-test, typecheck, examples, contracts-armed, downstream-bedit, breakage]
+    needs: [fmt, msrv, deny, wasm, lint, build-test, typecheck, examples, contracts-armed, downstream-bedit, downstream-b3d, breakage]
     runs-on: ubuntu-latest
     permissions:
       contents: write

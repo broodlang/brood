@@ -23,8 +23,9 @@
 #   SMOKE_ULIMIT_KB  the `ulimit -v` cap in KB (default: RUN_CAP_KB)
 #
 # `--require` makes a missing B3D_DIR a failure; by default it is a note and exit 0, so
-# `make green-all` still works on a machine without the sibling checkout. Not in CI yet: b3d is
-# a private repository, and the job needs a credential to check it out.
+# `make green-all` still works on a machine without the sibling checkout. CI's `downstream-b3d`
+# job runs this script with `--require` on b3d at `B3D_REF`, checked out with the `B3D_TOKEN`
+# secret (b3d is private).
 set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd)
