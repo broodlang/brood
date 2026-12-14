@@ -616,6 +616,10 @@ pub(crate) fn passthrough_arm(
     cl: ClosureId,
     argc: usize,
 ) -> Option<(Value, SmallVec<[usize; 4]>)> {
+    // ADR-964: an elided wrapper would run without its entry being seen.
+    if heap.defers_for_load_reads(cl) {
+        return None;
+    }
     let cl_ref = heap.closure(cl);
     let arm = cl_ref.select_arm(argc)?;
     arm.passthrough.as_ref().map(|p| (p.head, p.map.clone()))

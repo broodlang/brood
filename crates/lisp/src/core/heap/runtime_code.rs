@@ -409,6 +409,12 @@ pub struct RuntimeCode {
     /// never reuses its section across an edit: it always reloads. Grows only; read when the
     /// image is written.
     pub(super) dynamic_loaders: Mutex<HashSet<Symbol>>,
+    /// ADR-964: the project root (`app/`) whose module loads record what they read, while a
+    /// project build has armed it (`%load-reads-watch!`); nil otherwise.
+    pub(super) load_read_root: Mutex<Option<std::sync::Arc<str>>>,
+    /// ADR-964: each module a recorded load completed for, with the modules under the root it
+    /// read or ran. Replaced at each load of the module; read when the image is written.
+    pub(super) load_reads: Mutex<HashMap<Symbol, Vec<Symbol>>>,
     /// KI-134: the module-load writes to replay after an `%isolate` restore. See
     /// [`LoadJournal`]. Lock order where both are taken: `registry_lock` → this.
     pub(super) load_journal: Mutex<LoadJournal>,
@@ -900,6 +906,8 @@ impl Default for RuntimeCode {
             registry_lock: Mutex::new(HashSet::new()),
             registry_writers: Mutex::new(RegistryWriters::default()),
             dynamic_loaders: Mutex::new(HashSet::new()),
+            load_read_root: Mutex::new(None),
+            load_reads: Mutex::new(HashMap::new()),
             load_journal: Mutex::new(LoadJournal::default()),
             // A default (un-seeded) runtime reserves nothing — the prelude hasn't run.
             sealed: RwLock::new(std::collections::HashSet::new()),
@@ -1064,6 +1072,8 @@ impl RuntimeCode {
             registry_lock: Mutex::new(HashSet::new()),
             registry_writers: Mutex::new(RegistryWriters::default()),
             dynamic_loaders: Mutex::new(HashSet::new()),
+            load_read_root: Mutex::new(None),
+            load_reads: Mutex::new(HashMap::new()),
             load_journal: Mutex::new(LoadJournal::default()),
             version: AtomicU64::new(0),
             code_epoch: AtomicU64::new(0),

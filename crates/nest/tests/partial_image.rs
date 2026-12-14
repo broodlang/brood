@@ -1,5 +1,6 @@
-//! The project image's partial rebuild (ADR-419): after an edit, only the edited modules and
-//! the modules that depend on them load from source; the rest materialise from the image.
+//! The project image's partial rebuild (ADR-419, ADR-964): after an edit, only the edited
+//! modules and the modules whose LOAD read one of them load from source — and, when an edited
+//! module's interface moved, the modules that name it; the rest materialise from the image.
 //!
 //! What can go wrong is silent — a module reused from the image while something it was built
 //! from moved answers with the OLD value, and nothing raises. So every case here asserts two
@@ -7,10 +8,13 @@
 //! marker at top level, which a materialised module cannot), and that the program's answers
 //! equal those of a from-scratch build of the same tree.
 //!
-//! The fixture covers each way a module can depend on another: a header `(:use …)`, a
-//! qualified reference evaluated at load time with no `:use`, a macro whose expansion names a
-//! third module, a load that evaluates a COMPUTED string (pinned: always reloads), an ability
-//! impl and a registry entry the edited module stops making, and a module nothing depends on.
+//! The fixture covers each way a module's load can read another: a qualified call evaluated
+//! at load time with no `:use`, a top-level `def` reading another module's value, a function of
+//! the module run by a std function at load (`map`), a macro whose expansion reads a third
+//! module, a closure another module registered and this load runs, a load that evaluates a
+//! COMPUTED string (pinned: always reloads), an ability impl and a registry entry the edited
+//! module stops making, and modules that only NAME another (a header `(:use …)`, a quoted
+//! template), which an edit that keeps its interface leaves alone.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -132,6 +136,35 @@ fn fixture(dir: &Path) {
         ),
     );
     write(dir, "src/other.blsp", &module("other", "", "(def v 1)"));
+    // A top-level `def` reading another module's value: its right side runs on the VM.
+    write(
+        dir,
+        "src/copy.blsp",
+        &module("copy", "", "(def kk (+ 0 geom/k))"),
+    );
+    // A function of this module, run by a std function at load, reading another module.
+    write(
+        dir,
+        "src/scaled.blsp",
+        &module("scaled", "", "(def ks (map [1 2] (fn (x) (* x geom/k))))"),
+    );
+    // A closure `fmt` registers, run at load by `reader` through std's `map`: the read is
+    // `fmt`'s function being entered, with nothing of `fmt` named in `reader`'s load. A
+    // pass-through (one call of its parameter), which a call may skip straight to its head.
+    write(
+        dir,
+        "src/fmt.blsp",
+        &module("fmt", "", "(registry/put :pfx/fmt :f (fn (x) (inc x)))"),
+    );
+    write(
+        dir,
+        "src/reader.blsp",
+        &module(
+            "reader",
+            " (:use fmt)",
+            "(def bumped (first (map [5] (get (registry/entries :pfx/fmt) :f))))",
+        ),
+    );
     write(
         dir,
         "src/sizes.blsp",
@@ -162,10 +195,11 @@ fn fixture(dir: &Path) {
     write(
         dir,
         "src/main.blsp",
-        "(defmodule main (:use shapes) (:use usemac) (:use dyn) (:use other) (:use sizes) (:use strsize) (:use hooks))\n\
+        "(defmodule main (:use shapes) (:use usemac) (:use dyn) (:use other) (:use sizes) (:use strsize) (:use hooks) (:use copy) (:use scaled) (:use reader))\n\
          (io/puts \"SOURCE-LOAD: main\")\n\
          (defn main ()\n\
            (io/puts (str \"ANSWER area-k=\" shapes/area-k \" m=\" usemac/m \" d=\" dyn/d \" v=\" other/v\n\
+                      \" kk=\" copy/kk \" ks=\" scaled/ks \" bumped=\" reader/bumped\n\
                       \" int=\" (size 4) \" str=\" (try (size \"abc\") (catch e \"no-impl\"))\n\
                       \" hooks=\" (sort (keys (or (registry/entries :pfx/hooks) {}))))))\n",
     );
@@ -187,9 +221,11 @@ fn an_edit_reloads_the_edited_module_and_its_dependents_and_nothing_else() {
     );
     assert_eq!(answer, first);
 
-    // `geom` moves: everything that read it at load time — by a qualified reference, through
-    // a macro's expansion, and the pinned string evaluation — reloads. `other`, `sizes`,
-    // `strsize` and `hooks` never touched it and stay imaged.
+    // `geom`'s body moves, its interface does not: everything whose load READ it — a qualified
+    // call, a `def`'s right side, a function `map` ran, a macro's expansion, the pinned string
+    // evaluation — reloads. `mac` only names geom in a quoted template and `main` only names
+    // what it uses inside a function: they stay imaged, with `other`, `sizes`, `strsize`,
+    // `hooks`, `fmt` and `reader`, which never touched it.
     edit(
         &dir,
         "src/geom.blsp",
@@ -199,22 +235,114 @@ fn an_edit_reloads_the_edited_module_and_its_dependents_and_nothing_else() {
     assert!(out.contains("Rebuilt pfx: 6 modules"), "{out}");
     assert_eq!(
         loaded,
-        set(&["dyn", "geom", "mac", "main", "shapes", "usemac"]),
+        set(&["copy", "dyn", "geom", "scaled", "shapes", "usemac"]),
         "{out}"
     );
     assert_eq!(answer, answer_from_scratch(&dir, "edit-oracle-1"));
-    assert!(answer.contains("area-k=400 m=60"), "{answer}");
+    assert!(
+        answer.contains("area-k=400 m=60") && answer.contains("kk=20 ks=(20 40)"),
+        "{answer}"
+    );
 
     // The rewritten image serves the next run whole.
     let (out, loaded, again) = nest_run(&dir);
     assert!(loaded.is_empty(), "the rebuilt image is current:\n{out}");
     assert_eq!(again, answer);
 
-    // A module nothing reads reloads alone, with `main` (which `:use`s it) and the pin.
+    // A module nothing reads at load reloads alone with the pin: `main` `:use`s it, but reads
+    // it only when `main` runs.
     edit(&dir, "src/other.blsp", &module("other", "", "(def v 2)"));
     let (out, loaded, answer) = nest_run(&dir);
-    assert_eq!(loaded, set(&["dyn", "main", "other"]), "{out}");
+    assert_eq!(loaded, set(&["dyn", "other"]), "{out}");
     assert_eq!(answer, answer_from_scratch(&dir, "edit-oracle-2"));
+
+    // A closure `fmt` registered changes: `reader`, whose load ran it through `map`, reloads.
+    edit(
+        &dir,
+        "src/fmt.blsp",
+        &module("fmt", "", "(registry/put :pfx/fmt :f (fn (x) (dec x)))"),
+    );
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["dyn", "fmt", "reader"]), "{out}");
+    assert!(answer.contains("bumped=4"), "{answer}");
+    assert_eq!(answer, answer_from_scratch(&dir, "edit-oracle-3"));
+}
+
+/// `nest run` in `dir` that may fail: (succeeded?, stdout+stderr).
+fn nest_run_raw(dir: &Path) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_nest"))
+        .args(["run", "--no-check"])
+        .current_dir(dir)
+        .env("BROOD_NO_CRASH_REPORT", "1")
+        .output()
+        .expect("spawn nest");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), combined)
+}
+
+/// When an edited module's INTERFACE moves, every module that names it reloads too (ADR-964):
+/// `consumer` reads nothing of `lib` at load, so the edit's first wave leaves it imaged, but
+/// `lib` now exports `first`, and `consumer`'s bare `first` resolved against `lib` when it
+/// loaded. Reused, it would go on calling the language's `first` and answer 1; reloaded, it
+/// raises the clash a from-scratch build raises.
+#[test]
+fn an_interface_that_moved_reloads_the_modules_that_name_it() {
+    let dir = scratch("iface");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name pfi\n  :main main)\n",
+    );
+    write(&dir, "src/lib.blsp", &module("lib", "", "(def unused 0)"));
+    write(
+        &dir,
+        "src/consumer.blsp",
+        &module("consumer", " (:use lib)", "(defn pick () (first [1 2]))"),
+    );
+    write(
+        &dir,
+        "src/main.blsp",
+        "(defmodule main (:use consumer))\n(defn main () (io/puts (str \"ANSWER \" (consumer/pick))))\n",
+    );
+    let (_, _, first) = nest_run(&dir);
+    assert_eq!(first, "ANSWER 1");
+
+    // A body edit keeps the interface: `lib` alone reloads.
+    edit(&dir, "src/lib.blsp", &module("lib", "", "(def unused 3)"));
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["lib"]), "{out}");
+    assert_eq!(answer, "ANSWER 1", "{out}");
+
+    // A new name that resolves nothing differently still moves the interface: under `nest
+    // eval`, which materialises the whole image first, `consumer` is taken out and loaded again
+    // over its materialised self, and the next run finds the image current.
+    edit(
+        &dir,
+        "src/lib.blsp",
+        &module("lib", "", "(def unused 3)\n(def extra 1)"),
+    );
+    let out = nest_ok(&dir, &["eval", "(consumer/pick)"]);
+    assert!(out.contains("SOURCE-LOAD: consumer"), "{out}");
+    assert!(out.lines().any(|line| line.trim() == "1"), "{out}");
+    let (out, loaded, answer) = nest_run(&dir);
+    assert!(loaded.is_empty(), "{out}");
+    assert_eq!(answer, "ANSWER 1");
+
+    // A new export: `consumer` reloads and meets the clash, as a fresh build does.
+    edit(
+        &dir,
+        "src/lib.blsp",
+        &module("lib", "", "(def unused 3)\n(defn first (xs) :lib-first)"),
+    );
+    let (ok, out) = nest_run_raw(&dir);
+    assert!(!ok, "a reused `consumer` answered:\n{out}");
+    assert!(out.contains("SOURCE-LOAD: consumer"), "{out}");
+    assert!(out.contains("both an import"), "{out}");
+    assert!(!out.contains("ANSWER"), "{out}");
 }
 
 #[test]

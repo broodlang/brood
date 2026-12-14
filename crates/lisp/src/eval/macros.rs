@@ -343,7 +343,7 @@ fn tagged(heap: &Heap, v: Value, name: &str) -> Option<Value> {
 /// a closure whose body still contains an unexpanded (forward-referenced) macro
 /// call — both must agree on what "is a macro head" means.
 pub(crate) fn macro_head_id(heap: &Heap, env: EnvId, sym: value::Symbol) -> Option<ClosureId> {
-    match heap.env_get(env, sym).map(|v| v.unpack()) {
+    match heap.env_get_unrecorded(env, sym).map(|v| v.unpack()) {
         // A ROOT macro whose bare name this module defines or imports: the module's own
         // name wins inside it (ADR-423), exactly as it does for a function — its macro
         // expands, its function is called. `/name` still reaches the root macro, and the
@@ -354,7 +354,10 @@ pub(crate) fn macro_head_id(heap: &Heap, env: EnvId, sym: value::Symbol) -> Opti
                 if own == sym {
                     Some(mid)
                 } else {
-                    match heap.env_get(value::EnvId::GLOBAL, own).map(|v| v.unpack()) {
+                    match heap
+                        .env_get_unrecorded(value::EnvId::GLOBAL, own)
+                        .map(|v| v.unpack())
+                    {
                         Some(ValueRef::Macro(own_mid)) => Some(own_mid),
                         _ => None,
                     }
@@ -388,7 +391,11 @@ pub(crate) fn macro_head_id(heap: &Heap, env: EnvId, sym: value::Symbol) -> Opti
             // of the table, it missed, so those heads stayed unexpanded, the closures were
             // deferred to the tree-walker for good, and loading any std module paid for it
             // (+16M instructions, and background JIT work on top).
-            match (q != sym, heap.env_get(heap.global(), q).map(|v| v.unpack())) {
+            match (
+                q != sym,
+                heap.env_get_unrecorded(heap.global(), q)
+                    .map(|v| v.unpack()),
+            ) {
                 (true, Some(ValueRef::Macro(mid))) => Some(mid),
                 _ => None,
             }

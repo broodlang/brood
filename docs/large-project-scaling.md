@@ -331,8 +331,9 @@ three — it is paid once — but at 300M lines an hour becomes five minutes on 
    were made cheaper the same day: the fingerprint batch, the closure walk, the listing memo.
    Still open, in order: the preload of every module, the image rewrite's whole-heap walks,
    the whole-project lints and the text manifest. Beyond those, a resident checker.
-8. **An edit reloads the project, not the edit** (Finding 5) — **open, needs a decision,
-   2026-12-12.** ADR-419's dependency rule (every module prefix in a file's text, closed
+8. ~~**An edit reloads the project, not the edit**~~ (Finding 5) — **DONE 2026-12-14,
+   ADR-964** (Design A): a bedit body edit reloads 6.4 modules on average (median 1), `codefold`
+   30 where it was 305. Was: open, needs a decision, 2026-12-12. ADR-419's dependency rule (every module prefix in a file's text, closed
    transitively) makes 263 of bedit's 312 modules reload 251+ modules when edited. Two designs,
    both below; neither is started.
 9. **A start costs what it can reach, not what it calls** (Finding 6) — **open, 2026-12-12.**

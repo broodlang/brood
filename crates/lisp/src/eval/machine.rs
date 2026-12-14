@@ -2010,6 +2010,10 @@ impl Machine<'_> {
             let cl = heap.closure(id);
             (cl.name, cl.module)
         };
+        // ADR-964: a project build's module load notes whose functions it runs.
+        if heap.recording_load_reads() {
+            heap.note_closure_entry(module);
+        }
         if site.is_none() {
             *self.entered = Some(TwFrame::boundary(name));
         }

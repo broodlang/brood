@@ -51,6 +51,30 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "The modules whose load evaluated source text (`reflect/eval-string`, `%load-string`, `%eval-in` with the module's namespace open), sorted — what the project image never reuses across an edit (ADR-419).",
         dynamic_loaders,
     );
+    primitives.def(
+        "%load-reads-watch!",
+        Arity::exact(1),
+        Sig::new(vec![string.union(Ty::of(Tag::Nil))], Ty::of(Tag::Nil)),
+        &["root"],
+        "Arm (a project root such as `\"app/\"`) or disarm (nil) the recording of what each module file a load reads takes from the other modules under that root (ADR-964). While armed, the project's own functions run on the tree-walker during a module load, so its reads are seen.",
+        load_reads_watch,
+    );
+    primitives.def(
+        "%load-reads",
+        Arity::exact(0),
+        Sig::nullary(Ty::of(Tag::Map)),
+        &[],
+        "Each module a recorded load completed for, mapped to the modules under the watched root whose globals it read or whose functions it ran while it loaded (ADR-964) — `{\"app/shapes\" (\"app/geom\")}`.",
+        load_reads,
+    );
+    primitives.def(
+        "%module-interfaces",
+        Arity::exact(1),
+        Sig::new(vec![any], Ty::of(Tag::Map)),
+        &["modules"],
+        "For each module named in the list `modules`, a digest of what other modules resolve against in it (ADR-964): its globals with their privacy and whether each is a macro, and its declared signatures and types. Equal digests mean a module that named it resolves as before.",
+        module_interfaces,
+    );
     // The embedded-std-module loader: `%load-string` plus the reserved-name
     // exemption, held across the load and released even on a throw (ADR-166).
     primitives.def(
@@ -428,6 +452,8 @@ pub(super) fn load(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
     if module_load {
         heap.enter_journalled_load(true);
     }
+    // ADR-964: a module file a project build loads records which project modules it reads.
+    let recording = declares_module && heap.open_load_reads();
     // Expanded WITH the optimiser's rewrites whoever triggered the load (KI-173) — a file
     // loaded from inside a check is still the runtime's code.
     let _rewrites = crate::eval::macros::SourceRewritesOn::enter();
@@ -453,6 +479,11 @@ pub(super) fn load(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
         if result.is_err() {
             break;
         }
+    }
+    if recording {
+        // The file's own namespace, still current: credited only when the load completed.
+        let module = result.is_ok().then(|| heap.compile_ns()).flatten();
+        heap.close_load_reads(module);
     }
     if module_load {
         // ADR-344's two exits: a completed module publishes whole, a throwing one leaves no
@@ -512,6 +543,87 @@ pub(super) fn run_program_file(args: &[Value], _: EnvId, heap: &mut Heap) -> Lis
 /// global environment. Inherits the current namespace (ADR-065): the REPL evaluates
 /// each entry through here, so a `(ns foo)` typed at the REPL sticks to later
 /// entries. To load a *module* source at the root namespace, use `%load-string`.
+/// `(%load-reads-watch! root)` — arm or disarm the load-read record (ADR-964).
+pub(super) fn load_reads_watch(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let root = match arg(args, 0) {
+        Value::Nil => None,
+        other => Some(expect_string(heap, "%load-reads-watch!", other)?),
+    };
+    heap.set_load_read_root(root.as_deref());
+    Ok(Value::Nil)
+}
+
+/// `(%load-reads)` — the reads each recorded module load completed with (ADR-964).
+pub(super) fn load_reads(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let recorded = heap.recorded_load_reads();
+    let mut pairs = Vec::with_capacity(recorded.len());
+    for (module, reads) in recorded {
+        let key = heap.alloc_string(&value::symbol_name(module));
+        let names: Vec<Value> = reads
+            .into_iter()
+            .map(|read| heap.alloc_string(&value::symbol_name(read)))
+            .collect();
+        let list = heap.list(names);
+        pairs.push((key, list));
+    }
+    Ok(heap.map_from_pairs(pairs))
+}
+
+/// `(%module-interfaces modules)` — for each module named, a digest of what a module that
+/// names it resolves against: each global of exactly that module (not of a module below it)
+/// with its privacy and whether it is a macro, and each declared signature or type with its
+/// form (ADR-964). One pass over the globals for all of them.
+pub(super) fn module_interfaces(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    use std::hash::{Hash, Hasher};
+    let wanted: Vec<String> = heap
+        .list_to_vec(arg(args, 0))?
+        .into_iter()
+        .map(|name| expect_string(heap, "%module-interfaces", name))
+        .collect::<Result<_, _>>()?;
+    let mut entries: std::collections::HashMap<&str, Vec<String>> = wanted
+        .iter()
+        .map(|module| (module.as_str(), Vec::new()))
+        .collect();
+    for global in heap.global_symbols() {
+        let name = value::symbol_name_ref(global);
+        let Some(slash) = name.rfind('/') else {
+            continue;
+        };
+        let Some(list) = entries.get_mut(&name[..slash]) else {
+            continue;
+        };
+        let macro_flag = matches!(heap.env_get(EnvId::GLOBAL, global), Some(Value::Macro(_)));
+        list.push(format!(
+            "{} {} {}",
+            &name[slash + 1..],
+            if heap.is_private(global) {
+                "private"
+            } else {
+                "public"
+            },
+            if macro_flag { "macro" } else { "value" }
+        ));
+    }
+    let mut pairs = Vec::with_capacity(wanted.len());
+    for module in &wanted {
+        let mut list = entries.remove(module.as_str()).unwrap_or_default();
+        for declared in heap.declared_sig_names_of(Some(module)) {
+            let form = heap
+                .declared_sig_value(declared)
+                .map(|value| crate::syntax::printer::print(heap, value))
+                .unwrap_or_default();
+            list.push(format!("sig {} {form}", value::symbol_name_ref(declared)));
+        }
+        list.sort();
+        let mut hasher = std::hash::DefaultHasher::new();
+        list.hash(&mut hasher);
+        let key = heap.alloc_string(module);
+        let digest = heap.alloc_string(&format!("{:016x}", hasher.finish()));
+        pairs.push((key, digest));
+    }
+    Ok(heap.map_from_pairs(pairs))
+}
+
 /// `(%dynamic-loaders)` — see [`Heap::note_dynamic_load_eval`] (ADR-419).
 pub(super) fn dynamic_loaders(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let names: Vec<Value> = heap

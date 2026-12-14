@@ -433,6 +433,9 @@ pub(crate) struct ColdHeap {
     /// of the shared table, its own lookups read it BEFORE the table, and
     /// `publish_module_load` installs the whole frame under one write of the table.
     pub(crate) load_stages: Vec<LoadStage>,
+    /// The module-file loads this process has open that record what they read (ADR-964),
+    /// innermost last — see `load_reads.rs`. A `RefCell` because the read hook has `&Heap`.
+    pub(crate) load_read_frames: RefCell<Vec<load_reads::LoadReadFrame>>,
     /// Set while a registry update writes its result back through `env_define`, and while a
     /// restore replays the journal: the journal holds the OPERATION, so the whole-map define
     /// underneath it must not be journalled as well.
@@ -1227,6 +1230,9 @@ pub struct Heap {
     /// invariant (`tail_calls_do_not_overflow`) survives every shape; the budget only
     /// bounds how much VM speed a pathological bounce pattern can buy.
     pub(crate) tw_reentry_depth: std::cell::Cell<u32>,
+    /// Whether this process has a load-read frame open (ADR-964; the frames live in
+    /// [`ColdHeap::load_read_frames`]), so the read and entry hooks test one cell.
+    pub(crate) recording_load_reads: std::cell::Cell<bool>,
     /// **IR-readable mirror** of the fast-link memo (Track B / Technique A): a flat,
     /// `#[repr(C)]` side table indexed by the same call-site id as [`Self::vm_call_ics`],
     /// so JIT'd code can read a site's `(epoch, code, nslots, env)` with a raw load + an
@@ -1623,6 +1629,7 @@ use self::gc::{
     budget_units, gc_floor, major_floor, nursery_byte_floor, p1_revalidation_due, rt_gc_floor,
 };
 mod gc_runtime;
+mod load_reads;
 mod local_string;
 use self::local_string::{LocalString, StrData};
 mod map_ops;
@@ -2072,6 +2079,7 @@ impl Heap {
             next_ic_base: std::cell::Cell::new(0),
             next_gic_base: std::cell::Cell::new(0),
             tw_reentry_depth: std::cell::Cell::new(0),
+            recording_load_reads: std::cell::Cell::new(false),
             vm_fast_links: RefCell::new(Vec::new()),
             #[cfg(feature = "jit")]
             inline_landed_seen: 0,

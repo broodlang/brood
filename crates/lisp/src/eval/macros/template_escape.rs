@@ -151,7 +151,7 @@ fn escapes(heap: &Heap, s: Symbol, binders: &HashSet<Symbol>) -> bool {
         || crate::symbol_is!(s, kw::UNQUOTE)
         || crate::symbol_is!(s, kw::UNQUOTE_SPLICING)
         || binders.contains(&s))
-        && heap.env_get(heap.global(), s).is_some()
+        && heap.env_get_unrecorded(heap.global(), s).is_some()
 }
 
 /// Rewrite one template (the argument of a `quasiquote`) at quasiquote `level`: 1 in the
