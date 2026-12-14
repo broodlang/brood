@@ -4899,3 +4899,13 @@ at 2 000 modules (82 ms at 500, unchanged). Guarded by `transitive_scan_loads_wi
 (red with the selection emptied). What remains is linear and needs the designs in
 `docs/large-project-scaling.md` Finding 4.
 
+### 2026-12-14 — ADR-967's two looping cases read the case before's frame
+
+CI's contracts job at `e40b952fa` failed `an app knows from its first model whether its client
+draws scenes`: the `[:primary]` client read `scene=true`. Both cases attached from the test
+process, so a frame the first case's session sent after the one the test read was still in that
+mailbox, and the second case's first `[:frame …]` was it. `a client that does not say :scene…`
+loops over four clients the same way. Each case now runs in its own process
+(`in-own-mailbox`), whose mailbox no earlier session ever sent to; the assertions stay in the
+test process. `serve_test` 72/72 in both contract modes, then ten more contract-mode runs clean.
+

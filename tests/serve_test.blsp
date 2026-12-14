@@ -1425,6 +1425,14 @@
     (let (session (receive ([:attached s] s) (after test/*wait-ms* nil)))
       [session (receive ([:frame f] f) (after test/*wait-ms* :none))])))
 
+(defn in-own-mailbox (thunk)
+  ;; `thunk`'s answer, run in a fresh process: a session an earlier case attached can still
+  ;; have a frame on its way to this process's mailbox, which the next case's first
+  ;; `[:frame …]` read as its own (a `scene=true` from the case before, seen in CI)
+  (let (parent (self))
+    (spawn (fn () (send parent [:own-mailbox (thunk)])))
+    (receive ([:own-mailbox answer] answer) (after test/*wait-ms* :timeout))))
+
 (defn scene-mock-display (report can)
   ;; a window display that reports each frame it is given, and says it can do `can`
   {:enter (fn () nil)
@@ -1443,28 +1451,34 @@
 
   (test "a client that does not say :scene is sent the frame without it, a line saying why"
     (doseq (identity [nil {} {:can [:primary]} {:name "ann" :can [:primary]}])
-      (let (mgr (spawn (editor/serve/serve-manager mk scene-vw up))
-            [session frame] (scene-attach mgr identity))
+      (let ([frame next] (in-own-mailbox
+                           (fn ()
+                             (let (mgr (spawn (editor/serve/serve-manager mk scene-vw up))
+                                   [session frame] (scene-attach mgr identity))
+                               ;; and every frame after it
+                               (send session [:key "+"])
+                               (let (next (await-scene-frame "n=1"))
+                                 (exit session :kill)
+                                 [frame next])))))
         (is (not (editor/serve/serve-holds-scene? frame)))
         (is (scene-notice? frame))
         (assert= (first frame) (text 0 0 "n=0"))
-        ;; and every frame after it
-        (send session [:key "+"])
-        (let (next (await-scene-frame "n=1"))
-          (is (not (editor/serve/serve-holds-scene? next)))
-          (assert= (first next) (text 0 0 "n=1")))
-        (exit session :kill))))
+        (is (not (editor/serve/serve-holds-scene? next)))
+        (assert= (first next) (text 0 0 "n=1")))))
 
   (test "an app knows from its first model whether its client draws scenes"
     ;; `make-model` runs before the loop folds any event: what the client said is known then
     (doseq (case [[{:can [:primary :scene]} "scene=true"] [{:can [:primary]} "scene=false"]])
-      (let (mgr (spawn (editor/serve/serve-manager (fn ()
-                                                     {:scene? (editor/serve/served-client-can? :scene)})
-                         (fn (m _cols _rows) [(text 0 0 (str "scene=" (:scene? m)))])
-                         up))
-            [session frame] (scene-attach mgr (first case)))
-        (assert= (frame-text frame) (second case))
-        (exit session :kill))))
+      (assert= (in-own-mailbox (fn ()
+                                 (let (mgr (spawn (editor/serve/serve-manager (fn ()
+                                                                                {:scene? (editor/serve/served-client-can? :scene)})
+                                                    (fn (m _cols _rows)
+                                                      [(text 0 0 (str "scene=" (:scene? m)))])
+                                                    up))
+                                       [session frame] (scene-attach mgr (first case)))
+                                   (exit session :kill)
+                                   (frame-text frame))))
+        (second case))))
 
   (test "a scene inside a region is left out too, the region kept"
     (let (frame [[:clear] [:scroll-region 0 0 [(text 1 0 "x") scene-op]]]
