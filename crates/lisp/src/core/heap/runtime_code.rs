@@ -621,6 +621,12 @@ pub struct RuntimeCode {
     /// (`Heap::declared_sig_names_of`): it used to walk every declaration in the runtime once
     /// per provided module, quadratic in a project's size.
     pub(super) declared_sig_owners: RwLock<HashMap<Box<str>, Vec<Symbol>>>,
+    /// The module whose load declared a signature, for each `declared_sigs` name declared
+    /// OUTSIDE the module the name is under (`(sig lib/same …)` written in `decl`). An image
+    /// files such a sig in its declarer's section, so it comes and goes with the load that
+    /// wrote it rather than with the named module's kept section (KI-424). A name its own
+    /// module declares has no entry.
+    pub(super) sig_declarers: RwLock<SymbolMap<Symbol>>,
     /// The same grouping over the frozen prelude store, built on first use: that store never
     /// changes after the freeze.
     pub(super) prelude_sig_owners: std::sync::OnceLock<HashMap<Box<str>, Vec<Symbol>>>,
@@ -938,6 +944,7 @@ impl Default for RuntimeCode {
             declared_sigs: RwLock::new(SymbolMap::default()),
             declared_sigs_version: AtomicU64::new(0),
             declared_sig_owners: RwLock::new(HashMap::new()),
+            sig_declarers: RwLock::new(SymbolMap::default()),
             prelude_sig_owners: std::sync::OnceLock::new(),
             module_uses: RwLock::new(SymbolMap::default()),
             type_scope_pending: RwLock::new(SymbolMap::default()),
@@ -1100,6 +1107,7 @@ impl RuntimeCode {
             declared_sigs: RwLock::new(SymbolMap::default()),
             declared_sigs_version: AtomicU64::new(0),
             declared_sig_owners: RwLock::new(HashMap::new()),
+            sig_declarers: RwLock::new(SymbolMap::default()),
             prelude_sig_owners: std::sync::OnceLock::new(),
             module_uses: RwLock::new(SymbolMap::default()),
             type_scope_pending: RwLock::new(SymbolMap::default()),

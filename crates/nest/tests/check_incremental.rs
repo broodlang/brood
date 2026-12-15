@@ -641,3 +641,70 @@ fn a_comment_edit_keeps_a_test_files_verdict() {
         "a comment edit re-checks the edited file alone, not the test that calls it:\n{out}"
     );
 }
+
+/// KI-424: `decl` declares the sig of `lib`'s function. Filed by the name, `lib`'s image section
+/// carried it, so a partial rebuild that reloaded `decl` and kept `lib` restored the sig `decl`
+/// declared before the edit — over the one it declares now, and after it stopped declaring one.
+fn foreign_sig_project(tag: &str, sig: &str) -> PathBuf {
+    let dir = scratch(tag);
+    write(&dir, "project.blsp", "(project\n  :name dsig)\n");
+    write(&dir, "src/lib.blsp", "(defmodule lib)\n(defn same (x) x)\n");
+    write_decl(&dir, sig);
+    write(
+        &dir,
+        "src/app.blsp",
+        "(defmodule app (:use lib))\n(defn go () (lib/same \"s\"))\n",
+    );
+    dir
+}
+
+fn write_decl(dir: &Path, sig: &str) {
+    write(
+        dir,
+        "src/decl.blsp",
+        &format!("(defmodule decl (:use lib))\n{sig}(defn other () 1)\n"),
+    );
+}
+
+/// Through the cache: deleting the sig writes nothing a reload's journal sees, so only the
+/// project record's foreign sigs say `app`'s verdict moved.
+#[test]
+fn a_deleted_sig_another_module_declared_moves_its_callers_verdict() {
+    let dir = foreign_sig_project("foreign-sig-deleted", "(sig lib/same (int -> int))\n");
+    let (code, out) = nest_check(&dir);
+    assert!(
+        code == 1 && out.contains("expects int"),
+        "decl's int sig holds the call:\n{out}"
+    );
+    write_decl(&dir, "");
+    let (code, out) = nest_check(&dir);
+    assert!(
+        built_from_source(&out) && code == 0 && !out.contains("expects"),
+        "no sig applies once decl declares none:\n{out}"
+    );
+}
+
+/// Without the cache, every fact read in a fully loaded heap: the sig comes from `decl`'s
+/// section and load, never `lib`'s.
+#[test]
+fn a_sig_another_module_declares_goes_with_its_declarer() {
+    let uncached = [("BROOD_NO_CHECK_CACHE", "1")];
+    let dir = foreign_sig_project("foreign-sig-uncached", "(sig lib/same (int -> int))\n");
+    let (code, out) = nest_check_with(&dir, &[], &uncached);
+    assert!(
+        code == 1 && out.contains("expects int"),
+        "decl's int sig holds the call:\n{out}"
+    );
+    write_decl(&dir, "(sig lib/same (string -> string))\n");
+    let (code, out) = nest_check_with(&dir, &[], &uncached);
+    assert!(
+        built_from_source(&out) && code == 0 && !out.contains("expects"),
+        "the string sig decl declares now must replace the int one:\n{out}"
+    );
+    write_decl(&dir, "");
+    let (code, out) = nest_check_with(&dir, &[], &uncached);
+    assert!(
+        built_from_source(&out) && code == 0 && !out.contains("expects"),
+        "no sig applies once decl declares none:\n{out}"
+    );
+}

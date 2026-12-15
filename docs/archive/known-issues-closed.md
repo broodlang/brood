@@ -5,6 +5,43 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-424 — a `sig` one module declares for another module's function outlived its edit and its deletion ✅ fixed 2026-12-15
+
+**Symptom.** Three modules: `lib` defines `same`, `decl` declares `(sig lib/same (int -> int))`,
+`app` calls `(lib/same "s")`. The first `nest check` warns `argument 1 expects int, got "s"`.
+Change `decl`'s sig to `(string -> string)`: the uncached check (`BROOD_NO_CHECK_CACHE=1`) still
+warns `expects int`. Delete the sig: both the cached and the uncached check still warn
+`expects int`. Reproduced on `c9a700cff` (the release-fast `nest` before ADR-968).
+
+**Cause.** A declared signature is owned by the module its NAME is under
+(`env_globals.rs` `sig_owner_key`, read by `declared_sig_names_of`), not by the module whose
+load declared it, so `lib`'s image section carries `decl`'s sig for `lib/same`. An edit to `decl`
+reloads `decl` (and what read it) but not `lib`: `lib`'s section is kept, byte for byte, and
+every materialisation of it restores the sig `decl` declared before the edit, over the one `decl`
+declares now or over none.
+
+**Why it survived.** `check_incremental::a_deleted_sig_stops_applying_after_the_partial_rebuild`
+and its nested sibling cover a sig declared beside its function, which the declaring module's own
+section carries. Nothing declared a sig across modules.
+
+**Fix.** A sig declared outside its name's module is filed by the module whose load declared
+it. `%register-sig`, `%register-sig-props` and `deftype` record the declarer
+(`Heap::set_sig_declarer`) when it is not the name's module; the section writer files such a
+sig in the declarer's section as a `KIND_FOREIGN_SIG` entry, which carries the declarer so a
+restore records it again (image v14, prelude image v10). A partial rebuild that reloads `decl`
+therefore takes the sig from `decl`'s new load, or has none. A root name keeps the root
+section's rule. That also matches a source load: the sig exists once `decl` has loaded, not
+whenever `lib` has. The trust path of ADR-968 needed one more fact: a reload that stops
+declaring a sig writes nothing the journal sees. The project record now lists each module's
+foreign sigs (`:foreign-sigs`, from `%sig-declarers`), and a check counts the reloaded
+modules' as moved.
+
+**Guard.** `check_incremental::a_sig_another_module_declares_goes_with_its_declarer` (uncached:
+int sig, changed to string, deleted) and
+`check_incremental::a_deleted_sig_another_module_declared_moves_its_callers_verdict` (through the
+cache: int sig, deleted). Both red with sigs filed by name; the cached one red with the record's
+foreign sigs left out of what moved.
+
 ## KI-423 — `lazy_load_test`'s ADR-366 loop probe read `stale=nil` under GC stress ✅ fixed 2026-12-13
 
 **Symptom.** `full.yml` run 48304026043 (2026-12-09, `bc4cd08a`), job "GC stress + verify":

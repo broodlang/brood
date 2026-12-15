@@ -1766,6 +1766,7 @@ impl Heap {
                 .declared_sigs_version
                 .fetch_add(1, Ordering::Release);
             unindex_sig_owner(&self.runtime, sym);
+            self.set_sig_declarer(sym, None);
         }
         let removed = if self.in_journalled_load() {
             if matches!(self.staged_lookup(sym), Some(None)) {
@@ -2169,6 +2170,47 @@ impl Heap {
                 index_sig_owner(&h.runtime, sym);
             }
         });
+    }
+
+    /// Record `declarer` as the module whose load declared `sym`'s signature, or with `None`
+    /// forget it: a sig the name's own module declares needs no entry (KI-424; see
+    /// `RuntimeCode::sig_declarers`).
+    pub fn set_sig_declarer(&self, sym: Symbol, declarer: Option<Symbol>) {
+        let mut declarers = self
+            .runtime
+            .sig_declarers
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        match declarer {
+            Some(module) => {
+                declarers.insert(sym, module);
+            }
+            None => {
+                declarers.remove(&sym);
+            }
+        }
+    }
+
+    /// The module that declared `sym`'s signature, when that is not the module `sym` is
+    /// under (KI-424).
+    pub fn sig_declarer(&self, sym: Symbol) -> Option<Symbol> {
+        self.runtime
+            .sig_declarers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&sym)
+            .copied()
+    }
+
+    /// Every `(signature name, declaring module)` pair [`Heap::sig_declarer`] answers.
+    pub fn sig_declarers_snapshot(&self) -> Vec<(Symbol, Symbol)> {
+        self.runtime
+            .sig_declarers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(sym, module)| (*sym, *module))
+            .collect()
     }
 
     /// The declared names module `owner` owns (`owner/name`, the name holding no further
