@@ -6164,15 +6164,18 @@ fn a_floor_under_a_tress_takes_its_shadow_from_the_hairs_pyramid_on_the_gpu() {
 
 #[test]
 fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
-    // ADR-877. Seen from above: a strand along z through the middle, at the ground, and a tress
-    // of eight strands 0.2 m up and 0.2 m toward the light, which comes down at 45°: the tress
-    // stands between the light and the strand, and not between the camera and the strand. No
-    // mesh here carries a bake. The strand is lit whole when the tress casts no shadow and
-    // under half as bright when it casts one (`:shadow-keep` 0.95). Before, a mesh with no bake read its
-    // stand-in tangent as a bake of one hair crossed, and a strand with a bake never takes the
-    // hair's cast shadow: the tress took nothing from the strand's light (womanblend's Amy, a
-    // rim light behind her lighting the hair at her nape through all the hair over it). The
-    // same with a bake in the mesh and `:density` 0: no bake is asked for, so the cast shadow.
+    // ADR-877, ADR-952. Seen from above: a strand along z through the middle, at the ground, and a
+    // tress of 64 strands 0.2 m up and 0.2 m toward the light, which comes down at 45°: the tress
+    // stands between the light and the strand, and not between the camera and the strand. The
+    // strand is lit whole when the tress casts no shadow and under half as bright when it casts
+    // one, whether its mesh carries no bake, none is asked for (`:density 0`), or it has one: every
+    // shadowed light reaches a strand through the hair's opacity maps, the bake is the sky's
+    // alone. (A mesh with no bake once read its stand-in tangent as a bake of one hair crossed, and
+    // the tress took nothing from the strand's light: womanblend's Amy, a rim light behind her
+    // lighting the hair at her nape through all the hair over it.) No sky, which would light the
+    // strand under the tress as well. 64 strands, for the maps draw an eighth of them eight times
+    // as wide (ADR-813), each stopping its own fibre's loss: the eight of them this once had were
+    // one hair crossed, a third of the light through it, `:shadow-keep` no longer a fibre's
     let side = 128u32;
     let strands = |count: usize, x: f32, height: f32, baked: bool| {
         let mut positions = Vec::new();
@@ -6196,7 +6199,7 @@ fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
                 first + 3,
                 first + 2,
             ]);
-            // (a bake that says nothing is crossed: at any `:density` above 0 it is fully lit)
+            // (a bake of a strand deep in the hair, the sky seen hardly at all: no light reads it)
             visibility.extend_from_slice(&[1.0e-3f32; 16]);
         }
         Arc::new(
@@ -6220,7 +6223,7 @@ fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
     };
     let strand = strands(1, 0.0, 0.0, false);
     let baked_strand = strands(1, 0.0, 0.0, true);
-    let tress = strands(8, 0.2, 0.2, false);
+    let tress = strands(64, 0.2, 0.2, false);
     let mut light = Light::directional([-1.0, -1.0, 0.0], [1.0, 1.0, 1.0]);
     light.shadow = Some(Shadow::default());
     let scene_with = |receiver: u32, density: f32, tress_casts: bool| {
@@ -6232,6 +6235,7 @@ fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
         ];
         scene.eye = [0.0, 10.0, 0.0];
         scene.lights = vec![light.clone()];
+        scene.ambient_sh = None;
         let fibre = |mesh: u32, color: [f32; 4], cast_shadow: bool| Draw {
             loose: None,
             mesh,
@@ -6250,7 +6254,6 @@ fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
                 color,
                 cast_shadow,
                 fibre_density: density,
-                fibre_shadow_keep: 0.95,
                 ..Material::default()
             },
         };
@@ -6296,6 +6299,7 @@ fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
         for (what, receiver, density) in [
             ("a strand with no bake", 1u32, 0.4f32),
             ("a strand whose bake is not asked for (:density 0)", 2, 0.0),
+            ("a strand with a bake", 2, 0.4),
         ] {
             let open = lit(receiver, density, false);
             let shaded = lit(receiver, density, true);
@@ -6305,17 +6309,6 @@ fn a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu() {
                     "{name}: {what} takes no cast shadow: lit {open}, under the tress {shaded}"
                 ));
             }
-        }
-        // a strand shaded by its bake keeps it in the cast shadow's place (ADR-813)
-        let open = lit(2, 0.4, false);
-        let shaded = lit(2, 0.4, true);
-        eprintln!(
-            "{name}: a strand shaded by its bake: lit {open}, with the tress casting {shaded}"
-        );
-        if (open - shaded).abs() > 2 {
-            failures.push(format!(
-                "{name}: a strand shaded by its bake changed with the cast shadow: {open} against {shaded}"
-            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
