@@ -2090,7 +2090,7 @@ fn a_light_without_a_shadow_map_still_has_its_contact_shadow() {
     assert!(MESH_SRC.contains("} else if (surface_kind() == 0u) {"));
     assert!(MESH_SRC.contains("} else if (surface_kind() != 4u && surface_kind() != 5u) {"));
     // (unless the surface asks for no marches, `:contact-shadows false`, ADR-878)
-    assert!(MESH_SRC.contains("            if (marches) {\n                contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);\n            }\n            seen = contact;"));
+    assert!(MESH_SRC.contains("            if (marches) {\n                contact = contact_shadow(light, world, arrival.to_light, surface_normal, view, turn);\n            }\n            seen = contact;"));
     assert!(MESH_SRC.contains("let marches = (draw.flags.y & 1048576u) == 0u;"));
 }
 
@@ -2268,6 +2268,22 @@ fn a_lights_size_softens_its_contact_shadow() {
     let covered = |height: f32, along: f32| (height / (along * spread)).clamp(0.0, 1.0);
     assert!((covered(0.002, 0.01) - 0.615).abs() < 0.01);
     assert_eq!(covered(0.005, 0.01), 1.0);
+}
+
+#[test]
+fn a_wide_lights_contact_shadow_is_marched_over_its_disc() {
+    // ADR-971: on an opaque surface a light seen wide (`light_spread` from a tenth) is marched by
+    // rays to places over its disc; a narrower one keeps ADR-818's one ray
+    assert!(MESH_SRC.contains("if (spread >= WIDE_LIGHT) {"));
+    assert!(MESH_SRC.contains("const WIDE_LIGHT: f32 = 0.1;"));
+    assert!(MESH_SRC.contains("const WIDE_RAYS: u32 = 4u;"));
+    assert!(MESH_SRC.contains("const WIDE_STEPS: u32 = 4u;"));
+    // every ray's steps lie between the others': sixteen distances, none twice, the last the reach
+    let mut shares: Vec<u32> = (0..4u32)
+        .flat_map(|ray| (0..4u32).map(move |step| step * 4 + ray + 1))
+        .collect();
+    shares.sort_unstable();
+    assert_eq!(shares, (1..=16).collect::<Vec<u32>>());
 }
 
 #[test]

@@ -5393,10 +5393,14 @@ const CASTER_THICKNESS: f32 = 0.008;
 const SKIN_CONTACT_THICKNESS: f32 = 0.012;
 // how far along its reflected direction a surface looks for what hides the room from it
 const REFLECTION_REACH: f32 = 0.04;
-fn contact_shadow(light: Light, world: vec3<f32>, to_light: vec3<f32>, surface_normal: vec3<f32>, to_eye: vec3<f32>) -> f32 {
+fn contact_shadow(light: Light, world: vec3<f32>, to_light: vec3<f32>, surface_normal: vec3<f32>, to_eye: vec3<f32>, turn: f32) -> f32 {
     let reach = scene.screen_shade.y;
     if (reach <= 0.0) {
         return 1.0;
+    }
+    let spread = light_spread(light, world);
+    if (spread >= WIDE_LIGHT) {
+        return wide_light_open(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, spread, CONTACT_THICKNESS, turn);
     }
     return screen_blocked_in(u32(scene.occlusion.z), world, to_light, reach, surface_normal, to_eye, light_spread(light, world), CONTACT_THICKNESS, 0.0);
 }
@@ -5602,6 +5606,61 @@ fn screen_blocked_in(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32,
         }
     }
     return 1.0 - shade;
+}
+
+// how wide a light is seen (`light_spread`) from which its contact shadow on an opaque surface is
+// marched by rays over its disc (ADR-971), not by one ray to its middle
+const WIDE_LIGHT: f32 = 0.1;
+const WIDE_RAYS: u32 = 4u;
+const WIDE_STEPS: u32 = 4u;
+// the share of a wide light that reaches `world` past what stands within `reach` (ADR-971): rays
+// to `WIDE_RAYS` places on its disc, `WIDE_STEPS` steps each, every ray's steps between the others'
+// (sixteen distances in all), the disc turned by the pixel's `turn` as the soft shadows' taps are.
+// One ray to the light's middle told a blocker's depth past the ray, not how far its edge lies
+// across the light: at a silhouette the shade went from none to all in a pixel, and a lip drew a
+// hard stepped line on the teeth behind it under a light two metres wide
+fn wide_light_open(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32, surface_normal: vec3<f32>, to_eye: vec3<f32>, spread: f32, thickness: f32, turn: f32) -> f32 {
+    if (at == 0u) {
+        return 1.0;
+    }
+    let view = scene.shadows[at - 1u];
+    let side = f32(view.info.y);
+    let own = view.view_proj * vec4<f32>(world, 1.0);
+    let row_scale = length(vec3<f32>(view.view_proj[0].x, view.view_proj[1].x, view.view_proj[2].x));
+    let pixel_world = 2.0 * max(own.w, 1e-4) / (side * max(row_scale, 1e-6));
+    let facing = clamp(abs(dot(surface_normal, to_eye)), 0.05, 1.0);
+    let gap = 0.001 + 2.0 * pixel_world * sqrt(1.0 - facing * facing) / facing;
+    let aside = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(to_light.x) > 0.7);
+    let across = normalize(cross(to_light, aside));
+    let along = cross(to_light, across);
+    var blocked = 0.0;
+    var rays = 0.0;
+    for (var ray = 0u; ray < WIDE_RAYS; ray = ray + 1u) {
+        let place = disc_tap_of(ray, WIDE_RAYS, turn) * spread;
+        let toward = normalize(to_light + across * place.x + along * place.y);
+        // (the part of the light below the surface's own horizon lights it not at all)
+        if (dot(toward, surface_normal) <= 0.0) {
+            continue;
+        }
+        rays = rays + 1.0;
+        var shade = 0.0;
+        for (var step = 0u; step < WIDE_STEPS; step = step + 1u) {
+            let share = (f32(step) + (f32(ray) + 1.0) / f32(WIDE_RAYS)) / f32(WIDE_STEPS);
+            let clip = view.view_proj * vec4<f32>(world + toward * reach * share, 1.0);
+            if (clip.w <= 1e-6) {
+                continue;
+            }
+            let unit = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            if (any(unit < vec2<f32>(0.0)) || any(unit >= vec2<f32>(1.0))) {
+                continue;
+            }
+            let stored = camera_distance(view.view_proj, map_load(view.map, vec2<i32>(unit * side)));
+            let ahead = camera_distance(view.view_proj, clip.z / clip.w) - stored;
+            shade = max(shade, smoothstep(gap, gap + 0.002, ahead) * (1.0 - smoothstep(0.5 * thickness, thickness, ahead)));
+        }
+        blocked = blocked + shade;
+    }
+    return 1.0 - blocked / max(rays, 1.0);
 }
 
 // ADR-897 (`:ssr`): how deep a surface in the camera's depth view is taken to be behind its front
@@ -6652,7 +6711,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 // shadows this sharp: on her neck and collarbones they drew hard dark lines)
                 if (surface_kind() != 0u) {
                     if (marches) {
-                        contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
+                        contact = contact_shadow(light, world, arrival.to_light, surface_normal, view, turn);
                     }
                 } else if (marched_on_skin) {
                     contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);
@@ -6683,7 +6742,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             // way (ADR-818, amended 2026-11-27): her fill, unshadowed, lit the side teeth behind
             // her lips and cheeks with a third of all their light, the most of any source
             if (marches) {
-                contact = contact_shadow(light, world, arrival.to_light, surface_normal, view);
+                contact = contact_shadow(light, world, arrival.to_light, surface_normal, view, turn);
             }
             seen = contact;
             // … and at what its surface's occlusion map says stands round it, where the
