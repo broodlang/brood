@@ -1591,6 +1591,34 @@ fn loose_world(input: VertexIn, position: vec3<f32>, world: vec3<f32>) -> vec3<f
 
 // pass A: each pressed vertex posed (into the scene's posed buffer) and each contact's deepest
 // press into it kept (a positive float's bits order as the float does)
+// a key's move in two floats: x and y as two 12-bit steps of `KEY_MOVE_MOST` / 2048 either way (a
+// whole number an f32 holds exactly), z as it is
+const KEY_MOVE_MOST: f32 = 0.05;
+fn key_move_packed(offset: vec3<f32>) -> vec2<f32> {
+    let steps = clamp(round(offset.xy / KEY_MOVE_MOST * 2047.0) + 2048.0, vec2<f32>(1.0), vec2<f32>(4095.0));
+    return vec2<f32>(steps.x * 4096.0 + steps.y, offset.z);
+}
+
+fn key_move_read(packed: vec2<f32>) -> vec3<f32> {
+    let high = floor(packed.x / 4096.0);
+    let steps = vec2<f32>(high, packed.x - high * 4096.0);
+    return vec3<f32>((steps - 2048.0) / 2047.0 * KEY_MOVE_MOST, packed.y);
+}
+
+// how far a vertex's skin is held to its bones' own motion (0 … 1): what Delta Mush leaves alone
+// (`:mush-joints`, ADR-951: a face, hands, feet, whose shapes are their own keys'); 0 for a mesh
+// not mushed
+fn skin_held(vertex: u32) -> f32 {
+    if (mush_points() == 0u || ring_start() == RING_NONE) {
+        return 0.0;
+    }
+    let table_slot = ring_start() + vertex;
+    if (mush_parents(table_slot).x == RING_NONE) {
+        return 0.0;
+    }
+    return 1.0 - clamp(mush_strength(table_slot), 0.0, 1.0);
+}
+
 @compute @workgroup_size(64)
 fn cs_contact_depth(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= draw.deform.w) {
@@ -1614,8 +1642,12 @@ fn cs_contact_depth(@builtin(global_invocation_id) id: vec3<u32>) {
     posed_out[at + 2u] = vec4<f32>(tangent, input.tangent.w);
     // (and its place and normal as skinned, kept: what the contact passes then move it by is the
     // displacement a garment carried by this skin adds, ADR-846)
-    posed_out[at + 3u] = vec4<f32>(world, 1.0);
-    posed_out[at + 4u] = vec4<f32>(normal, 0.0);
+    // (how far its keys moved it, in the world, beside them: what the relax takes out again to see
+    // what its bones alone squeeze, `ring_keyed`; only as far as its skin is held to its bones' own
+    // motion, `:mush-joints` 0: a body's correctives are made against the relax and keep it)
+    let keyed = key_move_packed((posed.matrix * vec4<f32>(posed.position - input.position, 0.0)).xyz * skin_held(id.x));
+    posed_out[at + 3u] = vec4<f32>(world, keyed.x);
+    posed_out[at + 4u] = vec4<f32>(normal, keyed.y);
     // bone, or the limb that presses (softness 0), neither pressed nor sizing a ring
     if (contact_softness(id.x) <= 0.0) {
         return;
@@ -2204,6 +2236,12 @@ fn ring_carried(point: u32) -> vec3<f32> {
     return safe_normalize(posed_out[ring_rep(point) * POSED_STRIDE + 1u].xyz);
 }
 
+// how far a point's keys moved it this frame (`cs_contact_depth`)
+fn ring_keyed(point: u32) -> vec3<f32> {
+    let at = ring_rep(point) * POSED_STRIDE;
+    return key_move_read(vec2<f32>(posed_out[at + 3u].w, posed_out[at + 4u].w));
+}
+
 // each point as posed, into the work and its first half
 @compute @workgroup_size(64)
 fn cs_relax_gather(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -2218,7 +2256,10 @@ fn cs_relax_gather(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // each point's squeeze: its most squeezed ring edge, posed against that edge at rest (skin squeezed
 // one way is often stretched the other, so a mean stays near whole where it buckles), as a mask
-// rising from nothing at `SQUEEZE_FROM` to whole at `SQUEEZE_WHOLE`
+// rising from nothing at `SQUEEZE_FROM` to whole at `SQUEEZE_WHOLE`. The lesser of two: as posed,
+// and as its bones alone pose it, its keys' moves taken out. A key that squeezes is a shape made on
+// purpose (a shut lid), not skinning's buckle, and stays whole where skin is held to its bones'
+// own motion (`skin_held`); elsewhere the two are one
 @compute @workgroup_size(64)
 fn cs_relax_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let count = ring_point_count();
@@ -2233,14 +2274,19 @@ fn cs_relax_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let here = ring_work(id.x);
     let home = ring_rest_place(id.x);
+    let keyed = ring_keyed(id.x);
     var squeeze = 1.0;
+    var bones_squeeze = 1.0;
     for (var slot = start; slot < end; slot = slot + 1u) {
         let other = ring_neighbour(slot);
         let at_rest = length(ring_rest_place(other) - home);
         if (at_rest > 1e-6) {
-            squeeze = min(squeeze, length(ring_work(other).xyz - here.xyz) / at_rest);
+            let edge = ring_work(other).xyz - here.xyz;
+            squeeze = min(squeeze, length(edge) / at_rest);
+            bones_squeeze = min(bones_squeeze, length(edge - ring_keyed(other) + keyed) / at_rest);
         }
     }
+    squeeze = max(squeeze, bones_squeeze);
     ring_set_work(id.x, vec4<f32>(here.xyz, 1.0 - smoothstep(SQUEEZE_WHOLE, SQUEEZE_FROM, squeeze)));
 }
 
