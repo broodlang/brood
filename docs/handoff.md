@@ -153,10 +153,11 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    The secret is in (2026-12-15: a fine-grained token, broodlang/b3d only, Contents: read-only —
    without Contents the checkout answers 403 "Write access to repository not granted"). The
    smoke now puts this tree's `nest` first on PATH, as bedit's does: one b3d test starts a child
-   `nest run` by name, which found no `nest` on the runner. **It fails at the pin until b3d
-   moves:** b3d `686b717c`'s
-   `nest check` warns once (`b3d-walk.blsp:448`, `ahead` shadows a local — ADR-956's lint), a
-   b3d fix, then `B3D_REF` to that commit (`make smoke-b3d` first). The GPU painter is tested on no machine but the owner's (CI has no adapter, and
+   `nest run` by name, which found no `nest` on the runner. The pin moved to b3d
+   `2be4877` the same day: `686b717c` failed `nest check` (a local shadowing `ahead`, ADR-956's
+   lint). To move it again, `make smoke-b3d` on the new commit first, and read its exit status:
+   `nest test` also fails on a documented example that does not hold, with every test passing.
+   The GPU painter is tested on no machine but the owner's (CI has no adapter, and
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
    shared session shows no scenes. A viewer without the GPU painter says so up front: `:scene` is in
    its attach identity's `:can` only when it draws scenes, and a session sends it none, drawing a
