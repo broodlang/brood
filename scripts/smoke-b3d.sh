@@ -67,6 +67,11 @@ if [ -z "${NEST:-}" ] || [ ! -x "$NEST" ]; then
 fi
 # (absolute: each step runs inside b3d)
 NEST="$(cd "$(dirname "$NEST")" && pwd)/$(basename "$NEST")"
+# …and first on PATH, for a b3d test that starts a child `nest run` by name: without it the
+# child is whatever `nest` is installed (none on a CI runner, so the test failed there; an
+# older build on a desktop, so it passed against the wrong binary).
+PATH="$(dirname "$NEST"):$PATH"
+export PATH
 
 nest_version=$("$NEST" --version 2>/dev/null || echo "?")
 tree_sha=$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo "?")
