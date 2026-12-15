@@ -127,6 +127,34 @@
   (test "lookup includes a :type signature string"
     (is (string? (get (mcp/lookup-tool {:name "count"}) :type)))))
 
+;; What an agent is told about the catalogue, held to the catalogue.
+(defn- mcpt-tool-names () (map (mcp/tools) (fn (entry) (get entry :name))))
+
+(describe "mcp catalogue"
+  ;; A key JSON Schema does not know is ignored by every client, so it says nothing:
+  ;; `macroexpand`'s `:mode` carried `:seq` for `:enum` from a rename wave (ADR-234) on.
+  (test "every schema uses only JSON Schema's own keys, and requires only what it declares"
+    (doseq (entry (mcp/tools))
+      (let (schema (get entry :schema)
+            parameters (get schema :properties))
+        (is (every? (keys schema) (fn (key) (contains? #{:type :properties :required} key))))
+        (is (every? (vals parameters)
+              (fn (parameter)
+                (every? (keys parameter)
+                  (fn (key) (contains? #{:type :description :enum} key))))))
+        (is (every? (or (get schema :required) [])
+              (fn (name) (contains? parameters (keyword name))))))))
+  (test "macroexpand offers its two modes as an enum"
+    (let (entry (seq/find (mcp/tools) (fn (tool) (= (get tool :name) "macroexpand"))))
+      (assert= ["1" "all"] (map/get-in entry [:schema :properties :mode :enum]))))
+  (test "the MCP page, the orientation prompt and the skill name every tool"
+    (doseq (document ["docs/mcp.md" "docs/prompts/brood-task.md" "docs/writing-brood-skill.md"])
+      (let (text (file/slurp document))
+        (assert= []
+          (into []
+            (seq/reject (mcpt-tool-names)
+              (fn (name) (includes? text (str "`" name "`"))))))))))
+
 ;; ---- the server: JSON-RPC dispatch (`handle`/`respond`), driven in-image ----------
 ;;
 ;; The transport (stdin/stdout framing) is exercised end to end against the binary by

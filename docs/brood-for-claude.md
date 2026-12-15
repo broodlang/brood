@@ -1159,8 +1159,8 @@ deep` error — both are
 *your* code. A Rust **panic** (a use-after-GC tripwire, a heap index, a runtime
 invariant) is the runtime's: it is appended to **`.brood_crash_dump`** in the working
 directory (read the **last** `=== brood crash dump ===` block; at 16 MiB it rotates to
-`.brood_crash_dump.old`). A `SIGSEGV` leaves no dump. (Inside the Brood repo, the
-`brood-debug` skill is the full playbook.)
+`.brood_crash_dump.old`). A `SIGSEGV` leaves no dump. The `brood-debug` skill is the full
+playbook.
 
 A runtime crash is a bug to report, not to work around:
 
@@ -1414,7 +1414,7 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   — unconstrained, and the result stays INFERRED, so typing one parameter costs nothing.
   Not on a multi-clause `fn`, inside a destructuring pattern, or on a `let` binding (each is
   an error) — use `(sig …)` there.
-- **Docstring examples**: an indented `    (f 1)   ;=> 2` line is EXECUTED by the reflect/doc tests and
+- **Docstring examples**: an indented `    (f 1)   ;=> 2` line is EXECUTED by `nest doctest` and
   must equal the result after the marker; for a function whose result depends on the world (files,
   clock, network, pids, the image) write `    (file/slurp "a.txt")   ;~> "…text…"` — read and
   callee-checked, never run. Examples run at the top level, so write the **full namespace**

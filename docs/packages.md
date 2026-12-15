@@ -50,8 +50,8 @@
 > are folded into the relevant sections below and summarised in ADR-037's
 > *Implementation refinements*.
 
-Brood's module system (ADR-019) already resolves `(require 'foo)` through
-`*load-path*`, with embedded std modules baked into the binary. Packages
+Brood's module system (ADR-019) already resolves a module named by `(:use foo)` or `foo/name`
+through `*load-path*`, with embedded std modules baked into the binary. Packages
 fill the missing piece: **where does the source for `foo` come from when
 it isn't yours and it isn't stdlib?**
 
@@ -111,7 +111,7 @@ my-editor/
       ...
 ```
 
-Inside any project source, `(require 'parser)` resolves through
+Inside any project source, `(:use parser)` resolves through
 `*load-path*` exactly as today — the only change is that `_deps/*/src/`
 have been added to it.
 
@@ -413,9 +413,9 @@ live (the intended local-dev workflow — see [Hot reload + dev
 workflow](#hot-reload--dev-workflow)). The dep is still tree-hashed into the
 lock file for change detection.
 
-The existing `(require 'foo)` machinery resolves through the extended
+The existing module loader resolves `(:use foo)` through the extended
 path. No special "package require" surface — packages are just modules on
-the load path. (This is the same reason an internal `(require 'main)`
+the load path. (This is the same reason an internal `(:use main)`
 works: `src/` was already on the path.)
 
 ## Subcommand surface

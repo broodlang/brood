@@ -1,7 +1,7 @@
 # Testing in Brood
 
 Brood ships a small test framework written **in Brood itself** (`std/tool/test.blsp`),
-loaded with `(require 'test)`: `describe`
+imported with `(:use test)`: `describe`
 groups, `test` cases, and a runner that runs everything **in parallel by
 default** across the process model, with opt-in serialisation for tests that
 share state.
@@ -22,7 +22,7 @@ so it works from anywhere inside a project.
 ## Writing tests
 
 ```lisp
-(defmodule arithmetic-test (:use test))     ; `:use`, not a bare `require` — see below
+(defmodule arithmetic-test (:use test))     ; imports the macros — see below
 
 (describe "arithmetic"
   (test "addition"   (assert= (+ 1 2 3) 6))
@@ -33,11 +33,9 @@ so it works from anywhere inside a project.
   (test "div-by-zero"     (assert-error (/ 1 0))))
 ```
 
-**Open the file with `(:use test)`, not a bare `(require 'test)`.** Post-ADR-065 a
-bare `require` only *loads* a module — it imports nothing — so `describe`/`test`/
-`assert=` would stay qualified (`test/describe`, …). `(:use test)` in the
-`defmodule` header both loads and imports, which is what makes the macros read
-bare. Add a `(:use …)` per module under test too:
+**Open the file with `(:use test)`.** A qualified name loads its module by itself
+(`test/describe` works with no header clause), but only `(:use test)` in the
+`defmodule` header imports the names, which is what makes the macros read bare. Add a `(:use …)` per module under test too:
 
 ```lisp fragment
 (defmodule parser-test (:use test) (:use parser))

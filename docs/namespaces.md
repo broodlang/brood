@@ -23,10 +23,9 @@
 > flat names + detect-and-reject at dependency-resolution time. **Implemented
 > 2026-08-02 (ADR-070):** namespaces are now **package-rooted** — a dependency's modules
 > load under a `pkg/…` prefix — so cross-dependency collisions are structurally impossible
-> and detect-and-reject narrowed to a within-project check. **Ambient names** — the ones that stay bare/root,
-> never namespaced — are those *declared* with `defdyn` (ADR-151, superseding the
-> original earmuff-spelling rule), which keeps `defdyn` knobs reachable unqualified
-> from any ns. Prelude registries (`*load-path*`, `*features*`, `*module-docs*`) are
+> and detect-and-reject narrowed to a within-project check. **Dynamic variables** are named like any other definition: `defdyn` in a module
+> declares `mod/*x*`, and `/*x*` a root one (ADR-722, superseding ADR-151's rule that a
+> `defdyn` name was always root). Prelude registries (`*load-path*`, `*features*`, `*module-docs*`) are
 > plain root globals with root setters (`reflect/set-load-path`, `%record-module-doc!`).
 >
 > **Fully complete.** The former cosmetic remainders all landed:
@@ -178,7 +177,7 @@ one thing it deliberately can't do is *hard* sealing — which §2 says we don't
 - A bare symbol resolves in order: **(1)** local lexical binding (unchanged —
   resolution only touches *free* references; the resolver tracks `let`/
   `letrec`/`fn` binders and over-approximates `%match` pattern binders), **(2)** an
-  **ambient** name (declared with `defdyn`, ADR-151), **(3) own-namespace** —
+  root dynamic variable (declared by root code, or as `/*x*`; ADR-722), **(3) own-namespace** —
   ns-qualified (`observe` → `observer/observe`) if such a global **already exists**
   *or* the name was **pre-scanned** as a def head this file will create (the
   forward-ref pre-scan) — **the own namespace resolves *before* imports, so a
@@ -317,7 +316,7 @@ now descends quasiquote templates (`resolve_list` skips only `quote`, not
 as `` `(a/helper ~x) ``; the expansion is already correct and the use-site pass only
 handles names the author wrote bare. The escape is `` `(quote foo) `` / a plain
 `'foo` for a bare data symbol; `~expr` (unquote) is ordinary code and resolves
-normally; a **declared-ambient** (`defdyn`) name stays bare. Root/prelude names
+normally; a **root** dynamic variable's name stays bare. Root/prelude names
 referenced from a template stay reachable unqualified (resolution falls through to
 root). This was implemented in the same big-bang pass as the migration — without it,
 namespaced macros like `test/describe` emitting bare helper calls broke in consumer
@@ -467,11 +466,11 @@ the lock file stays computable. Auto-require collapses `require`+`use` for code 
   (`std/tool/test.blsp`), `cond`, `when`, … — stay root. Which std *macros* earn a
   root home vs. a prefix is a per-name call.
 - **`defmodule` *is* the namespace form** (inc-3 dropped `ns`). It takes name +
-  optional docstring and understands exactly six header clauses — `(:use …)` (with
+  optional docstring and understands exactly five header clauses — `(:use …)` (with
   `:only`/`:exclude`), `(:use-internals …)`, `(:alias … :as …)`, `(:load …)`
   and `(:check-allow …)` — anything else is a hard error. (The migration-era `:export` clause was never built;
-  visibility is def-site privacy, `defn-`/`def-`, ADR-146.) `provide`/`require`/
-  `*load-path*`/`*features*` are the loader underneath — not replaced.
+  visibility is def-site privacy, `defn-`/`def-`, ADR-146.) `*load-path*` and `*features*`
+  are the loader's state underneath; there is no `require` form.
 - **std modules** get namespaced gradually; **package/user code** is namespaced
   from birth. Greenfield (CLAUDE.md): rename call sites freely, no compat shims.
 - **Side benefit:** the doc tool's "can't tell which module a def belongs to" gap
@@ -506,7 +505,7 @@ the lock file stays computable. Auto-require collapses `require`+`use` for code 
      macro call); circular `:use` (project↔package) broken via lazy `package/…`.
 4. ✅ **Hygiene — α (§7)** — auto-qualifying quasiquote shipped in the big-bang
    (resolver descends quasiquote, qualifies free template refs to the defining ns,
-   declared-ambient names stay bare). Coordinates cleanly with the ADR-064 quasiquote-to-Brood
+   root dynamic variables stay bare). Coordinates cleanly with the ADR-064 quasiquote-to-Brood
    refactor (resolution is a separate pass over the expanded tree).
 5. ✅ **LSP ns-awareness (§6, 2026-05-30)** — the shared resolution seam
    (`macros::resolve_reference` + `introspect::resolve_in_source`/`file_imports`,

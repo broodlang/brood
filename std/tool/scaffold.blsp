@@ -556,11 +556,8 @@ it, after the name> :temporary <a directory to remove afterwards, or nil>}`."
 
 (defn- template-manifest (root source)
   "The manifest of the package at `root`, as a plist read as DATA — nothing in it evaluated."
-  (let (path (path/join root "project.blsp")
-        form (and (file/exists? path) (reflect/read-first (file/slurp path))))
-    (if (and (pair? form) (= (first form) 'project))
-      (rest form)
-      (error "new: " source " is not a Brood package (no project.blsp with a (project …) form)"))))
+  (or (project/read-manifest (path/join root "project.blsp"))
+    (error "new: " source " is not a Brood package (no project.blsp with a (project …) form)")))
 
 (defn- template-choose (templates wanted source)
   "`[name row]` for the template `wanted` names among `templates` — or, with none named, the
@@ -621,7 +618,7 @@ only one, else the one called \"default\"."
 ;; hello and calls into it) + a paired test file for each, so `cd foobar && nest
 ;; test` *and* `nest run` both pass immediately. Also drops CLAUDE.md +
 ;; docs/brood-for-claude.md (the baked-in language guide) + a
-;; .claude/skills/writing-brood skill, so the project is self-contained for
+;; the .claude/skills/ skills, so the project is self-contained for
 ;; AI-assisted editing. Errors on a bad name; an existing folder is reused (its
 ;; scaffold files overwritten), not rejected.
 (defdyn scaffold/*templates* ["default" "tui-loop" "gen" "editor" "gui"])
@@ -662,6 +659,19 @@ only one, else the one called \"default\"."
         (file/mkdir (path/dirname path))
         (file/spit path content)
         path))))
+
+;; The documents an AI assistant reads in a project, as `[path document]` — the language
+;; guide and the skills, each baked into the binary (`%builtin-doc`). The ONE list: `nest
+;; new` writes it and `nest update-tooling` rewrites it.
+(def- assistant-documents
+  [["docs/brood-for-claude.md" 'brood-for-claude]
+    [".claude/skills/writing-brood/SKILL.md" 'writing-brood-skill]
+    [".claude/skills/brood-debug/SKILL.md" 'brood-debug-skill]])
+
+(defn- write-assistant-documents (root)
+  "Write every assistant document under project directory `root`; the written paths."
+  (scaffold-write-files root
+    (map assistant-documents (fn ([path document]) [path (%builtin-doc document)]))))
 
 ;; Run every generated `.blsp` through the formatter.
 ;;
@@ -717,21 +727,16 @@ only one, else the one called \"default\"."
                      :files (project-template-files tmpl actual-name)
                      :next []})
           src-dir (path/join nm "src")
-          tests-dir (path/join nm "tests")
-          docs-dir (path/join nm "docs")
-          skill-dir (path/join nm ".claude/skills/writing-brood"))
+          tests-dir (path/join nm "tests"))
       (file/mkdir src-dir)
       (file/mkdir tests-dir)
-      (file/mkdir docs-dir)
-      (file/mkdir skill-dir)
       (file/spit (path/join nm "project.blsp") (project-manifest-template actual-name))
       (file/spit (path/join nm ".gitignore") (project-gitignore-template))
       (file/spit (path/join nm ".gitattributes") (project-gitattributes-template))
       (file/spit (path/join nm "CLAUDE.md") (project-claude-md-template actual-name))
       (agent-config-files nm)
-      (file/spit (path/join docs-dir "brood-for-claude.md") (%builtin-doc 'brood-for-claude))
-      (file/spit (path/join skill-dir "SKILL.md") (%builtin-doc 'writing-brood-skill))
       (let (manifest (str nm "/project.blsp")
+            documents (write-assistant-documents nm)
             ;; a template's own manifest is printed on the summary's fixed manifest line
             code-files (seq/reject (scaffold-write-files nm (:files starter))
                          (fn (path) (= path manifest)))
@@ -750,9 +755,7 @@ only one, else the one called \"default\"."
         (io/puts (str "  " nm "/CLAUDE.md"))
         (io/puts (str "  " nm "/.mcp.json"))
         (io/puts (str "  " nm "/.claude/settings.json"))
-        (io/puts (str "  " nm "/docs/brood-for-claude.md"))
-        (io/puts (str "  " nm "/.claude/skills/writing-brood/SKILL.md"))
-        (doseq (f code-files) (io/puts (str "  " f))))
+        (doseq (path (append documents code-files)) (io/puts (str "  " path))))
       (when project/*config-git-init*
         (if (= 0 (os/run-process "git" (list "init" "-q" nm)))
           (io/puts "  initialized a git repository")
@@ -761,29 +764,22 @@ only one, else the one called \"default\"."
       nm)))
 
 ;; `nest update-tooling` — rewrite the AI-assistant files `nest new` drops into a
-;; project (the language reference + the writing-brood skill) from THIS `brood`
-;; binary, and merge the agent configuration (the `brood` MCP server in `.mcp.json`, the
+;; project (`assistant-documents`) from THIS `brood` binary, and merge the agent configuration (the `brood` MCP server in `.mcp.json`, the
 ;; syntax hook in `.claude/settings.json`) into what the project has. The documents are
 ;; baked in via `%builtin-doc`, so they drift as the language evolves; this re-syncs them
 ;; to the installed version. Everything else the project owns (its code, manifest,
 ;; CLAUDE.md, its other servers and settings) is left alone.
 (defn update-tooling ()
-  "Rewrite this project's AI-assistant tooling — `docs/brood-for-claude.md` and the `.claude/skills/writing-brood` skill — from THIS `brood` binary, so the shipped language reference matches the installed language, and merge the `brood` MCP server into `.mcp.json` and the `nest check-syntax` hook into `.claude/settings.json` (other servers and settings kept; a second run changes nothing). Run it after upgrading Brood. Backs `nest update-tooling`.
+  "Rewrite this project's AI-assistant tooling — `docs/brood-for-claude.md` and the `writing-brood` and `brood-debug` skills under `.claude/skills/` — from THIS `brood` binary, so the shipped language reference matches the installed language, and merge the `brood` MCP server into `.mcp.json` and the `nest check-syntax` hook into `.claude/settings.json` (other servers and settings kept; a second run changes nothing). Run it after upgrading Brood. Backs `nest update-tooling`.
 
-    (scaffold/update-tooling)   ;~> the two documents rewritten, the two configs merged, every path printed"
+    (scaffold/update-tooling)   ;~> the documents rewritten, the two configs merged, every path printed"
   ;; `nest update-tooling` runs `require-project` first, so the CLI never reaches here
   ;; without a project — but guard directly too, so a bare `(scaffold/update-tooling)`
   ;; at the REPL errors clearly instead of writing into the cwd.
   (let (root (require-root "update-tooling")
-        docs-dir (path/join root "docs")
-        skill-dir (path/join root ".claude/skills/writing-brood"))
-    (file/mkdir docs-dir)
-    (file/mkdir skill-dir)
-    (file/spit (path/join docs-dir "brood-for-claude.md") (%builtin-doc 'brood-for-claude))
-    (file/spit (path/join skill-dir "SKILL.md") (%builtin-doc 'writing-brood-skill))
+        documents (write-assistant-documents root))
     (io/puts "Refreshed AI tooling from this brood build:")
-    (io/puts (str "  " (path/join docs-dir "brood-for-claude.md")))
-    (io/puts (str "  " (path/join skill-dir "SKILL.md")))
+    (doseq (path documents) (io/puts (str "  " path)))
     (doseq (written (agent-config-files root))
       (let ([path status] written)
         (io/puts (str "  " path " (" (->string status) ")"))))))

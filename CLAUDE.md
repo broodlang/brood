@@ -19,7 +19,7 @@ Emacs' `lisp-mode`). Any `.blsp` file, or a reference to "blsp", means **Brood-l
 source**, as distinct from the Rust kernel under `crates/`.
 
 **When writing Brood code, load the `writing-brood` skill first**
-(`docs/writing-brood-skill.md`, ~160 lines): the traps and idioms that differ from other
+(`docs/writing-brood-skill.md`, ~210 lines): the traps and idioms that differ from other
 Lisps. `docs/brood-for-claude.md` is the full reference behind it. `nest new` drops both into
 every scaffolded project (they are baked into the binary via `%builtin-doc`).
 
@@ -137,7 +137,7 @@ std/                     the standard library in Brood (ADR-085): prelude/ (13 b
                          `http/get`, `test/run` — never a double slash). `editor/*` is the one
                          exception and keeps its prefix. `bit`, `decimal` and `proc` also
                          namespace KERNEL primitives (ADR-251).
-docs/                    architecture, language, roadmap, decisions, devlog, known-issues,
+docs/                    architecture, language, decisions, devlog, known-issues,
                          handoff.md (current state — read first when resuming work)
 ```
 

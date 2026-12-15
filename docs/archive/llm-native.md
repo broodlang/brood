@@ -70,7 +70,7 @@ all support similar formats — the work to ship one ports.
 
 ## 3. The "incarnations" file
 
-A single `docs/incarnations.md` that every LLM appends to after a serious
+A single `docs/archive/incarnations.md` that every LLM appends to after a serious
 session — what surprised them, what bit them, what worked. My
 [claude-demo-findings.md](claude-demo-findings.md) would be the first
 entry.
@@ -440,7 +440,7 @@ LLMs. Brood gets the rare chance to bake them in from the start.
 | **1** | MCP server: `lookup`, `expand`, `eval`, `where-is` (via `lookup`), `check` | ✅ shipped (ADR-036, `docs/mcp.md`) |
 | **1** | MCP server: `find-pattern`, `error` (explain a code) | ✅ shipped (`std/tool/explain.blsp`) |
 | **2** | Claude skill / plugin | partial — the `brood-task` MCP prompt (`docs/prompts/brood-task.md`) is the system-prompt fragment; the full skill bundle is TBD |
-| **3** | Incarnations file | ✅ `docs/incarnations.md` (with `claude-demo-findings.md` as the first entry); exposed via `brood://docs/incarnations` |
+| **3** | Incarnations file | ✅ `docs/archive/incarnations.md` (with `claude-demo-findings.md` as the first entry); exposed via `brood://docs/incarnations` |
 | **4** | Structured error values with stable codes | ✅ shipped (`docs/error-codes.md`) — `LispError` carries `code` + `kind`; `catch` rebinds kernel errors to `{:kind :code :message :file :line :col :hint}` maps; MCP `error.data` projects the same shape; the code table is in `docs/error-codes.md` |
 | **5** | Macroexpand visible: MCP tool, LSP hover, CLI-error expansion context, docstring `:expands-to` | partial — MCP `macroexpand` tool shipped; the rest TBD |
 | **6** | `brood --watch` as LLM's REPL | partial — `nest run --watch <path>` (`std/tool/reload.blsp`), and `nest test --formatter json` for a structured run; structured JSON-lines output from a watch TBD |

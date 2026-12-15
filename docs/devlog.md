@@ -5000,3 +5000,49 @@ its luminance: dim blue read a fifth too bright. Read whole (`shown_light`), the
 1.51, 1.54 of the traced light from the front and 0.92, 0.92, 0.85 from behind; its bound is 1.7, from
 1.85. **Open:** the front's even half too much, which the old reading hid as blue's alone. Run on the
 Intel TGL GPU only.
+
+### 2026-12-15 — the tools around the language: one pass over code, docs, skills and the MCP server
+
+No language or runtime change. An audit of `std/tool`, the scripts, the LSP and the live docs; each
+finding was confirmed in the source before its fix.
+
+**Tools that did the wrong thing.** `nest rename` took a directory holding a `.gitignore` for a
+nested checkout and skipped it (`stress/`). `nest publish` listed a tracked file deleted from the
+work tree, and a non-ASCII name as git quotes it. `nest test FILE --cover-lines` measured only what
+ran. `nest run --watch` reported a deleted file on every poll and watched a returned one twice.
+`update-brood` did not see a release as newer than its own pre-release. A second project set up in
+one image kept the first's `:main`, `:format-paths` and `:doc-paths`. `--fix-sigs` and a `[[name]]`
+cross-reference split a nested module's name at its first slash. The structural edits did not know
+`#{…}`. The debugger ignored a breakpoint changed after launch. A remote observer took a late answer
+for the next question's (the replies carry the request's token now, so both ends need this build).
+`nest complete` offered a nested module by its file's name alone. `evsrv` left one sink set after a
+test run, and could answer a stopped run's id twice.
+
+**MCP and skills.** `macroexpand`'s `:mode` schema said `:seq` where JSON Schema says `enum`, a
+rename wave's damage; a test now holds every tool's schema to JSON Schema's keys, and the docs to
+naming every tool. The error catalogue had wrong fixes (sets, `node/start`) and four missing codes;
+its examples are read, and run where they state a value. `nest new` and `nest update-tooling`
+install the `brood-debug` skill, which shipped pages pointed at and nothing installed.
+
+**LSP.** `def-`, `defn-` and `defdyn` are in the outline and workspace symbols. The unbound-name
+quick-fix read the name out of a message with a hint wrongly.
+
+**Scripts.** `check-imaged` and `check-corpora` read a crashed or refused check as clean; `doctor`
+and `fuzz/stress.sh` lost their failure counts; `ab-pin` built its baseline in `/tmp` and with the old
+commit's flags.
+
+**Merged.** One manifest reader (`project/read-manifest`, `project/manifest-options`) for eleven
+copies, `project/source-module`, `seq/list-chunks`, `vcs/git-tracked-files`, `file/spit-atomic` for
+two hand-written ones. `docs/` no longer teaches `require` or ADR-151's root `defdyn`; three finished
+design notes moved to `docs/archive/`.
+
+**Split.** `project-fix` holds the rewriters `project-check` carried (ADR-972).
+
+**Deleted.** Four one-off scripts nothing ran (`stale-names.sh`, `stdlib-audit.blsp`,
+`redundant-sigs.blsp`, `release-ecosystem.blsp`) and two `package` functions only tests called.
+
+**`./configure --without-jit` and `--without-stdimage` reach `nest` and `brood-lsp`.** Both crates
+took every default feature of `brood`, so the flags changed `brood` alone. They name their features
+now, the two as defaults of their own; `wasm` stays fixed in, since `nest run` and `nest test` run
+the project's code and a package may ship a `.wasm`. Guard: `scripts/ci/check-optional-features.sh`,
+in CI.

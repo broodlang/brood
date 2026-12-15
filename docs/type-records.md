@@ -82,10 +82,10 @@ inference*, below, does read `{…}` directly — but that's inferring a type
                      (or (nil? (get v k))
                          (type-matches? (second ftype) (get v k)))
                      (type-matches? ftype (get v k)))))
-               (partition 2 (rest t))))
+               (seq/partition (rest t) 2)))
 ```
 
-`partition` (already in `prelude.blsp`) turns the flat field list `(:name
+`seq/partition` turns the flat field list `(:name
 string :age (optional int))` into `((:name string) (:age (optional int)))`
 pairs. **No separate presence check is needed for required fields**: `(get v
 k)` on a missing key returns `nil`, and `type-matches?` on the bare field type

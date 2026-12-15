@@ -8,7 +8,7 @@
 > `defbehaviour` (ADR-761): a module contract is an ability over a value the module
 > defines, so `defability` is the one contract mechanism. Where this note describes
 > behaviours below, it records the design as it stood, not the language now. The
-> reference documentation is [language.md §Polymorphism](language.md); the rest of this
+> reference documentation is [language.md §Polymorphism](../language.md); the rest of this
 > note is the design record — the problem, measurements, the language survey, and the
 > space that was explored to get here.
 >
@@ -65,7 +65,7 @@
 >
 > **Still open:** **monomorphization** (codegen — the *runtime* win, deferred to last;
 > Tier 1 is always on, ADR-182/294/398; Tier 2 found no workload with a site, see
-> [ability-monomorphization.md](ability-monomorphization.md)). **Return-type
+> [ability-monomorphization.md](../ability-monomorphization.md)). **Return-type
 > dispatch is declined** (ADR-361, 2026-09-17): it can only be implemented as a
 > checker-driven rewrite, which the advisory rule forbids; generic code names its target
 > as a value.
@@ -89,7 +89,7 @@ declared).
 ## Where Brood was when this note was written (measured, not assumed)
 
 > Historical — this is the *starting* state the analysis below reasons from. For what
-> shipped, see the status block above and [language.md §Polymorphism](language.md).
+> shipped, see the status block above and [language.md §Polymorphism](../language.md).
 
 - **Protocols** (`std/protocol.blsp`, ADR-158): `defprotocol` / `defimpl`, open
   generic functions dispatching on `(type-of first-arg)`. Two registries —

@@ -45,6 +45,18 @@ map, pid, ref). Closures, tables, bytes etc. can't be JSON-ified and surface as 
 carries the position and trace whatever was thrown."
   (%try-described thunk (fn (caught error) (on-error (error-shape caught error)))))
 
+;; The two soft-failure results: a query answers `{:error …}`, a tool that writes or loads
+;; `{:ok false :error …}` beside its `{:ok true …}`.
+(defn- query-failed (shape) {:error shape})
+(defn- action-failed (shape) {:ok false :error shape})
+
+(defn- string-arg (args key tool)
+  "The string argument `key` of `tool`'s `args`; throws, naming both, when it is not one."
+  (let (value (get args key))
+    (when (not (string? value))
+      (throw (str tool ": " key " must be a string")))
+    value))
+
 (defn eval-tool (args)
   "`eval` — evaluate `:source` in the session's global env. State persists
 across calls (hot reload, ADR-013): a `def` here is visible to the next call
@@ -59,12 +71,10 @@ constrain it. Anyone who can call this tool can do anything the `nest mcp`
 process's OS user can; that process is the trust boundary.
 
     (mcp/eval-tool {:source \"(+ 1 2)\"})   ;=> {:value \"3\"}"
-  (let (src (get args :source))
-    (when (not (string? src))
-      (throw "eval: :source must be a string"))
+  (let (src (string-arg args :source "eval"))
     ;; Evaluate *every* form and return the last value — so pasting a multi-form
     ;; block (a batch of `defn`s, say) runs all of them, not just the first.
-    (attempt (fn () {:value (pr-str (reflect/eval-string src))}) (fn (shape) {:error shape}))))
+    (attempt (fn () {:value (pr-str (reflect/eval-string src))}) query-failed)))
 
 ;; Cross-file shadow warnings involving `file`: the *qualified* names
 ;; (`ns/name`) this file defines that another
@@ -85,21 +95,21 @@ process's OS user can; that process is the trust boundary.
 :diagnostics [...] :shadows [...]}` (or `{:ok false :error ...}` on failure) —
 the shared body of the `load`/`write`/`edit` tools. `def`s persist (hot reload,
 ADR-013); `diagnostics` are `check-file-structured` warnings, `shadows` the
-cross-file flat-namespace collisions."
+names another project file also defines."
   (attempt (fn ()
              (reflect/load file)
              {:ok true
               :diagnostics (or (reflect/check-file-structured file) [])
               :shadows (or (shadows-for file) [])})
-    (fn (shape) {:ok false :error shape})))
+    action-failed))
 
 (defn load-tool (args)
   "`load` — load a `.blsp` file into the session and check it. Side-effects
 (`def`, `defn`, `defmacro`) persist. Returns `{:ok true :diagnostics [...]
 :shadows [...]}` — `diagnostics` are advisory `{:file :line :col :message :category :text}`
 warnings from `check-file-structured`;
-`shadows` flags names this file defines that another project source file also
-defines (the silent flat-namespace collision). On a load error:
+`shadows` flags qualified names this file defines that another project source file also
+defines (one silently rebinds the other). On a load error:
 `{:ok false :error msg}`.
 
 `:file` is **not** run through the `write`/`edit` project sandbox — any path this
@@ -107,9 +117,7 @@ process can read, it will load (and loading executes the file's top-level forms)
 Like `eval`, this tool is bounded by the `nest mcp` process, not by the project.
 
     (mcp/load-tool {:file \"src/app.blsp\"})   ;~> {:ok true :diagnostics [] :shadows []}"
-  (let (file (get args :file))
-    (when (not (string? file))
-      (throw "load: :file must be a string"))
+  (let (file (string-arg args :file "load"))
     (load-checked file)))
 
 ;; ---- the project sandbox for write/edit -----------------------------------
@@ -202,9 +210,7 @@ set (`file/spit` included) and `load` takes an unsandboxed path, so the server a
 a whole can already reach the wider filesystem. Treat the `nest mcp` process
 itself as the trust boundary."
   (let (rel (get args :path)
-        content (get args :content))
-    (when (not (string? content))
-      (throw "write: :content must be a string"))
+        content (string-arg args :content "write"))
     (attempt (fn ()
                (let (abs (project-path rel)
                      refusal (unbalanced-write rel
@@ -215,7 +221,7 @@ itself as the trust boundary."
                      (file/mkdir (path/dirname abs))
                      (file/spit abs content)
                      (write-result rel abs)))))
-      (fn (shape) {:ok false :error shape}))))
+      action-failed)))
 
 (defn edit-tool (args)
   "`edit` — exact-string replacement in a project file through the live image.
@@ -228,32 +234,23 @@ unique. The editor's exact-replace Edit, routed through nest mcp so the session
 image stays in sync with disk.
 
     (mcp/edit-tool {:path \"src/app.blsp\" :old \"(defn parse (s)\" :new \"(defn parse (s opts)\"})   ;~> {:ok true :path \"src/app.blsp\" :diagnostics […] …}"
-  (let (rel (get args :path)
-        old (get args :old)
-        new (get args :new))
-    (when (not (string? old))
-      (throw "edit: :old must be a string"))
-    (when (not (string? new))
-      (throw "edit: :new must be a string"))
+  (let (old (string-arg args :old "edit")
+        new (string-arg args :new "edit"))
     (when (= old "")
       (throw "edit: :old must be non-empty"))
-    (attempt (fn ()
-               (let (abs (project-path rel))
-                 (if (not (file/exists? abs))
-                   {:ok false :error (str "edit: no such file: " rel)}
-                   (let (text (file/slurp abs)
-                         hits (- (count (string/split text old)) 1))
-                     (cond
-                       (= hits 0) {:ok false :error (str "edit: :old not found in " rel)}
-                       (> hits 1)
-                         {:ok false
-                          :error (str "edit: :old occurs "
-                                   hits " times in " rel " — make it unique")}
-                       else
-                         (let (edited (string/replace text old new))
-                           (or (unbalanced-write rel text edited)
-                             (do (file/spit abs edited) (write-result rel abs)))))))))
-      (fn (shape) {:ok false :error shape}))))
+    (with-source args
+      "edit"
+      (fn (rel abs text)
+        (let (hits (- (count (string/split text old)) 1))
+          (cond
+            (= hits 0) {:ok false :error (str "edit: :old not found in " rel)}
+            (> hits 1)
+              {:ok false
+               :error (str "edit: :old occurs " hits " times in " rel " — make it unique")}
+            else
+              (let (edited (string/replace text old new))
+                (or (unbalanced-write rel text edited)
+                  (do (file/spit abs edited) (write-result rel abs))))))))))
 
 ;; ---- whole-form editing ----------------------------------------------------
 ;; `edit` and `write` refuse to leave a `.blsp` that read cleanly unreadable, and the form
@@ -277,7 +274,7 @@ written: the write may be its repair. Any other file is never refused."
                  (if (file/regular? abs)
                    (body rel abs (file/slurp abs))
                    {:ok false :error (str tool ": no such file: " rel)})))
-      (fn (shape) {:ok false :error shape}))))
+      action-failed)))
 
 (defn- written-form (rel abs result)
   "Write a successful form edit's text to `abs`, then load and check it as `write` does,
@@ -288,12 +285,6 @@ adding the lines the new form covers; a refusal comes back untouched, nothing wr
       (merge (write-result rel abs)
         (if (get result :line) {:line (get result :line) :end-line (get result :end-line)} {})))
     result))
-
-(defn- string-arg (args key tool)
-  (let (value (get args key))
-    (when (not (string? value))
-      (throw (str tool ": " key " must be a string")))
-    value))
 
 (defn list-forms-tool (args)
   "`list-forms` — the top-level forms of a project `.blsp` file as `{:ok true :forms
@@ -358,16 +349,14 @@ and checks like `edit`.
 
 (defn lookup-tool (args)
   "`lookup` — describe a global name. Returns `{:name :arglist :doc :type
-:source-location}` (reflect/arglist a list of param symbols incl. `&optional`/`&`
+:source-location}` (arglist a list of param symbols incl. `&optional`/`&`
 markers; doc a string or nil; type the checker's arrow signature string or nil;
 source-location `[file line col]` or nil).
 Unbound names come back as `{:name :error}` rather than a thrown error, so
 the agent can branch on `(get r :error)` cleanly.
 
     (mcp/lookup-tool {:name \"string/join\"})   ;~> {:name \"string/join\" :arglist (…) :doc \"…\" :type \"…\" :source-location [\"…\" 12 1]}"
-  (let (name (get args :name))
-    (when (not (string? name))
-      (throw "lookup: :name must be a string"))
+  (let (name (string-arg args :name "lookup"))
     (let (sym (reflect/read-string name))
       ;; `arglist` and `doc` want the *function value*; `(reflect/eval sym)`
       ;; resolves the name. `source-location` wants the symbol itself.
@@ -387,17 +376,15 @@ Reads the form ourselves rather than letting it interpolate into surrounding
 text — unbalanced parens in `:form` can't break the host expression.
 
     (mcp/macroexpand-tool {:form \"(when a b)\"})   ;=> {:expanded \"(if a (do b) nil)\"}"
-  (let (src (get args :form)
+  (let (src (string-arg args :form "macroexpand")
         mode (get args :mode))
-    (when (not (string? src))
-      (throw "macroexpand: :form must be a string"))
     (attempt (fn ()
                (let (form (reflect/read-first src)
                      expanded (if (= mode "all")
                                 (reflect/macroexpand form)
                                 (reflect/macroexpand-1 form)))
                  {:expanded (pr-str expanded)}))
-      (fn (shape) {:error shape}))))
+      query-failed)))
 
 (defn format-tool (args)
   "`format` — reformat `:source` via `std/format.blsp`'s `(source ...)`.
@@ -405,16 +392,14 @@ Idempotent. The require is lazy and cached, so the per-call cost is a hash
 check after the first invocation.
 
     (mcp/format-tool {:source \"(+ 1   2)\"})   ;=> {:formatted \"(+ 1 2)\\n\"}"
-  (let (src (get args :source))
-    (when (not (string? src))
-      (throw "format: :source must be a string"))
-    (attempt (fn () {:formatted (source src)}) (fn (shape) {:error shape}))))
+  (let (src (string-arg args :source "format"))
+    (attempt (fn () {:formatted (source src)}) query-failed)))
 
 (defn check-tool (args)
   "`check` — advisory type-check the project. Returns
 `{:diagnostics [{:file :line :col :message :category :severity :text} ...]}` (one entry per warning,
 position omitted when the checker can't supply one — ADR-024). Backed by
-`(project-check/check-structured project/*root*)` in `std/tool/project-check.blsp` (step 1c-a). `(or … [])`
+`project-check/check-structured`. `(or … [])`
 so a clean project renders as `{:diagnostics []}` rather than `{:diagnostics
 null}` — agents shouldn't have to disambiguate \"no warnings\" from
 \"missing field\".
@@ -424,7 +409,7 @@ null}` — agents shouldn't have to disambiguate \"no warnings\" from
   ;; sandbox and every other project-scoped tool read that root (KI-46). A nil root
   ;; makes `check-structured` fall back to the cwd and report "not in a Brood project".
   (attempt (fn () {:diagnostics (or (project-check/check-structured project/*root*) [])})
-    (fn (shape) {:error shape})))
+    query-failed))
 
 (defn run-tests-tool (args)
   "`run-tests` — run the project test suite. Returns the structured runner
@@ -433,11 +418,11 @@ result from `(project-run/run-tests-structured)` — `{:total :passed :failed
 Outside a Brood project, returns `{:error msg}`.
 
     (mcp/run-tests-tool {})   ;~> {:total 42 :passed 42 :failed 0 :failed-assertions 0 :ms 830 :results […]}"
-  (attempt project-run/run-tests-structured (fn (shape) {:error shape})))
+  (attempt project-run/run-tests-structured query-failed))
 
 (defn- process-infos ()
   "A `(proc/info pid)` stat map for every live process, dropping any that died
-mid-scan. The shared snapshot behind both the `processes` and `proc/info`
+mid-scan. The shared snapshot behind both the `processes` and `process-info`
 tools — one definition of \"what we know about a process\"."
   (seq/reject (map (or (proc/list) []) proc/info) nil?))
 
@@ -455,7 +440,7 @@ if you need stability.
   {:processes (process-infos)})
 
 (defn process-info-tool (args)
-  "`proc/info` — the full stat map for a single process by `:id` (an
+  "`process-info` — the full stat map for a single process by `:id` (an
 integer from a `processes` listing). Returns the `(proc/info pid)`
 map (`{:id :pid :node :name :status :mailbox :memory :collections
 :reductions :monitored-by :parent}`), or `{:error msg}` if no live
@@ -464,7 +449,7 @@ process carries that id.
     (mcp/process-info-tool {:id 42})   ;~> {:id 42 :pid … :status :waiting :mailbox 0 :memory … :reductions … …}"
   (let (id (get args :id))
     (when (not (int? id))
-      (throw "proc/info: :id must be an integer"))
+      (throw "process-info: :id must be an integer"))
     (or (seq/find (process-infos) (fn (p) (= (get p :id) id)))
       {:error (str "no live process with id " id)})))
 
@@ -536,16 +521,13 @@ complementing the point-in-time `processes`/`node` snapshots.
 (defn callers-tool (args)
   "`callers` — every reference to the global `:name` across the project's source
 and test files, as `{:references [{:file :line :col} ...]}` (1-based line/col).
-Cross-file under the flat module model (ADR-019): a global is one binding
-everywhere, so this is the union over every project file; locals that merely
-share the spelling are excluded. Source-occurrence based (ADR-031) — references
+A global is one binding everywhere, so this is the union over every project file;
+locals that merely share the spelling are excluded. Source-occurrence based (ADR-031) — references
 synthesised by macros aren't included. Complements `lookup` (which gives the
 *definition* site): this gives the *use* sites.
 
     (mcp/callers-tool {:name \"app/parse\"})   ;~> {:references [{:file \"src/app.blsp\" :line 40 :col 7} …]}"
-  (let (name (get args :name))
-    (when (not (string? name))
-      (throw "callers: :name must be a string"))
+  (let (name (string-arg args :name "callers"))
     {:references (mapcat (project-check/all-files project/*root*)
                    (fn (f)
                      (try
@@ -559,9 +541,7 @@ synthesised by macros aren't included. Complements `lookup` (which gives the
 exist?\" without guessing names one at a time.
 
     (mcp/apropos-tool {:pattern \"starts-with\"})   ;~> {:matches (\"string/starts-with?\" …)}"
-  (let (pattern (get args :pattern))
-    (when (not (string? pattern))
-      (throw "apropos: :pattern must be a string"))
+  (let (pattern (string-arg args :pattern "apropos"))
     {:matches (map (reflect/apropos pattern) ->string)}))
 
 (defn all-globals-tool (args)
@@ -576,9 +556,7 @@ exist?\" without guessing names one at a time.
 `{:results [{:name :doc} ...]}` — searches behaviour, not just names.
 
     (mcp/doc-search-tool {:query \"grapheme\"})   ;~> {:results [{:name \"string/graphemes\" :doc \"…\"} …]}"
-  (let (query (get args :query))
-    (when (not (string? query))
-      (throw "doc-search: :query must be a string"))
+  (let (query (string-arg args :query "doc-search"))
     {:results (map (reflect/doc-search query)
                 (fn (pair) {:name (->string (first pair)) :doc (second pair)}))}))
 
@@ -589,9 +567,7 @@ Returns `{:code :summary :causes :fix :example}` from the curated catalogue
 gets the tail-recursion fix, not just the message.
 
     (mcp/explain-error-tool {:code \"E0044\"})   ;~> {:code \"E0044\" :summary \"…\" :causes … :fix \"…\" :example \"…\"}"
-  (let (code (get args :code))
-    (when (not (string? code))
-      (throw "error: :code must be a string (e.g. \"E0030\")"))
+  (let (code (string-arg args :code "error"))
     (explain/error code)))
 
 (defn find-pattern-tool (args)
@@ -600,9 +576,7 @@ search over the intent→idiom cookbook). Returns `{:matches [{:intent :idiom
 :example :see} ...]}`. Use it BEFORE writing non-obvious code — 'how do I loop /
 mutate / build a string / spawn a worker' — to get the Brood way instead of a
 Clojure/Scheme reflex."
-  (let (query (get args :query))
-    (when (not (string? query))
-      (throw "find-pattern: :query must be a string"))
+  (let (query (string-arg args :query "find-pattern"))
     (find-pattern query)))
 
 (defn- bench-loop (form n)
@@ -620,10 +594,8 @@ millisecond `now` clock, so time a sub-millisecond expression with a larger
 like `eval`. Returns `{:error msg}` on failure.
 
     (mcp/bench-tool {:source \"(sort (range 1000))\" :iterations 100})   ;~> {:ms 12 :iterations 100 :per-iter-ms 0.12 :value \"(0 1 2 …)\"}"
-  (let (src (get args :source)
+  (let (src (string-arg args :source "bench")
         iters (or (get args :iterations) 1))
-    (when (not (string? src))
-      (throw "bench: :source must be a string"))
     (when (not (and (int? iters) (> iters 0)))
       (throw "bench: :iterations must be a positive integer"))
     (attempt (fn ()
@@ -636,7 +608,7 @@ like `eval`. Returns `{:error msg}` on failure.
                   :iterations iters
                   :per-iter-ms (/ (* 1.0 total) iters)
                   :value (pr-str value)}))
-      (fn (shape) {:error shape}))))
+      query-failed)))
 
 ;; ---- ability / record introspection ----------------------------------------
 
@@ -674,9 +646,7 @@ its owner namespace, whether it's derivable, and which types implement it. Retur
 `{:name :error}` when `:name` isn't a known ability.
 
     (mcp/ability-tool {:name \"Display\"})   ;~> {:name … :ops […] :sealed false :members … :requires … :owner … :derivable … :impls […]}"
-  (let (name-str (get args :name))
-    (when (not (string? name-str))
-      (throw "ability: :name must be a string"))
+  (let (name-str (string-arg args :name "ability"))
     (let (aname (reflect/read-string name-str))
       (if (not (contains? *abilities* aname))
         {:name name-str :error (str "not an ability: " name-str)}
@@ -704,229 +674,195 @@ for iterating on a snippet before committing it to a file. Returns
 doesn't parse (incomplete input). Backed by `check-string-structured`.
 
     (mcp/check-source-tool {:source \"(defn f (x) (+ x \\\"a\\\"))\"})   ;~> {:diagnostics [{:line 1 :col 17 :message \"…\"}]}"
-  (let (src (get args :source))
-    (when (not (string? src))
-      (throw "check-source: :source must be a string"))
+  (let (src (string-arg args :source "check-source"))
     (attempt (fn () {:diagnostics (or (reflect/check-string-structured src) [])})
-      (fn (shape) {:error shape}))))
+      query-failed)))
 
 ;; ---- catalogue -------------------------------------------------------------
 
+;; The parameter schemas the entries are built from: JSON Schema, as Brood maps.
+(defn- string-of (description) {:type "string" :description description})
+(defn- integer-of (description) {:type "integer" :description description})
+(defn- object-of (description) {:type "object" :description description})
+(defn- one-of (choices description) {:type "string" :enum choices :description description})
+
+(def- project-file (string-of "Project-relative file path (no leading '/' or '~', no '..')"))
+(def- source-file (string-of "Project-relative .blsp file path"))
+
+(defn- tool (name description parameters required handler)
+  "One catalogue entry: `parameters` maps each argument to its schema, `required` names the
+ones a call must carry."
+  (let (schema {:type "object" :properties parameters})
+    {:name name
+     :description description
+     :schema (if (empty? required) schema (assoc schema :required required))
+     :handler handler}))
+
 (defn tools ()
-  "The tool catalogue `nest mcp` reads on every `tools/list`/`tools/call`.
-A project's own `mcp.blsp` (loaded after this) extends it by defining `mcp-tools` —
-typically `(defn mcp-tools () (cons {…} (mcp/tools)))` — which the dispatcher serves in
-its place, re-reading it on every fetch, so a `def` takes effect on the next call
+  "The tool catalogue `nest mcp` reads on every `tools/list`/`tools/call` (docs/mcp.md has
+the table). A project's own `mcp.blsp` (loaded after this) extends it by defining
+`mcp-tools` — typically `(defn mcp-tools () (cons {…} (mcp/tools)))` — which the dispatcher
+serves in its place, re-reading it on every fetch, so a `def` takes effect on the next call
 (ADR-013).
 
-Twenty-nine tools work today (in a project context — `write`/`edit` need a root):
-the eight v0 tools, the ability/type introspection trio `abilities` / `ability`
-(describe an ability's ops, sealed members, `:requires`, impls) / `check-source`
-(type-check a snippet string), `callers` (cross-file
-find-references), the three discovery tools `apropos` / `all-globals` /
-`doc-search` (search the flat namespace by name or docstring rather than
-looking up a name you already know), `bench` (time an expression in the
-live image), the runtime-introspection pair `process-info` (one process's
-stats by id) and `node` (runtime-wide stats) plus `watch-runtime` (the
-runtime-event STREAM — GC/spawn/exit/deopt over an interval, a trace not a
-snapshot) — which, with the now-enriched
-`processes`, give an agent the same live view the observer
-(`std/tool/observer.blsp`) shows — the project-scoped editing pair `write`
-(create/overwrite a file) and `edit` (exact-string replace), both sandboxed
-under `project/*root*` so an agent writes code *through* nest mcp rather than
-the raw filesystem, and the LLM-native pair `error` (a stable error
-code → its Brood-idiomatic fix) and `find-pattern` (an intent → the idiomatic
-Brood pattern, `std/tool/explain.blsp`)."
-  (list {:name "eval"
-         :description "Evaluate a Brood expression in the session's global environment. State persists across calls (hot reload — `def` mutates the runtime image, ADR-013)."
-         :schema {:type "object"
-                  :properties {:source {:type "string" :description "Brood source to evaluate"}}
-                  :required ["source"]}
-         :handler eval-tool}
-    {:name "load"
-     :description "Load a `.blsp` file into the session's image. Side-effects (def/defn/defmacro) persist."
-     :schema {:type "object"
-              :properties {:file {:type "string" :description "Path to a .blsp file"}}
-              :required ["file"]}
-     :handler load-tool}
-    {:name "write"
-     :description "Create or overwrite a project file (the way to write code through nest mcp, not the raw filesystem). :path is project-relative and sandboxed under the project root — absolute paths, '~', and '..' are rejected. A .blsp file is loaded into the session and checked, so the result carries :diagnostics + :shadows like `load`. Writing .blsp text that does not read over a file that did (or as a new file) is refused, nothing written, with the reader's message. Returns {:ok true :path :diagnostics :shadows} or {:ok false :error}."
-     :schema {:type "object"
-              :properties {:path {:type "string"
-                                  :description "Project-relative file path (no leading '/' or '~', no '..')"}
-                           :content {:type "string" :description "Full new file contents"}}
-              :required ["path" "content"]}
-     :handler write-tool}
-    {:name "edit"
-     :description "Exact-string replacement in a project file (sandboxed like `write`). :old must occur exactly once in the file and is replaced by :new. For a .blsp file prefer `replace-form` / `insert-form`, which work on whole forms; an edit that would leave a .blsp that read unreadable is refused, nothing written, with the reader's message. A .blsp file is reloaded and checked (result carries :diagnostics/:shadows). Returns {:ok true :path ...} or {:ok false :error}."
-     :schema {:type "object"
-              :properties {:path {:type "string"
-                                  :description "Project-relative file path (no leading '/' or '~', no '..')"}
-                           :old {:type "string"
-                                 :description "Exact text to replace — must be unique in the file"}
-                           :new {:type "string" :description "Replacement text"}}
-              :required ["path" "old" "new"]}
-     :handler edit-tool}
-    {:name "list-forms"
-     :description "List a .blsp file's top-level forms — {:ok true :forms [{:kind \"defn\" :name \"parse\" :line 12 :end-line 30} ...]} — to find a definition without reading the whole file. Start here, then `read-form` the one you need."
-     :schema {:type "object"
-              :properties {:path {:type "string" :description "Project-relative .blsp file path"}}
-              :required ["path"]}
-     :handler list-forms-tool}
-    {:name "read-form"
-     :description "Read the exact source of the top-level form that defines :name (a defn, def, defmacro, defrecord, deftype, sig, … — `parse`, or `defn parse` to pick the kind when a sig shares the name). Returns {:ok true :text :line :end-line}, or {:ok false :error} listing the file's definitions. Read a form before you `replace-form` it."
-     :schema {:type "object"
-              :properties {:path {:type "string" :description "Project-relative .blsp file path"}
-                           :name {:type "string"
-                                  :description "The defined name, e.g. \"parse\" or \"defn parse\""}}
-              :required ["path" "name"]}
-     :handler read-form-tool}
-    {:name "replace-form"
-     :description "PREFER THIS OVER `edit` FOR CHANGING A FUNCTION OR ANY DEFINITION in a .blsp file: it replaces the whole top-level form defining :name (exactly as `read-form` shows it, a check-allow wrapper included) with :text, so it cannot unbalance the brackets. :text must read as exactly ONE balanced form, or nothing is written and the reader's message says where it breaks. The form is formatted, the file reloaded and checked: {:ok true :path :line :end-line :diagnostics :shadows} or {:ok false :error}."
-     :schema {:type "object"
-              :properties {:path {:type "string" :description "Project-relative .blsp file path"}
-                           :name {:type "string"
-                                  :description "The defined name of the form to replace, e.g. \"parse\""}
-                           :text {:type "string"
-                                  :description "The complete new top-level form, balanced"}}
-              :required ["path" "name" "text"]}
-     :handler replace-form-tool}
-    {:name "insert-form"
-     :description "Add a new top-level form to a .blsp file: :text (exactly one balanced form, formatted) goes after the form defining :after, or at \"start\" (after the defmodule) or \"end\". Use it to add a function instead of `edit`. Reloads and checks like `edit`."
-     :schema {:type "object"
-              :properties {:path {:type "string" :description "Project-relative .blsp file path"}
-                           :text {:type "string" :description "The complete new top-level form"}
-                           :after {:type "string"
-                                   :description "The defined name to insert after, or \"start\" / \"end\""}}
-              :required ["path" "text" "after"]}
-     :handler insert-form-tool}
-    {:name "delete-form"
-     :description "Remove the whole top-level form that defines :name from a .blsp file (as `read-form` shows it). Reloads and checks like `edit`."
-     :schema {:type "object"
-              :properties {:path {:type "string" :description "Project-relative .blsp file path"}
-                           :name {:type "string"
-                                  :description "The defined name of the form to remove"}}
-              :required ["path" "name"]}
-     :handler delete-form-tool}
-    {:name "lookup"
-     :description "Look up a global name: returns its arglist, docstring, type signature (the checker's arrow string, e.g. \"(int -> int)\"), and source location (file/line/col)."
-     :schema {:type "object"
-              :properties {:name {:type "string"
-                                  :description "The name to look up (no leading quote)"}}
-              :required ["name"]}
-     :handler lookup-tool}
-    {:name "abilities"
-     :description "List every ability (generic-function interface) defined in the image, sorted. Returns {:abilities [name ...]}. The discovery entry point — pass a name to `ability` for details."
-     :schema {:type "object" :properties {}}
-     :handler abilities-tool}
-    {:name "ability"
-     :description "Describe an ability: its ops (each with params and whether it's a provided default), whether it's :sealed and its member types, what it :requires (super-abilities), its owner namespace, whether it's derivable (:derives), and which types implement it. Returns {:name :ops :sealed :members :requires :owner :derivable :impls}, or {:name :error} for an unknown name. Use it to understand a dispatch point before writing an `impl`."
-     :schema {:type "object"
-              :properties {:name {:type "string"
-                                  :description "The ability name (no leading quote), e.g. \"Display\""}}
-              :required ["name"]}
-     :handler ability-tool}
-    {:name "check-source"
-     :description "Advisory type-check a source STRING (not the whole project) — for iterating on a snippet before writing it to a file. Returns {:diagnostics [{:line :col :message} ...]}, empty when clean. Complements `check` (whole project) and `eval` (which runs code without type advice)."
-     :schema {:type "object"
-              :properties {:source {:type "string" :description "Brood source to type-check"}}
-              :required ["source"]}
-     :handler check-source-tool}
-    {:name "macroexpand"
-     :description "Macro-expand a form. Default is one step (`:mode \"1\"`); pass `:mode \"all\"` for full expansion."
-     :schema {:type "object"
-              :properties {:form {:type "string" :description "Source for the form to expand"}
-                           :mode {:type "string"
-                                  :seq ["1" "all"]
-                                  :description "\"1\" (default) or \"all\""}}
-              :required ["form"]}
-     :handler macroexpand-tool}
-    {:name "format"
-     :description "Reformat Brood source. Idempotent — formatting the result is a fixed point."
-     :schema {:type "object"
-              :properties {:source {:type "string" :description "Brood source to reformat"}}
-              :required ["source"]}
-     :handler format-tool}
-    {:name "check"
-     :description "Advisory type-check the project. Returns one diagnostic per warning ({:diagnostics [...]})."
-     :schema {:type "object" :properties {}}
-     :handler check-tool}
-    {:name "run-tests"
-     :description "Run the project test suite. Returns the structured runner result ({:total :passed :failed ...})."
-     :schema {:type "object" :properties {}}
-     :handler run-tests-tool}
-    {:name "processes"
-     :description "Snapshot every live green process with its runtime stats — id, name, status, mailbox backlog, memory, GC collections, cumulative reductions (the work counter), monitors and parent. The same per-process view the observer shows. Returns {:processes [{:id :status :mailbox :reductions ...} ...]}. Sort by :reductions to find the busiest process."
-     :schema {:type "object" :properties {}}
-     :handler processes-tool}
-    {:name "process-info"
-     :description "Full stat map for one process by numeric :id (from a `processes` listing): status, mailbox, memory, collections, reductions, monitors, parent. Returns the proc/info map, or {:error msg} if no live process has that id."
-     :schema {:type "object"
-              :properties {:id {:type "integer"
-                                :description "The numeric process id (as shown in `processes`)"}}
-              :required ["id"]}
-     :handler process-info-tool}
-    {:name "node"
-     :description "Runtime-wide stats (the observer's header): node name, scheduler worker count, peak concurrency, total spawned, current live-process count, current/peak memory, connected peers. Returns {:node :workers :peak-threads :spawned :process-count :mem-bytes :mem-peak :peers}."
-     :schema {:type "object" :properties {}}
-     :handler node-tool}
-    {:name "vitals"
-     :description "The unified runtime snapshot behind ONE call (telemetry/runtime-snapshot): {:gc {…} :sched {…} :vm {…} :processes N :metrics {…}} — GC, scheduler and VM stats plus the live-process count and current telemetry metrics, instead of scraping the individual stat builtins. The point-in-time companion to `watch-runtime` (which streams events over an interval)."
-     :schema {:type "object" :properties {}}
-     :handler vitals-tool}
-    {:name "watch-runtime"
-     :description "Watch the kernel runtime-event STREAM (a trace, not a snapshot) for :ms milliseconds (default 500, capped 5000), then return the collected events: {:events [{:kind :pid :detail} ...] :count :ms}. Kinds: :gc (detail {:pause-us :collections :live}), :spawn (detail=parent pid), :exit (detail=exit reason), :deopt (detail=JIT fn name or nil). Use it to SEE runtime activity over an interval — GC pauses, spawn/exit churn, JIT deopts — that a point-in-time `processes`/`node` snapshot can't show. Pass :filter (e.g. {:gc true :gc-min-pause-us 1000 :exit true}) to select kinds. Events about the watcher itself are excluded."
-     :schema {:type "object"
-              :properties {:ms {:type "integer"
-                                :description "How long to watch, in milliseconds (default 500, capped at 5000)"}
-                           :filter {:type "object"
-                                    :description "Optional kind selector, e.g. {\"gc\": true, \"exit\": true, \"gc-min-pause-us\": 1000}; omit to collect every kind"}}}
-     :handler watch-runtime-tool}
-    {:name "callers"
-     :description "Find every reference to a global name across the project's source and test files (cross-file find-references). Returns {:references [{:file :line :col} ...]}. Complements `lookup`, which gives the definition site."
-     :schema {:type "object"
-              :properties {:name {:type "string"
-                                  :description "The global name to find references to (no leading quote)"}}
-              :required ["name"]}
-     :handler callers-tool}
-    {:name "apropos"
-     :description "Discover globals whose name contains a pattern (string/substring search over the flat namespace). Returns {:matches [name ...]}. Use this to find out whether something exists before guessing exact names."
-     :schema {:type "object"
-              :properties {:pattern {:type "string"
-                                     :description "Substring to search for in global names"}}
-              :required ["pattern"]}
-     :handler apropos-tool}
-    {:name "all-globals"
-     :description "List every globally bound name in the image (prelude + project), sorted. Returns {:globals [name ...]}."
-     :schema {:type "object" :properties {}}
-     :handler all-globals-tool}
-    {:name "doc-search"
-     :description "Find globals whose docstring contains a query string — searches behaviour, not just names. Returns {:results [{:name :doc} ...]}. Complements apropos (which matches names)."
-     :schema {:type "object"
-              :properties {:query {:type "string" :description "Text to search for in docstrings"}}
-              :required ["query"]}
-     :handler doc-search-tool}
-    {:name "bench"
-     :description "Time evaluating a Brood expression in the session image. Runs it :iterations times (default 1) and returns {:ms :iterations :per-iter-ms :value}. Side effects persist (it really runs the code). Raise :iterations to amortise sub-millisecond expressions against the ms clock."
-     :schema {:type "object"
-              :properties {:source {:type "string" :description "Brood source to time"}
-                           :iterations {:type "integer"
-                                        :description "How many times to run it (default 1); raise to amortise sub-ms expressions"}}
-              :required ["source"]}
-     :handler bench-tool}
-    {:name "error"
-     :description "Explain a Brood error code (e.g. \"E0030\", \"E0044\") — or the :code from a caught error map. Returns {:code :summary :causes :fix :example}: what it means, why it happens, and the Brood-idiomatic fix. Call it when a tool result or the check tool surfaces an error code you want to resolve, not just describe."
-     :schema {:type "object"
-              :properties {:code {:type "string" :description "The error code, e.g. \"E0030\""}}
-              :required ["code"]}
-     :handler explain-error-tool}
-    {:name "find-pattern"
-     :description "The idiomatic Brood pattern for a task — a keyword search over the intent→idiom cookbook. Returns {:matches [{:intent :idiom :example :see} ...]}. Query with a task word like \"loop\", \"mutate\", \"build a string\", \"set\", \"spawn\", \"error\", \"parse binary\". Use it BEFORE writing non-obvious code to get the Brood way instead of a Clojure/Scheme reflex."
-     :schema {:type "object"
-              :properties {:query {:type "string"
-                                   :description "A task/intent word, e.g. \"loop\" or \"mutable state\""}}
-              :required ["query"]}
-     :handler find-pattern-tool}))
+    (map (mcp/tools) :name)   ;~> (\"eval\" \"load\" \"write\" …)"
+  (list (tool "eval"
+          "Evaluate a Brood expression in the session's global environment. State persists across calls (hot reload — `def` mutates the runtime image, ADR-013)."
+          {:source (string-of "Brood source to evaluate")}
+          ["source"]
+          eval-tool)
+    (tool "load"
+      "Load a `.blsp` file into the session's image. Side-effects (def/defn/defmacro) persist."
+      {:file (string-of "Path to a .blsp file")}
+      ["file"]
+      load-tool)
+    (tool "write"
+      "Create or overwrite a project file (the way to write code through nest mcp, not the raw filesystem). :path is project-relative and sandboxed under the project root — absolute paths, '~', and '..' are rejected. A .blsp file is loaded into the session and checked, so the result carries :diagnostics + :shadows like `load`. Writing .blsp text that does not read over a file that did (or as a new file) is refused, nothing written, with the reader's message. Returns {:ok true :path :diagnostics :shadows} or {:ok false :error}."
+      {:path project-file
+       :content (string-of "Full new file contents")}
+      ["path" "content"]
+      write-tool)
+    (tool "edit"
+      "Exact-string replacement in a project file (sandboxed like `write`). :old must occur exactly once in the file and is replaced by :new. For a .blsp file prefer `replace-form` / `insert-form`, which work on whole forms; an edit that would leave a .blsp that read unreadable is refused, nothing written, with the reader's message. A .blsp file is reloaded and checked (result carries :diagnostics/:shadows). Returns {:ok true :path ...} or {:ok false :error}."
+      {:path project-file
+       :old (string-of "Exact text to replace — must be unique in the file")
+       :new (string-of "Replacement text")}
+      ["path" "old" "new"]
+      edit-tool)
+    (tool "list-forms"
+      "List a .blsp file's top-level forms — {:ok true :forms [{:kind \"defn\" :name \"parse\" :line 12 :end-line 30} ...]} — to find a definition without reading the whole file. Start here, then `read-form` the one you need."
+      {:path source-file}
+      ["path"]
+      list-forms-tool)
+    (tool "read-form"
+      "Read the exact source of the top-level form that defines :name (a defn, def, defmacro, defrecord, deftype, sig, … — `parse`, or `defn parse` to pick the kind when a sig shares the name). Returns {:ok true :text :line :end-line}, or {:ok false :error} listing the file's definitions. Read a form before you `replace-form` it."
+      {:path source-file
+       :name (string-of "The defined name, e.g. \"parse\" or \"defn parse\"")}
+      ["path" "name"]
+      read-form-tool)
+    (tool "replace-form"
+      "PREFER THIS OVER `edit` FOR CHANGING A FUNCTION OR ANY DEFINITION in a .blsp file: it replaces the whole top-level form defining :name (exactly as `read-form` shows it, a check-allow wrapper included) with :text, so it cannot unbalance the brackets. :text must read as exactly ONE balanced form, or nothing is written and the reader's message says where it breaks. The form is formatted, the file reloaded and checked: {:ok true :path :line :end-line :diagnostics :shadows} or {:ok false :error}."
+      {:path source-file
+       :name (string-of "The defined name of the form to replace, e.g. \"parse\"")
+       :text (string-of "The complete new top-level form, balanced")}
+      ["path" "name" "text"]
+      replace-form-tool)
+    (tool "insert-form"
+      "Add a new top-level form to a .blsp file: :text (exactly one balanced form, formatted) goes after the form defining :after, or at \"start\" (after the defmodule) or \"end\". Use it to add a function instead of `edit`. Reloads and checks like `edit`."
+      {:path source-file
+       :text (string-of "The complete new top-level form")
+       :after (string-of "The defined name to insert after, or \"start\" / \"end\"")}
+      ["path" "text" "after"]
+      insert-form-tool)
+    (tool "delete-form"
+      "Remove the whole top-level form that defines :name from a .blsp file (as `read-form` shows it). Reloads and checks like `edit`."
+      {:path source-file
+       :name (string-of "The defined name of the form to remove")}
+      ["path" "name"]
+      delete-form-tool)
+    (tool "lookup"
+      "Look up a global name: returns its arglist, docstring, type signature (the checker's arrow string, e.g. \"(int -> int)\"), and source location (file/line/col)."
+      {:name (string-of "The name to look up (no leading quote)")}
+      ["name"]
+      lookup-tool)
+    (tool "abilities"
+      "List every ability (generic-function interface) defined in the image, sorted. Returns {:abilities [name ...]}. The discovery entry point — pass a name to `ability` for details."
+      {}
+      []
+      abilities-tool)
+    (tool "ability"
+      "Describe an ability: its ops (each with params and whether it's a provided default), whether it's :sealed and its member types, what it :requires (super-abilities), its owner namespace, whether it's derivable (:derives), and which types implement it. Returns {:name :ops :sealed :members :requires :owner :derivable :impls}, or {:name :error} for an unknown name. Use it to understand a dispatch point before writing an `impl`."
+      {:name (string-of "The ability name (no leading quote), e.g. \"Display\"")}
+      ["name"]
+      ability-tool)
+    (tool "check-source"
+      "Advisory type-check a source STRING (not the whole project) — for iterating on a snippet before writing it to a file. Returns {:diagnostics [{:line :col :message} ...]}, empty when clean. Complements `check` (whole project) and `eval` (which runs code without type advice)."
+      {:source (string-of "Brood source to type-check")}
+      ["source"]
+      check-source-tool)
+    (tool "macroexpand"
+      "Macro-expand a form. Default is one step (`:mode \"1\"`); pass `:mode \"all\"` for full expansion."
+      {:form (string-of "Source for the form to expand")
+       :mode (one-of ["1" "all"] "\"1\" (default) or \"all\"")}
+      ["form"]
+      macroexpand-tool)
+    (tool "format"
+      "Reformat Brood source. Idempotent — formatting the result is a fixed point."
+      {:source (string-of "Brood source to reformat")}
+      ["source"]
+      format-tool)
+    (tool "check"
+      "Advisory type-check the project. Returns one diagnostic per warning ({:diagnostics [...]})."
+      {}
+      []
+      check-tool)
+    (tool "run-tests"
+      "Run the project test suite. Returns the structured runner result ({:total :passed :failed ...})."
+      {}
+      []
+      run-tests-tool)
+    (tool "processes"
+      "Snapshot every live green process with its runtime stats — id, name, status, mailbox backlog, memory, GC collections, cumulative reductions (the work counter), monitors and parent. The same per-process view the observer shows. Returns {:processes [{:id :status :mailbox :reductions ...} ...]}. Sort by :reductions to find the busiest process."
+      {}
+      []
+      processes-tool)
+    (tool "process-info"
+      "Full stat map for one process by numeric :id (from a `processes` listing): status, mailbox, memory, collections, reductions, monitors, parent. Returns the proc/info map, or {:error msg} if no live process has that id."
+      {:id (integer-of "The numeric process id (as shown in `processes`)")}
+      ["id"]
+      process-info-tool)
+    (tool "node"
+      "Runtime-wide stats (the observer's header): node name, scheduler worker count, peak concurrency, total spawned, current live-process count, current/peak memory, connected peers. Returns {:node :workers :peak-threads :spawned :process-count :mem-bytes :mem-peak :peers}."
+      {}
+      []
+      node-tool)
+    (tool "vitals"
+      "The unified runtime snapshot behind ONE call (telemetry/runtime-snapshot): {:gc {…} :sched {…} :vm {…} :processes N :metrics {…}} — GC, scheduler and VM stats plus the live-process count and current telemetry metrics, instead of scraping the individual stat builtins. The point-in-time companion to `watch-runtime` (which streams events over an interval)."
+      {}
+      []
+      vitals-tool)
+    (tool "watch-runtime"
+      "Watch the kernel runtime-event STREAM (a trace, not a snapshot) for :ms milliseconds (default 500, capped 5000), then return the collected events: {:events [{:kind :pid :detail} ...] :count :ms}. Kinds: :gc (detail {:pause-us :collections :live}), :spawn (detail=parent pid), :exit (detail=exit reason), :deopt (detail=JIT fn name or nil). Use it to SEE runtime activity over an interval — GC pauses, spawn/exit churn, JIT deopts — that a point-in-time `processes`/`node` snapshot can't show. Pass :filter (e.g. {:gc true :gc-min-pause-us 1000 :exit true}) to select kinds. Events about the watcher itself are excluded."
+      {:ms (integer-of "How long to watch, in milliseconds (default 500, capped at 5000)")
+       :filter (object-of "Optional kind selector, e.g. {\"gc\": true, \"exit\": true, \"gc-min-pause-us\": 1000}; omit to collect every kind")}
+      []
+      watch-runtime-tool)
+    (tool "callers"
+      "Find every reference to a global name across the project's source and test files (cross-file find-references). Returns {:references [{:file :line :col} ...]}. Complements `lookup`, which gives the definition site."
+      {:name (string-of "The global name to find references to (no leading quote)")}
+      ["name"]
+      callers-tool)
+    (tool "apropos"
+      "Discover globals whose name contains a pattern (substring search over every bound name). Returns {:matches [name ...]}. Use this to find out whether something exists before guessing exact names."
+      {:pattern (string-of "Substring to search for in global names")}
+      ["pattern"]
+      apropos-tool)
+    (tool "all-globals"
+      "List every globally bound name in the image (prelude + project), sorted. Returns {:globals [name ...]}."
+      {}
+      []
+      all-globals-tool)
+    (tool "doc-search"
+      "Find globals whose docstring contains a query string — searches behaviour, not just names. Returns {:results [{:name :doc} ...]}. Complements apropos (which matches names)."
+      {:query (string-of "Text to search for in docstrings")}
+      ["query"]
+      doc-search-tool)
+    (tool "bench"
+      "Time evaluating a Brood expression in the session image. Runs it :iterations times (default 1) and returns {:ms :iterations :per-iter-ms :value}. Side effects persist (it really runs the code). Raise :iterations to amortise sub-millisecond expressions against the ms clock."
+      {:source (string-of "Brood source to time")
+       :iterations (integer-of "How many times to run it (default 1); raise to amortise sub-ms expressions")}
+      ["source"]
+      bench-tool)
+    (tool "error"
+      "Explain a Brood error code (e.g. \"E0030\", \"E0044\") — or the :code from a caught error map. Returns {:code :summary :causes :fix :example}: what it means, why it happens, and the Brood-idiomatic fix. Call it when a tool result or the check tool surfaces an error code you want to resolve, not just describe."
+      {:code (string-of "The error code, e.g. \"E0030\"")}
+      ["code"]
+      explain-error-tool)
+    (tool "find-pattern"
+      "The idiomatic Brood pattern for a task — a keyword search over the intent→idiom cookbook. Returns {:matches [{:intent :idiom :example :see} ...]}. Query with a task word like \"loop\", \"mutate\", \"build a string\", \"set\", \"spawn\", \"error\", \"parse binary\". Use it BEFORE writing non-obvious code to get the Brood way instead of a Clojure/Scheme reflex."
+      {:query (string-of "A task/intent word, e.g. \"loop\" or \"mutable state\"")}
+      ["query"]
+      find-pattern-tool)))
 
 ;; ---- the server: `nest mcp` over `mcp-server` -----------------------------------
 ;;
@@ -1038,8 +974,7 @@ it cannot be read — never a false alarm."
   (str "⚠ nest mcp is serving a STALE runtime: "
     (or exe "the nest binary")
     " was rebuilt after this server started, so it is still running the old, pre-rebuild"
-    " code. Restart the `nest mcp` server to pick up the new build — a stale server on a"
-    " pre-fix binary caused the GC flush_oob crashes (docs/gc-flush-panic-2026-05-31.md)."
+    " code. Restart the `nest mcp` server to pick up the new build."
     " Results from this session may reflect the old runtime."))
 
 (defn- with-warning (reply warning)

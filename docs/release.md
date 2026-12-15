@@ -112,7 +112,7 @@ is dev-only when it serves *developing* an app, not when the shipped app uses it
 
 > **Getting that classification wrong doesn't degrade — it fails to boot.**
 > `run-bundle` loads *every* module the app ships, so one app module with a
-> top-level `(require 'x)` for a stripped `x` makes the released binary die on
+> `(:use x)` for a stripped `x` makes the released binary die on
 > start (`require: cannot find module 'x'`) even if that feature is never used.
 > Lazily-required modules are no protection. `builtins/modules.rs` has a unit test
 > pinning `debug`/`eval-server` in `CORE_MODULES` for this reason.
@@ -157,7 +157,7 @@ exactly like an editor reading `~/.config/app/init.blsp`:
   (app-loop (initial-state)))
 ```
 
-The init file can `(require 'editor/layers)` (or any kept module), add editor/layers/keymaps/
+The init file can use `editor/layers` (or any kept module), add editor/layers/keymaps/
 modes, `def` new commands, and redefine existing functions — all against the live
 runtime. Only the *stripped* modules above are unavailable to it.
 

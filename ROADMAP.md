@@ -824,7 +824,7 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
       compilation, position lookups), not the computed-head branch — the lever pays only at
       large N, so it stays parked.
 
-> Numbers below **re-measured 2026-08-29** with `scripts/stdlib-audit.blsp` rather than
+> Numbers below **re-measured 2026-08-29** with a surface audit (since deleted) rather than
 > carried forward. Three of this list's claims had gone stale in the reader's favour — an
 > item recorded as open can be *fixed* and still read as work, which is its own cost.
 

@@ -445,14 +445,14 @@ never a false positive.
 - ✅ **Auto-running at file boundaries.** The checker now fires automatically:
   `brood <file>` and `brood --test <file>` pre-check before evaluating (CLI
   wiring through `check_one_file`); `nest run` and `nest test` pre-check the
-  whole project after loads but before running (Brood `(check-project)` in
-  `std/tool/project.blsp` walking every `.blsp` under `src/` + `tests/`). Warnings
+  whole project after loads but before running (Brood, in
+  `std/tool/project-check.blsp`, walking every `.blsp` under `src/` + `tests/`). Warnings
   go to **stderr** so they don't muddle program output; the run/test
   **proceeds regardless** (advisory, never gates — `contract #5`). Set
   `BROOD_NO_CHECK=1` to opt out (e.g. when timing a hot path).
   Mechanism: a new `(check-file path)` Rust primitive reads and checks a file,
   returning pre-formatted `path:line:col: warning: …` strings; policy in Brood
-  iterates over the project's files via `(check-project)` (the standard
+  iterates over the project's files (the standard
   policy-in-Brood pattern, ADR-006).
 - ✅ **Macro-expansion before walking.** `check_file` now macroexpands each
   top-level form before walking it, so the threading macro (`->`), pattern
@@ -796,8 +796,8 @@ marked **(enforced)** are compile errors if violated; the rest are review rules.
    **current** state — including a **merely-wider precise misuse** and a
    **provably-disjoint use of a global's current-image type**; neither is a false
    positive under the reload-soundness model. The one legitimate *hard reject* is
-   **batch/CI only**: `nest check` exits nonzero on any warning (there is no
-   `--strict` flag — it always has). Provably-sound special-form *structure*
+   **batch/CI only**: `nest check` exits nonzero on any warning. `--strict` also
+   reports a value whose known type only partly fits (a possible `nil`). Provably-sound special-form *structure*
    errors still reject unconditionally (special forms aren't redefinable, so those
    can't be wrong).
 6. **Every primitive declares its type. (enforced)** A new builtin supplies a

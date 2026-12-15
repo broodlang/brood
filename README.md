@@ -465,7 +465,7 @@ crates/nest    the `nest` binary: project tooling — `new`, `test`, `run`, `doc
 crates/lsp     the `brood-lsp` binary: the language server
 std/           the prelude + modules: tooling (repl, test, project), net (http/sse/tcp),
                proc (gen/supervisor), editor (buffer/display/ui), … — all in Brood
-docs/          architecture, language reference, roadmap, decisions, dev log
+docs/          architecture, language reference, decisions, dev log (the roadmap is ROADMAP.md)
 ```
 
 ## Documentation
@@ -485,7 +485,7 @@ docs/          architecture, language reference, roadmap, decisions, dev log
   performance (`make perf-brood`, `(perf/report)`, `brood --debug-flags`)
 - [broodlang/brood-benchmarks](https://github.com/broodlang/brood-benchmarks) — the
   cross-language benchmark suite and its published results
-- [docs/protocol-dispatch-design.md](docs/protocol-dispatch-design.md) — how the
+- [docs/archive/protocol-dispatch-design.md](docs/archive/protocol-dispatch-design.md) — how the
   polymorphism seam was designed: the dispatch-identity problem for user-defined
   types, the language survey, and how `ability` resolved it
 - [docs/decisions.md](docs/decisions.md) — why the key choices were made (ADRs)

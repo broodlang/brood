@@ -1,6 +1,6 @@
 # Brood language reference
 
-This describes the language **as implemented today** (v0.50.0). Anything not listed here
+This describes the language **as implemented today** (v0.59.0). Anything not listed here
 does not exist yet — see [ROADMAP.md](../ROADMAP.md) for what's still open.
 
 Brood is a dynamically-typed, **immutable** **Lisp-1** (one namespace for
@@ -102,7 +102,7 @@ Lisps and lists, with the decision behind each, what a Lisper will look for and 
 | Vector | `[1 2 3]` | A data type with O(1) indexing. Evaluates its elements. |
 | Map | `{:a 1 :b 2}`, `{}` | Immutable key→value associations. Iteration order is hash-derived, **not** insertion order (see [Maps](#maps)). Evaluates its keys and values. Any value can be a key (compared structurally). |
 | Set | `#{1 2 3}`, `#{}` | Immutable collection of distinct elements; its own kind, never `=` to a map (see [Sets](#sets)). |
-| Bytes | `#b"abc"` | Immutable byte sequence, the binary counterpart of a string (see [Bytes](#bytes)). |
+| Bytes | `#b"abc"` | Immutable byte sequence, the binary counterpart of a string (see [Bytes patterns](#bytes-patterns-bit-syntax)). |
 | Function | `#<fn name>`, `#<native cons>` | Closures and builtins. |
 | Record | `#point{:x 3, :y 4}` | A value of its own kind holding named fields and a nominal identity, built by a `defrecord` constructor (ADR-542; see [Records](#records)). `type-of` is `:record`. |
 | Ref | `#<ref 0>` | A unique, opaque reference token from `(ref)` — no literal syntax; the only way to make one. Used to tag a request to its reply (see [Processes](#processes-concurrency)). |
@@ -3527,7 +3527,7 @@ In the `math` module: `math/mod`  `math/rem`  `math/quot`  `math/floor`  `math/m
   two sequences, stopping at the shorter. `seq/zip` pairs two sequences into `[x y]`
   vectors, stopping at the shorter. `(seq/zip-with a b f)` combines two sequences element-wise via a
   binary function, the function last like every combinator. `seq/partition` chunks into `n`-sized groups, dropping a trailing partial
-  chunk; `seq/chunk-every` keeps the remainder. `seq/chunk-by` partitions consecutive equal-key runs.
+  chunk; `seq/chunk-every` keeps the remainder, and `seq/list-chunks` does the same with lists for chunks. `seq/chunk-by` partitions consecutive equal-key runs.
 - `seq/scan` is a running fold — returns a list of all intermediate accumulator
   values starting with the initial value (like Haskell's `scanl`).
 - `mapcat` maps a list-valued function and concatenates the results. `seq/min-by`/`seq/max-by`

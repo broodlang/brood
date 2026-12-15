@@ -549,7 +549,7 @@ plus the prior MCP-server commits (`bd4aa2d`, `808b7f1`, `d662df7`).
   [`error-codes.md`](../error-codes.md). Directly resolves §6.5 (error UX)
   for catchable errors, and is the substrate for §6.5 (process death
   with context) once the wrapping reaches the process-death path.
-- **Incarnations file ([`incarnations.md`](../incarnations.md)).** A
+- **Incarnations file ([`incarnations.md`](incarnations.md)).** A
   self-improving record of what tripped real agents; my findings here
   are the first entry. The MCP server publishes it as
   `brood://docs/incarnations`. This is the path by which the *next*

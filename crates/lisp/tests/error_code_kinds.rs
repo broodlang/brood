@@ -10,6 +10,8 @@
 //! 2. `docs/error-codes.md`'s table says exactly what `KINDS` says, and every `pub const`
 //!    code in `error_codes` has a `KINDS` row.
 //! 3. The codes a program can raise on demand raise with their declared kind.
+//!
+//! It also requires every code to have an entry in `explain/error`'s catalogue.
 
 use brood::Interp;
 use brood::error::error_codes;
@@ -146,6 +148,25 @@ fn a_raised_code_carries_its_declared_kind() {
             Some(kind.trim_start_matches(':')),
             declared(code),
             "{trigger} raised {code} as {kind}"
+        );
+    }
+}
+
+#[test]
+fn every_code_has_an_explanation() {
+    // `explain/error` (the MCP `error` tool) is what an agent asks about a code it caught; a
+    // code with no entry answers "no explanation on file".
+    let mut interp = Interp::new();
+    for (code, _) in error_codes::KINDS {
+        let explained = interp
+            .eval_str(&format!(
+                "(contains? explain/*error-explanations* \"{code}\")"
+            ))
+            .unwrap_or_else(|error| panic!("{code}: {error:?}"));
+        assert_eq!(
+            interp.print(explained),
+            "true",
+            "{code} has no entry in std/tool/explain.blsp"
         );
     }
 }

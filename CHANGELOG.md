@@ -6,6 +6,18 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Added: `nest new` and `nest update-tooling` install the `brood-debug` skill** beside
+`writing-brood`. Also new: `seq/list-chunks`, `vcs/git-tracked-files`, `project/read-manifest`,
+`project/manifest-options` and `project/source-module`.
+
+**Fixed, in the tools:** `nest rename` no longer skips a directory that holds a `.gitignore`;
+`nest publish` leaves out tracked files deleted from the work tree; `nest test FILE --cover-lines`
+counts code that never ran; the debugger takes breakpoints changed while the program runs;
+structural edits know `#{…}`; `nest update-brood` offers a release over its own pre-release. A
+remote observer and the program it watches must run the same build: their replies changed shape.
+`./configure --without-jit` and `--without-stdimage` now reach `nest` and `brood-lsp`, not only
+`brood`.
+
 **Added: `gui/scene-gpu-misses`.** The frames of 3D scenes the GPU's timer has seen, and why
 those missing from `gui/scene-gpu-times`' log are missing: `{:frames :timed :no-slot :failed
 :unstamped}` (no read-back buffer free, a read-back that failed to map, no colour pass timed). A
@@ -2204,7 +2216,7 @@ value: removal invalidates every cache a rebind does. Brood's own names are refu
 **`os/clipboard-image` and `os/clipboard-set-image`** (ADR-392). The OS clipboard's image
 as `{:png bytes :width :height}` (alpha kept, optionally downscaled to a `max-edge`), or
 nil; no `wl-paste`, `xclip` or `pngpaste` to shell out to. Tried on GNOME 50 / Wayland
-(through XWayland); other platforms are untested, and `docs/clipboard-images.md` says what
+(through XWayland); other platforms are untested, and `docs/archive/clipboard-images.md` says what
 was found.
 
 **`sse/connect` takes `{:method :headers :body :ca}` and speaks https.** A streaming POST
