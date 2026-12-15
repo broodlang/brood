@@ -1629,7 +1629,7 @@ use self::gc::{
     budget_units, gc_floor, major_floor, nursery_byte_floor, p1_revalidation_due, rt_gc_floor,
 };
 mod gc_runtime;
-mod load_reads;
+pub(crate) mod load_reads;
 mod local_string;
 use self::local_string::{LocalString, StrData};
 mod map_ops;

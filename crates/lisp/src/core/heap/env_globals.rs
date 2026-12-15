@@ -1588,6 +1588,7 @@ impl Heap {
 
     pub fn env_define(&mut self, env: EnvId, sym: Symbol, val: Value) {
         if env == EnvId::GLOBAL {
+            self.note_global_define(sym);
             // Privacy (ADR-146) is declared by the def FORM, not the name: clear any
             // prior private mark on every global def (before the dedup early-return,
             // so it fires even on an identical-closure reload). A `defn-`/`def-`
@@ -1750,6 +1751,7 @@ impl Heap {
     /// staged like a define (ADR-344): the loader reads the name as unbound at once, and
     /// the table loses it when the load publishes — or never, if the load throws.
     pub fn env_undefine(&mut self, sym: Symbol) -> bool {
+        self.note_global_write(sym);
         self.forget_side_facts(sym);
         self.runtime.unforce_contract(sym);
         let had_sig = self
@@ -2148,6 +2150,7 @@ impl Heap {
     /// just overwrites. (No `version` bump — declared sigs aren't consulted by the
     /// per-process global inline cache.)
     pub fn set_declared_sig(&mut self, sym: Symbol, type_value: Value) {
+        self.note_global_write(sym);
         // Promote + re-home + store under one `promote_lock` read guard, for the same
         // reason as a global `def` (`declared_sigs` is a shared root the drain scans, so
         // a handle stored here against a generation that flipped in between would re-pin

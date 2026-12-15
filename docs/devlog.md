@@ -4909,3 +4909,24 @@ loops over four clients the same way. Each case now runs in its own process
 (`in-own-mailbox`), whose mailbox no earlier session ever sent to; the assertions stay in the
 test process. `serve_test` 72/72 in both contract modes, then ten more contract-mode runs clean.
 
+
+### 2026-12-14 — `nest check` after an edit keeps the verdicts the reload cannot have moved (ADR-968)
+
+A one-module comment edit, then `nest check`, on the 2 000-module rig: 1.50 → 0.79 s. The check
+loads lazily (`:check`) and keeps, without a fact read, every cached verdict stamped against the
+image the edit started from that observed nothing the reload moved: 2 001 of 2 002. The moved
+set is the reloaded modules plus every global and declared signature the reload wrote (a runtime
+journal, since the rebuild loads through the pool), and the registries whose project entries
+changed. Every other verdict is stamped afresh with the modules its facts live in materialised
+first, and each entry records the image generation it is good for.
+
+Three things turned up on the way. Left to the pool with nothing materialised, the reload of a
+hub (bedit's `model`, 166 modules) materialised unchanged modules mid-load and replayed their
+edges into modules in flight (`vc/murbar` refusing `vc/murcore`), so the check's reload loads its
+reach one module at a time, in the order the whole path does. An export key is spelled `a/b/`,
+not `a/b`, so the first cut never saw an export set move and never materialised one. Comparing
+facts dumped from a whole check and a trusting one found it. And a `sig` one module declares
+for another module's function is restored, stale, by the other module's kept image section
+(KI-424, open). Differential on a bedit copy, seven cumulative edits: the same warnings and exit
+codes as `BROOD_NO_CHECK_CACHE=1` after every step. bedit itself gains little (a leaf edit
+1.34 → 1.12 s): at 312 modules the re-check and the reload are the check.

@@ -855,7 +855,43 @@ the record the next partial rebuild reads.
 
 ;; The partial rebuild, or nil when this change needs a whole one. Returns the set of modules
 ;; it loaded from source, with the image rewritten; the caller reports.
-(defn- project-partial-load (root files lazy?)
+;; The unchanged modules (`kept`, the sections not reloaded) that the `invalid` modules reach
+;; through what their loads required (`edges`, `*require-edges*` before the reload forgot them) and
+;; what their files require now, in the order `materialize-all` takes them.
+(defn- project-kept-reached (root own invalid kept edges)
+  (let (paths (seq/keep invalid (fn (m) (get own m)))
+        infos (module-index/infos-of root paths)
+        headed (fold invalid
+                 {}
+                 (fn (acc m)
+                   (%map-assoc acc
+                     m
+                     (seq/keep (or (get (get infos (get own m)) :requires) nil)
+                       (fn (s) (project-module-key own (->string s)))))))
+        onward (fn (m)
+                 (append (map (or (get edges m) nil) ->string) (or (get headed m) nil)))
+        walk (fn (seen frontier)
+               (if (empty? frontier)
+                 seen
+                 (let (m (first frontier))
+                   (if (contains? seen m)
+                     (walk seen (rest frontier))
+                     (walk (conj seen m) (append (rest frontier) (onward m)))))))
+        reached (walk #{} (fold invalid nil (fn (acc m) (append (onward m) acc))))
+        ;; and the unchanged modules whose recorded loads required a reloaded one, directly or
+        ;; not: materialised in this order, their edges load the reloaded modules in the order
+        ;; the original loads did, which a `:use` cycle broken by `:only` depends on
+        required-by (project-invert-deps (fold (%map-pairs edges)
+                                           {}
+                                           (fn (acc entry)
+                                             (%map-assoc acc
+                                               (->string (first entry))
+                                               (map (or (second entry) nil) ->string))))
+                      own)
+        dependents (project-reverse-closure invalid required-by))
+    (seq/filter (keys kept) (fn (m) (or (contains? reached m) (contains? dependents m))))))
+
+(defn- project-partial-load (root files lazy? check?)
   (let (rec (read-modules-record root)
         own (project-own-module-files)
         file-modules (fold (%map-pairs own)
@@ -884,6 +920,7 @@ the record the next partial rebuild reads.
               n (project-install-image root
                   (get rec :fingerprint)
                   (fn (sections)
+                    (when check? (table/put chosen :registries (%check-registry-facts)))
                     (let (value-deps (project-value-dependents root own (get rec :reads))
                           invalid (project-reverse-closure (append edited pinned) value-deps)
                           impls (stdimage/%std-impls-by-module)
@@ -901,24 +938,52 @@ the record the next partial rebuild reads.
                                    (count invalid))
                           :to *err*))
                       (project-redeclare-registries! (get rec :registries))
+                      (table/put chosen :edges *require-edges*)
                       (doseq (m invalid)
                         (project-forget-module! m (or (get rec :owners) {}) impls members))
                       (let (kept (fold invalid sections (fn (secs m) (dissoc secs m))))
+                        (when check?
+                          (table/put chosen
+                            :reached (project-kept-reached root own invalid kept (table/get chosen :edges))))
                         (table/put chosen :invalid invalid)
                         (table/put chosen :value-deps value-deps)
                         (table/put chosen :kept kept)
                         kept)))))
           (when n
             (let (invalid (table/get chosen :invalid))
-              ;; A tool that needs the whole project (check, test) gets it; a lazy caller (`nest
+              ;; A tool that needs the whole project (test, eval) gets it; a lazy caller (`nest
               ;; run`) materialises only what the reloaded modules require. Either way the
               ;; image is written with the unchanged sections COPIED, not re-encoded.
-              (when (not lazy?) (materialize-all))
+              ;;
+              ;; A check (ADR-968) needs only what the edit reaches, loaded in the order the whole
+              ;; path loads it: first, one at a time, the unchanged modules the reloaded ones
+              ;; require or are required by, whose recorded require edges load the reloaded
+              ;; modules in the order their original loads did; then any reloaded module those
+              ;; did not reach. Left to the pool, a module materialised mid-load replays edges
+              ;; into a module another load has in flight: in bedit, `vc/murcore` reaches
+              ;; `vc/murbar` through a `:use … :only`, and `vc/murbar`'s refer-all of
+              ;; `vc/murcore` is refused while `vc/murcore` is still loading.
+              (cond
+                check?
+                  (do
+                    (doseq (m (table/get chosen :reached)) (require-one m))
+                    (doseq (m (sort (seq invalid))) (require-one m)))
+                lazy? nil
+                else (materialize-all))
               ;; Through the cold build's pool: an edit to a module the rest of the project
               ;; mentions reloads most of it (304 of bedit's 311 modules for one in `about`).
               (project/load-modules (map (sort (seq invalid)) (fn (m) [(get own m) m])))
               (let (reloaded (project-interface-waves root own rec invalid invalid chosen))
-                {:reloaded reloaded :kept (table/get chosen :kept)})))))))
+                {:reloaded reloaded
+                 :kept (table/get chosen :kept)
+                 ;; for a check (ADR-968): the image the edit started from, and the
+                 ;; registries whose project entries the reload changed
+                 :base (get rec :fingerprint)
+                 :registries (when check?
+                               (let (was (table/get chosen :registries)
+                                     now (%check-registry-facts))
+                                 (seq/filter (keys now)
+                                   (fn (name) (not (= (get now name) (get was name)))))))})))))))
 
 ;; ── Interface waves (ADR-964) ─────────────────────────────────────────────────
 ;; A module reloaded because something it read moved is reloaded alone when what it offers a
@@ -1049,7 +1114,15 @@ program's and the LSP's protocol channel stays clean.
                     ;; whole project. `nest run` uses `setup-lazy-image` instead. The image
                     ;; holds exactly the files its fingerprint was taken over, so a long-lived
                     ;; image (the LSP, `nest mcp`) can ask `project/reload-changed` later.
-                    else (do (materialize-all) (project/note-image-current files) n)))
+                    ;; `:check` asks for the image as it stands, every section unread: the
+                    ;; check loads only what its verdicts need (ADR-968).
+                    else
+                      (do
+                        (if (includes? opts :check)
+                          (check-load-state! {:base fp :gen fp :modules nil :names nil})
+                          (materialize-all))
+                        (project/note-image-current files)
+                        n)))
               else nil)
         t-d (os/now-ns)
         _ (when (os/env "BROOD_IMAGE_TRACE")
@@ -1067,18 +1140,59 @@ program's and the LSP's protocol channel stays clean.
         (let (name (or project/*name* (path/basename root))
               started (os/now-ns)
               before (reflect/global-names)
+              check? (includes? opts :check)
+              _ (when check? (%global-writes-watch! true))
               ;; An edit to some modules reloads those and their dependents (ADR-419).
               partial (if (image-usable?)
                         (with-load-reads (fn ()
-                                           (project-partial-load root files (includes? opts :lazy))))
-                        nil))
+                                           (project-partial-load root
+                                             files
+                                             (or check? (includes? opts :lazy))
+                                             check?)))
+                        nil)
+              written (when check? (%global-writes))
+              _ (when check? (%global-writes-watch! false)))
           (if partial
             ;; a partial rebuild leaves the image current for every file: the edited ones
             ;; reloaded from source, the rest restored as their fingerprint took them
             (let (result (project-report-partial root name partial before started))
               (project/note-image-current files)
+              ;; the fingerprint this load's image record holds, taken once the load has
+              ;; registered the dependency files it covers: the next edit's base
+              (when check?
+                (check-load-state! {:base (get partial :base)
+                                    :gen (fingerprint-of files)
+                                    :modules (sort (seq (get partial :reloaded)))
+                                    :names (append written (get partial :registries))}))
               result)
-            (project-build-whole root opts files name started before))))))
+            (let (built (project-build-whole root opts files name started before))
+              (when check? (check-load-state! {:gen (fingerprint-of files) :full true}))
+              built))))))
+
+;; ── What a check's load moved (ADR-968) ───────────────────────────────────────
+;; `nest check` loads with `:check`: from the image, with nothing materialised, and after an
+;; edit with only the reload. It then keeps each cached verdict whose facts the reload cannot
+;; have moved without reading them, which needs to know what moved: recorded here by the load.
+
+(def- check-load (table/new))
+
+(defn- check-load-state! (state)
+  ;; a fingerprint is the text of every file's stamp: each verdict records its generation, so
+  ;; it records the text's digest
+  (let (short (fn (fp) (when fp (string/substring (hash/sha256 fp) 0 16))))
+    (table/put check-load
+      :state (assoc (assoc state :gen (short (get state :gen))) :base (short (get state :base)))))
+  nil)
+
+(defn check-load-state ()
+  "What the last `load-sources-cached` with `:check` left (ADR-968), or nil when none ran:
+`{:gen fp :full true}` after a whole build, every module loaded; otherwise `{:base fp :gen fp
+:modules [...] :names [...]}`, the image fingerprint the load started from and the one it left,
+the modules it reloaded and the names it wrote or whose registry moved, with nothing else
+materialised.
+
+    (project-image/check-load-state)   ;~> {:base \"…\" :gen \"…\" :modules (\"app/geom\") :names (\"app/geom/k\")}"
+  (table/get check-load :state))
 
 ;; Run `thunk` — a build's loads — with each module load recording what it reads of the
 ;; project's other modules (ADR-964), under the root a named project's modules share (ADR-070).

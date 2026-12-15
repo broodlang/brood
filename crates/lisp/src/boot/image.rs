@@ -1078,6 +1078,8 @@ pub(crate) fn image_load_section(args: &[Value], _: EnvId, heap: &mut Heap) -> L
         v => return Err(LispError::wrong_type(heap, "%image-load-section", "int", v)),
     };
     let reserve = crate::eval::truthy(arg(args, 3));
+    // What a section binds is what the image held: no fact a check recorded moves (ADR-968).
+    let _restoring = crate::core::heap::load_reads::ImageRestoreScope::enter();
     // From the handle `%image-index` opened for this path — never a fresh open by path, which
     // would read whatever a concurrent rebuild has since put there (KI-119/224).
     let started = web_time::Instant::now();

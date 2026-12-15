@@ -371,6 +371,10 @@ bedit's check after an edit went from 2.2 s to 1.56 s.
 
 What remains O(project) per edit, largest first at scale. Each needs design, not a tweak:
 
+- ~~**The check materialises every module after an edit**~~ — done 2026-12-14 (ADR-968): the
+  check loads lazily and keeps, unread, every verdict that observed nothing the reload moved;
+  the rest are stamped afresh with only their own modules materialised. Rig 2 000 modules after
+  a comment edit 1.50 → 0.79 s (ensure-loaded 744 → 214 ms, preload 191 → 36 ms). Was:
 - **The preload materialises every module** (bedit 0.49 s, rig +0.16 s per 1 000). Its walk
   for referenced modules picked each round's globals by testing every name against every
   loaded module's prefix, quadratic in the project: 97 ms of the first round at 2 000 modules.

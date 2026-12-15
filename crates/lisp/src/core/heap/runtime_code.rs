@@ -415,6 +415,12 @@ pub struct RuntimeCode {
     /// ADR-964: each module a recorded load completed for, with the modules under the root it
     /// read or ran. Replaced at each load of the module; read when the image is written.
     pub(super) load_reads: Mutex<HashMap<Symbol, Vec<Symbol>>>,
+    /// ADR-968: the globals and declared signatures written while a check's partial rebuild
+    /// watches (`%global-writes-watch!`), so the check knows which recorded facts the rebuild
+    /// can have moved; `None` when nothing watches.
+    pub(super) global_writes: Mutex<Option<HashSet<Symbol>>>,
+    /// Whether `global_writes` is recording: one relaxed load on every `def` when it is not.
+    pub(super) global_writes_on: AtomicBool,
     /// KI-134: the module-load writes to replay after an `%isolate` restore. See
     /// [`LoadJournal`]. Lock order where both are taken: `registry_lock` → this.
     pub(super) load_journal: Mutex<LoadJournal>,
@@ -908,6 +914,8 @@ impl Default for RuntimeCode {
             dynamic_loaders: Mutex::new(HashSet::new()),
             load_read_root: Mutex::new(None),
             load_reads: Mutex::new(HashMap::new()),
+            global_writes: Mutex::new(None),
+            global_writes_on: AtomicBool::new(false),
             load_journal: Mutex::new(LoadJournal::default()),
             // A default (un-seeded) runtime reserves nothing — the prelude hasn't run.
             sealed: RwLock::new(std::collections::HashSet::new()),
@@ -1074,6 +1082,8 @@ impl RuntimeCode {
             dynamic_loaders: Mutex::new(HashSet::new()),
             load_read_root: Mutex::new(None),
             load_reads: Mutex::new(HashMap::new()),
+            global_writes: Mutex::new(None),
+            global_writes_on: AtomicBool::new(false),
             load_journal: Mutex::new(LoadJournal::default()),
             version: AtomicU64::new(0),
             code_epoch: AtomicU64::new(0),

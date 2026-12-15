@@ -167,9 +167,10 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
    the whole project: at 2 000 modules `nest check` costs +1.15 s per 1 000 modules and `nest
    run` +0.26 s, so ~19 s and ~4.5 s at the 16 300-module target. Made cheaper the same day:
    the reuse-test fingerprints, the require-closure walk, the per-directory listing memo
-   (bedit check after an edit 2.2 → 1.56 s). Next, largest at scale first: the preload of every
-   module (a load-independent fact for unloaded std globals would let it cover only the
-   re-check set), the image rewrite's whole-heap walks (`image-sections`,
+   (bedit check after an edit 2.2 → 1.56 s). 2026-12-14: the materialise-everything load and
+   preload are gone (ADR-968: verdicts the reload cannot have moved are kept unread; rig 2 000
+   modules 1.50 → 0.79 s). Next, largest at scale first: the whole-project lints (235 ms at
+   2 000), the image rewrite's whole-heap walks (`image-sections`,
    `registrations-by-module`; kept modules could come from the previous record), the
    whole-project lints, and the 7.8 MB text manifest. A resident checker is the O(changed)
    endgame.

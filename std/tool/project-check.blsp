@@ -494,7 +494,7 @@ module included), built from the whole `files` universe — the KI-17 reachabili
 (defn- project-check-manifest (base)
   (if (reflect/strict-checking?) (str base "-strict") base))
 
-(defn- project-check-files-cached (files root closures manifest strict?)
+(defn- project-check-files-cached (files root closures manifest strict? &optional state)
   ;; `manifest` names the on-disk verdict manifest: `"checks"` for `nest check`,
   ;; `"checks-run"` for `nest run`'s pre-flight. Separate because the two commands check
   ;; different file sets against differently-populated heaps (the pre-flight materialises
@@ -521,8 +521,16 @@ module included), built from the whole `files` universe — the KI-17 reachabili
   ;; every run — on bedit most of them, whatever was edited. Preloading all of `files`
   ;; costs what preloading the re-check set did (the closures overlap almost entirely)
   ;; and makes the test read the heap the stamp was taken in.
-  (let (t0 (os/now-ns)
-        _ (when strict? (project-preload! files closures))
+  ;;
+  ;; After an edit (`state` from a `:check` load, ADR-968) nothing is preloaded: a verdict
+  ;; stamped against the image the edit started from keeps its stamp unread unless it
+  ;; observed something the reload moved, and only the rest are stamped afresh, with the
+  ;; modules their facts live in materialised first. Every entry records the image it is
+  ;; good for (its sixth field), so a verdict from any other generation is stamped afresh.
+  (let (trust? (and strict? state (not (%map-get state :full nil)) (%map-get state :base nil))
+        gen (when (and strict? state) (%map-get state :gen nil))
+        t0 (os/now-ns)
+        _ (when (and strict? (not trust?)) (project-preload! files closures))
         _ (project-check-trace "preload" t0)
         started (os/now-ns)
         cache (project-read-cache root manifest)
@@ -540,18 +548,33 @@ module included), built from the whole `files` universe — the KI-17 reachabili
                          (and c
                            (= (nth c 0) (file/mtime p))
                            (or (not strict?) (= (nth c 4 nil) (%map-get closures p nil)))))))
+        t-split (os/now-ns)
+        [kept verify] (if trust? (project-trusted-split candidates cache state) [nil candidates])
+        _ (when trust?
+            (project-check-trace (str "trust-split ("
+                                   (count verify)
+                                   " to stamp; moved "
+                                   (count (%map-get state :modules nil))
+                                   " modules, "
+                                   (count (%map-get state :names nil))
+                                   " names)")
+              t-split))
+        t-mat (os/now-ns)
+        _ (when (and trust? (not (empty? verify)))
+            (project-materialise-observed! (map verify (fn (p) (nth (%map-get cache p nil) 2)))))
+        _ (when trust? (project-check-trace "stamp-materialise" t-mat))
         stamps (if strict?
-                 (reflect/check-deps-fps (map candidates (fn (p) (nth (%map-get cache p nil) 2))))
+                 (reflect/check-deps-fps (map verify (fn (p) (nth (%map-get cache p nil) 2))))
                  [])
-        reusable (second (fold candidates
-                           [0 #{}]
+        reusable (second (fold verify
+                           [0 (into #{} kept)]
                            (fn (acc p)
-                             (let ([index kept] acc)
+                             (let ([index reused] acc)
                                [(+ index 1)
                                  (if (or (not strict?)
                                        (= (nth stamps index) (nth (%map-get cache p nil) 3)))
-                                   (conj kept p)
-                                   kept)]))))
+                                   (conj reused p)
+                                   reused)]))))
         parts (fold files
                 [{} nil]
                 (fn (acc p)
@@ -562,11 +585,16 @@ module included), built from the whole `files` universe — the KI-17 reachabili
                       ; else re-check
                       [reuse (cons [p (%map-get closures p nil)] recheck)]))))
         [reuse recheck] parts
-        _ (project-check-trace (str "reuse-test (" (count recheck) " to re-check)") t1)
+        _ (project-check-trace (str "reuse-test ("
+                                 (count recheck)
+                                 " to re-check"
+                                 (if trust? (str ", " (count kept) " kept unread") "")
+                                 ")")
+            t1)
         t2 (os/now-ns)
-        _ (when (and (not strict?) (not (empty? recheck)))
+        _ (when (and (or (not strict?) trust?) (not (empty? recheck)))
             (project-preload! (map recheck first) closures))
-        _ (when (not strict?) (project-check-trace "preload" t2))
+        _ (when (or (not strict?) trust?) (project-check-trace "preload" t2))
         t3 (os/now-ns)
         ;; re-check the dirty set in PARALLEL across the worker pool — safe now that
         ;; the dependency recorder is per-process (Heap::check_dep_rec). Each entry is
@@ -577,19 +605,32 @@ module included), built from the whole `files` universe — the KI-17 reachabili
         ;; loaded mid-check is bound there and not here). Stamped in the worker, `nest
         ;; run`'s pre-flight would re-check every file on every launch.
         checked (project-pcheck-deps recheck)
+        _ (when trust?
+            (project-materialise-observed! (map checked (fn (pair) (nth (second pair) 2 nil)))))
         fresh-stamps (reflect/check-deps-fps (map checked (fn (pair) (nth (second pair) 2 nil))))
         fresh (second (fold checked
                         [0 {}]
                         (fn (acc pair)
                           (let ([index m] acc
                                 [p e] pair
-                                restamped [(nth e 0 nil)
-                                            (nth e 1 nil)
-                                            (nth e 2 nil)
-                                            (nth fresh-stamps index)
-                                            (nth e 4 nil)])
+                                restamped (project-entry-at [(nth e 0 nil)
+                                                              (nth e 1 nil)
+                                                              (nth e 2 nil)
+                                                              (nth fresh-stamps index)
+                                                              (nth e 4 nil)]
+                                            gen))
                             [(+ index 1) (%map-assoc m p restamped)]))))
         _ (project-check-trace "re-check" t3)
+        ;; a kept verdict is good for the image this run leaves too
+        regen (and gen
+                (any? (%map-pairs reuse)
+                  (fn (key-value) (not (= (nth (second key-value) 5 nil) gen)))))
+        reuse (if regen
+                (fold (%map-pairs reuse)
+                  reuse
+                  (fn (m key-value)
+                    (let ([p e] key-value) (%map-assoc m p (project-entry-at e gen)))))
+                reuse)
         entries (fold fresh reuse (fn (m key-value) (let ([p e] key-value) (%map-assoc m p e))))
         ;; print every file's warnings (reused + fresh) and tally them — in FILE order, so
         ;; a replayed run (ADR-382) prints what this one printed
@@ -606,7 +647,7 @@ module included), built from the whole `files` universe — the KI-17 reachabili
                   (fn (path)
                     (let (entry (%map-get entries path nil))
                       (and entry (seq/keep (nth entry 1) project-printed-warning)))))))
-    (when (not (empty? recheck))
+    (when (or regen (not (empty? recheck)))
       (let (t4 (os/now-ns))
         (project-write-cache root
           manifest
@@ -614,6 +655,41 @@ module included), built from the whole `files` universe — the KI-17 reachabili
         (project-check-trace "write-cache" t4)))
     ;; a vector, so "no warnings" (`[]`) stays distinct from the fresh path's "no lines" (nil)
     [n (vec lines)]))
+
+;; A manifest entry `[mtime warnings dep-keys fp closure]` marked good for image `gen`
+;; (ADR-968); without a `gen` it stays as it is.
+(defn- project-entry-at (entry gen)
+  (if gen
+    [(nth entry 0 nil) (nth entry 1 nil) (nth entry 2 nil) (nth entry 3 nil) (nth entry 4 nil) gen]
+    entry))
+
+;; `[kept verify]` (ADR-968): of `candidates` (files whose text and closure are unchanged), those
+;; whose verdict was stamped against the image this load started from and observed nothing the
+;; reload moved, which keep their stamp unread, and the rest, which are stamped afresh.
+(defn- project-trusted-split (candidates cache state)
+  (let (base (%map-get state :base nil)
+        at-base (seq/filter candidates (fn (p) (= (nth (%map-get cache p nil) 5 nil) base)))
+        moved (%check-deps-moved (map at-base (fn (p) (nth (%map-get cache p nil) 2)))
+                (%map-get state :modules nil)
+                (%map-get state :names nil)
+                (when project/*name* (str (->string project/*name*) "/")))
+        kept (second (fold at-base
+                       [0 #{}]
+                       (fn (acc p)
+                         (let ([index kept] acc)
+                           [(+ index 1) (if (nth moved index) kept (conj kept p))])))))
+    [(seq/filter candidates (fn (p) (contains? kept p)))
+      (seq/reject candidates (fn (p) (contains? kept p)))]))
+
+;; Materialise every image module holding what the dep-keys in `batch` observed, so each fact
+;; is read as a fully loaded heap holds it (ADR-968). A module already loaded, or one no
+;; installed image carries (a namespace prefix that is no module, a test file), is left alone.
+(defn- project-materialise-observed! (batch)
+  (doseq (m (%check-observed-modules batch))
+    (when (and (not (contains? *features* m)) (%image-section-for m))
+      ;; A module that will not load is reported by its own file's check, not here.
+      (check-allow :discarded-catch (try (require-one (symbol m)) (catch _ nil)))))
+  nil)
 
 (defn- project-preload! (files:any closures:map -> nil)
   "Bring the heap to ONE state before any of `files` is checked: require every module in
@@ -674,7 +750,7 @@ against the fully-loaded state is also what a live image would see. Returns nil.
 
 ;; `[tally lines]`: the gating tally, and the per-file warning lines in file order when the
 ;; cached path produced them (nil from the fresh path, whose workers print for themselves).
-(defn- project-check-files (files root)
+(defn- project-check-files (files root &optional state)
   (if (= (os/env "BROOD_NO_CHECK") "1")
     [*tally-zero* nil]
     ;; Build the KI-17 reachability closures from the WHOLE project (every file's
@@ -690,10 +766,18 @@ against the fully-loaded state is also what a live image would see. Returns nil.
         ;; the file cap (the manifest read would rival re-checking) — parallel fresh path.
         (or (project-cache-off?) (nil? root) (>= (count files) (project-cache-max-files)))
           (do
+            ;; a `:check` load materialised nothing (ADR-968): this path reads everything
+            (when (and state (not (%map-get state :full nil))) (project-image/materialize-all))
             (project-preload! files closures)
             ;; workers print in-process here, so there are no lines to record
             [(project-check-files-fresh files closures) nil])
-        else (project-check-files-cached files root closures (project-check-manifest "checks") true)))))
+        else
+          (project-check-files-cached files
+            root
+            closures
+            (project-check-manifest "checks")
+            true
+            state)))))
 
 ;; Make sure the project is set up and all its sources are loaded — the
 ;; precondition for the checker to resolve cross-file names through the
@@ -1269,7 +1353,14 @@ check-result cache and the `--failed`/`--stale` records live in; created on dema
             :to *err*))
         (%map-get verdict :gating 0))
       (let (t1 (os/now-ns)
-            _ (project-ensure-loaded root)
+            ;; With the cache on, loaded with `:check` (ADR-968): from the image with nothing
+            ;; materialised, after an edit with only its reload, and the per-file pass told what
+            ;; moved. With it off, everything, as the oracle the cache is measured against.
+            state (when (not (project-cache-off?))
+                    (project/setup root)
+                    (project-image/load-sources-cached root :skip-loaded :check)
+                    (project-image/check-load-state))
+            _ (when (nil? state) (project-ensure-loaded root))
             _ (project-check-trace "ensure-loaded" t1)
             ;; ABSOLUTE, as `all-files` spells them: the per-file manifest is keyed by the
             ;; path string, so a relative `nest check src/a.blsp` must reuse the verdict
@@ -1282,7 +1373,7 @@ check-result cache and the `--failed`/`--stale` records live in; created on dema
             [lint-n lint-lines] (project-whole-lints root files)
             _ (project-check-trace "whole-lints" t2)
             t3 (os/now-ns)
-            [tally file-lines] (project-check-files files root)
+            [tally file-lines] (project-check-files files root state)
             _ (project-check-trace "check-files" t3)
             gating (+ lint-n (first tally)))
         ;; Recorded only when the per-file pass produced its lines (the fresh path prints in
