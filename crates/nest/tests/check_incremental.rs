@@ -478,3 +478,166 @@ fn a_body_edit_moves_the_verdict_of_a_script_that_calls_it_qualified() {
         "the fault put back must warn again:\n{out}"
     );
 }
+
+// ── after an edit, a verdict the reload cannot have moved is kept unread (ADR-968) ──
+//
+// `nest check` after an edit loads only the reload, and keeps each cached verdict stamped
+// against the image the edit started from unless it observed something the reload moved: a
+// global of a reloaded module, a name a load wrote (a `sig` for another module's function
+// included), a registry whose project entries changed, or a reloaded module's export set or
+// namespace. Every other verdict is stamped afresh. Each case below is a dependency that only
+// one of those paths sees; each asserts the warning a gate reads, and was sabotage-verified by
+// taking that path out.
+
+/// The `K` of `[check] reuse-test (N to re-check, K kept unread)`; 0 when the run kept none
+/// unread (a cold or whole build).
+fn kept_unread(output: &str) -> usize {
+    output
+        .lines()
+        .find(|l| l.starts_with("[check] reuse-test ("))
+        .and_then(|l| l.split(", ").nth(1))
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+#[test]
+fn an_edit_keeps_the_verdicts_it_cannot_move_unread() {
+    let dir = scratch("kept-unread");
+    gen_project(&dir, 6);
+    nest_check(&dir);
+    write(
+        &dir,
+        "src/leaf3.blsp",
+        "(defmodule leaf3)\n\n(defn leaf3-f (x) (+ x 300))\n(defn leaf3-g (x) (leaf3-f (* x 2)))\n",
+    );
+    let (code, out) = nest_check(&dir);
+    assert_eq!(code, 0, "leaf edit check failed:\n{out}");
+    assert_eq!(to_recheck(&out), 1, "the leaf alone is re-checked:\n{out}");
+    assert_eq!(
+        kept_unread(&out),
+        7,
+        "every other verdict is kept without a fact read:\n{out}"
+    );
+}
+
+/// The caller names the function BARE, through `(:use lib)`: what links its verdict to `lib`
+/// is `lib`'s export set, not any name of `lib`'s it recorded.
+#[test]
+fn a_name_added_to_a_used_module_moves_a_bare_callers_verdict() {
+    let dir = scratch("export-moved");
+    write(&dir, "project.blsp", "(project\n  :name exm)\n");
+    write(&dir, "src/lib.blsp", "(defmodule lib)\n(defn one () 1)\n");
+    write(
+        &dir,
+        "src/app.blsp",
+        "(defmodule app (:use lib))\n(defn go () (two))\n",
+    );
+    let (code, out) = nest_check(&dir);
+    assert!(
+        code == 1 && out.contains("two"),
+        "the unbound call fails the first check:\n{out}"
+    );
+    write(
+        &dir,
+        "src/lib.blsp",
+        "(defmodule lib)\n(defn one () 1)\n(defn two () 2)\n",
+    );
+    let (code, out) = nest_check(&dir);
+    assert!(
+        code == 0 && !out.contains("unbound"),
+        "the new export must reach the caller's cached verdict:\n{out}"
+    );
+}
+
+/// `decl` declares the signature of `lib`'s function: an edit to `decl` moves the verdict of
+/// a caller that never names `decl`, and `lib`, whose name it is, is not reloaded.
+#[test]
+fn a_sig_another_module_declares_moves_its_callers_verdict() {
+    let dir = scratch("foreign-sig");
+    write(&dir, "project.blsp", "(project\n  :name fsig)\n");
+    write(&dir, "src/lib.blsp", "(defmodule lib)\n(defn same (x) x)\n");
+    write(
+        &dir,
+        "src/decl.blsp",
+        "(defmodule decl (:use lib))\n(sig lib/same (string -> string))\n(defn other () 1)\n",
+    );
+    write(
+        &dir,
+        "src/app.blsp",
+        "(defmodule app (:use lib))\n(defn go () (lib/same \"s\"))\n",
+    );
+    let (code, out) = nest_check(&dir);
+    assert!(
+        code == 0 && !out.contains("expects"),
+        "the string sig takes the string:\n{out}"
+    );
+    write(
+        &dir,
+        "src/decl.blsp",
+        "(defmodule decl (:use lib))\n(sig lib/same (int -> int))\n(defn other () 1)\n",
+    );
+    let (code, out) = nest_check(&dir);
+    assert!(
+        code == 1 && out.contains("expects int"),
+        "the sig decl now declares must reach the caller's cached verdict:\n{out}"
+    );
+}
+
+/// A verdict stamped against an older image than the one this check's load started from is
+/// stamped afresh, whatever this reload moved: here a strict check (its own manifest) took
+/// the edit and rewrote the image, so the plain check's load reloads nothing.
+#[test]
+fn a_verdict_from_an_older_image_is_stamped_afresh() {
+    let dir = scratch("older-image");
+    gen_project(&dir, 2);
+    let (code, out) = nest_check(&dir);
+    assert_eq!(code, 0, "the first check is clean:\n{out}");
+    write(
+        &dir,
+        "src/helper.blsp",
+        "(defmodule helper)\n\n(defn helper-scale (x y) (* x y))\n",
+    );
+    let (_, strict) = nest_check_with(&dir, &["--strict"], &[]);
+    assert!(
+        built_from_source(&strict),
+        "the strict check takes the edit:\n{strict}"
+    );
+    let (code, out) = nest_check(&dir);
+    assert!(
+        !built_from_source(&out),
+        "the image is current for the plain check:\n{out}"
+    );
+    assert!(
+        code == 1 && out.contains("helper-scale"),
+        "the plain check's verdict for app must not be kept from before the edit:\n{out}"
+    );
+}
+
+/// The observer is a TEST file, which no reload loads and no module requires: its fresh stamp
+/// reads `leaf0`'s facts only if the check materialises `leaf0` first.
+#[test]
+fn a_comment_edit_keeps_a_test_files_verdict() {
+    let dir = scratch("comment-test-file");
+    gen_project(&dir, 2);
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    write(
+        &dir,
+        "tests/probe_test.blsp",
+        "(defmodule probe-test (:use test) (:use helper) (:use leaf0))\n\n(describe \"probe\"\n  (test \"scales\" (assert (= 50 (helper-scale (leaf0-f 5))))))\n",
+    );
+    let (code, out) = nest_check(&dir);
+    assert_eq!(code, 0, "the first check is clean:\n{out}");
+    write(
+        &dir,
+        "src/helper.blsp",
+        "(defmodule helper)\n\n;; scaled by ten\n(defn helper-scale (x) (* x 10))\n",
+    );
+    let (code, out) = nest_check(&dir);
+    assert_eq!(code, 0, "the comment edit is clean:\n{out}");
+    assert_eq!(
+        to_recheck(&out),
+        1,
+        "a comment edit re-checks the edited file alone, not the test that calls it:\n{out}"
+    );
+}

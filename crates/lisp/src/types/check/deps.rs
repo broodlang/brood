@@ -602,6 +602,176 @@ fn fnv1a(s: &str) -> u64 {
     h
 }
 
+// ── what an edit's reload moved (ADR-968) ─────────────────────────────────────
+//
+// A stamp is a hash of every observed fact, so it can only be compared whole, and every fact
+// must be read from the heap the stamp was taken in: a fully loaded one. After an edit the
+// check does not load the project to re-read facts the reload cannot have changed. A fact of a
+// name moves only when its module was reloaded (a removed name included), when a load wrote the
+// name's binding or signature (a write outside the writer's own module included), or when the
+// registry it names changed; a known-namespace answer moves only when a name below the prefix
+// moved, an export set only when its module was reloaded, and a read file's mtime is not the
+// reload's to know. A verdict that observed none of these keeps its stamp unread.
+
+/// What an edit's reload moved: the reloaded modules, the names written (binding, signature,
+/// or a changed registry), and the namespace (`a/b/`) of each. `root` is the project root (`app/`)
+/// its modules are registered under: a header spells a module short (`geom` for `app/geom`,
+/// ADR-070), and a dep-key is recorded as spelled, so each moved name is held in both forms.
+pub(super) struct Moved {
+    modules: std::collections::HashSet<String>,
+    names: std::collections::HashSet<String>,
+    prefixes: std::collections::HashSet<String>,
+}
+
+impl Moved {
+    pub(super) fn new(modules: &[String], names: &[String], root: Option<&str>) -> Self {
+        let both = |text: &str| -> Vec<String> {
+            let mut forms = vec![text.to_string()];
+            if let Some(short) = root.and_then(|root| text.strip_prefix(root))
+                && !short.is_empty()
+            {
+                forms.push(short.to_string());
+            }
+            forms
+        };
+        let modules: std::collections::HashSet<String> =
+            modules.iter().flat_map(|module| both(module)).collect();
+        let names: std::collections::HashSet<String> =
+            names.iter().flat_map(|name| both(name)).collect();
+        // A namespace is known while a global sits directly in it, and an export set is one
+        // module's: each moves only with a name of exactly that module, not of one below it
+        // (`heap.known_ns_prefixes`, `module_public_exports`).
+        let mut prefixes: std::collections::HashSet<String> =
+            modules.iter().map(|module| format!("{module}/")).collect();
+        for name in &names {
+            if let Some(module) = module_of(name) {
+                prefixes.insert(format!("{module}/"));
+            }
+        }
+        Moved {
+            modules,
+            names,
+            prefixes,
+        }
+    }
+
+    /// Whether `name`'s fact may have moved: it, or its module, or the module of the name
+    /// it resolves to, is moved.
+    fn name_moved(&self, heap: &Heap, name: &str) -> bool {
+        if self.names.contains(name) || module_of(name).is_some_and(|m| self.modules.contains(m)) {
+            return true;
+        }
+        let sym = value::intern(name);
+        let rooted = heap
+            .root_qualified_ref(sym)
+            .unwrap_or_else(|| crate::eval::macros::resolve_reference(heap, sym));
+        if rooted == sym {
+            return false;
+        }
+        let rooted = value::symbol_name(rooted);
+        self.names.contains(&rooted) || module_of(&rooted).is_some_and(|m| self.modules.contains(m))
+    }
+
+    /// Whether dep-keys value `dep_keys` observed anything moved. `memo` holds each name's
+    /// answer across a batch.
+    pub(super) fn touches(
+        &self,
+        heap: &Heap,
+        dep_keys: Value,
+        memo: &mut std::collections::HashMap<String, bool>,
+    ) -> bool {
+        let Value::Map(id) = dep_keys else {
+            return true;
+        };
+        let mut touched = false;
+        each_field_string(heap, id, K_SYMS, |name| {
+            if touched {
+                return;
+            }
+            touched = match memo.get(name) {
+                Some(answer) => *answer,
+                None => {
+                    let answer = self.name_moved(heap, name);
+                    memo.insert(name.to_string(), answer);
+                    answer
+                }
+            };
+        });
+        // A known-namespace prefix and an export set's key are both spelled `a/b/`.
+        let under = |prefix: &str| {
+            let module = prefix.trim_end_matches('/');
+            !module.is_empty() && self.prefixes.contains(&format!("{module}/"))
+        };
+        each_field_string(heap, id, K_KNS, |prefix| touched = touched || under(prefix));
+        each_field_string(heap, id, K_EXP, |prefix| touched = touched || under(prefix));
+        // A read file's mtime is not the reload's to know: re-stamp.
+        each_field_string(heap, id, K_FILES, |_| touched = true);
+        touched
+    }
+}
+
+/// The module part of a qualified name: `a/b` for `a/b/c`, `None` for a bare name.
+fn module_of(name: &str) -> Option<&str> {
+    name.rfind('/')
+        .filter(|&slash| slash > 0)
+        .map(|slash| &name[..slash])
+}
+
+/// The modules holding what `batch` observed, as each name is spelled and as it resolves:
+/// what the check loads before it stamps those verdicts afresh, so every fact is read from
+/// its module as a fully loaded heap would hold it (ADR-968).
+pub(super) fn observed_modules(heap: &Heap, batch: &[Value]) -> Vec<String> {
+    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut modules: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for dep_keys in batch {
+        let Value::Map(id) = *dep_keys else {
+            continue;
+        };
+        each_field_string(heap, id, K_SYMS, |name| {
+            if !seen_names.insert(name.to_string()) {
+                return;
+            }
+            if let Some(module) = module_of(name) {
+                modules.insert(module.to_string());
+            }
+            let sym = value::intern(name);
+            let rooted = heap
+                .root_qualified_ref(sym)
+                .unwrap_or_else(|| crate::eval::macros::resolve_reference(heap, sym));
+            if rooted != sym
+                && let Some(module) = module_of(value::symbol_name_ref(rooted))
+            {
+                modules.insert(module.to_string());
+            }
+        });
+        each_field_string(heap, id, K_KNS, |prefix| {
+            let module = prefix.trim_end_matches('/');
+            if !module.is_empty() {
+                modules.insert(module.to_string());
+            }
+        });
+        each_field_string(heap, id, K_EXP, |prefix| {
+            let module = prefix.trim_end_matches('/');
+            if !module.is_empty() {
+                modules.insert(module.to_string());
+            }
+        });
+    }
+    modules.into_iter().collect()
+}
+
+/// The fact of each observed dispatch registry, by name: what the check compares across a
+/// reload to learn whether a registry moved (ADR-968).
+pub(super) fn registry_facts(heap: &Heap) -> Vec<(String, String)> {
+    OBSERVED_REGISTRIES
+        .iter()
+        .map(|name| {
+            let fact = registry_fact(heap, value::intern(name)).unwrap_or_default();
+            (name.to_string(), fact)
+        })
+        .collect()
+}
+
 /// The registries whose content is a checker input ([`obs_registry`]).
 const OBSERVED_REGISTRIES: &[&str] = &[
     reg::IMPLS,

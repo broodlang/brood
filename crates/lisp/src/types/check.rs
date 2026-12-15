@@ -946,6 +946,33 @@ pub fn deps_fingerprints(heap: &Heap, batch: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// For each dep-keys value of `batch`, whether it observed something an edit's reload moved
+/// (ADR-968): the reloaded `modules`, the written or changed `names`, under project `root`.
+pub fn deps_moved(
+    heap: &Heap,
+    batch: &[Value],
+    modules: &[String],
+    names: &[String],
+    root: Option<&str>,
+) -> Vec<bool> {
+    let moved = deps::Moved::new(modules, names, root);
+    let mut memo = std::collections::HashMap::new();
+    batch
+        .iter()
+        .map(|dep_keys| moved.touches(heap, *dep_keys, &mut memo))
+        .collect()
+}
+
+/// The modules whose globals hold the facts `batch` observed (ADR-968), sorted.
+pub fn deps_observed_modules(heap: &Heap, batch: &[Value]) -> Vec<String> {
+    deps::observed_modules(heap, batch)
+}
+
+/// Each observed dispatch registry's fact, by name (ADR-968).
+pub fn registry_facts(heap: &Heap) -> Vec<(String, String)> {
+    deps::registry_facts(heap)
+}
+
 #[cfg(test)]
 mod tests;
 

@@ -195,12 +195,39 @@ reading near 2 730 means the first window caught a one-time allocation, so look 
 scheduler grows. One clearly above means the per-process cost really moved, so run the
 allocation histogram (docs/runtime-frontier.md §B).
 
+## KI-424 — a `sig` one module declares for another module's function outlived its edit and its deletion 🔴 open 2026-12-14
+
+**Symptom.** Three modules: `lib` defines `same`, `decl` declares `(sig lib/same (int -> int))`,
+`app` calls `(lib/same "s")`. The first `nest check` warns `argument 1 expects int, got "s"`.
+Change `decl`'s sig to `(string -> string)`: the uncached check (`BROOD_NO_CHECK_CACHE=1`) still
+warns `expects int`. Delete the sig: both the cached and the uncached check still warn
+`expects int`. Reproduced on `c9a700cff` (the release-fast `nest` before ADR-968).
+
+**Cause.** A declared signature is owned by the module its NAME is under
+(`env_globals.rs` `sig_owner_key`, read by `declared_sig_names_of`), not by the module whose
+load declared it, so `lib`'s image section carries `decl`'s sig for `lib/same`. An edit to `decl`
+reloads `decl` (and what read it) but not `lib`: `lib`'s section is kept, byte for byte, and
+every materialisation of it restores the sig `decl` declared before the edit, over the one `decl`
+declares now or over none.
+
+**Why it survived.** `check_incremental::a_deleted_sig_stops_applying_after_the_partial_rebuild`
+and its nested sibling cover a sig declared beside its function, which the declaring module's own
+section carries. Nothing declared a sig across modules.
+
+**Fix.** None yet. The sig should travel with the module that declared it, which the image's
+section writer and the partial rebuild's forget step both need to know.
+
+**Guard.** None yet. ADR-968's `check_incremental::a_sig_another_module_declares_moves_its_callers_verdict`
+covers the change direction through `nest check`'s cache (whose trust path does not materialise
+`lib` and so happens to read the current sig); the uncached and deleted cases are this entry's.
+
 ## Index — status per issue
 
 Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](archive/known-issues-closed.md).
 
 | # | What | Status |
 |---|---|---|
+| KI-424 | **A `sig` one module declares for another module's function outlived its edit and its deletion** — `decl`'s `(sig lib/same …)` is owned by `lib` (by its name's prefix), so `lib`'s kept image section restores the old sig after `decl` changes it or deletes it; the uncached `nest check` warns against a sig no source declares | 🔴 open 2026-12-14 |
 | KI-423 | **`lazy_load_test` "a loop that loaded the module on its first iteration finishes on the recompiled body" failed under `make gcstress-all`** — `full.yml` run 48304026043 (2026-12-09, `bc4cd08a`), 1 of 390 files; the child's probe read `stale=nil` | ✅ **FIXED 2026-12-13** — a test fault, not a runtime one: under GC stress the RUNTIME compaction (floor 256) runs whenever the child alone holds its runtime, which under load is timing, and it clears the compiled-body cache by design, so the read-only probe saw nothing cached. The case's child now runs with `BROOD_RT_GC_FLOOR=1M`: 0 of 400 loaded runs red (2 of 200 before; the child alone 34 of 1 200 → 0 of 2 400); red with the ADR-366 handoff sabotaged, both contract modes |
 | KI-422 | **`process_floor` read a parked process at 2 652 B against its 2 640 B floor, once** — in a full suite on a loaded box; alone, under artificial load and idle it reads 2 616 B | ⚠️ watching 2026-12-12 — not reproduced; over the floor the test now measures a second fleet before failing (steady 2 730 B), which tells a one-time allocation from a per-process cost |
 | KI-421 | **`nest check` replayed a script's verdict after a project function it calls had changed** — a file outside the source paths (`nest check tools/x.blsp`) that called `helper/reads` kept its cached `failure would not` warning after `reads`' body was cured (and would have kept a stale clean over a new fault): the fact of `helper/reads` in its dependency fingerprint was the bare kind `F`, because the definition site is recorded under the project's ROOTED name and was looked up by the name the script writes; womanblend's `tools/clip-read.blsp` | ✅ **FIXED 2026-12-12** — `fact_of_sym` looks the site up rooted too, and a definition with no recorded site is fingerprinted by its content digest, never by its kind alone. Guard: `check_incremental::a_body_edit_moves_the_verdict_of_a_script_that_calls_it_qualified` (red at the cure without the fix) |

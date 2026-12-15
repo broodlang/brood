@@ -172,6 +172,109 @@ impl Heap {
     }
 }
 
+// ── the globals a rebuild wrote (ADR-968) ──────────────────────────────────────
+//
+// `nest check` keeps a verdict whose recorded facts the rebuild cannot have moved without
+// loading the modules the verdict read. A fact is the binding, the declared signature or the
+// registry content of a name; the binding and the signature of a name move only when a load
+// writes them, and a load may write a name outside its own module (`(def other/x …)`, a `sig`
+// for another module's function). So the check watches every write while the rebuild runs,
+// on the runtime, because the rebuild loads through the worker pool and every worker shares
+// the one globals table.
+
+thread_local! {
+    /// Whether this thread is restoring an image section (`%image-load-section`): what that
+    /// binds is exactly what the image held, so it moves no fact.
+    static RESTORING_IMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Held while an image section is being restored: no write under it is recorded.
+pub(crate) struct ImageRestoreScope(bool);
+
+impl ImageRestoreScope {
+    pub(crate) fn enter() -> Self {
+        ImageRestoreScope(RESTORING_IMAGE.with(|restoring| restoring.replace(true)))
+    }
+}
+
+impl Drop for ImageRestoreScope {
+    fn drop(&mut self) {
+        RESTORING_IMAGE.with(|restoring| restoring.set(self.0));
+    }
+}
+
+impl Heap {
+    /// Start (`true`) or stop (`false`) the runtime's record of global and declared-signature
+    /// writes, discarding what an earlier watch recorded.
+    pub(crate) fn watch_global_writes(&self, on: bool) {
+        let mut written = self
+            .runtime
+            .global_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *written = on.then(HashSet::new);
+        self.runtime
+            .global_writes_on
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The hook in [`Self::env_define`], [`Self::env_undefine`] and
+    /// [`Self::set_declared_sig`]: `sym`'s binding or signature is being written.
+    pub(crate) fn note_global_write(&self, sym: Symbol) {
+        self.note_global_write_of(sym, false);
+    }
+
+    /// [`Self::note_global_write`] for a `def`. An earmuffed global's fact is only that it
+    /// is bound (`deps::definition_digest`), so rebinding one that is bound moves nothing:
+    /// the registries, which every load rewrites and every check observes, are compared by
+    /// their content instead.
+    pub(crate) fn note_global_define(&self, sym: Symbol) {
+        let name = crate::core::value::symbol_name_ref(sym);
+        let earmuffed = name
+            .rsplit('/')
+            .next()
+            .is_some_and(|last| last.len() > 2 && last.starts_with('*') && last.ends_with('*'));
+        self.note_global_write_of(sym, earmuffed);
+    }
+
+    fn note_global_write_of(&self, sym: Symbol, unless_bound: bool) {
+        if !self
+            .runtime
+            .global_writes_on
+            .load(std::sync::atomic::Ordering::Relaxed)
+            || RESTORING_IMAGE.with(|restoring| restoring.get())
+        {
+            return;
+        }
+        let mut guard = self
+            .runtime
+            .global_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(written) = guard.as_mut() else {
+            return;
+        };
+        if unless_bound && self.runtime.globals_read().contains_key(&sym) {
+            return;
+        }
+        written.insert(sym);
+    }
+
+    /// Every name written since the watch began, sorted by name; empty when nothing watches.
+    pub(crate) fn global_writes(&self) -> Vec<Symbol> {
+        let mut out: Vec<Symbol> = self
+            .runtime
+            .global_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|written| written.iter().copied().collect())
+            .unwrap_or_default();
+        out.sort_by_key(|sym| crate::core::value::symbol_name(*sym));
+        out
+    }
+}
+
 impl RuntimeCode {
     /// The project root module loads are recording their reads under, if a build armed it.
     pub(crate) fn load_read_root(&self) -> Option<std::sync::Arc<str>> {

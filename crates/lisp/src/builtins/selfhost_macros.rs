@@ -148,6 +148,44 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         check_deps_fps);
     #[cfg(feature = "checker")]
     primitives.def(
+        "%check-deps-moved",
+        Arity::exact(4),
+        Sig::new(vec![any, any, any, any], vec_ty),
+        &["batch", "modules", "names", "root"],
+        "For each dep-keys value in `batch`, whether it observed something an edit's reload moved (ADR-968): a global of one of the reloaded `modules` or among the written `names`, a known-namespace prefix or export set under one of them, or a read file. `root` is the project root (`\"app/\"`, or nil) the modules are registered under, so a short spelling is matched too. A vector of booleans in `batch`'s order.",
+        check_deps_moved);
+    #[cfg(feature = "checker")]
+    primitives.def(
+        "%check-observed-modules",
+        Arity::exact(1),
+        Sig::new(vec![any], any),
+        &["batch"],
+        "The modules holding the globals, namespaces and export sets the dep-keys values in `batch` observed, as module-name strings, sorted (ADR-968): what a check loads before it stamps those verdicts, so their facts read as a fully loaded heap holds them.",
+        check_observed_modules);
+    #[cfg(feature = "checker")]
+    primitives.def(
+        "%check-registry-facts",
+        Arity::exact(0),
+        Sig::new(vec![], any),
+        &[],
+        "Each dispatch registry the checker observes, mapped to its fact (the project entries it holds, canonically rendered): what a check compares across a reload to learn whether a registry moved (ADR-968).",
+        check_registry_facts);
+    primitives.def(
+        "%global-writes-watch!",
+        Arity::exact(1),
+        Sig::new(vec![any], nil_ty),
+        &["on?"],
+        "Start (true) or stop (false) recording which globals and declared signatures any process of this runtime writes, discarding an earlier record (ADR-968).",
+        global_writes_watch);
+    primitives.def(
+        "%global-writes",
+        Arity::exact(0),
+        Sig::new(vec![], any),
+        &[],
+        "The names whose binding or declared signature was written since `%global-writes-watch!` began recording, as strings, sorted; empty when nothing records (ADR-968).",
+        global_writes);
+    #[cfg(feature = "checker")]
+    primitives.def(
         "%check-string-structured",
         Arity::exact(1),
         Sig::new(vec![string], list_ty),
@@ -660,6 +698,82 @@ pub(super) fn check_deps_fps(args: &[Value], _env: EnvId, heap: &mut Heap) -> Li
         .map(|stamp| heap.alloc_string(stamp))
         .collect();
     Ok(heap.alloc_vector(values))
+}
+
+#[cfg(feature = "checker")]
+/// The strings of a list or vector of strings, for the ADR-968 builtins.
+fn string_items(heap: &Heap, who: &str, list: Value) -> Result<Vec<String>, LispError> {
+    if matches!(list, Value::Nil) {
+        return Ok(Vec::new());
+    }
+    heap.seq_items(list)
+        .map_err(|_| LispError::runtime(format!("{who}: expected a list or vector of strings")))?
+        .into_iter()
+        .map(|item| match item {
+            Value::Str(id) => Ok(heap.string(id).to_string()),
+            _ => Err(LispError::runtime(format!("{who}: expected strings"))),
+        })
+        .collect()
+}
+
+/// `(%check-deps-moved batch modules names root)` — see its registration (ADR-968).
+#[cfg(feature = "checker")]
+pub(super) fn check_deps_moved(args: &[Value], _env: EnvId, heap: &mut Heap) -> LispResult {
+    let batch = heap.seq_items(arg(args, 0)).map_err(|_| {
+        LispError::runtime("%check-deps-moved: expected a list or vector of dep-keys")
+    })?;
+    let modules = string_items(heap, "%check-deps-moved", arg(args, 1))?;
+    let names = string_items(heap, "%check-deps-moved", arg(args, 2))?;
+    let root = match arg(args, 3) {
+        Value::Str(id) => Some(heap.string(id).to_string()),
+        _ => None,
+    };
+    let answers = crate::types::check::deps_moved(heap, &batch, &modules, &names, root.as_deref());
+    let values: Vec<Value> = answers.into_iter().map(Value::Bool).collect();
+    Ok(heap.alloc_vector(values))
+}
+
+/// `(%check-observed-modules batch)` — see its registration (ADR-968).
+#[cfg(feature = "checker")]
+pub(super) fn check_observed_modules(args: &[Value], _env: EnvId, heap: &mut Heap) -> LispResult {
+    let batch = heap.seq_items(arg(args, 0)).map_err(|_| {
+        LispError::runtime("%check-observed-modules: expected a list or vector of dep-keys")
+    })?;
+    let modules = crate::types::check::deps_observed_modules(heap, &batch);
+    let values: Vec<Value> = modules
+        .iter()
+        .map(|module| heap.alloc_string(module))
+        .collect();
+    Ok(heap.list(values))
+}
+
+/// `(%check-registry-facts)` — see its registration (ADR-968).
+#[cfg(feature = "checker")]
+pub(super) fn check_registry_facts(_args: &[Value], _env: EnvId, heap: &mut Heap) -> LispResult {
+    let facts = crate::types::check::registry_facts(heap);
+    let mut pairs = Vec::with_capacity(facts.len());
+    for (name, fact) in facts {
+        let key = heap.alloc_string(&name);
+        let value = heap.alloc_string(&fact);
+        pairs.push((key, value));
+    }
+    Ok(heap.map_from_pairs(pairs))
+}
+
+/// `(%global-writes-watch! on?)` — see its registration (ADR-968).
+pub(super) fn global_writes_watch(args: &[Value], _env: EnvId, heap: &mut Heap) -> LispResult {
+    heap.watch_global_writes(crate::eval::truthy(arg(args, 0)));
+    Ok(Value::Nil)
+}
+
+/// `(%global-writes)` — see its registration (ADR-968).
+pub(super) fn global_writes(_args: &[Value], _env: EnvId, heap: &mut Heap) -> LispResult {
+    let names: Vec<Value> = heap
+        .global_writes()
+        .into_iter()
+        .map(|sym| heap.alloc_string(&value::symbol_name(sym)))
+        .collect();
+    Ok(heap.list(names))
 }
 
 /// `(check-strict?)` — is strict checking on for this process? The incremental check
