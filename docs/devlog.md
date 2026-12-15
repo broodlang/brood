@@ -4930,3 +4930,20 @@ for another module's function is restored, stale, by the other module's kept ima
 (KI-424, open). Differential on a bedit copy, seven cumulative edits: the same warnings and exit
 codes as `BROOD_NO_CHECK_CACHE=1` after every step. bedit itself gains little (a leaf edit
 1.34 → 1.12 s): at 312 modules the re-check and the reload are the check.
+
+### 2026-12-15 — a `sig` declared for another module's function goes with its declarer (KI-424)
+
+`decl`'s `(sig lib/same (int -> int))` was filed in `lib`'s image section, by the name. A
+partial rebuild that reloaded `decl` and kept `lib` restored the sig `decl` declared before the
+edit: changed to `string`, the uncached `nest check` still warned `expects int`; deleted, both
+checks did. The sig's declarer is now recorded when it is not the name's module, and the image
+files the sig in the declarer's section as a `KIND_FOREIGN_SIG` entry carrying it (image v14,
+prelude image v10), so it comes and goes with `decl`'s load, as it does from source. ADR-968's
+trust path needed one more fact, because a reload that stops declaring a sig writes nothing:
+the project record keeps each module's foreign sigs (`:foreign-sigs`) and a check counts the
+reloaded modules' as moved. The first version of the guard changed the sig before deleting it,
+so the cached verdict it deleted under was already clean and the cached half passed against the
+missing record; the guard now deletes straight after the int sig. One test of twelve checks
+timed out under the tree-walker (120 s), so it is two: `a_sig_another_module_declares_goes_with_its_declarer`
+(uncached) and `a_deleted_sig_another_module_declared_moves_its_callers_verdict` (cached), ~30 s
+each under the tree-walker, both halves sabotaged red.

@@ -127,7 +127,8 @@ pub(crate) fn register(primitives: &mut crate::builtins::Primitives) {
 /// the same name (KI-408). The entries decode alike, so a v12 image would restore its aliases
 /// under the bare name, where nothing looks for them any more: every alias in it would read as
 /// an unknown type. The bump makes such an image stale instead.
-const MAGIC: &[u8] = b"brood-image-v13\n";
+/// v14 adds `KIND_FOREIGN_SIG` (KI-424). A v13 reader would decode its declarer as the value.
+const MAGIC: &[u8] = b"brood-image-v14\n";
 
 /// Entry kinds inside a section.
 const KIND_GLOBAL: u8 = 0;
@@ -160,6 +161,14 @@ const KIND_FACT: u8 = 4;
 /// not loaded from source yet, and `model any -> model` once it had. Written beside the sigs,
 /// on the same rule: every module's in the root section, a named section's own.
 const KIND_USES: u8 = 5;
+/// A declared signature (or `deftype` alias) a module declared for a name under ANOTHER
+/// module — `(sig lib/same …)` written in `decl` (KI-424): the name, the declaring module,
+/// then the type-form as `KIND_SIG` carries it. Filed in the DECLARER's section, so it comes
+/// and goes with the load that wrote it. Filed by the name, `lib`'s section kept it across a
+/// partial rebuild that reloaded `decl`, and restored the sig `decl` declared before the edit
+/// over the one it declares now, or after it stopped declaring one. Restoring records the
+/// declarer again (`Heap::set_sig_declarer`), so the next write files it the same way.
+const KIND_FOREIGN_SIG: u8 = 6;
 
 /// `BROOD_IMAGE_TRACE=1` — report where image time goes, split by phase. Both sides run
 /// through an intermediate `process::Message` tree before or after the byte codec, and the
@@ -361,10 +370,18 @@ fn encode_section(
             .rsplit_once('/')
             .map(|(module, _)| module.to_string())
     };
+    // A sig declared outside the name's module is filed by its DECLARER (KI-424, see
+    // `KIND_FOREIGN_SIG`): its module, for this choice, is the one whose load wrote it.
+    let declarers: std::collections::HashMap<value::Symbol, value::Symbol> =
+        heap.sig_declarers_snapshot().into_iter().collect();
+    let filed_under = |sym: value::Symbol| match declarers.get(&sym) {
+        Some(module) => Some(value::symbol_name(*module).to_string()),
+        None => module_of(sym),
+    };
     let sig_pairs: Vec<(value::Symbol, Value)> = if let Some(named) = root_of {
         heap.declared_sigs_snapshot()
             .into_iter()
-            .filter(|(sym, _)| !module_of(*sym).is_some_and(|m| named.contains(&m)))
+            .filter(|(sym, _)| !filed_under(*sym).is_some_and(|m| named.contains(&m)))
             .collect()
     } else {
         let mine: std::collections::HashSet<value::Symbol> = syms
@@ -379,7 +396,10 @@ fn encode_section(
         // `web` section on a partial rebuild (KI-391, the nested case).
         heap.declared_sigs_snapshot()
             .into_iter()
-            .filter(|(sym, _)| mine.contains(sym) || module_of(*sym).as_deref() == Some(section))
+            .filter(|(sym, _)| {
+                filed_under(*sym).as_deref() == Some(section)
+                    || (mine.contains(sym) && !declarers.contains_key(sym))
+            })
             .collect()
     };
     for (sym, tv) in sig_pairs {
@@ -387,8 +407,17 @@ fn encode_section(
             continue; // a type expression with no portable form: skip, never fail
         };
         *positions += crate::process::message::positioned_lists(&msg);
-        entries.push(KIND_SIG);
-        put_str(&mut entries, &value::symbol_name(sym));
+        match declarers.get(&sym) {
+            Some(declarer) => {
+                entries.push(KIND_FOREIGN_SIG);
+                put_str(&mut entries, &value::symbol_name(sym));
+                put_str(&mut entries, &value::symbol_name(*declarer));
+            }
+            None => {
+                entries.push(KIND_SIG);
+                put_str(&mut entries, &value::symbol_name(sym));
+            }
+        }
         encode_msg(&mut entries, &msg)
             .map_err(|e| LispError::runtime(format!("%image-write: sig encode: {e}")))?;
         count += 1;
@@ -1020,7 +1049,7 @@ fn define_image_entry_inner(
     reserve: bool,
 ) -> Result<(), LispError> {
     match kind {
-        KIND_SIG => heap.set_declared_sig(sym, v),
+        KIND_SIG | KIND_FOREIGN_SIG => heap.set_declared_sig(sym, v),
         KIND_MACRO => {
             let m = match v {
                 Value::Fn(id) => Value::Macro(id),
@@ -1192,6 +1221,15 @@ fn load_section_entries(
             done += 1;
             continue;
         }
+        // …and a foreign sig carries its declaring module before its value.
+        let declarer = if kind == KIND_FOREIGN_SIG {
+            let Some(module) = get_str(r) else {
+                return Ok(None);
+            };
+            Some(value::intern(&module))
+        } else {
+            None
+        };
         let t0 = web_time::Instant::now();
         let Ok(msg) = decode_msg(r) else {
             return Ok(None);
@@ -1208,8 +1246,11 @@ fn load_section_entries(
         ns_from_msg += t1.elapsed().as_nanos() as u64;
         let sym = value::intern(&name);
         let t2 = web_time::Instant::now();
+        if declarer.is_some() {
+            heap.set_sig_declarer(sym, declarer);
+        }
         // A sig is not callable and cannot open the door, so it is never deferred.
-        if kind != KIND_SIG && heap.env_get(global, sym).is_some() {
+        if kind != KIND_SIG && kind != KIND_FOREIGN_SIG && heap.env_get(global, sym).is_some() {
             deferred.push((kind, sym, v));
             ns_define += t2.elapsed().as_nanos() as u64;
             done += 1;
@@ -1497,7 +1538,8 @@ fn temp_suffix() -> String {
 /// v7: and a `meta` entry.
 /// v8: a section's side facts are `KIND_FACT` entries, `KIND_USES` renumbered.
 /// v9: the section carries a symbol table, as the sectioned image's v12 does (ADR-769).
-const PRELUDE_MAGIC: &[u8] = b"brood-prelude-image-v9\n";
+/// v10: a section may carry `KIND_FOREIGN_SIG` entries (KI-424).
+const PRELUDE_MAGIC: &[u8] = b"brood-prelude-image-v10\n";
 
 /// The image header: magic, the build fingerprint, the gensym counter the writing boot
 /// reached, and how many source positions the load re-stamps. A reader must start its own
@@ -1557,6 +1599,10 @@ pub(crate) fn load_prelude_image_bytes(
             restore_uses(heap, &name, &mut r)?;
             done += 1;
             continue;
+        }
+        if kind == KIND_FOREIGN_SIG {
+            let declarer = value::intern(&get_str(&mut r)?);
+            heap.set_sig_declarer(value::intern(&name), Some(declarer));
         }
         let msg = decode_msg(&mut r).ok()?;
         let v = from_message(heap, &msg);

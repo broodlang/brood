@@ -585,6 +585,25 @@ the record the next partial rebuild reads.
               m
               (%map-assoc m mod digest))))))))
 
+;; The signatures each project module declared for a name under another module (KI-424,
+;; `%sig-declarers`): taken now for what this process loaded, carried from the previous record
+;; for a module it neither reloaded nor materialised. A check after an edit reads it: a reload
+;; that stops declaring one writes nothing a journal sees, so the record is what says the
+;; reload may have taken it away.
+(defn- project-module-foreign-sigs (reloaded previous)
+  (let (live (seq/filter (%map-pairs (%sig-declarers))
+               (fn (entry) (contains? *module-files* (first entry))))
+        now (fold live {} (fn (m entry) (%map-assoc m (first entry) (second entry)))))
+    (if (nil? reloaded)
+      now
+      (fold (%map-pairs (or (get previous :foreign-sigs) {}))
+        now
+        (fn (m entry)
+          (let ([mod sigs] entry)
+            (if (or (contains? m mod) (contains? reloaded mod) (not (contains? *module-files* mod)))
+              m
+              (%map-assoc m mod sigs))))))))
+
 (defn- modules-record-path (root) (slot-file root ".modules"))
 
 ;; Best-effort, like the image: a record that cannot be written costs the next edit a full
@@ -610,7 +629,9 @@ the record the next partial rebuild reads.
            ;; what each module's load read, and what each module offers a module naming it
            ;; (ADR-964) — the two the next partial rebuild decides by
            :reads (project-module-reads reloaded previous)
-           :interfaces (project-module-interfaces reloaded previous)}))
+           :interfaces (project-module-interfaces reloaded previous)
+           ;; the signatures each module declared for another module's names (KI-424)
+           :foreign-sigs (project-module-foreign-sigs reloaded previous)}))
       (catch _ nil))))
 
 (defn- read-modules-record (root)
@@ -979,6 +1000,15 @@ the record the next partial rebuild reads.
                  ;; for a check (ADR-968): the image the edit started from, and the
                  ;; registries whose project entries the reload changed
                  :base (get rec :fingerprint)
+                 ;; the signatures the reloaded modules declared for other modules' names
+                 ;; before the edit, which the reload may have taken away (KI-424)
+                 :foreign-sigs (when check?
+                                 (fold (seq reloaded)
+                                   nil
+                                   (fn (acc m)
+                                     (append (map (or (get (or (get rec :foreign-sigs) {}) m) nil)
+                                               ->string)
+                                       acc))))
                  :registries (when check?
                                (let (was (table/get chosen :registries)
                                      now (%check-registry-facts))
@@ -1163,7 +1193,9 @@ program's and the LSP's protocol channel stays clean.
                 (check-load-state! {:base (get partial :base)
                                     :gen (fingerprint-of files)
                                     :modules (sort (seq (get partial :reloaded)))
-                                    :names (append written (get partial :registries))}))
+                                    :names (append written
+                                             (append (get partial :registries)
+                                               (get partial :foreign-sigs)))}))
               result)
             (let (built (project-build-whole root opts files name started before))
               (when check? (check-load-state! {:gen (fingerprint-of files) :full true}))

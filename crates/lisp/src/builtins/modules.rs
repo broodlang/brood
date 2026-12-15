@@ -177,6 +177,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         load_may_hand_off,
     );
     primitives.def(
+        "%sig-declarers",
+        Arity::exact(0),
+        Sig::new(vec![], any),
+        &[],
+        "Every module that declared a signature or type alias for a name under ANOTHER module (`(sig lib/same …)` written in `decl`), as a map from the declaring module's name to the declared keys, each list sorted (KI-424). What the project record keeps, so a check after an edit that reloads `decl` knows which signatures that reload may have taken away.",
+        sig_declarers,
+    );
+    primitives.def(
         "%forget-absent-modules!",
         Arity::exact(0),
         Sig::new(vec![], Ty::of(Tag::Nil)),
@@ -1291,6 +1299,28 @@ pub(super) fn load_may_hand_off(_: &[Value], _: EnvId, _: &mut Heap) -> LispResu
     Ok(Value::Bool(crate::eval::derive::take_load_hand_off()))
 }
 
+/// `(%sig-declarers)` — see the registration.
+pub(super) fn sig_declarers(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let mut grouped: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (key, module) in heap.sig_declarers_snapshot() {
+        grouped
+            .entry(value::symbol_name(module).to_string())
+            .or_default()
+            .push(value::symbol_name(key).to_string());
+    }
+    let mut pairs = Vec::with_capacity(grouped.len());
+    for (module, mut keys) in grouped {
+        keys.sort();
+        let items: Vec<Value> = keys
+            .iter()
+            .map(|key| Value::symbol(value::intern(key)))
+            .collect();
+        let list = heap.list(items);
+        pairs.push((heap.alloc_string(&module), list));
+    }
+    Ok(heap.map_from_pairs(pairs))
+}
+
 /// `(%forget-absent-modules!)` — see the registration.
 pub(super) fn forget_absent_modules(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     crate::eval::derive::clear_absent_modules(heap);
@@ -1371,6 +1401,7 @@ pub(super) fn register_sig(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
         wrap_sig(heap, type_value, &props)
     };
     heap.set_declared_sig(qualified, stored);
+    note_sig_declarer(heap, qualified);
     // The declaration landed on a name already bound to a closure — the `sig` written
     // below its definition — so this is the binding's moment (ADR-381): the `def` ran
     // with no signature to consult. Not inside an embedded module's load, whose bindings
@@ -1403,7 +1434,25 @@ pub(super) fn register_sig_props(args: &[Value], _: EnvId, heap: &mut Heap) -> L
     let type_value = sig_type_of(heap, heap.declared_sig_value(qualified)).unwrap_or(Value::Nil);
     let stored = wrap_sig(heap, type_value, &props);
     heap.set_declared_sig(qualified, stored);
+    note_sig_declarer(heap, qualified);
     Ok(Value::symbol(qualified))
+}
+
+/// Record which module's load declared the signature stored under `key`, when that is not
+/// the module the name is under — `(sig lib/same …)` written in `decl` — and forget any
+/// earlier declarer otherwise. The image files such a sig in its declarer's section, so a
+/// partial rebuild that reloads `decl` and keeps `lib` takes it from `decl`'s new load
+/// rather than restoring the one `decl` declared before the edit, or after `decl` stopped
+/// declaring it (KI-424). A root name (no module) keeps the root section's rule.
+fn note_sig_declarer(heap: &mut Heap, key: Symbol) {
+    let owner = value::symbol_name(type_alias_name(key))
+        .rsplit_once('/')
+        .map(|(module, _)| module.to_string());
+    let declarer = match (owner, heap.compile_ns()) {
+        (Some(owner), Some(ns)) if value::symbol_name_ref(ns) != owner => Some(ns),
+        _ => None,
+    };
+    heap.set_sig_declarer(key, declarer);
 }
 
 pub(super) fn wrap_sig(heap: &mut Heap, type_value: Value, props: &[Symbol]) -> Value {
@@ -1480,6 +1529,7 @@ pub(super) fn register_type(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
     // type, `parse-state` the function that returns one), as type and value positions are
     // separate. Under the bare name the later registration erased the earlier.
     heap.set_declared_sig(type_alias_key(qualified), wrapped);
+    note_sig_declarer(heap, type_alias_key(qualified));
     // Declarations of this module that named it before it existed mean it now.
     super::type_scope::type_name_arrived(heap, qualified)?;
     Ok(Value::symbol(qualified))
