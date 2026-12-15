@@ -52,6 +52,12 @@ esac
 cd "$ROOT" || exit 2
 shopt -s globstar nullglob
 out="$("$NEST" check std/**/*.blsp tests/**/*.blsp examples/**/*.blsp 2>&1)"
+status=$?
+if ! gate_check_ran "$status" "$out"; then
+  echo "check-imaged: nest check did not reach a verdict (exit $status):"
+  printf '%s\n' "$out" | tail -10 | sed 's/^/  /'
+  exit 2
+fi
 n="$(printf '%s\n' "$out" | grep -c 'warning:' || true)"
 if [ "${n:-0}" -ne 0 ]; then
   echo "check-imaged: $n warning(s) from nest check WITH the prelude image on (KI-106's class):"

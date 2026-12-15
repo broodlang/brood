@@ -114,9 +114,9 @@ strays=$(ps -eo pid,etimes,pcpu,args 2>/dev/null \
       }
     }')
 if [ -n "$strays" ]; then
-  echo "$strays" | while IFS= read -r l; do
-    note "long-lived: $(echo "$l" | cut -c1-120)"
-  done
+  while IFS= read -r stray; do # not piped: `note` counts in THIS shell
+    note "long-lived: $(echo "$stray" | cut -c1-120)"
+  done <<< "$strays"
   echo "     (kill deliberately — one of these may be a run you still want)"
 else
   ok "no brood/nest/bench process older than an hour"
@@ -131,7 +131,7 @@ if [ "${n_cache:-0}" -eq 0 ]; then
   echo "     warm it with scripts/warm-boot-cache.sh before timing or fanning out a suite"
 else
   ok "$n_cache prelude image(s) in $cache_dir"
-  stale=$(find "$cache_dir" -name 'prelude-expanded-*.blsp' -mtime +14 2>/dev/null | wc -l | tr -d ' ')
+  stale=$(find "$cache_dir" -name 'prelude-expanded-*.img' -mtime +14 2>/dev/null | wc -l | tr -d ' ')
   [ "${stale:-0}" -gt 0 ] && note "$stale cache file(s) older than 14 days — keyed on binaries that are probably gone"
 fi
 

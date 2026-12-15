@@ -3,8 +3,8 @@
 //! `brood` accepts `[FILE]...`, so before `--` was given a meaning every trailing argument
 //! parsed as another file to run: `brood run.blsp -- --publish` tried to *open a file named
 //! `--publish`* and exited with "cannot read --publish". A script therefore could not have
-//! options at all, and the workaround was to configure it through the environment — which is
-//! how `scripts/release-ecosystem.blsp` came to be driven by `PUBLISH=1`.
+//! options at all, and the workaround was to configure it through the environment — as
+//! one release script did with `PUBLISH=1`.
 //!
 //! Two properties are asserted here, because fixing this could plausibly break the other:
 //! post-`--` arguments reach the program and are NOT opened as files, and pre-`--` arguments

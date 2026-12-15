@@ -62,6 +62,7 @@ for i in $(seq 0 7); do
   kill -9 ${PID[$i]} 2>/dev/null; wait ${PID[$i]} 2>/dev/null; EXIT[$i]=$?
   case ${EXIT[$i]} in 0|137|143|"") ;; *) echo ">>> RUN$RUN n$i exit=${EXIT[$i]} CRASH"; crashed=1;; esac
 done
-grep -liE "panic|SIGSEGV|segmentation|use-after|cannot unwind" n*.err 2>/dev/null | while read f; do echo ">>> RUN$RUN STDERR $f:"; grep -iE "panic|segv|abort|use-after|cannot unwind" "$f"|head -2; done
+# (not piped into the loop: `crashed` is set in THIS shell)
+while read -r f; do crashed=1; echo ">>> RUN$RUN STDERR $f:"; grep -iE "panic|segv|abort|use-after|cannot unwind" "$f"|head -2; done < <(grep -liE "panic|SIGSEGV|segmentation|use-after|cannot unwind" n*.err 2>/dev/null)
 [ -f .brood_crash_dump ] && { echo ">>> RUN$RUN CRASH DUMP"; grep "panicked at" .brood_crash_dump|head; crashed=1; }
 echo "RUN$RUN crashed=$crashed exits=${EXIT[*]}"

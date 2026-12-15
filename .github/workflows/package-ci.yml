@@ -141,7 +141,7 @@ jobs:
       - name: Resolve dependencies
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          [ -f project.blsp ] && nest fetch || echo "no project.blsp — nothing to fetch"
+          if [ -f project.blsp ]; then nest fetch; else echo "no project.blsp — nothing to fetch"; fi
 
       - name: nest check
         shell: bash
@@ -184,7 +184,7 @@ jobs:
       - name: Resolve dependencies
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          [ -f project.blsp ] && nest fetch || echo "no project.blsp — nothing to fetch"
+          if [ -f project.blsp ]; then nest fetch; else echo "no project.blsp — nothing to fetch"; fi
 
       # Started as a plain container rather than a job-level `services:` block, because a
       # `services:` mapping cannot be made conditional — every caller would pay for a

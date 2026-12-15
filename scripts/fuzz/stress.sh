@@ -15,3 +15,4 @@ for f in "$ROOT"/scripts/fuzz/stress/*.blsp; do
   echo "  $n: rc=$grc $(echo "$g" | grep -iE 'storm|result|TOTAL-BAD' | head -1)"
 done
 echo "=== STRESS DONE bad=$bad ==="
+[ "$bad" -eq 0 ]

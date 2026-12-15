@@ -409,9 +409,8 @@ jobs:
 
       # The no-default-features build (no JIT, no dev-tools): keeps every
       # `#[cfg(feature = …)]` seam honest without a second full test run.
-      # `-p brood`, not `--workspace`: `crates/nest` depends on `brood` with default
-      # features, so workspace feature unification would turn them back on and hide
-      # a lean-build break. `--lib --tests` as well: the nightly Miri job builds the
+      # `-p brood`, not `--workspace`: `crates/nest` asks for most of `brood`'s features, so
+      # workspace feature unification would turn them back on and hide a lean-build break. `--lib --tests` as well: the nightly Miri job builds the
       # kernel's unit tests this way, and a JIT-only test outside `cfg(feature = "jit")`
       # kept it red for a week (2026-11-08..15) with nothing on push noticing.
       - name: Check (no default features)
@@ -425,6 +424,12 @@ jobs:
       - name: Check (lean runtime — isolated -p cli, matches release-brood)
         if: matrix.partition == 1
         run: cargo check -p cli --no-default-features --features brood/jit
+
+      # What `./configure --without-jit --without-stdimage` installs: each tool must build
+      # without the two and must really leave them out.
+      - name: Check (tools without the JIT and the startup image)
+        if: matrix.partition == 1
+        run: scripts/ci/check-optional-features.sh
 
       # Same as `make test`: nextest process-isolates each case (a green-process
       # stack overflow can SIGSEGV, so isolation keeps one bad case from taking the

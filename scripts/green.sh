@@ -198,11 +198,11 @@ if [ "$do_local" = 1 ]; then
     # signature here and finding it in a CI log: correcting `reflect/current-ns` to admit
     # nil made `%in-ns`'s own signature read as a type error, and only CI saw it.
     # `tests/` joined the gate on 2026-09-17.
-    if (shopt -s globstar nullglob; "$nest" check --strict std/**/*.blsp tests/**/*.blsp >/dev/null 2>&1); then
-      ok "nest check --strict std/ tests/ (zero warnings)"
+    if (shopt -s globstar nullglob; "$nest" check --strict std/**/*.blsp tests/**/*.blsp examples/**/*.blsp >/dev/null 2>&1); then
+      ok "nest check --strict std/ tests/ examples/ (zero warnings)"
     else
-      red "nest check --strict std/ tests/"
-      (shopt -s globstar nullglob; "$nest" check --strict std/**/*.blsp tests/**/*.blsp 2>&1) |
+      red "nest check --strict std/ tests/ examples/"
+      (shopt -s globstar nullglob; "$nest" check --strict std/**/*.blsp tests/**/*.blsp examples/**/*.blsp 2>&1) |
         grep -E "warning:|OLDER than" | head -8 | sed 's/^/       /'
     fi
   fi
