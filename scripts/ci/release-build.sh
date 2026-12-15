@@ -19,7 +19,8 @@ tag="${2:?usage: release-build.sh TARGET TAG gui|headless}"
 window="${3:?usage: release-build.sh TARGET TAG gui|headless}"
 
 features=(--no-default-features
-  --features brood/jit --features brood/stdimage --features brood/treesit-grammars)
+  --features brood/jit --features brood/stdimage --features brood/treesit-grammars
+  --features brood/native-kernels)
 case "$window" in
   gui) features+=(--features brood/gui --features brood/gui-gpu) ;;
   headless) ;;

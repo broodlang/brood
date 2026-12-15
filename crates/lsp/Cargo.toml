@@ -12,7 +12,8 @@ name = "brood-lsp"
 path = "src/main.rs"
 
 [dependencies]
-brood = { path = "../lisp" }
+# Everything but the JIT and the startup image, as `crates/nest` has it and for its reason.
+brood = { path = "../lisp", default-features = false, features = ["brotli", "checker", "dev-tools", "image-formats", "native-kernels", "toolchain", "treesit", "wasm"] }
 # The synchronous LSP stack rust-analyzer uses (no tokio). `Interp`/`Heap` is
 # single-threaded-per-process, so a blocking request loop owning the document
 # store sidesteps all Send/Sync friction. See docs/lsp.md.
@@ -22,6 +23,9 @@ crossbeam-channel = "0.5"
 lsp-types = "0.97"
 serde = "1"
 serde_json = "1"
+
+[features]
+default = ["brood/jit", "brood/stdimage"]
 
 [lints]
 workspace = true

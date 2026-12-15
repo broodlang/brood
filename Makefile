@@ -3,7 +3,6 @@
 # with ARGS=..., e.g. `make benchmark ARGS=sum_tail`.
 
 CLI  := cargo run -q -p cli
-NEST := cargo run -q -p nest
 ARGS ?=
 
 # Build options recorded by `./configure` (re-run it to change them). The
@@ -92,6 +91,8 @@ RUN_FEATURES := --no-default-features $(GUI_FEATURES) $(GUI_GPU_FEATURES) $(AUDI
 # and `nest mcp` must work. `make install` builds the lean brood (embed base) AND
 # these dev binaries — the embedded runtime stays lean, the tools you run don't.
 INSTALL_FEATURES := $(RUN_FEATURES) --features brood/dev-tools
+# The language server draws no window; only the two parts `./configure` can leave out vary.
+LSP_FEATURES := --no-default-features $(JIT_FEATURES) $(STDIMAGE_FEATURES)
 
 # The binaries `install` copies into $(PREFIX)/bin and `uninstall` removes.
 BINARIES := brood nest brood-lsp
@@ -127,7 +128,7 @@ SYMBOLS_DIR := target/$(TARGET_SUBDIR)release-symbols
 
 help: ## Show this help
 	@echo "Brood — available make targets:"
-	@grep -hE '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
+	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| sort \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
@@ -595,7 +596,7 @@ release: release-brood ## Build optimized `brood`, `nest` and `brood-lsp` into $
 	# docs/release.md). nest embeds it here, at nest's build, so the bytes are baked in
 	# before the dev `brood` below overwrites the file.
 	BROOD_EMBED_RUNTIME=$(CURDIR)/$(RELEASE_DIR)/brood RUSTFLAGS="$(PERF_RUSTFLAGS)" cargo build --profile release-fast -p nest $(INSTALL_FEATURES) $(CARGO_TARGET)
-	RUSTFLAGS="$(PERF_RUSTFLAGS)" cargo build --profile release-fast -p brood-lsp $(CARGO_TARGET)
+	RUSTFLAGS="$(PERF_RUSTFLAGS)" cargo build --profile release-fast -p brood-lsp $(LSP_FEATURES) $(CARGO_TARGET)
 	# The `brood` you actually RUN needs the REPL, so rebuild the installed binary WITH
 	# dev-tools (repl/test/observer/mcp), overwriting the lean embed source nest has
 	# already baked in. Split on purpose: apps ship the lean runtime; your PATH gets the

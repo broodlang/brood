@@ -207,6 +207,15 @@ gate_suite_passed() {
     printf '%s\n' "$output" | grep -qE '^[0-9]+ tests, [0-9]+ passed, 0 failed([,( ]|$)'
 }
 
+# gate_check_ran <exit-status> <output> — `nest check` reached a verdict: it found nothing
+# (0), or it found warnings (1) and printed them. A refusal (2, a stale binary), a signal or
+# a crash is a check that did NOT run, and counting its warnings reads that as "clean".
+gate_check_ran() {
+    local exit_status="$1" output="$2"
+    [ "$exit_status" -eq 0 ] && return 0
+    [ "$exit_status" -eq 1 ] && printf '%s\n' "$output" | grep -q 'warning:'
+}
+
 # gate_report <name> <output> — classify a program's output and print its row; sets the
 # caller's `fail=1` on a failure.
 gate_report() {

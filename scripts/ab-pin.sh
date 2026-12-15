@@ -47,13 +47,19 @@ if [ -x "$bin" ]; then
   echo ">>> reusing pinned baseline $sha ($bin)"
 else
   echo ">>> building pinned baseline $sha (once; kept for later runs)"
-  wt="$(mktemp -d "${TMPDIR:-/tmp}/ab-pin-$sha.XXXX")"
+  # Under target/, not /tmp: a whole cargo target directory goes in here, and /tmp may be RAM.
+  mkdir -p "$CACHE"
+  wt="$(mktemp -d "$CACHE/.build-$sha.XXXX")"
   # `--detach` so this never moves a branch, and the worktree is removed straight after the
   # build: only the binary is kept, which is the whole point.
   git -C "$ROOT" worktree add --detach --quiet "$wt" "$sha"
   trap 'git -C "$ROOT" worktree remove --force "$wt" 2>/dev/null || true' EXIT
-  # Same target as `make ab` uses for both sides, so profile/features cannot drift.
-  ( cd "$wt" && make release-brood >/dev/null 2>&1 ) || { echo "ab-pin: baseline build failed" >&2; exit 1; }
+  # Built as `ab-bench.sh` builds its baseline: this tree's Makefile and config.mk, so the
+  # profile and features match the working tree's whatever the old commit shipped.
+  [ -f "$ROOT/config.mk" ] && cp "$ROOT/config.mk" "$wt/config.mk"
+  overrides=()
+  grep -q '^stdimage *=' "$wt/crates/lisp/Cargo.toml" || overrides+=(WITH_STDIMAGE=0)
+  make -f "$ROOT/Makefile" -C "$wt" "${overrides[@]}" release-brood >/dev/null 2>&1 || { echo "ab-pin: baseline build failed" >&2; exit 1; }
   built="$wt/target/release-fast/brood"
   [ -x "$built" ] || { echo "ab-pin: no binary at $built" >&2; exit 1; }
   mkdir -p "$(dirname "$bin")"

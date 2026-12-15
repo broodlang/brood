@@ -58,7 +58,7 @@ while :; do
         seen=$id
     fi
     if [ "$status" != "completed" ]; then
-        gh run watch "$id" --interval 60 >/dev/null 2>&1
+        gh run watch "$id" --interval 60 >/dev/null 2>&1 || sleep 20 # a network error: do not spin
         continue
     fi
     if [ "$conclusion" = "cancelled" ]; then

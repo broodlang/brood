@@ -149,10 +149,11 @@ pick_bin() { # $1 = nest | brood ; prints the path, or nothing
 # Stale = older than a std/ or crates/ file in the tree. By mtime, not by the sha in
 # `--version`: a `-dirty` build carries HEAD's sha and still predates the edits after it, a
 # merge's checkout writes the files it brings in (so they are newer), and a commit alone
-# changes the sha without changing a byte the binary was built from.
+# changes the sha without changing a byte the binary was built from. `crates/*/tests/` is
+# excluded, as in scripts/lib/gate-binary.sh: an integration test is its own binary.
 stale_bin() { # $1 = a binary path; true when it is older than the tree it would judge
     [ -n "$1" ] && [ -x "$1" ] || return 0
-    [ -n "$(find std crates -newer "$1" \( -name '*.blsp' -o -name '*.rs' \) -print -quit 2>/dev/null)" ]
+    [ -n "$(find std crates \( -name '*.blsp' -o -name '*.rs' \) -not -path 'crates/*/tests/*' -newer "$1" -print -quit 2>/dev/null)" ]
 }
 nest_bin=$(pick_bin nest 2>/dev/null)
 if stale_bin "$nest_bin"; then
@@ -222,10 +223,9 @@ if [ "$types_touched" -gt 0 ] || [ "$std_changed" -eq 1 ]; then
         printf '%s\n' "$out" | grep -E 'warning|error|OLDER than' | head -10 | sed 's/^/  /' >&2
         fail "nest check would fail CI (zero warnings over std/ tests/ examples/)"
     fi
-    set -- $(find std tests -name '*.blsp' 2>/dev/null | sort)
     if ! out=$("$nest_bin" check --strict "$@" 2>&1); then
         printf '%s\n' "$out" | grep -E 'warning|error|OLDER than' | head -10 | sed 's/^/  /' >&2
-        fail "nest check --strict over std/ tests/ would fail CI"
+        fail "nest check --strict over std/ tests/ examples/ would fail CI"
     fi
 else
     # A push that touches only tests/ or examples/ still meets those gates in CI, and a
@@ -239,10 +239,9 @@ else
             printf '%s\n' "$out" | grep -E 'warning|error|OLDER than' | head -10 | sed 's/^/  /' >&2
             fail "nest check would fail CI on a changed file"
         fi
-        set -- $(printf '%s\n' "$@" | grep '^tests/')
-        if [ "$#" -gt 0 ] && ! out=$("$nest_bin" check --strict "$@" 2>&1); then
+        if ! out=$("$nest_bin" check --strict "$@" 2>&1); then
             printf '%s\n' "$out" | grep -E 'warning|error|OLDER than' | head -10 | sed 's/^/  /' >&2
-            fail "nest check --strict would fail CI on a changed test file"
+            fail "nest check --strict would fail CI on a changed file"
         fi
     fi
 fi

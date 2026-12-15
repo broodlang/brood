@@ -12,7 +12,11 @@ name = "nest"
 path = "src/main.rs"
 
 [dependencies]
-brood = { path = "../lisp" }
+# All of the runtime but its JIT and its startup image, which are features below so that
+# `./configure --without-jit` / `--without-stdimage` can leave them out. `wasm` and
+# `native-kernels` are here for the PROJECT: `nest run` and `nest test` run its code in this
+# process, and a package may ship a `.wasm`.
+brood = { path = "../lisp", default-features = false, features = ["brotli", "checker", "dev-tools", "image-formats", "native-kernels", "toolchain", "treesit", "wasm"] }
 # Argument parsing + help text + subcommand routing. See the matching note
 # in crates/cli/Cargo.toml — `nest` has more surface (run/test/check/format/
 # new/doc/mcp/repl), so the win from derive-based subcommands is bigger.
@@ -23,14 +27,12 @@ clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 
 [features]
+default = ["brood/jit", "brood/stdimage"]
 # Mirror cli's passthrough: `cargo build -p nest --features perf-stats` arms the
 # VM work-attribution counters (`(vm-stats)` / `BROOD_PERF_STATS`) for profiling a
 # real project workload (e.g. bedit redisplay) through `nest test`/`run`.
 # Off by default — zero cost.
 perf-stats = ["brood/perf-stats"]
-# (No `jit` passthrough: nest depends on brood with default features, which now
-# include `jit`, so the JIT is already on. A lean `--no-default-features` release
-# re-adds it with `--features brood/jit` directly — see the Makefile's JIT_FEATURES.)
 
 [lints]
 workspace = true

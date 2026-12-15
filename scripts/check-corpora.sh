@@ -43,9 +43,8 @@ shopt -s globstar nullglob
 # makes the output say which tree is rotten.
 # `scripts` is the TOP LEVEL only: its `fuzz/stress` subtree is its own corpus above, and
 # folding them together would let one satisfy the other's references. It was added
-# 2026-08-29 after `scripts/stdlib-audit.blsp` — the standing audit of the library's own
-# surface — turned out to be dead on ADR-258's `name` → `->string`, with two more scripts
-# rotted the same way. Nothing had ever looked at them: `scripts/*.blsp` sat outside every
+# 2026-08-29 after a script here turned out to be dead on ADR-258's `name` → `->string`, with two
+# more rotted the same way. Nothing had ever looked at them: `scripts/*.blsp` sat outside every
 # gate, which is precisely the pattern KI-42/43/44/45 record for `breakage/`, `examples/`
 # and the benchmarks repo.
 trees="examples stress scripts/fuzz/stress breakage scripts"
@@ -60,7 +59,15 @@ for tree in $trees; do
     echo "  -- $tree (no .blsp files — did the tree move?)"
     continue
   fi
-  out=$("$NEST" check "${files[@]}" 2>&1 | grep "unbound symbol" || true)
+  out=$("$NEST" check "${files[@]}" 2>&1)
+  status=$?
+  if ! gate_check_ran "$status" "$out"; then
+    printf '  \033[31mFAIL\033[0m %-22s nest check did not reach a verdict (exit %d)\n' "$tree" "$status"
+    printf '%s\n' "$out" | tail -10 | sed 's/^/       /'
+    fail=$((fail + 1))
+    continue
+  fi
+  out=$(printf '%s\n' "$out" | grep "unbound symbol" || true)
   if [ -z "$out" ]; then
     printf '  \033[32mok\033[0m   %-22s %d files\n' "$tree" "${#files[@]}"
   else
