@@ -480,6 +480,7 @@ impl GpuWindow {
         let tex_instances = InstanceBuffer::new(&device, "textured instances", 64 * 1024);
 
         GpuWindow {
+            map_write_bytes: resident_maps::write_bytes(&target),
             target,
             device,
             queue,

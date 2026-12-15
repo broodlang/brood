@@ -12220,3 +12220,111 @@ fn a_cord_is_solved_on_the_gpu_against_the_posed_skin() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+// ADR-969: a texture larger than 1024² drawn far away is held from its far level down, and the
+// picture does not change; asked for near again it is whole, a share of it a frame when paced.
+#[test]
+fn a_far_draws_map_is_held_smaller_and_comes_back_whole_on_the_gpu() {
+    let side = 128u32;
+    // a quad over the whole picture, its UVs `span` of the map across it
+    let quad = |span: f32| {
+        Arc::new(
+            Mesh::from_parts(MeshParts {
+                positions: bytes_of(&[
+                    -4.0f32, 1.0, 4.0, 4.0, 1.0, 4.0, 4.0, 1.0, -4.0, -4.0, 1.0, -4.0,
+                ]),
+                normals: bytes_of(&[0.0f32, 1.0, 0.0].repeat(4)),
+                uvs: bytes_of(&[0.0f32, span, span, span, span, 0.0, 0.0, 0.0]),
+                indices: [0u16, 1, 2, 0, 2, 3]
+                    .iter()
+                    .flat_map(|index| index.to_le_bytes())
+                    .collect(),
+                ..MeshParts::default()
+            })
+            .expect("a quad"),
+        )
+    };
+    let texture_side = 2048u32;
+    // (blocks of 16 texels and noise in them, so every level has a picture of its own)
+    let map: Vec<u8> = (0..texture_side * texture_side)
+        .flat_map(|texel| {
+            let (row, column) = (texel / texture_side, texel % texture_side);
+            let hash = |value: u32| (value.wrapping_mul(2_654_435_761) >> 25) as u8;
+            let level = hash(row / 16 * 977 + column / 16 + 1) + hash(texel + 1);
+            [level, level / 2, 255 - level, 255]
+        })
+        .collect();
+    let seen = |mesh: u32, map_level: u8| {
+        let mut scene = from_above(side);
+        scene.background = [0.0, 0.0, 0.0, 1.0];
+        scene.draws = vec![flat_draw(
+            mesh,
+            Material {
+                base: Some(11),
+                map_level,
+                ..unlit_material([1.0, 1.0, 1.0, 1.0], false)
+            },
+            0.0,
+        )];
+        scene
+    };
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+    }
+    for adapter in &adapters {
+        let name = adapter.get_info().name;
+        let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
+            continue;
+        };
+        gpu.upload_mesh(1, &quad(1.0));
+        gpu.upload_mesh(2, &quad(1.0 / 16.0));
+        gpu.upload_texture(
+            11,
+            &map,
+            texture_side,
+            texture_side,
+            crate::host::gui::TextureFilter::Smooth,
+        );
+        let draw = |gpu: &mut GpuWindow, scene: &Scene| {
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            renderer.set_bg(Some([0, 0, 0]));
+            gpu.paint(&[Op::Scene(Arc::new(scene.clone()))], &mut renderer)
+                .expect("an offscreen frame is never skipped");
+            gpu.read_pixels()
+        };
+        let whole = draw(&mut gpu, &seen(1, 0));
+        let close = draw(&mut gpu, &seen(2, 0));
+        // held whole while the far draw is new, and let go after it
+        for _ in 0..119 {
+            draw(&mut gpu, &seen(1, 3));
+        }
+        assert_eq!(gpu.resident_side_of(11), Some(2048), "{name}");
+        let far = draw(&mut gpu, &seen(1, 3));
+        assert_eq!(gpu.resident_side_of(11), Some(256), "{name}");
+        assert!(far == whole, "{name}: the far picture changed");
+        // (seen close it has lost its detail, which is what coming back must return)
+        assert!(
+            draw(&mut gpu, &seen(2, 3)) != close,
+            "{name}: the close picture should need the finest level"
+        );
+        // back a step, then whole, a 2 MB share a frame: 1024² is 4 MB and 512² 1 MB
+        gpu.pace_maps(2 << 20);
+        let frames_to = |gpu: &mut GpuWindow, map_level: u8, wanted: u32| {
+            (1..40).find(|_| {
+                draw(gpu, &seen(2, map_level));
+                gpu.resident_side_of(11) == Some(wanted)
+            })
+        };
+        assert_eq!(frames_to(&mut gpu, 1, 1024), Some(3), "{name}");
+        assert_eq!(frames_to(&mut gpu, 0, 2048), Some(8), "{name}");
+        assert!(
+            draw(&mut gpu, &seen(2, 0)) == close,
+            "{name}: the close picture did not come back"
+        );
+        assert!(
+            draw(&mut gpu, &seen(1, 0)) == whole,
+            "{name}: the whole picture did not come back"
+        );
+    }
+}

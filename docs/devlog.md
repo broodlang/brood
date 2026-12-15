@@ -4964,3 +4964,12 @@ darkest locks: the hair's shadow left the neck. Strands are ordered by a hash of
 (`mesh::strand_place`, ADR-813 amended; `any_leading_share_of_a_strand_mesh_is_an_even_choice_of_its_strands`).
 Seen on the way, not this change's (its meshes carry no `:strand`):
 `a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu` fails on this desktop's two GPUs.
+
+### 2026-12-15 — a far draw's maps held from the level it can sample (ADR-969)
+
+A material's `:map-level` (0 near … 3) says how far the app sees a draw from, and a mipmapped
+texture larger than 1024² is held on the device only from the finest level any draw asks for:
+`gpu/resident_maps.rs`. Let go after 120 painted frames by a copy on the device, written back from
+the host's whole chain at most 8 MB a frame while the draws sample what they had. The host keeps
+4/3 of every such texture. For womanblend's rooms of several different women, whose maps are 276 MB
+each.

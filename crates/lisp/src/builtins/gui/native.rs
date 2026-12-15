@@ -3165,6 +3165,17 @@ fn scene_spec(
                 ));
             }
         };
+        // how far it is seen from, which says how much of its maps the device holds (ADR-969)
+        material.map_level = match get(material_map, "map-level") {
+            None | Some(Value::Nil) => 0,
+            Some(Value::Int(level)) if (0..=3).contains(&level) => level as u8,
+            Some(other) => {
+                return Err(format!(
+                    "a material's :map-level is 0, 1, 2 or 3, not {}",
+                    crate::syntax::printer::print(heap, other)
+                ));
+            }
+        };
         // whether its strands are kept out of the scene's `:keep-off` capsules (ADR-890 as
         // amended): only a draw that says so, so a head's hair is and her lashes are not
         material.keep_off = match get(material_map, "keep-off") {
@@ -7485,6 +7496,18 @@ mod gui_scene_light_tests {
         let error = scene_with("[]", "{:surface :fibres :clamp-planes [[0 0 0 0 0 0]]}")
             .expect_err("no normal");
         assert!(error.contains(":clamp-planes are each"), "{error}");
+    }
+
+    #[test]
+    fn a_map_level_reads_0_by_default_and_is_refused_past_3() {
+        let far = scene_with("[]", "{:map-level 2}").expect("a scene");
+        assert_eq!(far.draws[0].material.map_level, 2);
+        let plain = scene_with("[]", "{}").expect("a scene");
+        assert_eq!(plain.draws[0].material.map_level, 0);
+        for wrong in ["{:map-level 4}", "{:map-level -1}", "{:map-level 1.5}"] {
+            let error = scene_with("[]", wrong).expect_err("not a level");
+            assert!(error.contains(":map-level is 0, 1, 2 or 3"), "{error}");
+        }
     }
 
     #[test]
