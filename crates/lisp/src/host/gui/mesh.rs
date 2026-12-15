@@ -1249,28 +1249,36 @@ impl Mesh {
                 })
                 .collect()
         };
-        // a strand mesh's triangles ordered by their strand's own random number (ADR-813): each
-        // strand's together, and any leading share of them an even random choice of its strands,
-        // what the GPU's shadow pass draws (a fibre head's shadow from a share of its strands)
+        // a strand mesh's triangles strand by strand, the strands in a random order of their own
+        // (ADR-813): any leading share of them is an even random choice of its strands, what the
+        // GPU's shadow pass draws, and its camera from afar (ADR-881). Ordered by the strands'
+        // values, a head whose locks each share a tone drew its shadow from its darkest locks
+        // alone, and next to none of it fell on her neck
         let indices = if parts.strand.is_empty() {
             indices
         } else {
-            // (by runs of triangles of one number, a strand's, sorted stably: the order sorting
-            // every triangle gave, from 17k runs where copper's 870k triangles took 60 ms)
+            // (a strand: a run of triangles of one value)
             let triangles = indices.as_chunks::<3>().0;
-            let key = |triangle: &[u32; 3]| curvature[triangle[0] as usize];
+            let value = |triangle: &[u32; 3]| curvature[triangle[0] as usize];
             let mut runs: Vec<(f32, usize, usize)> = Vec::new();
             for (at, triangle) in triangles.iter().enumerate() {
                 match runs.last_mut() {
-                    Some((number, _, end)) if number.total_cmp(&key(triangle)).is_eq() => {
+                    Some((number, _, end)) if number.total_cmp(&value(triangle)).is_eq() => {
                         *end = at + 1
                     }
-                    _ => runs.push((key(triangle), at, at + 1)),
+                    _ => runs.push((value(triangle), at, at + 1)),
                 }
             }
-            runs.sort_by(|a, b| a.0.total_cmp(&b.0));
-            runs.iter()
-                .flat_map(|&(_, start, end)| triangles[start..end].iter().flatten().copied())
+            let mut order: Vec<(u32, usize)> = (0..runs.len())
+                .map(|run| (strand_place(run as u32), run))
+                .collect();
+            order.sort_unstable();
+            order
+                .iter()
+                .flat_map(|&(_, run)| {
+                    let (_, start, end) = runs[run];
+                    triangles[start..end].iter().flatten().copied()
+                })
                 .collect()
         };
         // (each UV island's span, ADR-865: a strand mesh reads none)
@@ -4598,6 +4606,15 @@ pub struct ShadowPlan {
     /// Which view is the camera's depth of what lies under the garments (ADR-842) — none
     /// without the occlusion's view, a knit letting skin through, or room.
     pub beneath: Option<u32>,
+}
+
+/// Strand `index`'s place in its mesh's random order: the index's bits mixed (MurmurHash3's
+/// finaliser, one to one, so no two strands share a place and an order is the same every load).
+fn strand_place(index: u32) -> u32 {
+    let mut bits = index.wrapping_add(0x9e37_79b9);
+    bits = (bits ^ (bits >> 16)).wrapping_mul(0x85eb_ca6b);
+    bits = (bits ^ (bits >> 13)).wrapping_mul(0xc2b2_ae35);
+    bits ^ (bits >> 16)
 }
 
 /// Where `draw`'s vertices can be in the world this frame — morphed, skinned and moved — from
@@ -8339,98 +8356,64 @@ mod tests {
     }
 
     #[test]
-    fn a_strand_mesh_orders_its_triangles_by_each_strands_own_number() {
-        // three strands of one segment (two triangles each), their numbers 0.9, 0.1, 0.5: the
-        // triangles come out strand by strand, lowest number first (ADR-813: the shadow pass draws
-        // a leading share, an even random choice)
+    fn any_leading_share_of_a_strand_mesh_is_an_even_choice_of_its_strands() {
+        // 64 locks of 32 strands (one segment, two triangles each), every strand of a lock at its
+        // lock's one value but for a hair's breadth: each strand's triangles stay together, none
+        // is lost, and the first eighth (the shadow pass's, ADR-813) takes of nearly every lock,
+        // where in the values' order it was eight whole locks
         let bytes = |values: &[f32]| {
             values
                 .iter()
                 .flat_map(|value| value.to_le_bytes())
                 .collect::<Vec<u8>>()
         };
+        let (locks, each) = (64u32, 32u32);
+        let strands = locks * each;
         let mut positions = Vec::new();
         let mut strand = Vec::new();
-        for (index, number) in [0.9f32, 0.1, 0.5].iter().enumerate() {
+        for index in 0..strands {
             let x = index as f32;
             positions.extend([x, 0.0, 0.0, x, 0.0, 0.0, x, 1.0, 0.0, x, 1.0, 0.0]);
-            strand.extend([*number; 4]);
+            let value = ((index / each) as f32 + (index % each) as f32 * 0.01) / locks as f32;
+            strand.extend([value; 4]);
         }
-        let indices: Vec<u8> = (0..3u16)
+        let indices: Vec<u8> = (0..strands)
             .flat_map(|strand| {
                 let at = strand * 4;
                 [at, at + 1, at + 2, at + 1, at + 3, at + 2]
             })
-            .flat_map(|index| index.to_le_bytes())
+            .flat_map(|index| (index as u16).to_le_bytes())
             .collect();
         let mesh = Mesh::from_parts(MeshParts {
             positions: bytes(&positions),
-            normals: bytes(&[0.0, 1.0, 0.0].repeat(12)),
+            normals: bytes(&[0.0, 1.0, 0.0].repeat(4 * strands as usize)),
             strand: bytes(&strand),
             indices,
             ..MeshParts::default()
         })
-        .expect("three strands");
+        .expect("locks of strands");
         let order: Vec<u32> = mesh
             .indices
-            .as_chunks::<3>()
+            .as_chunks::<6>()
             .0
             .iter()
-            .map(|triangle| triangle[0] / 4)
-            .collect();
-        assert_eq!(order, vec![1, 1, 2, 2, 0, 0]);
-    }
-
-    #[test]
-    fn a_strand_meshs_order_is_every_triangle_sorted_stably_by_its_number() {
-        // triangles out of strand order, two strands sharing a number: the order is that of
-        // sorting each triangle stably by its first vertex's number, as it was before runs
-        let bytes = |values: &[f32]| {
-            values
-                .iter()
-                .flat_map(|value| value.to_le_bytes())
-                .collect::<Vec<u8>>()
-        };
-        let numbers = [0.7f32, 0.2, 0.7, 0.4];
-        let mut positions = Vec::new();
-        let mut strand = Vec::new();
-        for (index, number) in numbers.iter().enumerate() {
-            let x = index as f32;
-            positions.extend([x, 0.0, 0.0, x, 0.0, 0.0, x, 1.0, 0.0, x, 1.0, 0.0]);
-            strand.extend([*number; 4]);
-        }
-        let triangles: Vec<[u16; 3]> = [0u16, 1, 0, 2, 3, 1, 2, 3]
-            .iter()
-            .enumerate()
-            .map(|(at, &owner)| {
-                let first = owner * 4;
-                if at % 2 == 0 {
-                    [first, first + 1, first + 2]
-                } else {
-                    [first + 1, first + 3, first + 2]
-                }
+            .map(|pair| {
+                assert_eq!(pair[0] / 4, pair[3] / 4, "a strand's triangles together");
+                pair[0] / 4
             })
             .collect();
-        let mut expected = triangles.clone();
-        expected.sort_by(|a, b| numbers[a[0] as usize / 4].total_cmp(&numbers[b[0] as usize / 4]));
-        let mesh = Mesh::from_parts(MeshParts {
-            positions: bytes(&positions),
-            normals: bytes(&[0.0, 1.0, 0.0].repeat(16)),
-            strand: bytes(&strand),
-            indices: triangles
-                .iter()
-                .flatten()
-                .flat_map(|index| index.to_le_bytes())
-                .collect(),
-            ..MeshParts::default()
-        })
-        .expect("four strands");
-        let expected: Vec<u32> = expected
+        let mut all = order.clone();
+        all.sort_unstable();
+        assert_eq!(all, (0..strands).collect::<Vec<_>>());
+        let reached: std::collections::BTreeSet<u32> = order[..strands as usize / 8]
             .iter()
-            .flatten()
-            .map(|&index| u32::from(index))
+            .map(|strand| strand / each)
             .collect();
-        assert_eq!(mesh.indices, expected);
+        assert!(
+            reached.len() > 55,
+            "an eighth reaches {} of 64 locks",
+            reached.len()
+        );
     }
 
     /// A grid of `counts` probes a metre apart from the origin, probe `i`'s every coefficient

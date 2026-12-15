@@ -4955,3 +4955,12 @@ the squeezed-skin relax (ADR-822) could not tell that from skinning's buckle and
 about a fifth. The relax's mask now reads the bones' squeeze alone on skin held to its bones' motion
 (`:mush-joints` 0); bodies keep the relax they had. Found late because a probe set
 `BROOD_GUI_CONTACT_SKIP`, removed on 2026-12-13, and an unknown flag is ignored without a word.
+
+### 2026-12-15 — A strand mesh's order is its own, not its strands' tones
+
+A strand's `:strand` value was both its lightness and its place in the order the shadow pass and
+the strand LOD take a leading share of. With each lock of a groom at one tone the share was the
+darkest locks: the hair's shadow left the neck. Strands are ordered by a hash of their place now
+(`mesh::strand_place`, ADR-813 amended; `any_leading_share_of_a_strand_mesh_is_an_even_choice_of_its_strands`).
+Seen on the way, not this change's (its meshes carry no `:strand`):
+`a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu` fails on this desktop's two GPUs.
