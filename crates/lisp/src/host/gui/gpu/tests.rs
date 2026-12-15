@@ -2280,14 +2280,18 @@ fn a_wide_lights_contact_shadow_is_marched_over_its_disc() {
     // rays to places over its disc; a narrower one keeps ADR-818's one ray
     assert!(MESH_SRC.contains("if (spread >= WIDE_LIGHT) {"));
     assert!(MESH_SRC.contains("const WIDE_LIGHT: f32 = 0.1;"));
-    assert!(MESH_SRC.contains("const WIDE_RAYS: u32 = 4u;"));
-    assert!(MESH_SRC.contains("const WIDE_STEPS: u32 = 4u;"));
-    // every ray's steps lie between the others': sixteen distances, none twice, the last the reach
-    let mut shares: Vec<u32> = (0..4u32)
-        .flat_map(|ray| (0..4u32).map(move |step| step * 4 + ray + 1))
-        .collect();
-    shares.sort_unstable();
-    assert_eq!(shares, (1..=16).collect::<Vec<u32>>());
+    // (amended 2026-12-16) as many rays, and steps of each, as the pixels the reach crosses ask
+    assert!(MESH_SRC.contains("const WIDE_LEAST: u32 = 4u;"));
+    assert!(MESH_SRC.contains("const WIDE_MOST: u32 = 8u;"));
+    assert!(MESH_SRC.contains("smoothstep(WIDE_PIXELS.x, WIDE_PIXELS.y, reach / pixel_world)"));
+    // every ray's steps lie between the others': no distance twice, the last the reach
+    for count in 4..=8u32 {
+        let mut shares: Vec<u32> = (0..count)
+            .flat_map(|ray| (0..count).map(move |step| step * count + ray + 1))
+            .collect();
+        shares.sort_unstable();
+        assert_eq!(shares, (1..=count * count).collect::<Vec<u32>>());
+    }
 }
 
 #[test]

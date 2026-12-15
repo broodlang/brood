@@ -5613,11 +5613,16 @@ fn screen_blocked_in(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32,
 // how wide a light is seen (`light_spread`) from which its contact shadow on an opaque surface is
 // marched by rays over its disc (ADR-971), not by one ray to its middle
 const WIDE_LIGHT: f32 = 0.1;
-const WIDE_RAYS: u32 = 4u;
-const WIDE_STEPS: u32 = 4u;
+// the rays, and the steps of each: `WIDE_LEAST` where the reach crosses few pixels, `WIDE_MOST`
+// where it crosses many (ADR-971 amended). Close up, four of each passed blockers by, so a tooth
+// behind a lip was lit too much, with a dotted grain; eight everywhere cost a room 7 % of its frame
+const WIDE_LEAST: u32 = 4u;
+const WIDE_MOST: u32 = 8u;
+// the pixels the reach crosses over which the count goes from the least to the most
+const WIDE_PIXELS: vec2<f32> = vec2<f32>(32.0, 64.0);
 // the share of a wide light that reaches `world` past what stands within `reach` (ADR-971): rays
-// to `WIDE_RAYS` places on its disc, `WIDE_STEPS` steps each, every ray's steps between the others'
-// (sixteen distances in all), the disc turned by the pixel's `turn` as the soft shadows' taps are.
+// to `count` places on its disc, `count` steps each, every ray's steps between the others' (so no
+// two at one distance), the disc turned by the pixel's `turn` as the soft shadows' taps are.
 // One ray to the light's middle told a blocker's depth past the ray, not how far its edge lies
 // across the light: at a silhouette the shade went from none to all in a pixel, and a lip drew a
 // hard stepped line on the teeth behind it under a light two metres wide
@@ -5635,10 +5640,16 @@ fn wide_light_open(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32, s
     let aside = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(to_light.x) > 0.7);
     let across = normalize(cross(to_light, aside));
     let along = cross(to_light, across);
+    // (a count between two is the one or the other by the pixel's noise: no seam where it changes)
+    let wanted = mix(f32(WIDE_LEAST), f32(WIDE_MOST), smoothstep(WIDE_PIXELS.x, WIDE_PIXELS.y, reach / pixel_world));
+    let count = min(u32(wanted + fract(turn * 2.618034)), WIDE_MOST);
     var blocked = 0.0;
     var rays = 0.0;
-    for (var ray = 0u; ray < WIDE_RAYS; ray = ray + 1u) {
-        let place = disc_tap_of(ray, WIDE_RAYS, turn) * spread;
+    for (var ray = 0u; ray < WIDE_MOST; ray = ray + 1u) {
+        if (ray >= count) {
+            break;
+        }
+        let place = disc_tap_of(ray, count, turn) * spread;
         let toward = normalize(to_light + across * place.x + along * place.y);
         // (the part of the light below the surface's own horizon lights it not at all)
         if (dot(toward, surface_normal) <= 0.0) {
@@ -5646,8 +5657,11 @@ fn wide_light_open(at: u32, world: vec3<f32>, to_light: vec3<f32>, reach: f32, s
         }
         rays = rays + 1.0;
         var shade = 0.0;
-        for (var step = 0u; step < WIDE_STEPS; step = step + 1u) {
-            let share = (f32(step) + (f32(ray) + 1.0) / f32(WIDE_RAYS)) / f32(WIDE_STEPS);
+        for (var step = 0u; step < WIDE_MOST; step = step + 1u) {
+            if (step >= count) {
+                break;
+            }
+            let share = (f32(step) + (f32(ray) + 1.0) / f32(count)) / f32(count);
             let clip = view.view_proj * vec4<f32>(world + toward * reach * share, 1.0);
             if (clip.w <= 1e-6) {
                 continue;
