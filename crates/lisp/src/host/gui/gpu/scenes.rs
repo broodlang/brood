@@ -186,6 +186,9 @@ pub(super) struct GpuMesh {
     /// whose passes draw a leading part of it (ADR-881, ADR-813) has only those vertices kept.
     /// Empty for a mesh with skin pairs (every vertex kept).
     reach: Vec<u32>,
+    /// Whether that order is its points' own (ADR-970), so `reach` is also how many leading
+    /// points' room a draw of a leading part needs.
+    in_drawn_order: bool,
     /// Two vertices a point, alike but for their side (`paired_points`, ADR-923): its reach and
     /// first-use order are of its points, and `cs_strand_kept` poses each point once.
     paired: bool,
@@ -520,6 +523,81 @@ const REACH_STEPS: usize = 256;
 /// its first-use order puts in this place 1, its neighbours on its strand 1.
 pub(super) const STRAND_POINT_WORDS: usize = 29;
 
+/// A paired strand `mesh` with its points numbered in the order its indices first use them
+/// (ADR-970), so the points a leading share of its strands uses are its leading points and a far
+/// draw keeps room for no others. None when they are so already, or when numbering them so would
+/// part a strand's points, which its curve reads side by side (ADR-931).
+fn in_drawn_order(mesh: &Mesh) -> Option<Mesh> {
+    let points = mesh.positions.len() / 2;
+    let (order, _) = first_use_order(&mesh.indices, mesh.positions.len(), true);
+    if order.len() != points || (0u32..).zip(&order).all(|(place, &point)| place == point) {
+        return None;
+    }
+    let mut place_of = vec![0u32; points];
+    for (place, &point) in (0u32..).zip(&order) {
+        place_of[point as usize] = place;
+    }
+    let placed = |index: u32| place_of[index as usize / 2] * 2 + index % 2;
+    let together = mesh.indices.as_chunks::<3>().0.iter().all(|triangle| {
+        let least = |indices: [u32; 3]| indices.map(|index| index / 2).into_iter().min();
+        let most = |indices: [u32; 3]| indices.map(|index| index / 2).into_iter().max();
+        let now = triangle.map(placed);
+        least(now).zip(most(now)).map(|(a, b)| b - a)
+            == least(*triangle).zip(most(*triangle)).map(|(a, b)| b - a)
+    });
+    if !together {
+        return None;
+    }
+    fn moved<T: Copy>(values: &[T], order: &[u32]) -> Vec<T> {
+        if values.is_empty() {
+            return Vec::new();
+        }
+        order
+            .iter()
+            .flat_map(|&point| [2 * point as usize, 2 * point as usize + 1])
+            .map(|index| values[index])
+            .collect()
+    }
+    // (what a mesh stored once a point may carry, `strand_points`; its other fields are empty)
+    Some(Mesh {
+        positions: moved(&mesh.positions, &order),
+        normals: moved(&mesh.normals, &order),
+        uvs: moved(&mesh.uvs, &order),
+        uvs2: moved(&mesh.uvs2, &order),
+        tangents: mesh
+            .tangents
+            .as_ref()
+            .map(|tangents| moved(tangents, &order)),
+        joints: moved(&mesh.joints, &order),
+        weights: moved(&mesh.weights, &order),
+        joints1: moved(&mesh.joints1, &order),
+        weights1: moved(&mesh.weights1, &order),
+        curvature: moved(&mesh.curvature, &order),
+        centres: moved(&mesh.centres, &order),
+        indices: mesh.indices.iter().map(|&index| placed(index)).collect(),
+        ..mesh.clone()
+    })
+}
+
+/// Whether `mesh` can be stored once a point (`strand_points`): a paired strand mesh whose two
+/// vertices a point are side -1 and side 1, with nothing a point record leaves out.
+fn stored_by_point(mesh: &Mesh, paired: bool) -> bool {
+    let count = mesh.positions.len();
+    let sides = mesh.uvs.len() == count
+        && (0..count / 2)
+            .all(|point| mesh.uvs[2 * point][0] == -1.0 && mesh.uvs[2 * point + 1][0] == 1.0);
+    let left_out = !mesh.morphs.is_empty()
+        || !mesh.skin_pairs.is_empty()
+        || mesh.uvs2 != mesh.uvs
+        || !mesh.loose_weight.is_empty()
+        || !mesh.standoff.is_empty()
+        || !mesh.uv_span.is_empty()
+        || !mesh.softness.is_empty()
+        || !mesh.cover.is_empty()
+        || !mesh.push_colliders.is_empty();
+    paired && sides && !left_out && count > 0
+}
+
 /// `mesh` stored once a point (ADR-960), when it is a strand mesh whose two vertices a point
 /// (`paired`) differ only in their side, vertex `2k` side -1 and `2k + 1` side 1 (b3d's), and it
 /// gives nothing a point record leaves out: no morphs, skin pairs, second UVs of its own (a mesh
@@ -534,21 +612,8 @@ fn strand_points(
     first_use: &[u32],
     neighbours: &[f32],
 ) -> Option<Vec<u8>> {
-    let count = mesh.positions.len();
-    let points = count / 2;
-    let sides = mesh.uvs.len() == count
-        && (0..points)
-            .all(|point| mesh.uvs[2 * point][0] == -1.0 && mesh.uvs[2 * point + 1][0] == 1.0);
-    let left_out = !mesh.morphs.is_empty()
-        || !mesh.skin_pairs.is_empty()
-        || mesh.uvs2 != mesh.uvs
-        || !mesh.loose_weight.is_empty()
-        || !mesh.standoff.is_empty()
-        || !mesh.uv_span.is_empty()
-        || !mesh.softness.is_empty()
-        || !mesh.cover.is_empty()
-        || !mesh.push_colliders.is_empty();
-    if !paired || !sides || left_out || first_use.len() != points || points == 0 {
+    let points = mesh.positions.len() / 2;
+    if !stored_by_point(mesh, paired) || first_use.len() != points {
         return None;
     }
     let mut words: Vec<u32> = Vec::with_capacity(points * STRAND_POINT_WORDS);
@@ -744,6 +809,53 @@ fn kept_strand_reach(
         .unwrap_or(kept_points(mesh))
         .saturating_add(u32::from(mesh.curve.is_some()))
         .min(kept_points(mesh))
+}
+
+/// The points' room a kept strand draw holds in its scene's posed buffer (ADR-970).
+struct StrandRoom {
+    /// The upload it was sized for (`GpuMesh::serial`).
+    serial: u64,
+    points: u32,
+    /// How many renders in a row have needed less.
+    less: u32,
+}
+
+impl StrandRoom {
+    /// The room for a draw reaching `reach` of `mesh`'s points: the smallest halving of them all
+    /// that holds it, so it changes a few times on the way to a camera and not every frame.
+    fn needed(mesh: &GpuMesh, reach: u32) -> u32 {
+        halved_to_hold(
+            kept_points(mesh),
+            if mesh.in_drawn_order { reach } else { u32::MAX },
+        )
+    }
+
+    /// Grown to `needed` at once, shrunk to it after `HOLD_FRAMES` of needing less.
+    fn settle(&mut self, serial: u64, needed: u32) -> u32 {
+        if self.serial != serial || needed >= self.points {
+            *self = StrandRoom {
+                serial,
+                points: needed,
+                less: 0,
+            };
+        } else {
+            self.less += 1;
+            if self.less >= super::resident_maps::HOLD_FRAMES {
+                self.points = needed;
+                self.less = 0;
+            }
+        }
+        self.points
+    }
+}
+
+/// `all` halved, rounding up, as often as it still holds `reach`.
+fn halved_to_hold(all: u32, reach: u32) -> u32 {
+    let mut room = all;
+    while room > 1 && room.div_ceil(2) >= reach {
+        room = room.div_ceil(2);
+    }
+    room
 }
 
 /// How many points `cs_strand_kept` keeps of `mesh` at most: its vertices, or half of them when
@@ -1314,6 +1426,8 @@ struct ContactTarget {
     posed: wgpu::Buffer,
     /// How many vertices `posed` holds room for.
     capacity: u32,
+    /// How many renders in a row have needed under three quarters of it.
+    spare: u32,
     contacts: wgpu::Buffer,
     depths: wgpu::Buffer,
 }
@@ -1914,6 +2028,9 @@ pub(super) struct MeshGpu {
     /// index in `:draws`; None where not pressed), after its contact passes: what `gui/posed`
     /// copies once that frame is submitted (ADR-954).
     pub(super) last_posed: Option<LastPosed>,
+    /// The room each kept strand draw holds, by its scene and its place among that scene's kept
+    /// strand draws (ADR-970).
+    strand_rooms: std::collections::HashMap<(usize, usize), StrandRoom>,
     /// A pressed draw's displacement at listed vertices read back (ADR-847).
     pub(super) displacement_reader: super::displacement_reader::DisplacementReader,
     /// the watched draws' listed vertices at their drawn places (ADR-848)
@@ -3676,6 +3793,7 @@ impl MeshGpu {
             push_outs: super::push_outs::PushOutReader::new(device),
             posed_reader: super::posed_reader::PosedReader::new(),
             last_posed: None,
+            strand_rooms: std::collections::HashMap::new(),
             displacement_reader: super::displacement_reader::DisplacementReader::new(),
             position_reader: super::displacement_reader::DisplacementReader::new(),
         }
@@ -3690,9 +3808,14 @@ impl MeshGpu {
         mesh: &Mesh,
     ) {
         let count = mesh.positions.len();
+        let paired = paired_points(mesh);
+        // (a strand mesh's points where its drawing first uses them, ADR-970)
+        let reordered = stored_by_point(mesh, paired)
+            .then(|| in_drawn_order(mesh))
+            .flatten();
+        let mesh = reordered.as_ref().unwrap_or(mesh);
         // (its vertices in the order its indices first use them, and that order's reach,
         // ADR-921; carried in the skin pairs' words, which a mesh without them leaves free)
-        let paired = paired_points(mesh);
         // (its strands as curves, ADR-931: the codes, and each point's neighbours in its vertices'
         // word 37, which a mesh without skin pairs leaves free)
         let (curve_codes, curve_neighbours) = match (paired && mesh.skin_pairs.is_empty())
@@ -3709,6 +3832,10 @@ impl MeshGpu {
         } else {
             (Vec::new(), Vec::new())
         };
+        let in_drawn_order = !first_use.is_empty()
+            && (0u32..)
+                .zip(&first_use)
+                .all(|(place, &point)| place == point);
         // `Mesh::from_parts` keeps a mesh under the limits every device allows; a device that
         // allows less leaves the mesh undrawn here rather than failing validation on this thread
         let limits = device.limits();
@@ -3847,6 +3974,7 @@ impl MeshGpu {
                 skin_vertex_count: (!mesh.skin_pairs.is_empty())
                     .then_some(mesh.skin_vertex_count)
                     .flatten(),
+                in_drawn_order,
                 reach,
                 paired,
                 curve,
@@ -4491,6 +4619,8 @@ impl MeshGpu {
             hair_skies.push(boxes);
             fog_grids.push(fog_grid);
             let mut pressed_vertices = 0u32;
+            // (its kept strand draws so far, each with a room of its own in `strand_rooms`)
+            let mut strand_draws = 0usize;
             // (the ringed draws' vertices so far: where the next one starts in the ring's tables)
             let mut ring_vertices = 0u32;
             // the scene's palettes, placed after the ones before
@@ -4721,11 +4851,45 @@ impl MeshGpu {
                 // (a strand draw kept off the scene's capsules or laid against its planes: its
                 // points kept so once a frame by `cs_strand_kept`, ADR-921)
                 let kept_strands = !pressed && kept_strands(material);
+                // (a `:strand-lod` hair's share of its strands the camera draws this frame, ADR-881)
+                let strand_share = if material.fibres && material.strand_lod > 0.0 {
+                    draw_bounds(scene, draw, &mesh.bounds).map_or(1.0, |bounds| {
+                        crate::host::gui::mesh::strand_share(
+                            &scene.view_proj,
+                            scene.eye,
+                            scene.pixel_size().1 as f32,
+                            bounds,
+                            material.strand_width[0],
+                            material.strand_lod,
+                        )
+                    })
+                } else {
+                    1.0
+                };
                 let mut ring_start = None;
-                let mut deform = if kept_strands {
+                let deform = if kept_strands {
                     let start = pressed_vertices;
-                    let points = kept_points(mesh);
-                    pressed_vertices += kept_strand_room(points);
+                    // (only as far as its passes draw them this frame: at a distance a leading
+                    // share of them, ADR-881; and room for no more, held a while, ADR-970)
+                    let points = kept_strand_reach(
+                        mesh,
+                        material.fibres,
+                        material.cast_shadow,
+                        strand_share,
+                        least_thinning,
+                    );
+                    let needed = StrandRoom::needed(mesh, points);
+                    let room = self
+                        .strand_rooms
+                        .entry((plans.len(), strand_draws))
+                        .or_insert(StrandRoom {
+                            serial: mesh.serial,
+                            points: needed,
+                            less: 0,
+                        })
+                        .settle(mesh.serial, needed);
+                    strand_draws += 1;
+                    pressed_vertices += kept_strand_room(room);
                     // (`deform.z` bit 1: its first-use order is in its vertices' words 36; bit 2:
                     // two vertices a point, ADR-923; bit 4: its mesh stored once a point, its
                     // order and neighbours in its points' words 27 and 28, ADR-960)
@@ -4790,21 +4954,6 @@ impl MeshGpu {
                 } else {
                     [0; 4]
                 };
-                // (a `:strand-lod` hair's share of its strands the camera draws this frame, ADR-881)
-                let strand_share = if material.fibres && material.strand_lod > 0.0 {
-                    draw_bounds(scene, draw, &mesh.bounds).map_or(1.0, |bounds| {
-                        crate::host::gui::mesh::strand_share(
-                            &scene.view_proj,
-                            scene.eye,
-                            scene.pixel_size().1 as f32,
-                            bounds,
-                            material.strand_width[0],
-                            material.strand_lod,
-                        )
-                    })
-                } else {
-                    1.0
-                };
                 // (and a `:fibres` draw's strands as curves through their points where a segment
                 // of them is long enough on screen, ADR-931)
                 let strand_curved = match (&mesh.curve, material.fibres) {
@@ -4821,17 +4970,6 @@ impl MeshGpu {
                     }
                     _ => false,
                 };
-                // (a kept strand draw's points kept only as far as its passes draw them this
-                // frame: at a distance a leading share of them, ADR-881)
-                if kept_strands {
-                    deform[3] = kept_strand_reach(
-                        mesh,
-                        material.fibres,
-                        material.cast_shadow,
-                        strand_share,
-                        least_thinning,
-                    );
-                }
                 // (`DrawU::loose`'s fourth word: where it starts in the scene ring's per-vertex
                 // tables, `RING_NONE` without a ring; ADR-852 amended)
                 let mut loose = loose.unwrap_or([0.0; 4]);
@@ -5168,11 +5306,15 @@ impl MeshGpu {
             if pressed == 0 {
                 target.contacts = None;
             } else {
-                if target
-                    .contacts
-                    .as_ref()
-                    .is_none_or(|contacts| contacts.capacity < pressed)
-                {
+                // (made again larger at once, smaller after a while of needing much less, ADR-970)
+                if let Some(contacts) = &mut target.contacts {
+                    let much_less = u64::from(pressed) * 4 < u64::from(contacts.capacity) * 3;
+                    contacts.spare = if much_less { contacts.spare + 1 } else { 0 };
+                }
+                if target.contacts.as_ref().is_none_or(|contacts| {
+                    contacts.capacity < pressed
+                        || contacts.spare >= super::resident_maps::HOLD_FRAMES
+                }) {
                     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
                     target.contacts = Some(ContactTarget {
                         // (copied out for a probe's read-back too, ADR-841)
@@ -5183,6 +5325,7 @@ impl MeshGpu {
                             storage | wgpu::BufferUsages::COPY_SRC,
                         ),
                         capacity: pressed,
+                        spare: 0,
                         contacts: buffer(
                             device,
                             "contacts",
@@ -9651,6 +9794,67 @@ mod strand_point_tests {
     /// ADR-960: a stored strand mesh made back into its vertices on the device (`cs_strand_expand`)
     /// is the vertex upload's to the bit. A machine with no hardware GPU (CI) skips it, and says so.
     #[test]
+    fn a_strand_meshs_points_are_numbered_as_its_drawing_first_uses_them() {
+        // three strands of four points drawn in an order of their own: renumbered, the points a
+        // leading part of the indices uses are the leading ones, each strand's still in a row, and
+        // every corner is at the place it was
+        let given = strands();
+        let drawn = in_drawn_order(&given);
+        let mesh = drawn.as_ref().unwrap_or(&given);
+        let (order, reach) = first_use_order(&mesh.indices, mesh.positions.len(), true);
+        assert_eq!(order, (0..12).collect::<Vec<u32>>());
+        assert_eq!(reach.last(), Some(&12));
+        assert!(
+            strand_curve(mesh).is_some(),
+            "each strand's points in a row"
+        );
+        for (now, before) in mesh.indices.iter().zip(&given.indices) {
+            let (now, before) = (*now as usize, *before as usize);
+            assert_eq!(mesh.positions[now], given.positions[before]);
+            assert_eq!(mesh.uvs[now], given.uvs[before]);
+            assert_eq!(mesh.curvature[now], given.curvature[before]);
+        }
+        assert!(in_drawn_order(mesh).is_none(), "in order already");
+        // (and the strands the other way round are put back so)
+        let mut turned = mesh.clone();
+        turned.indices = mesh
+            .indices
+            .as_chunks::<18>()
+            .0
+            .iter()
+            .rev()
+            .flatten()
+            .copied()
+            .collect();
+        let back = in_drawn_order(&turned).expect("out of order");
+        assert_eq!(back.indices, mesh.indices);
+        assert_eq!(
+            back.positions[0],
+            turned.positions[turned.indices[0] as usize]
+        );
+    }
+
+    #[test]
+    fn a_strand_draws_room_grows_at_once_and_shrinks_after_a_while() {
+        assert_eq!(halved_to_hold(1000, 1000), 1000);
+        assert_eq!(halved_to_hold(1000, 501), 1000);
+        assert_eq!(halved_to_hold(1000, 500), 500);
+        assert_eq!(halved_to_hold(1000, 120), 125);
+        assert_eq!(halved_to_hold(1000, u32::MAX), 1000);
+        let mut room = StrandRoom {
+            serial: 1,
+            points: 1000,
+            less: 0,
+        };
+        let hold = crate::host::gui::gpu::resident_maps::HOLD_FRAMES;
+        assert!((1..hold).all(|_| room.settle(1, 125) == 1000));
+        assert_eq!(room.settle(1, 125), 125);
+        assert_eq!(room.settle(1, 500), 500);
+        // (another upload's room is its own)
+        assert_eq!(room.settle(2, 250), 250);
+    }
+
+    #[test]
     fn a_stored_strand_mesh_made_back_into_its_vertices_is_the_vertex_uploads_to_the_bit() {
         let mesh = strands();
         let (points, vertices) = both(&mesh);
@@ -9692,6 +9896,7 @@ mod strand_point_tests {
                 serial: 0,
                 skin_vertex_count: None,
                 reach: Vec::new(),
+                in_drawn_order: false,
                 paired: true,
                 curve: None,
             };

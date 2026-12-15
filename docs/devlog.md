@@ -4973,3 +4973,15 @@ texture larger than 1024² is held on the device only from the finest level any 
 the host's whole chain at most 8 MB a frame while the draws sample what they had. The host keeps
 4/3 of every such texture. For womanblend's rooms of several different women, whose maps are 276 MB
 each.
+
+### 2026-12-15 — a far draw's strands hold room for what they draw (ADR-970); a longer sound buffer
+
+A strand mesh's points are numbered at upload as its indices first use them, so a far hair's leading
+share of strands is a leading run of points and its room in the posed buffer is cut to it (90 MB a
+woman, near). The picture is the same to the byte.
+
+The output device's buffer is 40 ms a period, was 20: a game starting on a busy desktop printed a
+dozen "buffer underrun" lines. cpal's thread has no real-time priority over PipeWire's ALSA device
+(it refuses the plugin types), so the buffer is the slack there is. Not reproduced at a load of 14,
+so the cure is reasoned, not shown. `BROOD_AUDIO` set to anything but 0 now keeps sound on off
+screen too.
