@@ -382,16 +382,14 @@ mod backend {
         (control, Some(source))
     }
 
+    /// Whether this process makes no sound: `BROOD_AUDIO` says (`0` none, anything else sound even
+    /// off screen), and without it an off-screen GUI is silent.
     fn muted() -> bool {
-        let on = |k: &str| {
-            std::env::var(k)
-                .map(|v| v != "0" && !v.is_empty())
-                .unwrap_or(false)
-        };
-        on("BROOD_GUI_HEADLESS")
-            || std::env::var("BROOD_AUDIO")
-                .map(|v| v == "0")
-                .unwrap_or(false)
+        let given = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
+        match given("BROOD_AUDIO") {
+            Some(value) => value == "0",
+            None => given("BROOD_GUI_HEADLESS").is_some_and(|value| value != "0"),
+        }
     }
 
     /// The channel to the audio thread, started on first use. `None` when muted or
@@ -402,10 +400,12 @@ mod backend {
     /// limit), and caching that refusal would mute the process for good. The next sound
     /// tries again, as the timer and the network reactor do. `STARTING` keeps two first
     /// callers from starting two threads.
-    /// How much audio the device buffers, in milliseconds: what a sound waits behind
-    /// before it is heard. rodio asks for 50 ms by default, three frames of a 60 Hz game
-    /// late; 20 ms is still far from an underrun on a desktop's mixer thread.
-    const BUFFER_MS: u32 = 20;
+    /// How much audio the device is handed at a time, in milliseconds, rounded up to a power of two
+    /// of frames (2048 at 48 kHz); it holds two of these. The thread that mixes them has no
+    /// real-time priority, and cpal gives it none over PipeWire's ALSA device, so this is how late
+    /// it may be woken before a gap is heard. At 20 ms a game starting on a machine already busy
+    /// missed a dozen times. A sound is heard up to two of these late.
+    const BUFFER_MS: u32 = 40;
 
     /// The default output device, opened with a `BUFFER_MS` buffer — or, should the
     /// device refuse that, however rodio opens it by default (its own buffer, another
