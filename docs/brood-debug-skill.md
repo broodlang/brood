@@ -44,8 +44,8 @@ the ceiling when set) or carry the work in an accumulator so the call is a tail 
 
 ## 3. Map the error code
 
-A raised kernel error's `:code` tells you the class (full table in
-`docs/error-codes.md`):
+A raised kernel error's `:code` tells you the class. These are the common ones; the `error`
+MCP tool explains any code, and `brood://docs/error-codes` is the full table:
 
 | Code | Means | Usual fix |
 |------|-------|-----------|
@@ -90,7 +90,8 @@ program:
 
 If the crash is a Rust panic, a raw index panic or a `SIGSEGV` *inside the kernel*
 (not your logic), suspect a moving-GC rooting bug or a scheduler race. Build with
-debug-assertions and turn rare races deterministic (see `CLAUDE.md` → "Debug tooling"):
+debug-assertions, in a checkout of the Brood repo, and turn rare races deterministic (its
+`docs/working-in-the-repo.md` → "Debug tooling"):
 
 ```
 RUSTFLAGS="-C debug-assertions=on" cargo build --release

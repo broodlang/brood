@@ -10,12 +10,11 @@ narrative is in [devlog.md](devlog.md).
 
 ## Filing an entry
 
-**1. Take the next free number — check first.** Grep the headings across both files, do not
-eyeball the index:
+**1. Take the next free number from the script**, which reads origin as well as the tree, and
+run it again just before the commit:
 
 ```bash
-grep -ohE '^## KI-[0-9]+' docs/known-issues.md docs/archive/known-issues-closed.md \
-  | grep -oE '[0-9]+' | sort -n | tail -1
+scripts/next-number ki
 ```
 
 A duplicate number is ambiguous forever (commit messages and tags cannot be corrected);

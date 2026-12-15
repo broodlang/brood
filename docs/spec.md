@@ -1,6 +1,6 @@
 # Brood language specification
 
-**Tracks:** Brood 0.50.0 · **Status:** draft, tracking the implementation.
+**Tracks:** Brood 0.59.0 · **Status:** draft, tracking the implementation.
 
 This is the normative description of Brood as currently implemented. Where it
 and the code disagree, that is a bug in one of them — please file/fix. The
@@ -194,10 +194,8 @@ never changes, and data is immutable. `let` introduces a child frame.
 
 A file may open a **namespace** with `(defmodule ns …)`; each `def` in it binds
 `ns/name`, and a bare reference resolves *current namespace → `(:use …)` imports →
-root*. The exception is an **ambient** name — one declared with `defdyn` — which is
-never namespaced, so a `def` of it from any namespace rebinds the single root
-binding. Ambient status is a declaration, not a spelling: an `*earmuffed*` name
-that was never declared is namespaced like any other (ADR-151).
+root*. A dynamic variable declared with `defdyn` follows the same rule: in module `m`,
+`(defdyn *x* …)` binds `m/*x*`, and `/*x*` names a root one (ADR-722).
 
 ## 7. Special forms
 
@@ -419,10 +417,6 @@ specified in the sections above.
 The following are still on the roadmap and intentionally absent from this
 version:
 
-- **Unbounded lazy streams** (`iterate` and infinite producers). The fusing
-  lazy seq-views above cover finite pipelines; tail-recursive accumulators and
-  processes cover the rest — an unbounded generator is deferred until a concrete
-  feature needs one ([`deferred.md`](deferred.md) #2).
 - **Return-type dispatch and monomorphization for abilities** — additive
   refinements of ADR-168, both post-1.0.
 

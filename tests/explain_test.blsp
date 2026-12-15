@@ -6,6 +6,10 @@
 
 (defmodule explain-test (:use test) (:use explain :exclude [error]))
 
+(defn- reads? (source)
+  "Whether `source` reads without an error."
+  (check-allow :discarded-catch (try (do (reflect/read-first source) true) (catch _ false))))
+
 (describe "error"
   (test "a known code returns summary/causes/fix/example + the code"
     (let (e (explain/error "E0040"))
@@ -30,6 +34,22 @@
       (let (e (explain/error code))
         (is (> (count (get e :summary)) 0))
         (is (> (count (get e :fix)) 0))))))
+
+;; The examples are what an agent copies, so they are run, not trusted: the catalogue once
+;; said a keyword is not callable and gave `string/join` its arguments backwards.
+(defn- catalogue-examples ()
+  (append (map (vals explain/*error-explanations*) (fn (entry) (get entry :example)))
+    (map explain/*idiom-cookbook* (fn (entry) (get entry :example)))))
+
+(describe "catalogue examples"
+  (test "every example reads as Brood"
+    (assert= [] (into [] (seq/reject (catalogue-examples) reads?))))
+  :isolated (test "an example that states its value evaluates to it"
+    (let (stated (seq/filter (catalogue-examples) (fn (example) (includes? example ";=> "))))
+      (is (>= (count stated) 10))
+      (doseq (example stated)
+        (let (parts (string/split example ";=> "))
+          (assert= (reflect/eval-string (or (second parts) "")) (reflect/eval-string (first parts))))))))
 
 (describe "find-pattern"
   (test "an intent word finds the idiom (case-insensitive)"

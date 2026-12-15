@@ -79,7 +79,7 @@ Brood/
           compile.rs + compile/   the closure-compiling bytecode VM — the DEFAULT engine (ADR-076) —
                           and the tiering glue + Cranelift lowering for native code
           macros.rs + macros/     quasiquote, macroexpand, the compile pass + pattern lowering
-        types.rs + types/   advisory types (nothing gates on it)
+        types.rs + types/   types: advisory in the live image, a gate in CI
           types.rs        the Ty / GradualTy set-theoretic lattice
           check.rs + check/   advisory type checker over expanded forms
         builtins.rs + builtins/   the primitive kernel — one Rust file per domain, each

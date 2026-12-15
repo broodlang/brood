@@ -1,17 +1,18 @@
 # Incarnations
 
+> **Archived 2026-12-15.** Nothing adds to this record any more and the MCP server no longer
+> serves it. Its lessons that still hold are in [`brood-for-claude.md`](../brood-for-claude.md);
+> the code below is as it was written, so some of it (`require`) no longer runs.
+
 A self-improving record of what tripped real agents writing real Brood
 programs. Each entry is one session: who, what they were doing, what
 blocked them, what surprised them, what they'd tell the *next* agent.
 
 **The next agent reads this first**, right after
-[`brood-for-claude.md`](brood-for-claude.md). Over time this becomes the
+[`brood-for-claude.md`](../brood-for-claude.md). Over time this becomes the
 highest-signal "learn Brood" resource in the repo because it's grounded in
 real attempts, not anticipated explanations. Idea originally from
-[`archive/llm-native.md` §3](archive/llm-native.md).
-
-The MCP server exposes the index here at `brood://docs/incarnations`; full
-findings docs at `brood://docs/<entry-slug>`.
+[`archive/llm-native.md` §3](llm-native.md).
 
 ## Format
 
@@ -27,7 +28,7 @@ so the next reader knows where to look:
 **Surprises:** the "huh, didn't expect that" — both good and bad.
 **What I'd tell next-me:** the one or two tips that would have saved an
 hour. Cross-reference docs / files where useful.
-**Full writeup:** [`./<slug>.md`](./<slug>.md)
+**Full writeup:** [`./<slug>.md`](../<slug>.md)
 ```
 
 When an agent finishes a non-trivial session, **append an entry here and
@@ -65,4 +66,4 @@ fixed; ignore type-checker warnings on hatch macros for now; pattern
 destructure failures surface as Rust panics, not Brood errors — wrap in
 `try` when unsure. The 511 lines of full notes are worth a read for
 anyone touching the scheduler, formatter, or quick-ref.
-**Full writeup:** [`./claude-demo-findings.md`](archive/claude-demo-findings.md)
+**Full writeup:** [`./claude-demo-findings.md`](claude-demo-findings.md)

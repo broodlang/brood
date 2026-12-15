@@ -1,25 +1,28 @@
 //! `nest update-tooling` refreshes the AI-assistant files `nest new` drops into a
 //! project — the language reference `docs/brood-for-claude.md` and the
-//! `.claude/skills/writing-brood` skill — from the installed `brood` build. They
+//! `writing-brood` and `brood-debug` skills under `.claude/skills/` — from the installed `brood` build. They
 //! are baked in via `%builtin-doc`, so they drift as the language evolves; this
 //! command re-syncs them. Scaffold a project, stale the reference and delete the
-//! skill, refresh, and assert both are back to the shipped content.
+//! skills, refresh, and assert they are back to the shipped content.
 
 mod support;
 use support::{nest, temp_dir};
 
 #[test]
-fn update_tooling_refreshes_the_reference_and_skill() {
+fn update_tooling_refreshes_the_reference_and_skills() {
     let tmp = temp_dir("uptool");
     let (out, ok) = nest(&tmp.path, &["new", "demo"]);
     assert!(ok, "nest new failed: {out}");
     let proj = tmp.path.join("demo");
     let reference = proj.join("docs/brood-for-claude.md");
-    let skill = proj.join(".claude/skills/writing-brood/SKILL.md");
+    let skills = ["writing-brood", "brood-debug"]
+        .map(|skill| proj.join(format!(".claude/skills/{skill}/SKILL.md")));
 
     // A newly-scaffolded project already ships current tooling; corrupt/remove it.
     std::fs::write(&reference, "STALE — the old --name privacy convention").unwrap();
-    std::fs::remove_file(&skill).unwrap();
+    for skill in &skills {
+        std::fs::remove_file(skill).unwrap();
+    }
 
     let (out, ok) = nest(&proj, &["update-tooling"]);
     assert!(ok, "nest update-tooling failed: {out}");
@@ -36,9 +39,15 @@ fn update_tooling_refreshes_the_reference_and_skill() {
         refreshed.contains("defn-"),
         "refreshed reference should teach def-site privacy"
     );
-    // The deleted skill is restored.
-    assert!(skill.exists(), "writing-brood SKILL.md was not restored");
-    assert!(!std::fs::read_to_string(&skill).unwrap().is_empty());
+    // The deleted skills are restored.
+    for skill in &skills {
+        let text = std::fs::read_to_string(skill).unwrap_or_default();
+        assert!(
+            text.starts_with("---\nname: "),
+            "{} not restored",
+            skill.display()
+        );
+    }
 }
 
 #[test]

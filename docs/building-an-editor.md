@@ -152,7 +152,7 @@ value — the buffer plus the top visible line (the viewport) — and render it:
 ```clojure
 ;; src/render.blsp
 (defmodule render "Pure buffer → frame rendering for my-editor."
-  (:use editor/buffer) (:use editor/display))   ; `:use` imports; a bare `require` only loads
+  (:use editor/buffer) (:use editor/display))   ; `:use` loads and imports
 
 (defn- render-line (ed row line-idx cols)
   "One text op for buffer line `line-idx` drawn at screen `row`, clipped to `cols`."

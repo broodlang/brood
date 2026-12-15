@@ -140,5 +140,5 @@ dynamic runs (ADR-280).
   anonymous impl fns: `std/prelude/abilities.blsp` (`defability`, `impl`)
 - Static proof already computed by the checker: `types/check/protocol.rs`
   (`arg_identity`, `check_ability_call_inferred`, `AbilityInfo`)
-- Related: [protocol-dispatch-design.md](protocol-dispatch-design.md) (the facility this
+- Related: [protocol-dispatch-design.md](archive/protocol-dispatch-design.md) (the facility this
   optimizes), [language.md §Polymorphism](language.md) (reference docs).

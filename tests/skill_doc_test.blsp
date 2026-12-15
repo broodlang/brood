@@ -102,16 +102,16 @@ with the name attached, which a raise here would not have."
     (load-owners! *available*)
     (assert= [] (into [] (seq/filter *retired* bound?))))
 
-  ;; Guards the shipped TEXT of BOTH documents, not just the names. `nest new` and
-  ;; `nest update-tooling` write these two files into every project from this binary, so a
+  ;; Guards the shipped TEXT of the documents, not just the names. `nest new` and
+  ;; `nest update-tooling` write these files into every project from this binary, so a
   ;; wrong spelling here is a wrong spelling in every checkout on the machine — which is
   ;; exactly how `print` survived: four names, two documents, never once resolvable.
   ;;
   ;; `index-of` answers -1 for a miss, NOT nil, so a membership test written as
   ;; `(not (nil? (index-of …)))` is true for every input and asserts nothing. The checker
   ;; says so out loud — "this can never be true" — and it was right.
-  (test "neither shipped document teaches an absent spelling"
-    (doseq (doc (list 'writing-brood-skill 'brood-for-claude))
+  (test "no shipped document teaches an absent spelling"
+    (doseq (doc (list 'writing-brood-skill 'brood-debug-skill 'brood-for-claude))
       (let (text (%builtin-doc doc))
         (assert= []
           (into []

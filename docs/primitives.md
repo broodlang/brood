@@ -57,10 +57,10 @@ arg silently becoming `nil`.
 | | `string/->number` | 1–2 | strict parse → int, else float, else `nil` (`"3abc"` → `nil`, unlike `reflect/read-string`); optional radix 2–36 for integers (`("ff" 16)` → 255) |
 | | `string/->codepoints` | 1 | the characters of `s` as a vector of integer Unicode codepoints, one O(n) pass — the random-access form text parsers index with `nth` and compare as ints |
 | | `%codepoints->string` | 1 | its **inverse**: a string from a vector, list or `bytes` of codepoint ints, one O(n) pass. Backs `string/codepoints->`, which was `(apply str (map int->char cs))` — a seq view, a closure call and a one-character string per code point, then an N-way variadic concat. That shape was every text parser's way back from the code vector, and removing it took `json` parse 1.8× (row −20.8%). Errors on a non-int or a non-Unicode-scalar (negative, > U+10FFFF, or a surrogate) |
-| | `string/span` | 3 | `(string-span s start chars)` → the char index just past the maximal run of chars in the set `chars` (a string) starting at char `start` — `start` itself if the char there isn't in the set. The forward char-class scan a tokenizer skips a whitespace/digit run with; O(run) native |
+| | `string/span` | 3 | `(string/span s start chars)` → the char index just past the maximal run of chars in the set `chars` (a string) starting at char `start` — `start` itself if the char there isn't in the set. The forward char-class scan a tokenizer skips a whitespace/digit run with; O(run) native |
 | | `string/span-until` | 3 | the char index of the first char of `s` in the set `chars` at or after `start`, or `(string-length s)` if none — the maximal run of chars *not* in the set, for scanning up to a delimiter. The complement of `string/span` |
 | | `string/split` | 1–2 | Split s into a list of substrings on each occurrence of sep (default a space), in one O(n) pass; always at least one piece (`""` → `("")`). An empty separator splits s into its individual characters. The trimmed, empties-dropped form is Brood: `string/fields`. |
-| **Bytes** (immutable byte sequences; `crates/lisp/src/builtins/bytes.rs`) | `%byte-at` | 2 | `(byte-at b i)` → the byte at index `i` as an int 0–255 (out of range errors) |
+| **Bytes** (immutable byte sequences; `crates/lisp/src/builtins/bytes.rs`) | `%byte-at` | 2 | `(%byte-at b i)` → the byte at index `i` as an int 0–255 (out of range errors) |
 | | `%subbytes` | 2–3 | the byte slice `[start, end)` (`end` defaults to the length) as a fresh bytes value |
 | | `%bytes-index-of` | 2–3 | the first index of the `needle` bytes in `haystack` at or after `from` (default 0), or -1 if not present — the byte-protocol workhorse (find a `\r\n\r\n`, a frame delimiter, …) |
 | | `%bytes-scatter` | 4 | `dense` with `values` written over it at `indices` (unsigned little-endian, `index-width` bytes each; one equal-sized element an index, landing at index × its size): one native pass, what filling a sparse accessor is. Errors on entries that are not whole or an index past the end |
@@ -84,8 +84,8 @@ arg silently becoming `nil`.
 | | `%rope->string` | 1 | the full text of a rope as a string (the only way a rope's content crosses a process: ropes are process-local) |
 | | `%rope-length` | 1 | character count |
 | | `%rope-line-count` | 1 | line count (a trailing newline ends a line; `""` is 1 line). A line breaks at LF, CR or CRLF, never at FF, VT, NEL or U+2028/U+2029 (ADR-772) |
-| | `%rope-insert` | 3 | `(rope-insert r idx s)` → a **fresh** rope with `s` inserted at char `idx` |
-| | `%rope-delete` | 3 | `(rope-delete r start end)` → a **fresh** rope with chars `[start, end)` removed |
+| | `%rope-insert` | 3 | `(%rope-insert r idx s)` → a **fresh** rope with `s` inserted at char `idx` |
+| | `%rope-delete` | 3 | `(%rope-delete r start end)` → a **fresh** rope with chars `[start, end)` removed |
 | | `%rope-slice` | 3 | text of chars `[start, end)` as a string |
 | | `%rope-line` | 2 | text of line `n` (0-based), including its trailing newline — the viewport primitive |
 | | `%rope-char->line` | 2 | 0-based line index containing a char index |
@@ -243,7 +243,7 @@ arg silently becoming `nil`.
 | | `%try` | 2 | call a thunk; on raise, call the handler with the caught value |
 | | `%try-described` | 2 | like `%try`, but the handler also gets the error's full description (`:file :line :col :trace`) whatever value was thrown |
 | | `%isolate` | 1 | call a thunk against a private copy of the globals; roll back its `def`s afterward (used by `:isolated` tests) |
-| **Processes** | `%spawn` | 1 | run a **0-arg thunk** in a new green process; returns its pid. `spawn` is the prelude macro over it — `(spawn expr)` wraps `expr` in the thunk, and `(spawn name expr)` is the named/idempotent form (a live registration under `name` short-circuits and `expr` is never evaluated) |
+| **Processes** | `%spawn` | 1 | run a **0-arg thunk** in a new green process; returns its pid. `spawn` is the prelude macro over it — `(%spawn expr)` wraps `expr` in the thunk, and `(%spawn name expr)` is the named/idempotent form (a live registration under `name` short-circuits and `expr` is never evaluated) |
 | | `%spawn-link` | 1 | as `%spawn`, but the symmetric caller↔child link is registered **before the child is enqueued** (atomic spawn+link, ADR-067), so an instant exit still reports its true reason — a spawn-then-`link` can find the child already dead and reports `:noproc`, losing it. `spawn-link` is the macro over it |
 | | `send` | 2 | copy a message into a mailbox — the target is a pid, a registered name (a keyword: the local node's `{:name :node}`), or a `{:name :node}` address |
 | | `%receive` | 4 | selective-receive primitive: matcher fn, timeout-ms-or-nil, clause **tag** vector-or-nil (the leading-keyword pre-filter, ADR-178), and the **pin** value-or-nil (the receive-mark hint — the ref every clause pins, when they all pin the same one, ADR-195). `receive` is a Brood macro over it, and derives both hints at expansion time. (The old entry said the third argument was an on-timeout thunk; it has been the tag filter for some time.) |
