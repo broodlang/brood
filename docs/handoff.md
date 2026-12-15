@@ -150,9 +150,11 @@ to ADR-902; then ADR-902's depth of field drawn (the GPU gather and the path tra
 7. **Coverage gaps.** b3d has no CI of its own. CI's `downstream-b3d` job (2026-12-14) runs
    `make smoke-b3d`'s script — its kernels built, `nest check`, the suite with the library and
    under `B3D_NATIVE=0` — on b3d pinned at `B3D_REF`, checked out with the `B3D_TOKEN` secret.
-   **It waits on the owner adding that secret** (a fine-grained token, broodlang/b3d only,
-   Contents: read-only; `docs/working-in-the-repo.md`); until then it passes with a notice
-   and runs nothing. **With the secret, it fails at the pin until b3d moves:** b3d `686b717c`'s
+   The secret is in (2026-12-15: a fine-grained token, broodlang/b3d only, Contents: read-only —
+   without Contents the checkout answers 403 "Write access to repository not granted"). The
+   smoke now puts this tree's `nest` first on PATH, as bedit's does: one b3d test starts a child
+   `nest run` by name, which found no `nest` on the runner. **It fails at the pin until b3d
+   moves:** b3d `686b717c`'s
    `nest check` warns once (`b3d-walk.blsp:448`, `ahead` shadows a local — ADR-956's lint), a
    b3d fix, then `B3D_REF` to that commit (`make smoke-b3d` first). The GPU painter is tested on no machine but the owner's (CI has no adapter, and
    `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub relay no meshes, so a
