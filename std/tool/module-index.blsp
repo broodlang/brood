@@ -133,11 +133,9 @@ absolute paths). Best-effort on disk: a read-only tree costs a parse, never a wr
       ;; check-allow :discarded-catch — a best-effort cache write: a read-only tree costs a parse next run
       (check-allow :discarded-catch
         (try
-          (let (dir (path/dirname path)
-                tmp (str path "." (os/now-ns) ".tmp"))
+          (let (dir (path/dirname path))
             (when (not (file/dir? dir)) (file/mkdir dir))
-            (file/spit tmp (index-text entries))
-            (file/rename tmp path)
+            (file/spit-atomic path (index-text entries))
             true)
           (catch _ nil))))))
 

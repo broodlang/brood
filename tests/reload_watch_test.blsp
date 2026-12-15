@@ -72,6 +72,26 @@
           (is (reload-watch-test-wait (fn () (= (reflect/eval 'rwt-val2) 3)) 3000))
           (assert= (reflect/eval 'rwt-val2) 3))))))
 
+(describe "on-change: a file deleted and written again"
+  (test "is reported missing once, and reloaded once when it returns"
+    (let (dir (temp-dir "brood-reload-")
+          path (path/join dir "back.blsp")
+          watcher (self))
+      (file/mkdir dir)
+      (file/spit path "(def rwt-back 1)\n")
+      (let (output (with-out-str
+                     (do
+                       (on-change path (fn (_path) (send watcher :rwt-reloaded)))
+                       (file/rm path)
+                       ;; several polls with the file away
+                       (proc/sleep (* 4 reload/*poll-ms*))
+                       (file/spit path "(def rwt-back 2)\n")
+                       (receive (:rwt-reloaded nil) (after 5000 nil))
+                       (proc/sleep (* 2 reload/*poll-ms*)))))
+        (assert= 2 (count (string/split output "[reload] missing:")))
+        (assert= 2 (reflect/eval 'rwt-back))
+        (assert= :once (receive (:rwt-reloaded :again) (after 0 :once)))))))
+
 (describe "on-change: the directory walk"
   (test "a symlinked directory is not entered, so a cycle watches each file once"
     (let (d (temp-dir "brood-reload-")

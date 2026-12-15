@@ -186,8 +186,8 @@ dev/release parity for package-rooting (ADR-070). Errors if `root` is nil (not i
   (let (manifest (file/slurp (path/join root "project.blsp")))
     ;; Apply the manifest as DATA (not `reflect/load`) to learn its source paths + deps,
     ;; mirroring `setup`. We don't load any source here — just read it.
-    (let (form (reflect/read-first manifest))
-      (when (and (pair? form) (= (first form) 'project)) (project/apply-config (rest form))))
+    (let (options (project/manifest-options manifest))
+      (when options (project/apply-config options)))
     ;; the :brood gate `setup` applies — without it an image builds and ships a release on a
     ;; runtime the manifest refuses, since `nest fetch` and `nest release` never call setup
     (project/project-check-brood-version)
@@ -434,9 +434,9 @@ dev/release parity for package-rooting (ADR-070). Errors if `root` is nil (not i
 ;; falls back to its embedded keys that are no dependency's (`pkg/mod` under a bundled package)
 ;; — each the module's require-name, the same name for a module whose file is named for it.
 (defn- bundle-register-project-modules ()
-  (let (form (reflect/read-first (or (%bundle-manifest) "")))
-    (when (and (pair? form) (= (first form) 'project))
-      (let (baked (project/plist-get (rest form) :project-modules)
+  (let (options (project/manifest-options (or (%bundle-manifest) "")))
+    (when options
+      (let (baked (project/plist-get options :project-modules)
             packages (into #{}
                        (or project/*bundled-packages*
                          (map project/*dependencies* (fn (d) (->string (get d :name)))))))
@@ -504,8 +504,8 @@ dev/release parity for package-rooting (ADR-070). Errors if `root` is nil (not i
 ;; check and the image writer load every module, so a module that cannot load still fails
 ;; the release rather than the user's launch.
 (defn- bundle-boot-load (mode)
-  (let (form (reflect/read-first (or (%bundle-manifest) "")))
-    (when (and (pair? form) (= (first form) 'project)) (project/apply-config (rest form))))
+  (let (options (project/manifest-options (or (%bundle-manifest) "")))
+    (when options (project/apply-config options)))
   ;; Rebuild the package-rooting context for the embedded DEPENDENCY modules (ADR-070
   ;; dev/release parity): each is embedded under its rooted key `pkg/mod`, and must load
   ;; under `pkg`'s context so its `(defmodule mod)` roots and its intra-package `(:use …)`
@@ -836,8 +836,7 @@ it is asked. See [[build-info-report]] for the printed form.
               :features (system/features)
               :bundled? (%bundled?)})
     (if (%bundled?)
-      (let (form (reflect/read-first (or (%bundle-manifest) ""))
-            opts (if (and (pair? form) (= (first form) 'project)) (rest form) nil))
+      (let (opts (project/manifest-options (or (%bundle-manifest) "")))
         (assoc base
           :app (project/plist-get opts :name)
           :app-version (project/plist-get opts :version)
@@ -848,11 +847,10 @@ it is asked. See [[build-info-report]] for the printed form.
         (if (nil? root)
           base
           ;; check-allow :discarded-catch — a best-effort cache, manifest or git read/write: absence is the answer
-          (let (form (check-allow :discarded-catch
+          (let (opts (check-allow :discarded-catch
                        (try
-                         (reflect/read-first (file/slurp (path/join root "project.blsp")))
+                         (project/read-manifest (path/join root "project.blsp"))
                          (catch _e nil)))
-                opts (if (and (pair? form) (= (first form) 'project)) (rest form) nil)
                 [head-at commit] (project-source-stamp root)
                 edited-at (project-source-mtime root)
                 ;; The LATER of the two. Both are real answers to different halves of the

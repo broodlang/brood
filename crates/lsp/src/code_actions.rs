@@ -41,10 +41,15 @@ use crate::line_index::LineIndex;
 use crate::module_ref::chain_to;
 use crate::semantic_tokens::SPECIAL_FORMS;
 
-/// The prefix the advisory checker uses for an unbound-name finding. We key off
-/// it to recover the offending name (the diagnostic range already points at the
-/// token, so we don't re-scan the source).
-const UNBOUND_PREFIX: &str = "unbound symbol: ";
+/// The name an `unbound symbol: NAME` checker finding is about, or `None` for any other
+/// finding. The message may go on past the name — a rename hint, the Brood spelling of a
+/// foreign construct, "no module `x` exists" — and none of that is part of it.
+pub(crate) fn unbound_name(message: &str) -> Option<&str> {
+    message
+        .strip_prefix("unbound symbol: ")?
+        .split_whitespace()
+        .next()
+}
 
 /// Build the quick-fixes for the diagnostics in `context_diagnostics` (the
 /// subset the client says overlap the requested range). Only unbound-symbol
@@ -67,15 +72,9 @@ pub fn code_actions(
         actions.push(action);
     }
     for diag in context_diagnostics {
-        let Some(rest) = diag.message.strip_prefix(UNBOUND_PREFIX) else {
+        let Some(name) = unbound_name(&diag.message) else {
             continue;
         };
-        // The bare identifier: the message may carry a trailing " — hint" for a
-        // foreign-construct name, which isn't part of the symbol.
-        let name = rest.split_whitespace().next().unwrap_or("").trim();
-        if name.is_empty() {
-            continue;
-        }
         let offset = offset_of(diag.range);
         let suggestions = suggestions(interp, scope, offset, name);
         for suggestion in &suggestions {

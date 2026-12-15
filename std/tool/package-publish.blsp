@@ -76,16 +76,9 @@ build caches, VCS data, tests, the lock file, and any stray tarball."
 (defn- registry-tracked-files (root)
   "The project's git-TRACKED paths relative to `root`, or nil when `root` is not a git
 work tree (or git is unavailable). Ignored and untracked files are absent by
-construction, which is the point — see `registry-build-tarball`."
-  (let (r (check-allow :discarded-catch
-            (try
-              (os/cmd "git" ["-C" root "ls-files" "--cached" "--exclude-standard"])
-              (catch _ nil))))
-    (if (or (nil? r) (not (= (get r :exit) 0)))
-      nil
-      (let (paths (seq/filter (string/split (get r :stdout) "\n")
-                    (fn (l) (not (= (string/trim l) "")))))
-        (if (empty? paths) nil paths)))))
+construction, which is the point — see `registry-build-tarball`. So is a tracked file deleted
+from the work tree, which `tar` could not read."
+  (let (paths (vcs/git-tracked-files root)) (if (empty? paths) nil paths)))
 
 (defn- registry-build-tarball (root)
   "Create a gzip'd source tarball of the project at `root` — its files at the archive

@@ -143,6 +143,18 @@ fn a_dead_function_is_reported_as_dead() {
     );
 }
 
+/// Naming the test files must not change what is measured: the named run skipped the line
+/// pre-pass, so a function nothing called was never counted.
+#[test]
+fn a_named_test_file_measures_what_the_whole_run_does() {
+    let dir = fixture("named");
+    let whole = parse_total(&nest(&dir.path, &["test", "--cover-lines"]).text).unwrap();
+    let run = nest(&dir.path, &["test", "tests/cov_test.blsp", "--cover-lines"]);
+    let named =
+        parse_total(&run.text).unwrap_or_else(|| panic!("no line-coverage summary:\n{}", run.text));
+    assert_eq!(named, whole, "{}", run.text);
+}
+
 /// Coverage that moves when the tests move is the only kind worth reporting.
 #[test]
 fn exercising_the_dead_function_raises_the_number() {

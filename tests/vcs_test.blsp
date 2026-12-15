@@ -76,6 +76,16 @@
         (file/rm (path/join dir "a.txt"))
         (assert= (files dir) (list ".gitignore" "new.txt" "sub/b.txt"))
         (assert= (files (path/join dir "sub")) (list ".gitignore" "new.txt" "sub/b.txt")))))
+  ;; what `nest publish` archives: git quotes a non-ASCII name unless asked with `-z`, and
+  ;; lists a tracked file deleted from the work tree, so `tar` was handed names of no file
+  (test "git-tracked-files: tracked only, not deleted, a non-ASCII name as it is"
+    (let (dir (git-repository "brood-vcs-git-tracked-"))
+      (when dir
+        (file/spit (path/join dir "käse.txt") "k\n")
+        (git dir "add" "käse.txt")
+        (file/spit (path/join dir "untracked.txt") "u\n")
+        (file/rm (path/join dir "a.txt"))
+        (assert= (list "käse.txt" "sub/b.txt") (git-tracked-files dir)))))
   (test "base-text: the file at HEAD, from any directory, nil for a new file"
     (let (dir (git-repository "brood-vcs-git-base-"))
       (when dir

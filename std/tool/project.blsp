@@ -1050,26 +1050,44 @@ A `:path` dep loads in place, so its manifest sits at its `:path`; a `:git` /
         (dep-path? d) (path/join (path/join root (get d :path)) "project.blsp")
         else (path/join (path/join (path/join root "_deps") (->string dep-name)) "project.blsp")))))
 
+(defn manifest-options (text:string)
+  "The options of the manifest `text` — the plist inside its `(project …)` form, read as DATA,
+nothing in it evaluated — or nil when `text` does not start with one.
+
+    (project/plist-get (project/manifest-options \"(project :name \\\"app\\\")\") :name)   ;=> \"app\"
+    (project/manifest-options \"(other :name 1)\")   ;=> nil"
+  (let (form (reflect/read-first text))
+    ;; a vector, never nil, for a bare `(project)`: it IS a manifest, one that sets nothing
+    (when (and (pair? form) (= (first form) 'project)) (into [] (rest form)))))
+
+(defn source-module (text:string -> (or nil string))
+  "The module the source `text` declares on its `(defmodule NAME` line, or nil.
+
+    (project/source-module \"(defmodule app/util (:use seq))\")   ;=> \"app/util\"
+    (project/source-module \"(defn f () 1)\")   ;=> nil"
+  (let (line (seq/find (string/split text "\n")
+               (fn (line) (string/starts-with? line "(defmodule "))))
+    (when line
+      (let (header (string/trim (string/drop-prefix line "(defmodule ")))
+        (first (string/split (first (string/split header ")")) " "))))))
+
+(defn read-manifest (path:string)
+  "The [[manifest-options]] of the manifest file at `path`, or nil when there is no such file
+or it is not a manifest. Text that does not read raises.
+
+    (project/read-manifest \"/no/such/project.blsp\")   ;=> nil"
+  (when (file/exists? path) (manifest-options (file/slurp path))))
+
 (defn- project-manifest-format-headers (manifest-path)
   "Read the `:format-headers` map declared in the manifest at `manifest-path`; {} if
 the file is missing or declares none."
-  (if (file/exists? manifest-path)
-    (let (form (reflect/read-first (file/slurp manifest-path)))
-      (if (and (pair? form) (= (first form) 'project))
-        (or (plist-get (rest form) :format-headers) {})
-        {}))
-    {}))
+  (or (plist-get (read-manifest manifest-path) :format-headers) {}))
 
 (defn- manifest-enhances (manifest-path)
   "The `:enhances` map declared in the manifest at `manifest-path` — `{app-symbol ->
 constraint-string}`, or {} if the file is missing or declares none. The sibling of
 `project-manifest-format-headers`, feeding the plugin-discovery query below."
-  (if (file/exists? manifest-path)
-    (let (form (reflect/read-first (file/slurp manifest-path)))
-      (if (and (pair? form) (= (first form) 'project))
-        (or (plist-get (rest form) :enhances) {})
-        {}))
-    {}))
+  (or (plist-get (read-manifest manifest-path) :enhances) {}))
 
 (defn enhancers-in (dir app app-version)
   "The names of packages directly under `dir` (each at `dir/<name>/project.blsp`) that declare
@@ -1195,6 +1213,9 @@ rules merged in declaration order, then this project's own `:format-headers` on 
   ;; format/*headers-extra* below.
   (def project/*source-paths* (list "src"))
   (def project/*test-paths* (list "tests"))
+  (def project/*format-paths* nil)
+  (def project/*doc-paths* nil)
+  (def project/*main* (list 'main 'main))
   ;; Reset `project/*name*` too, for the same reason (a manifest without `:name`, or none
   ;; at all, must NOT inherit a prior setup's name). This matters more since package-rooting
   ;; (ADR-070): a leaked name would make `project-root-project-rooting` wrongly root a

@@ -68,6 +68,24 @@ quoted, which no file is called."
 
 ;; --- git -------------------------------------------------------------------------------------
 
+(defn- listed-files (root selectors)
+  "What `git ls-files` lists for `selectors`, less the tracked files deleted from the work
+tree: root-relative and sorted, or nil when git cannot answer."
+  (let (listed (git (append ["ls-files" "-z"] selectors) root)
+        gone (git ["ls-files" "-z" "--deleted"] root))
+    (if (nil? listed)
+      nil
+      (let (deleted (set/set (if gone (fields gone) [])))
+        (sort (seq/distinct (seq/reject (fields listed) (fn (f) (contains? deleted f)))))))))
+
+(defn git-tracked-files (root:string -> (or (list string) nil))
+  "The tracked files of the git checkout at `root`, root-relative and sorted, less the ones
+deleted from the work tree: [[git-files]] without the untracked ones. nil when git cannot
+answer.
+
+    (vcs/git-tracked-files \"/\")   ;=> nil"
+  (listed-files root ["--cached"]))
+
 (defn git-files (root:string -> (or (list string) nil))
   "The files of the git checkout at `root`, root-relative and sorted: tracked, and untracked
 but not ignored (`.gitignore`, the global excludes), less the tracked ones deleted from the
@@ -75,12 +93,7 @@ work tree. `-z` because without it git writes a non-ASCII name quoted, which no 
 called. nil when git cannot answer.
 
     (vcs/git-files \"/\")   ;=> nil"
-  (let (listed (git ["ls-files" "-z" "--cached" "--others" "--exclude-standard"] root)
-        gone (git ["ls-files" "-z" "--deleted"] root))
-    (if (nil? listed)
-      nil
-      (let (deleted (set/set (if gone (fields gone) [])))
-        (sort (seq/distinct (seq/reject (fields listed) (fn (f) (contains? deleted f)))))))))
+  (listed-files root ["--cached" "--others" "--exclude-standard"]))
 
 (defn- status-paths (out)
   "The paths `git status --porcelain -z` printed (`out`, or nil), in order. Each entry is

@@ -364,6 +364,18 @@ after this gives that one back its live value, which is not the image's write."
         (when (not (image-entry-present? (%map-get before registry nil) path))
           (%registry-update! registry :credit path nil writer))))))
 
+;; Drop one ability impl from the registries: `registration` is
+;; `[ability op key f from]`, `%register-impl`'s argument list.
+(defn- project-image-forget-impl (registration)
+  (let (ability (get registration 0)
+        op (get registration 1)
+        key (get registration 2))
+    (%registry-update! '*impls* :dissoc [[ability op] key] nil)
+    (%registry-update! '*impl-from* :dissoc [[ability op key]] nil)
+    (%registry-update! '*impl-tiers*
+      :dissoc [[ability op key] (%impl-rank ability key (get registration 4))]
+      nil)))
+
 (defn image-prune-foreign-registrations (regs:map &optional carried?:any -> int)
   "Remove from the live registries every registration OWNED by a module this project's
 image does not carry — a std module (or anything else outside `*module-files*`) that
@@ -419,15 +431,8 @@ permanent rather than transient.
                     (fold (get impls m)
                       n
                       (fn (n2 r)
-                        (let (aname (get r 0)
-                              op (get r 1)
-                              key (get r 2))
-                          (%registry-update! '*impls* :dissoc [[aname op] key] nil)
-                          (%registry-update! '*impl-from* :dissoc [[aname op key]] nil)
-                          (%registry-update! '*impl-tiers*
-                            :dissoc [[aname op key] (%impl-rank aname key (get r 4))]
-                            nil)
-                          (+ n2 1)))))))
+                        (project-image-forget-impl r)
+                        (+ n2 1))))))
     (+ n-regs n-impls)))
 
 ;; The sections to write: everything this load produced, except that a section the partial
@@ -863,15 +868,7 @@ the record the next partial rebuild reads.
   (doseq (registration (or (get members m) nil))
     (%registry-update! (get registration 0) :remove [] (get registration 1) nil))
   (doseq (r (or (get impls m) nil))
-    ;; `[ability op key f from]`, `%register-impl`'s argument list
-    (let (aname (get r 0)
-          op (get r 1)
-          key (get r 2))
-      (%registry-update! '*impls* :dissoc [[aname op] key] nil)
-      (%registry-update! '*impl-from* :dissoc [[aname op key]] nil)
-      (%registry-update! '*impl-tiers*
-        :dissoc [[aname op key] (%impl-rank aname key (get r 4))]
-        nil)))
+    (project-image-forget-impl r))
   (%registry-update! '*require-edges* :dissoc [m] nil))
 
 ;; The partial rebuild, or nil when this change needs a whole one. Returns the set of modules

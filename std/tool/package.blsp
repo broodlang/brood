@@ -68,12 +68,8 @@ transitively-closed lock file and puts each dep's source on *load-path*."
 ;; normalise with the manifest parser. Avoids `reflect/load`, which would clobber the
 ;; root project's *project-* globals.
 (defn- package-manifest-deps (manifest-path)
-  (if (not (file/exists? manifest-path))
-    nil
-    (let (form (reflect/read-first (file/slurp manifest-path)))
-      (if (and (pair? form) (= (first form) 'project))
-        (project/parse-deps (plist-get (rest form) :dependencies))
-        nil))))
+  (let (options (project/read-manifest manifest-path))
+    (when options (project/parse-deps (plist-get options :dependencies)))))
 
 ;; --- resolution --------------------------------------------------------------
 ;; Resolve the transitive dep set into a flat list of resolved entries. Two phases,
@@ -887,16 +883,6 @@ as having no versions rather than raising mid-search); any other error raises."
              :dependencies (map (or (get release :dependencies) nil)
                              (fn (d) [(registry-dep-name name (get d :name)) (get d :version)]))})))))
 
-;; Thin views over the one-request release list, for callers that want just one slice.
-(defn- registry-list-versions (base name)
-  "The published version strings of `name` (any order — the resolver sorts)."
-  (map (registry-fetch-releases base name) (fn (release) (get release :version))))
-
-(defn- registry-release-deps (base name version)
-  "The `[dep-name constraint]` requirements of `name`@`version`; empty when absent."
-  (get (seq/find (registry-fetch-releases base name) (fn (r) (= (get r :version) version)))
-    :dependencies))
-
 ;; A registry dep names a package + a version RANGE, resolved to a concrete version by
 ;; the backtracking resolver (ADR-209). Resolution here fetches that concrete version:
 ;; reuse the cached
@@ -1493,15 +1479,11 @@ sibling temp file renamed over the lock, so a concurrent `nest add` resolving ag
 never reads it half-written. A plain spit truncates first, and a `read-lockfile` landing in
 that window failed to parse, which made the add roll its own manifest edit back — how
 `manifest_race` lost an add on a CI runner (2026-09-24; reproduced with a plain spit, 1 run in
-360, the add's output `parse error: unexpected end of input at package/read-lockfile`). The
-temp name is random, not a timestamp: two writers sharing a name would truncate each other's
-temp, and the second rename would find it gone.
+360, the add's output `parse error: unexpected end of input at package/read-lockfile`).
 
     (package/write-lockfile \"/path/to/proj\" entries)   ;~> project.lock.blsp atomically replaced"
-  (let (path (package-lockfile-path root)
-        tmp (str path "." (uuid/v4) ".tmp"))
-    (file/spit tmp (package-lockfile-content entries (package-carried-over root entries)))
-    (file/rename tmp path)))
+  (file/spit-atomic (package-lockfile-path root)
+    (package-lockfile-content entries (package-carried-over root entries))))
 
 (defn read-lockfile (root)
   "The :dependencies vector from project.lock.blsp under `root`, or nil if absent. Raises on a lock this build cannot read — a newer format, or a file that is not a `(lock …)` form — rather than treating it as absent, which would re-resolve and overwrite it.
@@ -1603,10 +1585,7 @@ temp, and the second rename would find it gone.
 ;; (ADR-065), so loading it bare wouldn't resolve. Mirrors `project/setup`'s
 ;; own manifest read.
 (defn- package-load-manifest (path)
-  (when (file/exists? path)
-    (let (form (reflect/read-first (file/slurp path)))
-      (when (and (pair? form) (= (first form) 'project))
-        (project/apply-config (rest form))))))
+  (let (options (project/read-manifest path)) (when options (project/apply-config options))))
 
 ;; Every dependency the project's lock holds: the production ones and the
 ;; `:dev-dependencies` (ADR-172). Setup locks both, so a verb that re-locks from the

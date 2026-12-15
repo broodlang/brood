@@ -283,40 +283,33 @@ suggestions\", never to an error on the user's command line."
         nil))))
 
 ;; --- modules ------------------------------------------------------------------
+;; A module's name is its file's path under the source directory, less the extension
+;; (`src/net/client.blsp` is `net/client`).
+(defn- complete-source-modules (root)
+  (complete-safely (fn ()
+                     (fold (complete-manifest-dirs root :source-paths ["src"])
+                       nil
+                       (fn (acc dir)
+                         (append acc
+                           (map (complete-under dir ".blsp")
+                             (fn (path)
+                               (complete-strip-extension (string/drop-prefix path (str dir "/")))))))))))
+
 (defn modules ()
-  "Candidates for `nest doc MODULE`: every baked-in std module plus this project's own source modules (by file basename, which is how `require` names them).
+  "Candidates for `nest doc MODULE`: every baked-in std module plus this project's own source modules.
 
     (complete/modules)   ;~> (\"json\" \"string\" … \"app\" …) — std modules plus the project's own"
-  (let (root (complete-root))
-    (sort (keys (fold (append (or (complete-safely (fn () (reflect/builtin-modules))) nil)
-                        (if (nil? root)
-                          nil
-                          (or (complete-safely (fn ()
-                                                 (map (fold (complete-manifest-dirs root
-                                                              :source-paths ["src"])
-                                                        nil
-                                                        (fn (acc dir)
-                                                          (append acc
-                                                            (complete-under dir ".blsp"))))
-                                                   (fn (p)
-                                                     (complete-strip-extension (path/basename p))))))
-                            nil)))
-                  {}
-                  (fn (seen m) (assoc seen m true)))))))
+  (let (root (complete-root)
+        names (append (or (complete-safely (fn () (reflect/builtin-modules))) nil)
+                (or (when root (complete-source-modules root)) nil)))
+    (sort (keys (fold names {} (fn (seen name) (assoc seen name true)))))))
 
 (defn project-modules ()
-  "Just THIS project's own source modules (by file basename, which is how `require` names them) — the candidates for `nest run --main`, where a std module would never be a valid entry point.
+  "Just THIS project's own source modules — the candidates for `nest run --main`, where a std module would never be a valid entry point.
 
-    (complete/project-modules)   ;~> (\"app\" \"util\" …)"
+    (complete/project-modules)   ;~> (\"app\" \"net/client\" …)"
   (let (root (complete-root))
-    (if (nil? root)
-      nil
-      (sort (or (complete-safely (fn ()
-                                   (map (fold (complete-manifest-dirs root :source-paths ["src"])
-                                          nil
-                                          (fn (acc dir) (append acc (complete-under dir ".blsp"))))
-                                     (fn (p) (complete-strip-extension (path/basename p))))))
-              nil)))))
+    (when root (sort (or (complete-source-modules root) nil)))))
 
 ;; The scaffolder owns the template list, so read it from there rather than
 ;; restating it — a new template becomes completable with no change here.

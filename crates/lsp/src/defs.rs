@@ -1,7 +1,7 @@
 //! Top-level definitions read straight off the tooling CST: the model behind
 //! `documentSymbol` and the document side of `hover`. A pure walk over the
-//! root's direct `def` / `defn` / `defmacro` / `defrecord` / `defability` forms —
-//! no evaluation, so it works on a buffer the server never runs (and couldn't,
+//! root's direct definition forms (`def`, `defn`, their private `def-` / `defn-`,
+//! `defdyn`, `defmacro`, `defrecord`, `defability`) — no evaluation, so it works on a buffer the server never runs (and couldn't,
 //! mid-edit). Mirrors the `def`-family handling in
 //! [`scope`](brood::syntax::scope), but keeps the richer surface (params,
 //! docstring) the outline and hover want. A `defrecord`'s name doubles as its
@@ -11,15 +11,17 @@
 //! def-site table instead (`source-location`, populated on load; see
 //! [`crate::definition`]).
 
+use brood::core::keywords as kw;
 use brood::error::Span;
 use brood::syntax::cst::{Node, NodeKind};
+use lsp_types::SymbolKind;
 
 /// Which `def`-family form introduced a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefKind {
-    /// `(def name value)` — a value binding.
+    /// `(def name value)`, `(def- …)`, `(defdyn …)` — a value binding.
     Var,
-    /// `(defn name (params) …)` — a function.
+    /// `(defn name (params) …)`, `(defn- …)` — a function.
     Fn,
     /// `(defmacro name (params) …)` — a macro.
     Macro,
@@ -31,14 +33,13 @@ pub enum DefKind {
 }
 
 impl DefKind {
-    /// The defining keyword, for a signature line / hover header.
-    pub fn keyword(self) -> &'static str {
+    /// The LSP symbol kind the editor renders an icon for. LSP has none for a macro.
+    pub fn symbol_kind(self) -> SymbolKind {
         match self {
-            DefKind::Var => "def",
-            DefKind::Fn => "defn",
-            DefKind::Macro => "defmacro",
-            DefKind::Record => "defrecord",
-            DefKind::Ability => "defability",
+            DefKind::Var => SymbolKind::VARIABLE,
+            DefKind::Fn | DefKind::Macro => SymbolKind::FUNCTION,
+            DefKind::Record => SymbolKind::STRUCT,
+            DefKind::Ability => SymbolKind::INTERFACE,
         }
     }
 
@@ -52,6 +53,8 @@ impl DefKind {
 /// One top-level definition.
 pub struct Def<'s> {
     pub kind: DefKind,
+    /// The defining form's head as written (`defn-`), for the outline's detail.
+    pub keyword: &'s str,
     pub name: &'s str,
     /// Span of the name token — where goto-definition lands, and the outline's
     /// selection range.
@@ -85,7 +88,7 @@ impl Def<'_> {
     }
 }
 
-/// Every top-level `def`/`defn`/`defmacro` in document order — the file outline.
+/// Every top-level definition in document order — the file outline.
 pub fn top_level<'s>(root: &Node, src: &'s str) -> Vec<Def<'s>> {
     root.forms().filter_map(|f| parse_def(f, src)).collect()
 }
@@ -108,12 +111,14 @@ pub fn find_def<'s>(node: &Node, src: &'s str, name_span: Span) -> Option<Def<'s
 
 /// Read one top-level form as a definition, or `None` if it isn't one.
 fn parse_def<'s>(form: &Node, src: &'s str) -> Option<Def<'s>> {
-    let kind = match form.head_symbol(src)? {
-        "def" => DefKind::Var,
-        "defn" => DefKind::Fn,
-        "defmacro" => DefKind::Macro,
-        "defrecord" => DefKind::Record,
-        "defability" => DefKind::Ability,
+    let keyword = form.head_symbol(src)?;
+    // The heads `syntax::scope` binds a global for: a private definition is a definition.
+    let kind = match keyword {
+        kw::DEF | kw::DEF_PRIVATE | kw::DEFDYN => DefKind::Var,
+        kw::DEFN | kw::DEFN_PRIVATE => DefKind::Fn,
+        kw::DEFMACRO => DefKind::Macro,
+        kw::DEFRECORD => DefKind::Record,
+        kw::DEFABILITY => DefKind::Ability,
         _ => return None,
     };
     let mut forms = form.forms().skip(1); // past the head
@@ -150,6 +155,7 @@ fn parse_def<'s>(form: &Node, src: &'s str) -> Option<Def<'s>> {
 
     Some(Def {
         kind,
+        keyword,
         name: name.text(src),
         name_span: name.span,
         full_span: form.span,
@@ -200,6 +206,24 @@ mod tests {
         assert_eq!(ds[0].kind, DefKind::Var);
         assert_eq!(ds[0].signature(), "pi");
         assert!(ds[0].params.is_empty());
+    }
+
+    #[test]
+    fn private_and_dynamic_definitions_are_definitions() {
+        // Most definitions in a real module are private; they were missing from the outline,
+        // and hover and signature help on one answered with the bare name or nothing.
+        let ds = defs("(defn- helper (x) \"why\" (inc x))\n(def- limit 3)\n(defdyn *depth* 0)");
+        let seen: Vec<_> = ds.iter().map(|d| (d.keyword, d.kind, d.name)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("defn-", DefKind::Fn, "helper"),
+                ("def-", DefKind::Var, "limit"),
+                ("defdyn", DefKind::Var, "*depth*"),
+            ]
+        );
+        assert_eq!(ds[0].signature(), "(helper x)");
+        assert_eq!(ds[0].doc, Some("why"));
     }
 
     #[test]

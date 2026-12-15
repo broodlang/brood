@@ -874,18 +874,20 @@ For a modal terminal observer instead, call `(observe-attach editor/frontend/*te
 ; ms to wait for a remote snapshot before :stale
 (defdyn observer/*timeout* 800)
 (defn- observe-agent-loop ()
-  "The target-side agent's receive loop: reply to `[:snapshot from _]` with this
-runtime's `observe-local-snapshot`, to `[:eval src from _]` with the result of
-evaluating `src` HERE (the remote eval minibuffer), and to `[:kill pid id from _]`
+  "The target-side agent's receive loop: reply to `[:snapshot from token]` with this
+runtime's `observe-local-snapshot`, to `[:eval src from token]` with the result of
+evaluating `src` HERE (the remote eval minibuffer), and to `[:kill pid id from token]`
 by killing `pid` HERE and replying with the result — all sent back to the
-requester's pid (which routes over the link). Ignores anything else."
+requester's pid (which routes over the link). Every reply carries the request's `token`, so
+an answer that came after its request timed out is not taken for the next one's. Ignores
+anything else."
   (receive
-    ([:snapshot from _]
-      (do (send from [:observe-reply (observe-local-snapshot)]) (observe-agent-loop)))
-    ([:eval src from _]
-      (do (send from [:eval-reply (observe-eval-string src)]) (observe-agent-loop)))
-    ([:kill pid id from _]
-      (do (send from [:kill-reply (observe-kill-msg pid id)]) (observe-agent-loop)))
+    ([:snapshot from token]
+      (do (send from [:observe-reply token (observe-local-snapshot)]) (observe-agent-loop)))
+    ([:eval src from token]
+      (do (send from [:eval-reply token (observe-eval-string src)]) (observe-agent-loop)))
+    ([:kill pid id from token]
+      (do (send from [:kill-reply token (observe-kill-msg pid id)]) (observe-agent-loop)))
     (_ (observe-agent-loop))))
 
 (defn observe-serve ()
@@ -910,39 +912,42 @@ to one target don't collide on node identity."
 (defn- observe-drain-replies ()
   "Discard any stale `[:observe-reply …]` already queued (non-blocking), so a flaky
 link can't pile them up in the observer's mailbox."
-  (receive ([:observe-reply _] (observe-drain-replies)) (after 0 nil)))
+  (receive ([:observe-reply _ _] (observe-drain-replies)) (after 0 nil)))
 
 (defn- observe-request (peer)
   "Request one snapshot from `peer`'s `:observe` agent. Returns the snapshot map, or
 `:down` if the link to `peer` dropped, or `:timeout` if no reply arrived in
 `observer/*timeout*` ms (a stalled link, or the target never called `observe-serve`)."
   (observe-drain-replies)
-  (send {:name :observe :node peer} [:snapshot (self) (ref)])
-  (receive
-    ([:observe-reply snap] snap)
-    ([:nodedown ^peer] :down)
-    (after observer/*timeout* :timeout)))
+  (let (token (ref))
+    (send {:name :observe :node peer} [:snapshot (self) token])
+    (receive
+      ([:observe-reply ^token snap] snap)
+      ([:nodedown ^peer] :down)
+      (after observer/*timeout* :timeout))))
 
 (defn- observe-remote-eval (peer src)
   "Evaluate `src` on `peer` via its `:observe` agent (the remote eval minibuffer):
 send `[:eval …]`, await the agent's formatted result string. Returns an error
 string on a dropped/stalled link rather than throwing (the minibuffer shows it)."
-  (send {:name :observe :node peer} [:eval src (self) (ref)])
-  (receive
-    ([:eval-reply r] r)
-    ([:nodedown ^peer] "error: link down")
-    (after observer/*timeout* "error: eval timed out")))
+  (let (token (ref))
+    (send {:name :observe :node peer} [:eval src (self) token])
+    (receive
+      ([:eval-reply ^token result] result)
+      ([:nodedown ^peer] "error: link down")
+      (after observer/*timeout* "error: eval timed out"))))
 
 (defn- observe-remote-kill (peer c)
   "Kill the process in confirmation `c` on `peer` via its `:observe` agent (the
 process runs on the peer, so the kill must too): send the target-side `:pid` + `:id`
 and await the agent's result string. Returns an error string on a dropped/stalled
 link rather than throwing."
-  (send {:name :observe :node peer} [:kill (get c :pid) (get c :id) (self) (ref)])
-  (receive
-    ([:kill-reply r] r)
-    ([:nodedown ^peer] "error: link down")
-    (after observer/*timeout* "error: kill timed out")))
+  (let (token (ref))
+    (send {:name :observe :node peer} [:kill (get c :pid) (get c :id) (self) token])
+    (receive
+      ([:kill-reply ^token result] result)
+      ([:nodedown ^peer] "error: link down")
+      (after observer/*timeout* "error: kill timed out"))))
 
 (defn observe-connect (spec &optional cookie)
   "Attach the observer to a peer runtime named in `spec` (\"name@host:port\") over

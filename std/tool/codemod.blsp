@@ -61,12 +61,14 @@
 (defn- nested-checkouts (files)
   "The directories under the current one that are checkouts of their own — a `.git` file or
 directory below the top (a git worktree an agent or a tool left there, a vendored repo): their
-sources are another tree's, which a rename here must not rewrite."
+sources are another tree's, which a rename here must not rewrite. `.git` is matched as a whole
+path component: a `.gitignore` or a `.gitkeep` does not make its directory a checkout."
   (seq/distinct (seq/keep files
-                  (fn (f)
-                    (let (at (index-of f "/.git"))
-                      (when (and (>= at 0) (not (= (string/substring f 0 at) ".")))
-                        (str (string/substring f 0 at) "/")))))))
+                  (fn (file)
+                    (let (components (string/split file "/")
+                          at (index-of components ".git")
+                          directory (string/join (take components (math/max at 0)) "/"))
+                      (when (not (includes? ["" "."] directory)) (str directory "/")))))))
 
 (defn- project-blsp ()
   "Every .blsp file under the current directory, skipping .git, vendored _deps and any nested

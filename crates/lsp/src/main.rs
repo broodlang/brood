@@ -154,7 +154,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
             work_done_progress_options: Default::default(),
         })),
         // Semantic tokens (whole-document) — meaning-based highlighting off the
-        // CST + scope tree. Range requests aren't offered (full is cheap enough).
+        // CST + scope tree.
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
                 legend: semantic_tokens::legend(),
@@ -1219,8 +1219,8 @@ fn refine_diagnostic_range(
     msg: &str,
 ) -> Option<Range> {
     let form = root.node_at(off)?;
-    let span = if let Some(name) = msg.strip_prefix("unbound symbol: ") {
-        find_symbol(form, text, name.trim())?
+    let span = if let Some(name) = code_actions::unbound_name(msg) {
+        find_symbol(form, text, name)?
     } else {
         let head = form.forms().next()?;
         (head.kind == cst::NodeKind::Symbol).then_some(head.span)?

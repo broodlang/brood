@@ -180,6 +180,16 @@ Returns the coverage percentage (nil when none was measured)."
         ([:raised e] (throw e))
         (_ percent)))))
 
+(defn- coverage-requested? (opts)
+  (any? [:cover :cover-lines :cover-branches] (fn (flag) (test/option? flag opts))))
+
+(defn- begin-requested-coverage (root opts)
+  "Instrument the loaded sources of `root` for the kinds of coverage `opts` ask for. One line
+pre-pass serves both line and branch coverage."
+  (when (test/option? :cover opts) (project-coverage-begin root))
+  (when (or (test/option? :cover-lines opts) (test/option? :cover-branches opts))
+    (project-coverage-lines-begin root)))
+
 (defn run-tests (& opts)
   "Discover, load (register-only), and run the project's whole test suite once, from the cwd. `opts` pass through to `run-tests` (e.g. `:slowest 5`). Runs an advisory `check` pre-flight. Errors if not in a project; a red run raises `test/suite-failed`. Backs `nest test`.
 
@@ -193,12 +203,9 @@ Returns the coverage percentage (nil when none was measured)."
     ;; `check` loads every test module, and leaving them bound would make every per-file
     ;; snapshot of the scoped run O(N) — the whole run O(N²).
     (%isolate-discard-loads (fn () (project-check/check)))
-    ;; Coverage instrumentation goes on after the sources load and after `check`, whose
-    ;; isolate would roll the rebindings back. One line pre-pass serves both line and
-    ;; branch coverage.
-    (when (test/option? :cover opts) (project-coverage-begin root))
-    (when (or (test/option? :cover-lines opts) (test/option? :cover-branches opts))
-      (project-coverage-lines-begin root))
+    ;; Coverage goes on after the sources load and after `check`, whose isolate would roll
+    ;; the rebindings back.
+    (begin-requested-coverage root opts)
     (let (percent (project-run-recorded root files opts))
       (project-doctest-gate)
       (project-coverage-gate percent opts))))
@@ -292,12 +299,12 @@ alone.
   (let (root (project/find-root (file/cwd)))
     (if (nil? root)
       (do
-        (when (test/option? :cover opts)
-          (io/puts "warning: --cover needs a project (no project.blsp found) — running without coverage"
+        (when (coverage-requested? opts)
+          (io/puts "warning: coverage needs a project (no project.blsp found) — running without coverage"
             :to *err*))
         (project-run-suite paths opts))
       (do
-        (when (test/option? :cover opts) (project-coverage-begin root))
+        (begin-requested-coverage root opts)
         (project-coverage-gate (project-run-recorded root paths opts) opts)))))
 
 ;; --- `nest test --watch`: one process, a run per save ---------------------------

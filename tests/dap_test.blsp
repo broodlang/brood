@@ -118,6 +118,34 @@
       (assert= "dap-fixture/square" (map/get-in stopped [:body :description]))
       (send-request sock 5 "disconnect" {})
       (tcp/close sock)))
+  (test "breakpoints changed while the program is stopped take effect"
+    (let (sock (connect)
+          program (fixture)
+          _ (file/spit program
+              "(defmodule dap-fixture-live)\n\n(defn square (n) (* n n))\n\n(defn cube (n) (* n n n))\n\n(defn main () (do (square 2) (cube 2) (square 3)))\n")
+          _ (send-request sock 1 "initialize" {:adapterID "brood"})
+          _ (send-request sock 2 "launch" {:program program})
+          _ (send-request sock
+              3
+              "setFunctionBreakpoints"
+              {:breakpoints [{:name "dap-fixture-live/square"}]})
+          _ (send-request sock 4 "configurationDone" {})
+          [stopped buf] (await-message sock {:queue [] :buf #b""} (event-named "stopped"))
+          _ (send-request sock
+              5
+              "setFunctionBreakpoints"
+              {:breakpoints [{:name "dap-fixture-live/cube"}]})
+          _ (send-request sock 6 "continue" {:threadId (map/get-in stopped [:body :threadId])})
+          [next buf] (await-message sock buf (event-named "stopped"))
+          _ (assert= "dap-fixture-live/cube" (map/get-in next [:body :description]))
+          _ (send-request sock 7 "continue" {:threadId (map/get-in next [:body :threadId])})
+          ;; the cleared one no longer stops the last call
+          [ended _buf] (await-message sock
+                         buf
+                         (fn (message) (includes? ["stopped" "exited"] (:event message)))))
+      (assert= "exited" (:event ended))
+      (send-request sock 8 "disconnect" {})
+      (tcp/close sock)))
   (test "a program that does not exist is refused at launch"
     (let (sock (connect)
           _ (send-request sock 1 "launch" {:program "/nonexistent/x.blsp"})

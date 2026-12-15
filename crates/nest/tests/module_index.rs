@@ -33,7 +33,7 @@ fn write(dir: &Path, rel: &str, src: &str) {
     std::fs::write(dir.join(rel), src).unwrap();
 }
 
-/// The shape of `scripts/bench/gen-project.py`: `n` modules of `fns` functions each, plus an
+/// The shape of `scripts/bench/gen-project.blsp`: `n` modules of `fns` functions each, plus an
 /// entry point `app` that reaches exactly two of them (`mod0` and `helper`).
 fn gen_project(dir: &Path, n: usize, fns: usize) {
     write(dir, "project.blsp", "(project\n  :name big\n  :main app)\n");
