@@ -1010,7 +1010,9 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; handles), `:color`, `:roughness`, `:specular`, `:lobes`, `:scatter` (light under the skin,
 ;; below), `:detail` with `:detail-scale`, `:detail-strength` and `:detail-cavity` (a tiled
 ;; micro-relief, below), `:coat` (a clear wet layer, below), `:cutoff`, `:double-sided`,
-;; `:cast-shadow` (true by default), `:deform` (its skin pressed by the scene's `:contacts`), and on a
+;; `:cast-shadow` (true by default), `:map-level` (0 near … 3: how far it is seen from, as the app
+;; judges it; its mipmapped textures larger than 1024² are then held on the GPU from 1024², 512² or
+;; 256² down, whole again as a nearer draw asks, ADR-969), `:deform` (its skin pressed by the scene's `:contacts`), and on a
 ;; `:skin` `:wrinkles {:compress h :stretch h :masks [h h] :weights [8]}` (expression wrinkles: two
 ;; tangent-space normal maps laid over its own by eight zones' masks times their weights, above 0 the
 ;; compress map, below the stretch map; all four textures uploaded `:data`, ADR-817; the compress

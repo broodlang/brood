@@ -83,6 +83,7 @@ mod gtao;
 // the sky through the hair (ADR-958)
 mod hair_sky;
 mod posed_reader;
+mod resident_maps;
 mod scenes;
 mod setup;
 mod shaders;
@@ -152,6 +153,11 @@ struct GpuTexture {
     bind_group: wgpu::BindGroup,
     /// The texture itself, for a mesh material to sample (ADR-786).
     view: wgpu::TextureView,
+    /// What `view` views, to copy its levels out of.
+    texture: wgpu::Texture,
+    /// A large mipmapped texture's whole chain, whose finest levels the device holds only while a
+    /// draw asks for them (ADR-969).
+    chain: Option<Box<resident_maps::ResidentChain>>,
     /// How its sprites sample it (ADR-783): a smooth texture is bound with the linear
     /// sampler and its texels are premultiplied, so its quads draw in `sprite_mode`'s mode.
     filter: TextureFilter,
@@ -304,6 +310,8 @@ pub struct GpuWindow {
     /// Bumped by every texture upload and free: a fragment holding a sprite draws
     /// according to which textures exist, so it is part of the fragment key.
     texture_generation: u64,
+    /// The most bytes of returning map levels written a frame (ADR-969).
+    map_write_bytes: usize,
     /// Whether the run cache, the fragment cache and the partial instance upload are on —
     /// always, save in the headless harness, which draws one sequence both ways in one
     /// process.
@@ -481,7 +489,10 @@ impl GpuWindow {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                // (its levels copied to another of its size, ADR-969)
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -551,7 +562,7 @@ impl GpuWindow {
             TextureFilter::Nearest | TextureFilter::Data => {
                 let (texture, bind_group) = self.create_texture(w, h, filter, 1);
                 self.write_rgba(&texture, 0, 0, rgba, w, h);
-                self.keep_texture(tex, texture, bind_group, filter);
+                self.keep_texture(tex, texture, bind_group, filter, None);
             }
             // with its mip chain, which a scene's meshes sample (`mesh::mip_chain`, as the CPU
             // painter keeps it)
@@ -565,18 +576,18 @@ impl GpuWindow {
                 };
                 let (texture, bind_group) =
                     self.create_texture(w, h, filter, levels.len() as u32 + 1);
-                self.write_rgba(&texture, 0, 0, &premultiplied(rgba), w, h);
-                for (index, level) in levels.iter().enumerate() {
-                    self.write_level(
-                        &texture,
-                        index as u32 + 1,
-                        &premultiplied(&level.rgba),
-                        level.w,
-                        level.h,
-                        (0, 0),
-                    );
+                let levels: Vec<(Vec<u8>, u32, u32)> = std::iter::once((premultiplied(rgba), w, h))
+                    .chain(
+                        levels
+                            .iter()
+                            .map(|level| (premultiplied(&level.rgba), level.w, level.h)),
+                    )
+                    .collect();
+                for (index, (rgba, w, h)) in levels.iter().enumerate() {
+                    self.write_level(&texture, index as u32, rgba, *w, *h, (0, 0));
                 }
-                self.keep_texture(tex, texture, bind_group, filter);
+                let chain = resident_maps::ResidentChain::of(levels);
+                self.keep_texture(tex, texture, bind_group, filter, chain);
             }
         }
     }
@@ -588,6 +599,7 @@ impl GpuWindow {
         texture: wgpu::Texture,
         bind_group: wgpu::BindGroup,
         filter: TextureFilter,
+        chain: Option<Box<resident_maps::ResidentChain>>,
     ) {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.textures.insert(
@@ -595,6 +607,8 @@ impl GpuWindow {
             GpuTexture {
                 bind_group,
                 view,
+                texture,
+                chain,
                 filter,
             },
         );
@@ -648,6 +662,8 @@ impl GpuWindow {
             GpuTexture {
                 bind_group,
                 view,
+                texture,
+                chain: None,
                 filter: TextureFilter::Nearest,
             },
         );
@@ -989,6 +1005,18 @@ impl GpuWindow {
             .unwrap_or(1)
             .max(1);
         if !fb.scenes.is_empty() {
+            let sprites: Vec<u32> = fb
+                .batches
+                .iter()
+                .filter_map(|batch| match batch {
+                    Batch::Tex {
+                        key: TexKey::User(tex),
+                        ..
+                    } => Some(*tex),
+                    _ => None,
+                })
+                .collect();
+            self.settle_maps(&fb.scenes, &sprites);
             let (device, queue, samples) = (&self.device, &self.queue, self.scene_samples);
             let scenes = self
                 .scenes

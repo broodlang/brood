@@ -1670,6 +1670,10 @@ pub struct Material {
     /// hair seen at a bench's distance, where its strands are about a pixel and a half); 0 (or
     /// false): every strand at its own width.
     pub strand_lod: f32,
+    /// How far it is seen from, as the app judges it (`:map-level`, ADR-969): 0 near, its maps
+    /// held whole; 1, 2 and 3 its maps of more than 1024² held from 1024², 512² and 256² down.
+    /// The GPU painter's alone; the path tracer reads every map whole.
+    pub map_level: u8,
     /// Whether its strands are kept out of the scene's `:keep-off` capsules (`:keep-off true`,
     /// ADR-890 as amended): a head's hair is, her lashes and brows are not.
     pub keep_off: bool,
@@ -1764,6 +1768,7 @@ impl Default for Material {
             fibre_cut: [0.035, 0.3, 40.0, 0.0],
             back_scatter: 1.0,
             strand_lod: 0.0,
+            map_level: 0,
             keep_off: false,
             melanin_map: None,
             dye_color: None,
