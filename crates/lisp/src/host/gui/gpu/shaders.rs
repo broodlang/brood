@@ -1363,7 +1363,7 @@ const HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25);
 struct ContactList {
     count: vec4<u32>,
     // seven vec4 a contact: `[x y z kind]`, `[x y z w]`, its drag, its own limb's joints, its one limb's, its `:within`,
-    // its owner's palette start (-1: no body's)
+    // its owner's palette start (-1: no body's) and its `:squash` (ADR-973)
     // (`scenes::contact_words`)
     shapes: array<vec4<f32>, 448>,
 };
@@ -2680,7 +2680,9 @@ fn cs_contact_deform(@builtin(global_invocation_id) id: vec3<u32>) {
         let eased = smooth_outside(distance, band);
         let into = 1.0 - smoothstep(-band, band, distance);
         let inset = select(FIRM_INSET * depth * clamp(1.0 - softness / FIRM_SOFTNESS, 0.0, 1.0) * into, 0.0, cloth);
-        let moved = min(eased - distance - inset, MAX_SQUASH * softness) * weight;
+        // (a contact's own `:squash` lays firmer skin further, ADR-973)
+        let most = max(MAX_SQUASH * softness, contact_list.shapes[slot * 7u + 6u].y);
+        let moved = min(eased - distance - inset, most) * weight;
         var lift = 0.0;
         var slope = 0.0;
         if (along) {

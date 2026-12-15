@@ -1435,7 +1435,7 @@ struct ContactTarget {
 /// A scene's `:contacts` as the shader's `ContactList` holds them (ADR-805): how many, then seven
 /// vec4 each (the third its `:drag`, the fourth its `:skip` joints, the fifth its `:only`, the sixth its `:within`,
 /// the seventh its owner's palette, ADR-949: where that palette starts among the frame's, given by
-/// `palette_starts` (the scene's palettes' starts), -1 for a contact of no body), `[x y z kind]` and `[x y z w]`: a plane's normal and offset (kind 0), a sphere's
+/// `palette_starts` (the scene's palettes' starts), -1 for a contact of no body; then its `:squash`, ADR-973), `[x y z kind]` and `[x y z w]`: a plane's normal and offset (kind 0), a sphere's
 /// centre and radius (1), a capsule's start, end and radius (2).
 pub(super) fn contact_words(scene: &Scene, palette_starts: &[u32]) -> Vec<u8> {
     use crate::host::gui::mesh::{Contact, MAX_CONTACTS};
@@ -1507,6 +1507,8 @@ pub(super) fn contact_words(scene: &Scene, palette_starts: &[u32]) -> Vec<u8> {
             .flatten()
             .and_then(|owner| palette_starts.get(owner))
             .map_or(-1.0, |start| *start as f32);
+        // (and its second: how far it may lay skin whatever its softness, `:squash`, ADR-973)
+        floats[at + 25] = scene.contact_squashes.get(slot).copied().unwrap_or(0.0);
     }
     bytes.extend(floats_bytes(&floats));
     bytes
@@ -8694,6 +8696,7 @@ pub(super) fn bare_scene() -> Scene {
         contact_onlys: Vec::new(),
         contact_withins: Vec::new(),
         contact_owners: Vec::new(),
+        contact_squashes: Vec::new(),
         cords: Vec::new(),
         draws: Vec::new(),
     }

@@ -2206,6 +2206,8 @@ fn a_garments_contact_is_flagged_in_its_drags_fourth_float() {
         contact_garments: vec![true, false],
         // ADR-949: the first a body's, on the scene's second palette, the second no body's
         contact_owners: vec![Some(1), None],
+        // ADR-973: the first may lay skin 3 cm, the second by its softness alone
+        contact_squashes: vec![0.03],
         ..scenes::bare_scene()
     };
     let words = scenes::contact_words(&scene, &[0, 40]);
@@ -2223,6 +2225,8 @@ fn a_garments_contact_is_flagged_in_its_drags_fourth_float() {
         "the first's owner, its palette's start"
     );
     assert_eq!(float(4 + stride + 24), -1.0, "no body's");
+    assert_eq!(float(4 + 25), 0.03, "the first's squash");
+    assert_eq!(float(4 + stride + 25), 0.0, "none of its own");
     assert!(MESH_SRC.contains("array<vec4<f32>, 448>"));
     assert!(MESH_SRC.contains("fn cs_garment_push_out("));
     assert!(MESH_SRC.contains("fn cs_garment_carry("));
