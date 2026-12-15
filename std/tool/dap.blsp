@@ -78,19 +78,10 @@ debugger breaks at (`debug/break-fn`); stepping is not supported.")
             :thread-ids (assoc (:thread-ids state) pid id)
             :threads (assoc (:threads state) id pid))]))))
 
-(defn- module-of (lines)
-  ;; the module a file's lines declare (`(defmodule NAME …`), or nil
-  (seq/find (map lines
-              (fn (l)
-                (when (string/starts-with? l "(defmodule ")
-                  (let (rest (string/trim (string/substring l 11 (count l))))
-                    (first (string/split (first (string/split rest ")")) " "))))))
-    string?))
-
 (defn- qualified-in (path name)
   ;; `name` as the file at `path` defines it: `module/name` unless it already says a module
   (let (text (when (and (string? path) (file/exists? path)) (file/slurp path))
-        module (when (string? text) (module-of (into [] (string/split text "\n")))))
+        module (when (string? text) (project/source-module text)))
     (if (or (nil? module) (includes? name "/")) name (str module "/" name))))
 
 (defn- function-at-line (path line)
@@ -99,7 +90,7 @@ debugger breaks at (`debug/break-fn`); stepping is not supported.")
   (let (text (when (and (string? path) (file/exists? path)) (file/slurp path)))
     (when (string? text)
       (let (lines (into [] (string/split text "\n"))
-            module (module-of lines)
+            module (project/source-module text)
             defn-name (fn (source-line)
                         (match source-line
                           ((or (str "(defn- " after) (str "(defn " after))
@@ -120,6 +111,21 @@ debugger breaks at (`debug/break-fn`); stepping is not supported.")
         (and (bound? sym)
           (fn? (reflect/eval sym))
           (not (failure? (try (debug/break-fn sym) (catch e (failure (error-message e)))))))))))
+
+(defn- sync-breakpoints (state)
+  ;; make the running program break where `state` now asks: an editor may set and clear
+  ;; breakpoints at any time, and before the program has loaded they wait for it
+  (if (not (:loaded state))
+    state
+    (let (wanted (all-breakpoints state)
+          kept (into [] (seq/filter (:broken state) (fn (sym) (includes? wanted (->string sym)))))
+          names (map kept ->string))
+      (doseq (sym (seq/reject (:broken state) (fn (sym) (includes? kept sym))))
+        (debug/untrace-fn sym))
+      (assoc state
+        :broken
+          (into kept
+            (apply-breakpoints (seq/reject wanted (fn (name) (includes? names name)))))))))
 
 (defn- release (state)
   ;; undo what this session did to the runtime: its own breakpoints (another session's,
@@ -188,14 +194,16 @@ debugger breaks at (`debug/break-fn`); stepping is not supported.")
       "attach" (respond state request nil false "attach is not supported: launch a program")
       "setFunctionBreakpoints"
         (let (names (into [] (map (or (:breakpoints args) []) :name))
-              next (assoc state :fn-bps names))
+              next (sync-breakpoints (assoc state :fn-bps names)))
           (respond next request {:breakpoints (into [] (map names (fn (_) {:verified true})))}))
       "setBreakpoints"
         (let (path (map/get-in args [:source :path])
               lines (into [] (map (or (:breakpoints args) []) :line))
               names (into [] (map lines (fn (l) (function-at-line path l))))
-              next (assoc state
-                     :line-bps (assoc (:line-bps state) path (into [] (seq/filter names string?)))))
+              next (sync-breakpoints (assoc state
+                                       :line-bps
+                                         (assoc (:line-bps state)
+                                           path (into [] (seq/filter names string?))))))
           (respond next
             request
             {:breakpoints (into []
@@ -266,9 +274,9 @@ debugger breaks at (`debug/break-fn`); stepping is not supported.")
         ([:tcp-closed ^sock] (session-loop (assoc state :done true)))
         ([:dap-loaded runner loaded]
           (if (= loaded :ok)
-            (let (broken (apply-breakpoints (all-breakpoints state)))
+            (let (running (sync-breakpoints (assoc state :loaded true)))
               (send runner [:dap-go])
-              (session-loop (assoc state :broken broken)))
+              (session-loop running))
             (session-loop (event (event state
                                    "output"
                                    {:category "stderr"

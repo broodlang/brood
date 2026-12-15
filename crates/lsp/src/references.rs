@@ -2,9 +2,10 @@
 //! occurrence in this document that binds to the same thing as the symbol under
 //! the cursor. Both read the one engine — [`ScopeTree::references`]
 //! ([`scope`](brood::syntax::scope)) — which scopes a local to its block and
-//! matches a free name's free occurrences across the file. Single-file by
-//! design: references through `require`d modules and macro-generated code have
-//! no faithful spans (ADR-031, docs/lsp.md §Cross-file).
+//! matches a free name's free occurrences across the file. This module is the
+//! **single-file** half; a global's uses in other files come from
+//! [`workspace`](crate::workspace). Macro-generated code has no faithful spans
+//! (ADR-031, docs/lsp.md §Cross-file).
 
 use brood::syntax::cst::Node;
 use brood::syntax::scope::ScopeTree;

@@ -47,6 +47,29 @@ fn surfaces_the_callback_arity_warning_as_a_brood_warning() {
 }
 
 #[test]
+fn an_unbound_name_with_a_hint_is_still_marked_whole() {
+    // The message says more than the name when there is more to say ("no module `nosuch`
+    // exists"). The range then fell back to one character at the form's start, and a
+    // quick-fix replaces its diagnostic's range: it overwrote the `(`.
+    let src = "(defn f () (nosuch/thing 1))";
+    let diags = warnings(src);
+    let hit = diags
+        .iter()
+        .find(|d| d.message.starts_with("unbound symbol: nosuch/thing"))
+        .unwrap_or_else(|| panic!("expected the unbound finding: {diags:?}"));
+    assert_ne!(
+        hit.message, "unbound symbol: nosuch/thing",
+        "this case needs a message that carries a hint"
+    );
+    let start = src.find("nosuch").unwrap() as u32;
+    let end = start + "nosuch/thing".len() as u32;
+    assert_eq!(
+        (hit.range.start.character, hit.range.end.character),
+        (start, end)
+    );
+}
+
+#[test]
 fn a_correct_arity_callback_produces_no_callback_warning() {
     let diags = warnings("(def r (map (list 1 2 3) inc))");
     assert!(

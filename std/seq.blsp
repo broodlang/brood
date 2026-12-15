@@ -150,6 +150,18 @@ trailing partial chunk is kept. `n` must be positive; zero or less is an error.
     (chunk-every-acc n (seq coll) nil)
     (error "seq/chunk-every: chunk size must be positive, got " n)))
 
+(defn- list-chunks-acc (n coll acc)
+  (if (empty? coll) (reverse acc) (list-chunks-acc n (drop coll n) (cons (take coll n) acc))))
+
+(defn list-chunks (coll:seqable n:int -> list)
+  "Split `coll` into LISTS of `n` elements; a shorter trailing one is kept. [[chunk-every]]
+answers vectors; take these when a chunk is to be `cons`ed onto. `n` must be positive.
+
+    (seq/list-chunks [1 2 3 4 5] 2)   ;=> ((1 2) (3 4) (5))"
+  (if (> n 0)
+    (list-chunks-acc n (seq coll) nil)
+    (error "seq/list-chunks: chunk size must be positive, got " n)))
+
 (defn- chunk-by-acc (f coll key curr acc)
   (if (empty? coll)
     (reverse (cons (into [] (reverse curr)) acc))

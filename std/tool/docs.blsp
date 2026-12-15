@@ -68,9 +68,10 @@ module's namespace-rooted globals (ADR-070) back to it."
 
 (defn- docs-module-prefix (sym)
   "The `mod/` a bare `[[name]]` in `sym`'s docstring should be read against, or nil for a
-bare-surface (prelude) name, whose references are bare already."
+bare-surface (prelude) name, whose references are bare already. Up to the LAST slash: a
+nested module's name has slashes of its own."
   (let (name (->string sym)
-        slash (index-of name "/"))
+        slash (string/last-index-of name "/"))
     (if (< slash 0) nil (string/substring name 0 (inc slash)))))
 
 (defn- docs-links (text &optional prefix)

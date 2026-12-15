@@ -1,12 +1,12 @@
 //! `textDocument/documentSymbol`: the outline of a file — its top-level
-//! `def`/`defn`/`defmacro` forms (see [`defs`](crate::defs)). A pure CST walk, no
+//! definition forms (see [`defs`](crate::defs)). A pure CST walk, no
 //! evaluation. The full form is the symbol's `range`; the name token is its
 //! `selection_range` (what the editor highlights when you pick it).
 
 use brood::syntax::cst::Node;
-use lsp_types::{DocumentSymbol, SymbolKind};
+use lsp_types::DocumentSymbol;
 
-use crate::defs::{self, DefKind};
+use crate::defs;
 use crate::line_index::LineIndex;
 
 pub fn document_symbols(root: &Node, text: &str, index: &LineIndex) -> Vec<DocumentSymbol> {
@@ -16,13 +16,8 @@ pub fn document_symbols(root: &Node, text: &str, index: &LineIndex) -> Vec<Docum
             #[allow(deprecated)] // the `deprecated` field is required by the struct
             DocumentSymbol {
                 name: d.name.to_string(),
-                detail: Some(format!("{} {}", d.kind.keyword(), d.signature())),
-                kind: match d.kind {
-                    DefKind::Var => SymbolKind::VARIABLE,
-                    DefKind::Fn | DefKind::Macro => SymbolKind::FUNCTION,
-                    DefKind::Record => SymbolKind::STRUCT,
-                    DefKind::Ability => SymbolKind::INTERFACE,
-                },
+                detail: Some(format!("{} {}", d.keyword, d.signature())),
+                kind: d.kind.symbol_kind(),
                 tags: None,
                 deprecated: None,
                 range: index.range(text, d.full_span),
@@ -37,6 +32,7 @@ pub fn document_symbols(root: &Node, text: &str, index: &LineIndex) -> Vec<Docum
 mod tests {
     use super::*;
     use brood::syntax::cst;
+    use lsp_types::SymbolKind;
 
     #[test]
     fn outlines_top_level_defs() {

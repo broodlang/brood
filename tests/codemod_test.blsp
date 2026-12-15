@@ -7,7 +7,15 @@
 ;; pool" in prose and clobbered the prelude's own `defn offload` head), which is why the
 ;; default rename is CST-backed and `--text` is the opt-in escape hatch.
 
-(defmodule codemod-test (:use test) (:use codemod))
+(defmodule codemod-test (:use test) (:use codemod) (:use-internals codemod))
+
+(describe "which files a rename reaches"
+  (test "a nested checkout is skipped, a directory holding a .gitignore is not"
+    ;; `.gitignore` was read as `.git`: `nest rename` skipped the whole of `stress/` silently
+    (assert= (list "./vendored/" "./deep/worktree/")
+      (codemod/nested-checkouts ["./.git/HEAD"
+                                  "./.gitignore" "./stress/.gitignore" "./empty/.gitkeep"
+                                  "./vendored/.git/HEAD" "./vendored/a.blsp" "./deep/worktree/.git"]))))
 
 (def src
   (str "(defn foo (x) \"doc mentions foo\" (bar x)) ; foo in a comment\n"

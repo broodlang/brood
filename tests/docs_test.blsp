@@ -22,6 +22,12 @@
     (assert= (docs/docs-added '(a b) '(a b c d)) '(c d)))
   (test "nothing newly bound is empty" (assert= (docs/docs-added '(a b) '(a b)) nil)))
 
+(describe "docs: cross-references"
+  (test "a bare [[name]] is read against the whole module, nested ones included"
+    (assert= "seq/" (docs/docs-module-prefix 'seq/reject))
+    (assert= "editor/attach/" (docs/docs-module-prefix 'editor/attach/open))
+    (assert= nil (docs/docs-module-prefix 'map))))
+
 (describe "docs: classification"
   (test "functions and macros are documentable; plain values are not"
     (defn doc-test-fn (x) x)

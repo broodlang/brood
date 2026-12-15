@@ -229,6 +229,12 @@
   ; point on c
   (test "raise replaces the enclosing list with the child at point"
     (assert= (point-raise "(a (b c) d)" 6) ["(a c d)" 3]))
+  (test "a set is a container, and its opener is two characters"
+    (assert= (point-splice "(a #{b} c)" 5) ["(a b c)" 3])
+    (assert= (point-barf-forward "#{a}" 2) ["#{}a" 2])
+    (assert= (point-barf-backward "#{a b}" 2) ["a #{b}" 4])
+    (assert= (point-slurp-backward "a #{b}" 4) ["#{a b}" 4])
+    (assert= (point-down "#{a}" 0) 2))
   (test "splice drops the enclosing delimiters, keeping the contents"
     (assert= (point-splice "(a (b) c)" 4) ["(a b c)" 3]))
   (test "wrap-round wraps the form at point, point landing just inside"

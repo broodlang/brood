@@ -904,13 +904,13 @@
           spec {"foo" {"1.0.0" {:deps [] :checksum s1 :bytes b1}
                        "1.5.0" {:deps [["bar" "^2.0"]] :checksum s2 :bytes b2}}}
           base (mock-registry-start (rr-handler spec)))
-      (let (versions (package/registry-list-versions base 'foo))
-        (is (includes? versions "1.0.0"))
-        (is (includes? versions "1.5.0")))
-      (assert= (list ['bar "^2.0"]) (package/registry-release-deps base 'foo "1.5.0"))
-      (assert= '() (package/registry-release-deps base 'foo "1.0.0"))
+      (let (dependencies (fold (package/registry-fetch-releases base 'foo)
+                           {}
+                           (fn (acc release)
+                             (assoc acc (get release :version) (get release :dependencies)))))
+        (assert= {"1.0.0" '() "1.5.0" (list ['bar "^2.0"])} dependencies))
       ;; an unknown package has no versions (so the resolver reports it, not a crash)
-      (assert= nil (package/registry-list-versions base 'nope))))
+      (assert= nil (package/registry-fetch-releases base 'nope))))
 
   (test "a range resolves to the newest compatible version, transitively, and locks it"
     (let (parent (pkg-fixture-root)
@@ -1603,7 +1603,7 @@
           [bytes checksum] (rr-build parent "foo" "1.0.0" "")
           spec {"foo" {"1.0.0" {:deps [["../evil" "^1"]] :checksum checksum :bytes bytes}}}
           base (mock-registry-start (rr-handler spec)))
-      (is (includes? (try (package/registry-list-versions base 'foo) (catch e (error-message e)))
+      (is (includes? (try (package/registry-fetch-releases base 'foo) (catch e (error-message e)))
             "not a plain package name"))))
   (test "registry-install refuses a name that is not one path component"
     (let (result (package/registry-install ".." "/tmp/nowhere/_deps"))

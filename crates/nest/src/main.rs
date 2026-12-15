@@ -122,14 +122,6 @@ enum Cmd {
     },
 }
 
-/// Write this binary's stdlib image if there is no current one, so the NEXT process boots with
-/// it. Best-effort and silent on success: a `:present` answer is the common case and costs one
-/// index read, and a failure to build is not a reason to fail the user's command — `require`
-/// simply keeps reading source, exactly as it did before images existed.
-///
-/// Skipped when the image is switched OFF (`BROOD_NO_STDIMAGE=1`): there is no point
-/// spending ~1 s writing a file nothing will read, and doing it unconditionally made every
-/// `nest` command in a parallel test run pay for it.
 /// `nest stdimage` builds from SOURCE: unless the image is already off, run this same
 /// command again with `BROOD_NO_STDIMAGE=1` and exit with its status.
 ///
@@ -152,6 +144,14 @@ fn stdimage_from_source() {
     brood::cli_support::exit(status.ok().and_then(|st| st.code()).unwrap_or(1));
 }
 
+/// Write this binary's stdlib image if there is no current one, so the NEXT process boots with
+/// it. Best-effort and silent on success: a `:present` answer is the common case and costs one
+/// index read, and a failure to build is not a reason to fail the user's command — `require`
+/// simply keeps reading source, exactly as it did before images existed.
+///
+/// Skipped when the image is switched OFF (`BROOD_NO_STDIMAGE=1`): there is no point
+/// spending ~1 s writing a file nothing will read, and doing it unconditionally made every
+/// `nest` command in a parallel test run pay for it.
 fn ensure_stdimage(interp: &mut Interp) {
     if std::env::var_os("BROOD_NO_STDIMAGE").is_some() {
         return;

@@ -152,10 +152,8 @@ another context's detail, the contexts that reach each other, and the busiest co
 
 (defn- manifest-config (root)
   ;; the project's manifest applied, so `project/source-files` walks its own source paths
-  (let (path (path/join root "project.blsp"))
-    (when (file/exists? path)
-      (let (form (reflect/read-first (file/slurp path)))
-        (when (and (pair? form) (= (first form) 'project)) (project/apply-config (rest form)))))))
+  (let (options (project/read-manifest (path/join root "project.blsp")))
+    (when options (project/apply-config options))))
 
 (defn project-graph (root:string -> map)
   "The [[graph]] of the project at `root`, read from its module index.

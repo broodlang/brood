@@ -38,7 +38,7 @@ keymap: `forward` / `backward` / `list-forward` / `list-backward` / `up` /
 
     (sexp/container-kind? :list)     ;=> true
     (sexp/container-kind? :symbol)   ;=> false"
-  (or (= k :root) (= k :list) (= k :vector) (= k :map)))
+  (includes? [:root :list :vector :map :set] k))
 
 (defn form? (anode)
   "A real s-expression node — anything but whitespace and comments.
@@ -296,7 +296,7 @@ none.
   (let (site (sexp-site text point)
         rp (:rp site)
         lst (seq/find (forms-of (:enc site)) (fn (f) (and (sexp-list? f) (>= (sexp-start f) rp)))))
-    (if (nil? lst) point (sexp-abs site (inc (sexp-start lst))))))
+    (if (nil? lst) point (sexp-abs site (sexp-inside lst)))))
 
 (defn- sexp-defun-edge (text: (or string rope) point:int edge:keyword -> int)
   "The `edge` (`:start` / `:end`) of the top-level form containing `point`; `point` when
@@ -338,6 +338,10 @@ unchanged if `point` isn't within one.
 (defn- sexp-start (anode:sexp-node -> int) (get anode :start))
 (defn- sexp-end (anode:sexp-node -> int) (get anode :end))
 
+(defn- sexp-inside (anode:sexp-node -> int)
+  "Just past `anode`'s opening delimiter: two characters for a set's `#{`, one otherwise."
+  (+ (sexp-start anode) (if (= (get anode :kind) :set) 2 1)))
+
 (defn- sexp-enc-of (text point)
   "The deepest container enclosing `point`, or nil when that's the root (no list to
 edit). Wrapped in `[tr enc]` so callers reuse the one tree for parent/child lookups."
@@ -375,7 +379,6 @@ form before it (paredit `forward-barf-sexp`); point stays inside the list.
     (if (nil? ctx)
       nil
       (let ([_tr enc] ctx
-            es (sexp-start enc)
             ee (sexp-end enc)
             fs (forms-of enc))
         (if (empty? fs)
@@ -385,7 +388,7 @@ form before it (paredit `forward-barf-sexp`); point stays inside the list.
                 ;; checker does not hold (C12); the `or` states it in a form it reads.
                 new-close (if (>= n 2)
                             (sexp-end (or (nth fs (- n 2)) (error "sexp: no form before the last")))
-                            (inc es)))
+                            (sexp-inside enc)))
             [(str (string/substring text 0 new-close)
                (string/char-at text (dec ee))
                (string/substring text new-close (dec ee))
@@ -409,9 +412,9 @@ delimiter back over that form (paredit `backward-slurp-sexp`).
           nil
           (let (previous-start (get prev :start))
             [(str (string/substring text 0 previous-start)
-               (string/char-at text es)
+               (string/substring text es (sexp-inside enc))
                (string/substring text previous-start es)
-               (string/substring text (inc es)))
+               (string/substring text (sexp-inside enc)))
               point]))))))
 
 (defn point-barf-backward (text point)
@@ -430,8 +433,8 @@ form after it (paredit `backward-barf-sexp`); point stays inside the list.
           nil
           (let (new-open (if (>= (count fs) 2) (get (second fs) :start) (dec ee)))
             [(str (string/substring text 0 es)
-               (string/substring text (inc es) new-open)
-               (string/char-at text es)
+               (string/substring text (sexp-inside enc) new-open)
+               (string/substring text es (sexp-inside enc))
                (string/substring text new-open))
               (if (< point new-open)
                 new-open
@@ -470,10 +473,10 @@ form's siblings (paredit `raise-sexp`).
             es (sexp-start enc)
             ee (sexp-end enc))
         [(str (string/substring text 0 es)
-           (string/substring text (inc es) (dec ee))
+           (string/substring text (sexp-inside enc) (dec ee))
            (string/substring text ee))
           (math/max es
-            (dec point))]))))
+            (- point (- (sexp-inside enc) es)))]))))
 
 (defn point-wrap (text:string point:int open:string close:string -> (or nil (tuple string int)))
   "Wrap the form at or after `point` in a fresh `open … close`, point landing just inside

@@ -1,10 +1,8 @@
 //! `textDocument/rename` (and `prepareRename`): rename every occurrence of the
 //! symbol under the cursor. Built on the same [`ScopeTree::references`] engine as
 //! find-references, so a local is renamed only within its scope and a document
-//! global across its whole file. **Single-file**: occurrences in other modules
-//! aren't touched (the server has no faithful cross-file reference index — ADR-031,
-//! docs/lsp.md §Cross-file), so renaming an exported name is incomplete by
-//! design; we rename what we can see.
+//! global across its whole file. This module is the **single-file** half; a global used in
+//! other files is renamed by [`workspace`](crate::workspace) (docs/lsp.md §Cross-file).
 
 use std::collections::HashMap;
 

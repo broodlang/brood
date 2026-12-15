@@ -43,8 +43,8 @@ For pure ASCII input the string and byte forms agree.")
 ;; The codec sigs marked `kept for cost` are ones the checker infers verbatim — they declare
 ;; no fact it cannot derive (KI-150). `brood file` type-checks a program before running it,
 ;; and a call into a codec whose sig is a lookup costs nothing there, where inferring the
-;; decoder's body was ~30 M instructions on a 78 ms `base64` row. The marker is what
-;; `scripts/redundant-sigs.blsp` reads to leave them alone.
+;; decoder's body was ~30 M instructions on a 78 ms `base64` row. The marker says
+;; they are not redundant: do not remove them.
 ;; kept for cost (KI-150)
 
 (defn hex-encode-upper (s:string -> string)

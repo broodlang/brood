@@ -46,7 +46,8 @@ trigger, docs/type-soundness-reload.md).")
 ;; without anyone sending it a message. See docs/live-editing.md Stage 6.
 (def *code-version* 0)
 
-;; The per-file watcher loop. Tail-recursive on (path, last-seen-mtime).
+;; The per-file watcher loop. Tail-recursive on (path, last-seen-mtime); a nil mtime is a
+;; file already reported missing, so its return counts as a change.
 ;; Each tick:
 ;;   - stat the file (`file/mtime` is the cheap path — no read);
 ;;   - if it vanished, complain once and keep polling (the editor may be
@@ -118,9 +119,9 @@ caller that keeps running (a watcher) catches and reports it.
     (cond
       (nil? now)
         (do
-          (io/puts "[reload] missing:" path)
+          (when last (io/puts "[reload] missing:" path))
           (proc/sleep *poll-ms*)
-          (reload-loop path last on-reload))
+          (reload-loop path nil on-reload))
       (= now last)
         (do
           (proc/sleep *poll-ms*)
@@ -170,9 +171,9 @@ caller that keeps running (a watcher) catches and reports it.
 ;; `known` is pre-seeded by `on-change` with the initial scan, so the
 ;; first tick is silent — only *genuinely new* files after startup trigger a
 ;; "+ <path>" line.
-;; File *deletions* aren't reaped here — the orphaned per-file watcher just
-;; logs "[reload] missing:" on its own poll, which is a useful signal during
-;; rename storms. A periodic prune could come later if it becomes annoying.
+;; A deleted file stays known: its watcher says so once and keeps polling, and picks the file
+;; up itself when it returns. Forgetting it here started a second watcher for the same path,
+;; and every later save reloaded twice.
 (defn- reload-dir-loop (dir known &optional on-reload)
   (let (current (reload-collect-blsp dir))
     (doseq (p current)
@@ -188,7 +189,9 @@ caller that keeps running (a watcher) catches and reports it.
           (catch e (io/puts "[reload] +load failed:" p "—" (error-message e))))
         (let (seen (file/mtime p)) (spawn (reload-loop p seen on-reload)))))
     (proc/sleep *scan-ms*)
-    (reload-dir-loop dir current on-reload)))
+    (reload-dir-loop dir
+      (append known (seq/reject current (fn (path) (includes? known path))))
+      on-reload)))
 
 (defn on-change (path &optional on-reload)
   "Watch `path` for changes and `reflect/load` it on every modification. Dispatches:

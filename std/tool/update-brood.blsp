@@ -35,28 +35,14 @@ install on musl and works where there is no `uname`.
 
 (defn- windows? (target) (includes? target "windows"))
 
-(defn- version-parts (version)
-  ;; "v0.34.0" / "0.34.0" / "0.34.0-rc1" → [0 34 0]; a part that is not a number counts 0.
-  (let (plain (string/drop-prefix version "v")
-        core (first (string/split plain "-")))
-    (vec (map (string/split core ".")
-           (fn (part) (let (n (string/->number part)) (if (int? n) n 0)))))))
-
 (defn version-newer? (candidate current)
-  "True when release `candidate` is a later version than `current`; a leading `v` is ignored.
+  "True when release `candidate` is a later version than `current`; a leading `v` is ignored,
+and a release is later than its own pre-releases ([[version/newer?]]).
 
     (update-brood/version-newer? \"v0.34.0\" \"0.33.0\")   ;=> true
-    (update-brood/version-newer? \"v0.9.0\" \"0.10.0\")   ;=> false"
-  (letrec (compare (fn (left right)
-                     (cond
-                       (and (empty? left) (empty? right)) false
-                       else
-                         (let (a (or (first left) 0) b (or (first right) 0))
-                           (cond
-                             (> a b) true
-                             (< a b) false
-                             else (compare (rest left) (rest right)))))))
-    (compare (seq (version-parts candidate)) (seq (version-parts current)))))
+    (update-brood/version-newer? \"v0.9.0\" \"0.10.0\")   ;=> false
+    (update-brood/version-newer? \"v0.34.0\" \"0.34.0-rc1\")   ;=> true"
+  (version/newer? (string/drop-prefix candidate "v") (string/drop-prefix current "v")))
 
 (defn asset-url (tag target)
   "The download URL of release `tag`'s archive for `target`, a `.zip` for Windows and a
@@ -99,7 +85,9 @@ install on musl and works where there is no `uname`.
 
 (defn- latest-tag ()
   (with (body (fetch (str "https://api.github.com/repos/" *repository* "/releases/latest")))
-    (let (release (json/decode (string/bytes-> body))
+    (let (release (try
+                    (json/decode (string/bytes-> body))
+                    (catch e (failure (error-message e))))
           tag (if (map? release) (get release :tag_name) nil))
       (if (string? tag) tag (failure "update-brood: the latest release has no tag")))))
 

@@ -758,8 +758,7 @@ unit itself, so a test's `def`s roll back without the session having to."
                   (if (empty? lines)
                     (test/run-tests-structured)
                     (test/run-tests-structured :filter {:lines lines}))))
-    (def test/*report-sink* nil)
-    (def test/*formatter* nil)
+    (evsrv-clear-sinks)
     {:id id
      :ok true
      :summary {:total (get summary :total 0)
@@ -892,11 +891,15 @@ anything arriving while a run is in flight waits its turn."
     ([:evsrv-line line]
       (let (req (evsrv-decode-request line))
         (eval-server-loop (if req (evsrv-drain (evsrv-handle state req)) state))))
-    ([:evsrv-test-done _id reply]
-      (do
-        (when (:run state) (demonitor (get (:run state) :ref)))
-        (io/puts (evsrv-encode-reply reply))
-        (eval-server-loop (evsrv-drain (assoc state :run nil)))))
+    ([:evsrv-test-done id reply]
+      ;; only the run in flight: a stop may find the finished run's answer already in this
+      ;; mailbox, and it has then answered that id itself
+      (if (and (:run state) (= id (get (:run state) :id)))
+        (do
+          (demonitor (get (:run state) :ref))
+          (io/puts (evsrv-encode-reply reply))
+          (eval-server-loop (evsrv-drain (assoc state :run nil))))
+        (eval-server-loop state)))
     ;; the runner died without answering — a crash, or the kill in `evsrv-stop-run` racing
     ;; its own demonitor. Either way the id is owed a reply, and only if it is still ours.
     ([:down ref _child reason]

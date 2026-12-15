@@ -1,6 +1,6 @@
 //! `workspace/symbol` — project-wide symbol search.
 //!
-//! The top-level `def`/`defn`/`defmacro` of every project file (plus every open
+//! The top-level definitions of every project file (plus every open
 //! buffer), filtered by the client's query. Reuses the same CST def walker the
 //! document outline uses ([`defs::top_level`]) and the same project file set
 //! `references`/`rename` walk ([`workspace::all_sources`]) — so "go to symbol"
@@ -13,9 +13,9 @@
 
 use brood::Interp;
 use brood::syntax::cst::{Node, NodeKind};
-use lsp_types::{Location, OneOf, SymbolKind, Uri, WorkspaceSymbol};
+use lsp_types::{Location, OneOf, Uri, WorkspaceSymbol};
 
-use crate::defs::{self, DefKind};
+use crate::defs;
 use crate::{Documents, workspace};
 
 /// Every top-level definition across the project whose name matches `query`.
@@ -54,7 +54,7 @@ pub fn workspace_symbols(
             let range = index.range(text, d.name_span);
             out.push(WorkspaceSymbol {
                 name,
-                kind: symbol_kind(d.kind),
+                kind: d.kind.symbol_kind(),
                 tags: None,
                 container_name: ns.map(str::to_string).or_else(|| file_label(uri)),
                 location: OneOf::Left(Location::new(uri.clone(), range)),
@@ -80,17 +80,6 @@ fn file_namespace<'s>(root: &Node, text: &'s str) -> Option<&'s str> {
         }
     }
     None
-}
-
-/// Map a Brood def kind to the LSP symbol kind the editor renders an icon for.
-fn symbol_kind(kind: DefKind) -> SymbolKind {
-    match kind {
-        DefKind::Fn => SymbolKind::FUNCTION,
-        DefKind::Macro => SymbolKind::FUNCTION, // no dedicated "macro" kind in LSP
-        DefKind::Var => SymbolKind::VARIABLE,
-        DefKind::Record => SymbolKind::STRUCT,
-        DefKind::Ability => SymbolKind::INTERFACE,
-    }
 }
 
 /// Case-insensitive subsequence match: every char of `query`, in order, appears
@@ -149,12 +138,5 @@ mod tests {
         // No defmodule → no namespace.
         let bare = cst::parse("(defn parse (s) s)");
         assert_eq!(file_namespace(&bare, "(defn parse (s) s)"), None);
-    }
-
-    #[test]
-    fn def_kind_maps_to_symbol_kind() {
-        assert_eq!(symbol_kind(DefKind::Fn), SymbolKind::FUNCTION);
-        assert_eq!(symbol_kind(DefKind::Macro), SymbolKind::FUNCTION);
-        assert_eq!(symbol_kind(DefKind::Var), SymbolKind::VARIABLE);
     }
 }
