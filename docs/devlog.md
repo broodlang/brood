@@ -4985,3 +4985,18 @@ dozen "buffer underrun" lines. cpal's thread has no real-time priority over Pipe
 (it refuses the plugin types), so the buffer is the slack there is. Not reproduced at a load of 14,
 so the cure is reasoned, not shown. `BROOD_AUDIO` set to anything but 0 now keeps sound on off
 screen too.
+
+### 2026-12-15 — Two GPU hair tests red since ADR-952 were out of date, the drawing right
+
+CI has no GPU, so both stayed red on the desktop from 2026-12-13.
+`a_fibre_strand_without_a_bake_takes_the_hairs_cast_shadow_on_the_gpu` held a baked strand to
+ADR-813's rule (shaded by its bake, not the cast shadow; ADR-952 lights every strand through the
+opacity maps), drew under a sky, which alone lit the strand under the tress, and counted on
+`:shadow-keep` 0.95 a strand, which a fibre no longer reads: its eight strands are one hair crossed
+in the maps. It has 64 strands now, no sky, and a baked strand in the same shadow.
+`a_sheet_of_fibres_shines_and_glows_from_behind_as_the_path_tracer_draws_it_on_the_gpu` read a
+coloured pixel's light a channel at a time by the grey curve, where the curve scales a colour by
+its luminance: dim blue read a fifth too bright. Read whole (`shown_light`), the sheet is drawn 1.47,
+1.51, 1.54 of the traced light from the front and 0.92, 0.92, 0.85 from behind; its bound is 1.7, from
+1.85. **Open:** the front's even half too much, which the old reading hid as blue's alone. Run on the
+Intel TGL GPU only.

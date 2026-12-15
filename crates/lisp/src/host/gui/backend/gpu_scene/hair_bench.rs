@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use super::{drawn_on_every_gpu, drawn_with_textures_on_every_gpu, hemisphere_ambient};
 use crate::host::gui::mesh::{
-    Draw, Light, Material, Mesh, MeshParts, Scene, Shadow, Surface, display_tone, linear_to_srgb,
-    perspective_view,
+    Draw, Light, Material, Mesh, MeshParts, Scene, Shadow, Surface, Tone, display_tone,
+    display_untone, linear_to_srgb, perspective_view, srgb_to_linear,
 };
 
 /// The head's radius, metres.
@@ -684,18 +684,29 @@ fn a_fibres_shine_leans_toward_its_root_however_its_mesh_lists_its_points_in_the
     );
 }
 
+/// The exposed light a drawn pixel stands for, its colour taken whole: the default curve scales a
+/// colour by its luminance (ADR-830), so `super::grey_light` a channel at a time, right for a grey,
+/// reads a coloured pixel's dim channels brighter than they were drawn and its bright ones dimmer.
+fn shown_light(pixel: [u8; 3]) -> [f32; 3] {
+    display_untone(
+        pixel.map(|byte| srgb_to_linear(f32::from(byte) / 255.0)),
+        Tone::AcesLuminance,
+    )
+}
+
 #[test]
 fn a_sheet_of_fibres_shines_and_glows_from_behind_as_the_path_tracer_draws_it_on_the_gpu() {
     // ADR-913: a ginger sheet under a light from the front, 0.35 rad above its strands' normal
     // (R and TRT), and under one from behind, 0.4 rad above (TT): the light the GPU draws within a
-    // factor of `FACTOR` of the path tracer's, each channel (Intel RPL-S: front 1.34, 1.45, 1.74
-    // of it, behind 0.74, 0.76, 0.84). Karis's lobes, as wide as roughness², took nothing from
-    // the light behind (TT five widths off), and his colour to a power took the hair's albedo for
+    // factor of `FACTOR` of the path tracer's, each channel (Intel TGL, 2026-12-15: front 1.47,
+    // 1.51, 1.54 of it, behind 0.92, 0.92, 0.85; read a channel at a time as a grey they were 1.32,
+    // 1.54, 1.87 and 0.87, 0.93, 1.20, `shown_light`). Karis's lobes, as wide as roughness², took
+    // nothing from the light behind (TT five widths off), and his colour to a power took the hair's albedo for
     // a fibre's transmittance (blue 0.19 through a fibre whose melanins pass 0.5). (In front it
     // drew 1.15, 1.24, 1.52 of it before ADR-914 gave each path d'Eon's lobe along the strand,
     // which under these two lights is the path tracer's own within a twentieth, R, TT and TRT
     // apart: what the front draws past the traced is not its lobes)
-    const FACTOR: f32 = 1.85;
+    const FACTOR: f32 = 1.7;
     let side = 32u32;
     let fine = 4u32;
     let strands = sheet_strands(24);
@@ -719,8 +730,11 @@ fn a_sheet_of_fibres_shines_and_glows_from_behind_as_the_path_tracer_draws_it_on
     for (name, pictures) in drawn_on_every_gpu(side * fine, &[(2, &sheet)], &scenes) {
         for (((case, _), pixels), wanted) in cases.iter().zip(&pictures).zip(&traced) {
             let mut drawn = [0.0f32; 3];
-            for (index, byte) in pixels.iter().enumerate() {
-                drawn[index % 3] += super::grey_light(i32::from(*byte)) / (fine * fine) as f32;
+            for pixel in pixels.as_chunks::<3>().0 {
+                let light = shown_light(*pixel);
+                for channel in 0..3 {
+                    drawn[channel] += light[channel] / (fine * fine) as f32;
+                }
             }
             eprintln!("{name}: {case}: drawn {drawn:?}, traced {wanted:?}");
             for channel in 0..3 {
