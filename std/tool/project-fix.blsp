@@ -1,0 +1,437 @@
+;; std/tool/project-fix.blsp
+
+(defmodule project-fix
+  "Source rewrites driven by what the checker found: `nest check --fix-renames` (ADR-304)
+applies the unambiguous half of a rename wave, `--suggest-sigs` prints the signatures the
+checker inferred and `--fix-sigs` writes them in.")
+
+;; --- `nest check --fix-renames` — the migration aid --------------------------
+;; A rename wave breaks every downstream repo, and the recovery was a manual loop: run
+;; `nest check`, read ONE hint, run `nest rename`, repeat — a dozen rounds per repo, five
+;; repos deep in hive's dependency closure. Every round is mechanical and the checker
+;; already knows the answer, so running the loop is the tool's job.
+;;
+;; Three rules. The first two are what make it safe rather than merely fast:
+;;
+;;   1. **Only unambiguous fixes are applied** — exactly one public `mod/name` for the
+;;      bare name, or nothing happens. Two candidates is a decision, not a rename.
+;;   2. **A name this project itself defines is never touched.** `nest rename` is NOT
+;;      scope-aware: renaming `register` in hive also renamed hive's own sign-up handler,
+;;      producing `(defn proc/register …)` — a reserved name, so the module stopped
+;;      defining anything at all. That cost a revert. Rewriting only the references the
+;;      checker REPORTED (so no `defn` head moves, and no parameter or `let` binder spelled
+;;      the same — KI-385) removes half that hazard; declining a name the project owns
+;;      removes the other half.
+;;   3. **A `%`-private target is named, never applied.** `map-pairs` → `%map-pairs` has
+;;      no hint precisely because the name was withdrawn on purpose. Printing the target
+;;      ends the guesswork against `std/` — which was the actual complaint — without
+;;      quietly rewriting a caller onto something the stdlib took away.
+
+(defn- unbound-name (d)
+  "The name diagnostic `d` reports unbound, or nil when it reports something else. The
+message may carry a trailing ` — hint`, so the name is the first word after the prefix."
+  (let (prefix "unbound symbol: "
+        msg (get d :message))
+    (when (string/starts-with? msg prefix)
+      ;; `index-of` answers -1, not nil, when the needle is absent.
+      (let (tail (string/substring msg (count prefix))
+            space (index-of tail " ")
+            nm (if (< space 0) tail (string/substring tail 0 space)))
+        (if (string/blank? nm) nil nm)))))
+
+(defn- unbound-names (diags)
+  "The set of every name `diags` reported unbound — bare and qualified alike."
+  (fold diags #{} (fn (acc d) (let (nm (unbound-name d)) (if (nil? nm) acc (conj acc nm))))))
+
+(defn- fix-sites (diags targets)
+  "`{file [[line col old new] …]}`: every place `diags` reported a name `targets` (old → new)
+renames, by file — the places `codemod/cst-rename-at-text` rewrites."
+  (fold diags
+    {}
+    (fn (acc d)
+      (let (nm (unbound-name d)
+            to (if (nil? nm) nil (get targets nm)))
+        (if (nil? to)
+          acc
+          (assoc acc
+            (get d :file) (conj (get acc (get d :file) []) [(get d :line) (get d :col) nm to])))))))
+
+(defn- apply-fix-sites (sites opaque)
+  "Rewrite each file in `sites` (from `fix-sites`) at its reported places, leaving alone any
+form headed by a name in `opaque` (still unbound — an unresolved macro's bindings read as
+references); print each changed file and each place left. Answers the left places' count."
+  (fold (sort (keys sites))
+    0
+    (fn (missed file)
+      (let (before (file/slurp file)
+            [after left] (codemod/cst-rename-at-text before (get sites file) opaque))
+        (when (not (= before after))
+          (file/spit file after)
+          (io/puts (str "  changed: " file)))
+        (for (r left)
+          (io/puts (str "  by hand: "
+                     file
+                     ":"
+                     (nth r 0)
+                     ":"
+                     (nth r 1)
+                     ": "
+                     (nth r 2)
+                     " → "
+                     (nth r 3)
+                     " — no single reference to it in the form reported there, or under a"
+                     " head still unbound")))
+        (+ missed (count left))))))
+
+(defn- unbound-bare-names (diags)
+  "The set of BARE names `diags` reported unbound. A QUALIFIED miss (`mod/foo`) is excluded:
+there the module is wrong, not the name, and no single-name rewrite can be inferred."
+  (fold (unbound-names diags) #{} (fn (acc nm) (if (includes? nm "/") acc (conj acc nm)))))
+
+(defn- rename-index (wanted)
+  "Map `bare → #{module …}` for every bare name in the set `wanted`, built in ONE pass over
+the global table. A scan per name would be O(names × globals) against a table of thousands."
+  (fold (reflect/global-names)
+    {}
+    (fn (acc sym)
+      (let (spelling (->string sym)
+            ;; -1, not nil, for an unqualified name — see `index-of`.
+            slash (string/last-index-of spelling "/"))
+        (if (< slash 0)
+          acc
+          (let (bare (string/substring spelling (+ slash 1))
+                modname (string/substring spelling 0 slash))
+            (if (and (contains? wanted bare)
+                  ;; A private target cannot be referred to at all, so it is not a
+                  ;; candidate — read the recorded privacy fact (ADR-146), not the name.
+                  (not (reflect/private? sym))
+                  (not (includes? modname "--")))
+              (%map-assoc acc bare (conj (%map-get acc bare #{}) modname))
+              acc)))))))
+
+(defn- project-owned-module? (modname pname)
+  (and pname (or (= modname pname) (string/starts-with? modname (str pname "/")))))
+
+(defn- rename-plan (bare mods pname)
+  "The decision for one unbound bare name: `[:fix qualified]` to rewrite, or `[:skip why]`."
+  (let (owned (seq/filter (vec mods) (fn (m) (project-owned-module? m pname)))
+        withdrawn (symbol (str "%" bare)))
+    (cond
+      (not (empty? owned))
+        [:skip
+          (str "this project defines it as `"
+            (first owned)
+            "/"
+            bare
+            "` — a missing import, not a rename")]
+      (= (count mods) 1) [:fix (str (first (vec mods)) "/" bare)]
+      (> (count mods) 1)
+        [:skip
+          (str "defined in "
+            (count mods)
+            " namespaces ("
+            (string/join (sort (vec mods)) ", ")
+            ") — pick one by hand")]
+      (bound? withdrawn)
+        [:skip
+          (str "moved behind `%` as `"
+            (->string withdrawn)
+            "` — withdrawn deliberately, so not rewritten for you")]
+      else [:skip "not defined anywhere — rot, not a rename"])))
+
+(defn fix-renames (apply?)
+  "Apply the unambiguous half of a rename wave's recovery. For each BARE name `nest check`
+reports unbound, find the single public `mod/name` that now defines it and rewrite this
+project's references to the qualified name — only at the places the checker reported, so a
+parameter or local spelled the same is never touched (KI-385). With `apply?` false, print the
+plan and change nothing. Returns the count of names and places left for a human.
+
+Declines — with the reason printed — a name this project itself defines, a name defined in
+more than one namespace, and a name that moved behind `%`. Backs `nest check --fix-renames`.
+
+    (project-fix/fix-renames false)   ;~> 2 — names left for a human; the plan printed, nothing rewritten"
+  (project/require-root "fix-renames")
+  (let (diags (project-check/check-structured)
+        ledger (renames/ledger)
+        ;; The ledger first (ADR-304): a deliberate rename is exact and unambiguous —
+        ;; bare or qualified — and needs no search. Whatever it does not cover goes to
+        ;; the image-search heuristic below, bare names only.
+        ledgered (seq/filter (sort (vec (unbound-names diags))) (fn (nm) (contains? ledger nm)))
+        names (fold ledgered (unbound-bare-names diags) (fn (acc nm) (set/disj acc nm)))
+        pname (if project/*name* (->string project/*name*) nil))
+    (if (and (empty? names) (empty? ledgered))
+      (do (io/puts "fix-renames: no unbound names — nothing to do") 0)
+      (let (index (rename-index names)
+            ;; A ledger target with a space is a call shape (`gen/start f state {:link
+            ;; true}`, ADR-433), not a name: the arguments changed, so it is a human's.
+            plans (append (map ledgered
+                            (fn (nm)
+                              (let (entry (get ledger nm)
+                                    to (get entry :to))
+                                (if (includes? to " ")
+                                  [nm
+                                    [:skip
+                                      (str "now `("
+                                        to
+                                        ")` ("
+                                        (get entry :adr)
+                                        ") — the arguments changed, so rewrite it by hand")]]
+                                  [nm [:fix to (str " (" (get entry :adr) ")")]]))))
+                    (map (sort (vec names))
+                      (fn (bare) [bare (rename-plan bare (%map-get index bare #{}) pname)])))
+            fixes (seq/filter plans (fn (p) (= (first (second p)) :fix)))
+            skips (seq/filter plans (fn (p) (= (first (second p)) :skip))))
+        (for (p fixes)
+          (io/puts (str (if apply? "  fix:  " "  would fix: ")
+                     (first p)
+                     " → "
+                     (second (second p))
+                     (or (nth (second p) 2 nil) ""))))
+        (for (p skips) (io/puts (str "  skip: " (first p) " — " (second (second p)))))
+        ;; Only the places the checker reported are rewritten — never every symbol spelled
+        ;; the same, which also renamed parameters and `let` binders (KI-385).
+        (let (targets (fold fixes {} (fn (m p) (assoc m (first p) (second (second p)))))
+              still-unbound (fold (unbound-names diags)
+                              #{}
+                              (fn (acc nm) (if (contains? targets nm) acc (conj acc nm))))
+              missed (if apply? (apply-fix-sites (fix-sites diags targets) still-unbound) 0))
+          (io/puts (str "fix-renames: "
+                     (count fixes)
+                     (if apply? " applied" " applicable")
+                     ", "
+                     (+ (count skips) missed)
+                     " left for you"))
+          (+ (count skips) missed))))))
+
+;; --- `nest check --suggest-sigs` — the `sig` adoption aid ---------------------
+;;
+;; Adopting `(sig …)` across a large library is the type system's longest-standing
+;; backlog item, and the expensive part was never the typing — it was guessing what the
+;; checker already knows. It knows a lot: it infers a domain per parameter and a type
+;; per return, and `reflect/file-signatures` renders both back in source syntax. This
+;; prints the ones worth writing down, so adoption is review-and-paste rather than
+;; derive-from-scratch.
+;;
+;; Deliberately conservative about what it offers:
+;;   • a function whose `(sig …)` is already written is skipped — nothing to add;
+;;   • an all-`any` signature is skipped — true, and worth nothing to declare;
+;;   • a signature the grammar cannot write comes back nil and is skipped.
+;; Declaring an inferred signature is SOUND: the inferred parameter domain
+;; over-approximates the real one (ADR-261, and the soundness oracle asserts it), so a
+;; call this rejects would have failed anyway. It is still advice, not a patch — nothing
+;; is written to disk, because a signature is documentation and deserves a human's eye.
+
+(defn- suggestion-line (entry)
+  "One `(sig name type)` line for a signature worth declaring, or nil."
+  (let (rendered (get entry :sig))
+    (when (and (not (get entry :declared?))
+            (not (nil? rendered))
+            ;; An all-`any` arrow says nothing a reader doesn't already have.
+            ;; Decided on the types, not on the rendered text — `(string any -> any)`
+            ;; contains the *text* of `(any -> any)` and is worth declaring.
+            (get entry :informative?))
+      (str "(sig " (get entry :name) " " rendered ")"))))
+
+;; CST node accessors (see `reflect/parse-source`): a node is `[kind v]` — for a leaf `v`
+;; is the raw source text, for a container (`[:list …]`, `[:root …]`) the vector of child
+;; nodes.
+(defn- sig-node-kind (n) (nth n 0))
+(defn- sig-node-val (n) (nth n 1))
+
+(defn- sig-defn-spelling (node)
+  "The name a TOP-LEVEL `(defn NAME …)` / `(defn- NAME …)` node writes, or nil — the
+spelling as the source has it, so the sig names the function the way its definition
+does. `file-signatures` reports names QUALIFIED (`regex/regex-peek`) while the
+definition is usually written bare, except where the head carries the module itself
+(`(defn reflect/read-string …)`, in `std/reflect.blsp` and friends)."
+  (when (= (sig-node-kind node) :list)
+    (let (kids (seq/filter (sig-node-val node)
+                 (fn (c) (not (includes? [:whitespace :comment] (sig-node-kind c))))))
+      (when (>= (count kids) 2)
+        (let (head (first kids) nm (second kids))
+          (when (and (= (sig-node-kind head) :symbol)
+                  (includes? ["defn" "defn-"] (sig-node-val head))
+                  (= (sig-node-kind nm) :symbol))
+            (sig-node-val nm)))))))
+
+(def- *sig-container-kinds* [:root :list :vector :map :set])
+
+(defn- sig-node-newlines (node)
+  "How many newlines a CST node's source text holds. The CST is LOSSLESS — every leaf
+carries its raw text and the leaves concatenated are the file — so this is the node's
+extent in lines, with no textual guessing. A reader-macro wrapper (`'x`, `~@x`) keeps
+its sigil out of the tree, which costs nothing here: a sigil is never a newline."
+  (let (kind (sig-node-kind node) v (sig-node-val node))
+    (if (includes? *sig-container-kinds* kind)
+      (fold v 0 (fn (acc kid) (+ acc (sig-node-newlines kid))))
+      (if (string? v) (- (count (string/split v "\n")) 1) (sig-node-newlines v)))))
+
+(defn- sig-defn-sites (root)
+  "`[[spelling line] …]` for every top-level `defn` in the file, in source order, where
+`line` is the index one PAST the definition's last line — the line a signature for it
+goes on.
+
+**Below, not above** (KI-162). `crates/lisp/tests/sig_placement.rs` holds every `.blsp`
+in this tree to that placement, because under `BROOD_CONTRACTS=1` a `sig` is an action
+rather than a declaration — it rebinds the name to a checking wrapper (KI-81, KI-113).
+This writer must produce what that gate accepts, or a downstream project running
+`--fix-sigs` gets files its own gate rejects.
+
+Only a TOP-LEVEL definition is a site — a root child, which is structural rather than a
+column-0 reading. `file-signatures` reports a `defn` wrapped in `(check-allow …)` too
+(it is inferred like any other), but a signature spliced there would land INSIDE the
+wrapper — `(check-allow :kw (defn f …) (sig f …))` — and mean something else."
+  (second (fold (sig-node-val root)
+            [0 []]
+            (fn (acc node)
+              (let (line (first acc)
+                    sites (second acc)
+                    last-line (+ line (sig-node-newlines node))
+                    spelling (sig-defn-spelling node))
+                [last-line
+                  (if (nil? spelling) sites (conj sites [spelling (inc last-line)]))])))))
+
+(defn- sig-site-for (sites name)
+  "The site whose definition declares `name`, trying the reported spelling and its bare
+tail (see `sig-defn-spelling`), or nil. The tail is what follows the LAST slash: a nested
+module's name has slashes of its own (`a/b/parse`)."
+  (let (slash (string/last-index-of name "/")
+        bare (string/substring name (inc slash) (count name)))
+    (seq/find sites (fn (s) (or (= (first s) name) (= (first s) bare))))))
+
+(defn- sig-insertions (path text)
+  "`[[line-number sig-text] …]` for `path`, one per signature worth declaring, in file
+order. A signature whose definition cannot be located is dropped — and counted by the
+caller, which would rather write nothing than guess a line."
+  (let (sites (sig-defn-sites (reflect/parse-source text)))
+    (seq/keep (reflect/file-signatures path)
+      (fn (entry)
+        (when (not (nil? (suggestion-line entry)))
+          (let (site (sig-site-for sites (get entry :name)))
+            (when site
+              [(second site) (str "(sig " (first site) " " (get entry :sig) ")")])))))))
+
+(defn- sig-splice (lines at text)
+  (into (into (into [] (take lines at)) [text]) (drop lines at)))
+
+(defn- sig-apply-all (lines insertions)
+  "Insert every `[line text]`, LAST FIRST.
+
+Order is the whole correctness argument. Each insertion pushes every later line down
+by one, so applying them top-down writes the second sig one line early, the third two
+early, and so on — which is exactly how the editor's declare-sig action corrupted
+`std/regex.blsp` when several were accepted against one snapshot (the head of the
+following definition ended up spliced onto the tail of the previous one, and the file
+stopped parsing). Applied bottom-up, no edit can move another's target."
+  (fold (reverse (sort insertions (fn (a b) (< (first a) (first b)))))
+    lines
+    (fn (acc entry) (sig-splice acc (first entry) (second entry)))))
+
+(defn- sig-fix-file (path write?)
+  "Add the missing signatures to one file. Returns `[added skipped]`; writes nothing
+and reports `skipped` when the result would not parse, or when a definition could not
+be located."
+  (let (text (file/slurp path)
+        lines (into [] (string/split text "\n"))
+        wanted (count (seq/filter (reflect/file-signatures path)
+                        (fn (e) (not (nil? (suggestion-line e))))))
+        insertions (sig-insertions path text)
+        found (count insertions))
+    (if (= found 0)
+      [0 (- wanted found)]
+      (let (updated (string/join (sig-apply-all lines insertions) "\n")
+            ;; The gate: a rewrite that does not parse is never written. This is the
+            ;; check the editor action had no way to make — it edits a buffer, not a
+            ;; file, and cannot see the result before the client applies it.
+            parses (check-allow :discarded-catch
+                     (try (do (reflect/read-all updated) true) (catch _ false))))
+        (if (not parses)
+          (do
+            (io/puts (str "  " path ": REFUSED — the result would not parse; nothing written"))
+            [0 wanted])
+          (do
+            (when write? (file/spit path updated))
+            (io/puts (str "  "
+                       path
+                       ": "
+                       found
+                       " signature"
+                       (if (= found 1) "" "s")
+                       (if write? " written" " (dry run)")
+                       (if (> (- wanted found) 0)
+                         (str ", " (- wanted found) " skipped — definition not located")
+                         "")))
+            [found (- wanted found)]))))))
+
+(defn fix-sigs (files write?)
+  "Write the checker's inferred `(sig …)` above every function that lacks one, in
+place. With `files` empty, the whole project. Backs `nest check --fix-sigs`.
+
+The bulk, safe counterpart of the editor's declare-sig action. That action is correct
+for ONE signature; accepting several against a single snapshot drifts, because every
+insertion moves the lines below it. This applies them last-first, and re-parses each
+file before writing it, so a file is either correct or untouched.
+
+`nest check --suggest-sigs` prints the same set and changes nothing.
+
+    (project-fix/fix-sigs [] true)   ;~> 0 — sigs written across the project, a summary printed"
+  (let (targets (if (empty? files)
+                  (project/source-files (project/require-root "fix-sigs"))
+                  files)
+        totals (fold targets
+                 [0 0]
+                 (fn (acc path)
+                   (let ([added skipped] (sig-fix-file path write?))
+                     [(+ (first acc) added) (+ (second acc) skipped)]))))
+    (io/puts (str "\nfix-sigs: "
+               (first totals)
+               " signature"
+               (if (= (first totals) 1) "" "s")
+               (if write? " written across " " would be written across ")
+               (count targets)
+               " file"
+               (if (= (count targets) 1) "" "s")
+               (if (> (second totals) 0)
+                 (str "; "
+                   (second totals)
+                   " skipped (definition not located, or the file would not parse)")
+                 "")))
+    0))
+
+(defn suggest-sigs (files)
+  "Print the `(sig …)` declarations the checker would write for every function that
+lacks one, grouped by file. With `files` empty, the whole project. Writes nothing.
+Backs `nest check --suggest-sigs`.
+
+    (project-fix/suggest-sigs [\"src/app.blsp\"])   ;~> the undeclared (sig …) lines printed, grouped by file; nothing written"
+  (let (targets (if (empty? files)
+                  (project/source-files (project/require-root "suggest-sigs"))
+                  files)
+        total (fold targets
+                0
+                (fn (acc path)
+                  (let (lines (seq/filter (map (reflect/file-signatures path) suggestion-line)
+                                (fn (x) (not (nil? x)))))
+                    (if (empty? lines)
+                      acc
+                      (do
+                        (io/puts (str "\n" path))
+                        (for (line lines) (io/puts (str "  " line)))
+                        (+ acc (count lines))))))))
+    ;; "across 0 files" is a true sentence that answers nothing — the same shape
+    ;; `nest doc <module>` had until today, where a command succeeds, produces nothing,
+    ;; and leaves the reader to guess whether that is the answer or a misfire. Say which.
+    (when (empty? targets)
+      (io/puts (str "suggest-sigs: no .blsp files under this project's source paths "
+                 (->string project/*source-paths*)
+                 " — name the files explicitly (`nest check --suggest-sigs a.blsp …`), "
+                 "or run it where the project lists them")))
+    (io/puts (str "\nsuggest-sigs: "
+               total
+               " undeclared signature"
+               (if (= total 1) "" "s")
+               " the checker can already write, across "
+               (count targets)
+               " file"
+               (if (= (count targets) 1) "" "s")))
+    0))

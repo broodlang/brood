@@ -139,7 +139,7 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
           :positional ["name" nil]
           :arity 1
           :run (fn (options) (run-new options))}
-   "update-tooling" {:about "Refresh the AI-assistant tooling `nest new` drops into a project — `docs/brood-for-claude.md` and the `.claude/skills/writing-brood` skill — from THIS binary, and merge the `brood` MCP server into `.mcp.json` and the `nest check-syntax` hook into `.claude/settings.json` (other servers and settings kept; running it twice changes nothing). Run it after upgrading Brood; code, manifest and `CLAUDE.md` are left untouched."
+   "update-tooling" {:about "Refresh the AI-assistant tooling `nest new` drops into a project — `docs/brood-for-claude.md` and the `writing-brood` and `brood-debug` skills — from THIS binary, and merge the `brood` MCP server into `.mcp.json` and the `nest check-syntax` hook into `.claude/settings.json` (other servers and settings kept; running it twice changes nothing). Run it after upgrading Brood; code, manifest and `CLAUDE.md` are left untouched."
                      :flags {}
                      :run (fn (options) (run-update-tooling options))}
    "update-brood" {:about "Update the installed `brood`, `nest` and `brood-lsp` to the latest GitHub release (what `install.sh` installs), checked against its SHA-256 and written into the directory this `nest` runs from. `--check` only reports; `--version TAG` installs that release; `--dir DIR` installs somewhere else."
@@ -286,7 +286,7 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
 (defn subcommands ()
   "The subcommands this module implements, sorted — hidden ones (`complete`) excluded.
 
-    (nest/subcommands)   ;~> (\"add\" \"check\" \"reflect/doc\" … \"ws\")"
+    (nest/subcommands)   ;~> (\"add\" \"check\" \"doc\" … \"ws\")"
   (sort (seq/filter (keys *commands*) (fn (cmd) (not (get (get *commands* cmd) :hidden))))))
 
 (defn- command-spec (cmd)
@@ -733,17 +733,17 @@ Returns the failure count."
         (do
           (project/load-config)
           (require-one 'test)
-          (checker-exit-code (project-check/suggest-sigs files)))
+          (checker-exit-code (project-fix/suggest-sigs files)))
       (get flags "--fix-sigs")
         (do
           (project/load-config)
           (require-one 'test)
-          (checker-exit-code (project-check/fix-sigs files true)))
+          (checker-exit-code (project-fix/fix-sigs files true)))
       (get flags "--fix-renames")
         (do
           (project/load-config)
           (require-one 'test)
-          (checker-exit-code (project-check/fix-renames (not (get flags "--dry-run")))))
+          (checker-exit-code (project-fix/fix-renames (not (get flags "--dry-run")))))
       (and (empty? files)
         (not (require-project "check" "To check one file outside a project: nest check <file>.blsp")))
         2
@@ -1382,7 +1382,7 @@ so a matching local setup needs no flag."
               outcome (try
                         (do
                           (reflect/load file)
-                          (let (module (profile-module file)
+                          (let (module (project/source-module (file/slurp file))
                                 name (or (get flags "--function") "main")
                                 entry (symbol (if (or (nil? module) (includes? name "/"))
                                                 name
@@ -1395,15 +1395,6 @@ so a matching local setup needs no flag."
           (io/puts (profile/report profile {:top top}) :to *err*)
           (io/puts (str "nest profile: " (count (:stacks profile)) " stacks -> " out) :to *err*)
           (if (failure? outcome) (do (io/puts (error-message outcome) :to *err*) 1) 0)))))
-
-(defn- profile-module (file)
-  ;; the module a `.blsp` file declares on its `(defmodule NAME` line, or nil
-  (let (line (seq/find (string/split (file/slurp file) "\n")
-               (fn (l) (string/starts-with? l "(defmodule "))))
-    (when line
-      (first (string/split (first (string/split (string/trim (string/substring line 11 (count line)))
-                                    ")"))
-               " ")))))
 
 (defn- run-attach (options)
   (let (spec (first (get options :positionals))

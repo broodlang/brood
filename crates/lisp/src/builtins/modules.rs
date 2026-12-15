@@ -801,6 +801,8 @@ const CORE_MODULES: &[EmbeddedModule] = &[
 const TOOLCHAIN_MODULES: &[EmbeddedModule] = &[
     // `nest check`'s driver: the file walk, the require closures, the verdict cache.
     embedded_module!("project-check", "std/tool/project-check.blsp"),
+    // `nest check --fix-renames` / `--suggest-sigs` / `--fix-sigs`.
+    embedded_module!("project-fix", "std/tool/project-fix.blsp"),
     // `nest test --cover`'s line and branch reports.
     embedded_module!("coverage", "std/tool/coverage.blsp"),
     // Shell completion for `nest`'s commands and `nest doc` names.
@@ -908,7 +910,7 @@ const DEV_MODULES: &[EmbeddedModule] = &[];
 /// so a freshly-scaffolded project is self-contained without depending on a
 /// Brood install path.
 const EMBEDDED_DOCS: &[(&str, &str)] = &[
-    // The two reference documents ride with the toolchain that hands them out (`nest new`,
+    // The reference documents ride with the toolchain that hands them out (`nest new`,
     // `nest mcp`); a game in a tab has no use for 100 KB of prose.
     #[cfg(feature = "toolchain")]
     (
@@ -927,6 +929,12 @@ const EMBEDDED_DOCS: &[(&str, &str)] = &[
     (
         "writing-brood-skill",
         include_str!("../../../../docs/writing-brood-skill.md"),
+    ),
+    // Its companion: the playbook for a run that crashed, hung or died.
+    #[cfg(feature = "toolchain")]
+    (
+        "brood-debug-skill",
+        include_str!("../../../../docs/brood-debug-skill.md"),
     ),
     // The browser page `editor/web` serves, and the loader of a program running IN the
     // tab: text a running app hands out, so it travels inside the binary like the rest.
