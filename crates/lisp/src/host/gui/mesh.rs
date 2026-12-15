@@ -3191,6 +3191,11 @@ pub struct Scene {
     /// draw's (a floor, a wall, a seat). One woman's limbs press her own skin, never another
     /// woman's drawn in the same scene, whose joints are numbered as hers. One a contact, or none.
     pub contact_owners: Vec<Option<usize>>,
+    /// How far each contact may lay the skin it presses, in metres, whatever that skin's softness
+    /// (`:squash`, ADR-973), where [`MAX_SQUASH`] × softness is less; 0: that alone. Where two limbs
+    /// press each other hard (a thigh on a calf in a deep crouch) a firm muscle gives centimetres.
+    /// One a contact, or none.
+    pub contact_squashes: Vec<f32>,
     /// Its cords (`:cords`, ADR-955): chains solved in the contact pass against the posed skin,
     /// their bones written into a palette before anything reads it.
     pub cords: Vec<Cord>,
@@ -3436,6 +3441,7 @@ pub fn deform_by_contacts(
     depths: &[f32],
     drags: &[[f32; 3]],
     withins: &[[f32; 4]],
+    squashes: &[f32],
     point: [f32; 3],
     normal: [f32; 3],
     softness: f32,
@@ -3470,8 +3476,10 @@ pub fn deform_by_contacts(
         // a firm part (a nipple) sits a little behind the surface, sunk into the softer flesh round it
         let inset = FIRM_INSET * depth * (1.0 - softness / FIRM_SOFTNESS).clamp(0.0, 1.0) * into;
         // at most `MAX_SQUASH` × softness: tissue gives only so far (a lid, bone, barely); pushed
-        // further, the skin passes the surface with the rest of her rather than opening holes
-        let moved = (eased - distance - inset).min(MAX_SQUASH * softness) * weight;
+        // further, the skin passes the surface with the rest of her rather than opening holes; a
+        // contact's own `:squash` (ADR-973) lets it lay firmer skin further
+        let most = (MAX_SQUASH * softness).max(squashes.get(slot).copied().unwrap_or(0.0));
+        let moved = (eased - distance - inset).min(most) * weight;
         // the ring: nothing at the patch's edge, rising to its crest a little way out, falling
         // away; as wide as the press is deep, wider and higher for soft flesh
         let (mut lift, mut slope) = (0.0, 0.0);
@@ -6099,6 +6107,7 @@ fn press_posed(scene: &Scene, posed: &mut [Posed]) {
                 &depths,
                 &scene.contact_drags,
                 &scene.contact_withins,
+                &scene.contact_squashes,
                 vertex.world,
                 vertex.normal,
                 softness,
@@ -6512,6 +6521,7 @@ mod tests {
             contact_onlys: Vec::new(),
             contact_withins: Vec::new(),
             contact_owners: Vec::new(),
+            contact_squashes: Vec::new(),
             cords: Vec::new(),
             draws: vec![draw],
         }
@@ -7735,6 +7745,7 @@ mod tests {
             &depths,
             &[],
             &[],
+            &[],
             [0.0, -0.005, 0.0],
             [0.6, -0.8, 0.0],
             1.0,
@@ -7743,13 +7754,31 @@ mod tests {
         assert!(laid[1].abs() < 2e-4, "{laid:?}");
         assert!(laid_normal[1] < -0.99, "{laid_normal:?}");
         // a firm part (a nipple) sits a little behind the surface, sunk into the softer flesh
-        let (firm, _) =
-            deform_by_contacts(&floor, &depths, &[], &[], [0.0, -0.005, 0.0], down, 0.1, 0);
+        let (firm, _) = deform_by_contacts(
+            &floor,
+            &depths,
+            &[],
+            &[],
+            &[],
+            [0.0, -0.005, 0.0],
+            down,
+            0.1,
+            0,
+        );
         assert!(firm[1] < laid[1] - 0.0005, "{firm:?} against {laid:?}");
         // outside the eased edge, soft: lifted along its own normal (toward the floor, out of the
         // body), at most RING_LIFT × the depth at the crest; and nothing right at the edge
-        let (ring, _) =
-            deform_by_contacts(&floor, &depths, &[], &[], [0.02, 0.012, 0.0], down, 1.0, 0);
+        let (ring, _) = deform_by_contacts(
+            &floor,
+            &depths,
+            &[],
+            &[],
+            &[],
+            [0.02, 0.012, 0.0],
+            down,
+            1.0,
+            0,
+        );
         let lift = 0.012 - ring[1];
         assert!(lift > 0.0 && lift <= RING_LIFT * 0.005 + 1e-6, "{lift}");
         let edge = smooth_outside(1e-5, EDGE_BAND + EDGE_SPREAD * 0.005);
@@ -7758,16 +7787,43 @@ mod tests {
             "the eased edge lifts skin off the surface only a little: {edge}"
         );
         // the same point as bone: no ring
-        let (bone, _) =
-            deform_by_contacts(&floor, &depths, &[], &[], [0.02, 0.0005, 0.0], down, 0.0, 0);
+        let (bone, _) = deform_by_contacts(
+            &floor,
+            &depths,
+            &[],
+            &[],
+            &[],
+            [0.02, 0.0005, 0.0],
+            down,
+            0.0,
+            0,
+        );
         assert_eq!(bone, [0.02, 0.0005, 0.0]);
         // and bone inside the floor: never pressed (a limb that presses is softness 0 too)
-        let (bone_inside, _) =
-            deform_by_contacts(&floor, &depths, &[], &[], [0.0, -0.005, 0.0], down, 0.0, 0);
+        let (bone_inside, _) = deform_by_contacts(
+            &floor,
+            &depths,
+            &[],
+            &[],
+            &[],
+            [0.0, -0.005, 0.0],
+            down,
+            0.0,
+            0,
+        );
         assert_eq!(bone_inside, [0.0, -0.005, 0.0]);
         // far off: untouched
-        let (far, far_normal) =
-            deform_by_contacts(&floor, &depths, &[], &[], [0.0, 0.2, 0.0], down, 1.0, 0);
+        let (far, far_normal) = deform_by_contacts(
+            &floor,
+            &depths,
+            &[],
+            &[],
+            &[],
+            [0.0, 0.2, 0.0],
+            down,
+            1.0,
+            0,
+        );
         assert_eq!((far, far_normal), ([0.0, 0.2, 0.0], down));
         // pushed far past the surface, firm skin gives only so far (MAX_SQUASH × softness) and passes
         // it, rather than being flattened away from what lies under it
@@ -7777,16 +7833,39 @@ mod tests {
             &deep_depths,
             &[],
             &[],
+            &[],
             [0.0, -0.05, 0.0],
             down,
             0.1,
             0,
         );
         assert!(deep[1] < -0.04, "{deep:?}");
+        // a contact's own `:squash` (ADR-973) lays the same firm skin that far, and no further
+        let (squashed, _) = deform_by_contacts(
+            &floor,
+            &deep_depths,
+            &[],
+            &[],
+            &[0.03],
+            [0.0, -0.05, 0.0],
+            down,
+            0.1,
+            0,
+        );
+        assert!((squashed[1] - -0.02).abs() < 1e-6, "{squashed:?}");
         // one part driven 15 cm through the floor (a foot, in a crouch) does not swell the soft skin
         // near it: the ring is sized by what skin can squash, not by that depth
-        let (near, _) =
-            deform_by_contacts(&floor, &[0.15], &[], &[], [0.0, 0.05, 0.0], down, 1.0, 0);
+        let (near, _) = deform_by_contacts(
+            &floor,
+            &[0.15],
+            &[],
+            &[],
+            &[],
+            [0.0, 0.05, 0.0],
+            down,
+            1.0,
+            0,
+        );
         assert!(
             (0.05 - near[1]).abs() < 0.008,
             "the ring stays small: {near:?}"
@@ -7798,14 +7877,24 @@ mod tests {
             &depths,
             &drag,
             &[],
+            &[],
             [0.0, -0.005, 0.0],
             down,
             1.0,
             0,
         );
         assert!((held[0] - 0.003).abs() < 1e-4, "{held:?}");
-        let (free, _) =
-            deform_by_contacts(&floor, &depths, &drag, &[], [0.0, 0.2, 0.0], down, 1.0, 0);
+        let (free, _) = deform_by_contacts(
+            &floor,
+            &depths,
+            &drag,
+            &[],
+            &[],
+            [0.0, 0.2, 0.0],
+            down,
+            1.0,
+            0,
+        );
         assert!(free[0].abs() < 1e-6, "{free:?}");
     }
 
@@ -7900,6 +7989,7 @@ mod tests {
         let (kept, _) = deform_by_contacts(
             &floor,
             &[0.005],
+            &[],
             &[],
             &[],
             [0.0, -0.005, 0.0],
@@ -8084,6 +8174,7 @@ mod tests {
             &[0.005],
             &[],
             &right_only,
+            &[],
             [0.1, -0.005, 0.0],
             down,
             1.0,
@@ -8095,6 +8186,7 @@ mod tests {
             &[0.005],
             &[],
             &right_only,
+            &[],
             [-0.1, -0.005, 0.0],
             down,
             1.0,

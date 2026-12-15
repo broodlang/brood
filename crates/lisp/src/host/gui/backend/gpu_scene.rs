@@ -103,6 +103,7 @@ fn scene() -> Scene {
         contact_onlys: Vec::new(),
         contact_withins: Vec::new(),
         contact_owners: Vec::new(),
+        contact_squashes: Vec::new(),
         cords: Vec::new(),
         draws: vec![Draw {
             loose: None,
@@ -1837,6 +1838,9 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
         }
         scene
     };
+    // ADR-973: the same ball, let lay skin 5 cm (`:squash`) where softness gives 2
+    let mut squashed = pressed.clone();
+    squashed.contact_squashes = vec![0.05];
     let owned_mine = on_palette(&pressed, 0, true);
     let owned_other = on_palette(&pressed, 1, true);
     let plain_other = on_palette(&plain, 1, false);
@@ -1864,6 +1868,7 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
             &owned_mine,
             &owned_other,
             &plain_other,
+            &squashed,
         ] {
             let Ok(mut gpu) = GpuWindow::offscreen(adapter, side, side) else {
                 continue;
@@ -1875,10 +1880,11 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
                 .expect("an offscreen frame is never skipped");
             frames.push(gpu.read_pixels());
         }
-        if frames.len() < 7 {
+        if frames.len() < 8 {
             continue;
         }
         let dent = difference(&frames[0], &frames[1]);
+        let squashed_apart = difference(&frames[7], &frames[0]);
         let unchanged = difference(&frames[1], &frames[2]);
         // the far side of the `:within` unpressed, its near side pressed
         let left_apart = (0..side as usize)
@@ -1892,9 +1898,10 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
         eprintln!(
             "{name}: dent {dent}, unpressed apart {unchanged}; within: far side {left_apart} \
              pixels apart, near side dent {near_dent}; owned: its body's dent {owner_dent}, \
-             another body's apart {other_apart}"
+             another body's apart {other_apart}; squashed further: {squashed_apart}"
         );
         if dent < 500
+            || squashed_apart < 100
             || unchanged > 0
             || left_apart >= 20
             || near_dent <= 100
@@ -1904,7 +1911,7 @@ fn a_ball_pressed_into_soft_skin_dents_it_on_the_gpu() {
             failures.push(format!(
                 "{name}: dent {dent}, unpressed apart {unchanged}; within: far side \
                  {left_apart} pixels apart, near side dent {near_dent}; owned: its body's dent \
-                 {owner_dent}, another body's apart {other_apart}"
+                 {owner_dent}, another body's apart {other_apart}; squashed further: {squashed_apart}"
             ));
         }
     }
