@@ -20,7 +20,7 @@ const RESIDENT_FLOOR: u32 = 1024;
 
 /// How many painted frames in a row ask for less before a texture's finest levels are let go:
 /// about two seconds, so a woman crossing a cut and back costs nothing.
-const HOLD_FRAMES: u32 = 120;
+pub(super) const HOLD_FRAMES: u32 = 120;
 
 /// The most texels written to the device a frame while textures grow, in bytes: a 4096² level's
 /// 64 MB in eight frames.
