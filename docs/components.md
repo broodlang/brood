@@ -217,7 +217,7 @@ before working in any Rust component:
   whether it can be Brood instead (ADR-006). The annotated list is
   [primitives.md](primitives.md).
 
-## Rust kernel — types (advisory; nothing gates on it)
+## Rust kernel — types (advisory in the live image; `nest check` gates CI on it)
 
 ### `types.rs` — the type lattice · ~5,600 LOC
 - **Owns:** `Ty` (a set of `Tag`s; union/intersect/negate; subtyping = inclusion)
@@ -320,8 +320,8 @@ before working in any Rust component:
   and mtime, ADR-380) that `package`'s rooting and `project`'s loader read the module graph
   from, and `project-check` the require graph (ADR-382), so a warm start opens no source
   file to learn which file declares, or requires, which module;
-  `project-check` — the `nest check` driver, its result cache, the whole-project lints
-  and the `--fix-renames` / `--suggest-sigs` aids; `project-run` — `run-tests` (with
+  `project-check` — the `nest check` driver, its result cache, the whole-project lints;
+  `project-fix` — `--fix-renames`, `--suggest-sigs` and `--fix-sigs`, which rewrite source; `project-run` — `run-tests` (with
   `--failed`, `--stale`, coverage), `run` and `check-boot`; `project-release` — bundle
   collection, artifact naming, the release report and `--brood-build-info`. Bare module
   names (ADR-085), so a call is `project-check/check`, `project-run/run-tests`.

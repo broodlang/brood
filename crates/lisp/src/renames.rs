@@ -24,6 +24,18 @@
 
 /// `(old, new, adr)` for every deliberate public rename still worth pointing at.
 pub const RENAMES: &[(&str, &str, &str)] = &[
+    // ADR-972 — what rewrites source from the checker's findings left the checker's driver.
+    (
+        "project-check/fix-renames",
+        "project-fix/fix-renames",
+        "ADR-972",
+    ),
+    ("project-check/fix-sigs", "project-fix/fix-sigs", "ADR-972"),
+    (
+        "project-check/suggest-sigs",
+        "project-fix/suggest-sigs",
+        "ADR-972",
+    ),
     // ADR-630 — the editor toolkit split along its real seams: a module that claims to be pure
     // is pure, and a thin client does not load the loop. Every public name that left its module
     // points at its new home, so bedit's `nest check` names where it went.
@@ -703,12 +715,8 @@ pub const RENAMES: &[(&str, &str, &str)] = &[
         "project-check/file-shadow-warnings",
         "ADR-325",
     ),
-    (
-        "project/fix-renames",
-        "project-check/fix-renames",
-        "ADR-325",
-    ),
-    ("project/fix-sigs", "project-check/fix-sigs", "ADR-325"),
+    ("project/fix-renames", "project-fix/fix-renames", "ADR-972"),
+    ("project/fix-sigs", "project-fix/fix-sigs", "ADR-972"),
     ("project/image-path", "project-image/image-path", "ADR-325"),
     (
         "project/image-prune-foreign-registrations",
@@ -809,8 +817,8 @@ pub const RENAMES: &[(&str, &str, &str)] = &[
     ),
     (
         "project/suggest-sigs",
-        "project-check/suggest-sigs",
-        "ADR-325",
+        "project-fix/suggest-sigs",
+        "ADR-972",
     ),
     (
         "project/write-image",

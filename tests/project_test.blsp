@@ -11,6 +11,7 @@
   (:use-internals project)
   (:use-internals project-image)
   (:use-internals project-check)
+  (:use-internals project-fix)
   (:use-internals project-run)
   (:use-internals project-release)
   (:use-internals scaffold)
@@ -23,6 +24,7 @@
 ;; /tmp forever and nothing fails. Four were missing until 2026-08-05 (KI-30) and had left
 ;; 2784 directories between them; `temp_purge_coverage_test.blsp` now fails if one is
 ;; dropped again.
+(purge-stale-temp "brood-project-reset-")
 (purge-stale-temp "brood-coloc-")
 (purge-stale-temp "brood-dup-")
 (purge-stale-temp "brood-enhancer-")
@@ -1239,7 +1241,32 @@
     (file/spit path text)
     path))
 
-(describe "project-check/fix-sigs"
+(describe "project-fix: locating a signature's definition"
+  (test "a nested module's function is found by what follows the last slash"
+    (assert= ["parse" 4] (project-fix/sig-site-for [["render" 2] ["parse" 4]] "a/b/parse"))
+    (assert= ["parse" 4] (project-fix/sig-site-for [["parse" 4]] "parse"))
+    (assert= nil (project-fix/sig-site-for [["parse" 4]] "a/b/other"))))
+
+(describe "project: settings do not outlive their project"
+  ;; the LSP and `nest mcp` set up a second project in the same image
+  :isolated (test "a manifest that names no :main or paths gets the defaults"
+    (let (dir (temp-dir "brood-project-reset-")
+          first-root (path/join dir "first")
+          second-root (path/join dir "second"))
+      (file/mkdir first-root)
+      (file/mkdir second-root)
+      (file/spit (path/join first-root "project.blsp")
+        "(project :name \"first\" :main app :format-paths [\"lib\"] :doc-paths [\"guide\"])\n")
+      (file/spit (path/join second-root "project.blsp") "(project :name \"second\")\n")
+      (project/setup first-root)
+      (assert= '(app main) project/*main*)
+      (project/setup second-root)
+      (assert= '(main main) project/*main*)
+      (assert= nil project/*format-paths*)
+      (assert= nil project/*doc-paths*)
+      (file/rmdir dir))))
+
+(describe "project-fix/fix-sigs"
   ;; Two definitions, so the second's insertion point is one the first would move.
   (def pt-two-defns
     (string/join ["(defmodule pt-two)"
@@ -1250,7 +1277,7 @@
   :isolated (test "every signature lands directly below its own definition"
     (let (dir (pt-sig-dir)
           path (pt-sig-file dir "two.blsp" pt-two-defns))
-      (project-check/fix-sigs (list path) true)
+      (project-fix/fix-sigs (list path) true)
       (let (lines (into [] (string/split (file/slurp path) "\n")))
         ;; each `(sig x …)` follows the FORM that defines x: the nearest top-level form
         ;; above it is x's own `defn`. BELOW, not above (KI-162) — under
@@ -1276,7 +1303,7 @@
   :isolated (test "the rewritten file still parses — which is the gate before writing"
     (let (dir (pt-sig-dir)
           path (pt-sig-file dir "parses.blsp" pt-two-defns))
-      (project-check/fix-sigs (list path) true)
+      (project-fix/fix-sigs (list path) true)
       ;; read-all raises on a malformed file; the point is that it does not
       (is (> (count (reflect/read-all (file/slurp path))) 0))))
 
@@ -1284,15 +1311,15 @@
     (let (dir (pt-sig-dir)
           path (pt-sig-file dir "dry.blsp" pt-two-defns)
           before (file/slurp path))
-      (project-check/fix-sigs (list path) false)
+      (project-fix/fix-sigs (list path) false)
       (assert= (file/slurp path) before)))
 
   :isolated (test "a file whose signatures are already declared is left alone"
     (let (dir (pt-sig-dir)
           path (pt-sig-file dir "done.blsp" pt-two-defns))
-      (project-check/fix-sigs (list path) true)
+      (project-fix/fix-sigs (list path) true)
       (let (once (file/slurp path))
-        (project-check/fix-sigs (list path) true)
+        (project-fix/fix-sigs (list path) true)
         (assert= (file/slurp path) once))))
 
   ;; A `defn` nested inside a wrapper form is never touched, which is what keeps the
@@ -1308,7 +1335,7 @@
                              "    (try (%string-length s) (catch e 0))))"]
                 "\n")
           path (pt-sig-file dir "wrap.blsp" src))
-      (project-check/fix-sigs (list path) true)
+      (project-fix/fix-sigs (list path) true)
       (assert= (file/slurp path) src)))
 
   ;; The locator reads the CST, not the lines, so a head laid out oddly is located like
@@ -1321,7 +1348,7 @@
                  "odd.blsp"
                  (string/join ["(defmodule pt-odd)" "(defn-" "  odd (s)" "  (%string-length s))"]
                    "\n")))
-      (project-check/fix-sigs (list path) true)
+      (project-fix/fix-sigs (list path) true)
       (let (lines (into [] (string/split (file/slurp path) "\n")))
         (is (string/starts-with? (nth lines 4 "") "(sig odd "))
         (assert= (nth lines 3 "") "  (%string-length s))"))
