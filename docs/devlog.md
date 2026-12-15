@@ -4947,3 +4947,11 @@ missing record; the guard now deletes straight after the int sig. One test of tw
 timed out under the tree-walker (120 s), so it is two: `a_sig_another_module_declares_goes_with_its_declarer`
 (uncached) and `a_deleted_sig_another_module_declared_moves_its_callers_verdict` (cached), ~30 s
 each under the tree-walker, both halves sabotaged red.
+
+### 2026-12-15 — a shut eyelid is not a buckle: the relax leaves a face's keys alone (ADR-822)
+
+womanblend's lashes left the lid in a blink, by up to 1.27 mm. The lid's keys squeeze its skin, and
+the squeezed-skin relax (ADR-822) could not tell that from skinning's buckle and opened the lid
+about a fifth. The relax's mask now reads the bones' squeeze alone on skin held to its bones' motion
+(`:mush-joints` 0); bodies keep the relax they had. Found late because a probe set
+`BROOD_GUI_CONTACT_SKIP`, removed on 2026-12-13, and an unknown flag is ignored without a word.
