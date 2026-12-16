@@ -20,7 +20,13 @@
 //!     is stamped with `(system/build-id)`, so a rebuild drops it),
 //!   - an unbound name → "U" (so it invalidates the day something defines it),
 //!   - a known-ns prefix → whether it is currently known,
-//!   - a `:use`d module → its current export SET.
+//!   - a `:use`d module → its current export SET,
+//!   - a name's privacy, and the deprecation or beta note a `(meta …)` gives it → part of its
+//!     fact as a global,
+//!   - a type name → the alias it resolved to, under that alias's store key; one that resolved
+//!     by search, or to nothing → every alias that could have answered ([`obs_type_search`]),
+//!   - the file's own names → the signatures OTHER modules declare over them
+//!     ([`foreign_sigs_fact`]).
 //! The def-site-mtime assumption (every mutable user global has a def-site) is
 //! verified by the differential battery, not by trust.
 
@@ -114,6 +120,51 @@ pub(super) fn obs_registry(heap: &Heap, name: &str) -> Option<Value> {
     heap.env_get(heap.global(), sym)
 }
 
+/// Record + read what a `(meta …)` form said of a name (`:deprecated`, `:beta`).
+pub(super) fn obs_name_meta(heap: &Heap, sym: Symbol) -> Option<crate::core::heap::NameMeta> {
+    heap.rec_check_dep_sym(sym);
+    heap.name_meta(sym)
+}
+
+/// Record + read whether a global is module-private.
+pub(super) fn obs_is_private(heap: &Heap, sym: Symbol) -> bool {
+    heap.rec_check_dep_sym(sym);
+    heap.is_private(sym)
+}
+
+/// What marks a dep-key that is a question about the type names, not a global:
+/// `%types-named:NAME`, whose fact is [`types_named_fact`].
+const TYPES_NAMED: &str = "%types-named:";
+
+/// What marks the dep-key for the signatures other modules declare over a module's names:
+/// `%sigs-over:MODULE`, whose fact is [`foreign_sigs_fact`].
+const SIGS_OVER: &str = "%sigs-over:";
+
+/// The dep-key of a verdict no later check may keep once anything was edited: its fact is a new
+/// one every time it is read.
+const NEVER_KEPT: &str = "%never-kept";
+
+/// Record that this file's verdict rests on what no dep-key names. A form that does not compile
+/// was stopped by whatever its expansion read or ran, and that is not observed: kept, the verdict
+/// outlived the repair (KI-425).
+pub(super) fn obs_unrecorded(heap: &Heap) {
+    heap.rec_check_dep_sym(value::intern(NEVER_KEPT));
+}
+
+/// Record that a type name resolved to the alias `qualified`.
+pub(super) fn obs_type_alias(heap: &Heap, qualified: &str) {
+    heap.rec_check_dep_sym(crate::builtins::modules::type_alias_key(value::intern(
+        qualified,
+    )));
+}
+
+/// Record that the type name `name` was looked for among every alias in scope, found or not:
+/// which module declares a type of that name decides the answer.
+pub(super) fn obs_type_search(heap: &Heap, name: &str) {
+    let bare = name.rsplit('/').next().unwrap_or(name);
+    heap.rec_check_dep_sym(value::intern(&format!("{TYPES_NAMED}{bare}")));
+}
+
 // ── dep-keys value + fingerprint ──────────────────────────────────────────────
 
 /// What an entry of the dep-keys text names, as the first character of its line.
@@ -145,6 +196,20 @@ pub(super) fn take_dep_keys(heap: &mut Heap) -> Value {
         .filter(|&&s| !(dep.own.contains(&s) && heap.declared_sig_value(s).is_none()))
         .map(|&s| value::symbol_name(s).to_string())
         .collect();
+    // What a dropped own name can still owe another file: a signature declared over it there,
+    // now or later. One key a module, not one a name.
+    let mut own_modules: Vec<&str> = dep
+        .own
+        .iter()
+        .filter_map(|&sym| module_of(value::symbol_name_ref(sym)))
+        .collect();
+    own_modules.sort_unstable();
+    own_modules.dedup();
+    syms.extend(
+        own_modules
+            .iter()
+            .map(|module| format!("{SIGS_OVER}{module}")),
+    );
     syms.sort_unstable();
     let mut known_namespaces: Vec<String> = dep.known_ns.into_iter().collect();
     known_namespaces.sort_unstable();
@@ -218,6 +283,16 @@ fn mtime_stamp(path: &str) -> String {
 /// "U" (unbound), plus its declared-sig value hash (which can change independently, in
 /// another file).
 fn fact_of_sym(heap: &Heap, sym: Symbol) -> String {
+    let name = value::symbol_name_ref(sym);
+    if name == NEVER_KEPT {
+        return format!("{:?}", std::time::SystemTime::now());
+    }
+    if let Some(bare) = name.strip_prefix(TYPES_NAMED) {
+        return types_named_fact(heap, bare);
+    }
+    if let Some(module) = name.strip_prefix(SIGS_OVER) {
+        return foreign_sigs_fact(heap, module);
+    }
     // The site is recorded under the name `def` bound, which inside a project is the ROOTED
     // one (ADR-560): a script's `helper/reads` is defined as the project's rooted name, so a
     // lookup by the name the code writes found no site. And a definition with no site at all
@@ -254,6 +329,19 @@ fn fact_of_sym(heap: &Heap, sym: Symbol) -> String {
         Some(fact) => format!("{base}|R{:016x}", fnv1a(&fact)),
         None => base,
     };
+    let base = if heap.is_private(sym) {
+        format!("{base}|P")
+    } else {
+        base
+    };
+    let base = match heap.name_meta(sym) {
+        Some(meta) if meta.deprecated.is_some() || meta.beta.is_some() => {
+            let instead = meta.use_instead.map(value::symbol_name);
+            let note = format!("{:?} {instead:?} {:?}", meta.deprecated, meta.beta);
+            format!("{base}|T{:016x}", fnv1a(&note))
+        }
+        _ => base,
+    };
     // The sig's PRINTED form, not `hash_value`: that hashes symbols by interned id, which
     // depends on interning order and so differs from process to process — `nest check`
     // and `nest run` must agree on a declared function's fact.
@@ -264,6 +352,47 @@ fn fact_of_sym(heap: &Heap, sym: Symbol) -> String {
         ),
         None => base,
     }
+}
+
+/// Every alias a search for the type name `bare` could meet, with what it denotes. A standard
+/// module's are left out, as [`registry_fact`] leaves its entries out: they are the build's, and
+/// which are loaded differs between the stamp and the test.
+fn types_named_fact(heap: &Heap, bare: &str) -> String {
+    use crate::builtins::modules::{TYPE_ALIAS_KEY_PREFIX, type_alias_name};
+    let mut found: Vec<String> = heap
+        .declared_sigs_everywhere()
+        .into_iter()
+        .filter(|(key, _)| value::symbol_name_ref(*key).starts_with(TYPE_ALIAS_KEY_PREFIX))
+        .filter_map(|(key, form)| {
+            let name = value::symbol_name(type_alias_name(key));
+            let module = module_of(&name);
+            let last = name.rsplit('/').next().unwrap_or(&name);
+            (last == bare && !is_std_namespace(module))
+                .then(|| format!("{name}={}", crate::syntax::printer::print(heap, form)))
+        })
+        .collect();
+    found.sort_unstable();
+    found.join(";")
+}
+
+/// Every signature a module other than `module` declares over one of its names.
+fn foreign_sigs_fact(heap: &Heap, module: &str) -> String {
+    let mut found: Vec<String> = heap
+        .sig_declarers_snapshot()
+        .into_iter()
+        .filter(|(key, _)| module_of(value::symbol_name_ref(*key)) == Some(module))
+        .filter_map(|(key, declarer)| {
+            let form = heap.declared_sig_value(key)?;
+            Some(format!(
+                "{}@{}={}",
+                value::symbol_name_ref(key),
+                value::symbol_name_ref(declarer),
+                crate::syntax::printer::print(heap, form)
+            ))
+        })
+        .collect();
+    found.sort_unstable();
+    found.join(";")
 }
 
 // ── a definition's content digest (ADR-485) ──────────────────────────────────
@@ -647,6 +776,8 @@ pub(super) struct Moved {
     modules: std::collections::HashSet<String>,
     names: std::collections::HashSet<String>,
     prefixes: std::collections::HashSet<String>,
+    /// The last segment of each type alias written or taken back.
+    types: std::collections::HashSet<String>,
 }
 
 impl Moved {
@@ -674,16 +805,32 @@ impl Moved {
                 prefixes.insert(format!("{module}/"));
             }
         }
+        let types = names
+            .iter()
+            .filter_map(|name| name.strip_prefix(crate::builtins::modules::TYPE_ALIAS_KEY_PREFIX))
+            .map(|name| name.rsplit('/').next().unwrap_or(name).to_string())
+            .collect();
         Moved {
             modules,
             names,
             prefixes,
+            types,
         }
     }
 
     /// Whether `name`'s fact may have moved: it, or its module, or the module of the name
     /// it resolves to, is moved.
     fn name_moved(&self, heap: &Heap, name: &str) -> bool {
+        if name == NEVER_KEPT {
+            return true;
+        }
+        // A `deftype` and the forgetting of one are both recorded writes, under the alias's key.
+        if let Some(bare) = name.strip_prefix(TYPES_NAMED) {
+            return self.types.contains(bare);
+        }
+        if let Some(module) = name.strip_prefix(SIGS_OVER) {
+            return self.prefixes.contains(&format!("{module}/"));
+        }
         if self.names.contains(name) || module_of(name).is_some_and(|m| self.modules.contains(m)) {
             return true;
         }
@@ -731,8 +878,12 @@ impl Moved {
     }
 }
 
-/// The module part of a qualified name: `a/b` for `a/b/c`, `None` for a bare name.
+/// The module part of a qualified name: `a/b` for `a/b/c`, `None` for a bare name. A type's
+/// store key (`%type:a/b/c`) is its module's as the name is.
 fn module_of(name: &str) -> Option<&str> {
+    let name = name
+        .strip_prefix(crate::builtins::modules::TYPE_ALIAS_KEY_PREFIX)
+        .unwrap_or(name);
     name.rfind('/')
         .filter(|&slash| slash > 0)
         .map(|slash| &name[..slash])
@@ -752,7 +903,11 @@ pub(super) fn observed_modules(heap: &Heap, batch: &[Value]) -> Vec<String> {
         for (kind, name) in observations(observed) {
             match kind {
                 K_SYMS => {
-                    if seen_names.contains(name.as_ref()) {
+                    if seen_names.contains(name.as_ref())
+                        || name.starts_with(TYPES_NAMED)
+                        || name.starts_with(SIGS_OVER)
+                        || name == NEVER_KEPT
+                    {
                         continue;
                     }
                     if let Some(module) = module_of(&name) {

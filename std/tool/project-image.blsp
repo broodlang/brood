@@ -620,24 +620,28 @@ the record the next partial rebuild reads.
       ;; Written beside and renamed over, as the image is: concurrent runs of one project
       ;; each write this, and a reader must never see half a record.
       (file/spit-atomic (modules-record-path root)
-        (pr-str
-          {:fingerprint fp
-           :global (image-global-key)
-           :files (fold (sorted-source-files root)
-                    {}
-                    (fn (m f) (%map-assoc m f (stamp-of f))))
-           :owners (project-module-owners regs reloaded previous)
-           ;; the registries the root section carries — see `project-redeclare-registries!`
-           :registries (seq/filter (%registry-names)
-                         (fn (n) (not (includes? *registry-exclusions* n))))
-           :pinned (project-pinned-modules reloaded previous)
-           ;; what each module's load read, and what each module offers a module naming it
-           ;; (ADR-964) — the two the next partial rebuild decides by
-           :reads (project-module-reads reloaded previous)
-           :interfaces (project-module-interfaces reloaded previous)
-           ;; the signatures each module declared for another module's names (KI-424)
-           :foreign-sigs (project-module-foreign-sigs reloaded previous)}))
+        (pr-str (assoc (project-modules-record regs reloaded previous)
+                  :fingerprint fp
+                  :global (image-global-key)
+                  :files (source-stamps root))))
       (catch _ nil))))
+
+(defn- source-stamps (root)
+  (fold (sorted-source-files root) {} (fn (m f) (%map-assoc m f (stamp-of f)))))
+
+;; What the next edit's reload decides by, for the modules as this process holds them:
+;; `reloaded` came from source, the rest as `previous` describes them.
+(defn- project-modules-record (regs reloaded previous)
+  {:owners (project-module-owners regs reloaded previous)
+   ;; the registries the root section carries — see `project-redeclare-registries!`
+   :registries (seq/filter (%registry-names) (fn (n) (not (includes? *registry-exclusions* n))))
+   :pinned (project-pinned-modules reloaded previous)
+   ;; what each module's load read, and what each module offers a module naming it
+   ;; (ADR-964) — the two the next partial rebuild decides by
+   :reads (project-module-reads reloaded previous)
+   :interfaces (project-module-interfaces reloaded previous)
+   ;; the signatures each module declared for another module's names (KI-424)
+   :foreign-sigs (project-module-foreign-sigs reloaded previous)})
 
 (defn- read-modules-record (root)
   ;; check-allow :discarded-catch — an absent or unreadable record is "rebuild whole"
@@ -806,6 +810,24 @@ the record the next partial rebuild reads.
   (let (unrecorded (seq/reject (keys own) (fn (m) (contains? reads m))))
     (project-invert-deps (merge reads (project-named-modules root own unrecorded)) own)))
 
+;; `value-deps` with the modules a signature ties (KI-425): `foreign-sigs` maps a module to the
+;; names of other modules it declared signatures for. One name has one signature, the last
+;; declared, so each of the two reloads with the other: without the declarer, the owner's own
+;; declaration is what was overwritten; without the owner, the declarer's is what its load
+;; replaced.
+(defn- project-with-sig-ties (value-deps foreign-sigs own)
+  (fold (%map-pairs (or foreign-sigs {}))
+    value-deps
+    (fn (acc [declarer names])
+      (fold (project-sig-owners-of names)
+        acc
+        (fn (deps owner)
+          (if (and (contains? own owner) (contains? own declarer))
+            (%map-assoc (%map-assoc deps owner (cons declarer (%map-get deps owner nil)))
+              declarer
+              (cons owner (%map-get deps declarer nil)))
+            deps))))))
+
 ;; Everything reachable from `seeds` over `dependents`.
 (defn- project-reverse-closure (seeds dependents)
   (let (step (fn (seen frontier)
@@ -939,7 +961,11 @@ the record the next partial rebuild reads.
                   (get rec :fingerprint)
                   (fn (sections)
                     (when check? (table/put chosen :registries (%check-registry-facts)))
-                    (let (value-deps (project-value-dependents root own (get rec :reads))
+                    (let (value-deps (project-with-sig-ties (project-value-dependents root
+                                                              own
+                                                              (get rec :reads))
+                                       (get rec :foreign-sigs)
+                                       own)
                           invalid (project-reverse-closure (append edited pinned) value-deps)
                           impls (stdimage/%std-impls-by-module)
                           members (project-list-members-by-module))
@@ -1053,18 +1079,34 @@ the record the next partial rebuild reads.
         members (project-list-members-by-module)
         live (project-module-owners (stdimage/registrations-by-module) nil nil)
         recorded (or (get rec :owners) {})
-        globals (reflect/global-names))
+        reloading (into #{} wave))
+    ;; one pass over the project's names, not one a module
+    (doseq (g (reflect/global-names))
+      (when (contains? reloading (project-image-section-of g)) (reflect/undef g)))
     (doseq (m wave)
       (project-forget-module! m
         {m (append (or (get recorded m) nil) (or (get live m) nil))}
         impls
         members)
-      (doseq (g globals)
-        (when (= (project-image-section-of g) m) (reflect/undef g)))
       (%registry-update! '*features* :dissoc [m] nil))
+    (%forget-declarations! (into [] wave))
     (%set-image-source! *image-path* (fold wave *image-sections* (fn (secs m) (dissoc secs m))))
     (table/put chosen :kept (fold wave (table/get chosen :kept) (fn (secs m) (dissoc secs m))))
-    (project/load-modules (map (sort (seq wave)) (fn (m) [(get own m) m])))))
+    ;; A module another declares signatures for goes first: the last declaration of a name is
+    ;; the one in force, and a build reaches the declarer, which names that module, after it.
+    (let (owners (project-sig-owners (get rec :foreign-sigs))
+          modules (sort (seq wave))
+          owner? (fn (m) (includes? owners m))
+          entries (fn (some) (map some (fn (m) [(get own m) m]))))
+      (project/load-modules (entries (seq/filter modules owner?)))
+      (project/load-modules (entries (seq/reject modules owner?))))))
+
+;; The modules some other module declared a signature for, from a record's `:foreign-sigs`.
+(defn- project-sig-owners (foreign-sigs)
+  (seq/distinct (mapcat (vals (or foreign-sigs {})) project-sig-owners-of)))
+
+(defn- project-sig-owners-of (names)
+  (seq/distinct (seq/keep names (fn (name) (project-image-section-of (symbol name))))))
 
 (defn materialize-all ()
   "Materialise every module the installed image holds — for tools that genuinely need the
@@ -1222,6 +1264,99 @@ materialised.
 
     (project-image/check-load-state)   ;~> {:base \"…\" :gen \"…\" :modules (\"app/geom\") :names (\"app/geom/k\")}"
   (table/get check-load :state))
+
+;; ── An edit applied to a loaded project (ADR-980) ─────────────────────────────
+;; `nest check --watch` keeps the project loaded and applies each save to it. It reloads what
+;; a fresh process would have reloaded from the same image — the edited modules closed over
+;; value edges, then interface waves — with each module's registrations and globals taken out
+;; first, so what the edit removed is gone. What that cannot express is refused (nil), and the
+;; caller starts a fresh process. The image on disk is not written: it stays the one the next
+;; command reads, which applies the same edits itself.
+
+(defn outside-files ()
+  "The files beyond the project's own sources that its image was built from: its dependencies'
+modules and the files its modules included. A change to one is not an edit
+[[reload-edited]] can apply.
+
+    (project-image/outside-files)   ;~> (\"/path/to/proj/_deps/util/src/util.blsp\" …)"
+  (append (project-dep-module-files) (project-included-files)))
+
+(defn edit-state (root)
+  "What [[reload-edited]] needs to know of the project at `root`, whose every module this
+process has just loaded: the record its current image was written with. nil when there is none
+to go by (a project that cannot be imaged, or files that moved since).
+
+    (project-image/edit-state \"/path/to/proj\")   ;~> {:files {…} :reads {…} :interfaces {…} …}"
+  (let (rec (read-modules-record root))
+    (when (and rec
+            (map? (get rec :reads))
+            (map? (get rec :interfaces))
+            (= (get rec :fingerprint) (project-image-fingerprint root)))
+      (assoc rec :registry-facts (%check-registry-facts)))))
+
+;; The module keys `file` declares now, rooted as `*module-files*` keys them.
+(defn- project-declared-modules (root file)
+  (map (or (module-index/modules-of root file) nil) (fn (m) (->string (%root-module-name m)))))
+
+(defn reload-edited (root state)
+  "Bring this process, which holds the project as `state` ([[edit-state]]) describes it, up to
+the source files as they are now. Returns `{:state new-state :modules reloaded :names moved}`:
+the modules loaded again, and the names written, or whose registry or declared signature may
+have moved, as [[check-load-state]] reports them. nil when the change is not one a reload can
+apply — a source file added, deleted or declaring different modules, a changed dependency or
+included file — and then nothing was touched. Raises when a module does not load, which leaves
+the process holding part of the edit.
+
+    (project-image/reload-edited \"/path/to/proj\" state)   ;~> {:state {…} :modules (\"app/geom\") :names (…)}"
+  (let (own (project-own-module-files)
+        was (get state :files)
+        now (source-stamps root)
+        changed (seq/filter (keys now) (fn (f) (not (= (get now f) (get was f)))))
+        declared (fold changed {} (fn (m f) (%map-assoc m f (project-declared-modules root f))))
+        recorded (fn (f) (seq/filter (keys own) (fn (m) (= (get own m) f)))))
+    (cond
+      (not (= (sort (keys now)) (sort (keys was)))) nil
+      (not (= (get state :global) (image-global-key))) nil
+      (any? changed
+        (fn (f)
+          (or (empty? (get declared f)) (not (= (sort (get declared f)) (sort (recorded f)))))))
+        nil
+      (empty? changed) {:state state :modules nil :names nil}
+      else
+        (let (edited (mapcat changed (fn (f) (get declared f)))
+              pinned (seq/filter (or (get state :pinned) nil) (fn (m) (contains? own m)))
+              value-deps (project-with-sig-ties (project-value-dependents root
+                                                  own
+                                                  (get state :reads))
+                           (get state :foreign-sigs)
+                           own)
+              invalid (project-reverse-closure (append edited pinned) value-deps)
+              chosen (table/new))
+          (table/put chosen :value-deps value-deps)
+          (table/put chosen :kept {})
+          (%global-writes-watch! true)
+          (let (reloaded (try
+                           (with-load-reads (fn ()
+                                              (project-reload-modules! own state invalid chosen)
+                                              (project-interface-waves root
+                                                own state invalid invalid chosen)))
+                           (catch e
+                             (do (%global-writes-watch! false) (throw e))))
+                written (%global-writes)
+                _ (%global-writes-watch! false)
+                facts (%check-registry-facts)
+                facts-before (get state :registry-facts))
+            {:state (assoc (project-modules-record (stdimage/registrations-by-module)
+                             reloaded state)
+                      :global (get state :global)
+                      :files now
+                      :registry-facts facts)
+             :modules (sort (seq reloaded))
+             :names (append written
+                      (append (seq/filter (seq/distinct (append (keys facts) (keys facts-before)))
+                                (fn (name) (not (= (get facts name) (get facts-before name)))))
+                        (mapcat (seq reloaded)
+                          (fn (m) (map (or (get (or (get state :foreign-sigs) {}) m) nil) ->string)))))})))))
 
 ;; Run `thunk` — a build's loads — with each module load recording what it reads of the
 ;; project's other modules (ADR-964), under the root a named project's modules share (ADR-070).

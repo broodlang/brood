@@ -510,7 +510,7 @@ pub(super) fn setup_check_imports(heap: &mut Heap, header: Value) -> ImportScope
                         for bare in names {
                             let bare_name = value::symbol_name(bare);
                             let qual = value::intern(&format!("{}/{}", mod_name, bare_name));
-                            if heap.is_private(qual) && !granted {
+                            if deps::obs_is_private(heap, qual) && !granted {
                                 continue;
                             }
                             let defined = exports.contains(&bare)

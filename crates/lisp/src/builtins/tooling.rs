@@ -591,6 +591,7 @@ const WORLD_EFFECTS: &[&str] = &[
     "file/rmdir",
     "os/cmd",
     "os/run-process",
+    "os/exec",
     "os/spawn",
     "os/spawn-pty",
     "os/write",

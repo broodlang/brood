@@ -988,14 +988,14 @@ writes ([[%bundle-image-stamp]]), so an image built for another release is never
   ;; one-shot `%load-edge-skipped?` at its entry, so the flag cannot leak to a later call.
   (let (ns (reflect/current-ns)
         parent (if ns (->string ns) *require-parent*))
-    (when (and parent
-            (not skipped)
-            (not (= parent key))
-            (not (includes? (or (get *require-edges* parent) nil) key)))
-      (%swap-registry! *require-edges*
-        (fn (m)
-          (let (cur (or (get m parent) nil))
-            (if (includes? cur key) m (assoc m parent (cons key cur)))))))))
+    (when (and parent (not skipped)) (%require-record-edge-of! parent key))))
+
+(defn- %require-record-edge-of! (parent key)
+  (when (not (or (= parent key) (includes? (or (get *require-edges* parent) nil) key)))
+    (%swap-registry! *require-edges*
+      (fn (m)
+        (let (cur (or (get m parent) nil))
+          (if (includes? cur key) m (assoc m parent (cons key cur))))))))
 
 ;; The short module name of a rooted bundle key: `store/repo` -> `repo`, `sp/wire/bytes` ->
 ;; `wire/bytes` (everything after the FIRST `/`, i.e. the package prefix).
@@ -1054,10 +1054,13 @@ writes ([[%bundle-image-stamp]]), so an image built for another release is never
 ;; WAIT (another process holds the load: `%require-await`'s `receive`), and a wait under a
 ;; native frame cannot park, so it blocks its OS worker. `fold`'s span walks a vector in a
 ;; native loop; this walk leaves no native frame under the callback.
-(defn- %require-each (modules)
+;; Each is an edge of `parent`, said here rather than read from the ambient namespace: a load
+;; nested in another module's still has THAT module as its namespace (KI-425).
+(defn- %require-each (parent modules)
   (when (not (empty? modules))
-    (require-one (first modules))
-    (%require-each (rest modules))))
+    (%require-record-edge-of! parent (->string (first modules)))
+    (%require-one (first modules) true nil)
+    (%require-each parent (rest modules))))
 
 (defn- %header-requires (src)
   "The modules `src`'s `(defmodule …)` header requires when it loads — each `(:use m …)`,
@@ -1092,7 +1095,10 @@ not a header, or does not read: the load itself reports a malformed one."
 ;; Best-effort: a dependency that fails to load is left for the header to require again,
 ;; so its error is reported where the module asked for it — and the header raises the error
 ;; the pass recorded (`*require-failed*`) rather than loading that dependency a second time.
-;; `load` is the module's own source load.
+;; `load` is the module's own source load. No edge is recorded here: the header's own require
+;; records it, with the module as its namespace. Recorded here it was filed under whatever
+;; module this load is nested in, whose image then replayed another module's header as its own
+;; — a false cycle in a partial reload (KI-425).
 (defn- %with-header-deps (src load)
   (let (failed (%require-each-quietly (reverse (%header-requires src)) *require-failed*))
     (if (= failed *require-failed*)
@@ -1113,7 +1119,7 @@ not a header, or does not read: the load itself reports a malformed one."
 (defn- %require-each-quietly (modules failed)
   (if (empty? modules)
     failed
-    (let (e (try (do (require-one (first modules)) nil) (catch e e)))
+    (let (e (try (do (%require-one (first modules) true nil) nil) (catch e e)))
       (cond
         (not e) (%require-each-quietly (rest modules) failed)
         (includes? (error-message e) *require-cycle*) (throw e)
@@ -1175,7 +1181,7 @@ not a header, or does not read: the load itself reports a malformed one."
           ;; still terminates: `require-one` returns immediately for this process's own
           ;; in-flight load (the `*features-loading*` marker is already set by the caller).
           (%std-image-tables!)
-          (%require-each (or (%std-edges-for key) nil))
+          (%require-each (->string key) (or (%std-edges-for key) nil))
           ;; Registrations next. Declarations before impls: `%impl-rank` reads
           ;; `*ability-owner*` to decide an impl's precedence tier, so replaying impls against
           ;; an undeclared ability would tier every one of them as "other". Neither needs the
@@ -1531,6 +1537,9 @@ of this process's never asks for this one."
 
 (defn- %require-await (key)
   "Block until the process that claimed `key`'s load has finished it. Returns `key`."
+  ;; A retry from here on is `%require-one` told to record no edge: the require that came to
+  ;; wait has recorded its own, or was inferred and has none. `require-one` filed the inferred
+  ;; kind as an edge whenever two workers met on a module (KI-425).
   (let (me (self)
         rref (ref))
     ;; Register FIRST, then look at the world — see the ordering note above.
@@ -1545,11 +1554,11 @@ of this process's never asks for this one."
         (%registry-member? '*features* key) (do (%require-unwatch! key me rref mref) key)
         ;; The claim is VACANT and `key` is still unprovided: the claimant's load threw, and
         ;; it released its waiters before we joined the queue — so no notification is coming.
-        ;; Retry through `require-one`, not `%require-force`: that re-runs the claim CAS, so
+        ;; Retry through `%require-one`, not `%require-force`: that re-runs the claim CAS, so
         ;; two waiters arriving here together still produce exactly one loader; going
         ;; straight to `%require-force` would be a DOUBLE LOAD.
         (not (%registry-member? '*features-loading* key))
-          (do (%require-unwatch! key me rref mref) (require-one key))
+          (do (%require-unwatch! key me rref mref) (%require-one key true nil))
         else
           (%require-await-loop key
             me rref mref loader *require-cycle-checks*)))))
@@ -1574,7 +1583,7 @@ of this process's never asks for this one."
         (cond
           (%registry-member? '*features* k) k
           (and failure (not (includes? (error-message failure) *require-cycle*))) (throw failure)
-          else (require-one k))))
+          else (%require-one k true nil))))
     ;; The claimant died mid-load: nobody will provide, and its marker is still there
     ;; — nothing clears `*features-loading*` on process death. CLEAR IT FIRST, then
     ;; retry. Retrying without clearing is not a slow retry, it is a hot infinite
@@ -1586,7 +1595,7 @@ of this process's never asks for this one."
       (do
         (%require-unwatch! key me rref nil)
         (%require-release-dead-claim! key loader)
-        (require-one key)))
+        (%require-one key true nil)))
     (after *require-cycle-check-ms*
       (let (holder (when (nil? mref) (get *features-loading* key)))
         (cond

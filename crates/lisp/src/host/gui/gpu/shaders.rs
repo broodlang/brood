@@ -1145,7 +1145,7 @@ struct ShadowView {
     info: vec4<f32>,            // texel size (at 1 m for a perspective view), resolution, near, far
     map: vec4<f32>,             // where its map is kept (ADR-800): its array's side, the array (0 or 1), its layer; 1 for a perspective view (ADR-827)
     hair: vec4<f32>,            // where its hair can be in its opacity maps, in their texels: left, top, right, bottom (ADR-827; left past right: none)
-    fitted: vec4<f32>,          // its opacity maps' part of the view (ADR-980): how many times finer than the whole of it, then the shift, in clip units
+    fitted: vec4<f32>,          // its opacity maps' part of the view (ADR-983): how many times finer than the whole of it, then the shift, in clip units
 };
 struct SceneU {
     view_proj: mat4x4<f32>,
@@ -1996,7 +1996,7 @@ fn boxes_light(light: Light, world: vec3<f32>, found: HairSkyPlace) -> bool {
         && light.direction.w > BODY_CONE_WIDEST * length(light.position.xyz - world);
 }
 
-// ADR-980: the rays a large light's shadow on her is taken by, across and down the light, and the
+// ADR-983: the rays a large light's shadow on her is taken by, across and down the light, and the
 // distances (metres) between whose ends each ray's steps stand
 const PANEL_ACROSS: u32 = 4u;
 const PANEL_DOWN: u32 = 3u;
@@ -2004,7 +2004,7 @@ const PANEL_STEPS: u32 = 9u;
 const PANEL_ENDS: array<f32, 10> = array<f32, 10>(0.0, 0.02, 0.045, 0.08, 0.125, 0.19, 0.29, 0.42, 0.62, 0.9);
 
 // the share of a large `light` (the scene's `slot`th) her own body and hair, and what is beyond her,
-// leave to a point of a surface whose normal is `normal` at `found` in her box (ADR-974, ADR-980):
+// leave to a point of a surface whose normal is `normal` at `found` in her box (ADR-974, ADR-983):
 // the mean over rays to points spread over the light's own shape, each by the cosine it arrives at
 // and each walked once past both: her body from the box's solid, her hair from the light's
 // opacity maps, where the ray's step projects into them, the hair between the step's two ends
@@ -4218,7 +4218,7 @@ fn project_raw(view: ShadowView, point: vec3<f32>) -> Projected {
     return Projected(unit * view.info.y, clip.z / clip.w, true);
 }
 
-// ADR-980: where `at` (in a view's own texels) lies in its hair's opacity maps, in theirs: the
+// ADR-983: where `at` (in a view's own texels) lies in its hair's opacity maps, in theirs: the
 // maps are drawn over the part of the view that holds her hair alone (`scenes::hair_fit`)
 fn hair_map_place(view: ShadowView, at: vec2<f32>) -> vec2<f32> {
     let unit = at / max(view.info.y, 1.0);

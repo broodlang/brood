@@ -2296,7 +2296,7 @@ fn a_wide_lights_contact_shadow_is_marched_over_its_disc() {
 
 #[test]
 fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
-    // ADR-980: what is hers by rays over the light's own shape, each walked once past her body and
+    // ADR-983: what is hers by rays over the light's own shape, each walked once past her body and
     // her hair together; what is beyond her by the map from where the light's way leaves her box
     assert!(MESH_SRC.contains("return beyond * seen / whole;"));
     assert!(MESH_SRC.contains("through = through * pow(1.0 - body, long / block);"));

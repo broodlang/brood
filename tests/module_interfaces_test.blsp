@@ -1,0 +1,30 @@
+;;; What a module's interface digest covers (ADR-964): a partial reload loads again every module
+;;; that names one whose digest moved, so a part left out is an edit its dependents never see.
+;;; Types were left out: they are filed under a key of their own, not their module's (KI-425).
+
+(defmodule module-interfaces-test (:use test))
+
+(purge-stale-temp "interfaces-")
+(def- *dir* (temp-dir "interfaces-"))
+(file/mkdir *dir*)
+
+(defn- digest-of (module text)
+  (let (path (path/join *dir* (str module ".blsp")))
+    (file/spit path (str "(defmodule " module ")\n" text))
+    (reflect/load path)
+    (get (%module-interfaces (list module)) module)))
+
+(describe "%module-interfaces"
+  (test "moves with a type, a signature, a privacy or a name, and not with a body"
+    (let (module (str "interfaces-" (os/now-ns))
+          first-digest (digest-of module "(deftype width int)\n(defn size (text) 1)\n")
+          same (digest-of module "(deftype width int)\n(defn size (text) 2)\n")
+          type-moved (digest-of module "(deftype width string)\n(defn size (text) 2)\n")
+          sig-added (digest-of module
+                      "(deftype width string)\n(sig size (string -> int))\n(defn size (text) 2)\n")
+          name-added (digest-of module
+                       "(deftype width string)\n(sig size (string -> int))\n(defn size (text) 2)\n(defn more () 1)\n")
+          private (digest-of module
+                    "(deftype width string)\n(sig size (string -> int))\n(defn size (text) 2)\n(defn- more () 1)\n"))
+      (assert= first-digest same)
+      (assert= 5 (count (into #{} [same type-moved sig-added name-added private]))))))

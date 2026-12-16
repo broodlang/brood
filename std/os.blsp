@@ -28,6 +28,16 @@ started an operating-system process while the bare `spawn` special form started 
     (os/run-process \"false\" [])   ;=> 1"
   (%run-process prog args))
 
+(defn exec (prog:string args: (or list vector))
+  "Replace this process with program `prog`, run with an args list: the same pid, directory,
+environment and terminal, and nothing of this runtime left — its processes stop without
+cleanup. Never returns; raises when `prog` cannot be started. How a long-running tool starts
+itself over. (Windows has no exec: there `prog` runs as a child and this process ends with
+its exit code.)
+
+    (os/exec \"true\" [])   ;~> never returns — the process is `true` now, and exits 0"
+  (%exec prog args))
+
 (defn exe-path ()
   "The absolute path of the running executable, or nil when the platform won't say (a sandbox with no /proc/self/exe equivalent). For locating something installed ALONGSIDE this binary: a shipped app cannot assume PATH — a desktop launch inherits the session's, which routinely lacks ~/.local/bin — so \"the runtime that installed me is my sibling\" is the reliable lookup. Nil rather than an error, because asking where you live is opportunistic.
 
