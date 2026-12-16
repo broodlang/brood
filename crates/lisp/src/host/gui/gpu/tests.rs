@@ -2308,6 +2308,9 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
         .find("fn cs_shadow_mask(")
         .expect("the mask's pass");
     assert!(MESH_SRC.rfind("boxed_shadow(").expect("its call") > pass);
+    // and a strand's at its kept points: no fragment marches the cone
+    assert_eq!(MESH_SRC.matches("body_cone_through(").count(), 3);
+    assert!(MESH_SRC.contains("posed_out[at + 1u + channel].w = beyond * through;"));
     // a hair gap read from the maps only as deep as their second step says where the hair lies
     assert!(
         super::shaders::HAIR_PYRAMID_SRC

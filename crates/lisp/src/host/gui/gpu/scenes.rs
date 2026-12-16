@@ -1904,6 +1904,10 @@ pub(super) struct MeshGpu {
     /// A kept strand draw's points' opaque shadow, read once a frame after the shadow passes
     /// (ADR-926): the colour scene's group, so its shadow maps, in the contact layout's place 0.
     strand_lit_pipeline: wgpu::ComputePipeline,
+    /// … and a large light's share at the points in her box (ADR-974), after the box is walked,
+    /// by the sampler the box is read through.
+    strand_boxed_pipeline: wgpu::ComputePipeline,
+    box_sampler: wgpu::Sampler,
     /// A probe grid's relight (ADR-948): its group's layout, and its four passes in order (each
     /// patch lit, the first gather, each patch lit again, the second gather added), on the colour
     /// scene's group as `strand_lit_pipeline` is.
@@ -3033,7 +3037,20 @@ impl MeshGpu {
                 compute_storage(18, false),
                 // (the sky's density `cs_strand_lit` adds each kept point to, ADR-958)
                 compute_storage(19, false),
+                // (`texture_sampler`: her box, which `cs_strand_boxed` marches through, ADR-974)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
+        });
+        let box_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("hair box"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
         let mut material_entries = vec![
             texture(0),
@@ -3637,9 +3654,9 @@ impl MeshGpu {
         let strand_kept_pipeline = contact_pipeline("cs_strand_kept");
         // (ADR-926: as the contact passes, but the scene group the colour pass binds, its lights'
         // shadow maps drawn by then)
-        let strand_lit_pipeline =
+        let strand_pipeline = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("cs_strand_lit"),
+                label: Some(entry),
                 layout: Some(
                     &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("strands lit"),
@@ -3653,10 +3670,14 @@ impl MeshGpu {
                     }),
                 ),
                 module: &module,
-                entry_point: Some("cs_strand_lit"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: super::pipeline_cache::of(device).as_ref(),
-            });
+            })
+        };
+        let strand_lit_pipeline = strand_pipeline("cs_strand_lit");
+        // (ADR-974: after her box is walked)
+        let strand_boxed_pipeline = strand_pipeline("cs_strand_boxed");
         // (ADR-948: a probe grid's relight, on the colour scene's group too, its shadow maps drawn
         // by then, and a group of its own: its patches and rays, its scratch, the grid it adds to)
         let relight_storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
@@ -3738,6 +3759,8 @@ impl MeshGpu {
             contact_depth_pipeline,
             strand_kept_pipeline,
             strand_lit_pipeline,
+            strand_boxed_pipeline,
+            box_sampler,
             relight_layout,
             relight_pipelines,
             contact_deform_pipeline,
@@ -6313,6 +6336,10 @@ impl MeshGpu {
                                     binding: 19,
                                     resource: self.hair_sky.density.as_entire_binding(),
                                 },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::Sampler(&self.box_sampler),
+                                },
                             ],
                         });
                         Some((
@@ -7469,6 +7496,14 @@ impl MeshGpu {
                 // in just now: its strands are all kept ones, ADR-923)
                 if sky_hair {
                     self.hair_sky.walk(&mut pass);
+                    pass.set_pipeline(&self.strand_boxed_pipeline);
+                    pass.set_bind_group(0, &scene_group, &[scene_offset]);
+                    pass.set_bind_group(2, &contact_morph_group, &[]);
+                    for (at, points, group) in &kept_lit {
+                        pass.set_bind_group(1, &draw_group, &[(*at as u64 * DRAW_BYTES) as u32]);
+                        pass.set_bind_group(3, group, &[]);
+                        pass.dispatch_workgroups(points.div_ceil(64), 1, 1);
+                    }
                 }
             }
             // the soft shadows' mask (ADR-957): each grid texel's lights' soft shadows through
