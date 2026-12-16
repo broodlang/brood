@@ -6,6 +6,15 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Added: `http/request`, `fetch` and `post` take `:timeout-ms`**, how long the server may say
+nothing; the default is the new setting `http/*response-timeout-ms*` (30 s, as before, when it was
+fixed in the code). A call that works for minutes before it answers can be waited for.
+
+**Changed: `sse/connect` sends `[:sse-open status headers]`**, not `[:sse-open status]`: the response
+head's headers (names in lower case) were read and dropped, and an API's request id or rate limits are
+only there. A `receive` that matches `[:sse-open status]` needs a third place. `with-events` passes
+it on.
+
 **Changed: the package manager is six modules (ADR-975).** Public names that moved:
 `package/registry-install`, `registry-enhancers` and `registry-latest-version` are
 `package-install/install`, `enhancers` and `latest-version`; `package/fetch-bytes` and `tree-hash`
