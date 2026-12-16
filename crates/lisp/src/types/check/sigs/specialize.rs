@@ -100,12 +100,30 @@ impl Drop for SpecializeGuard {
     }
 }
 
-/// One fixed-arity arm of a function, ready to re-type: its parameter names and the tail
-/// form whose type is the arm's result.
+/// One fixed-arity arm of a function, ready to re-type: its parameter names and the body
+/// whose value is the arm's result.
 pub(super) struct FixedArm {
     /// One head per position — a parameter symbol, or (for a clause arm) a pattern.
     pub(super) heads: Vec<Value>,
-    pub(super) tail: Value,
+    /// Its forms, never none.
+    pub(super) body: Vec<Value>,
+}
+
+impl FixedArm {
+    /// The form whose value is the arm's, and the scope it is read in: `scope`, narrowed by
+    /// the early returns before it.
+    fn result(&self, heap: &Heap, scope: &Ctx) -> Option<(Value, Ctx)> {
+        let (&last, earlier) = self.body.split_last()?;
+        Some((last, super::walk::sequence_scope(heap, earlier, scope)))
+    }
+
+    /// Whether the form whose value is the arm's names `sym`. A call of it in an earlier form
+    /// is another activation, whose result this one drops.
+    pub(super) fn result_mentions(&self, heap: &Heap, sym: Symbol) -> bool {
+        self.body
+            .last()
+            .is_some_and(|&last| form_mentions(heap, last, sym))
+    }
 }
 
 /// The fixed-arity arms of `sym`'s definition — same-file form first (the file is not
@@ -130,12 +148,12 @@ fn fixed_arms_of(heap: &Heap, sym: Symbol, ctx: &Ctx) -> Option<(Vec<FixedArm>, 
             }) {
                 continue;
             }
-            let Some(&tail) = arm.body.last() else {
+            if arm.body.is_empty() {
                 continue;
-            };
+            }
             out.push(FixedArm {
                 heads: arm.heads,
-                tail,
+                body: arm.body,
             });
         }
         return Some((out, false));
@@ -160,12 +178,12 @@ pub(super) fn loaded_fixed_arms(heap: &Heap, sym: Symbol) -> Option<Vec<FixedArm
         if !arm.optionals.is_empty() || arm.rest.is_some() {
             continue;
         }
-        let Some(&tail) = arm.body.last() else {
+        if arm.body.is_empty() {
             continue;
-        };
+        }
         out.push(FixedArm {
             heads: arm.params.iter().map(|&p| Value::Sym(p)).collect(),
-            tail,
+            body: arm.body.to_vec(),
         });
     }
     Some(out)
@@ -248,7 +266,7 @@ pub(super) fn fixed_arms_of_form(heap: &Heap, fn_form: Value) -> Option<Vec<Fixe
             };
             arms.push(FixedArm {
                 heads: params,
-                tail: *citems.last()?,
+                body: citems[1..].to_vec(),
             });
         }
     } else {
@@ -257,11 +275,11 @@ pub(super) fn fixed_arms_of_form(heap: &Heap, fn_form: Value) -> Option<Vec<Fixe
             (Some(Value::Str(_)), Some(_)) => 3,
             _ => 2,
         };
-        let tail = *items.get(body_start..).and_then(|b| b.last())?;
+        let body = items.get(body_start..).filter(|body| !body.is_empty())?;
         if let Some(params) = plain_params(plist) {
             arms.push(FixedArm {
                 heads: params,
-                tail,
+                body: body.to_vec(),
             });
         }
     }
@@ -342,7 +360,7 @@ fn specialize_unmemoized(
     // accumulator loop from its FIRST base case — `(sum-acc xs 0)` as `0`, where later
     // iterations return the `number` the accumulator has grown into — so without the
     // ascent the flat inference (`-> any` for every accumulator loop) would stand.
-    if arms.iter().any(|a| form_mentions(heap, a.tail, sym)) {
+    if arms.iter().any(|arm| arm.result_mentions(heap, sym)) {
         let out = specialize_recursive(heap, sym, &arms, inputs, ctx);
         if out.is_some() || stable {
             memo_specialization(key, out.clone());
@@ -374,7 +392,7 @@ fn specialize_unmemoized(
         let refusals_before = REFUSALS.with(|c| c.get());
         let outer_nest = SPEC_ARG_NEST.with(|n| n.replace(0));
         // One untypeable arm makes the union an under-approximation — defer instead.
-        let typed = super::infer::with_fresh_depth(|| expr_ty(heap, arm.tail, &sub));
+        let typed = super::infer::with_fresh_depth(|| super::walk::body_ty(heap, &arm.body, &sub));
         SPEC_ARG_NEST.with(|n| n.set(outer_nest));
         let Some(t) = typed else {
             // An untypeable arm makes the union an under-approximation, so the answer is
@@ -457,7 +475,8 @@ pub(super) fn specialize_recursive(
     if fitting.next().is_some() {
         return None;
     }
-    if self_call_sites(heap, arm.tail, sym, arity, ctx).is_empty() {
+    let &last = arm.body.last()?;
+    if self_call_sites(heap, last, sym, arity, ctx).is_empty() {
         // The self-mention is not a call of this arity (a reference, a call of another
         // arity, a quoted symbol): nothing here to iterate over.
         return None;
@@ -484,7 +503,8 @@ pub(super) fn specialize_recursive(
             // The sites are re-read each round: a `let` binder on the way down to one is
             // typed under the round's bindings, and a self-call's argument is typed in
             // THAT scope.
-            for (args, site_scope) in self_call_sites(heap, arm.tail, sym, arity, &sub) {
+            let (last, scope) = arm.result(heap, &sub)?;
+            for (args, site_scope) in self_call_sites(heap, last, sym, arity, &scope) {
                 for (k, &arg) in args.iter().enumerate() {
                     // An unknown parameter stays unknown; a known one takes the union of
                     // what every site hands it, and an untypeable argument makes it
@@ -494,11 +514,11 @@ pub(super) fn specialize_recursive(
                     }
                 }
             }
-            let next_ret = expr_ty(heap, arm.tail, &sub);
-            (next, next_ret)
+            let next_ret = expr_ty(heap, last, &scope);
+            Some((next, next_ret))
         });
         SPEC_ARG_NEST.with(|n| n.set(outer_nest));
-        let (next, next_ret) = round;
+        let (next, next_ret) = round?;
         // An interval that moved goes to its infinity (ADR-350): `(sum-to 10 0)`'s `i` is
         // `10`, then `9 | 10`, … — a descent the round never ends on its own.
         let next: Vec<Option<Ty>> = next
@@ -710,22 +730,21 @@ pub(in crate::types::check) fn clause_lambda_ret(
         return None;
     }
     // Direct read: every form parses as a clause (the arity-only literal, un-lowered).
-    let direct: Option<Vec<(Vec<Value>, Value)>> = forms
+    let direct: Option<Vec<(Vec<Value>, Vec<Value>)>> = forms
         .iter()
         .map(|&clause| {
             let arm = clause_arm(heap, clause)?;
-            let tail = *arm.body.last()?;
-            Some((arm.heads, tail))
+            (!arm.body.is_empty()).then_some((arm.heads, arm.body))
         })
         .collect();
-    let arms: Vec<(Vec<Value>, Value)> = match direct {
+    let arms: Vec<(Vec<Value>, Vec<Value>)> = match direct {
         Some(arms) => arms,
         None => recovered_literal_arms(heap, fn_form, ctx)?,
     };
     clause_arms_ret(heap, &arms, inputs, ctx)
 }
 
-/// The surface `(heads, tail)` arms of a LOWERED pattern-clause literal, recovered via
+/// The surface `(heads, body)` arms of a LOWERED pattern-clause literal, recovered via
 /// the `(%match-error (quote :fn) scrutinee (quote heads))` call the lowering embeds:
 /// its quoted head-list datum, printed, is the key the surface pre-pass recorded the
 /// literal's clauses under. `None` when no such call is found (not a lowered clause
@@ -734,7 +753,7 @@ fn recovered_literal_arms(
     heap: &Heap,
     fn_form: Value,
     ctx: &Ctx,
-) -> Option<Vec<(Vec<Value>, Value)>> {
+) -> Option<Vec<(Vec<Value>, Vec<Value>)>> {
     let mut work = vec![fn_form];
     while let Some(v) = work.pop() {
         match v {
@@ -764,13 +783,13 @@ fn recovered_literal_arms(
 /// the soundness discipline).
 fn clause_arms_ret(
     heap: &Heap,
-    arms: &[(Vec<Value>, Value)],
+    arms: &[(Vec<Value>, Vec<Value>)],
     inputs: &[Option<Ty>],
     ctx: &Ctx,
 ) -> Option<Ty> {
     let mut ret: Option<Ty> = None;
     let mut matched = false;
-    for (heads, tail) in arms {
+    for (heads, body) in arms {
         let variadic = heads.iter().any(|&h| {
             matches!(h, Value::Sym(s)
                 if crate::symbol_is!(s, kw::AMP)
@@ -806,7 +825,7 @@ fn clause_arms_ret(
         }
         // The body is a fresh question, not an operand of the call that asked it.
         let outer_nest = SPEC_ARG_NEST.with(|n| n.replace(0));
-        let typed = super::infer::with_fresh_depth(|| expr_ty(heap, *tail, &sub));
+        let typed = super::infer::with_fresh_depth(|| super::walk::body_ty(heap, body, &sub));
         SPEC_ARG_NEST.with(|n| n.set(outer_nest));
         let t = typed?;
         ret = Some(match ret {

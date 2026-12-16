@@ -87,7 +87,7 @@ fn record_fn_literal_clauses(heap: &Heap, form: Value, ctx: &mut Ctx) {
 fn pattern_fn_literal(
     heap: &Heap,
     items: &[Value],
-) -> Option<(String, Vec<(Vec<Value>, Value)>, String)> {
+) -> Option<(String, Vec<(Vec<Value>, Vec<Value>)>, String)> {
     let forms = match items.get(1..) {
         Some([Value::Str(_), rest @ ..]) if !rest.is_empty() => rest,
         Some(rest) => rest,
@@ -119,7 +119,7 @@ fn pattern_fn_literal(
             .join(" ");
         let out = arms
             .into_iter()
-            .map(|a| a.body.last().map(|&t| (a.heads, t)))
+            .map(|arm| (!arm.body.is_empty()).then_some((arm.heads, arm.body)))
             .collect::<Option<Vec<_>>>()?;
         return Some((key, out, printed));
     }
@@ -137,10 +137,14 @@ fn pattern_fn_literal(
     if !heads.iter().any(is_pattern_head) {
         return None; // plain params — native `fn`, `lambda_ret`'s case
     }
-    let tail = *forms.get(1..)?.last()?;
+    let body = forms.get(1..).filter(|body| !body.is_empty())?;
     let key = format!("({})", print(plist));
-    let printed = format!("{} {}", print(plist), print(tail));
-    Some((key, vec![(heads.into_vec(), tail)], printed))
+    let printed = forms
+        .iter()
+        .map(|&form| print(form))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some((key, vec![(heads.into_vec(), body.to_vec())], printed))
 }
 
 /// The most rounds the joint fixpoint of caller-derived parameters and returns runs

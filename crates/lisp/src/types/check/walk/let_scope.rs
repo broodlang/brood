@@ -241,6 +241,38 @@ fn mentioned_twice(heap: &Heap, forms: &[Value], name: Symbol) -> bool {
     false
 }
 
+/// The type of a body's value, a function's or any other sequence's: its last form, read in
+/// the scope the early returns before it leave ([`sequence_scope`]). `None` for an empty one.
+pub(in crate::types::check) fn body_ty(heap: &Heap, body: &[Value], scope: &Ctx) -> Option<Ty> {
+    let (&last, earlier) = body.split_last()?;
+    if earlier.is_empty() {
+        return expr_ty(heap, last, scope);
+    }
+    expr_ty(heap, last, &sequence_scope(heap, earlier, scope))
+}
+
+/// Walk a body: each form by `visit`, in the scope the early returns before it leave.
+/// Answers the scope of the last one, or `None` when `visit` ended it.
+pub(in crate::types::check) fn visit_body(
+    heap: &Heap,
+    body: &[Value],
+    scope: &Ctx,
+    mut visit: impl FnMut(Value, &Ctx) -> bool,
+) -> Option<Ctx> {
+    let mut scope = scope.clone();
+    for (index, &form) in body.iter().enumerate() {
+        if !visit(form, &scope) {
+            return None;
+        }
+        if index + 1 < body.len()
+            && let Some(next) = diverging_guard_scope(heap, form, &scope)
+        {
+            scope = next;
+        }
+    }
+    Some(scope)
+}
+
 /// The scope the LAST form of a body sequence is typed in, after folding every preceding
 /// form's [`diverging guard`](diverging_guard_scope) into it.
 ///

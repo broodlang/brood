@@ -552,8 +552,7 @@ fn infer_overload_inner(heap: &Heap, sym: Symbol) -> Option<Vec<Sig>> {
                 for &p in params {
                     ctx = ctx.bind(p, Some(Ty::ANY));
                 }
-                body.last()
-                    .and_then(|&tail| super::infer::with_fresh_depth(|| expr_ty(heap, tail, &ctx)))
+                super::infer::with_fresh_depth(|| super::walk::body_ty(heap, body, &ctx))
                     .unwrap_or(Ty::ANY)
             })
             .collect()
@@ -671,11 +670,7 @@ pub(super) fn infer_overload_from_clauses(
         for (&h, ty) in arm.heads.iter().zip(&param_tys) {
             sub = bind_head(heap, sub, h, Some(ty.clone()));
         }
-        let ret = arm
-            .body
-            .last()
-            .and_then(|&tail| expr_ty(heap, tail, &sub))
-            .unwrap_or(Ty::ANY);
+        let ret = super::walk::body_ty(heap, &arm.body, &sub).unwrap_or(Ty::ANY);
         sigs.push(Sig::new(param_tys, ret));
     }
     (sigs.len() >= 2).then_some(sigs)
@@ -908,7 +903,7 @@ fn infer_sig_inner(heap: &Heap, sym: Symbol) -> Option<Sig> {
     }
     let informative = demands.params.iter().any(|t| *t != Ty::ANY) || demands.rest.is_some();
     let typed = self_ascent(heap, self_name, &[tail], &ctx, |scope| {
-        super::infer::with_fresh_depth(|| expr_ty(heap, tail, scope))
+        super::infer::with_fresh_depth(|| super::walk::body_ty(heap, &arm.body, scope))
     });
     match typed {
         Some(ret) => Some(demands.into_sig(ret)),
@@ -937,18 +932,20 @@ fn infer_return_only(
 ) -> Option<Sig> {
     // Collect each arm's binders + tail (owned) before calling `expr_ty`, which re-borrows
     // the heap. An empty-body arm makes the whole thing undecidable — bail.
-    let arms: Vec<(Vec<Symbol>, Value)> = {
+    let arms: Vec<(Vec<Symbol>, Vec<Value>)> = {
         let c = heap.closure(cid);
         let mut out = Vec::with_capacity(c.arms.len());
         for a in c.arms.iter() {
-            let &tail = a.body.last()?;
+            if a.body.is_empty() {
+                return None;
+            }
             let mut binders = a.params.clone();
             // `optionals` are `(name, default-expr)` pairs — bind just the names.
             binders.extend(a.optionals.iter().map(|(name, _)| *name));
             if let Some(r) = a.rest {
                 binders.push(r);
             }
-            out.push((binders, tail));
+            out.push((binders, a.body.to_vec()));
         }
         out
     };
@@ -961,15 +958,18 @@ fn infer_return_only(
         Some(name) => Ctx::default().with_inferring_self(name),
         None => Ctx::default(),
     };
-    let tails: Vec<Value> = arms.iter().map(|(_, tail)| *tail).collect();
+    let tails: Vec<Value> = arms
+        .iter()
+        .filter_map(|(_, body)| body.last().copied())
+        .collect();
     let ret = self_ascent(heap, self_name, &tails, &base, |scope| {
         let mut ret: Option<Ty> = None;
-        for (binders, tail) in &arms {
+        for (binders, body) in &arms {
             let mut ctx = scope.clone();
             for &p in binders {
                 ctx = ctx.bind(p, Some(Ty::ANY));
             }
-            let t = super::infer::with_fresh_depth(|| expr_ty(heap, *tail, &ctx))?;
+            let t = super::infer::with_fresh_depth(|| super::walk::body_ty(heap, body, &ctx))?;
             ret = Some(match ret {
                 Some(a) => a.union(t),
                 None => t,
@@ -1074,7 +1074,7 @@ fn return_from_form(
         return None;
     }
     // (params, tail) per arm — a multi-arity fn's clauses, or the single arm.
-    let mut arms: Vec<(Vec<Symbol>, Value)> = Vec::new();
+    let mut arms: Vec<(Vec<Symbol>, Vec<Value>)> = Vec::new();
     if crate::eval::macros::fn_is_arity_multi_clause(heap, &items) {
         let clauses = match items.get(1..) {
             // skip a leading docstring
@@ -1088,13 +1088,15 @@ fn return_from_form(
                 return None; // a clause with no body — can't type
             }
             let plist = *citems.first()?;
-            let tail = *citems.last()?;
-            arms.push((super::walk::fn_params(heap, plist), tail));
+            arms.push((super::walk::fn_params(heap, plist), citems[1..].to_vec()));
         }
     } else {
         let plist = *items.get(1)?;
-        let tail = *single_clause_body(&items).last()?;
-        arms.push((super::walk::fn_params(heap, plist), tail));
+        let body = single_clause_body(&items);
+        if body.is_empty() {
+            return None;
+        }
+        arms.push((super::walk::fn_params(heap, plist), body.to_vec()));
     }
     if arms.is_empty() {
         return None;
@@ -1108,7 +1110,7 @@ fn return_from_form(
         .flatten()
         .map_or_default(|demands| demands.params);
     let mut ret: Option<Ty> = None;
-    for (binders, tail) in &arms {
+    for (binders, body) in &arms {
         let mut ctx = match self_name {
             Some(n) => base_ctx.with_inferring_self(n),
             None => base_ctx.clone(),
@@ -1140,7 +1142,7 @@ fn return_from_form(
         if let Some(n) = self_name {
             ctx = ctx.with_derived_count_aliases(n, binders);
         }
-        let t = expr_ty(heap, *tail, &ctx)?;
+        let t = super::walk::body_ty(heap, body, &ctx)?;
         ret = Some(match ret {
             Some(a) => a.union(t),
             None => t,

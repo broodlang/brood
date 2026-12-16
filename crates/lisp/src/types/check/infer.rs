@@ -2974,9 +2974,8 @@ fn lambda_ret(heap: &Heap, form: Value, inputs: &[Option<Ty>], ctx: &Ctx) -> Opt
         return None;
     }
     // `(fn <param-list> body…)` — a param list and at least one body form. The RESULT is
-    // the last form's type; earlier forms run for effect and contribute nothing to it, so
-    // typing only the last is exactly as sound as typing a single-form body. (A docstring
-    // is just an earlier form here.) `try`'s expansion needs this:
+    // the last form's; the earlier ones run for effect, and an early return among them
+    // narrows it. (A docstring is just an earlier form here.) `try`'s expansion needs this:
     // `(%try (fn () a b) …)` has a two-form thunk.
     let parts = &items[1..];
     if parts.len() < 2 {
@@ -3000,7 +2999,7 @@ fn lambda_ret(heap: &Heap, form: Value, inputs: &[Option<Ty>], ctx: &Ctx) -> Opt
         };
         sub = sub.bind(*name, bound);
     }
-    expr_ty(heap, *parts.last()?, &sub)
+    super::walk::body_ty(heap, &parts[1..], &sub)
 }
 
 /// Does an inferred result say little enough that a call should re-type the body under its
