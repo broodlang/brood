@@ -448,7 +448,8 @@
             (assert= (vec (nth (get extracts file) 3)) (get (module-index/defs-of nil files) file)))
           (assert= (count (duplicate-def-warnings files)) 1)
           ;; unused-private: shared-dead is unreferenced (warn), shared-helper is used
-          (let (warns (project-check/project-unused-private-warnings extracts))
+          (let (open (project-check/project-open-by-file {} extracts nil)
+                warns (project-check/project-unused-private-warnings files open))
             (assert= (count warns) 1)
             (is (includes? (first warns) "shared-dead"))
             (refute (any? warns (fn (w) (includes? w "shared-helper"))))))))))
@@ -467,8 +468,8 @@
         (let (r (reflect/check-file-deps f))
           (assert= (count r) 3)
           (is (vector? r))
-          ;; dep-keys is the observations map; fp is a non-empty string
-          (is (map? (nth r 1)))
+          ;; dep-keys is the observations, one a line; fp is a non-empty string
+          (is (includes? (nth r 1) "s+\n"))
           (is (string? (nth r 2)))
           ;; recomputing the fingerprint of the same dep-keys against the unchanged
           ;; image reproduces it exactly (the reuse test the cache relies on)

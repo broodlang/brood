@@ -5071,3 +5071,10 @@ pushed before bedit took them, and the downstream job was red for two pushes.
 facts it read stand, in one cache for every pass that asks. The first version answered faster still and
 wrongly, two false warnings in b3d: a `defn-`'s `def` is inside a `do`, and the cache had only ever
 looked for an outermost one. That gap was there before and hidden.
+
+**A check after one edit, cheaper again (ADR-977; Finding 4).** The whole-project lints answer from a
+record and rescan the edited file alone (246 ms to 31 at 2 000 modules); a file's observed names are
+one string instead of a list (bedit's manifest read 126 ms to 37, the check's peak 880 MB to 350).
+The image rewrite, next on that list, had already been fixed: 13 ms of sections and 9 of
+registrations at 2 000 modules. What is left is a dozen steps of 10 to 40 ms and, on bedit, loading
+the modules the edited file's check needs.

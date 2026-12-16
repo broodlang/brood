@@ -634,7 +634,7 @@ fn qualified_mentions(src: &str) -> std::collections::BTreeSet<String> {
 ///   - `warnings`: the findings as `{:file :line :col :category :message :text}` maps, the
 ///     shape `check-file-structured` returns (`:text` is the GNU line `check-file` prints),
 ///   - `dep-keys`: the serializable set of global observations the check made
-///     (`{:syms :kns :exp :proto}`) — store it, then re-fingerprint on a later run,
+///     (one opaque string) — store it, then re-fingerprint on a later run,
 ///   - `fingerprint`: a stamp of those observations against the CURRENT image; a
 ///     later run whose `(check-deps-fp dep-keys)` still equals this (and whose file
 ///     mtime is unchanged) may reuse `warnings` verbatim.
