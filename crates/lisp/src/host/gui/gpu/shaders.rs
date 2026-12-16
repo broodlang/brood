@@ -1988,11 +1988,16 @@ fn body_box_exit(found: HairSkyPlace, world: vec3<f32>, to_light: vec3<f32>) -> 
 // map's whole answer is again what it is beyond them (her arm hanging out of the box under her hair
 // had a seam across it); 0 for a light too narrow for it, or with no near box about the point
 fn boxed_share(light: Light, world: vec3<f32>, found: HairSkyPlace) -> f32 {
-    if (light.shadow.x == 0u || !body_box_near(found)
-        || light.direction.w <= BODY_CONE_WIDEST * length(light.position.xyz - world)) {
+    if (!boxes_light(light, world, found)) {
         return 0.0;
     }
     return box_within(found, BODY_BOX_FADE);
+}
+
+// whether `light` is a large one at `world`, which lies at `found` in a near box
+fn boxes_light(light: Light, world: vec3<f32>, found: HairSkyPlace) -> bool {
+    return light.shadow.x != 0u && body_box_near(found)
+        && light.direction.w > BODY_CONE_WIDEST * length(light.position.xyz - world);
 }
 
 // the light of a large `light` her own body and hair, and what is beyond her, leave to a point of a
@@ -2121,7 +2126,45 @@ fn cs_strand_lit(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-
+// ADR-974: after her box is walked, a kept point's share of each large light again, for a point in her
+// near box: what is beyond her by the map from where the light's way leaves the box, and her own body and
+// hair by the cone, started a voxel toward the light, past the strand's own. One share, in the place of
+// the opaque one above; a fragment (`shade`) takes it for all that stands in the way. Once a point: a
+// fragment of every ribbon marching its own was two thirds of the fibres' time again
+@compute @workgroup_size(64)
+fn cs_strand_boxed(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= draw.deform.w) {
+        return;
+    }
+    let point = select(id.x, u32(mesh_vertices[strand_order_word(id.x)]), (draw.deform.z & 1u) != 0u);
+    let vertex = select(point, point * 2u, (draw.deform.z & 2u) != 0u);
+    let at = kept_strand_at(vertex);
+    let centre = posed_out[at].xyz;
+    let found = hair_sky_place(centre);
+    if (!body_box_near(found)) {
+        return;
+    }
+    let count = u32(scene.params.y);
+    var shadowed = 0u;
+    for (var slot = 0u; slot < count && shadowed < KEPT_STRAND_LIT; slot = slot + 1u) {
+        let light = scene.lights[slot];
+        if (light.shadow.z == 0u) {
+            continue;
+        }
+        let channel = shadowed;
+        shadowed = shadowed + 1u;
+        if (!boxes_light(light, centre, found)) {
+            continue;
+        }
+        let to_light = light_arrival(light, centre).to_light;
+        let beyond = shadow_sample(light_view(light, centre), body_box_exit(found, centre, to_light));
+        var through = 0.0;
+        if (beyond > 0.0) {
+            through = body_cone_through(found, to_light, to_light, light.direction.w, length(light.position.xyz - centre)).x;
+        }
+        posed_out[at + 1u + channel].w = beyond * through;
+    }
+}
 
 // ADR-950: a probe's distance moments, `mesh::probe_visibility`'s twin. They follow the grid's
 // coefficients (and the next grid's) in its buffer, `PROBE_MOMENT_WORDS` vec4s a probe: its 8 × 8
@@ -6952,7 +6995,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     // (ADR-974: where she stands in her box, whose shadows of large lights the mask holds)
     var in_her_box: HairSkyPlace;
     in_her_box.box = -1;
-    if (mask_covers) {
+    if (mask_covers || (surface_kind() == 5u && fibre_opaque.w > 0.5)) {
         in_her_box = hair_sky_place(world);
     }
     // every light's light arriving here, whatever stands in its way (ADR-875)
@@ -7001,10 +7044,18 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
             let shadowed_here = shadowed;
             shadowed = shadowed + 1u;
             hard_fallback = mask_covers && shadowed_here < 4u && light_soft(light);
-            {
+            // (ADR-974: a kept strand in her box has a large light's whole share at its points,
+            // `cs_strand_boxed`, the hair before it in it)
+            let boxed_strand = surface_kind() == 5u && fibre_opaque.w > 0.5
+                && shadowed_here < KEPT_STRAND_LIT && boxes_light(light, world, in_her_box);
+            if (!boxed_strand) {
                 hair_through = hair_transmittance(light, view_index, world);
             }
-            if (surface_kind() == 5u) {
+            if (boxed_strand) {
+                // (as hair's, tinted: `karis_hair` takes `opaque` and `hair_through`)
+                hair_through = fibre_opaque[shadowed_here];
+                seen = hair_through;
+            } else if (surface_kind() == 5u) {
                 // a strand: the opaque maps a centimetre toward the light (its own scalp, under
                 // it, does not shadow it), and the hair before it; a kept strand's read at its
                 // points (ADR-926)
@@ -7014,20 +7065,6 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                     opaque = shadow_sample(view_index, world + arrival.to_light * 0.01);
                 }
                 seen = opaque * hair_through;
-                // (ADR-974: under a large light, what is beyond her box by the map from where
-                // the strand's way leaves it, and her own body and hair by the cone, started a
-                // voxel toward the light, past the strand's own)
-                let away = length(light.position.xyz - world);
-                if (light.shadow.x != 0u && light.direction.w > BODY_CONE_WIDEST * away) {
-                    let found = hair_sky_place(world);
-                    if (body_box_near(found)) {
-                        // (a fibre takes `opaque` and `hair_through`, `karis_hair` below; the cone's
-                        // body share here tinted as hair)
-                        opaque = shadow_sample(view_index, body_box_exit(found, world, arrival.to_light));
-                        hair_through = body_cone_through(found, arrival.to_light, arrival.to_light, light.direction.w, away).x;
-                        seen = opaque * hair_through;
-                    }
-                }
             } else if (surface_kind() == 4u) {
                 // hair shades hair by how much of it the light crossed, not in or out
                 seen = hair_shadow(light, world, turn) * hair_through;
