@@ -755,37 +755,50 @@ fn cs_shadow_range(@builtin(global_invocation_id) id: vec3<u32>) {
 "#;
 
 /// ADR-879: the share of the light a texel of the hair's pyramid lets through to `distance` along
-/// its view: all of it before its hair, its three shares at `HAIR_STEPS` behind, its density
+/// its view: all of it before its hair, its densities at `HAIR_SLICES` behind,
 /// straight between, the last one beyond. One text in both shaders that use it,
 /// `HAIR_PYRAMID_SRC` (which fills the pyramid) and `MESH_SRC` (which reads it), so the two
-/// never read a texel differently; each declares `HAIR_STEPS` itself.
+/// never read a texel differently; each declares `HAIR_SLICES` itself.
 macro_rules! hair_through_at_wgsl {
     () => {
         r#"
 // ADR-879: the share of the light a texel of the hair's pyramid lets through to `distance` along
-// its view: all of it before its hair, its three shares at `HAIR_STEPS` behind, its density
-// straight between, the last one beyond (`hair_through_at_wgsl!` in shaders.rs: the pyramid's
-// and the mesh shader's alike)
+// its view: all of it before its hair, its densities at `HAIR_SLICES` behind, straight between, all
+// of its hair beyond (`hair_through_at_wgsl!` in shaders.rs: the pyramid's and the mesh shader's
+// alike). A texel: its nearest hair's distance, the densities at the first two slices' ends in one
+// number, the third's in the next, and the share all of its hair lets through (ADR-982: one of the
+// maps' slices was dropped here, and the first was 2 cm deep, a whole lock)
+const HAIR_DENSITY_MOST: f32 = 16.0;
+fn hair_packed(densities: vec2<f32>) -> f32 {
+    // (twelve bits each: whole numbers a 32-bit float holds exactly)
+    let whole = round(clamp(densities / HAIR_DENSITY_MOST, vec2<f32>(0.0), vec2<f32>(1.0)) * 4095.0);
+    return whole.x * 4096.0 + whole.y;
+}
+fn hair_unpacked(both: f32) -> vec2<f32> {
+    let first = floor(both / 4096.0);
+    return vec2<f32>(first, both - first * 4096.0) * (HAIR_DENSITY_MOST / 4095.0);
+}
 fn hair_through_at(texel: vec4<f32>, distance: f32) -> f32 {
     let beyond = distance - texel.x;
     if (beyond <= 0.0) {
         return 1.0;
     }
-    let shares = texel.yzw;
+    if (beyond >= HAIR_SLICES.w) {
+        return texel.w;
+    }
+    let near = hair_unpacked(texel.y);
+    let densities = vec4<f32>(near, hair_unpacked(texel.z).x, -log(max(texel.w, 1e-6)));
     var start = 0.0;
-    var before = 1.0;
-    for (var step = 0u; step < 3u; step = step + 1u) {
-        let end = HAIR_STEPS[step];
+    var before = 0.0;
+    for (var slice = 0u; slice < 3u; slice = slice + 1u) {
+        let end = HAIR_SLICES[slice];
         if (beyond < end) {
-            // (the density, the share's logarithm, taken as straight between: the share itself
-            // would let a third of the light through a third of the way into hair that stops all)
-            let part = (beyond - start) / (end - start);
-            return exp(mix(log(max(before, 1e-6)), log(max(shares[step], 1e-6)), part));
+            return exp(-mix(before, densities[slice], (beyond - start) / (end - start)));
         }
         start = end;
-        before = shares[step];
+        before = densities[slice];
     }
-    return texel.w;
+    return exp(-mix(before, densities.w, (beyond - start) / (HAIR_SLICES.w - start)));
 }
 "#
     };
@@ -795,9 +808,9 @@ fn hair_through_at(texel: vec4<f32>, distance: f32) -> f32 {
 /// frame, so a receiver reads a penumbra's worth of hair in a few texels of the level as coarse as
 /// the penumbra is wide, where it took 16 taps of the nearest depth and 16 of both maps.
 /// A texel holds the distance (metres along the view) of the nearest hair in the map texels
-/// under it, and the mean share of the light they let through: at the first two of `HAIR_STEPS`
-/// metres behind that distance, and through all of their hair however far back it begins (1, 1, 1
-/// where none has hair: `w` below 1 says some has). The nearest and not the mean distance: a
+/// under it, and the mean share of the light they let through: at the first three of `HAIR_SLICES`
+/// metres behind that distance (as densities, two in a number: `hair_packed`), and through all of their
+/// hair however far back it begins (`w` below 1 says there is hair). The nearest and not the mean distance: a
 /// point between two depths of hair is then shaded by the nearer, where the mean left it lit
 /// (a strip of her temple beside her hair). `first` makes level 0 from each 2×2 of the maps;
 /// `next` each level from the 2×2 below, each texel's shares read at the new distance.
@@ -814,8 +827,7 @@ struct HairView {
 @group(0) @binding(3) var first_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(4) var level_in: texture_2d<f32>;
 @group(0) @binding(5) var next_out: texture_storage_2d<rgba32float, write>;
-const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);
-const HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25);
+const HAIR_SLICES: vec4<f32> = vec4<f32>(0.005, 0.02, 0.07, 0.25);
 
 // a stored depth as metres along the view (`view_distance` in `MESH_SRC`)
 fn hair_distance(depth: f32) -> f32 {
@@ -849,6 +861,12 @@ fn hair_density(sums: vec4<f32>, beyond: f32) -> f32 {
 "#,
     hair_through_at_wgsl!(),
     r#"
+// a texel of `nearest` and the mean shares let through at each of `HAIR_SLICES` behind it
+fn hair_texel(nearest: f32, shares: vec4<f32>) -> vec4<f32> {
+    let densities = -log(max(shares.xyz, vec3<f32>(1e-7)));
+    return vec4<f32>(nearest, hair_packed(densities.xy), hair_packed(vec2<f32>(densities.z, 0.0)), shares.w);
+}
+
 @compute @workgroup_size(8, 8)
 fn first(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(first_out);
@@ -876,24 +894,25 @@ fn first(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if (!covered) {
-        textureStore(first_out, vec2<i32>(id.xy), vec4<f32>(0.0, 1.0, 1.0, 1.0));
+        textureStore(first_out, vec2<i32>(id.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
         return;
     }
-    var shares = vec3<f32>(0.0);
+    var shares = vec4<f32>(0.0);
     for (var child = 0; child < 4; child = child + 1) {
         if (!has_hair[child]) {
-            shares = shares + vec3<f32>(1.0);
+            shares = shares + vec4<f32>(1.0);
             continue;
         }
         // (the last share through all of its hair, however far behind the nearest it begins)
-        let behind = vec2<f32>(nearest - distances[child]) + HAIR_STEPS.xy;
-        shares = shares + vec3<f32>(
-            exp(-hair_density(sums[child], behind.x)),
-            exp(-hair_density(sums[child], behind.y)),
-            exp(-sums[child].w),
-        );
+        let behind = vec3<f32>(nearest - distances[child]) + HAIR_SLICES.xyz;
+        shares = shares + exp(-vec4<f32>(
+            hair_density(sums[child], behind.x),
+            hair_density(sums[child], behind.y),
+            hair_density(sums[child], behind.z),
+            sums[child].w,
+        ));
     }
-    textureStore(first_out, vec2<i32>(id.xy), vec4<f32>(nearest, shares * 0.25));
+    textureStore(first_out, vec2<i32>(id.xy), hair_texel(nearest, shares * 0.25));
 }
 
 @compute @workgroup_size(8, 8)
@@ -918,18 +937,19 @@ fn next(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if (!covered) {
-        textureStore(next_out, vec2<i32>(id.xy), vec4<f32>(0.0, 1.0, 1.0, 1.0));
+        textureStore(next_out, vec2<i32>(id.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0));
         return;
     }
-    var shares = vec3<f32>(0.0);
+    var shares = vec4<f32>(0.0);
     for (var child = 0; child < 4; child = child + 1) {
-        shares = shares + vec3<f32>(
-            hair_through_at(children[child], nearest + HAIR_STEPS.x),
-            hair_through_at(children[child], nearest + HAIR_STEPS.y),
+        shares = shares + vec4<f32>(
+            hair_through_at(children[child], nearest + HAIR_SLICES.x),
+            hair_through_at(children[child], nearest + HAIR_SLICES.y),
+            hair_through_at(children[child], nearest + HAIR_SLICES.z),
             children[child].w,
         );
     }
-    textureStore(next_out, vec2<i32>(id.xy), vec4<f32>(nearest, shares * 0.25));
+    textureStore(next_out, vec2<i32>(id.xy), hair_texel(nearest, shares * 0.25));
 }
 "#
 );
@@ -1273,7 +1293,7 @@ struct DrawU {
 @group(0) @binding(7) var hair_nearest: texture_depth_2d_array;
 // ADR-879: the hair's opacity pyramid (`HAIR_PYRAMID_SRC`), a layer a shadow view, level 0 at half
 // `HAIR_OPACITY_SIDE` and each level half the one before: the nearest hair's distance, and the
-// share of the light let through `HAIR_STEPS` metres behind it (`hair_transmittance`). The
+// share of the light let through `HAIR_SLICES` metres behind it (`hair_transmittance`). The
 // opacity pass renders into the maps it is made from, and reads none of it
 @group(0) @binding(8) var hair_pyramid: texture_2d_array<f32>;
 // the casters' pyramid (ADR-837, `CASTER_PYRAMID_SRC`): the `:contact-caster` view's nearest depth
@@ -1345,10 +1365,9 @@ const ENVIRONMENT_LEVELS: u32 = 6u;
 const ENVIRONMENT_HEADER: u32 = 36u;
 const ENVIRONMENT_NARROWEST: u32 = 64u;
 const HAIR_OPACITY_SIDE: f32 = 512.0;
-const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);
-// ADR-879: the pyramid's levels, and the metres behind the nearest hair its three shares are at
+const HAIR_SLICES: vec4<f32> = vec4<f32>(0.005, 0.02, 0.07, 0.25);
+// ADR-879: the pyramid's levels
 const HAIR_PYRAMID_LEVELS: i32 = 5;
-const HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25);
 @group(1) @binding(0) var<uniform> draw: DrawU;
 // this frame's morph offsets, blended on the CPU from the sparse targets (`mesh::add_morphs`):
 // two vec4s a vertex (position, normal), a morphed draw's from `morph_info.w`, so a vertex
@@ -2163,6 +2182,12 @@ fn cs_strand_boxed(@builtin(global_invocation_id) id: vec3<u32>) {
         var through = 0.0;
         if (beyond > 0.0) {
             through = body_cone_through(found, to_light, to_light, light.direction.w, length(light.position.xyz - centre)).x;
+            // (and the hair the cone passes over, the voxel and three quarters nearest the strand, as
+            // `boxed_shadow` has it: 5 cm, a whole lock. Left out, a strand under the lock's own
+            // outer hair was lit as if it lay bare)
+            let gap = 1.75 * found.voxel;
+            let in_box = clamp(body_level_at(found.box, found.place + to_light * 0.875, 0u).r, 1e-4, 1.0);
+            through = through * hair_gap_through(light, light_view(light, centre), centre, gap, pow(in_box, 1.75));
         }
         posed_out[at + 1u + channel].w = beyond * through;
     }
@@ -4829,7 +4854,7 @@ fn hair_gap_at(texel: vec4<f32>, distance: f32, gap: f32, elsewhere: f32) -> f32
     let known = clamp(hair_through_at(texel, distance) / max(hair_through_at(texel, distance - gap), 1e-3), 0.0, 1.0);
     return mix(known, elsewhere, smoothstep(HAIR_GAP_KNOWN * 0.5, HAIR_GAP_KNOWN, distance - texel.x));
 }
-// how deep behind a texel's nearest hair (metres) the maps say where the hair is (`HAIR_STEPS.y`)
+// how deep behind a texel's nearest hair (metres) the maps say where the hair is (`HAIR_SLICES.z`)
 const HAIR_GAP_KNOWN: f32 = 0.07;
 
 // `hair_light`: that light channel by channel, taking the hair's colour as it passes
@@ -6639,10 +6664,6 @@ fn fibre_pigmented(base: vec3<f32>, texel: vec4<f32>) -> vec3<f32> {
     return fibre_colour(changed);
 }
 
-fn hair_gaussian(width: f32, angle: f32) -> f32 {
-    return exp(-0.5 * angle * angle / (width * width)) / (2.50662827 * width);
-}
-
 // ADR-914: d'Eon et al. 2011's longitudinal lobe, the path tracer's (`pathtrace/hair.rs`): of light
 // arriving at `sin_in` (along the strand) the share a path of `variance` scatters to `sin_out`, per
 // unit of sin θi; its peak where sin θi = −sin θo. Narrow, it is Karis's Gaussian in
@@ -6692,6 +6713,17 @@ fn hair_fresnel(cosine: f32) -> f32 {
     return 0.0465 + 0.9535 * pow(1.0 - clamp(cosine, 0.0, 1.0), 5.0);
 }
 
+// what a hair's surface reflects, exactly (index 1.55, as `pathtrace/hair.rs`'s
+// `fresnel_dielectric`): Schlick's is a fifth short at the middle angles, where dark hair lit from
+// past its side shows little else
+fn hair_dielectric(cosine: f32) -> f32 {
+    let outside = clamp(cosine, 0.0, 1.0);
+    let inside = sqrt(1.0 - (1.0 - outside * outside) / (1.55 * 1.55));
+    let parallel = (1.55 * outside - inside) / (1.55 * outside + inside);
+    let crossed = (outside - 1.55 * inside) / (outside + 1.55 * inside);
+    return 0.5 * (parallel * parallel + crossed * crossed);
+}
+
 // `known`: 1 when the light has a shadow map (what lies between it and the strand is known), 0
 // when not: then it lights the strand only by what faces it (R, TRT, the scatter toward the
 // viewer), never THROUGH it, since nothing says her head is not in the way (39, 2026-11-26: a
@@ -6735,41 +6767,61 @@ fn karis_hair(base: vec3<f32>, absorption: vec3<f32>, tangent: vec3<f32>, view: 
     // ginger's blue 0.5 through the middle where the power gave 0.19
     let sin_inside = sin_view / 1.55;
     let slant = 1.0 / sqrt(max(1.0 - sin_inside * sin_inside, 0.05));
+    // About the strand each path is the path tracer's averaged over the fibre's width (Chiang's
+    // logistic lobes), fitted from β 0.12 to 0.65, over absorptions and slants (ADR-981), within
+    // 4 % of its light at the 0.2 to 0.3 of real hair. `bend`: how far a slanted fibre's index is
+    // past a square one's: it turns light further, so its lobes are wider (held to the slants fitted)
+    let fitted = clamp(beta, 0.12, 0.65);
+    let bend = clamp(index - 1.55, 0.0, 0.5);
     // R: along the strand d'Eon's lobe (`hair_lobe`, ADR-914), as are TT's and TRT's; about it
-    // Karis's (Marschner's smooth cylinder, ¼ cos ½φ of Fresnel at the half angle)
+    // Marschner's smooth cylinder, ¼ cos ½φ of Fresnel at the half angle, blurred by β: from
+    // straight behind a smooth one sends nothing, and dark hair's rim was black in blue
     let cos_light = sqrt(max(1.0 - sin_light * sin_light, 0.0));
+    let blurred = pow(0.394 * fitted - 0.064, 2.0);
     let reflected = hair_lobe(width, sin_light, cos_light, sin_view, cos_view, 2.0 * tilt)
-        * 0.25 * cos_half_phi
-        * hair_fresnel(sqrt(clamp(0.5 + 0.5 * dot(view, to_light), 0.0, 1.0)));
-    // TT: about straight on (φ = π), its spread over the azimuth the path tracer's averaged over the
-    // fibre's width (Chiang's logistic lobes, fitted: a Gaussian of 0.36 + 0.7β whose whole is
-    // 0.86, the mean of (1 − F)²), through the fibre at the place Karis's fit says it entered
+        * 0.25 * sqrt(cos_half_phi * cos_half_phi + blurred)
+        * hair_dielectric(sqrt(clamp(0.5 + 0.5 * dot(view, to_light), 0.0, 1.0) + blurred));
+    // TT: about straight on (φ = π), through the fibre at the place Karis's fit says it entered. A
+    // smooth fibre turns light at most some 100°, so its lobe is fuller than a Gaussian and then
+    // ends: a fourth power beside the square. (A Gaussian of 0.36 + 0.7β gave light from past her
+    // side 0.6 of the path tracer's at β 0.2)
     let inverse = 1.0 / index;
     let entry = cos_half_phi * (1.0 + inverse * (0.6 - 0.8 * cos_phi));
     let through = exp(-absorption * (2.0 * sqrt(clamp(1.0 - entry * entry * inverse * inverse, 0.0, 1.0)) * slant));
     let forward = 3.14159265 - phi;
-    let tt_spread = 0.36 + 0.7 * beta;
+    let turned = forward * forward / ((1.0 + 0.56 * bend) * (1.0 + 0.56 * bend));
+    let passing = (0.679 - 0.401 * fitted) * (1.0 - 0.597 * bend)
+        * exp(-turned * (1.56 - 0.79 * fitted - 0.779 * fitted * fitted
+            + turned * max(0.0808 + 0.469 * fitted - 1.4 * fitted * fitted, 0.0)));
     let transmitted = hair_lobe(width * 0.5, sin_light, cos_light, sin_view, cos_view, -tilt)
-        * 0.8616 * hair_gaussian(tt_spread, forward) * through * known;
-    // TRT: about straight back (φ = 0), a Gaussian of max(β, 0.35) whose whole is 0.056, the mean
-    // of (1 − F)² F, through the fibre twice where it enters at √3/2 of its radius
+        * passing * through * known;
+    // TRT: about straight back (φ = 0), through the fibre twice where it enters at √3/2 of its radius
     let inside_cosine = sqrt(max(1.0 - 0.75 * inverse * inverse, 0.0));
     let twice = exp(-absorption * (4.0 * inside_cosine * slant));
+    let returned = phi * phi / ((1.0 - 0.499 * bend) * (1.0 - 0.499 * bend));
+    let returning = (0.103 - 0.118 * fitted) * (1.0 + 1.52 * bend)
+        * exp(-returned * (14.7 - 39.8 * fitted + 27.7 * fitted * fitted));
     let second = hair_lobe(width * 2.0, sin_light, cos_light, sin_view, cos_view, -4.0 * tilt)
-        * 0.0557 * hair_gaussian(max(beta, 0.35), phi) * twice;
+        * returning * twice;
     let facing = safe_normalize(view - tangent * sin_view);
     let shine = vec3<f32>(reflected * draw.material.y * 2.0) + transmitted + second;
     // ADR-952: dual scattering's global part (Zinke et al. 2008). Of the light that reached the
     // strand through the hair in its way, `arrived` (T_f: each hair crossed passing on its forward
     // share a_f), only `straight` (T_s: crossed no hair at all) still comes from the light's
     // direction and lights the lobes above. The rest, T_f − T_s, was scattered on by the hairs it
-    // crossed, its direction spread past any lobe's width: the strand scatters it as a fibre lit
-    // from all round, d_f 0.7 of it, its whole share a_f + a_b spread evenly over the sphere
-    // (π S = a / π, S integrating to a over the cylinder's cos-weighted sphere, π²). Hair in
-    // shade is lit by it: Karis's `:scatter-strength` term stood in for it, and with the
+    // crossed, its direction spread past any lobe's width: d_f 0.7 of it lights the strand from the
+    // half of the turn about the light's own way, so what the strand passes on (a_f) goes forward
+    // and what it sends back (a_b) goes back, the step between as soft as TT's lobe; along the
+    // strand it is spread by TT's width a hair crossed (Zinke et al. 2008, ADR-982: spread evenly
+    // over the sphere, a thin lock's light from past its side was two thirds of the traced). Hair
+    // in shade is lit by it: Karis's `:scatter-strength` term stood in for it, and with the
     // backscatter below counted fair hair's light twice
-    let scattered = max(arrived - vec3<f32>(straight), vec3<f32>(0.0))
-        * 0.7 * (fibre_forward(absorption) + fibre_backward(absorption)) * 0.31830989;
+    let crossed = clamp(-log(max(straight, 1e-6)), 1.0, 12.0);
+    let spread_width = min(sqrt(width * width * (1.0 + 0.25 * crossed)), 1.2);
+    let ahead = smoothstep(-0.9, 0.9, -cos_phi);
+    let scattered = max(arrived - vec3<f32>(straight), vec3<f32>(0.0)) * 0.7
+        * mix(fibre_backward(absorption), fibre_forward(absorption), ahead)
+        * hair_lobe(spread_width, sin_light, cos_light, sin_view, cos_view, 0.0);
     // ADR-882, ADR-914: dual scattering's local backscatter (Zinke et al. 2008): of the light
     // reaching the strand, what the fibres behind it send back, A_b = a_b a_f² / (1 − a_f²) +
     // a_b³ a_f² / (1 − a_f²)³, with a_f and a_b a fibre's forward and backward shares of its

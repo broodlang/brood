@@ -849,9 +849,7 @@ fn the_hairs_pyramid_shader_validates_and_the_mesh_shader_reads_it_as_it_is_buil
         "const HAIR_OPACITY_SIDE: f32 = {}.0;",
         scenes::HAIR_OPACITY_SIDE
     )));
-    let steps = "const HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25);";
-    assert!(HAIR_PYRAMID_SRC.contains(steps) && MESH_SRC.contains(steps));
-    let slices = "const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);";
+    let slices = "const HAIR_SLICES: vec4<f32> = vec4<f32>(0.005, 0.02, 0.07, 0.25);";
     assert!(HAIR_PYRAMID_SRC.contains(slices) && MESH_SRC.contains(slices));
     // the colour pass loads the pyramid alone: the maps' sums are not bound to it, and the
     // nearest depth is read only by the pass that renders the sums
@@ -2319,7 +2317,7 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
     // a hair gap read from the maps only as deep as their second step says where the hair lies
     assert!(
         super::shaders::HAIR_PYRAMID_SRC
-            .contains("HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25)")
+            .contains("HAIR_SLICES: vec4<f32> = vec4<f32>(0.005, 0.02, 0.07, 0.25)")
     );
     assert!(MESH_SRC.contains("const HAIR_GAP_KNOWN: f32 = 0.07;"));
     // a skin scattered across the screen takes a shaped light's Lambert integral exactly

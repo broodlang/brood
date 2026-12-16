@@ -5118,3 +5118,20 @@ their header's edges under it, 356 of them. The comparison is now the test.
 
 A reload looked at every global of the project once per module it reloaded. Once in all: 1.5 s to 0.5
 for 65 modules, in both commands.
+### 2026-12-16 — A lock of hair is shaded by its own depth (ADR-982)
+
+The light between hairs, left open by the entry below, was two faults that hid each other: the
+opacity maps' first slice was deeper than a lock, so light went straight through, and what hairs
+scatter was sent every way alike, so too little came on. Thinner slices alone made thin locks too dark
+and the hair by her face lighter; with the scattered light going forward, and the pyramid keeping the fourth slice it
+dropped, Amy's hair under one small light is 0.88, 1.00, 0.94 of the traced. One lock's numbers misled
+twice: its edges are chance, and the bench clipped its brightest pixels.
+
+### 2026-12-16 — Hair lit from past its side is drawn as it is traced (ADR-981)
+
+The blue left open above led further than blue. Compared as formulas round the whole strand, the GPU's
+lobes agree with the path tracer's at β 0.4, where they were fitted, and at real hair's 0.2 to 0.3 give
+two thirds of the light that arrives 100° to 120° round from the eye. TT's lobe has a fourth power
+beside its square now, TRT's width follows β, R is blurred by β and takes the exact Fresnel (Schlick's
+left dark hair's blue at 0.76). Drawn at β 0.22: 0.64–0.97 of the traced before, 0.94–1.09 after. **Open:**
+straight behind a sheet at β 0.4, red is 0.88 and blue 0.84 though the formulas agree there.

@@ -2849,11 +2849,11 @@ impl MeshGpu {
             shadow_maps(5),
             // the hair's nearest depth (ADR-827), which its opacity pass reads, and its opacity
             // pyramid (ADR-879), which the colour pass does (loaded texel by texel: not
-            // filterable)
+            // filterable), and a strand's point in the wide lights' shadow (`cs_strand_boxed`)
             shadow_maps(7),
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2Array,

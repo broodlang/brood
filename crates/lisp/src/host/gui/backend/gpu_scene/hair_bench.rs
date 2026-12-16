@@ -755,6 +755,205 @@ fn a_sheet_of_fibres_shines_and_glows_from_behind_as_the_path_tracer_draws_it_on
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn light_from_past_her_hairs_side_passes_as_the_path_tracer_draws_it_on_the_gpu() {
+    // ADR-981: the sheet at a real hair's roughness (0.22) lit from behind its plane, 100°, 120° and
+    // 140° round the strands from the eye: the light the GPU draws within `FACTOR` of the path
+    // tracer's, each channel, for ginger and for dark hair. TT's Gaussian was fitted to rough fibres:
+    // at this roughness it drew about two thirds of that light
+    const FACTOR: f32 = 1.2;
+    let side = 32u32;
+    let fine = 4u32;
+    let strands = sheet_strands(24);
+    let sheet = Arc::new(strand_mesh(&strands, None, true));
+    let cases: Vec<(&str, f32, Scene)> = [
+        ("ginger", [0.32f32, 0.1, 0.035]),
+        ("dark", [0.06, 0.035, 0.02]),
+    ]
+    .into_iter()
+    .flat_map(|(hair, colour)| {
+        [100.0f32, 120.0, 140.0].map(|degrees| {
+            let round = degrees.to_radians();
+            // (toward the light: round from +z, where the eye is)
+            let direction = [-round.sin(), 0.0, -round.cos()];
+            let mut scene = sheet_scene(side, direction, colour, 0.035);
+            scene.draws[0].material.roughness = 0.22;
+            (hair, degrees, scene)
+        })
+    })
+    .collect();
+    let traced: Vec<[f32; 3]> = cases
+        .iter()
+        .map(|(_, _, scene)| traced_light(scene, &sheet, 1024))
+        .collect();
+    let scenes: Vec<Scene> = cases
+        .iter()
+        .map(|(_, _, scene)| {
+            let mut scene = scene.clone();
+            scene.w = (side * fine) as f32;
+            scene.h = (side * fine) as f32;
+            scene
+        })
+        .collect();
+    let mut failures = Vec::new();
+    for (name, pictures) in drawn_on_every_gpu(side * fine, &[(2, &sheet)], &scenes) {
+        for (((hair, degrees, _), pixels), wanted) in cases.iter().zip(&pictures).zip(&traced) {
+            let mut drawn = [0.0f32; 3];
+            for pixel in pixels.as_chunks::<3>().0 {
+                let light = shown_light(*pixel);
+                for channel in 0..3 {
+                    drawn[channel] += light[channel] / (fine * fine) as f32;
+                }
+            }
+            let share: Vec<f32> = (0..3)
+                .map(|channel| drawn[channel] / wanted[channel])
+                .collect();
+            eprintln!("{name}: {hair} at {degrees}: {share:?} of the traced {wanted:?}");
+            if share
+                .iter()
+                .any(|share| !(*share <= FACTOR && *share * FACTOR >= 1.0))
+            {
+                failures.push(format!(
+                    "{name}: {hair} at {degrees}: {share:?} of the traced"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A round lock 15 mm across of `count` strands 0.13 mm wide, upright, 10 cm long, scattered evenly
+/// over its section.
+fn lock_strands(count: usize, which: usize) -> Vec<Vec<[f32; 3]>> {
+    (0..count)
+        .map(|strand| {
+            // (any leading share of them as even as the whole: the shadow maps draw an eighth)
+            let even = |step: f64| (((strand + which * count) as f64 + 0.5) * step).fract() as f32;
+            let radius = 0.0075 * even(0.754_877_666).sqrt();
+            let angle = std::f32::consts::TAU * even(0.569_840_291);
+            (0..12)
+                .map(|point| {
+                    [
+                        radius * angle.cos(),
+                        0.05 - 0.1 * point as f32 / 11.0,
+                        radius * angle.sin(),
+                    ]
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The light the path tracer finds in locks of `count` strands (`lock_strands`, the mean of four: a
+/// lock has two edges, and what passes them is chance) lit from `degrees` round from the eye, of 16
+/// bounces and of one, and the GPUs' of the same, as it is and with no `back_scatter`. `None` where no
+/// GPU draws.
+fn lock_light(count: usize, degrees: f32, samples: u32) -> Option<[[f32; 3]; 4]> {
+    let side = 32u32;
+    let fine = 4u32;
+    // (a tenth of the light: at the whole of it the brightest pixels clip, red before blue)
+    let strength = 0.1f32;
+    let locks = 4usize;
+    let mut means = [[0.0f32; 3]; 4];
+    for which in 0..locks {
+        let lock = Arc::new(strand_mesh(&lock_strands(count, which), None, true));
+        let round = degrees.to_radians();
+        let mut scene = sheet_scene(
+            side,
+            [-round.sin(), 0.0, -round.cos()],
+            [0.32, 0.1, 0.035],
+            0.035,
+        );
+        let material = &mut scene.draws[0].material;
+        material.roughness = 0.24;
+        material.strand_width = [0.00013, 0.00013];
+        material.cast_shadow = true;
+        material.back_scatter = 1.0;
+        scene.lights[0].color = [strength; 3];
+        let traced = |max_bounces: u32| {
+            let (picture, _) = crate::host::gui::pathtrace::render(
+                &scene,
+                &|handle| (handle == 2).then(|| lock.clone()),
+                &|_| None,
+                samples,
+                crate::host::gui::pathtrace::Settings {
+                    seed: 5,
+                    max_bounces,
+                    threads: 4,
+                },
+            )
+            .expect("an invertible camera");
+            picture.light.iter().fold([0.0f32; 3], |sum, light| {
+                [0, 1, 2].map(|channel| sum[channel] + light[channel] / strength)
+            })
+        };
+        let mut large = scene.clone();
+        large.w = (side * fine) as f32;
+        large.h = (side * fine) as f32;
+        let mut no_back = large.clone();
+        no_back.draws[0].material.back_scatter = 0.0;
+        let gpus = drawn_on_every_gpu(side * fine, &[(2, &lock)], &[large, no_back]);
+        if gpus.is_empty() {
+            return None;
+        }
+        let drawn = |scene: usize| {
+            let mut sum = [0.0f32; 3];
+            for (_, pictures) in &gpus {
+                for pixel in pictures[scene].as_chunks::<3>().0 {
+                    let light = shown_light(*pixel);
+                    for channel in 0..3 {
+                        sum[channel] +=
+                            light[channel] / strength / (fine * fine) as f32 / gpus.len() as f32;
+                    }
+                }
+            }
+            sum
+        };
+        for (mean, sum) in means
+            .iter_mut()
+            .zip([traced(16), traced(1), drawn(0), drawn(1)])
+        {
+            for channel in 0..3 {
+                mean[channel] += sum[channel] / locks as f32;
+            }
+        }
+    }
+    Some(means)
+}
+
+#[test]
+fn a_dense_lock_stops_light_from_behind_it_nearly_as_the_path_tracer_draws_it_on_the_gpu() {
+    // ADR-982: light 140° round from the eye, through locks 15 mm thick. They lay within the opacity
+    // maps' first slice of 2 cm, so their far side was shaded by a part of the hair before it, and
+    // was drawn 1.9 and 2.2 times as bright in red and green as it is traced
+    const FACTOR: f32 = 1.75;
+    let Some([traced, _, drawn, _]) = lock_light(1200, 140.0, 64) else {
+        return;
+    };
+    for channel in 0..2 {
+        let share = drawn[channel] / traced[channel];
+        assert!(
+            (1.0 / FACTOR..FACTOR).contains(&share),
+            "channel {channel}: drawn {drawn:.2?}, traced {traced:.2?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "a measurement: a lock's light from every side, drawn and traced"]
+fn measure_the_light_a_lock_passes_on_the_gpu() {
+    for count in [300usize, 1200] {
+        for degrees in [0.0f32, 50.0, 80.0, 110.0, 140.0, 180.0] {
+            let Some([whole, direct, drawn, no_back]) = lock_light(count, degrees, 128) else {
+                return;
+            };
+            eprintln!(
+                "LOCK {count} at {degrees}: traced {whole:.2?} direct {direct:.2?} drawn {drawn:.2?} without back {no_back:.2?}"
+            );
+        }
+    }
+}
+
 /// A strand's bake (ADR-952's form, `gui/strand-visibility-format` 2: `[T̄(1) T̄(¼) open crossed]`)
 /// that says no hair and nothing opaque lies about it: every ray open, none crossed. (These tests'
 /// bakes were ADR-813's `[crossings, toward …]`: `[1e-3 0 0 0]` read in the new form saw nothing
