@@ -2296,13 +2296,16 @@ fn a_wide_lights_contact_shadow_is_marched_over_its_disc() {
 
 #[test]
 fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
-    // ADR-974: what is hers by the cone through her box, what is beyond it by the map from where
-    // the light's way leaves the box; the cone's wherever some of the light is under the horizon
-    assert!(MESH_SRC.contains("var wide = 1.0 - smoothstep(0.0, light_half, rise);"));
-    // … and toward the box's walls the map's whole answer, as it is beyond them
-    assert!(MESH_SRC.contains("return beyond * mix(mapped_own, coned_own, wide);"));
-    // the map's only ever the darker of the two: lighter, it met the cone's at a torn line on her arm
-    assert!(MESH_SRC.contains("mapped_own = min(coned_own, "));
+    // ADR-980: what is hers by rays over the light's own shape, each walked once past her body and
+    // her hair together; what is beyond her by the map from where the light's way leaves her box
+    assert!(MESH_SRC.contains("return beyond * seen / whole;"));
+    assert!(MESH_SRC.contains("through = through * pow(1.0 - body, long / block);"));
+    assert!(MESH_SRC.contains("through = through * hair_step_through(view,"));
+    // a rectangular light's rays over its own width and height
+    assert!(MESH_SRC.contains("right = emitter.right.xyz * emitter.right.w;"));
+    // and the hair's maps written and read through one fit
+    assert!(MESH_SRC.contains("vec4<f32>(drawn.xy * fitted.x + fitted.yz * drawn.w, drawn.zw)"));
+    assert_eq!(MESH_SRC.matches("hair_map_place(view, ").count(), 3);
     assert!(MESH_SRC.contains("mix(whole, boxed, boxed_here)"));
     // worked out by the mask's pass alone: run by a fragment, it was half the colour pass again
     assert_eq!(MESH_SRC.matches("boxed_shadow(").count(), 2);
@@ -2314,14 +2317,8 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
     assert!(MESH_SRC.contains("if (!boxed_strand && !boxed_here) {"));
     assert!(MESH_SRC.contains("boxed_lights = boxed_lights | (1u << channel);"));
     // and a strand's at its kept points: no fragment marches the cone
-    assert_eq!(MESH_SRC.matches("body_cone_through(").count(), 3);
+    assert_eq!(MESH_SRC.matches("body_cone_through(").count(), 2);
     assert!(MESH_SRC.contains("posed_out[at + 1u + channel].w = beyond * through;"));
-    // a hair gap read from the maps only as deep as their second step says where the hair lies
-    assert!(
-        super::shaders::HAIR_PYRAMID_SRC
-            .contains("HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25)")
-    );
-    assert!(MESH_SRC.contains("const HAIR_GAP_KNOWN: f32 = 0.07;"));
     // a skin scattered across the screen takes a shaped light's Lambert integral exactly
     assert!(MESH_SRC.contains("(surface_kind() != 0u || scatters)"));
 }
