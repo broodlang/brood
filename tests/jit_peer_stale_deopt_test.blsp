@@ -1,0 +1,59 @@
+;;; Deopts of code its arm no longer runs are not counted against the code it runs now.
+;;;
+;;; A function doing float arithmetic on values it reads through `nth` is lowered on the
+;;; integer path first and re-lowered in float context after four integer-guard deopts on a
+;;; float (`float_deopt_feedback`). The re-lowering drops only the resetting process's links
+;;; to the old code: a PEER calling the function from its own native code kept entering the
+;;; old integer path through its link, deopting every call on the very guard the re-lowering
+;;; removed, and those deopts were counted against the new code's fresh trial: four re-lowered
+;;; it once more for nothing, and sixteen in a row latched it onto the VM for the life of the
+;;; program. In a scene of several women, each stepped in processes of her own, some ten
+;;; functions a run were lost so (womanblend, 2026-12-13). Now such a deopt is not counted,
+;;; and the peer drops its own stale links (`deopt_feedback_for`).
+
+(defmodule jit-peer-stale-deopt-test (:use test) (:use suite-helpers))
+
+(defn- psd-dot (a b) (+ (* (nth a 0) (nth b 0)) (* (nth a 1) (nth b 1))))
+
+(defn- psd-loop (n a b) (if (= n 0) :done (do (psd-dot a b) (psd-loop (dec n) a b))))
+
+(defn- psd-peer (parent)
+  ;; a process that links `psd-dot` from its own native loop and keeps the link between asks
+  (receive
+    ([:psd-run n a b] (do (send parent [:psd-ran (psd-loop n a b)]) (psd-peer parent)))
+    (:psd-stop nil)))
+
+(defn- psd-ask (peer n a b) (send peer [:psd-run n a b]) (receive ([:psd-ran answer] answer)))
+
+(defn- psd-state () (dev/jit-state psd-dot 2))
+
+(defn- psd-everyone (peers rounds)
+  ;; every peer and this process through the integer path, `rounds` times
+  (doseq (_ (range rounds))
+    (doseq (peer peers) (psd-ask peer 400 [1 2] [3 4]))
+    (psd-loop 400 [1 2] [3 4])))
+
+(describe "deopts from code an arm no longer runs"
+  :isolated (test "are one a peer, its stale link dropped, and never re-lower or latch the new code"
+    (when (%native-tier?)
+      (let (me (self)
+            peers (for (_ (range 3) :into []) (spawn (psd-peer me))))
+        ;; every process links the integer path, and once more after its inlined upgrade landed
+        (psd-everyone peers 40)
+        (eventually "the integer path to settle"
+          (fn () (do (psd-everyone peers 1) (get (psd-state) :settled))))
+        (psd-everyone peers 10)
+        (let (before (get (psd-state) :deopts-total))
+          ;; this process meets floats: four deopts and the float context
+          (doseq (_ (range 6)) (psd-loop 1 [0.5 1.5] [2.0 0.25]))
+          (eventually "the float path to be installed" (fn () (= (get (psd-state) :state) :native)))
+          (let (relowered (get (psd-state) :deopts-total))
+            (assert= 4 (- relowered before))
+            ;; the peers meet them through their old links
+            (doseq (peer peers) (psd-ask peer 40 [0.5 1.5] [2.0 0.25]))
+            (let (state (psd-state)
+                  stale (- (get state :deopts-total) relowered))
+              (assert (not (= :bailed (get state :state))) "latched onto the VM")
+              (assert (<= stale (count peers))
+                (str "the peers' stale links deopted " stale " times")))))
+        (doseq (peer peers) (send peer :psd-stop))))))

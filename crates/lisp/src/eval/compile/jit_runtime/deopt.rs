@@ -579,6 +579,42 @@ pub(crate) fn profile_slot_tags(heap: &Heap, arm: &CompiledArm, base: usize) -> 
         .collect()
 }
 
+/// The deopt feedback for one native exit that deopted, given the code that RAN (`ran`, null
+/// when the exit does not know it): the counting feedback (`jit_any_deopt_feedback`, and the
+/// watched arms' thrash latch, `jit_deopt_feedback`) only when `ran` is the arm's code now.
+///
+/// A deopt from code the arm no longer runs says nothing of the code it runs now. A reset
+/// (`reset_arm_untried`: a re-lowering in float context, by tag, with a slot boxed) drops only
+/// the resetting process's links to the old code; a PEER keeps entering it through its own
+/// links, deopting each call on the very guard the re-lowering removed, and those deopts were
+/// counted against the new code's fresh trial: sixteen of them latched the arm onto the VM for
+/// good. With several processes on one arm — a scene of several women, each in processes of
+/// her own — core float maths (`mat4-from-trs`, `quat-normalize`) latched within seconds, and a
+/// crowd ran most of its code on the VM (womanblend, 2026-12-13: four women, `exec_chunk` +
+/// `vm_run_bc` 11.5% of samples against 3.5% for one, the latches all
+/// `slot-int-guard(tag=Float)` after a float re-lowering). A stale deopt is still counted in
+/// `jit_deopts_total` and told to the system monitor, and the links THIS process holds to the
+/// old code are dropped, so its next call re-probes and finds the new code.
+pub(crate) fn deopt_feedback_for(heap: &Heap, arm: &CompiledArm, ran: *const u8) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let current = arm_codes(arm);
+    let ran = ran as u64;
+    if ran != 0 && !current.contains(&ran) {
+        arm.jit_deopts_total.fetch_add(1, Relaxed);
+        if crate::process::sysmon::armed()
+            && let Some(pid) = crate::process::current_pid()
+        {
+            crate::process::sysmon::emit_deopt(pid, arm.dbg_name);
+        }
+        heap.invalidate_fast_links_to_code([ran, 0]);
+        return;
+    }
+    jit_any_deopt_feedback(heap, arm);
+    if arm.deopt_watch {
+        jit_deopt_feedback(heap, arm);
+    }
+}
+
 pub(crate) fn jit_deopt_feedback(heap: &Heap, arm: &CompiledArm) {
     use std::sync::atomic::Ordering::Relaxed;
     const DEOPT_BAIL_CONSECUTIVE: u32 = 16;
