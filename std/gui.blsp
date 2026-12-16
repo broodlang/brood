@@ -1053,11 +1053,7 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
 ;; straight through it. False by default. `:contact-shadows false` (ADR-878; true by default)
 ;; leaves out the marches a surface that is not skin makes through the camera's depth view,
 ;; toward each light and along its reflection (ADR-818): for one that lies under something that
-;; view does not hold (a scalp's cap under `:fibres` hair), where they cost and find nothing.
-;; `:vertex-lit true` (ADR-979; false by default) works a shaped light's diffuse light out at the
-;; mesh's vertices and carries it between them, its shadows still a pixel's own: for a large smooth
-;; plain surface (a studio's backdrop), cut finely enough that the light hardly changes across a
-;; triangle. The first four lights; nothing on skin, hair, an eye or a pressed draw. `:cavity N` (0 … 1, ADR-875; with `:surroundings`) gives
+;; view does not hold (a scalp's cap under `:fibres` hair), where they cost and find nothing. `:cavity N` (0 … 1, ADR-875; with `:surroundings`) gives
 ;; back, in the surroundings' colour, that share of every light's light where the map shades the
 ;; surface: the light a cavity's walls hold (a tooth deep in a mouth is dim and warm, not black).
 ;;
