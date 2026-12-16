@@ -887,9 +887,8 @@ fn infer_sig_inner(heap: &Heap, sym: Symbol) -> Option<Sig> {
     let tail = *arm.body.last()?;
     let mut demands = ParamDemands::without_guard(param_tys, Vec::new(), rest);
     demands.guard = inferred_guard(heap, tail, &params, &Ctx::default());
-    // Mark the ctx as inferring `self_name`, so a self-recursive call in a branch result is
-    // skipped in the return union (see `infer::branch_union`) — this is what lets a
-    // tail-recursive function's return infer from its base cases instead of deferring.
+    // Mark the ctx as inferring `self_name`, so a self-recursive call with no result yet is
+    // ⊥ and the ascent below starts from the base cases instead of deferring.
     let mut ctx = match self_name {
         Some(name) => Ctx::default().with_inferring_self(name),
         None => Ctx::default(),
@@ -987,8 +986,8 @@ fn infer_return_only(
 /// `check_file`'s fixpoint pass, letting a function defined in the file being checked (which
 /// isn't loaded, so [`sig_of`] can't see it) still flow its return to same-file callers. The
 /// return-only counterpart of [`infer_return_only`] for the form path; `None` if any arm's
-/// tail can't be typed (defer — never an under-approximation). `self_name` skips a
-/// self-recursive branch (see `infer::branch_union`).
+/// tail can't be typed (defer — never an under-approximation). `self_name` is the
+/// function's own, a call of which is ⊥ until a round has an answer.
 pub(super) fn infer_return_from_form(
     heap: &Heap,
     fn_form: Value,

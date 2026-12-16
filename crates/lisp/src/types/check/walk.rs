@@ -29,6 +29,7 @@ mod calls;
 mod every_copy;
 mod impls;
 mod let_scope;
+mod result_positions;
 mod shape;
 mod unbound;
 
@@ -37,6 +38,7 @@ pub(in crate::types::check) use calls::*;
 pub(in crate::types::check) use every_copy::check_top_level;
 pub(in crate::types::check) use impls::*;
 pub(in crate::types::check) use let_scope::*;
+pub(in crate::types::check) use result_positions::*;
 pub(in crate::types::check) use shape::*;
 pub(in crate::types::check) use unbound::*;
 

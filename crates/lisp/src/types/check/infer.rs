@@ -4,7 +4,7 @@ use super::ctx::{Ctx, resolve_clause_overload_ret, resolve_overload_ret};
 use super::guards::path_of;
 use super::known_ops;
 use super::sigs::{declared_heap_overload, sig_of};
-use super::walk::{ScopeOnly, bindings, is_fn_head, let_scope, list_items, sequence_scope};
+use super::walk::{is_fn_head, list_items};
 use crate::core::heap::Heap;
 use crate::core::keywords as kw;
 use crate::core::value::{self, Symbol, Tag, Value};
@@ -166,7 +166,7 @@ pub(super) fn expr_ty(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
 /// (b3d-stride's 79-binding `moved`, ~140 deep with operands 17) — passed 128 with no
 /// operand deeper than 17: "checker gave up" on forms it could type. The native stack is
 /// `maybe_grow`'s, as for every frame; the cap still bounds the nesting of operands.
-pub(super) fn expr_ty_continued(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
+fn expr_ty_continued(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
     expr_ty_spending(heap, form, ctx, false)
 }
 
@@ -695,11 +695,13 @@ fn expr_ty_inner(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
                             }
                             return Some(sg.ret);
                         }
-                        // A self-call with NO return inferred yet — the first round of the
-                        // function's own inference, the call not in branch-result position
-                        // (`branch_union` skips those): Kleene from ⊥. It contributes
-                        // nothing this round and reads the round's answer next; read as
-                        // the unknown instead, `regex-alt`'s `(let ([rest i3] (regex-alt
+                        // A self-call with NO return inferred yet, in the first round of the
+                        // function's own inference: Kleene from ⊥. It contributes nothing
+                        // this round and reads the round's answer in the next, wherever it
+                        // stands. One in a result position was left out of the union in
+                        // every round instead, also where that result was an operand: `(cons
+                        // n (if (p n) (self …) (self …)))` read as a call never made. And
+                        // read as the unknown, `regex-alt`'s `(let ([rest i3] (regex-alt
                         // …)) [… i3])` started its index at `any` and stayed there.
                         if ctx.inferring_self() == Some(s) {
                             return Some(Ty::NEVER);
@@ -828,292 +830,29 @@ fn element_union(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
     acc
 }
 
-/// The static type of a **control-flow form** — one whose runtime value is one of
-/// its sub-forms (`if`/`when`/`do`/`let`/`cond`/`case`/`match`/`and`/`or`). The
-/// result is the union of the types at every position the form can yield from; the
-/// `let` family threads each binding's RHS type into the scope used to type the body
-/// (so `(let (x 5) (+ x 1))` sees `x : int`).
+/// The static type of a **control-flow form**, one whose value is the value of a form inside
+/// it: the union over every position it can come from (`walk::results`).
 ///
-/// **False-positive discipline:** if *any* contributing sub-form types to `None`
-/// (unknown), the whole form is `None` (defer) — `branch_union` enforces this by
-/// short-circuiting on the first unknown. This graceful degradation is what keeps
-/// the precise return-check warning only when the body type is fully pinned. Returns
-/// `None` for a head that isn't one of these forms (the caller then falls through to
-/// the call/sig path).
+/// **False-positive discipline:** one position of unknown type makes the whole form unknown
+/// (`None`), so the precise return check warns only when the body's type is fully pinned.
+/// `None` too for a head that isn't one of these forms (the caller then falls through to the
+/// call/sig path).
 fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Option<Ty> {
-    // `(if test then else)` → ty(then) | ty(else). A two-arm `(if test then)`
-    // (no else) can also yield `nil`.
-    if crate::symbol_is!(head, kw::IF) {
-        // A LITERAL condition selects its branch: `(if true a b)` is `a`, `(if nil a b)` /
-        // `(if false a b)` is `b`. Only nil and false are falsy in Brood and every other
-        // literal is truthy, so this is exact. Without it `(s-int (if true 1 "a"))` warned
-        // on a program that is right — the union `1 | "a"` is precise, so it was checked by
-        // `⊆`, and a string is no int.
-        let taken = match items.get(1) {
-            Some(Value::Nil) | Some(Value::Bool(false)) => Some(false),
-            Some(Value::Bool(true))
-            | Some(Value::Int(_))
-            | Some(Value::Float(_))
-            | Some(Value::Keyword(_))
-            | Some(Value::Str(_)) => Some(true),
-            _ => None,
-        };
-        // Each branch is typed in the scope its test proves (`guards::branch_scopes`) — the
-        // same narrowing the walk and `gradual_of` apply, so `(let (g E) (if g g d))` (what
-        // `or` expands to) reads `g` as truthy in the then-branch.
-        let test = items.get(1).copied().unwrap_or(Value::nil());
-        // A test that never produces a value selects no branch: the `if` is ⊥ too. Both
-        // branch scopes are dead under it, and the union of nothing read as the UNKNOWN —
-        // which is what a destructuring `let` over a `never` (the pattern lowering's
-        // `(if (vector? g) … (throw …))`) yielded, and unknown is absorbing in a
-        // fixpoint.
-        if taken.is_none() && expr_ty(heap, test, ctx).is_some_and(|t| t.is_never()) {
-            return Some(Ty::NEVER);
-        }
-        let (then_ctx, else_ctx) = super::guards::branch_scopes(heap, test, ctx);
-        return match (items.len(), taken) {
-            (4, Some(true)) | (3, Some(true)) => expr_ty_continued(heap, items[2], &then_ctx),
-            (4, Some(false)) => expr_ty_continued(heap, items[3], &else_ctx),
-            (3, Some(false)) => Some(Ty::of(Tag::Nil)),
-            (4, None) => {
-                // A dead branch (`Ctx::is_dead`) or a self-call branch contributes ⊥ (see
-                // `branch_union`); if both did, defer.
-                let t = (!then_ctx.is_dead()).then(|| branch_union(heap, &[items[2]], &then_ctx));
-                let e = (!else_ctx.is_dead()).then(|| branch_union(heap, &[items[3]], &else_ctx));
-                match (t, e) {
-                    (Some(Some(a)), Some(Some(b))) => Some(a.union(b)),
-                    (Some(Some(a)), None) => Some(a),
-                    (None, Some(Some(b))) => Some(b),
-                    (Some(Some(a)), Some(None)) if is_inferring_self_call(heap, items[3], ctx) => {
-                        Some(a)
-                    }
-                    (Some(None), Some(Some(b))) if is_inferring_self_call(heap, items[2], ctx) => {
-                        Some(b)
-                    }
-                    _ => None,
-                }
-            }
-            (3, None) if then_ctx.is_dead() => Some(Ty::of(Tag::Nil)),
-            (3, None) => {
-                Some(expr_ty_continued(heap, items[2], &then_ctx)?.union(Ty::of(Tag::Nil)))
-            }
-            // `(if test)` — a test and NO branches. The evaluator runs the test for effect
-            // and yields `nil` whichever way it goes, so the type is exactly `nil`. It fell
-            // through to `None` here, and "unknown" is contagious: the enclosing `defn`
-            // degraded to `(string -> any)` and every check that depends on a pinned body
-            // type went quiet on it — including the declared-return check, which is the one
-            // thing that would have pointed at the missing branches. The shape is almost
-            // always a paren slip, so it is exactly where the checker should be loudest,
-            // not silent.
-            (2, _) => Some(Ty::of(Tag::Nil)),
-            _ => None,
-        };
-    }
-    // `(try body… (catch e handler…))` → ty(last body) | ty(last handler); with no catch
-    // it is a `do`. After expansion it is `(%try (fn () body…) (fn (e) handler…))`, whose
-    // value is one of the two thunks' results — the same union.
-    if crate::symbol_is!(head, kw::TRY) {
-        let body = &items[1..];
-        let (init, catch) = match body.last().copied() {
-            Some(last) if is_catch_clause(heap, last) => (&body[..body.len() - 1], Some(last)),
-            _ => (body, None),
-        };
-        let normal = init
-            .last()
-            .map_or(Some(Ty::of(Tag::Nil)), |&f| expr_ty(heap, f, ctx))?;
-        return match catch {
-            None => Some(normal),
-            Some(c) => {
-                let clause = list_items(heap, c)?;
-                let handler = if clause.len() >= 3 {
-                    expr_ty(heap, *clause.last()?, ctx)?
-                } else {
-                    Ty::of(Tag::Nil)
-                };
-                Some(normal.union(handler))
-            }
-        };
-    }
-    if crate::symbol_is!(head, kw::TRY_PRIM) && items.len() == 3 {
-        let normal = lambda_ret(heap, items[1], &[], ctx)?;
-        let handler = lambda_ret(heap, items[2], &[None], ctx)?;
-        return Some(normal.union(handler));
-    }
-    // `(do … last)` → ty(last). Empty `(do)` is `nil`.
-    if crate::symbol_is!(head, kw::DO) {
-        return match items.last() {
-            Some(&last) if items.len() > 1 => {
-                let scope = sequence_scope(heap, &items[1..items.len() - 1], ctx);
-                expr_ty_continued(heap, last, &scope)
-            }
-            _ => Some(Ty::of(Tag::Nil)),
-        };
-    }
-    // `(when test body…)` → ty(last body form) | nil
-    // (the test failing yields `nil`). Surface form; usually already lowered to
-    // `(if test (do …) nil)` by macroexpansion, but handled here for fragments.
-    if crate::symbol_is!(head, kw::WHEN) {
-        let last = *items.last()?;
-        if items.len() < 3 {
-            return Some(Ty::of(Tag::Nil));
-        }
-        return Some(expr_ty(heap, last, ctx)?.union(Ty::of(Tag::Nil)));
-    }
-    // `(let (bindings) body…)` / `(letrec …)` → ty(last body form),
-    // typed in a scope with each binding's RHS type threaded in (sequentially).
-    if crate::symbol_is!(head, kw::LET) || crate::symbol_is!(head, kw::LETREC) {
-        let binds = bindings(heap, *items.get(1)?)?;
-        if binds.len() % 2 != 0 {
-            return None;
-        }
-        if items.len() < 3 {
-            return None;
-        }
-        let last = *items.last()?;
-        let scope = let_scope(heap, items, &binds, ctx, &mut ScopeOnly)?;
-        let scope = sequence_scope(heap, &items[2..items.len() - 1], &scope);
-        return expr_ty_continued(heap, last, &scope);
-    }
-    // `(cond test1 res1 test2 res2 … else resN)` — union of the *result*
-    // positions (every odd index from 2 onward). Surface form (post-expansion this
-    // is nested `if`s, handled above); kept for fragments.
-    if crate::symbol_is!(head, kw::COND) {
-        let mut results = Vec::new();
-        let mut i = 2;
-        while i < items.len() {
-            results.push(items[i]);
-            i += 2;
-        }
-        if results.is_empty() {
-            return None;
-        }
-        return branch_union(heap, &results, ctx);
-    }
-    // `(case key v1 res1 v2 res2 … [default])` — `key` at index 1, then `val res`
-    // pairs from index 2; a lone trailing item is the default. Collect the result
-    // of each pair (index 3, 5, …) plus any trailing default.
-    if crate::symbol_is!(head, kw::CASE) && items.len() >= 4 {
-        let clauses = &items[2..];
-        let mut results = Vec::new();
-        let mut i = 0;
-        while i < clauses.len() {
-            if i + 1 < clauses.len() {
-                results.push(clauses[i + 1]); // the result of this `val res` pair
-                i += 2;
-            } else {
-                results.push(clauses[i]); // a lone trailing default
-                i += 1;
-            }
-        }
-        if results.is_empty() {
-            return None;
-        }
-        return branch_union(heap, &results, ctx);
-    }
-    // `(match scrutinee pat1 body1 pat2 body2 …)` — union of the arm *bodies*
-    // (every result position; we ignore pattern-narrowing, which is sound — just
-    // less precise). Bodies are at even offsets from index 3.
-    if crate::symbol_is!(head, kw::MATCH) {
-        let mut bodies = Vec::new();
-        let mut i = 3;
-        while i < items.len() {
-            bodies.push(items[i]);
-            i += 2;
-        }
-        if bodies.is_empty() {
-            return None;
-        }
-        return branch_union(heap, &bodies, ctx);
-    }
-    // `(and a b … last)` → union of operand types (a falsy operand short-circuits
-    // to itself, so any operand can be the value). `(or a b … last)` likewise.
-    // Empty `(and)` → true; empty `(or)` → nil. Surface forms (post-expansion both
-    // are `let`+`if`, handled above); kept for fragments.
-    // Exactly, not "any operand": an operand that is NOT the last one is the value only
-    // when it short-circuits — falsy for `and`, truthy for `or` — so it contributes that
-    // half of its type alone. `(or (string/->number s) -1)` is `number | failure`, never `nil`; the
-    // `nil` that made every `(or x default)` read as maybe-nil under `--strict` was this
-    // union being taken over the whole operand.
-    if crate::symbol_is!(head, kw::AND) {
-        if items.len() == 1 {
-            return Some(Ty::of(Tag::Bool));
-        }
-        return short_circuit_union(heap, &items[1..], ctx, Ty::truthy().negate());
-    }
-    if crate::symbol_is!(head, kw::OR) {
-        if items.len() == 1 {
-            return Some(Ty::of(Tag::Nil));
-        }
-        return short_circuit_union(heap, &items[1..], ctx, Ty::truthy());
-    }
-    None
-}
-
-/// The value of `(and …)` / `(or …)`: every operand but the last is the result only when
-/// it short-circuits, so it contributes `ty ∩ short` (the falsy slice for `and`, the truthy
-/// one for `or`); the last operand contributes its whole type. `None` if any operand is
-/// unknown, as [`branch_union`].
-fn short_circuit_union(heap: &Heap, operands: &[Value], ctx: &Ctx, short: Ty) -> Option<Ty> {
-    let mut acc: Option<Ty> = None;
-    for (i, &f) in operands.iter().enumerate() {
-        let t = expr_ty(heap, f, ctx)?;
-        let t = if i + 1 < operands.len() {
-            t.intersect(short.clone())
-        } else {
-            t
-        };
-        acc = Some(match acc {
-            Some(a) => a.union(t),
-            None => t,
-        });
-    }
-    acc
-}
-
-/// The union of the types of several branch result forms, or `None` if *any* of
-/// them is unknown — the graceful-degradation rule that keeps the precise
-/// return-check from warning on a form whose value isn't fully pinned.
-fn branch_union(heap: &Heap, forms: &[Value], ctx: &Ctx) -> Option<Ty> {
-    let mut acc: Option<Ty> = None;
-    let mut skipped_self = false;
-    for &f in forms {
-        // **Recursion inference.** When inferring a function's own signature, a
-        // self-recursive call in a branch-result position contributes ⊥ to the union — by
-        // induction it returns exactly the function's return type (the fixpoint), so the
-        // *other* (base-case) branches determine it. Skipping it is what lets a tail-recursive
-        // `(if base acc (self …))` infer its return from `base` instead of deferring on the
-        // unknown self-call. Sound: the recursive branch adds nothing the fixpoint doesn't
-        // already contain. If every branch is a self-call, `acc` stays `None` → defer.
-        if is_inferring_self_call(heap, f, ctx) {
-            skipped_self = true;
-            continue;
-        }
-        let t = expr_ty_continued(heap, f, ctx)?;
-        acc = Some(match acc {
-            Some(a) => a.union(t),
-            None => t,
-        });
-    }
-    // Every branch a self-call: this form contributes ⊥ to whatever encloses it — exactly
-    // what the skip above means — not unknown, which would make an enclosing `cond`
-    // untypeable even when every other arm is an `int`. A function whose every path recurses never returns,
-    // and `never` is its return.
-    if acc.is_none() && skipped_self {
+    let results = super::walk::results(heap, head, items, ctx)?;
+    if results.never {
         return Some(Ty::NEVER);
     }
-    acc
-}
-
-/// True when `form` is a direct call `(self …)` to the function whose signature is currently
-/// being inferred (see [`Ctx::inferring_self`]). The head symbol is `closure.name`, exactly
-/// what a self-call resolves to (mirrors `sigs::infer_from_single_call`'s self check).
-fn is_inferring_self_call(heap: &Heap, form: Value, ctx: &Ctx) -> bool {
-    let Some(self_name) = ctx.inferring_self() else {
-        return false;
-    };
-    list_items(heap, form)
-        .and_then(|items| items.first().copied())
-        .is_some_and(|head| matches!(head, Value::Sym(s) if s == self_name))
+    let mut union = results.otherwise;
+    for position in &results.positions {
+        let ty = position
+            .share
+            .of(expr_ty_continued(heap, position.form, &position.scope)?);
+        union = Some(match union {
+            Some(union) => union.union(ty),
+            None => ty,
+        });
+    }
+    union
 }
 
 /// Result type for the arithmetic ops the curated `(number… -> number)` sigs type
@@ -3119,7 +2858,7 @@ fn quoted_datum_ty_inner(heap: &Heap, d: Value) -> Ty {
 }
 
 /// Is `form` a `(catch e handler…)` clause — the tail of a surface `try`?
-fn is_catch_clause(heap: &Heap, form: Value) -> bool {
+pub(super) fn is_catch_clause(heap: &Heap, form: Value) -> bool {
     list_items(heap, form)
         .and_then(|l| l.first().copied())
         .is_some_and(|h| matches!(h, Value::Sym(s) if crate::symbol_is!(s, kw::CATCH)))
@@ -3130,7 +2869,10 @@ fn is_catch_clause(heap: &Heap, form: Value) -> bool {
 /// binds `x` (ADR-420): read as a plain symbol it bound a variable named `x:int`, so the
 /// body's `x` was unknown and `(x:int -> int)` read as three parameters. `None` for a list
 /// holding a pattern or an `&` marker.
-fn lambda_params(heap: &Heap, params: Value) -> Option<(Vec<Symbol>, Vec<Option<Ty>>, Option<Ty>)> {
+pub(super) fn lambda_params(
+    heap: &Heap,
+    params: Value,
+) -> Option<(Vec<Symbol>, Vec<Option<Ty>>, Option<Ty>)> {
     let (names, types, ret) = crate::eval::macros::plain_param_types(heap, params)?;
     let parse = |form: Option<Value>| form.and_then(|form| super::annot::parse_type(heap, form));
     let types = types.into_iter().map(parse).collect();

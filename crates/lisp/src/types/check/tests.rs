@@ -34,6 +34,7 @@ mod modules_and_imports;
 mod names_as_types;
 mod narrowing_arrows;
 mod one_let_rule;
+mod one_results_rule;
 mod order;
 mod precision_gate;
 mod properties;

@@ -5,6 +5,18 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-428 — A function that calls itself from every branch of an operand was typed as if the call never returned ✅ fixed 2026-12-16
+
+While a function's result was inferred, a call of itself in a result position was left out of the
+union: by induction it returns what the other branches do. The rule asked whether the call stood in a result
+position of the form being typed, not of the function. So in
+`(defn build (n) (if (= n 0) nil (cons n (if (< n 9) (build (- n 1)) (build (- n 2))))))` the inner `if` was ⊥,
+`cons` of it a call never made, and `build` returned `nil`: `(+ 1 (nth (build 3) 2))` warned on a
+right program. A guard, `(when (> n 5) (if … (depth 1) (depth 2)))`, read as one that diverges.
+
+The shortcut is deleted: inference already starts a recursive result at ⊥ and reads each round's
+answer in the next. Guard: `check/tests/one_results_rule.rs`.
+
 ## KI-427 — The checker's passes read a `let` differently, so what one proved another denied ✅ fixed 2026-12-16
 
 Found while giving the walk and the inferencer one `let` rule. Each of these was wrong:

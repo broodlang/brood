@@ -5147,3 +5147,10 @@ The full rule in the inferencer had once cost two minutes on one file, and costs
 blow-up it was feared for came back by another door: typing a local helper once more to find
 its callers doubled per level of nesting. The three projects hid it (outputs the same, 14 % more on
 brood); a nest of twelve helpers showed it.
+
+### 2026-12-16 — What a form can evaluate to, listed once (ADR-985, KI-428)
+
+The branching forms after `let`. A test that went red explained a false warning nobody had met: a function
+that calls itself from both branches of an operand read as never calling itself. The first fix carried
+"this is the function's own result" down through the inferencer. Sabotaging it showed the rule it
+guarded was needed by nothing, so the rule went and the fix with it.

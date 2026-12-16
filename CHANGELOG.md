@@ -6,6 +6,9 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Fixed: false warnings on a function that calls itself from both branches of an inner `if`**
+(KI-428), and a declared result after an early return inside `try` (ADR-985).
+
 **Fixed: the checker reads a `let` the same way everywhere** (ADR-984, KI-427). A test stored in a name
 now narrows a function's result as well as its body, an early return (`(when (nil? x) (error …))`) counts
 for a declared result under `--strict`, and a local function called by one bound before it is

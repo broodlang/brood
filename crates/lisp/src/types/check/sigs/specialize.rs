@@ -279,8 +279,8 @@ pub(super) fn fixed_arms_of_form(heap: &Heap, fn_form: Value) -> Option<Vec<Fixe
 ///
 /// Sound for the reason `lambda_ret` is: this is FORWARD result typing under the call's
 /// actual argument types, never a check of the body, so it opens no false-positive
-/// class; and a self-recursive branch is skipped via `with_inferring_self`, so a
-/// tail-recursive function types from its base cases. Multi-arm: the union over every
+/// class; and a recursive function is typed by an ascent from its base
+/// cases ([`specialize_recursive`]). Multi-arm: the union over every
 /// fixed-arity arm of the call's arity, an over-approximation. `None` when nothing can be
 /// learned — no argument type known, no fixed arm of that arity, a body that cannot be
 /// typed, a cycle, or the depth cap.
@@ -420,9 +420,7 @@ const MAX_RECURSIVE_ITERS: usize = 6;
 ///
 /// The parameters start at the call's argument types and the result at `never`. Each
 /// round binds the parameters to their current types and the function's own name to the
-/// arrow `(any… -> R)` (so a self-call in a NESTED position — `(cons x (self …))` — types
-/// as `R`, while one in a branch-result position still contributes ⊥ through
-/// `infer::branch_union`), reads the type of every argument at every self-call site into
+/// arrow `(any… -> R)` (so a self-call types as `R` wherever it stands), reads the type of every argument at every self-call site into
 /// the parameters, and the tail's type into `R`. It stops when a round changes nothing,
 /// and DECLINES (`None`, the flat answer) if [`MAX_RECURSIVE_ITERS`] rounds have not
 /// converged, if a site's argument or the tail cannot be typed, or if the call's arity
