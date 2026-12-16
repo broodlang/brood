@@ -4,7 +4,7 @@ use super::ctx::{Ctx, resolve_clause_overload_ret, resolve_overload_ret};
 use super::guards::path_of;
 use super::known_ops;
 use super::sigs::{declared_heap_overload, sig_of};
-use super::walk::{is_fn_head, list_items};
+use super::walk::{Handed, is_fn_head, list_items};
 use crate::core::heap::Heap;
 use crate::core::keywords as kw;
 use crate::core::value::{self, Symbol, Tag, Value};
@@ -487,7 +487,7 @@ fn expr_ty_inner(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
                 if is_lambda {
                     let inputs: Vec<Option<Ty>> =
                         items[1..].iter().map(|&a| expr_ty(heap, a, ctx)).collect();
-                    return lambda_ret(heap, head, &inputs, ctx);
+                    return lambda_ret(heap, head, &Handed::of(inputs), ctx);
                 }
                 // **A computed callee whose type is an arrow** — `((cur 1) "x")` under
                 // `(sig cur (int -> (string -> int)))`, `((get handlers :k) msg)` over a
@@ -1998,7 +1998,7 @@ fn apply_ty(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
             let mut inputs: Vec<Option<Ty>> =
                 spread.iter().map(|&a| expr_ty(heap, a, ctx)).collect();
             inputs.push(expr_ty(heap, coll[0], ctx).and_then(|t| t.elem_ty_union()));
-            let ret = callback_ret(heap, items[1], &inputs, ctx)
+            let ret = callback_ret(heap, items[1], &Handed::of(inputs), ctx)
                 .or_else(|| sig_of(heap, f).map(|sig| sig.ret))?;
             Some(if numeric_op_kind(f).is_some() {
                 ret.without_int_interval()
@@ -2011,7 +2011,7 @@ fn apply_ty(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
                 .and_then(|l| l.get(1).copied())
                 .and_then(|ps| list_items(heap, ps))
                 .map(|ps| ps.len())?;
-            lambda_ret(heap, items[1], &vec![None; n], ctx)
+            lambda_ret(heap, items[1], &Handed::of(vec![None; n]), ctx)
         }
         _ => None,
     }
@@ -2485,7 +2485,8 @@ fn map_ty(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
     let (collection, callback) = super::sigs::combinator_args(items)?;
     let collection_ty = expr_ty(heap, collection, ctx);
     let elem = collection_ty.as_ref().and_then(|t| t.elem_ty_union());
-    let mapped = callback_ret(heap, callback, &[elem], ctx);
+    let handed = Handed::with_element_of(heap, collection, 0, vec![elem], ctx);
+    let mapped = callback_ret(heap, callback, &handed, ctx);
     list_result_over(collection_ty.as_ref(), mapped)
 }
 
@@ -2495,7 +2496,8 @@ fn map_ty(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
 fn keep_ty(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
     let (collection, callback) = super::sigs::combinator_args(items)?;
     let elem = expr_ty(heap, collection, ctx).and_then(|t| t.elem_ty_union());
-    let kept = callback_ret(heap, callback, &[elem], ctx).map(|t| {
+    let handed = Handed::with_element_of(heap, collection, 0, vec![elem], ctx);
+    let kept = callback_ret(heap, callback, &handed, ctx).map(|t| {
         let non_nil = t.clone().difference(Ty::of(Tag::Nil));
         // A callback that only ever yields nil keeps an empty list, i.e. `nil`; `list<never>`
         // would be true but useless downstream, so keep the unstripped type there.
@@ -2574,6 +2576,8 @@ fn reduce_ty(heap: &Heap, is_reduce: bool, items: &[Value], ctx: &Ctx) -> Option
         // The closure class; one step's interval is not the fold's (ADR-350).
         return Some(t.without_int_interval());
     }
+    let stepped_with =
+        |acc, element| Handed::with_element_of(heap, collection, 1, vec![acc, element], ctx);
     // Seed the accumulator from `init` and take one step to a fixpoint: with `acc₁ =
     // init ∪ f(init, e)`, if `f(acc₁, e) ⊆ acc₁` then by induction every iterate is in
     // `acc₁` — `(fold (fn (h c) (bit/xor (* h 31) …)) 5381 s)` is an int, where seeding
@@ -2591,9 +2595,12 @@ fn reduce_ty(heap: &Heap, is_reduce: bool, items: &[Value], ctx: &Ctx) -> Option
         let element = elem.clone().unwrap_or(Ty::ANY);
         let mut acc = init.clone();
         for _ in 0..4 {
-            let Some(step) =
-                callback_ret(heap, f, &[Some(acc.clone()), Some(element.clone())], ctx)
-            else {
+            let Some(step) = callback_ret(
+                heap,
+                f,
+                &stepped_with(Some(acc.clone()), Some(element.clone())),
+                ctx,
+            ) else {
                 break;
             };
             if step.is_subtype(&acc) {
@@ -2604,7 +2611,7 @@ fn reduce_ty(heap: &Heap, is_reduce: bool, items: &[Value], ctx: &Ctx) -> Option
             acc = acc.clone().union(step).widen_intervals_against(&acc);
         }
     }
-    let step = callback_ret(heap, f, &[Some(Ty::ANY), elem], ctx);
+    let step = callback_ret(heap, f, &stepped_with(Some(Ty::ANY), elem), ctx);
     match (init_ty, step) {
         (Some(_), Some(step)) if ran_at_least_once => Some(step),
         (Some(init), Some(step)) => Some(init.union(step)),
@@ -2736,7 +2743,8 @@ fn list_with_len(elem: Ty, r: Range) -> Ty {
 /// The lambda case is the only new inference, and it only computes a *forward*
 /// result type — it never *checks* the body, so it doesn't reopen the deferred
 /// guarded-use false-positive class.
-pub(super) fn callback_ret(heap: &Heap, f: Value, inputs: &[Option<Ty>], ctx: &Ctx) -> Option<Ty> {
+pub(super) fn callback_ret(heap: &Heap, f: Value, handed: &Handed, ctx: &Ctx) -> Option<Ty> {
+    let inputs = handed.types.as_slice();
     match f {
         // A LEXICAL local (a `let`/`fn` binding) shadows the global table. Its return type is
         // known exactly when its TYPE is an arrow — a parameter declared `(int -> string)`,
@@ -2819,8 +2827,8 @@ pub(super) fn callback_ret(heap: &Heap, f: Value, inputs: &[Option<Ty>], ctx: &C
         }
         // A single-clause plain-param literal types directly; a PATTERN-clause literal
         // gets the same clause machinery a named multi-clause defn does.
-        Value::Pair(_) => lambda_ret(heap, f, inputs, ctx)
-            .or_else(|| super::sigs::clause_lambda_ret(heap, f, inputs, ctx)),
+        Value::Pair(_) => lambda_ret(heap, f, handed, ctx)
+            .or_else(|| super::sigs::clause_lambda_ret(heap, f, handed, ctx)),
         // A keyword as the callback — `(map ps :x)` — is the accessor `(:x p)` per element,
         // and types exactly as that call does: the field's type on a record shape, `V | nil`
         // on a `map<K, V>`. Anything else (an element with no shape) stays unknown, as the
@@ -2937,7 +2945,7 @@ pub(super) fn typed_lambda_arrow(
         }
         None => ctx.clone(),
     };
-    let ret = lambda_ret(heap, lambda, &inputs, &scope)?;
+    let ret = lambda_ret(heap, lambda, &Handed::of(inputs), &scope)?;
     Some(Ty::arrow(Sig { ret, ..sig }))
 }
 
@@ -2954,7 +2962,7 @@ fn lambda_arrow(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
     let (_, declared, declared_ret) = lambda_params(heap, items[1])?;
     let ret = match declared_ret {
         Some(ret) => ret,
-        None => lambda_ret(heap, form, &declared, ctx)?,
+        None => lambda_ret(heap, form, &Handed::of(declared.clone()), ctx)?,
     };
     let params = declared.into_iter().map(|t| t.unwrap_or(Ty::ANY)).collect();
     Some(Ty::arrow(Sig::new(params, ret)))
@@ -2965,7 +2973,8 @@ fn lambda_arrow(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
 /// computed by binding each `pᵢ` to `inputs[i]` and typing `body`. `None` for
 /// anything subtler (wrong param count / multi-body / docstring / variadic /
 /// destructuring / non-`fn` head), so the result stays flat.
-fn lambda_ret(heap: &Heap, form: Value, inputs: &[Option<Ty>], ctx: &Ctx) -> Option<Ty> {
+fn lambda_ret(heap: &Heap, form: Value, handed: &Handed, ctx: &Ctx) -> Option<Ty> {
+    let inputs = &handed.types;
     let items = list_items(heap, form)?;
     let Some(Value::Sym(head)) = items.first().copied() else {
         return None;
@@ -2999,7 +3008,7 @@ fn lambda_ret(heap: &Heap, form: Value, inputs: &[Option<Ty>], ctx: &Ctx) -> Opt
         };
         sub = sub.bind(*name, bound);
     }
-    super::walk::body_ty(heap, &parts[1..], &sub)
+    super::walk::body_ty(heap, &parts[1..], &handed.relate(sub, &names))
 }
 
 /// Does an inferred result say little enough that a call should re-type the body under its

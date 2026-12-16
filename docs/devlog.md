@@ -5160,3 +5160,10 @@ guarded was needed by nothing, so the rule went and the fix with it.
 A probe for the last step, written the way anyone would write it, warned twice on a right program: early
 returns had been read in every sequence except a function's body. The three real projects showed nothing
 at any of these steps, so each is judged by small programs run through the old and the new checker.
+
+### 2026-12-16 — What a call hands its callback (ADR-987, KI-429)
+
+Fourth part of the checker merge. `walk/handed.rs` holds the one answer, for the walk, inference and both
+collectors of call sites. Comparing the two old ones by small programs turned up three wrong
+verdicts (KI-429); brood, b3d and bedit show none of them. Stopped here for the b3d refactor: typing
+operands and callback bodies once is still to do.
