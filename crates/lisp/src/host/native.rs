@@ -304,6 +304,73 @@ pub fn call_bytes(
     Ok(out)
 }
 
+/// An entry point that draws on a window's GPU (ADR-987, `brood_gpu_table::Entry`), its library held
+/// open for as long as this is.
+#[cfg(feature = "gui-gpu")]
+pub struct Drawing {
+    entry: brood_gpu_table::Entry,
+    /// `None`: an entry point of this program's own, in a test.
+    kernel: Option<Arc<Kernel>>,
+}
+
+#[cfg(feature = "gui-gpu")]
+impl Drawing {
+    /// `name` of library `token`.
+    pub fn find(token: u64, name: &str) -> Result<Drawing, String> {
+        let (kernel, entry) =
+            entry_of("gui/kernel", token, name).map_err(|error| error.to_string())?;
+        // SAFETY: the caller says the entry point is a drawing one, which is the contract such a
+        // library is built to, and what the table's version, its first field, is checked for.
+        let entry = unsafe { std::mem::transmute::<KernelFn, brood_gpu_table::Entry>(entry) };
+        Ok(Drawing {
+            entry,
+            kernel: Some(kernel),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(entry: brood_gpu_table::Entry) -> Drawing {
+        Drawing {
+            entry,
+            kernel: None,
+        }
+    }
+
+    /// Whether its library, opened as `token`, still is.
+    pub fn is_open(&self, token: u64) -> bool {
+        self.kernel.is_none() || registry().contains_key(&token)
+    }
+
+    /// One frame, marked as the library's while it runs.
+    ///
+    /// # Safety
+    /// As [`brood_gpu_table::Entry`]: `kept` is this entry's own slot, and `table` null or a live
+    /// host's that outlives what is kept in it.
+    pub unsafe fn call(
+        &self,
+        table: *const brood_gpu_table::Table,
+        kept: &mut *mut std::ffi::c_void,
+        data: &[u8],
+        lent: &[brood_gpu_table::Handle],
+    ) -> i32 {
+        let _marked = self
+            .kernel
+            .as_ref()
+            .map(|kernel| crate::cli_support::enter_foreign_code(Some(kernel.mark)));
+        // SAFETY: the caller's promise, and each pointer good for the count beside it.
+        unsafe {
+            (self.entry)(
+                table,
+                kept,
+                data.as_ptr(),
+                data.len(),
+                lent.as_ptr(),
+                lent.len(),
+            )
+        }
+    }
+}
+
 pub fn close(token: u64) -> Result<(), LispError> {
     registry()
         .remove(&token)
