@@ -3815,6 +3815,9 @@ fn vs_mesh(input: VertexIn) -> VertexOut {
         out.eye_axis = (posed.matrix * vec4<f32>(draw.eye_axes[index].xyz, 0.0)).xyz;
         out.eye_up = (posed.matrix * vec4<f32>(draw.eye_up.xyz, 0.0)).xyz;
     }
+    if (vertex_lit()) {
+        out.visibility = vertex_lamberts(out.world, safe_normalize(out.normal));
+    }
     if (surface_kind() == 5u) {
         // a ribbon turned to face the camera: its tangent the strand's direction (the mesh's
         // normal), its fourth the coverage
@@ -3936,6 +3939,8 @@ fn fibre_draw() -> bool {
 // a `:fibres` fragment's strand value and baked self-shadow, set by `mesh_lit` for `shade`
 var<private> fibre_strand: f32 = 0.0;
 var<private> fibre_visibility: vec4<f32> = vec4<f32>(0.0);
+// a `:vertex-lit` draw's shaped lights' Lambert shares here, carried from its vertices (ADR-979)
+var<private> carried_lamberts: vec4<f32> = vec4<f32>(0.0);
 // a kept strand fragment's opaque shadow toward the first three shadowed lights, w 1 (ADR-926)
 var<private> fibre_opaque: vec4<f32> = vec4<f32>(0.0);
 // a `:fibres` fragment's roughness scale from its melanin map (ADR-880), 1 without one
@@ -5392,6 +5397,32 @@ fn area_light(slot: u32, to_light: vec3<f32>, world: vec3<f32>, diffuse_normal: 
         return AreaLight(to_light, 0.0, lambert);
     }
     return AreaLight(vector / size, size * scale, lambert);
+}
+
+// ADR-979 (`:vertex-lit`, bit 2097152): whether a shaped light's diffuse light on this draw is
+// worked out at its vertices: a plain surface's alone (`visibility` is a strand's bake, and skin, an
+// eye and a garment pressed elsewhere need more than Lambert's share)
+const VERTEX_LIT: u32 = 4u;
+fn vertex_lit() -> bool {
+    return (draw.flags.y & 2097152u) != 0u && draw.deform.x == 0u && surface_kind() != 0u
+        && surface_kind() != 4u && surface_kind() != 5u && surface_kind() != 6u && !fibre_draw();
+}
+
+// the first `VERTEX_LIT` lights' Lambert shares at a vertex (`area_light`'s; 0 for a light with no
+// shape, which the fragment lights itself)
+fn vertex_lamberts(world: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    var lamberts = vec4<f32>(0.0);
+    let count = min(u32(scene.params.y), VERTEX_LIT);
+    for (var slot = 0u; slot < count; slot = slot + 1u) {
+        let light = scene.lights[slot];
+        if (light.shadow.w == 0u) {
+            continue;
+        }
+        let toward = light.position.xyz - world;
+        let spread_out = select(1.0, max(dot(toward, toward), 1e-4), light.shadow.x != 0u);
+        lamberts[slot] = area_light(slot, light_arrival(light, world).to_light, world, normal, false, spread_out).lambert;
+    }
+    return lamberts;
 }
 
 // `view_distance`: how far along the camera's view a clip depth lies
@@ -7172,7 +7203,12 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         var area = AreaLight(to_light, 1.0, -1.0);
         if (light.shadow.w != 0u && surface_kind() != 4u && surface_kind() != 5u && !fibre_draw()) {
             let needs_way = surface_kind() == 0u || surface_kind() == 6u || has_sheen();
-            area = area_light(slot, to_light, world, diffuse_normal, needs_way, spread_out);
+            // (a plain sheet's, carried from its vertices, ADR-979; below 0 where a light has no emitter)
+            if (slot < VERTEX_LIT && !needs_way && vertex_lit()) {
+                area.lambert = carried_lamberts[slot];
+            } else {
+                area = area_light(slot, to_light, world, diffuse_normal, needs_way, spread_out);
+            }
         }
         let light_way = area.way;
         // `mesh::light_under_cornea`: under a cornea the light is bent toward the eye's axis on
@@ -7390,6 +7426,11 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
         }
         let roughness = roughnesses[layer];
         let reflectance = reflectances[layer];
+        // (ADR-979: a surface that reflects nothing, `:specular 0`: every term below is times
+        // `reflectance` or `min(50 · reflectance, 1)`, and was worked out to be thrown away)
+        if (reflectance <= 0.0 && shown < 11u) {
+            continue;
+        }
         let lobe = lobe_exponent(roughness);
         let lobe_open = weight * kept * specular_occlusion(normal_dot_view, occlusion, roughness);
         let open = lobe_open * reflection_open;
@@ -8044,6 +8085,9 @@ fn mesh_lit(fragment: VertexOut, front: bool, texel: vec4<f32>, normal_texel: ve
     // root, its last third lighter toward its tip (`:tip-lighten`: sun and wear, ADR-825), and its
     // value and baked self-shadow handed to the light loop
     let fibres = fibre_draw();
+    if (vertex_lit()) {
+        carried_lamberts = fragment.visibility;
+    }
     if (fibres) {
         fibre_strand = fragment.curvature;
         fibre_visibility = fragment.visibility;
