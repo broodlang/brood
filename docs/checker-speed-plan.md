@@ -165,7 +165,7 @@ output of brood, b3d and bedit compared after each:
 2. `if`, `do` and the branching forms: **built (ADR-985)**. One list of results for both typings; about
    1 % cheaper than after the first.
 3. Function bodies: **built (ADR-986)**, with their early returns. What a call hands its
-   callback: **built (ADR-987)**. Not begun: the walk still types an operand or a callback's body,
+   callback: **built (ADR-988)**. Not begun: the walk still types an operand or a callback's body,
    descends, and types it again.
 4. The old inferencer and the memos that exist because forms are typed again and again go.
 
