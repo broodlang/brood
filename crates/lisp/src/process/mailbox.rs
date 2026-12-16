@@ -1639,25 +1639,26 @@ pub(crate) fn read_name_address(heap: &Heap, mid: MapId) -> Result<(Symbol, Symb
     Ok((field("name")?, field("node")?))
 }
 
-/// Upper bound on clause tags the leading-keyword filter tracks. A `receive` with more
-/// clauses than this simply scans unfiltered — the array keeps the check branch-free and
+/// Upper bound on the DISTINCT clause tags the leading-keyword filter tracks (clauses that
+/// share a tag count once). A `receive` with more than this simply scans unfiltered — the array keeps the check branch-free and
 /// off the heap, and real receives are far below it.
 const MAX_RECEIVE_TAGS: usize = 8;
 
 /// Read the `tags` argument the `receive` macro passes into a fixed array, returning how
 /// many were collected. `0` means "no filtering": either the macro passed nil (some clause
-/// is not tag-led) or the vector was longer than [`MAX_RECEIVE_TAGS`].
+/// is not tag-led) or the clauses name more than [`MAX_RECEIVE_TAGS`] different tags.
 fn collect_receive_tags(heap: &Heap, tags: Value, out: &mut [u32; MAX_RECEIVE_TAGS]) -> usize {
     let Value::Vector(id) = tags else {
         return 0;
     };
     let items = heap.vector(id);
-    if items.is_empty() || items.len() > MAX_RECEIVE_TAGS {
-        return 0;
-    }
     let mut n = 0;
     for v in items.iter() {
         match v {
+            // The macro passes one tag per clause, and a loop over one worker's messages
+            // repeats the same few (`[:api ^w :text t]`, `[:api ^w :done r]`, …).
+            Value::Keyword(k) if out[..n].contains(k) => {}
+            Value::Keyword(_) if n == MAX_RECEIVE_TAGS => return 0,
             Value::Keyword(k) => {
                 out[n] = *k;
                 n += 1;
@@ -3043,6 +3044,25 @@ mod tests {
     /// *control signal* (for the VM driver to capture and the scheduler to park) instead
     /// of blocking in `wait_for_message`. Assert `receive_match` returns that signal —
     /// not a real error, and never blocks (the test would hang if it took the wait path).
+    #[test]
+    fn receive_tags_shared_by_clauses_count_once() {
+        let mut heap = Heap::new();
+        let mut collected = |names: &[&str]| {
+            let items = names
+                .iter()
+                .map(|n| Value::keyword(value::intern(n)))
+                .collect();
+            let tags = heap.alloc_vector(items);
+            collect_receive_tags(&heap, tags, &mut [0u32; MAX_RECEIVE_TAGS])
+        };
+        let one_worker = ["api"; 12];
+        assert_eq!(collected(&one_worker), 1);
+        assert_eq!(collected(&["a", "b", "c", "d", "e", "f", "g", "h", "a"]), 8);
+        // past the bound in DIFFERENT tags: no filter at all, never a partial one
+        assert_eq!(collected(&["a", "b", "c", "d", "e", "f", "g", "h", "i"]), 0);
+        assert_eq!(collected(&[]), 0);
+    }
+
     #[test]
     fn empty_receive_in_a_capture_run_suspends() {
         let mailbox = Mailbox::new();
