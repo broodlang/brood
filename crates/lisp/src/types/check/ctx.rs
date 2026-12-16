@@ -898,6 +898,18 @@ fn cow_retain<K: std::hash::Hash + Eq + Clone, V: Clone>(
     }
 }
 
+/// A `fn` literal bound by a `let`, with what its call-site signature is worked out from
+/// (`sigs::let_fn_sig`). Worked out when a call asks: only the walk does, and every pass
+/// that reads the `let` binds the name.
+pub(super) struct LetLambda {
+    pub(super) form: crate::core::value::Value,
+    /// The arrow the name was bound to.
+    pub(super) arrow: Option<Ty>,
+    /// The scope the literal stands in, its own name included.
+    pub(super) scope: Ctx,
+    pub(super) sig: std::sync::OnceLock<Option<Sig>>,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Ctx {
     /// See [`CtxId`].
@@ -986,7 +998,10 @@ pub(super) struct Ctx {
     /// `sigs::let_bound_lambda_sig` derived from that literal (parameter domains + result).
     /// Scoped like every binding: `bind` on the name drops it, and the scope clone the
     /// `let` body is walked in is discarded with the body.
-    let_fn_sigs: Arc<FastMap<Symbol, Sig>>,
+    let_lambdas: Arc<FastMap<Symbol, Arc<LetLambda>>>,
+    /// Whether a `let`-bound `fn` literal in this scope is typed by its own arrow, its
+    /// parameters not derived from its callers (see [`Ctx::with_literals_underived`]).
+    literals_underived: bool,
     /// Parameters bound to a CALLER-DERIVED type in the walk of a private body (the caller-derived parameter pass).
     /// Such a binding is for checking the body's uses, not for judging its guards: a
     /// defensive `(nil? x)` the in-file callers never exercise is not "never true" in the
@@ -1438,7 +1453,7 @@ impl Ctx {
         // same name — the new binding's type is unrelated, so it must not drive
         // the dead-clause lint.
         c.sig_params.retain(|p| *p != sym);
-        cow_remove(&mut c.let_fn_sigs, &sym);
+        cow_remove(&mut c.let_lambdas, &sym);
         cow_remove_from_set(&mut c.derived_locals, &sym);
         if let Some(hypothesis) = &c.self_demands
             && hypothesis.1.iter().any(|(param, _)| *param == sym)
@@ -1797,14 +1812,25 @@ impl Ctx {
                 .insert(sym, sig);
         }
     }
-    /// The call-site signature of the `fn` literal `sym` is `let`-bound to, if any.
-    pub(super) fn let_fn_sig(&self, sym: Symbol) -> Option<Sig> {
-        self.let_fn_sigs.get(&sym).cloned()
-    }
-    /// Record the call-site signature of a `let`-bound `fn` literal (see `let_fn_sig`).
-    pub(super) fn bind_let_fn_sig(&self, sym: Symbol, sig: Sig) -> Ctx {
+    /// This scope, with every `let`-bound `fn` literal under it typed by its own arrow. For
+    /// the one typing of a literal that only finds its callers (`walk::let_scope`): deriving
+    /// the literals nested in it too typed each of them twice per level, 2^depth in all.
+    pub(super) fn with_literals_underived(&self) -> Ctx {
         let mut c = self.clone();
-        Arc::make_mut(&mut c.let_fn_sigs).insert(sym, sig);
+        c.literals_underived = true;
+        c
+    }
+    pub(super) fn literals_underived(&self) -> bool {
+        self.literals_underived
+    }
+    /// The `fn` literal `sym` is `let`-bound to, if any.
+    pub(super) fn let_lambda(&self, sym: Symbol) -> Option<Arc<LetLambda>> {
+        self.let_lambdas.get(&sym).cloned()
+    }
+    /// Record the `fn` literal `sym` is `let`-bound to.
+    pub(super) fn bind_let_lambda(&self, sym: Symbol, lambda: LetLambda) -> Ctx {
+        let mut c = self.clone();
+        Arc::make_mut(&mut c.let_lambdas).insert(sym, Arc::new(lambda));
         c
     }
     /// The caller-derived parameter types of private function `sym`, if the caller-derived parameter pass derived them.

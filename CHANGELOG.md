@@ -6,6 +6,11 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Fixed: the checker reads a `let` the same way everywhere** (ADR-984, KI-427). A test stored in a name
+now narrows a function's result as well as its body, an early return (`(when (nil? x) (error …))`) counts
+for a declared result under `--strict`, and a local function called by one bound before it is
+checked for that call too.
+
 **Added: `nest check --watch`** stays up with the project loaded and checks again on every save
 (ADR-980). **`os/exec`** replaces the process with another program.
 

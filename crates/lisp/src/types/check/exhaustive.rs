@@ -250,8 +250,8 @@ fn walk_fn_seeded(
     }
 }
 
-/// `(let (v1 e1 …) body…)` — bind each simple `sym` target to `expr_ty(rhs)` in the
-/// progressively-extended scope (a destructuring target binds nothing), then walk the body.
+/// `(let (v1 e1 …) body…)` — walk each value and the body in the scope the one `let` rule
+/// builds ([`let_scope`](super::walk::let_scope)).
 fn walk_let(
     heap: &Heap,
     items: &[Value],
@@ -264,26 +264,28 @@ fn walk_let(
     if !reaches_match(heap, items.get(1..).unwrap_or(&[])) {
         return;
     }
-    let mut scope = ctx.clone();
-    if let Some(&binds_form) = items.get(1)
-        && let Some(binds) = list_items(heap, binds_form)
-    {
-        let mut i = 0;
-        while i + 1 < binds.len() {
-            let target = binds[i];
-            let rhs = binds[i + 1];
-            walk(heap, rhs, &scope, namespace, out);
-            if let Value::Sym(s) = target {
-                let ty = expr_ty(heap, rhs, &scope);
-                scope = scope.bind(s, ty);
-            } else {
-                // A destructuring target rebinds every name in it, to a type this
-                // pass does not derive.
-                scope = forget_symbols_in(heap, &scope, &[target]);
-            }
-            i += 2;
+    struct MatchesUnderBindings<'pass> {
+        namespace: Option<&'pass str>,
+        out: &'pass mut Vec<Finding>,
+    }
+    impl super::walk::LetPass for MatchesUnderBindings<'_> {
+        // A helper's parameters decide no scrutinee's sealed type.
+        fn derives_parameters(&self) -> bool {
+            false
+        }
+        fn reach(&mut self, heap: &Heap, binding: &super::walk::Binding, scope: &Ctx) -> bool {
+            walk(heap, binding.rhs, scope, self.namespace, self.out);
+            true
         }
     }
+    let binds = items
+        .get(1)
+        .and_then(|&binds| super::walk::bindings(heap, binds))
+        .unwrap_or_default();
+    let mut pass = MatchesUnderBindings { namespace, out };
+    let Some(scope) = super::walk::let_scope(heap, items, &binds, ctx, &mut pass) else {
+        return;
+    };
     for &b in items.get(2..).unwrap_or(&[]) {
         walk(heap, b, &scope, namespace, out);
     }

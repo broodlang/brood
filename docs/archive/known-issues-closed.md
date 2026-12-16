@@ -5,6 +5,22 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-427 — The checker's passes read a `let` differently, so what one proved another denied ✅ fixed 2026-12-16
+
+Found while giving the walk and the inferencer one `let` rule. Each of these was wrong:
+
+- `(let (whole (int? given)) (if whole given 0))` was `any` as a function's inferred result, so
+  `(count (int-or-zero x))` passed. The walk knew `whole` tests `given`; `expr_ty` did not.
+- With a declared result, `(let (missing (nil? given)) (if missing 0 given))` and
+  `(do (when (nil? given) (error "none")) given)` were reported under `--strict` as maybe `nil`.
+  `gradual_of` read neither the stored test nor the early return.
+- `(let (first-one (fn () (second-one "abc")) second-one (fn (value) …)) … (second-one 1))` read `value`
+  as `1`: only the later bindings and the body were searched for callers, and a closure
+  reaches its siblings by late lookup. A call that raises was passed over.
+
+Fixed by one rule for all seven passes, `walk::let_scope` (ADR-984). Guard:
+`check/tests/one_let_rule.rs`.
+
 ## KI-425 — `nest check` after an edit kept verdicts the edit had made wrong, and failed on a cycle that is not there ✅ fixed 2026-12-16
 
 **Symptom.** Each of these, after the first `nest check` of a project, answered what was true before

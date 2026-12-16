@@ -5135,3 +5135,15 @@ two thirds of the light that arrives 100° to 120° round from the eye. TT's lob
 beside its square now, TRT's width follows β, R is blurred by β and takes the exact Fresnel (Schlick's
 left dark hair's blue at 0.76). Drawn at β 0.22: 0.64–0.97 of the traced before, 0.94–1.09 after. **Open:**
 straight behind a sheet at β 0.4, red is 0.88 and blue 0.84 though the formulas agree there.
+
+### 2026-12-16 — One rule for a `let`, whoever in the checker reads it (ADR-984, KI-427)
+
+The first part of merging the checker's walk with its inferencer, done for the design: measured first,
+the speed to gain is 8 to 12 %. Looking for two copies of the `let` rule found seven, and they disagreed in ways a user
+sees: two kinds of error missed, and a false finding under `--strict` for the plainest early return.
+Nothing of the kind is in brood, b3d or bedit, so their output is unchanged.
+
+The full rule in the inferencer had once cost two minutes on one file, and costs nothing there now. The
+blow-up it was feared for came back by another door: typing a local helper once more to find
+its callers doubled per level of nesting. The three projects hid it (outputs the same, 14 % more on
+brood); a nest of twelve helpers showed it.

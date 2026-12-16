@@ -617,22 +617,27 @@ pub(in crate::types::check) fn self_call_sites(
                 }
                 return;
             };
-            let mut inner = scope.clone();
-            if crate::symbol_is!(head, kw::LETREC) {
-                for pair in binds.chunks(2) {
-                    if let Some(&Value::Sym(name)) = pair.first() {
-                        inner = inner.bind(name, None);
-                    }
+            struct SelfCalls<'calls> {
+                sym: Symbol,
+                arity: usize,
+                out: &'calls mut Vec<(Vec<Value>, Ctx)>,
+            }
+            impl super::walk::LetPass for SelfCalls<'_> {
+                fn reach(
+                    &mut self,
+                    heap: &Heap,
+                    binding: &super::walk::Binding,
+                    scope: &Ctx,
+                ) -> bool {
+                    walk(heap, binding.rhs, self.sym, self.arity, scope, self.out);
+                    true
                 }
             }
-            for pair in binds.chunks(2) {
-                let (Some(&pat), Some(&rhs)) = (pair.first(), pair.get(1)) else {
-                    continue;
-                };
-                walk(heap, rhs, sym, arity, &inner, out);
-                let rhs_ty = expr_ty(heap, rhs, &inner);
-                inner = bind_head(heap, inner, pat, rhs_ty);
-            }
+            let mut calls = SelfCalls { sym, arity, out };
+            let Some(inner) = super::walk::let_scope(heap, &items, &binds, scope, &mut calls)
+            else {
+                return;
+            };
             for &body in &items[2..] {
                 walk(heap, body, sym, arity, &inner, out);
             }
