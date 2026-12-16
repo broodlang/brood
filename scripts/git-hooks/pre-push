@@ -21,6 +21,8 @@
 #       under crates/lisp/src must be listed in `tests/process_wide_statics.rs`, and a new
 #       `symbol_is(_, "name")` rule head in the checker must name something bound — or be
 #       listed in `rule_heads_are_bound`'s NOT_CALLEES.
+#     - `scripts/downstream-renames.sh` — a name this push adds to the rename ledger must not be
+#       called by the bedit or b3d commit CI pins; ADR-975's three names reddened main twice.
 #   when a .blsp is involved (a minute or so; a Rust-only push never pays it)
 #     - the binaries are REBUILT first (`make release`, incremental) when they are older than
 #       the tree: a gate judged by a stale binary fails correct work ("nest check would fail
@@ -95,6 +97,11 @@ if [ -n "$changed" ]; then
     # shellcheck disable=SC2086
     scripts/check-flag-catalogue.sh $changed || fail "the BROOD_* flag catalogue (above)"
 fi
+
+# ---- 3a. no renamed name is still called downstream ---------------------------------
+# CI runs bedit and b3d at the commits ci.yml pins; a rename they have not taken reddens both
+# their jobs (ADR-975, 2026-12-16).
+scripts/downstream-renames.sh "$upstream" || fail "a renamed name is still called by the bedit or b3d CI runs"
 
 # ---- 3b. CI's Rust source gates, on the lines this push ADDS -----------------------
 added_rs() { # the added lines of changed .rs files under $1, prefixed `path:`

@@ -198,6 +198,8 @@ reordering a *callback's own* parameters fails silently (ADR-308 keeps `(fn (acc
 **A rename wave ends downstream.** Put every moved public name in the rename ledger
 (`crates/lisp/src/renames.rs`) so bedit's `nest check` says `renamed to …` and
 `--fix-renames` applies it; fix and push bedit; then `make smoke-bedit ARGS=--bump` (moves
-`BEDIT_REF` to bedit's pushed HEAD) and commit the pin with the change. Smoke with a
+`BEDIT_REF` to bedit's pushed HEAD) and commit the pin with the change. The pre-push hook
+refuses a push whose new ledger entries are still called by the bedit or b3d CI pins
+(`scripts/downstream-renames.sh`). Smoke with a
 grammar-enabled `nest` (`brood/treesit-grammars`), or bedit's mode tests fail on
 "no grammar for :elixir", which is not a regression.
