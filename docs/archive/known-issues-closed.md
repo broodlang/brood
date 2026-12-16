@@ -5,6 +5,51 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-425 — `nest check` after an edit kept verdicts the edit had made wrong, and failed on a cycle that is not there ✅ fixed 2026-12-16
+
+**Symptom.** Each of these, after the first `nest check` of a project, answered what was true before
+the edit, on every later run until the file itself was edited. A fresh check of the same files
+answered otherwise:
+
+1. a `(meta name :deprecated …)` added, removed or changed to `:beta`: its callers kept the old
+   advice;
+2. a `(deftype t …)` another module names changed or removed: no mismatch, or one that was gone;
+3. a `(sig m/f …)` declared from another module over a name that had no signature: `m`'s own verdict
+   did not move;
+4. a name turned private under a caller loaded before it: nothing said;
+5. a file reported `does not compile`, and the cause repaired in another file: still reported.
+
+And on bedit, an edit that moved `scrollbar`'s interface: ``runtime error: circular `(:use
+bedit/vc/murcore)`: … is still loading``, exit 1, where a cold build of the same files passes.
+
+**Cause.** A verdict is kept while the facts its dep-keys name stand (ADR-968). A name's fact did not
+include its `meta` or its privacy; the alias table recorded nothing at all; a file's own names are
+dropped from its keys, which is right only while nobody else declares anything over them; and what
+stops a macro expansion is not observed. Also, a module's interface digest (ADR-964) asked for its
+types under the module's name, where they are filed under `%type:`.
+
+The cycle: the pass that loads a module's header dependencies ahead of its source recorded them as
+load edges of the module in whose load this one was nested. So did a worker that waited for another's
+load of an inferred reference and then retried. `murcore`'s image section replayed fifteen of
+`murstatus`'s dependencies and `murstatus` itself. On bedit 356 recorded edges were of no header.
+Replaying them is harmless while every section comes from the image; a reload loads some from source.
+
+**Why it survived.** `check_incremental` has a case for each fact that was thought of. Nothing compared
+a check after an edit with a fresh one over edits of every kind. The false edges also depend on which
+worker met which module first.
+
+**Fix.** `fact_of_sym` takes in the meta and privacy. A resolved type records its alias, a searched one
+`%types-named:NAME`, whose fact is every alias that could answer. A file's own modules record
+`%sigs-over:MODULE`. A verdict with a form that does not compile is never kept once anything moved.
+A reload forgets what its modules declared before it loads them (`%forget-declarations!`), and a
+module with a signature from elsewhere reloads with, and before, the module that declared it. Edges are
+recorded by the header's own require, or with the parent named.
+
+**Guard.** `crates/nest/tests/check_matches_fresh.rs`: some thirty edits, each answer compared with a
+check of a copy that has nothing cached; red with any one of the parts removed.
+`tests/require_edges_test.blsp` for the two ways to a false edge, both red on the build before. `tests/module_interfaces_test.blsp` for the
+digest.
+
 ## KI-424 — a `sig` one module declares for another module's function outlived its edit and its deletion ✅ fixed 2026-12-15
 
 **Symptom.** Three modules: `lib` defines `same`, `decl` declares `(sig lib/same (int -> int))`,

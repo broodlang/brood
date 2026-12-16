@@ -1754,20 +1754,7 @@ impl Heap {
         self.note_global_write(sym);
         self.forget_side_facts(sym);
         self.runtime.unforce_contract(sym);
-        let had_sig = self
-            .runtime
-            .declared_sigs
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&sym)
-            .is_some();
-        if had_sig {
-            self.runtime
-                .declared_sigs_version
-                .fetch_add(1, Ordering::Release);
-            unindex_sig_owner(&self.runtime, sym);
-            self.set_sig_declarer(sym, None);
-        }
+        self.remove_declared_sig(sym);
         let removed = if self.in_journalled_load() {
             if matches!(self.staged_lookup(sym), Some(None)) {
                 return false; // this load already removed it
@@ -2200,6 +2187,48 @@ impl Heap {
             .unwrap_or_else(|e| e.into_inner())
             .get(&sym)
             .copied()
+    }
+
+    /// Forget every signature and type `module`'s load declared: those of its own names, its
+    /// `deftype`s, and those it declared over another module's names. What a reload in place
+    /// does first, so a declaration the new text no longer makes is gone (KI-425): undefining
+    /// the module's globals reaches neither a type, which binds none, nor another module's name.
+    pub(crate) fn forget_declarations(&self, module: &str) {
+        let types = format!(
+            "{}{module}",
+            crate::builtins::modules::TYPE_ALIAS_KEY_PREFIX
+        );
+        let mut keys = self.declared_sig_names_of(Some(module));
+        keys.extend(self.declared_sig_names_of(Some(&types)));
+        keys.retain(|key| self.sig_declarer(*key).is_none());
+        keys.extend(
+            self.sig_declarers_snapshot()
+                .into_iter()
+                .filter(|(_, declarer)| crate::core::value::symbol_name_ref(*declarer) == module)
+                .map(|(key, _)| key),
+        );
+        for key in keys {
+            self.note_global_write(key);
+            self.remove_declared_sig(key);
+        }
+    }
+
+    /// Remove `sym`'s declaration from the runtime store and its two indexes.
+    fn remove_declared_sig(&self, sym: Symbol) {
+        let had_sig = self
+            .runtime
+            .declared_sigs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&sym)
+            .is_some();
+        if had_sig {
+            self.runtime
+                .declared_sigs_version
+                .fetch_add(1, Ordering::Release);
+            unindex_sig_owner(&self.runtime, sym);
+            self.set_sig_declarer(sym, None);
+        }
     }
 
     /// Every `(signature name, declaring module)` pair [`Heap::sig_declarer`] answers.

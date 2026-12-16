@@ -223,6 +223,9 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
             let first = hits.next();
             if hits.next().is_some() { None } else { first }
         });
+        // From here the answer is what a search found, which another module's `deftype` can
+        // change.
+        super::deps::obs_type_search(heap, name);
         if let Some(id) = imported {
             let form = *aliases.get(&id)?;
             return Some((id, form));
@@ -235,6 +238,7 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
         }
         Some(first)
     })?;
+    super::deps::obs_type_alias(heap, &qualified);
     let depth = ALIASES_EXPANDING.with(|v| v.borrow().iter().filter(|q| **q == qualified).count());
     if depth > RECURSIVE_UNROLL {
         return Some(Ty::ANY);

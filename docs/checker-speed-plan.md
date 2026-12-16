@@ -156,6 +156,21 @@ for callers outside the walk (signature inference, the LSP).
 - Size: large. `walk/` and `infer.rs` (over 3 000 lines) are both restructured; `expr_ty`
   stays as the entry point for callers outside the walk (signature inference, the LSP).
 
+**What the merge can still save (measured 2026-12-16, after ADR-976).** Every type asked for by the
+walk was charged to it, and each form counted the first time it was typed under one top-level form
+and again every time after. Sequential, no check cache, share of the whole run:
+
+| | the walk | of it, asking types | forms typed before | most a merge saves |
+|---|---|---|---|---|
+| b3d | 21 % | 11.3 % | 73 % | 8 % |
+| bedit | 35 % | 18.7 % | 66 % | 12 % |
+| brood `--strict` | 32–36 % | 12.5–13.7 % | 65 % | 8–9 % |
+
+The last column assumes a repeated typing costs an average one and would become free. It would not:
+a callback typed under other arguments is a different question, and the one scope rule the merge
+needs is the walk's, the dearer of the two. The typing done outside the walk (callers' parameters,
+same-file returns, signatures) is 24 to 44 % and the merge does not reach it.
+
 ### Not proposed
 
 - **A smarter memo key** (step 2's problem is not solvable by keying: the scopes really differ).

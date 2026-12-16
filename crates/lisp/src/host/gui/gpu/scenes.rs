@@ -90,7 +90,7 @@ const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Floa
 /// The `SceneU` uniform (each shadow view says where its map is kept, ADR-800, and where its hair
 /// can be, ADR-827; its `:keep-off` capsules last, ADR-890), padded to
 /// the dynamic-offset alignment (6400 since the fog's grid, ADR-900; 8960 since a scene takes
-/// 128 capsules, `KEEP_OFF_MOST`; 9472 since a shadow view says where its hair's maps lie, ADR-980).
+/// 128 capsules, `KEEP_OFF_MOST`; 9472 since a shadow view says where its hair's maps lie, ADR-983).
 pub(super) const SCENE_BYTES: u64 = 9472;
 /// The most `:keep-off` capsules a scene's strands are kept out of (ADR-890; `SceneU::keep_off`).
 pub(super) const KEEP_OFF_MOST: usize = crate::host::gui::mesh::KEEP_OFF_MOST;
@@ -8832,7 +8832,7 @@ fn box_corners(bounds: Bounds, margin: f32) -> [[f32; 3]; 8] {
     })
 }
 
-/// The part of a shadow view its hair's opacity maps are drawn over (ADR-980): how many times finer
+/// The part of a shadow view its hair's opacity maps are drawn over (ADR-983): how many times finer
 /// than the whole view (one scale both ways, its texels square), then the shift, in clip units, so
 /// a point at `(x, y)` of the view's clip plane lies at `(x, y) × scale + shift` of the maps'. Her
 /// hair's world box projected, with room for the widest penumbra search round it. The scale by
@@ -9146,7 +9146,7 @@ fn scene_words(
                 );
                 // where its hair can be in its opacity maps (ADR-827)
                 floats(&mut words, &hair_rect(&view.view_proj, hair));
-                // and the part of the view those maps are drawn over (ADR-980)
+                // and the part of the view those maps are drawn over (ADR-983)
                 floats(&mut words, &hair_fit(&view.view_proj, hair));
             }
             None => words.extend_from_slice(&[0; 32]),
@@ -10277,7 +10277,7 @@ mod hair_fit_tests {
 
     #[test]
     fn the_hairs_maps_are_drawn_over_her_hair_alone() {
-        // ADR-980: hair half a metre wide in a view eleven across: its maps many times finer
+        // ADR-983: hair half a metre wide in a view eleven across: its maps many times finer
         let hair = Some([[0.75, 1.0, -0.2], [1.25, 1.6, 0.2]]);
         let view = flat_view(5.5);
         let [scale, across, up, _] = hair_fit(&view, hair);

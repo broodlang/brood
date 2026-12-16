@@ -185,6 +185,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         sig_declarers,
     );
     primitives.def(
+        "%forget-declarations!",
+        Arity::exact(1),
+        Sig::new(vec![super::signature_types::seq], Ty::of(Tag::Nil)),
+        &["modules"],
+        "Forget every signature and type each module of the list `modules` (strings) declared, for its own names and for other modules'. What a reload in place does before a module loads again, so one its new text no longer makes is gone.",
+        forget_declarations,
+    );
+    primitives.def(
         "%forget-absent-modules!",
         Arity::exact(0),
         Sig::new(vec![], Ty::of(Tag::Nil)),
@@ -811,6 +819,8 @@ const TOOLCHAIN_MODULES: &[EmbeddedModule] = &[
     embedded_module!("project-check", "std/tool/project-check.blsp"),
     // `nest check --fix-renames` / `--suggest-sigs` / `--fix-sigs`.
     embedded_module!("project-fix", "std/tool/project-fix.blsp"),
+    // `nest check --watch`, and the waiting `nest test --watch` shares with it.
+    embedded_module!("project-watch", "std/tool/project-watch.blsp"),
     // `nest test --cover`'s line and branch reports.
     embedded_module!("coverage", "std/tool/coverage.blsp"),
     // Shell completion for `nest`'s commands and `nest doc` names.
@@ -1313,6 +1323,15 @@ pub(super) fn load_edge_skipped(_: &[Value], _: EnvId, _: &mut Heap) -> LispResu
 /// `(%load-may-hand-off?)` — see the registration.
 pub(super) fn load_may_hand_off(_: &[Value], _: EnvId, _: &mut Heap) -> LispResult {
     Ok(Value::Bool(crate::eval::derive::take_load_hand_off()))
+}
+
+/// `(%forget-declarations! modules)` — see its registration (KI-425).
+pub(super) fn forget_declarations(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    for module in heap.seq_items(arg(args, 0))? {
+        let module = super::args::expect_string(heap, "%forget-declarations!", module)?;
+        heap.forget_declarations(&module);
+    }
+    Ok(Value::Nil)
 }
 
 /// `(%sig-declarers)` — see the registration.

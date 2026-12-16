@@ -57,6 +57,44 @@
       ;; and the junk survived the timed-out scan
       (assert= (receive ([:junk n] n)) 1)))
 
+  (test "more clauses than the filter holds tags: shared tags count once, and nothing is skipped"
+    (let (me (self)
+          ;; ten clauses, three tags; then nine different tags, past the filter's bound
+          shared (fn ()
+                   (receive
+                     ([:api :a x] [:a x])
+                     ([:api :b x] [:b x])
+                     ([:api :c x] [:c x])
+                     ([:api :d x] [:d x])
+                     ([:api :e x] [:e x])
+                     ([:api :f x] [:f x])
+                     ([:api :g x] [:g x])
+                     ([:api :h x] [:h x])
+                     ([:stop] :stopped)
+                     ([:last x] [:last x])
+                     (after 0 :none)))
+          different (fn ()
+                      (receive
+                        ([:t1 x] x)
+                        ([:t2 x] x)
+                        ([:t3 x] x)
+                        ([:t4 x] x)
+                        ([:t5 x] x)
+                        ([:t6 x] x)
+                        ([:t7 x] x)
+                        ([:t8 x] x)
+                        ([:t9 x] x)
+                        (after 0 :none))))
+      (send me [:junk 1])
+      (send me [:api :h 8])
+      (send me [:last 9])
+      (send me [:t9 99])
+      (assert= (shared) [:h 8])
+      (assert= (shared) [:last 9])
+      (assert= (shared) :none)
+      (assert= (different) 99)
+      (assert= (receive ([:junk n] n)) 1)))
+
   (test "works across a process boundary"
     (let (me (self)
           w (spawn (receive ([:go n] (send me [:done (* n 2)])))))

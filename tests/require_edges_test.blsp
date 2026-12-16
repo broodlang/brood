@@ -1,0 +1,39 @@
+;;; The load-time edges a module's load records (`*require-edges*`) are its own header's, however
+;;; its load came about (KI-425).
+;;;
+;;; An image replays them when it materialises the module, so an edge filed under the wrong module
+;;; loads modules it never named: one of them named it back, and a partial reload of a project
+;;; with nothing wrong failed with "circular `(:use …)`". Two ways led there, each below.
+
+(defmodule require-edges-test (:use test))
+
+(purge-stale-temp "reqedge-")
+(def- *dir* (temp-dir "reqedge-"))
+(file/mkdir *dir*)
+(reflect/add-load-path *dir*)
+
+(defn- write-module (name text)
+  (file/spit (path/join *dir* (str name ".blsp")) (str "(defmodule " name text)))
+
+(defn- edges (name) (or (get *require-edges* name) nil))
+
+(describe "the edges a load records"
+  (test "a load nested in another module's files its header under itself"
+    ;; `outer` loads `inner` by calling it while its own body runs: `outer` is still the namespace
+    (let (tag (str "reqedge-" (os/now-ns))
+          outer (str tag "-outer")
+          inner (str tag "-inner")
+          used (str tag "-used"))
+      (write-module used ")\n(defn one () 1)\n")
+      (write-module inner (str " (:use " used "))\n(defn two () (+ 1 (one)))\n"))
+      (write-module outer (str ")\n(def answer (" inner "/two))\n"))
+      (require-one (symbol outer))
+      (assert= (list used) (edges inner))
+      (assert= nil (edges outer))))
+  (test "a require that waited for another process's load and retries adds no edge"
+    ;; the claimant is gone and left the module unloaded, as after a cycle two workers closed
+    (let (tag (str "reqedge-wait-" (os/now-ns)))
+      (write-module tag ")\n(def here 1)\n")
+      (binding (*require-parent* "reqedge-waiter") (%require-await tag))
+      (is (contains? *features* tag))
+      (assert= nil (edges "reqedge-waiter")))))
