@@ -215,9 +215,9 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     primitives.def(
         "%gui-kernel",
         Arity::exact(2),
-        Sig::new(vec![int, map_ty], bytes_ty),
+        Sig::new(vec![int, map_ty], any),
         &["id", "kernel"],
-        "Run the native kernel `kernel` ({:library lib :entry name :data value :pictures [tex …]}, as a [:kernel …] op states it) on window id's GPU now, outside a frame, and answer what it answers (any plain value, nil if none) (none: empty). The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. Errors with what the kernel, or the GPU for it, said went wrong, and for a window the GPU does not draw. ADR-987.",
+        "Run the native kernel `kernel` ({:library lib :entry name :data value :pictures [tex …]}, as a [:kernel …] op states it) on window id's GPU now, outside a frame, and answer what it answers (any plain value, nil if none). The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. Errors with what the kernel, or the GPU for it, said went wrong, and for a window the GPU does not draw. ADR-987.",
         gui_kernel);
     primitives.def(
         "%gui-mesh-influences",
