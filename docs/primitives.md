@@ -184,6 +184,7 @@ arg silently becoming `nil`.
 | | `file/rm` | 1 | Remove the file at path. Idempotent (nil if already absent); errors on a real I/O failure. |
 | | `file/rmdir` | 1 | Remove a directory and everything under it (recursive). Idempotent (nil if already absent); errors on a real I/O failure. |
 | **System** | `%getenv` | 1 | environment-variable value, or nil if unset |
+| | `%exec` | 2 | replace this process with `prog` (args list); never returns |
 | | `%run-process` | 2 | run an external program (`prog`, args list), inherit stdio → exit code |
 | | `%hostname` | 0 | This machine's short hostname (no domain). Used to qualify a node name as name@host. |
 | | `%env-all` | 0 | All environment variables as a map of string→string. |
@@ -600,6 +601,7 @@ docstring. `crates/lisp/src/` is the root of every path.
 | `%compile-context` | 0 | — |
 | `%eager-loads!` | 1 | Pin the inferred-load policy (ADR-335): with `on?` truthy every qualified reference loads its module when the referencing file loads (the eager policy); otherwise a function … |
 | `%forget-absent-modules!` | 0 | Forget which modules a require has already failed to FIND. |
+| `%forget-declarations!` | 1 | Forget every signature and type each listed module declared, before it reloads in place. |
 | `%grant-internals` | 1 | — |
 | `%in-ns` | 1 | — |
 | `%load-edge-skipped?` | 0 | Consume the one-shot flag the kernel sets for a load it INFERRED from a qualified reference (ADR-335): true exactly once, for the `require-one` that load invokes, so … |

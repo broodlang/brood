@@ -215,7 +215,7 @@ from a project directory (`nest new <name>` scaffolds one):
 | `nest new <name>` | Scaffold a project (`project.blsp`, `src/`, `tests/`, `.mcp.json`, a starter doc). |
 | `nest run [file]` | Run the project entry point, or a given `.blsp` file (`--watch` reloads on change). |
 | `nest test [files]` | Run the test suite (or specific `tests/**/*_test.blsp` files). |
-| `nest check [files]` | Advisory set-theoretic type-check. |
+| `nest check [files]` | Advisory set-theoretic type-check (`--watch` checks again on every save). |
 | `nest format` | Reformat every `.blsp` under `src/` and `tests/` in place. |
 | `nest doc [module]` | Emit Markdown docs for the project, or one module. |
 | `nest repl` | A REPL with every project module pre-loaded. |

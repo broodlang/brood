@@ -611,6 +611,11 @@
   (test "it is stable within a process"
     (assert= (os/exe-path) (os/exe-path))))
 
+(describe "os/exec — become another program"
+  ;; that it takes the process over is crates/nest/tests/os_exec.rs: it cannot be seen from within
+  (test "a program that cannot be started raises, and this process goes on"
+    (assert-error (os/exec "/nonexistent/program" []))))
+
 (describe "system/feature?"
   (test "true for a feature this build has" (is (system/feature? :jit)))
   (test "false for one it does not have, rather than an error"

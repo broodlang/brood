@@ -607,7 +607,11 @@ pub(super) fn module_interfaces(args: &[Value], _: EnvId, heap: &mut Heap) -> Li
     let mut pairs = Vec::with_capacity(wanted.len());
     for module in &wanted {
         let mut list = entries.remove(module.as_str()).unwrap_or_default();
-        for declared in heap.declared_sig_names_of(Some(module)) {
+        // The types a module declares are owned under their own key (`type_alias_key`).
+        let types = format!("{}{module}", super::modules::TYPE_ALIAS_KEY_PREFIX);
+        let mut declared_names = heap.declared_sig_names_of(Some(module));
+        declared_names.extend(heap.declared_sig_names_of(Some(&types)));
+        for declared in declared_names {
             let form = heap
                 .declared_sig_value(declared)
                 .map(|value| crate::syntax::printer::print(heap, value))

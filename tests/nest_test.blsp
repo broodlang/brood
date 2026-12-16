@@ -76,7 +76,7 @@
 (describe "the table as completion's model"
   (test "the commands and their flags"
     (is (contains? (into #{} (nest/subcommands)) "check"))
-    (assert= (list "--dry-run" "--fix-renames" "--fix-sigs" "--strict" "--suggest-sigs")
+    (assert= (list "--dry-run" "--fix-renames" "--fix-sigs" "--strict" "--suggest-sigs" "--watch")
       (nest/flags-of "check"))
     (assert= (list) (nest/flags-of "not-a-command")))
 

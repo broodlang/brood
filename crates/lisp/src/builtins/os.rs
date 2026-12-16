@@ -74,6 +74,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         run_process,
     );
     primitives.def(
+        "%exec",
+        Arity::exact(2),
+        Sig::new(vec![string, seq], nil_ty),
+        &["prog", "args"],
+        "Replace this process with program prog run with an args list: same pid, directory, environment and stdio. Never returns; raises when prog cannot be started.",
+        exec,
+    );
+    primitives.def(
         "%env-all",
         Arity::exact(0),
         Sig::nullary(map_ty),
@@ -1224,17 +1232,7 @@ pub(super) fn trap_signal(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
 /// needs a different primitive (one that does not run on a worker), not this one.
 pub(super) fn run_process(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let prog = expect_string(heap, "os/run-process", arg(args, 0))?;
-    let mut argv = Vec::new();
-    for a in heap.seq_items(arg(args, 1))? {
-        match a {
-            Value::Str(id) => argv.push(heap.string(id).to_string()),
-            _ => {
-                return Err(LispError::type_err(
-                    "os/run-process: arguments must be strings",
-                ));
-            }
-        }
-    }
+    let argv = string_arguments(heap, "os/run-process", arg(args, 1))?;
     // a responsive process is told it waited, or refused the wait (ADR-517)
     let blocking = crate::process::responsive::enter_blocking(heap, "run-process", || {
         crate::process::responsive::command_detail(&prog, &argv)
@@ -1251,11 +1249,52 @@ pub(super) fn run_process(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
     }
     match status {
         Ok(status) => Ok(Value::int(status.code().unwrap_or(-1) as i64)),
-        Err(e) => Err(
-            LispError::runtime(format!("os/run-process: {}: {}", prog, e))
-                .with_code(crate::error::error_codes::SUBPROCESS_FAILED)
-                .with_hint("check that the program is on PATH and the args are well-formed"),
-        ),
+        Err(error) => Err(not_started("os/run-process", &prog, &error)),
+    }
+}
+
+/// The items of `list` as a program's arguments; `who` names the caller in the error.
+fn string_arguments(heap: &Heap, who: &str, list: Value) -> Result<Vec<String>, LispError> {
+    heap.seq_items(list)?
+        .into_iter()
+        .map(|item| match item {
+            Value::Str(id) => Ok(heap.string(id).to_string()),
+            _ => Err(LispError::type_err(format!(
+                "{who}: arguments must be strings"
+            ))),
+        })
+        .collect()
+}
+
+/// The error for a program that could not be started.
+fn not_started(who: &str, prog: &str, error: &std::io::Error) -> LispError {
+    LispError::runtime(format!("{who}: {prog}: {error}"))
+        .with_code(crate::error::error_codes::SUBPROCESS_FAILED)
+        .with_hint("check that the program is on PATH and the args are well-formed")
+}
+
+/// `(%exec prog args)` — replace this process with `prog` (`os/exec`, ADR-980). Returns only by
+/// raising. Windows has no exec: there the program runs as a child, and this process ends with
+/// its exit code.
+pub(super) fn exec(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let prog = expect_string(heap, "os/exec", arg(args, 0))?;
+    let argv = string_arguments(heap, "os/exec", arg(args, 1))?;
+    let mut command = crate::host::subprocess::program::command(&prog, None, &[])
+        .map_err(|error| not_started("os/exec", &prog, &error))?;
+    command.args(&argv);
+    use std::io::Write;
+    // Output still buffered here would be lost with this process's memory.
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(not_started("os/exec", &prog, &command.exec()))
+    }
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => Err(not_started("os/exec", &prog, &error)),
     }
 }
 
