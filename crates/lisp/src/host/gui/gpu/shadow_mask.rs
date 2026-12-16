@@ -95,6 +95,8 @@ pub(super) struct ShadowMaskPipelines {
     scene_layout: wgpu::BindGroupLayout,
     pass_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
+    nothing_group: wgpu::BindGroup,
+    sampler_group: wgpu::BindGroup,
     range_slot: bool,
 }
 
@@ -126,6 +128,27 @@ impl ShadowMaskPipelines {
                 count: None,
             },
             shadow_maps(5),
+            // (ADR-974: the hair's opacity pyramid and her box, a large light's shadow on her)
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 19,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ];
         if range_slot {
             scene_entries.push(compute_buffer(18, read, false));
@@ -145,9 +168,47 @@ impl ShadowMaskPipelines {
                 ),
             ],
         });
+        // (the mesh shader's `texture_sampler`, what her box is read by)
+        let sampler_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow mask sampler"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            }],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow mask"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let sampler_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow mask sampler"),
+            layout: &sampler_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            }],
+        });
+        let nothing_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow mask nothing"),
+            entries: &[],
+        });
+        let nothing_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow mask nothing"),
+            layout: &nothing_layout,
+            entries: &[],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow mask"),
-            bind_group_layouts: &[Some(&scene_layout), Some(&pass_layout)],
+            bind_group_layouts: &[
+                Some(&scene_layout),
+                Some(&pass_layout),
+                Some(&nothing_layout),
+                Some(&sampler_layout),
+            ],
             immediate_size: 0,
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -162,6 +223,8 @@ impl ShadowMaskPipelines {
             scene_layout,
             pass_layout,
             pipeline,
+            nothing_group,
+            sampler_group,
             range_slot,
         }
     }
@@ -175,6 +238,8 @@ pub(super) struct ShadowMaskSceneInputs<'a> {
     pub(super) smaller_shadow_maps: &'a wgpu::TextureView,
     pub(super) shadow_sampler: &'a wgpu::Sampler,
     pub(super) ranges: &'a wgpu::Buffer,
+    pub(super) hair_pyramid: &'a wgpu::TextureView,
+    pub(super) hair_sky: &'a wgpu::TextureView,
 }
 
 /// A scene's grid, kept while its picture's size stays: the uniform and the texels.
@@ -252,6 +317,14 @@ impl ShadowMaskTarget {
                 binding: 5,
                 resource: wgpu::BindingResource::TextureView(inputs.smaller_shadow_maps),
             },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(inputs.hair_pyramid),
+            },
+            wgpu::BindGroupEntry {
+                binding: 19,
+                resource: wgpu::BindingResource::TextureView(inputs.hair_sky),
+            },
         ];
         if pipelines.range_slot {
             scene_entries.push(wgpu::BindGroupEntry {
@@ -285,6 +358,8 @@ impl ShadowMaskTarget {
         pass.set_pipeline(&pipelines.pipeline);
         pass.set_bind_group(0, &scene_group, &[inputs.scene_offset]);
         pass.set_bind_group(1, &pass_group, &[]);
+        pass.set_bind_group(2, &pipelines.nothing_group, &[]);
+        pass.set_bind_group(3, &pipelines.sampler_group, &[]);
         pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
     }
 }

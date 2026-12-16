@@ -2206,6 +2206,8 @@ fn a_garments_contact_is_flagged_in_its_drags_fourth_float() {
         contact_garments: vec![true, false],
         // ADR-949: the first a body's, on the scene's second palette, the second no body's
         contact_owners: vec![Some(1), None],
+        // ADR-973: the first may lay skin 3 cm, the second by its softness alone
+        contact_squashes: vec![0.03],
         ..scenes::bare_scene()
     };
     let words = scenes::contact_words(&scene, &[0, 40]);
@@ -2223,6 +2225,8 @@ fn a_garments_contact_is_flagged_in_its_drags_fourth_float() {
         "the first's owner, its palette's start"
     );
     assert_eq!(float(4 + stride + 24), -1.0, "no body's");
+    assert_eq!(float(4 + 25), 0.03, "the first's squash");
+    assert_eq!(float(4 + stride + 25), 0.0, "none of its own");
     assert!(MESH_SRC.contains("array<vec4<f32>, 448>"));
     assert!(MESH_SRC.contains("fn cs_garment_push_out("));
     assert!(MESH_SRC.contains("fn cs_garment_carry("));
@@ -2276,14 +2280,42 @@ fn a_wide_lights_contact_shadow_is_marched_over_its_disc() {
     // rays to places over its disc; a narrower one keeps ADR-818's one ray
     assert!(MESH_SRC.contains("if (spread >= WIDE_LIGHT) {"));
     assert!(MESH_SRC.contains("const WIDE_LIGHT: f32 = 0.1;"));
-    assert!(MESH_SRC.contains("const WIDE_RAYS: u32 = 4u;"));
-    assert!(MESH_SRC.contains("const WIDE_STEPS: u32 = 4u;"));
-    // every ray's steps lie between the others': sixteen distances, none twice, the last the reach
-    let mut shares: Vec<u32> = (0..4u32)
-        .flat_map(|ray| (0..4u32).map(move |step| step * 4 + ray + 1))
-        .collect();
-    shares.sort_unstable();
-    assert_eq!(shares, (1..=16).collect::<Vec<u32>>());
+    // (amended 2026-12-16) as many rays, and steps of each, as the pixels the reach crosses ask
+    assert!(MESH_SRC.contains("const WIDE_LEAST: u32 = 4u;"));
+    assert!(MESH_SRC.contains("const WIDE_MOST: u32 = 8u;"));
+    assert!(MESH_SRC.contains("smoothstep(WIDE_PIXELS.x, WIDE_PIXELS.y, reach / pixel_world)"));
+    // every ray's steps lie between the others': no distance twice, the last the reach
+    for count in 4..=8u32 {
+        let mut shares: Vec<u32> = (0..count)
+            .flat_map(|ray| (0..count).map(move |step| step * count + ray + 1))
+            .collect();
+        shares.sort_unstable();
+        assert_eq!(shares, (1..=count * count).collect::<Vec<u32>>());
+    }
+}
+
+#[test]
+fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
+    // ADR-974: what is hers by the cone through her box, what is beyond it by the map from where
+    // the light's way leaves the box; the cone's wherever some of the light is under the horizon
+    assert!(MESH_SRC.contains("var wide = 1.0 - smoothstep(0.0, light_half, rise);"));
+    // … and toward the box's walls the map's whole answer, as it is beyond them
+    assert!(MESH_SRC.contains("return beyond * mix(mapped_own, coned_own, wide);"));
+    assert!(MESH_SRC.contains("mix(whole, boxed, boxed_here)"));
+    // worked out by the mask's pass alone: run by a fragment, it was half the colour pass again
+    assert_eq!(MESH_SRC.matches("boxed_shadow(").count(), 2);
+    let pass = MESH_SRC
+        .find("fn cs_shadow_mask(")
+        .expect("the mask's pass");
+    assert!(MESH_SRC.rfind("boxed_shadow(").expect("its call") > pass);
+    // a hair gap read from the maps only as deep as their second step says where the hair lies
+    assert!(
+        super::shaders::HAIR_PYRAMID_SRC
+            .contains("HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25)")
+    );
+    assert!(MESH_SRC.contains("const HAIR_GAP_KNOWN: f32 = 0.07;"));
+    // a skin scattered across the screen takes a shaped light's Lambert integral exactly
+    assert!(MESH_SRC.contains("(surface_kind() != 0u || scatters)"));
 }
 
 #[test]

@@ -3886,6 +3886,8 @@ fn scene_spec(
     // and the body each belongs to (`:palette n`, ADR-949): it presses that palette's draws' skin
     // alone; none: every draw's
     let mut contact_owners = Vec::new();
+    // and how far each may lay skin whatever its softness (`:squash`, metres, ADR-973); 0: by softness alone
+    let mut contact_squashes = Vec::new();
     // and its cords (ADR-955), solved against the posed skin
     let cords = match get(map, "cords") {
         None | Some(Value::Nil) => Vec::new(),
@@ -3936,6 +3938,15 @@ fn scene_spec(
                 Some(Value::Int(palette)) if palette >= 0 => Some(palette as usize),
                 Some(_) => return Err(
                     "a contact's :palette is the index of the palette whose skin alone it presses"
+                        .into(),
+                ),
+            });
+            contact_squashes.push(match get(contact, "squash") {
+                None | Some(Value::Nil) => 0.0,
+                Some(Value::Float(squash)) if squash >= 0.0 && squash.is_finite() => squash as f32,
+                Some(Value::Int(0)) => 0.0,
+                Some(_) => return Err(
+                    "a contact's :squash is how far it may lay skin, in metres: a float, 0.0 or more"
                         .into(),
                 ),
             });
@@ -4030,6 +4041,7 @@ fn scene_spec(
         contact_onlys,
         contact_withins,
         contact_owners,
+        contact_squashes,
         cords,
         contact_garments,
     }))
