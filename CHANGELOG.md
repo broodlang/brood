@@ -6,6 +6,11 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Faster: a `receive` whose clauses share tags.** The filter that passes over messages no clause can
+take, without rebuilding them, holds eight tags and was switched off by a `receive` with more than
+eight clauses. It counts different tags now, so thirteen clauses on `:api` and a few others keep it: a
+large message waiting in the mailbox is no longer rebuilt each time another one arrives.
+
 **Added: `http/request`, `fetch` and `post` take `:timeout-ms`**, how long the server may say
 nothing; the default is the new setting `http/*response-timeout-ms*` (30 s, as before, when it was
 fixed in the code). A call that works for minutes before it answers can be waited for.
