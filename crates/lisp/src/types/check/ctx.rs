@@ -930,11 +930,10 @@ pub(super) struct Ctx {
     /// come from *inference* (a record-typed variable), complementing the syntactic pass.
     /// `None` in a file with no `defmulti`. Shared (`Arc`) so cloning `Ctx` stays cheap.
     multi: Option<std::sync::Arc<super::protocol::MultiInfo>>,
-    /// The function whose signature is being **inferred** (`sigs::infer_sig`), if any. A
-    /// self-recursive call to it in a branch-result position contributes ⊥ to the return
-    /// union — by induction it returns the same as the base cases, so skipping it lets a
-    /// recursive function's return infer from its non-recursive branches. `None` outside
-    /// return inference. (Set only on the return-inference `Ctx`, never the file walk.)
+    /// The function whose signature is being **inferred** (`sigs::infer_sig`), if any. A call
+    /// to it with no result worked out yet is ⊥, and each round of the ascent reads the last
+    /// one's answer. `None` outside return inference. (Set only on the return-inference
+    /// `Ctx`, never the file walk.)
     inferring_self: Option<Symbol>,
     types: ScopeTypes,
     /// **Path narrowings** — the type of a *compound path* asserted by an
@@ -1163,13 +1162,12 @@ impl Ctx {
         self.multi = Some(info);
     }
 
-    /// A clone marked as inferring `sym`'s signature — so a self-recursive call is skipped
-    /// in return-union inference (see the `inferring_self` field).
     /// This object's identity (see [`CtxId`]).
     pub(super) fn id(&self) -> u64 {
         self.id.0
     }
 
+    /// A clone marked as inferring `sym`'s signature (see the `inferring_self` field).
     pub(super) fn with_inferring_self(&self, sym: Symbol) -> Ctx {
         let mut c = self.clone();
         c.inferring_self = Some(sym);

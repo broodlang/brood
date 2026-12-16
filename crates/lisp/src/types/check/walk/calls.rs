@@ -907,119 +907,24 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
     if ctx.is_lexical_local(head) {
         return None;
     }
-    // `(if test then else)` → join(then, else); `(if test then)` → then | nil.
-    // Narrow each branch by what the test guard asserts, mirroring `check_if` —
-    // so `(if (int? x) x 0)` types the then-branch's `x` as `int`, not the
-    // declared `number` (the precise return-check would otherwise false-positive).
-    if crate::symbol_is!(head, kw::IF) {
-        let test = items.get(1).copied().unwrap_or(Value::nil());
-        let (then_ctx, else_ctx) = crate::types::check::guards::branch_scopes(heap, test, ctx);
-        // A LITERAL condition selects its branch (only nil/false are falsy; every other
-        // literal is truthy), the same fold `infer::control_flow_ty` applies — so the
-        // argument check sees `1`, not `1 | "a"`, for `(if true 1 "a")`.
-        match items.get(1) {
-            Some(Value::Nil) | Some(Value::Bool(false)) => {
-                return Some(match items.len() {
-                    4 => gradual_of(heap, items[3], &else_ctx),
-                    _ => GradualTy::stat(NIL_TY),
-                });
-            }
-            Some(Value::Bool(true))
-            | Some(Value::Int(_))
-            | Some(Value::Float(_))
-            | Some(Value::Keyword(_))
-            | Some(Value::Str(_)) => {
-                if items.len() == 3 || items.len() == 4 {
-                    return Some(gradual_of(heap, items[2], &then_ctx));
-                }
-            }
-            _ => {}
-        }
-        // A dead branch (its scope contradicted by the test — `Ctx::is_dead`) contributes
-        // nothing to the value.
-        return match items.len() {
-            4 => match (then_ctx.is_dead(), else_ctx.is_dead()) {
-                (false, false) => Some(
-                    gradual_of(heap, items[2], &then_ctx)
-                        .union(gradual_of(heap, items[3], &else_ctx)),
-                ),
-                (true, false) => Some(gradual_of(heap, items[3], &else_ctx)),
-                (false, true) => Some(gradual_of(heap, items[2], &then_ctx)),
-                (true, true) => None,
-            },
-            3 if then_ctx.is_dead() => Some(GradualTy::stat(NIL_TY)),
-            3 => Some(gradual_of(heap, items[2], &then_ctx).union(GradualTy::stat(NIL_TY))),
-            _ => None,
+    if let Some(results) = results(heap, head, &items, ctx) {
+        let mut union = if results.never {
+            Some(GradualTy::stat(Ty::NEVER))
+        } else {
+            results.otherwise.map(GradualTy::stat)
         };
-    }
-    // `(do … last)` → gradual(last). Empty `(do)` → nil.
-    if crate::symbol_is!(head, kw::DO) {
-        return match items.last() {
-            Some(&last) if items.len() > 1 => {
-                let scope = sequence_scope(heap, &items[1..items.len() - 1], ctx);
-                Some(gradual_of(heap, last, &scope))
-            }
-            _ => Some(GradualTy::stat(NIL_TY)),
-        };
-    }
-    // `(when t body…)` → gradual(last) | nil.
-    if crate::symbol_is!(head, kw::WHEN) {
-        let &last = items.last()?;
-        if items.len() < 3 {
-            return Some(GradualTy::stat(NIL_TY));
+        for position in &results.positions {
+            let gradual = gradual_of(heap, position.form, &position.scope);
+            let gradual = GradualTy {
+                bound: position.share.of(gradual.bound),
+                ..gradual
+            };
+            union = Some(match union {
+                Some(union) => union.union(gradual),
+                None => gradual,
+            });
         }
-        return Some(gradual_of(heap, last, ctx).union(GradualTy::stat(NIL_TY)));
-    }
-    // `let`/`letrec` → gradual(last body), with each binding's RHS type
-    // threaded into the scope (so a precise RHS makes its uses precise).
-    if crate::symbol_is!(head, kw::LET) || crate::symbol_is!(head, kw::LETREC) {
-        let binds = bindings(heap, *items.get(1)?)?;
-        if binds.len() % 2 != 0 || items.len() < 3 {
-            return None;
-        }
-        let &last = items.last()?;
-        let scope = let_scope(heap, &items, &binds, ctx, &mut ScopeOnly)?;
-        let scope = sequence_scope(heap, &items[2..items.len() - 1], &scope);
-        return Some(gradual_of(heap, last, &scope));
-    }
-    // `(cond t1 r1 … else rN)` → join of the result positions (odd index ≥ 2).
-    if crate::symbol_is!(head, kw::COND) {
-        let results: Vec<Value> = items[2..].iter().step_by(2).copied().collect();
-        return gradual_join(heap, &results, ctx);
-    }
-    // `(case key v1 r1 … [default])` → join of each pair's result + a lone default.
-    if crate::symbol_is!(head, kw::CASE) && items.len() >= 4 {
-        let clauses = &items[2..];
-        let mut results = Vec::new();
-        let mut i = 0;
-        while i < clauses.len() {
-            if i + 1 < clauses.len() {
-                results.push(clauses[i + 1]);
-                i += 2;
-            } else {
-                results.push(clauses[i]);
-                i += 1;
-            }
-        }
-        return gradual_join(heap, &results, ctx);
-    }
-    // `(match scrut pat1 body1 …)` → join of the arm bodies (even offset from 3).
-    if crate::symbol_is!(head, kw::MATCH) {
-        let bodies: Vec<Value> = items[3..].iter().step_by(2).copied().collect();
-        return gradual_join(heap, &bodies, ctx);
-    }
-    // `(and …)` / `(or …)` → join of operands (any can be the short-circuit value).
-    if crate::symbol_is!(head, kw::AND) {
-        if items.len() == 1 {
-            return Some(GradualTy::stat(Ty::of(value::Tag::Bool)));
-        }
-        return gradual_join(heap, &items[1..], ctx);
-    }
-    if crate::symbol_is!(head, kw::OR) {
-        if items.len() == 1 {
-            return Some(GradualTy::stat(NIL_TY));
-        }
-        return gradual_join(heap, &items[1..], ctx);
+        return union;
     }
     // The integer-closed arithmetic rule produces a *precise* `int` (not an
     // over-approximation), so a `(* x x)`-style body declared `int` is `stat` and
@@ -1054,21 +959,6 @@ pub(super) fn is_precise(heap: &Heap, expr: Value, ctx: &Ctx) -> bool {
 
 /// `nil` as a `Ty` — the value of an empty/else-less control-flow branch.
 pub(super) const NIL_TY: Ty = Ty::of(value::Tag::Nil);
-
-/// Join the gradual types of several branch result forms (the `cond`/`case`/
-/// `match`/`and`/`or` arms). `None` when there are no results (an empty clause
-/// list — defer rather than invent a type).
-pub(super) fn gradual_join(heap: &Heap, forms: &[Value], ctx: &Ctx) -> Option<GradualTy> {
-    let mut acc: Option<GradualTy> = None;
-    for &f in forms {
-        let g = gradual_of(heap, f, ctx);
-        acc = Some(match acc {
-            Some(a) => a.union(g),
-            None => g,
-        });
-    }
-    acc
-}
 
 /// Is `head` one of the integer-closed arithmetic ops whose result on integer operands is
 /// precisely `int`, for a declared return type? See [`known_ops::RETURN_INT_CLOSED`] for
