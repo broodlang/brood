@@ -5160,3 +5160,10 @@ guarded was needed by nothing, so the rule went and the fix with it.
 A probe for the last step, written the way anyone would write it, warned twice on a right program: early
 returns had been read in every sequence except a function's body. The three real projects showed nothing
 at any of these steps, so each is judged by small programs run through the old and the new checker.
+
+### 2026-12-16 — Starting a program no longer stalls a large runtime (ADR-987)
+
+A game's spike log showed two 45 ms stalls two ticks apart, once a second, in whichever layer
+happened to be running. Its music listener ran `busctl` and `pw-dump` once a second, and each was a
+`fork` of a multi-gigabyte process, forced by the two `pre_exec` hooks every pipe child gets. Linux's
+pipe children now go through `posix_spawn` with the same session and signals as attributes.

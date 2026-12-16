@@ -468,7 +468,7 @@ fn run_stages(
     stages: Vec<StageSpec>,
     opts: Value,
 ) -> Result<StagesRun, LispError> {
-    use std::process::Stdio;
+    use crate::host::subprocess::Stdio;
     // a responsive process is told it waited, or refused the wait (ADR-517)
     let blocking = crate::process::responsive::enter_blocking(heap, native, || {
         stages
@@ -562,7 +562,7 @@ fn os_cmd_stop(deadline: Option<std::time::Instant>, killed: fn() -> bool) -> Op
 /// reused, so the `killpg` below can only ever reach a group we created.
 #[cfg(unix)]
 fn stages_collect(
-    mut children: Vec<std::process::Child>,
+    mut children: Vec<crate::host::subprocess::Child>,
     stdin_bytes: Option<Vec<u8>>,
     timeout: Option<std::time::Duration>,
     killed: fn() -> bool,
@@ -580,7 +580,7 @@ fn stages_collect(
         }
     }
     /// Kill the group an unreaped child leads.
-    fn kill_group(child: &std::process::Child) {
+    fn kill_group(child: &crate::host::subprocess::Child) {
         // SAFETY: the child leads its own group (`spawn_chain`) and every caller has not
         // reaped it yet, so its pid, the group id, cannot have been reused.
         unsafe {
@@ -593,7 +593,7 @@ fn stages_collect(
     // An empty `:stdin` is EOF at once: dropping the pipe here closes it.
     let mut stdin_pipe = children[0].stdin.take().filter(|_| !stdin_bytes.is_empty());
     let mut stdout_pipe = children.last_mut().and_then(|child| child.stdout.take());
-    let mut stderr_pipes: Vec<Option<std::process::ChildStderr>> = children
+    let mut stderr_pipes: Vec<Option<crate::host::subprocess::ChildStderr>> = children
         .iter_mut()
         .map(|child| child.stderr.take())
         .collect();
