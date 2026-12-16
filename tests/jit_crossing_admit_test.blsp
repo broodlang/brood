@@ -1,0 +1,77 @@
+(defmodule jit-crossing-admit-test (:use test))
+
+;;; A function that only forwards calls, `(f (f x))`, is refused native code (the cost gate's
+;;; `call-mediated-boxed`): called from the VM it runs no faster native. Called from native code
+;;; it costs a nested VM driver a call, so one that native code has entered a thousand times is
+;;; compiled after all (ADR-978).
+
+(defn- step (x) (if (> x 1000000000) 0 (+ x 1)))
+
+;; One forwarder a question: which of them is native is process-wide and for good.
+(defn- forwards-few (f x) (f (f x)))
+(defn- forwards-many (f x) (f (f x)))
+(defn- forwards-errors (f x) (f (f x)))
+(defn- forwards-values (f x) (f (f x)))
+(defn- forwards-deep (f x) (f (f x)))
+
+(defn- few-loop (count acc) (if (= count 0) acc (few-loop (- count 1) (forwards-few step acc))))
+(defn- many-loop (count acc) (if (= count 0) acc (many-loop (- count 1) (forwards-many step acc))))
+(defn- value-loop (count acc)
+  (if (= count 0) acc (value-loop (- count 1) (+ acc (count-of (forwards-values grow [count]))))))
+(defn- error-loop (count acc)
+  (if (= count 0) acc (error-loop (- count 1) (+ acc (forwards-errors step count)))))
+
+(defn- count-of (items) (count items))
+(defn- grow (items) (conj items (str "item " (count items))))
+
+(defn- state-of (f) (%jit-arm-state f 2))
+
+;; Run `work` until `done?`, with a wait for the compiler between.
+(defn- until (done? work)
+  (fold (range 200)
+    false
+    (fn (done _) (or done (do (work) (or (done?) (do (proc/sleep 10) (done?))))))))
+
+(defn- native? (f) (= :native (get (state-of f) :state)))
+(defn- refused? (f) (= "call-mediated-boxed" (get (state-of f) :reason)))
+
+(describe "a forwarder native code keeps entering"
+  (test "is refused at first, and native once it has been entered often enough"
+    (when (%native-tier?)
+      ;; Hot enough to be judged, well short of the thousand entries that admit it.
+      ;; (The eager tier admits after two.)
+      (when (not (= "1" (os/env "BROOD_JIT_EAGER")))
+        (is (until (fn () (refused? forwards-few)) (fn () (few-loop 4 0)))))
+      (is (until (fn () (native? forwards-many)) (fn () (many-loop 2000 0))))
+      (assert= (get (state-of forwards-many) :reason) nil)))
+
+  (test "answers the same before and after"
+    (assert= (many-loop 10 0) 20)
+    (many-loop 50000 0)
+    (assert= (many-loop 50000 0) 100000)
+    (assert= (value-loop 20 0) 60)
+    (assert= (value-loop 20000 0) 60000)
+    (assert= (last (forwards-values grow [1])) "item 2"))
+
+  (test "passes an error of what it calls through, and runs on after it"
+    (error-loop 20000 0)
+    (let (raised (try (forwards-errors step :not-a-number) (catch error (error-message error))))
+      (is (string? raised)))
+    (assert= (forwards-errors step 1) 3)
+    (assert= (try (forwards-errors (fn (x) (throw [:thrown x])) 1) (catch [:thrown x] x)) 1))
+
+  (test "recurses through itself as deep as the VM does"
+    (let (down (fn down
+                 (n)
+                 (if (<= n 0) 0 (+ 1 (forwards-deep (fn (m) (if (= m n) (down (- n 1)) m)) n)))))
+      (assert= (down 20000) 20000)))
+
+  (test "in eight processes at once"
+    (let (parent (self))
+      (doseq (worker (range 8))
+        (spawn (send parent [:done worker (many-loop (+ 20000 worker) 0) (value-loop 3000 0)])))
+      (doseq (worker (range 8))
+        (receive
+          ([:done ^worker sum values]
+            (do (assert= sum (* 2 (+ 20000 worker))) (assert= values 9000)))
+          (after 30000 (throw "a worker did not answer")))))))

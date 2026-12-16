@@ -1266,6 +1266,9 @@ reported `set_ic_bases` calling `memmove`), not inferred from an older table.
 > map or vector read) is admitted with its calls; an arm that only forwards calls is still
 > refused. The eleven default rows did not move in CI's `ab` and a 3D game's tick is 5%
 > lighter. See the devlog of that day for what had made the earlier trials read as losses.
+>
+> **Amended 2026-12-16 (ADR-978):** a forwarder that native code has entered a thousand times is
+> admitted too. The verdict below is about arms the VM calls.
 
 > **Verdict: the gate's cost model is right, and this section is no longer a lead.** Three
 > independent experiments admitted these arms to native and every one lost: (1) step 2's

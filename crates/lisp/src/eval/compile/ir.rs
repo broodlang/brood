@@ -643,6 +643,12 @@ pub struct CompiledArm {
     /// `extern "C" fn(*mut Heap, base) -> i64`. `jit_calls` counts invocations to
     /// trigger compilation past a threshold. Shared across `Arc<CompiledArm>` clones.
     pub jit_code: std::sync::atomic::AtomicPtr<u8>,
+    ///
+    /// A forwarder the profitability gate refused is not counted toward tiering any more, and
+    /// the same word counts what can admit it: the entries from native code
+    /// ([`note_crossing`](CompiledArm::note_crossing)). No field of its own, because the VM
+    /// reads this struct on every call, and one more word in it read +6 % cycles on `pfib`
+    /// at tier 1.
     pub jit_calls: std::sync::atomic::AtomicU32,
     /// Why `jit_code` is `BAILED`, set by [`CompiledArm::latch_bailed`]: the reason its
     /// `[jit-bail]` trace names (`hosts-receive`, `call-mediated-boxed`, …), readable after
@@ -1163,16 +1169,99 @@ impl CompiledArm {
     }
 }
 
+/// [`CompiledArm::jit_calls`] from here up to [`FORWARDER_ADMITTED`]: the gate refused the arm,
+/// and the rest is its entries from native code since. Far past any hotness count, which stops
+/// at the tier threshold and what a loop's boundary exits add to it.
+#[cfg(feature = "jit")]
+const FORWARDER_REFUSED: u32 = 1 << 30;
+
+/// [`CompiledArm::jit_calls`] of a forwarder the gate lets through: hot, whatever is added.
+#[cfg(feature = "jit")]
+const FORWARDER_ADMITTED: u32 = 1 << 31;
+
+/// Entries from native code before a refused forwarder is compiled after all. An entry costs a
+/// few thousand instructions more than a native call, and a compile about a millisecond on the
+/// compiler's own thread, so a thousand entries have paid for one.
+#[cfg(feature = "jit")]
+const CROSSINGS_TO_ADMIT: u32 = 1000;
+
+/// [`CROSSINGS_TO_ADMIT`], or 2 under `BROOD_JIT_EAGER=1`, whose suite is there to put what it
+/// can on the native tier.
+#[cfg(feature = "jit")]
+fn crossings_to_admit() -> u32 {
+    if crate::diagnostics::debug_flags::jit_eager() {
+        2
+    } else {
+        CROSSINGS_TO_ADMIT
+    }
+}
+
 #[cfg(feature = "jit")]
 impl CompiledArm {
     /// Latch the arm off the native tier for good (`BAILED`), keeping `reason` — the name
     /// its `[jit-bail]` trace line gives — so `%jit-arm-state` can say why an arm is not
     /// native without `BROOD_JIT_BAIL_TRACE` having been armed beforehand. The first reason
-    /// is kept: a latched arm is not tried again.
+    /// is kept: a latched arm is not tried again, but for a refused forwarder, whose reason is
+    /// its count and not kept here ([`admits_forwarder`](Self::admits_forwarder)).
     pub(crate) fn latch_bailed(&self, reason: &str) {
-        let _ = self.bail_reason.set(reason.into());
+        if !self.refused_as_forwarder() {
+            let _ = self.bail_reason.set(reason.into());
+        }
         self.jit_code
             .store(crate::jit::BAILED, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Why the arm is latched, if it is.
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn bail_reason(&self) -> Option<&str> {
+        self.bail_reason.get().map(|reason| &**reason).or_else(|| {
+            self.refused_as_forwarder()
+                .then_some(super::jit_plan::codegen::BailReason::CallMediatedBoxed.as_str())
+        })
+    }
+
+    /// Whether the last word on this arm was the profitability gate's refusal of a forwarder.
+    fn refused_as_forwarder(&self) -> bool {
+        let count = self.jit_calls.load(std::sync::atomic::Ordering::Relaxed);
+        (FORWARDER_REFUSED..FORWARDER_ADMITTED).contains(&count)
+    }
+
+    /// The profitability gate's question for an arm that only forwards calls: admit it? Not
+    /// until native code has entered it [`CROSSINGS_TO_ADMIT`] times, counted from here.
+    pub(crate) fn admits_forwarder(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.jit_calls.load(Relaxed) >= FORWARDER_ADMITTED {
+            return true;
+        }
+        self.jit_calls.store(FORWARDER_REFUSED, Relaxed);
+        false
+    }
+
+    /// Native code is about to enter this latched arm on the VM. A forwarder costs no more on
+    /// the VM than native while the VM is what calls it, which is why the gate refuses one;
+    /// entered from native code it pays a nested driver a call, some ten times the call itself
+    /// (ADR-978). So the one the gate refused that keeps being entered so goes back to
+    /// untried, and its next entry offers it to the compiler again: through every other check
+    /// of the tier-up (a hosted `receive`, a suspend latch by name), and this time the gate.
+    ///
+    /// A tier-up that backs its count off (a full queue) forgets the admission, and the arm
+    /// earns it again.
+    pub(crate) fn note_crossing(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let count = self.jit_calls.load(Relaxed);
+        if !(FORWARDER_REFUSED..FORWARDER_ADMITTED).contains(&count) {
+            return;
+        }
+        // Counted loosely: a race between two processes loses a count, never an admission.
+        if count < FORWARDER_REFUSED + crossings_to_admit() {
+            self.jit_calls.store(count + 1, Relaxed);
+        } else if self
+            .jit_calls
+            .compare_exchange(count, FORWARDER_ADMITTED, Relaxed, Relaxed)
+            .is_ok()
+        {
+            self.replace_code(crate::jit::BAILED, std::ptr::null_mut());
+        }
     }
 
     /// Put `code` in `jit_code` only if it still holds `expected` — what the writer read
