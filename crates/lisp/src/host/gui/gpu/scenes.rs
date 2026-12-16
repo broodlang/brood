@@ -401,6 +401,9 @@ impl StrandExpand {
 struct StrandCurve {
     indices: wgpu::Buffer,
     index_count: u32,
+    /// How many of its points a leading part of its codes reads, as `GpuMesh::reach` of its
+    /// indices (`curve_reach`): not the same points, bent segments taking more codes.
+    reach: Vec<u32>,
     /// Its segments' mean length at rest (metres): a draw is curved where it is long on screen.
     segment_length: f32,
 }
@@ -773,6 +776,53 @@ fn first_use_order(indices: &[u32], vertex_count: usize, paired: bool) -> (Vec<u
     (order, reach)
 }
 
+/// How many points of `first_use`'s order (`first_use_order`, paired) the leading
+/// `(k + 1) / REACH_STEPS` of a strand curve's `codes` read (ADR-931): each code's point, and the
+/// point after it where the code lies inside a segment.
+fn curve_reach(codes: &[u32], first_use: &[u32]) -> Vec<u32> {
+    let mut place = vec![0u32; first_use.len()];
+    for (at, &point) in (0u32..).zip(first_use) {
+        if let Some(slot) = place.get_mut(point as usize) {
+            *slot = at;
+        }
+    }
+    let mut reach = Vec::with_capacity(REACH_STEPS);
+    let mut reached = 0u32;
+    let mut read = 0usize;
+    for step in 0..REACH_STEPS {
+        let end = (codes.len() * (step + 1)).div_ceil(REACH_STEPS);
+        for &code in &codes[read..end] {
+            let first = code >> 6;
+            let last = first + u32::from((code >> 3) & 7 != 0);
+            for point in first..=last {
+                reached = reached.max(place.get(point as usize).map_or(0, |at| at + 1));
+            }
+        }
+        read = end;
+        reach.push(reached);
+    }
+    reach
+}
+
+/// The leading `share` of `count` indices (or a curve's codes), whole triangles, that a `:fibres`
+/// colour pass draws (ADR-881).
+fn leading_share(count: u32, share: f32) -> u32 {
+    if share < 1.0 {
+        (((count as f32 * share).ceil() as u32).max(3) / 3 * 3).min(count)
+    } else {
+        count
+    }
+}
+
+/// The points the leading `drawn` of `count` indices read, from their `reach`: the step holding
+/// the drawn part's last index, rounded up, so it is at least as many.
+fn reached(reach: &[u32], drawn: u32, count: u32) -> Option<u32> {
+    let step = (drawn as usize * REACH_STEPS).div_ceil(count.max(1) as usize);
+    reach
+        .get(step.saturating_sub(1).min(REACH_STEPS - 1))
+        .copied()
+}
+
 /// How many of `mesh`'s vertices a kept strand draw's passes reach this frame (ADR-921): the
 /// fibres' colour passes draw the leading `strand_share` of its indices (ADR-881) and their
 /// shadows the leading `FIBRE_SHADOW_SHARE`th (ADR-813), fewer by `shadow_thinning` (the least
@@ -787,28 +837,26 @@ fn kept_strand_reach(
     if !fibres || mesh.index_count == 0 || mesh.reach.is_empty() {
         return kept_points(mesh);
     }
-    let colour = if strand_share < 1.0 {
-        ((mesh.index_count as f32 * strand_share).ceil() as u32).max(3) / 3 * 3
-    } else {
-        mesh.index_count
-    };
+    let colour = leading_share(mesh.index_count, strand_share);
     let shadow = if casts {
         let share = f64::from(FIBRE_SHADOW_SHARE) * f64::from(shadow_thinning.max(1.0));
         ((f64::from(mesh.index_count) / share).ceil() as u32).max(3) / 3 * 3
     } else {
         0
     };
-    let drawn = colour.max(shadow).min(mesh.index_count) as usize;
-    // (the step holding the drawn part's last index: rounded up, so it reaches at least as far)
-    let step = (drawn * REACH_STEPS).div_ceil(mesh.index_count as usize);
-    // (and one point more: a strand drawn as a curve reads the point after its last segment's,
-    // ADR-931, the next its indices first use)
-    mesh.reach
-        .get(step.saturating_sub(1).min(REACH_STEPS - 1))
-        .copied()
-        .unwrap_or(kept_points(mesh))
-        .saturating_add(u32::from(mesh.curve.is_some()))
-        .min(kept_points(mesh))
+    let drawn = colour.max(shadow).min(mesh.index_count);
+    let all = kept_points(mesh);
+    let straight = reached(&mesh.reach, drawn, mesh.index_count).unwrap_or(all);
+    // (drawn as curves, the same share of its codes: their own points, ADR-931; whichever way it
+    // is drawn, chosen after this. And one point more: a curve reads the point after its last
+    // segment's, the next its indices first use)
+    let curved = mesh.curve.as_ref().map_or(0, |curve| {
+        let drawn = leading_share(curve.index_count, strand_share);
+        reached(&curve.reach, drawn, curve.index_count)
+            .unwrap_or(all)
+            .saturating_add(1)
+    });
+    straight.max(curved).min(all)
 }
 
 /// The points' room a kept strand draw holds in its scene's posed buffer (ADR-970).
@@ -4042,6 +4090,7 @@ impl MeshGpu {
             StrandCurve {
                 indices,
                 index_count: codes.len() as u32,
+                reach: curve_reach(&codes, &first_use),
                 segment_length,
             }
         });
@@ -7986,12 +8035,7 @@ impl MeshGpu {
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     // (its leading share of strands, ordered at random, ADR-881; of its curve's
                     // codes as of its indices, ADR-931)
-                    let drawn = if draw.strand_share < 1.0 {
-                        ((count as f32 * draw.strand_share).ceil() as u32).max(3) / 3 * 3
-                    } else {
-                        count
-                    };
-                    let drawn = drawn.min(count);
+                    let drawn = leading_share(count, draw.strand_share);
                     let quarter = drawn / 4 / 3 * 3;
                     let range = match part {
                         None => 0..drawn,
@@ -9814,6 +9858,40 @@ mod kept_strand_tests {
         straight.positions[4] = [0.0, 0.2, 0.0];
         straight.positions[5] = [0.0, 0.2, 0.0];
         assert_eq!(strand_curve(&straight).expect("its curve").0.len(), 12);
+        // (a leading part of the codes reads its own points, not those the same part of the indices
+        // uses: a bent strand and a straight one of as many points, each first in turn)
+        let two = |bent_first: bool| {
+            let line = [[0.0f32, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.2, 0.0]];
+            let strands = if bent_first { [at, line] } else { [line, at] };
+            let mut both = strand.clone();
+            both.positions = strands
+                .iter()
+                .flatten()
+                .flat_map(|point| [*point, *point])
+                .collect();
+            both.uvs = [strand.uvs.clone(), strand.uvs.clone()].concat();
+            both.indices = strand
+                .indices
+                .iter()
+                .copied()
+                .chain(strand.indices.iter().map(|index| index + 6))
+                .collect();
+            let codes = strand_curve(&both).expect("their curves").0;
+            let (order, reach) = first_use_order(&both.indices, 12, true);
+            (curve_reach(&codes, &order), reach)
+        };
+        for bent_first in [true, false] {
+            let (curved, straight) = two(bent_first);
+            assert_eq!(curved.len(), REACH_STEPS);
+            assert_eq!(curved[REACH_STEPS - 1], 6);
+            assert_eq!(straight[REACH_STEPS - 1], 6);
+            assert!(curved.windows(2).all(|pair| pair[0] <= pair[1]));
+        }
+        // (straight first, half the indices are its own, half the codes are into the bent strand:
+        // posed by the indices' reach, its points were drawn unposed, at the origin)
+        let (curved, straight) = two(false);
+        assert_eq!(straight[REACH_STEPS / 2 - 1], 3);
+        assert_eq!(curved[REACH_STEPS / 2 - 1], 5);
         // (a triangle from the first point to the third: no curve)
         let across = Mesh::from_parts(parts(&[0, 1, 4, 1, 5, 4])).expect("a mesh");
         assert!(strand_curve(&across).is_none());
