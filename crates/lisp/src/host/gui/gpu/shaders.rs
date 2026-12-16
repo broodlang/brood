@@ -2468,7 +2468,8 @@ fn ring_keyed(point: u32) -> vec3<f32> {
     return key_move_read(vec2<f32>(posed_out[at + 3u].w, posed_out[at + 4u].w));
 }
 
-// each point as posed, into the work and its first half
+// each point as posed, into the work and both its halves (a point the relax leaves where it is is
+// never written by its passes: both halves already hold it, `ring_relax`)
 @compute @workgroup_size(64)
 fn cs_relax_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let count = ring_point_count();
@@ -2478,6 +2479,7 @@ fn cs_relax_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = vec4<f32>(ring_posed(id.x), 0.0);
     ring_set_work(id.x, at);
     ring_set_work(count + id.x, at);
+    ring_set_work(2u * count + id.x, at);
 }
 
 // each point's squeeze: its most squeezed ring edge, posed against that edge at rest (skin squeezed
@@ -2527,8 +2529,9 @@ fn ring_relax(id: u32, read_half: u32, write_half: u32) {
     let posed = ring_work(id);
     let start = ring_offset(id);
     let end = ring_offset(id + 1u);
+    // (a point not squeezed stays as posed: both halves hold that from the gather, so it is not
+    // copied from one to the other each pass, 48 a frame over every point of her skin)
     if (posed.w <= 0.0 || end <= start) {
-        ring_set_work(write_half * count + id, vec4<f32>(here, 0.0));
         return;
     }
     var centroid = vec3<f32>(0.0);

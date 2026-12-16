@@ -5055,3 +5055,9 @@ covers `tests/` only, so an unbound name in `std/` passed it; `make check-deskto
 
 **`docs/handoff.md` is gone.** Its open items are in ROADMAP's "Still open", its flake-hunting notes
 in `working-in-the-repo.md`. The rest was state that had gone stale or work already in this log.
+
+**The skin relax leaves a point that is not squeezed alone (ADR-822).** Its 48 passes a frame copied
+every such point from one half of the work to the other. The gather fills both halves now and the
+passes write squeezed points only. A bent tube of 72 000 points is posed bit for bit as before; the
+contact pass on an integrated Intel card, ten alternating rounds: 6.77 ms to 6.30 straight, 7.18 to
+6.95 bent.
