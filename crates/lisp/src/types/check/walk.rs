@@ -13,8 +13,8 @@ use super::guards::{
 };
 use super::infer::{expr_ty, global_value_ty};
 use super::sigs::{
-    arity_of, arity_str, combinator_args, declared_heap_overload, declared_heap_sig,
-    declared_heap_value_ty, has_curated_sig, infer_overload_of, is_globally_bound, sig_of,
+    arity_of, arity_str, declared_heap_overload, declared_heap_sig, declared_heap_value_ty,
+    has_curated_sig, infer_overload_of, is_globally_bound, sig_of,
 };
 use crate::core::heap::{Heap, SymbolMap};
 use crate::core::keywords as kw;
@@ -27,6 +27,7 @@ use std::sync::LazyLock;
 mod binders;
 mod calls;
 mod every_copy;
+mod handed;
 mod impls;
 mod let_scope;
 mod result_positions;
@@ -36,6 +37,7 @@ mod unbound;
 pub(in crate::types::check) use binders::*;
 pub(in crate::types::check) use calls::*;
 pub(in crate::types::check) use every_copy::check_top_level;
+pub(in crate::types::check) use handed::*;
 pub(in crate::types::check) use impls::*;
 pub(in crate::types::check) use let_scope::*;
 pub(in crate::types::check) use result_positions::*;
@@ -308,31 +310,6 @@ fn check_computed_call(
     for (i, &arg) in items[1..].iter().enumerate() {
         let Some(param) = sig.param(i) else { break };
         check_arg_against_param(heap, &callee, i, arg, &param, form, ctx, out);
-    }
-}
-
-/// The local a combinator call's ELEMENT indexes, when its collection is `(range (count
-/// xs))` or `(range n)` with `n` let-bound as `(count xs)` — `map`/`each`/`filter` over
-/// the indices of `xs`. `None` for any other collection.
-fn indexed_collection(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Symbol> {
-    let (coll, _) = combinator_args(items)?;
-    let range = list_items(heap, coll)?;
-    let [Value::Sym(head), bound] = range[..] else {
-        return None;
-    };
-    if !crate::symbol_is!(head, "range") || ctx.is_lexical_local(head) {
-        return None;
-    }
-    match bound {
-        Value::Sym(n) => ctx.count_alias(n),
-        _ => match list_items(heap, bound)?[..] {
-            [Value::Sym(count), Value::Sym(xs)]
-                if crate::symbol_is!(count, "count") && !ctx.is_lexical_local(count) =>
-            {
-                Some(xs)
-            }
-            _ => None,
-        },
     }
 }
 
@@ -1261,7 +1238,7 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
         // induction) and the element to the collection's element type. Unseeded, `h` in
         // `(fold s 5381 (fn (h c) (bit/xor (* h 31) …)))` read as `any` and `(* h 31)` as
         // `number`, while the fold as a whole was already known to be an int.
-        let seeded_callback = callback_seed(heap, form, items, ctx, &literal_fits(heap));
+        let handed_literal = callback_seed(heap, form, items, ctx, &literal_fits(heap));
         // A callback that is NOT a literal — a named function, a keyword, a `(comp …)` —
         // has a signature of its own, so it is not walked with seeded parameters; it is
         // held to the seed instead: `(map xs inc)` over strings hands `inc` a string.
@@ -1291,7 +1268,8 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
                 if let (Some(cb), Some(&Value::Sym(head))) =
                     (callback_sig(heap, arg, ctx), items.first())
                 {
-                    for (k, handed) in seed.params.iter().enumerate() {
+                    for (k, handed) in seed.types.iter().enumerate() {
+                        let Some(handed) = handed else { continue };
                         let Some(accepts) = cb.param(k) else { continue };
                         if handed.is_any()
                             || handed.is_never()
@@ -1318,12 +1296,6 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
                 }
             }
         }
-        // …and, over `(range (count xs))` (or `(range n)` with `n` the count of `xs`), the
-        // element IS an index of `xs`: the literal's parameter is bounded by `xs`'s length
-        // for its body, so `(nth xs i)` there reads the element (ADR-350's relation).
-        let indexes = seeded_callback
-            .as_ref()
-            .and_then(|_| indexed_collection(heap, items, ctx));
         // A body sequence threads its scope: a **guard that diverges** narrows every form
         // after it (see [`diverging_guard_scope`]). Only for a `do` — in any other form
         // the items are arguments, evaluated in one scope, and there is no "after".
@@ -1331,13 +1303,10 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
         let mut seq_ctx = ctx.clone();
         for (i, &item) in items.iter().enumerate() {
             let item_ctx = if is_body { &seq_ctx } else { ctx };
-            match &seeded_callback {
-                Some((index, sig)) if *index == i => {
+            match &handed_literal {
+                Some((index, handed)) if *index == i => {
                     if let Some(fn_items) = list_items(heap, item) {
-                        let tys: Vec<Option<Ty>> = sig.params.iter().cloned().map(Some).collect();
-                        check_fn_bound_indexed(
-                            heap, &fn_items, item_ctx, out, &tys, false, indexes,
-                        );
+                        check_fn_handed(heap, &fn_items, item_ctx, out, handed, false);
                     }
                 }
                 _ => check_into(heap, item, item_ctx, out),

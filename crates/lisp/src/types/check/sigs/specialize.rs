@@ -711,10 +711,10 @@ pub(in crate::types::check) fn self_call_sites(
 pub(in crate::types::check) fn clause_lambda_ret(
     heap: &Heap,
     fn_form: Value,
-    inputs: &[Option<Ty>],
+    handed: &super::walk::Handed,
     ctx: &Ctx,
 ) -> Option<Ty> {
-    if inputs.iter().all(Option::is_none) {
+    if handed.types.iter().all(Option::is_none) {
         return None;
     }
     let items = list_items(heap, fn_form)?;
@@ -741,7 +741,7 @@ pub(in crate::types::check) fn clause_lambda_ret(
         Some(arms) => arms,
         None => recovered_literal_arms(heap, fn_form, ctx)?,
     };
-    clause_arms_ret(heap, &arms, inputs, ctx)
+    clause_arms_ret(heap, &arms, handed, ctx)
 }
 
 /// The surface `(heads, body)` arms of a LOWERED pattern-clause literal, recovered via
@@ -784,9 +784,10 @@ fn recovered_literal_arms(
 fn clause_arms_ret(
     heap: &Heap,
     arms: &[(Vec<Value>, Vec<Value>)],
-    inputs: &[Option<Ty>],
+    handed: &super::walk::Handed,
     ctx: &Ctx,
 ) -> Option<Ty> {
+    let inputs = &handed.types;
     let mut ret: Option<Ty> = None;
     let mut matched = false;
     for (heads, body) in arms {
@@ -823,6 +824,7 @@ fn clause_arms_ret(
         for (&h, input) in heads.iter().zip(inputs) {
             sub = bind_head(heap, sub, h, input.clone());
         }
+        let sub = handed.relate_heads(heap, sub, heads);
         // The body is a fresh question, not an operand of the call that asked it.
         let outer_nest = SPEC_ARG_NEST.with(|n| n.replace(0));
         let typed = super::infer::with_fresh_depth(|| super::walk::body_ty(heap, body, &sub));
