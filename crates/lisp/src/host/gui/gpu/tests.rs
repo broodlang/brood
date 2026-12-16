@@ -2301,6 +2301,8 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
     assert!(MESH_SRC.contains("var wide = 1.0 - smoothstep(0.0, light_half, rise);"));
     // … and toward the box's walls the map's whole answer, as it is beyond them
     assert!(MESH_SRC.contains("return beyond * mix(mapped_own, coned_own, wide);"));
+    // the map's only ever the darker of the two: lighter, it met the cone's at a torn line on her arm
+    assert!(MESH_SRC.contains("mapped_own = min(coned_own, "));
     assert!(MESH_SRC.contains("mix(whole, boxed, boxed_here)"));
     // worked out by the mask's pass alone: run by a fragment, it was half the colour pass again
     assert_eq!(MESH_SRC.matches("boxed_shadow(").count(), 2);
@@ -2308,6 +2310,9 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
         .find("fn cs_shadow_mask(")
         .expect("the mask's pass");
     assert!(MESH_SRC.rfind("boxed_shadow(").expect("its call") > pass);
+    // which tells a fragment so: it does not look for her box itself, nor read the hair's maps
+    assert!(MESH_SRC.contains("if (!boxed_strand && !boxed_here) {"));
+    assert!(MESH_SRC.contains("boxed_lights = boxed_lights | (1u << channel);"));
     // and a strand's at its kept points: no fragment marches the cone
     assert_eq!(MESH_SRC.matches("body_cone_through(").count(), 3);
     assert!(MESH_SRC.contains("posed_out[at + 1u + channel].w = beyond * through;"));
