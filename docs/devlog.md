@@ -5147,3 +5147,10 @@ The full rule in the inferencer had once cost two minutes on one file, and costs
 blow-up it was feared for came back by another door: typing a local helper once more to find
 its callers doubled per level of nesting. The three projects hid it (outputs the same, 14 % more on
 brood); a nest of twelve helpers showed it.
+
+### 2026-12-16 — A package's native library draws on the window's GPU (ADR-985)
+
+`crates/gpu-table`: a table of C functions over integer handles, with brood's side and a library's side
+(`wgpu`'s own types over it). `[:kernel x y w h …]` shows what a library draws, `gui/kernel` runs it
+outside a frame. For moving the 3D renderer to b3d; `crates/gpu-table/examples/tint.rs` is the smallest
+library.

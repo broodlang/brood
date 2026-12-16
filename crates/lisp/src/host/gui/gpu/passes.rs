@@ -121,6 +121,7 @@ impl GpuWindow {
                                 .as_ref()
                                 .and_then(|scenes| scenes.targets.get(*index as usize))
                                 .map(|target| &target.composite),
+                            TexKey::Kernel(index) => self.kernels.shown(*index as usize),
                         };
                         let Some(bind_group) = bind_group else {
                             continue;

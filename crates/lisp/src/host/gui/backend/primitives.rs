@@ -25,8 +25,8 @@ pub fn render_frame(
 /// there (ADR-909: the CPU painter draws no 3D).
 fn scene_refused(why: &str) -> String {
     format!(
-        "a [:scene …] op needs the GPU painter, and this frame would be painted by the CPU \
-         painter, which draws no 3D (ADR-909): {why}"
+        "a [:scene …] or [:kernel …] op needs the GPU painter, and this frame would be painted by \
+         the CPU painter, which draws no 3D (ADR-909) and runs no kernel (ADR-985): {why}"
     )
 }
 
@@ -92,6 +92,31 @@ pub fn posed(
             id,
             scene,
             draws,
+            reply: reply_tx,
+        })
+        .map_err(|_| "gui thread is gone".to_string())?;
+    reply_rx
+        .recv()
+        .map_err(|_| "gui thread did not reply".to_string())?
+}
+
+/// `(gui/kernel id kernel)` — `run` on window `id`'s GPU, outside a frame: the bytes it answers
+/// (ADR-985).
+pub fn kernel(id: u64, run: super::super::KernelRun) -> Result<Vec<u8>, String> {
+    if !lock(windows()).contains_key(&id) {
+        return Err("gui window not open".into());
+    }
+    if headless_paint() {
+        return offscreen::ask(|reply| offscreen::Request::Kernel { id, run, reply })?;
+    }
+    if headless() {
+        return Err(offscreen::kernel_needs_gpu());
+    }
+    let (reply_tx, reply_rx) = mpsc::channel();
+    lock(gui()?)
+        .send_event(UserEvent::Kernel {
+            id,
+            run,
             reply: reply_tx,
         })
         .map_err(|_| "gui thread is gone".to_string())?;

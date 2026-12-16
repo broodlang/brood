@@ -15,6 +15,8 @@ mod fonts;
 #[cfg(all(test, feature = "gui-gpu"))]
 mod gpu_ink;
 #[cfg(all(test, feature = "gui-gpu"))]
+mod gpu_kernels;
+#[cfg(all(test, feature = "gui-gpu"))]
 mod gpu_replay;
 #[cfg(all(test, feature = "gui-gpu"))]
 mod gpu_scene;
@@ -73,7 +75,7 @@ pub use headless::headless;
 pub use main_thread::host_main_thread;
 pub use primitives::{
     bg, busy, capture, cell_size, close, drag_move, drag_resize, draw, fg, focus, font, font_info,
-    fullscreen, grab, held_key, icon, input_mode, inset, key_repeat, key_repeats, latency,
+    fullscreen, grab, held_key, icon, input_mode, inset, kernel, key_repeat, key_repeats, latency,
     latency_histograms, ligatures, line_height, maximize, mesh, mesh_free, minimize,
     next_texture_id, open, posed, refresh_hz, register_family, register_installed_family,
     render_frame, scene_refusal, settle, size, size_px, sound, sound_free, text_aa, text_contrast,
@@ -408,6 +410,13 @@ enum UserEvent {
         scene: Box<super::mesh::Scene>,
         draws: Vec<usize>,
         reply: Sender<Result<super::scene_posed::Posed, String>>,
+    },
+    /// Run a package's kernel on window `id`'s GPU and reply with what it answers. Behind
+    /// `gui/kernel` (ADR-985).
+    Kernel {
+        id: u64,
+        run: super::KernelRun,
+        reply: Sender<Result<Vec<u8>, String>>,
     },
 }
 

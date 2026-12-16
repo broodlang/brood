@@ -1,4 +1,4 @@
-//! A package's native library drawing on brood's GPU device (ADR-986).
+//! A package's native library drawing on brood's GPU device (ADR-985).
 //!
 //! The library is built apart from brood, so no Rust type may cross: what crosses is [`Table`], a
 //! versioned struct of plain C functions over integer handles. The calls a frame makes by the

@@ -1,0 +1,53 @@
+//! The smallest library a package draws with (ADR-985): `cargo build -p brood-gpu-table --features
+//! guest --example tint`, then in a window's frame
+//!
+//! ```text
+//! [:kernel 0 0 400 300 {:library (native/open "…/libtint.so") :entry "tint"
+//!                       :data (native/written [:fixed 3 :number] [1.0 0.5 0.0])}]
+//! ```
+
+use brood_gpu_table::guest::{Gpu, Kernel, wgpu};
+
+struct Tint(wgpu::Texture);
+
+impl Kernel for Tint {
+    fn new(gpu: &Gpu) -> Result<Tint, String> {
+        Ok(Tint(gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("tint"),
+            size: wgpu::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })))
+    }
+
+    /// Three doubles, the colour; answered as the bytes drawn.
+    fn frame(&mut self, gpu: &Gpu, data: &[u8], _: &[wgpu::Texture]) -> Result<(), String> {
+        let (parts, []) = data.as_chunks::<8>() else {
+            return Err("the colour is three doubles".to_string());
+        };
+        let &[r, g, b] = parts else {
+            return Err(format!("the colour is three doubles, not {}", parts.len()));
+        };
+        let [r, g, b] = [r, g, b].map(|part| (f64::from_le_bytes(part) * 255.0).round() as u8);
+        let texel = [r, g, b, 255];
+        gpu.queue.write_texture(
+            self.0.as_image_copy(),
+            &texel,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            self.0.size(),
+        );
+        gpu.show(&self.0);
+        gpu.answer(&texel);
+        Ok(())
+    }
+}
+
+brood_gpu_table::export!(tint, Tint);

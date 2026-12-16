@@ -480,6 +480,20 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                 let _ = (&scene, &draws);
                 let _ = reply.send(answer);
             }
+            // ADR-985: a package's kernel run outside a frame
+            UserEvent::Kernel { id, run, reply } => {
+                let answer = match self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
+                    Some(win) => match &mut win.backend {
+                        #[cfg(feature = "gui-gpu")]
+                        Backend::Gpu(gpu) => gpu.kernel(&run),
+                        _ => Err(super::offscreen::kernel_needs_gpu()),
+                    },
+                    None => Err("gui window not open".to_string()),
+                };
+                #[cfg(not(feature = "gui-gpu"))]
+                let _ = &run;
+                let _ = reply.send(answer);
+            }
         }
     }
 

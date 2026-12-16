@@ -130,6 +130,11 @@ pub(super) enum Request {
         draws: Vec<usize>,
         reply: Sender<Result<crate::host::gui::scene_posed::Posed, String>>,
     },
+    Kernel {
+        id: u64,
+        run: crate::host::gui::KernelRun,
+        reply: Sender<Result<Vec<u8>, String>>,
+    },
     Render {
         ops: Vec<Op>,
         spec: RenderSpec,
@@ -583,6 +588,21 @@ impl Painter {
                 let _ = (&scene, &draws);
                 let _ = reply.send(answer);
             }
+            // (ADR-985: run on the window's GPU, the textures uploaded by the requests before)
+            Request::Kernel { id, run, reply } => {
+                let answer = match self.windows.get_mut(&id) {
+                    #[cfg(feature = "gui-gpu")]
+                    Some(window) if window.gpu.is_some() => window
+                        .gpu
+                        .as_mut()
+                        .map_or_else(|| Err(kernel_needs_gpu()), |gpu| gpu.kernel(&run)),
+                    Some(_) => Err(kernel_needs_gpu()),
+                    None => Err("gui window not open".to_string()),
+                };
+                #[cfg(not(feature = "gui-gpu"))]
+                let _ = &run;
+                let _ = reply.send(answer);
+            }
             Request::Render { ops, spec, reply } => {
                 let mut renderer = self.spec_renderer(&spec);
                 let (w, h) = spec.size.unwrap_or((840, 560));
@@ -695,6 +715,13 @@ fn frame_image(r: &Renderer, rgba: Vec<u8>, w: usize, h: usize) -> FrameImage {
             .map(|row| map.y(row).clamp(0, u32::MAX as isize) as u32)
             .collect(),
     }
+}
+
+/// Why `gui/kernel` has no answer in a window the GPU does not draw (ADR-985).
+pub(super) fn kernel_needs_gpu() -> String {
+    "gui/kernel: no GPU draws this window (a kernel runs on the window's GPU: run headless with \
+     BROOD_GUI_HEADLESS=gpu or in a GPU window)"
+        .to_string()
 }
 
 /// Why `gui/posed` has no answer in a window the GPU does not draw (ADR-954): the posed skin is the

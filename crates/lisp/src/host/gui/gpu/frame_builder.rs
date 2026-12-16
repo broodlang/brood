@@ -61,6 +61,8 @@ pub(super) struct FrameBuilder {
     /// The frame's `[:scene …]` ops in order: the `n`th one's picture is `TexKey::Scene(n)`
     /// (ADR-786), rendered before the passes.
     pub(super) scenes: Vec<std::sync::Arc<crate::host::gui::mesh::Scene>>,
+    /// The frame's `[:kernel …]` runs in order, the `n`th one's picture `TexKey::Kernel(n)` (ADR-985).
+    pub(super) kernels: Vec<std::sync::Arc<crate::host::gui::KernelRun>>,
     /// How many regions deep the walk is (an `Overlay` counts only at the top).
     pub(super) nested: u32,
 }
@@ -76,6 +78,7 @@ impl FrameBuilder {
             clip: [0.0, 0.0, fw, fh],
             overlay_at: None,
             scenes: Vec::new(),
+            kernels: Vec::new(),
             nested: 0,
         }
     }

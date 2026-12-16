@@ -1054,13 +1054,45 @@ pub enum Op {
     /// paints ([`holds_scene`]). The terminal and the browser tab skip it. Frame-global: a
     /// memoised fragment never carries one.
     Scene(std::sync::Arc<mesh::Scene>),
+    /// The picture a package's native kernel draws with the window's GPU, over a pixel rect
+    /// (`[:kernel x y w h kernel]`, ADR-985), premultiplied and encoded as a sprite's texels are.
+    /// The GPU painter's alone and frame-global, as a scene is.
+    Kernel {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        run: std::sync::Arc<KernelRun>,
+    },
 }
 
-/// Whether `ops` hold a `[:scene …]` op anywhere, regions and fragments included: a frame the
-/// CPU painter is refused (ADR-909).
+/// One run of a native library's GPU kernel (ADR-985): in a frame, or asked for by `gui/kernel`.
+#[derive(Clone)]
+#[cfg_attr(not(feature = "gui-gpu"), allow(dead_code))]
+pub struct KernelRun {
+    /// `native/open`'s handle of the library.
+    pub library: u64,
+    pub entry: String,
+    /// What the kernel reads, its own format.
+    pub data: std::sync::Arc<crate::core::blob::SharedBlob>,
+    /// The window's textures lent to it.
+    pub pictures: Vec<u32>,
+}
+
+impl PartialEq for KernelRun {
+    fn eq(&self, other: &Self) -> bool {
+        self.library == other.library
+            && self.entry == other.entry
+            && self.pictures == other.pictures
+            && self.data.as_bytes() == other.data.as_bytes()
+    }
+}
+
+/// Whether `ops` hold a `[:scene …]` or `[:kernel …]` op anywhere, regions and fragments included:
+/// a frame the CPU painter is refused (ADR-909, ADR-985).
 pub fn holds_scene(ops: &[Op]) -> bool {
     ops.iter().any(|op| match op {
-        Op::Scene(_) => true,
+        Op::Scene(_) | Op::Kernel { .. } => true,
         Op::ScrollRegion { ops, .. } | Op::CellRegion { ops, .. } | Op::AboveSeam { ops } => {
             holds_scene(ops)
         }
@@ -1636,7 +1668,7 @@ pub(crate) mod gpu; // the wgpu render target behind `BROOD_GUI_GPU=1`
 pub use disabled::{
     TextAa, TextHinting, bg, busy, capture, cell_size, close, drag_move, drag_resize, draw, fg,
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
-    input_mode, inset, key_repeat, key_repeats, latency, latency_histograms, ligatures,
+    input_mode, inset, kernel, key_repeat, key_repeats, latency, latency_histograms, ligatures,
     line_height, lose_display, maximize, mesh, mesh_free, minimize, next_texture_id, open, posed,
     refresh_hz, register_family, register_installed_family, render_frame, scene_refusal, settle,
     size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
@@ -1647,7 +1679,7 @@ pub use disabled::{
 pub use backend::{
     TextAa, TextHinting, bg, busy, capture, cell_size, close, drag_move, drag_resize, draw, fg,
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
-    input_mode, inset, key_repeat, key_repeats, latency, latency_histograms, ligatures,
+    input_mode, inset, kernel, key_repeat, key_repeats, latency, latency_histograms, ligatures,
     line_height, lose_display, maximize, mesh, mesh_free, minimize, next_texture_id, open, posed,
     refresh_hz, register_family, register_installed_family, render_frame, scene_refusal, settle,
     size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
