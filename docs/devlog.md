@@ -5160,3 +5160,9 @@ guarded was needed by nothing, so the rule went and the fix with it.
 A probe for the last step, written the way anyone would write it, warned twice on a right program: early
 returns had been read in every sequence except a function's body. The three real projects showed nothing
 at any of these steps, so each is judged by small programs run through the old and the new checker.
+### 2026-12-16 — A package's native library draws on the window's GPU (ADR-987)
+
+`crates/gpu-table`: a table of C functions over integer handles, with brood's side and a library's side
+(`wgpu`'s own types over it). `[:kernel x y w h …]` shows what a library draws, `gui/kernel` runs it
+outside a frame. For moving the 3D renderer to b3d; `crates/gpu-table/examples/tint.rs` is the smallest
+library.
