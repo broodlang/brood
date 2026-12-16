@@ -13,8 +13,13 @@
 ;; and warn at every load); the grant is `:only []`, so it refers nothing a second time.
 (defmodule package-test
   (:use-internals package :only [])
+  (:use-internals package-cache :only [])
+  (:use-internals package-install :only [])
   (:use-internals package-manifest)
   (:use-internals package-publish)
+  (:use-internals package-registry :only [])
+  (:use-internals package-roots :only [])
+  (:use-internals package-solve :only [])
   (:use-internals project)
   (:use test)
   (:use package :exclude [update])
@@ -67,35 +72,35 @@
   (test "is deterministic for the same content"
     (let (root (pkg-fixture-root))
       (pkg-write-project root "a" "a" "(defn f () 1)" "")
-      (assert= (tree-hash root) (tree-hash root))))
+      (assert= (package-cache/tree-hash root) (package-cache/tree-hash root))))
   (test "changes when a file's content changes"
     (let (root (pkg-fixture-root))
       (pkg-write-project root "a" "a" "(defn f () 1)" "")
-      (let (h1 (tree-hash root))
+      (let (h1 (package-cache/tree-hash root))
         (file/spit (path/join (path/join root "src") "a.blsp")
           "(defmodule a \"fixture\")\n(defn f () 2)\n")
-        (refute (= h1 (tree-hash root))))))
+        (refute (= h1 (package-cache/tree-hash root))))))
   (test "skips _deps/ so a nested cache doesn't perturb the hash"
     (let (root (pkg-fixture-root))
       (pkg-write-project root "a" "a" "(defn f () 1)" "")
-      (let (h1 (tree-hash root))
+      (let (h1 (package-cache/tree-hash root))
         (file/mkdir (path/join root "_deps"))
         (file/spit (path/join (path/join root "_deps") "junk.blsp") "(def x 1)")
-        (assert= h1 (tree-hash root))))))
+        (assert= h1 (package-cache/tree-hash root))))))
 
 (describe "package: reading a dependency's manifest"
   (test "extracts a dep's own :dependencies"
     (let (root (pkg-fixture-root))
       (pkg-write-project root
         "a" "a" "(defn f () 1)" " :dependencies [[b :path \"../b\"]]")
-      (assert= (package/package-manifest-deps (path/join root "project.blsp"))
+      (assert= (package-cache/manifest-deps (path/join root "project.blsp"))
         (list (assoc (dep-path 'b "../b") :optional false)))))
   (test "a manifest without :dependencies yields nil"
     (let (root (pkg-fixture-root))
       (pkg-write-project root "a" "a" "(defn f () 1)" "")
-      (assert= (package/package-manifest-deps (path/join root "project.blsp")) nil)))
+      (assert= (package-cache/manifest-deps (path/join root "project.blsp")) nil)))
   (test "a missing manifest yields nil"
-    (assert= (package/package-manifest-deps "/tmp/does-not-exist-xyz/project.blsp") nil)))
+    (assert= (package-cache/manifest-deps "/tmp/does-not-exist-xyz/project.blsp") nil)))
 
 (describe "package: resolving :path deps"
   (test "a single path dep resolves to an entry with name/kind/path/sha/deps"
@@ -483,6 +488,15 @@
                            nil)
                          (catch e (error-message e)))
               "sha256 mismatch")))))
+  (test "a wrong :sha256 leaves the copy already in _deps/ alone"
+    (let (parent (pkg-fixture-root)
+          app-dir (path/join parent "app"))
+      (pkg-write-project (path/join parent "greeter") "greeter" "greeter" "(defn greet (w) w)" "")
+      (let ([url sha] (vec (pkg-tar-init parent "greeter")))
+        (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
+        (resolve-deps app-dir (list (dep-tarball 'greeter url sha)) nil)
+        (assert-error (resolve-deps app-dir (list (dep-tarball 'greeter url "deadbeef")) nil))
+        (is (file/exists? (path/join app-dir "_deps/greeter/project.blsp"))))))
   (test "a second resolve is a cache hit (locked sha), no re-extract"
     (let (parent (pkg-fixture-root)
           dep-dir (path/join parent "greeter")
@@ -596,7 +610,7 @@
         else (http/not-found)))))
 
 ;; A valid [signature-hex pubkey-hex] over the release's canonical payload (name, version,
-;; checksum — the same bytes package-signing-payload builds), from a fresh keypair.
+;; checksum — the same bytes package-registry/signing-payload builds), from a fresh keypair.
 (defn mock-sign (nm version checksum)
   (let (kp (crypto/keypair)
         payload (string/->bytes (str nm "\n" version "\n" checksum)))
@@ -611,7 +625,7 @@
           base (mock-registry-start (mock-registry-handler "greeter"
                                       "1.0.0" "greetings" checksum bytes)))
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
-      (let (e (package/package-resolve-registry app-dir (dep-registry 'greeter "1.0.0") nil base))
+      (let (e (package-registry/resolve-release app-dir (dep-registry 'greeter "1.0.0") nil base))
         (assert= (dep-kind e) :registry)
         (assert= (get e :version) "1.0.0")
         (assert= (get e :sha256) checksum)
@@ -635,7 +649,7 @@
                                       "extdep" "1.0.0" checksum wrapped-bytes)))
       (table/put cfg :base base)
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
-      (let (e (package/package-resolve-registry app-dir (dep-registry 'extdep "1.0.0") nil base))
+      (let (e (package-registry/resolve-release app-dir (dep-registry 'extdep "1.0.0") nil base))
         (assert= (dep-kind e) :registry)
         (assert= (get e :version) "1.0.0")
         (assert= (get e :sha256) checksum)
@@ -654,7 +668,7 @@
       (table/put cfg :base base)
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
       (is (includes? (try
-                       (package/package-resolve-registry app-dir
+                       (package-registry/resolve-release app-dir
                          (dep-registry 'extbad "1.0.0")
                          nil
                          base)
@@ -681,7 +695,7 @@
                                         (http/not-found)))))
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
       (is (includes? (try
-                       (package/package-resolve-registry app-dir
+                       (package-registry/resolve-release app-dir
                          (dep-registry 'evil "1.0.0")
                          nil
                          base)
@@ -695,7 +709,7 @@
           base (mock-registry-start (mock-registry-handler-signed "signdep"
                                       "1.0.0" checksum bytes signature pubkey)))
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
-      (let (e (package/package-resolve-registry app-dir (dep-registry 'signdep "1.0.0") nil base))
+      (let (e (package-registry/resolve-release app-dir (dep-registry 'signdep "1.0.0") nil base))
         (assert= (dep-kind e) :registry)
         ;; the verified signer's key is pinned on the entry and written into the lock row
         ;; (both the :pubkey keyword and its value appear in the lock vector)
@@ -714,7 +728,7 @@
                                       "1.0.0" checksum bytes bad-sig pubkey)))
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
       ;; resolves anyway (advisory never blocks), and the extraction lands
-      (let (e (package/package-resolve-registry app-dir (dep-registry 'sigbad "1.0.0") nil base))
+      (let (e (package-registry/resolve-release app-dir (dep-registry 'sigbad "1.0.0") nil base))
         (assert= (get e :version) "1.0.0")
         (is (file/dir? (path/join (path/join app-dir "_deps") "sigbad"))))))
   (test "an unsigned release pins no key and leaves the lock uncluttered"
@@ -723,7 +737,7 @@
           [bytes checksum] (mock-package-tarball parent "plaindep")
           base (mock-registry-start (mock-registry-handler "plaindep" "1.0.0" "d" checksum bytes)))
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
-      (let (e (package/package-resolve-registry app-dir (dep-registry 'plaindep "1.0.0") nil base))
+      (let (e (package-registry/resolve-release app-dir (dep-registry 'plaindep "1.0.0") nil base))
         (assert= nil (get e :pubkey))
         (is (not (includes? (seq (dep-lock-vec e)) :pubkey))))))
   (test "a non-string signature/pubkey from the registry can't crash the install (advisory)"
@@ -748,7 +762,7 @@
                                                                    :dependencies []}))
                                           else (http/not-found))))))
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
-      (let (e (package/package-resolve-registry app-dir (dep-registry 'weird "1.0.0") nil base))
+      (let (e (package-registry/resolve-release app-dir (dep-registry 'weird "1.0.0") nil base))
         (assert= (get e :version) "1.0.0")
         (assert= nil (get e :pubkey)))))
   (test "a sha256 mismatch is refused"
@@ -759,7 +773,7 @@
           base (mock-registry-start (mock-registry-handler "greeter" "1.0.0" "d" "deadbeef" bytes)))
       (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
       (is (includes? (try
-                       (package/package-resolve-registry app-dir
+                       (package-registry/resolve-release app-dir
                          (dep-registry 'greeter "1.0.0")
                          nil
                          base)
@@ -769,19 +783,19 @@
     (let (app-dir (pkg-fixture-root)
           base (mock-registry-start (mock-registry-handler "greeter" "1.0.0" "d" "x" #b"")))
       (is (includes? (try
-                       (package/package-resolve-registry app-dir
+                       (package-registry/resolve-release app-dir
                          (dep-registry 'greeter "9.9.9")
                          nil
                          base)
                        (catch e (error-message e)))
             "no registry entry"))))
-  (test "registry-get-json parses a 2xx body and reports an error status"
+  (test "package-registry/get-json parses a 2xx body and reports an error status"
     (let (base (mock-registry-start (mock-registry-handler "greeter" "1.0.0" "greetings" "x" #b"")))
-      (let (found (package/registry-get-json (str base "/api/v1/packages?q=greet")))
+      (let (found (package-registry/get-json (str base "/api/v1/packages?q=greet")))
         (if (failure? found)
-          (error "registry-get-json failed on a 2xx: " (error-message found))
+          (error "package-registry/get-json failed on a 2xx: " (error-message found))
           (assert= (get (first (get found :packages)) :name) "greeter")))
-      (let (missing (package/registry-get-json (str base "/api/v1/packages/nope/releases/9.9.9")))
+      (let (missing (package-registry/get-json (str base "/api/v1/packages/nope/releases/9.9.9")))
         (is (failure? missing))
         (assert= (get (fields missing) :status) 404))))
   (test "registry-search-line formats a hit"
@@ -904,13 +918,13 @@
           spec {"foo" {"1.0.0" {:deps [] :checksum s1 :bytes b1}
                        "1.5.0" {:deps [["bar" "^2.0"]] :checksum s2 :bytes b2}}}
           base (mock-registry-start (rr-handler spec)))
-      (let (dependencies (fold (package/registry-fetch-releases base 'foo)
+      (let (dependencies (fold (package-registry/fetch-releases base 'foo)
                            {}
                            (fn (acc release)
                              (assoc acc (get release :version) (get release :dependencies)))))
         (assert= {"1.0.0" '() "1.5.0" (list ['bar "^2.0"])} dependencies))
       ;; an unknown package has no versions (so the resolver reports it, not a crash)
-      (assert= nil (package/registry-fetch-releases base 'nope))))
+      (assert= nil (package-registry/fetch-releases base 'nope))))
 
   (test "a range resolves to the newest compatible version, transitively, and locks it"
     (let (parent (pkg-fixture-root)
@@ -1074,23 +1088,23 @@
       (assert= {} (package-publish/registry-publishable-enhances))))
   (test "search narrows by it through a query parameter, url-encoded"
     (assert= "http://h/api/v1/packages?q=zig"
-      (package/registry-search-url "http://h" "zig" nil))
+      (package-registry/search-url "http://h" "zig" nil))
     (assert= "http://h/api/v1/packages?q=zig"
-      (package/registry-search-url "http://h" "zig" ""))
+      (package-registry/search-url "http://h" "zig" ""))
     (assert= "http://h/api/v1/packages?q=zig&enhances=bedit"
-      (package/registry-search-url "http://h" "zig" "bedit"))
+      (package-registry/search-url "http://h" "zig" "bedit"))
     ;; the application name is opaque data — whatever it is, it is encoded, not parsed
     (assert= "http://h/api/v1/packages?q=&enhances=my%20app"
-      (package/registry-search-url "http://h" "" "my app"))))
+      (package-registry/search-url "http://h" "" "my app"))))
 
 ;; Namespace-collision detection (ADR-070). We test the cwd-free helpers
-;; (`package-provided-modules` / `package-check-namespace-collisions`) directly,
+;; (`package-roots/provided-modules` / `package-roots/check-own-modules`) directly,
 ;; the way slice 1 tests the verbs' helpers rather than the cwd-driven verbs.
 (describe "package: namespace-collision detection (ADR-070)"
   (test "provided-modules reports each file's (defmodule …) name"
     (let (root (pkg-fixture-root))
       (pkg-write-project root "x" "alpha" "(defn f () 1)" "")
-      (assert= (package/package-provided-modules (path/join root "src")) (list 'alpha))))
+      (assert= (package-roots/provided-modules (path/join root "src")) (list 'alpha))))
   (test "provided-modules reads the defmodule name, not the filename"
     (let (root (pkg-fixture-root))
       (file/mkdir (path/join root "src"))
@@ -1098,12 +1112,12 @@
       ;; namespace that would clobber, so that's what we must report.
       (file/spit (path/join (path/join root "src") "helpers.blsp")
         "(defmodule json \"x\")\n(defn p () 1)\n")
-      (assert= (package/package-provided-modules (path/join root "src")) (list 'json))))
+      (assert= (package-roots/provided-modules (path/join root "src")) (list 'json))))
   ;; Post-package-rooting (ADR-070): two *dependencies* providing the same module
   ;; name no longer collide (they root to `a/util` vs `b/util`); the collision guard
   ;; now only checks a project's OWN source dirs against each other. The helper is
   ;; generic — it flags a duplicate in whatever source list it is given — so we test
-  ;; it with two of the project's own dirs, the sources `package-collision-sources`
+  ;; it with two of the project's own dirs, the sources `package-roots/own-sources`
   ;; actually feeds it now.
   (test "two of your own source dirs declaring the same module collide loudly"
     (let (parent (pkg-fixture-root)
@@ -1112,11 +1126,9 @@
       (pkg-write-project a "a" "util" "(defn f () 1)" "")
       (pkg-write-project b "b" "util" "(defn g () 2)" "")
       (is (includes? (try
-                       (package/package-check-namespace-collisions (list ["your project"
-                                                                           (path/join a
-                                                                             "src")]
-                                                                     ["your project"
-                                                                       (path/join b "src")]))
+                       (package-roots/check-own-modules (list ["your project" (path/join a "src")]
+                                                          ["your project"
+                                                            (path/join b "src")]))
                        (catch e (error-message e)))
             "collision"))))
   (test "distinct module names across providers are fine"
@@ -1125,10 +1137,9 @@
           b (path/join parent "b"))
       (pkg-write-project a "a" "alpha" "(defn f () 1)" "")
       (pkg-write-project b "b" "beta" "(defn g () 2)" "")
-      (assert= (package/package-check-namespace-collisions (list ["dependency 'a'"
-                                                                   (path/join a "src")]
-                                                             ["dependency 'b'"
-                                                               (path/join b "src")]))
+      (assert= (package-roots/check-own-modules (list ["dependency 'a'" (path/join a "src")]
+                                                  ["dependency 'b'"
+                                                    (path/join b "src")]))
         nil)))
   ;; A release bundle loads a dependency's uniquely-named module at ROOT, beside the
   ;; project's own unrooted modules, so a project module a dependency also declares binds
@@ -1139,8 +1150,7 @@
       (file/spit (path/join (path/join (path/join dependency "src") "web") "endpoint.blsp")
         "(defmodule web/endpoint)\n(defn serve () 1)\n")
       (let (message (try
-                      (package/package-check-dependency-shadowing (list 'app
-                                                                    (symbol "web/endpoint"))
+                      (package-roots/check-dependency-shadowing (list 'app (symbol "web/endpoint"))
                         (list ["hatch" (path/join dependency "src")]))
                       (catch e (error-message e))))
         (is (includes? message "'web/endpoint'"))
@@ -1148,7 +1158,7 @@
   (test "a project and a dependency that share only `main` do not collide"
     (let (dependency (pkg-fixture-root))
       (pkg-write-project dependency "lib" "main" "(defn main () 1)" "")
-      (assert= (package/package-check-dependency-shadowing (list 'main 'app)
+      (assert= (package-roots/check-dependency-shadowing (list 'main 'app)
                  (list ["lib" (path/join dependency "src")]))
         nil)))
   ;; A hierarchical module `(defmodule gui/window)` lives in a SUBdirectory
@@ -1161,7 +1171,7 @@
       (file/mkdir gui)
       (file/spit (path/join (path/join root "src") "top.blsp") "(defmodule top)\n")
       (file/spit (path/join gui "window.blsp") "(defmodule gui/window)\n")
-      (assert= (sort (map (package/package-provided-modules (path/join root "src")) ->string))
+      (assert= (sort (map (package-roots/provided-modules (path/join root "src")) ->string))
         (list "gui/window" "top"))))
   (test "two providers of the same NESTED module name collide loudly"
     (let (parent (pkg-fixture-root)
@@ -1174,10 +1184,9 @@
       (file/spit (path/join (path/join (path/join b "src") "gui") "window.blsp")
         "(defmodule gui/window)\n(defn g () 2)\n")
       (is (includes? (try
-                       (package/package-check-namespace-collisions (list ["dependency 'a'"
-                                                                           (path/join a "src")]
-                                                                     ["dependency 'b'"
-                                                                       (path/join b "src")]))
+                       (package-roots/check-own-modules (list ["dependency 'a'" (path/join a "src")]
+                                                          ["dependency 'b'"
+                                                            (path/join b "src")]))
                        (catch e (error-message e)))
             "collision")))))
 
@@ -1603,10 +1612,10 @@
           [bytes checksum] (rr-build parent "foo" "1.0.0" "")
           spec {"foo" {"1.0.0" {:deps [["../evil" "^1"]] :checksum checksum :bytes bytes}}}
           base (mock-registry-start (rr-handler spec)))
-      (is (includes? (try (package/registry-fetch-releases base 'foo) (catch e (error-message e)))
+      (is (includes? (try (package-registry/fetch-releases base 'foo) (catch e (error-message e)))
             "not a plain package name"))))
-  (test "registry-install refuses a name that is not one path component"
-    (let (result (package/registry-install ".." "/tmp/nowhere/_deps"))
+  (test "package-install/install refuses a name that is not one path component"
+    (let (result (package-install/install ".." "/tmp/nowhere/_deps"))
       (is (failure? result))
       (is (includes? (error-message result) "not a plain package name")))))
 
@@ -1644,10 +1653,10 @@
       (assert= (%rm-rf target) :ok)
       (refute (file/exists? target)))))
 
-;; `registry-install` (the runtime plugin install) fetches a release's `:source_url` just as
+;; `package-install/install` (the runtime plugin install) fetches a release's `:source_url` just as
 ;; the resolver does, so it must refuse a non-http(s) one just as the resolver does (ADR-211):
 ;; it used to read a `file://` URL the registry handed it.
-(describe "package: registry-install refuses a non-http(s) source URL"
+(describe "package: package-install/install refuses a non-http(s) source URL"
   (test "a registry-supplied file:// source URL is refused"
     (let (parent (pkg-fixture-root)
           dest (path/join parent "_deps")
@@ -1666,7 +1675,7 @@
                                                                  :dependencies []}))
                                         else (http/not-found)))))
       (binding (project/*config-registry* base)
-        (let (result (package/registry-install "evil" dest))
+        (let (result (package-install/install "evil" dest))
           (is (failure? result))
           (is (includes? (error-message result) "non-http(s) source URL"))))
       (refute (file/exists? (path/join dest "evil"))))))
@@ -1706,15 +1715,15 @@
 ;; (it provides `main`, and so does whoever depends on it).
 (describe "package: `main` is exempt from module-collision checking"
   (test "main is recognised as an entry module"
-    (is (package/package-entry-module? 'main)))
+    (is (package-roots/entry-module? 'main)))
   (test "a string spelling is recognised too"
     ;; The provider walk yields whatever `defmodule` recorded.
-    (is (package/package-entry-module? "main")))
+    (is (package-roots/entry-module? "main")))
   (test "an ordinary module is not exempt"
-    (refute (package/package-entry-module? 'greeter)))
+    (refute (package-roots/entry-module? 'greeter)))
   (test "a name merely containing main is not exempt"
-    (and (refute (package/package-entry-module? 'main-lib))
-      (refute (package/package-entry-module? 'domain)))))
+    (and (refute (package-roots/entry-module? 'main-lib))
+      (refute (package-roots/entry-module? 'domain)))))
 
 ;; A published release's metadata is immutable, so a `:brood` floor that is wrong when it
 ;; ships stays wrong forever — correcting the ecosystem's `>= 0.5.0` (untrue from 0.10.0)
@@ -1749,11 +1758,11 @@
   (test "a missing segment raises too"
     (assert-error (package-publish/semver-bump "1.2" "patch"))))
 
-;; ADR-212's TOFU on the RUNTIME install path (an editor's plugins): `registry-install` used to
+;; ADR-212's TOFU on the RUNTIME install path (an editor's plugins): `package-install/install` used to
 ;; skip the signature as "a lock-file concern", so a plugin was checked only against a checksum
 ;; from the same registry response. The install directory keeps the pins now.
 (defn mock-runtime-registry (nm version checksum bytes signature pubkey)
-  "The signed handler, plus the release listing `registry-install` asks for first."
+  "The signed handler, plus the release listing `package-install/install` asks for first."
   (let (signed (mock-registry-handler-signed nm version checksum bytes signature pubkey))
     (fn (req)
       (if (= (get req :path) (str "/api/v1/packages/" nm "/releases"))
@@ -1770,7 +1779,7 @@
                                                                                    "1.0.0" checksum
                                                                                    bytes signature
                                                                                    pubkey)))
-                          (package/registry-install "signedplug" dest)))
+                          (package-install/install "signedplug" dest)))
       (assert= (:signature first-install) :verified)
       (assert= (:warning first-install) nil)
       (is (includes? (file/slurp (path/join dest ".signing-pins.blsp")) pubkey))
@@ -1780,22 +1789,22 @@
                                                                              "1.0.0" checksum bytes
                                                                              other-signature
                                                                              other-pubkey)))
-                    (package/registry-install "signedplug" dest)))
+                    (package-install/install "signedplug" dest)))
         (assert= (:signature again) :key-changed)
         (is (includes? (:warning again) "DIFFERENT key"))
         ;; still installed (advisory), and the first key is still the pinned one
         (is (file/dir? (path/join dest "signedplug")))
         (refute (includes? (file/slurp (path/join dest ".signing-pins.blsp")) other-pubkey)))))
   (test "the verdict is pure: unsigned, bad, dropped"
-    (assert= (:status (package/signature-verdict "p" "1.0.0" "abc" nil nil nil)) :unsigned)
+    (assert= (:status (package-registry/signature-verdict "p" "1.0.0" "abc" nil nil nil)) :unsigned)
     (let ([_ pubkey] (mock-sign "p" "1.0.0" "abc"))
-      (assert= (:status (package/signature-verdict "p" "1.0.0" "abc" "00" pubkey nil))
+      (assert= (:status (package-registry/signature-verdict "p" "1.0.0" "abc" "00" pubkey nil))
         :bad-signature)
-      (assert= (:status (package/signature-verdict "p" "1.0.0" "abc" nil nil pubkey))
+      (assert= (:status (package-registry/signature-verdict "p" "1.0.0" "abc" nil nil pubkey))
         :signature-dropped))))
 
 ;; ADR-559: the runtime surface an app drives — list, latest version, install — answers a
-;; failure CARRYING THE REASON for every outcome short of a bug. `registry-enhancers` used to
+;; failure CARRYING THE REASON for every outcome short of a bug. `package-install/enhancers` used to
 ;; answer nil for "the registry is down", and an editor's package browser showed an empty list.
 (defn mock-runtime-handler (nm version checksum bytes overrides)
   "The one-package registry, with `overrides` (`{path response}`) answering first."
@@ -1810,9 +1819,9 @@
 (describe "package: the runtime registry calls say why they failed"
   (test "an unreachable registry is a failure naming it, from all three"
     (binding (project/*config-registry* "http://127.0.0.1:1")
-      (let (listed (package/registry-enhancers 'bedit)
-            latest (package/registry-latest-version "anything")
-            installed (package/registry-install "anything" (path/join (pkg-fixture-root) "plugins")))
+      (let (listed (package-install/enhancers 'bedit)
+            latest (package-install/latest-version "anything")
+            installed (package-install/install "anything" (path/join (pkg-fixture-root) "plugins")))
         (is (failure? listed))
         (is (includes? (error-message listed) "cannot reach the registry"))
         (is (failure? latest))
@@ -1822,7 +1831,7 @@
   (test "a registry answering an error passes its message through"
     (binding (project/*config-registry* (mock-registry-start (fn (_request)
                                                                (mock-server-error "database down"))))
-      (let (listed (package/registry-enhancers 'bedit))
+      (let (listed (package-install/enhancers 'bedit))
         (is (failure? listed))
         (is (includes? (error-message listed) "database down")))))
   (test "a 2xx answer that is not JSON is a failure, never a raise"
@@ -1830,16 +1839,16 @@
                                                                (http/response 200
                                                                  {"Content-Type" "text/html"}
                                                                  "<html>proxy</html>"))))
-      (let (listed (package/registry-enhancers 'bedit)
-            latest (package/registry-latest-version "anything"))
+      (let (listed (package-install/enhancers 'bedit)
+            latest (package-install/latest-version "anything"))
         (is (failure? listed))
         (is (includes? (error-message listed) "no JSON"))
         (is (failure? latest))
         (is (includes? (error-message latest) "no JSON")))))
   (test "an unpublished package: no latest version, and an install that says so"
     (binding (project/*config-registry* (mock-registry-start (fn (_request) (http/not-found))))
-      (assert= (package/registry-latest-version "ghost") nil)
-      (let (installed (package/registry-install "ghost" (path/join (pkg-fixture-root) "plugins")))
+      (assert= (package-install/latest-version "ghost") nil)
+      (let (installed (package-install/install "ghost" (path/join (pkg-fixture-root) "plugins")))
         (is (failure? installed))
         (is (includes? (error-message installed) "not published")))))
   (test "a failed download is a failure, and leaves nothing installed"
@@ -1852,7 +1861,7 @@
                     bytes
                     {"/api/v1/packages/dlfail/releases/1.0.0/tarball" (mock-server-error "gone")}))
       (binding (project/*config-registry* (mock-registry-start handler))
-        (let (installed (package/registry-install "dlfail" dest))
+        (let (installed (package-install/install "dlfail" dest))
           (is (failure? installed))
           (is (includes? (error-message installed) "downloading dlfail 1.0.0 failed: gone"))
           (refute (file/exists? (path/join dest "dlfail")))))))
@@ -1865,7 +1874,31 @@
           _ (file/spit (path/join kept "project.blsp") "(project :name \"tampered\")")
           handler (mock-runtime-handler "tampered" "1.0.0" "0000" bytes {}))
       (binding (project/*config-registry* (mock-registry-start handler))
-        (let (installed (package/registry-install "tampered" dest))
+        (let (installed (package-install/install "tampered" dest))
           (is (failure? installed))
           (is (includes? (error-message installed) "sha256 mismatch"))
           (is (file/exists? (path/join kept "project.blsp"))))))))
+
+;; ADR-975: the package manager is layered, and a call upward is how it would become one knot
+;; again. Read from the sources, since a qualified reference loads its module lazily and so a
+;; cycle runs without complaint.
+(describe "package: its modules depend one way"
+  (test "no layer names one above it"
+    (let (layers [["package-solve" ["package" "package-install"]]
+                   ["package-install" ["package" "package-solve"]]
+                   ["package-registry" ["package" "package-install" "package-solve"]]
+                   ["package-cache"
+                     ["package"
+                       "package-install" "package-registry" "package-roots" "package-solve"]]
+                   ["package-roots"
+                     ["package"
+                       "package-cache" "package-install" "package-registry" "package-solve"]]])
+      (doseq ([layer higher] layers)
+        (let (source (file/slurp (str "std/tool/" layer ".blsp")))
+          (doseq (name higher)
+            (let (spellings [(str name "/")
+                              (str "(:use " name ")")
+                              (str "(:use " name " ")
+                              (str "(:use-internals " name " ")])
+              (assert= [layer (seq/filter spellings (fn (spelling) (includes? source spelling)))]
+                [layer nil]))))))))

@@ -369,6 +369,14 @@ const CORE_MODULES: &[EmbeddedModule] = &[
     // lock file + load-path entries. Required lazily by `project-setup` only when a
     // project actually declares deps. Opt-in, never in the prelude.
     embedded_module!("package", "std/tool/package.blsp"),
+    // The package manager's lower layers (ADR-975), each used by the one above it and none
+    // using `package`: `_deps/`, the registry client, the version solver, module ownership,
+    // and installing a package at runtime.
+    embedded_module!("package-cache", "std/tool/package-cache.blsp"),
+    embedded_module!("package-registry", "std/tool/package-registry.blsp"),
+    embedded_module!("package-solve", "std/tool/package-solve.blsp"),
+    embedded_module!("package-roots", "std/tool/package-roots.blsp"),
+    embedded_module!("package-install", "std/tool/package-install.blsp"),
     // TCP sockets (ADR-062): active-socket helpers + a spawn-per-connection
     // server over the non-blocking tcp-* primitives. Opt-in, never in the prelude.
     embedded_module!("tcp", "std/net/tcp.blsp"),

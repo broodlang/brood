@@ -394,8 +394,7 @@ observed via whether any arm tiers at all).
 
 **Deliberately NOT run this session, and still owed before a release:** `scripts/fuzz/run.sh`
 (the generators × engine-configs differential) and the GC_STRESS sweep over the seven
-concurrency binaries — both last green on `afe4bcff`, and both listed in `docs/handoff.md` as
-outstanding. `make suite` was not run standalone; it runs inside `make test`, which passed.
+concurrency binaries — both last green on `afe4bcff`; both outstanding. `make suite` was not run standalone; it runs inside `make test`, which passed.
 
 ### The lowering witness
 

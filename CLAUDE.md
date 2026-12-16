@@ -51,7 +51,7 @@ flake left running erodes trust in every green run after it.
   dist/nodes, GC, or the JIT, the relevant tests must pass *repeatedly* on the test machine
   or in CI — `make test-both`, the distribution tests looped, `BROOD_GC_STRESS=1
   BROOD_GC_VERIFY=1` (`make gcstress`), and a fuzz-differential pass (`scripts/fuzz/run.sh`).
-  See `docs/handoff.md` § Flake hunting.
+  See `docs/working-in-the-repo.md` § Flake hunting.
 - **Gate performance at the tier your change runs on** — `make ab-vm` as well as `make ab`
   for anything on the VM's call path (`docs/benchmarking.md` §6).
 - **A regression is stop-the-world.** If new work turns a green row red or a green test
@@ -137,8 +137,7 @@ std/                     the standard library in Brood (ADR-085): prelude/ (13 b
                          `http/get`, `test/run` — never a double slash). `editor/*` is the one
                          exception and keeps its prefix. `bit`, `decimal` and `proc` also
                          namespace KERNEL primitives (ADR-251).
-docs/                    architecture, language, decisions, devlog, known-issues,
-                         handoff.md (current state — read first when resuming work)
+docs/                    architecture, language, decisions, devlog, known-issues
 ```
 
 The CLI is split (ADR-028): **`brood` runs the language**, **`nest` runs the project**.
@@ -338,4 +337,4 @@ daemon/`attach`) are delivered, along with the checker (zero warnings over `std/
 deliberate lints opting out with `(check-allow :category form…)`), the GC, the package
 manager, the self-hosted REPL, LSP, the closure-compiling VM + JIT and the WASM host. The
 editor app itself is a separate downstream project. Open work is tracked in
-`docs/handoff.md` and ROADMAP's "Still open" list.
+ROADMAP's "Still open" list.

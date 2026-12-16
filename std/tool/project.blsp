@@ -1266,7 +1266,7 @@ rules merged in declaration order, then this project's own `:format-headers` on 
       ;; (and `%require-force-package`'s string-keyed lookup of them) always agree.
       (let (pkg (->string project/*name*)
             dirs (abs-paths root project/*source-paths*)
-            module-files (/apply append (map dirs package/module-files))
+            module-files (/apply append (map dirs package-roots/module-files))
             short-modules (map module-files first))
         (%register-package-modules! pkg short-modules)
         (map module-files
@@ -1308,17 +1308,16 @@ resolve in the advisory checker. Returns the project root.
 ;; lazily so a depless project never loads it. Dep dirs go at the END of the path,
 ;; after the project's own sources, so the project's modules win on a name clash.
 (defn- project-ensure-deps-on-path (root)
-  ;; `package` is required here (not `:use`d) to avoid a project↔package load cycle;
-  ;; qualify its entry points. It's needed for BOTH package-identity recording and deps.
+  ;; The package manager is required here, not `:use`d: it is built on `project`, so a `:use`
+  ;; would be a load cycle, and the auto-require a qualified ref triggers would load it
+  ;; mid-cycle, leaving its defs unbound.
   ;; Package identity (ADR-172): the project's own modules → its package name, so the
-  ;; ability system can tell an app module from a library. Always — even a depless project.
-  ;; Load `package` explicitly (via the loader, not a bare qualified ref) to control the
-  ;; project↔package load cycle: the auto-require a qualified ref triggers would load it
-  ;; mid-cycle, leaving its defs unbound. `require-one` here loads it in a controlled order.
-  (require-one 'package)
+  ;; ability system can tell an app module from a library. Always, even for a project with no
+  ;; dependencies, which needs `package-roots` and none of the rest (ADR-975).
+  (require-one 'package-roots)
   (when project/*name*
-    (package/record-ns-packages (map (abs-paths root project/*source-paths*)
-                                  (fn (d) (list project/*name* d)))))
+    (package-roots/record-ns-packages (map (abs-paths root project/*source-paths*)
+                                        (fn (d) (list project/*name* d)))))
   ;; Dev/test setup sees BOTH the production deps and the `:dev-dependencies` (ADR-172):
   ;; a `nest test`/`nest run` in a dev image resolves and load-paths them all, exactly
   ;; like Cargo's dev-dependencies being available for tests locally. The release bundle
@@ -1327,6 +1326,7 @@ resolve in the advisory checker. Returns the project root.
   ;; also records each dep's modules → the dep's name in `project/*ns-package*`.
   (let (deps (append project/*dependencies* project/*dev-dependencies*))
     (when deps
+      (require-one 'package)
       (reflect/set-load-path (append *load-path* (package/ensure-deps root deps))))))
 
 ;; --- user config (~/.config/brood/config.blsp) -------------------------------

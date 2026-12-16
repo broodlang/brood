@@ -1,0 +1,200 @@
+;; std/tool/package-install.blsp — installing a package at runtime (ADR-559).
+
+(defmodule package-install
+  "Install one registry package into a directory while a program runs: how an application offers
+its users plugins, with no manifest and no lock file."
+  (:use-internals package-cache :only [])
+  (:use-internals package-registry :only []))
+
+;; `add`/`fetch` above install into a project's `_deps` by editing the manifest + lock. These
+;; install a SINGLE package into an arbitrary directory at RUNTIME — no manifest, no lock — so
+;; a running app (an editor) can let a user add/remove plugins live. The sha256 verify is
+;; identical to the resolver's: the registry is never trusted for the bytes.
+
+;; A runtime install is driven by an APP — an editor's package browser — and every way it can
+;; go wrong short of a bug (the registry unreachable or erroring, the package unpublished, a
+;; refused source URL, a failed download, a checksum that does not match) is an outcome its
+;; user has to be TOLD, with the reason. So these three answer a `failure` carrying that
+;; reason (ADR-310) rather than raising or answering nil: `enhancers` said nil for
+;; "the registry is down" and the editor showed an empty list (ADR-559).
+
+(defn latest-version (name)
+  "The newest published version string of package `name` (a symbol or string) at the configured
+registry, nil if it is unpublished, or a `failure` carrying the reason when the registry could
+not be asked (unreachable, or answering an error). Backs an app's 'is there an update?' check.
+
+    (package-install/latest-version 'json)   ;~> \"1.4.2\", nil when unpublished, a failure when the registry is down"
+  (let (base (package-registry/base-url nil)
+        name-sym (if (symbol? name) name (symbol name)))
+    (let (data (package-registry/get-json (package-registry/releases-url base name-sym)))
+      (cond
+        (package-registry/not-found? data) nil
+        (failure? data)
+          (failure "package: listing releases of "
+            (->string name-sym)
+            " failed: "
+            (error-message data))
+        else
+          (fold (or (get data :releases) nil)
+            nil
+            (fn (best release)
+              (let (version (get release :version))
+                (if (or (nil? best) (version/newer? version best)) version best))))))))
+
+(defn enhancers (app)
+  "The packages published to the configured registry that ENHANCE application `app` — a list of
+`{:name :latest_version :description :kind :enhances}` maps — or a `failure` carrying the reason
+when the registry could not be asked (unreachable, or answering an error). The runtime side of
+`nest search --enhances`: an app lists its own installable plugins, and says why it cannot.
+
+    (package-install/enhancers 'bedit)   ;~> ({:name \"bedit-git\" :latest_version \"0.3.1\" :description \"…\" :kind … :enhances …} …)"
+  (let (base (package-registry/base-url nil))
+    (let (data (package-registry/get-json (package-registry/search-url base "" (->string app))))
+      (if (failure? data)
+        (failure "package: listing the packages that enhance "
+          (->string app)
+          " failed: "
+          (error-message data))
+        (or (get data :packages) nil)))))
+
+;; A runtime install has no lock to pin a signing key in (ADR-212's TOFU), so the install
+;; directory keeps its own: `.signing-pins.blsp`, `{name pubkey}`. Without it, the user-package
+;; path — an editor's plugins — checked the bytes against a checksum from the same registry
+;; response and nothing else: whoever could publish under a name could replace the plugin.
+
+(defn- pins-path (dest-dir) (path/join dest-dir ".signing-pins.blsp"))
+
+(defn- read-pins (dest-dir)
+  ;; the pinned keys, `{}` when there are none or the file does not read as a map
+  (let (path (pins-path dest-dir))
+    (if (not (file/exists? path))
+      {}
+      ;; check-allow :discarded-catch — an unreadable pin file pins nothing; the next verified install rewrites it
+      (let (form (check-allow :discarded-catch
+                   (try (reflect/read-first (file/slurp path)) (catch _ nil))))
+        (if (map? form) form {})))))
+
+(defn- pin-key (dest-dir name pubkey)
+  ;; remember `pubkey` for `name`, once it is the key the verdict says to keep
+  (let (pins (read-pins dest-dir))
+    (when (and (string? pubkey) (not (= (get pins name) pubkey)))
+      (file/mkdir dest-dir)
+      (file/spit (pins-path dest-dir)
+        (str ";; .signing-pins.blsp — package signing keys pinned on first use (ADR-212).\n"
+          ";; Delete an entry to trust a package's new key.\n"
+          (pr-str (assoc pins name pubkey))
+          "\n")))))
+
+(defn install (name: (or keyword string symbol) dest-dir:any -> any)
+  "Download, sha-VERIFY, and extract the newest release of package `name` into `dest-dir/<name>/`
+at runtime — the user-package install path, independent of any project `_deps`/manifest. Returns
+`{:name :version :path :checksum :signature :warning}`, or a `failure` carrying the reason
+(ADR-559): a name that is not one path component, an unpublished package, the registry
+unreachable or erroring, a refused source URL, a failed download, a checksum mismatch (the same
+integrity guarantee `nest add` gives — the registry is never trusted for the bytes), an archive
+that does not extract. A failure before extraction leaves an installed copy as it was.
+The signature is checked as the lock path checks it (ADR-212, `package-registry/signature-verdict`), with the key
+pinned on first use in `dest-dir/.signing-pins.blsp`: `:signature` is the verdict's status and
+`:warning` its sentence (nil when there is nothing to say). Advisory, like every signing check:
+a bad or changed signature is reported, not refused.
+
+    (package-install/install \"bedit-git\" \"/home/me/.local/share/bedit/packages\")   ;~> {:name \"bedit-git\" :version \"0.3.1\" :path \"…/bedit-git\" :checksum \"…\" :signature … :warning nil}"
+  (let (base (package-registry/base-url nil)
+        name-sym (if (symbol? name) name (symbol name))
+        name-str (if (string? name) name (->string name)))
+    (if (not (project/valid-dep-name? name-str))
+      (failure "package: "
+        (pr-str name-str)
+        " is not a plain package name — refusing to install it into "
+        dest-dir)
+      (let (version (latest-version name-sym))
+        (cond
+          (failure? version) version
+          (nil? version)
+            (failure "package: "
+              name-str " is not published on " base " (run `nest search " name-str
+              "` to see what is)")
+          else (install-release base name-sym name-str version dest-dir))))))
+
+(defn- install-release (base name-sym name-str version dest-dir)
+  ;; `install` past the name and version: the release's metadata, its bytes, the
+  ;; checksum, the extraction, the signature verdict — a failure at any step answered as one
+  (let (meta (package-registry/get-json (package-registry/release-url base name-sym version)))
+    (cond
+      (package-registry/not-found? meta) (failure "package: no release " name-str " " version)
+      (failure? meta)
+        (failure "package: fetching the release "
+          name-str
+          " "
+          version
+          " failed: "
+          (error-message meta))
+      else
+        (let (checksum (get meta :checksum)
+              bytes (release-bytes base
+                      name-sym
+                      name-str
+                      version
+                      (get meta :source_url)))
+          (cond
+            (failure? bytes) bytes
+            (not (= (hash/sha256-bytes bytes) checksum))
+              (failure "package: "
+                name-str
+                " "
+                version
+                " sha256 mismatch — declared "
+                checksum
+                ", got "
+                (hash/sha256-bytes bytes)
+                " (tampered or corrupted — not installed)")
+            else (extract-release name-str version checksum bytes meta dest-dir))))))
+
+(defn- release-bytes (base name-sym name-str version source-url)
+  ;; The release's archive bytes — from its external `:source_url` when it has one (refused
+  ;; unless http(s), ADR-211), else from the registry — or a failure saying why not. The
+  ;; fetchers raise on a refused URL, an error status or a transport failure, each with a
+  ;; sentence naming the package or URL; at a runtime install each of those is an outcome to
+  ;; report, so that sentence becomes the failure's reason.
+  (let (external (and source-url (not (= source-url ""))))
+    (try
+      (if external
+        (do
+          (package-registry/check-source-url name-str version source-url)
+          (package-cache/fetch-bytes source-url))
+        (package-registry/download-hosted base name-sym version))
+      (catch e (failure (error-message e))))))
+
+(defn- extract-release (name-str version checksum bytes meta dest-dir)
+  ;; Unpack verified `bytes` into `dest-dir/<name>/`, pin the signing key, answer the result.
+  ;; `file/rmdir`, not `%rm-rf`: that one deletes only inside a `_deps/`, which a runtime
+  ;; install directory (an editor's plugins) is not — so a REINSTALL failed. The name was
+  ;; checked as one path component, so `target` is `dest-dir/<name>` and nothing else.
+  (let (source-url (get meta :source_url)
+        external (and source-url (not (= source-url "")))
+        target (path/join dest-dir name-str))
+    (when (file/dir? target) (file/rmdir target))
+    (let (extracted (try
+                      (do (package-cache/unpack bytes target (if external 1 0)) true)
+                      (catch e
+                        (failure "package: extracting "
+                          name-str
+                          " "
+                          version
+                          " failed: "
+                          (error-message e)))))
+      (if (failure? extracted)
+        (do (when (file/dir? target) (file/rmdir target)) extracted)
+        (let (verdict (package-registry/signature-verdict name-str
+                        version
+                        checksum
+                        (get meta :signature)
+                        (get meta :pubkey)
+                        (get (read-pins dest-dir) name-str)))
+          (pin-key dest-dir name-str (:pin verdict))
+          {:name name-str
+           :version version
+           :path target
+           :checksum checksum
+           :signature (:status verdict)
+           :warning (:warning verdict)})))))

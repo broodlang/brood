@@ -22,7 +22,7 @@
 ;;
 ;; To actually confirm a row: sweep a THIRD point (N, 4N, 16N) inside ONE
 ;; invocation, repeat the whole invocation an odd number of times, take medians,
-;; and establish the row's own base-vs-base floor first (see docs/handoff.md §5).
+;; and establish the row's own base-vs-base floor first (see docs/benchmarking.md §6).
 ;; A ratio near 16x that HOLDS or GROWS across three points and repeated runs is
 ;; a quadratic; anything smaller needs the floor before it is reportable.
 ;;

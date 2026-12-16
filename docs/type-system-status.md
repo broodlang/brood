@@ -676,7 +676,7 @@ The first `--strict` run over std gave **336** warnings; the tree is now at **0*
   on unguarded. These are what strict is FOR; the fix is in the code — `(or (nth parts 1)
   "")`, an unparsable component reading as an out-of-range `-1`, a `match` on the item
   instead of `(first item)` after a `(= item :done)` test. Every default is semantically
-  inert; one was a real bug (`package/registry-install` handed a keyword to `path/join`).
+  inert; one was a real bug (`package-install/install` handed a keyword to `path/join`).
 - The rest were CHECKER gaps, each fixed generally rather than worked around in std:
   an extremum returns one of its operands; `(get m k default)` / `(nth xs i default)`
   read their default as the absence case; `(or x default)` is short-circuit exact and an
@@ -827,7 +827,7 @@ what `is_subtype` states and a tag test would not. Two details worth keeping:
 A hover reported `(string -> any)` for a body that plainly yields `0 | bool`. The checker
 was not being imprecise: `std/regex.blsp` **declared** `(sig match? (any string -> any))`,
 and a declared sig is authoritative (ADR-259). The library was telling the checker to forget
-what it knew. `handoff.md` records this trap for *curated* sigs and
+what it knew. This trap is recorded for *curated* sigs and
 `no_declared_std_sig_widens_its_curated_signature` gates that half; a Brood function with no
 curated counterpart had nothing watching it.
 
@@ -1296,7 +1296,7 @@ never claims what is not so, and the runtime contract enforces what the grammar 
 declaration say; (2) **as complete as makes sense** — a fact the lattice can hold is held.
 "Wait for a concrete need" is not a criterion here; ADR-011 still decides language SHAPE
 (the declined items are in ADR-361 and the ROADMAP), not checker precision. Ticked here as
-each lands; this section is the working list, `handoff.md` points at it.
+each lands; this section is the working list.
 
 ### A — soundness
 

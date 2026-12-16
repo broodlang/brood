@@ -317,7 +317,7 @@ before working in any Rust component:
   source/test discovery, `setup`, the user config (`~/.config/brood/config.blsp`);
   `project-image` — the project startup image (fingerprint, write, materialise);
   `module-index` — the file → modules index (`.brood/module-index`, keyed per file by size
-  and mtime, ADR-380) that `package`'s rooting and `project`'s loader read the module graph
+  and mtime, ADR-380) that `package-roots` and `project`'s loader read the module graph
   from, and `project-check` the require graph (ADR-382), so a warm start opens no source
   file to learn which file declares, or requires, which module;
   `project-check` — the `nest check` driver, its result cache, the whole-project lints;
@@ -330,6 +330,15 @@ before working in any Rust component:
   release runtime strips it). The five reference each other only by qualified name, never
   `(:use …)`: a qualified reference loads lazily, so the cycle `project` ⇄ `project-image`
   is fine, where a refer-all into a module still loading is an error. See ADR-020.
+
+### `std/tool/package*.blsp` — the package manager, in layers
+- **Owns:** `package` — the dependency kinds (the `Dependency` ability), the resolution walk, the
+  lock file, `nest fetch`/`update`/`tree`; `package-solve` — versions for registry packages;
+  `package-install` — one package installed at runtime; `package-registry` — the registry client;
+  `package-cache` — `_deps/` and downloads; `package-roots` — module ownership and collisions;
+  `package-manifest` — `nest add`/`remove`; `package-publish` — `nest publish`/`release`/`search`.
+- **Depends on:** `project`, and each other one way only (ADR-975), which `tests/package_test.blsp`
+  checks. A project with no dependencies loads `package-roots` alone. See [packages.md](packages.md).
 
 ## Tests & benches
 
