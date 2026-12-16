@@ -5084,3 +5084,13 @@ the modules the edited file's check needs.
 a thousand entries from native code, so boot and prelude helpers, which the VM calls, stay as they
 were: those were why lifting the gate had been refused. The count first had a field of its own, which
 cost `pfib` 6 % cycles at tier 1 by making the arm's struct longer; it now uses the hotness counter.
+### 2026-12-16 — A sheet of hair was never drawn half too bright: the test read it over a clear background
+
+The entry of 2026-12-15 left open a front 1.47, 1.51, 1.54 of the path tracer's. Both fibre models
+written out and summed over the test's own view agree in front to 2–4 %, so the drawing was not it.
+`sheet_scene`'s background was clear, its strands 0.85 of a pixel wide: over a clear background the
+finish pass tones the fibres' colour and weighs that by its coverage (`finish.rs`), and the tone
+curve undone on such a pixel reads dim light too bright and bright light a little too dim. Over an
+opaque black one they mix as light, before the curve: front 0.98, 1.01, 1.02, behind 0.90, 0.89,
+0.78. The bound is 1.35, from 1.7. Only the test changed. **Open:** from behind, the GPU's R gives
+nothing straight on and its TT a little less blue than the traced. Run on the Intel TGL GPU only.

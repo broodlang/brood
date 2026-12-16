@@ -599,6 +599,10 @@ fn sheet_scene(side: u32, direction: [f32; 3], color: [f32; 3], tilt: f32) -> Sc
     light.shadow = Some(Shadow::default());
     scene.lights = vec![light];
     scene.ambient_sh = None;
+    // (opaque, black: the finish pass mixes a strand finer than a pixel with it as light, before the
+    // tone curve. Over a clear one it tones the strand's colour and weighs that by its coverage,
+    // which the curve undone reads as another light: too much where dim, too little where bright)
+    scene.background = [0.0, 0.0, 0.0, 1.0];
     let identity = [
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ];
@@ -698,15 +702,14 @@ fn shown_light(pixel: [u8; 3]) -> [f32; 3] {
 fn a_sheet_of_fibres_shines_and_glows_from_behind_as_the_path_tracer_draws_it_on_the_gpu() {
     // ADR-913: a ginger sheet under a light from the front, 0.35 rad above its strands' normal
     // (R and TRT), and under one from behind, 0.4 rad above (TT): the light the GPU draws within a
-    // factor of `FACTOR` of the path tracer's, each channel (Intel TGL, 2026-12-15: front 1.47,
-    // 1.51, 1.54 of it, behind 0.92, 0.92, 0.85; read a channel at a time as a grey they were 1.32,
-    // 1.54, 1.87 and 0.87, 0.93, 1.20, `shown_light`). Karis's lobes, as wide as roughness², took
-    // nothing from the light behind (TT five widths off), and his colour to a power took the hair's albedo for
-    // a fibre's transmittance (blue 0.19 through a fibre whose melanins pass 0.5). (In front it
-    // drew 1.15, 1.24, 1.52 of it before ADR-914 gave each path d'Eon's lobe along the strand,
-    // which under these two lights is the path tracer's own within a twentieth, R, TT and TRT
-    // apart: what the front draws past the traced is not its lobes)
-    const FACTOR: f32 = 1.7;
+    // factor of `FACTOR` of the path tracer's, each channel (Intel TGL, 2026-12-16: front 0.98, 1.01,
+    // 1.02 of it, behind 0.90, 0.89, 0.78). Behind, the GPU's R gives nothing straight on (Karis's
+    // ¼ cos ½φ) where the path tracer's fibre reflects a little at its edges, and its TT passes a
+    // little less blue. Over a clear background, as this once drew it, the front read 1.47, 1.51 and
+    // 1.54: the reading, not the hair (`sheet_scene`). Karis's lobes, as wide as roughness², took
+    // nothing from the light behind (TT five widths off), and his colour to a power took the hair's
+    // albedo for a fibre's transmittance (blue 0.19 through a fibre whose melanins pass 0.5)
+    const FACTOR: f32 = 1.35;
     let side = 32u32;
     let fine = 4u32;
     let strands = sheet_strands(24);
