@@ -849,9 +849,7 @@ fn the_hairs_pyramid_shader_validates_and_the_mesh_shader_reads_it_as_it_is_buil
         "const HAIR_OPACITY_SIDE: f32 = {}.0;",
         scenes::HAIR_OPACITY_SIDE
     )));
-    let steps = "const HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25);";
-    assert!(HAIR_PYRAMID_SRC.contains(steps) && MESH_SRC.contains(steps));
-    let slices = "const HAIR_SLICES: vec4<f32> = vec4<f32>(0.02, 0.05, 0.10, 0.25);";
+    let slices = "const HAIR_SLICES: vec4<f32> = vec4<f32>(0.005, 0.02, 0.07, 0.25);";
     assert!(HAIR_PYRAMID_SRC.contains(slices) && MESH_SRC.contains(slices));
     // the colour pass loads the pyramid alone: the maps' sums are not bound to it, and the
     // nearest depth is read only by the pass that renders the sums
@@ -2307,7 +2305,7 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
     assert!(MESH_SRC.contains("right = emitter.right.xyz * emitter.right.w;"));
     // and the hair's maps written and read through one fit
     assert!(MESH_SRC.contains("vec4<f32>(drawn.xy * fitted.x + fitted.yz * drawn.w, drawn.zw)"));
-    assert_eq!(MESH_SRC.matches("hair_map_place(view, ").count(), 3);
+    assert_eq!(MESH_SRC.matches("hair_map_place(view, ").count(), 4);
     assert!(MESH_SRC.contains("mix(whole, boxed, boxed_here)"));
     // worked out by the mask's pass alone: run by a fragment, it was half the colour pass again
     assert_eq!(MESH_SRC.matches("boxed_shadow(").count(), 2);
@@ -2321,6 +2319,12 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
     // and a strand's at its kept points: no fragment marches the cone
     assert_eq!(MESH_SRC.matches("body_cone_through(").count(), 2);
     assert!(MESH_SRC.contains("posed_out[at + 1u + channel].w = beyond * through;"));
+    // a strand's nearest hair read from the maps only as deep as their third slice says where it lies
+    assert!(
+        super::shaders::HAIR_PYRAMID_SRC
+            .contains("HAIR_SLICES: vec4<f32> = vec4<f32>(0.005, 0.02, 0.07, 0.25)")
+    );
+    assert!(MESH_SRC.contains("const HAIR_GAP_KNOWN: f32 = 0.07;"));
     // a skin scattered across the screen takes a shaped light's Lambert integral exactly
     assert!(MESH_SRC.contains("(surface_kind() != 0u || scatters)"));
 }
