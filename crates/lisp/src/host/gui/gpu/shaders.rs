@@ -5565,6 +5565,7 @@ var<private> mask_covers: bool = false;
 // texels, by whatever of them agrees at all
 var<private> mask_boxed: u32 = 0u;
 const MASK_LOOSE_LEAST: f32 = 0.02;
+const MASK_LOOSE_TURN: f32 = 0.0;
 
 fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
     let none = vec4<f32>(-1.0);
@@ -5604,15 +5605,20 @@ fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
         }
         let normal = octahedral_direction(unpack2x16unorm(record.x));
         let apart = abs(dot(normal, world) - bitcast<f32>(record.y)) / reach;
-        let agree = smoothstep(0.7, 0.9, dot(normal, surface_normal)) / (1.0 + apart * apart * apart * apart);
+        let near_plane = 1.0 / (1.0 + apart * apart * apart * apart);
+        let alike = dot(normal, surface_normal);
+        let agree = smoothstep(0.7, 0.9, alike) * near_plane;
+        // (her box's share, ADR-974, over a wider turn of the surface: where her side turns from the
+        // eye its texels' normals lie so far apart that one alone agreed, and its square showed)
+        let agree_loose = smoothstep(MASK_LOOSE_TURN, 0.9, alike) * near_plane;
         let bilinear = select(1.0 - share.x, share.x, offset.x == 1) * select(1.0 - share.y, share.y, offset.y == 1);
         let seen = vec4<f32>(unpack2x16unorm(record.z), unpack2x16unorm(record.w));
-        if (bilinear * agree > loose_most) {
-            loose_most = bilinear * agree;
+        if (bilinear * agree_loose > loose_most) {
+            loose_most = bilinear * agree_loose;
             boxed = (record.x & 3u) | ((record.x >> 14u) & 12u);
         }
-        loose = loose + bilinear * agree * seen;
-        loose_weights = loose_weights + bilinear * agree;
+        loose = loose + bilinear * agree_loose * seen;
+        loose_weights = loose_weights + bilinear * agree_loose;
         if (agree < 0.5 || bilinear <= 0.0) {
             continue;
         }
