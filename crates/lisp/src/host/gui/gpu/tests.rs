@@ -2300,8 +2300,14 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
     // the light's way leaves the box; the cone's wherever some of the light is under the horizon
     assert!(MESH_SRC.contains("var wide = 1.0 - smoothstep(0.0, light_half, rise);"));
     // … and toward the box's walls the map's whole answer, as it is beyond them
-    assert!(MESH_SRC.contains("boxed = beyond * contact * mix(mapped_own, coned_own, wide);"));
-    assert!(MESH_SRC.contains("seen = mix(seen, boxed, within);"));
+    assert!(MESH_SRC.contains("return beyond * mix(mapped_own, coned_own, wide);"));
+    assert!(MESH_SRC.contains("mix(whole, boxed, boxed_here)"));
+    // worked out by the mask's pass alone: run by a fragment, it was half the colour pass again
+    assert_eq!(MESH_SRC.matches("boxed_shadow(").count(), 2);
+    let pass = MESH_SRC
+        .find("fn cs_shadow_mask(")
+        .expect("the mask's pass");
+    assert!(MESH_SRC.rfind("boxed_shadow(").expect("its call") > pass);
     // a hair gap read from the maps only as deep as their second step says where the hair lies
     assert!(
         super::shaders::HAIR_PYRAMID_SRC

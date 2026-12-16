@@ -1984,6 +1984,63 @@ fn body_box_exit(found: HairSkyPlace, world: vec3<f32>, to_light: vec3<f32>) -> 
     return world + to_light * (max(voxels, 0.0) * found.voxel);
 }
 
+// how much of `light`'s shadow at `found` is her box's: 1 in it, toward its walls 0, where the
+// map's whole answer is again what it is beyond them (her arm hanging out of the box under her hair
+// had a seam across it); 0 for a light too narrow for it, or with no near box about the point
+fn boxed_share(light: Light, world: vec3<f32>, found: HairSkyPlace) -> f32 {
+    if (light.shadow.x == 0u || !body_box_near(found)
+        || light.direction.w <= BODY_CONE_WIDEST * length(light.position.xyz - world)) {
+        return 0.0;
+    }
+    return box_within(found, BODY_BOX_FADE);
+}
+
+// the light of a large `light` her own body and hair, and what is beyond her, leave to a point of a
+// surface whose normal is `normal` at `found` in her box: by a cone through the box, in place of the
+// maps, which see her from the light's middle alone. Run by the soft shadows' mask (`cs_shadow_mask`),
+// never by a fragment: two soft shadows and a march at each, for a shadow no finer than a voxel,
+// were half the colour pass again
+fn boxed_shadow(light: Light, view_index: u32, world: vec3<f32>, found: HairSkyPlace, normal: vec3<f32>, to_light: vec3<f32>, turn: f32, hair_through: f32) -> f32 {
+    let away = length(light.position.xyz - world);
+    let rise = dot(normal, to_light);
+    let light_half = sin(atan(light.direction.w * 0.5 / max(away, 1e-3)));
+    // (a surface turned from all of the light takes none of it)
+    if (rise < -light_half - BODY_CONE_BEHIND) {
+        return 0.0;
+    }
+    // (the map from where her box ends toward the light: what is beyond her)
+    let beyond = shadow_visibility(light, body_box_exit(found, world, to_light), normal, to_light, turn);
+    if (beyond <= 0.0) {
+        return 0.0;
+    }
+    let coned_far = body_cone_through(found, normal, to_light, light.direction.w, away);
+    // (the hair the cone passes over: it starts a voxel off her skin and three quarters of one on
+    // toward the light, clear of her own body, some 3 cm, and at her temple all her hair lies within
+    // that: the maps' hair within that gap alone, `hair_gap_through`)
+    let gap = (rise + 0.75) * found.voxel;
+    let in_box = clamp(body_level_at(found.box, found.place + (normal + to_light * 0.75) * 0.5, 0u).r, 1e-4, 1.0);
+    let hair_near = hair_gap_through(light, view_index, world, gap, pow(in_box, gap / found.voxel));
+    // (the hair further off at what it absorbs alone: its scattered light reaches the skin from all
+    // the locks about the light's way)
+    let coned_own = coned_far.y * pow(max(hair_near, 1e-6), SKIN_HAIR_NEAR);
+    // Her own body and hair: the cone's where the map's penumbra is wide, the one view from the
+    // light's centre wrong there; the map's own where it is narrow, a blocker so near (under her jaw)
+    // the cone's voxels pass it by and one view is near enough right; not known (all lit or all dark
+    // in the map), the cone's. And the cone's wherever some of the light stands under the skin's own
+    // horizon: the map's view from its centre finds the skin there in its own shade, a near blocker
+    // and a narrow penumbra, and gave black to the shaded side of her neck, which the light's near
+    // edge still reaches
+    var wide = 1.0 - smoothstep(0.0, light_half, rise);
+    var mapped_own = 0.0;
+    if (wide < 1.0) {
+        soft_shadow_width = 1e30;
+        let whole = shadow_visibility(light, world, normal, to_light, turn);
+        mapped_own = clamp(whole / max(beyond, 1e-3), 0.0, 1.0) * hair_through;
+        wide = max(wide, smoothstep(BODY_CONE_FINEST, 2.0 * BODY_CONE_FINEST, soft_shadow_width / found.voxel));
+    }
+    return beyond * mix(mapped_own, coned_own, wide);
+}
+
 // ADR-974: her body drawn into her box along each axis (the instance: box × 3 + axis), as
 // seen down the axis at a pixel a voxel; how far along the axis each fragment lies, in voxels
 @group(0) @binding(21) var<storage, read_write> body_bits: array<atomic<u32>>;
@@ -5445,6 +5502,10 @@ var<private> mask_reason: u32 = 0u;
 // of every fragment, the colour pass ran at the cost of its registers whatever the mask stood for,
 // and the mask saved nothing (c5, 2026-12-13). Where it has none, the soft filter as before
 var<private> mask_covers: bool = false;
+// ADR-974: the mask's four lights by whatever of its texels agree at all, a step between them or
+// not; below 0 where none does. For a shadow the grid is fine enough for wherever it lies
+var<private> mask_loose: vec4<f32> = vec4<f32>(-1.0);
+const MASK_LOOSE_LEAST: f32 = 0.02;
 
 fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
     let none = vec4<f32>(-1.0);
@@ -5470,6 +5531,8 @@ fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
     var weights = 0.0;
     var low = vec4<f32>(2.0);
     var high = vec4<f32>(-1.0);
+    var loose = vec4<f32>(0.0);
+    var loose_weights = 0.0;
     for (var tap = 0; tap < 4; tap = tap + 1) {
         let offset = vec2<i32>(tap % 2, tap / 2);
         let texel = clamp(vec2<i32>(corner) + offset, vec2<i32>(0), vec2<i32>(grid) - vec2<i32>(1));
@@ -5482,14 +5545,19 @@ fn shadow_mask_here(world: vec3<f32>, surface_normal: vec3<f32>) -> vec4<f32> {
         let apart = abs(dot(normal, world) - bitcast<f32>(record.y)) / reach;
         let agree = smoothstep(0.7, 0.9, dot(normal, surface_normal)) / (1.0 + apart * apart * apart * apart);
         let bilinear = select(1.0 - share.x, share.x, offset.x == 1) * select(1.0 - share.y, share.y, offset.y == 1);
+        let seen = vec4<f32>(unpack2x16unorm(record.z), unpack2x16unorm(record.w));
+        loose = loose + bilinear * agree * seen;
+        loose_weights = loose_weights + bilinear * agree;
         if (agree < 0.5 || bilinear <= 0.0) {
             continue;
         }
-        let seen = vec4<f32>(unpack2x16unorm(record.z), unpack2x16unorm(record.w));
         total = total + bilinear * agree * seen;
         weights = weights + bilinear * agree;
         low = min(low, seen);
         high = max(high, seen);
+    }
+    if (loose_weights > MASK_LOOSE_LEAST) {
+        mask_loose = loose / loose_weights;
     }
     if (weights < SHADOW_MASK_AGREEING) {
         mask_reason = 3u;
@@ -6878,6 +6946,12 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
     if (surface_kind() != 3u && surface_kind() != 4u && surface_kind() != 5u && !fibre_draw()) {
         masked = shadow_mask_here(world, surface_normal);
     }
+    // (ADR-974: where she stands in her box, whose shadows of large lights the mask holds)
+    var in_her_box: HairSkyPlace;
+    in_her_box.box = -1;
+    if (mask_covers) {
+        in_her_box = hair_sky_place(world);
+    }
     // every light's light arriving here, whatever stands in its way (ADR-875)
     var entering = vec3<f32>(0.0);
     // (the shadowed lights met so far: a kept strand carries the first `KEPT_STRAND_LIT`'s opaque
@@ -6965,21 +7039,18 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                 } else if (marched_on_skin) {
                     contact = contact_shadow_on_skin(light, world, arrival.to_light, surface_normal, view, turn / 6.28318531);
                 }
-                // (ADR-974: a large light's share her own body and hair leave, by a cone through her
-                // box, in place of the hair's maps, which see it from its centre alone)
-                let away = length(light.position.xyz - world);
-                var found: HairSkyPlace;
-                var within = 0.0;
-                if (light.shadow.x != 0u && light.direction.w > BODY_CONE_WIDEST * away) {
-                    found = hair_sky_place(world);
-                    if (body_box_near(found)) {
-                        within = box_within(found, BODY_BOX_FADE);
-                    }
-                }
                 let rise = dot(surface_normal, arrival.to_light);
-                let light_half = sin(atan(light.direction.w * 0.5 / max(away, 1e-3)));
-                // (the map's whole answer: not where her box's stands for all of it)
-                if (within < 1.0) {
+                if (hard_fallback && boxed_share(light, world, in_her_box) > 0.0) {
+                    // (ADR-974: a large light's share her own body and hair leave, by a cone through
+                    // her box, the hair's maps in it: the mask's, worked out a texel of its grid. It
+                    // is smooth by its making, so it is read across a step too; a point no texel
+                    // agrees with at all has the map's hard read)
+                    var visible = mask_loose[shadowed_here];
+                    if (visible < 0.0) {
+                        visible = shadow_hard(light, world, surface_normal, arrival.to_light) * hair_through;
+                    }
+                    seen = visible * contact;
+                } else {
                     // (ADR-957: from the soft shadows' mask, where it stands for this point)
                     var visible = -1.0;
                     if (shadowed_here < 4u && light_soft(light)
@@ -6994,48 +7065,6 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, world: vec3<f32>, 
                         }
                     }
                     seen = visible * contact * hair_through;
-                }
-                if (within > 0.0) {
-                    var boxed = 0.0;
-                    // (skin turned from all of the light takes none of it)
-                    if (rise > -light_half - BODY_CONE_BEHIND) {
-                        // (the map from where her box ends toward the light: what is beyond her)
-                        let beyond = shadow_visibility(light, body_box_exit(found, world, arrival.to_light), surface_normal, arrival.to_light, turn);
-                        if (beyond > 0.0) {
-                            let coned_far = body_cone_through(found, surface_normal, arrival.to_light, light.direction.w, away);
-                            // (the hair the cone passes over: it starts a voxel off her skin and three
-                            // quarters of one on toward the light, clear of her own body, some 3 cm,
-                            // and at her temple all her hair lies within that: the maps' hair within
-                            // that gap alone, `hair_gap_through`)
-                            let gap = (rise + 0.75) * found.voxel;
-                            let in_box = clamp(body_level_at(found.box, found.place + (surface_normal + arrival.to_light * 0.75) * 0.5, 0u).r, 1e-4, 1.0);
-                            let hair_near = hair_gap_through(light, view_index, world, gap, pow(in_box, gap / found.voxel));
-                            // (the hair further off at what it absorbs alone: its scattered light
-                            // reaches the skin from all the locks about the light's way)
-                            let coned_own = coned_far.y * pow(max(hair_near, 1e-6), SKIN_HAIR_NEAR);
-                            // Her own body and hair: the cone's where the map's penumbra is wide, the
-                            // one view from the light's centre wrong there; the map's own where it is
-                            // narrow, a blocker so near (under her jaw) the cone's voxels pass it by
-                            // and one view is near enough right; not known (all lit or all dark in
-                            // the map), the cone's. And the cone's wherever some of the light stands
-                            // under the skin's own horizon: the map's view from its centre finds the
-                            // skin there in its own shade, a near blocker and a narrow penumbra, and
-                            // gave black to the shaded side of her neck, which the light's near edge
-                            // still reaches
-                            var wide = 1.0 - smoothstep(0.0, light_half, rise);
-                            var mapped_own = 0.0;
-                            if (wide < 1.0) {
-                                soft_shadow_width = 1e30;
-                                let whole = shadow_visibility(light, world, surface_normal, arrival.to_light, turn);
-                                mapped_own = clamp(whole / max(beyond, 1e-3), 0.0, 1.0) * hair_through;
-                                wide = max(wide, smoothstep(BODY_CONE_FINEST, 2.0 * BODY_CONE_FINEST, soft_shadow_width / found.voxel));
-                            }
-                            boxed = beyond * contact * mix(mapped_own, coned_own, wide);
-                        }
-                    }
-                    // (toward her box's walls the map's whole answer again, as it is beyond them:
-                    // her arm hanging out of the box under her hair had a seam across it)
-                    seen = mix(seen, boxed, within);
                 }
             }
         } else if (surface_kind() == 0u) {
@@ -7532,6 +7561,7 @@ fn cs_shadow_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let facing_eye = max(dot(normal, safe_normalize(scene.eye.xyz - world)), 1e-3);
     let grid_span = 4.0 * clip_w / max(across_scale * scene.picture.x * facing_eye, 1e-6);
     var seen = array<f32, 4>(SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST, SHADOW_MASK_HIGHEST);
+    let in_her_box = hair_sky_place(world);
     var shadowed = 0u;
     let count = u32(scene.params.y);
     for (var slot = 0u; slot < count; slot = slot + 1u) {
@@ -7549,6 +7579,20 @@ fn cs_shadow_mask(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let arrival = light_arrival(light, world);
         if (arrival.amount <= 0.0) {
+            continue;
+        }
+        // (ADR-974: in her box, a large light's share her own body and hair leave, the hair's maps
+        // in it; a smooth one, never marked as too sharp for the grid)
+        let boxed_here = boxed_share(light, world, in_her_box);
+        if (boxed_here > 0.0) {
+            let view_index = light_view(light, world);
+            let hair_through = hair_transmittance(light, view_index, world);
+            var whole = 0.0;
+            if (boxed_here < 1.0) {
+                whole = shadow_visibility(light, world, normal, arrival.to_light, turn) * hair_through;
+            }
+            let boxed = boxed_shadow(light, view_index, world, in_her_box, normal, arrival.to_light, turn, hair_through);
+            seen[channel] = min(mix(whole, boxed, boxed_here), SHADOW_MASK_HIGHEST);
             continue;
         }
         soft_shadow_width = 1e30;
