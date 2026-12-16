@@ -125,8 +125,8 @@
       ;; empty mailbox → delegate to the wrapped display's poll
       (assert= ((get wrapped :poll) 0) :keyboard)
       ;; the stream opening is input too
-      (send (self) [:sse-open 200])
-      (assert= ((get wrapped :poll) 0) [:sse-open 200])
+      (send (self) [:sse-open 200 {}])
+      (assert= ((get wrapped :poll) 0) [:sse-open 200 {}])
       ;; a queued [:sse …] comes out first
       (send (self) [:sse {:event "x" :data "1"}])
       (assert= ((get wrapped :poll) 0) [:sse {:event "x" :data "1"}])
@@ -162,11 +162,11 @@
                    (after 5000 nil)))))
       (let (port (receive ([:port p] p) (after test/*wait-ms* :timeout)))
         (connect (str "http://127.0.0.1:" port "/events") me)
-        (let (open (receive ([:sse-open s] s) (after test/*wait-ms* :timeout))
+        (let (open (receive ([:sse-open s h] [s h]) (after test/*wait-ms* :timeout))
               e1 (receive ([:sse e] e) (after test/*wait-ms* :timeout))
               e2 (receive ([:sse e] e) (after test/*wait-ms* :timeout))
               closed (receive ([:sse-closed r] r) (after test/*wait-ms* :timeout)))
-          (assert= open 200)
+          (assert= open [200 {"content-type" "text/event-stream"}])
           (assert= (get e1 :event) "hello")
           (assert= (get e1 :data) "world")
           (assert= (get e2 :event) "message")
@@ -215,7 +215,7 @@ then close. Returns the port."
 (defn- collect-stream (acc)
   "Every message of one stream, in order, through its `[:sse-closed …]`."
   (receive
-    ([:sse-open status] (collect-stream (conj acc [:open status])))
+    ([:sse-open status _] (collect-stream (conj acc [:open status])))
     ([:sse ev] (collect-stream (conj acc [:event (get ev :event) (get ev :data)])))
     ([:sse-closed reason] (conj acc [:closed reason]))
     (after test/*wait-ms* (conj acc :timeout))))

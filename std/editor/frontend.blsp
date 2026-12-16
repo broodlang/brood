@@ -527,7 +527,7 @@ ahead of a flood of pushes (ADR-490). Needs the `sse` module on the producing si
     (editor/frontend/with-events editor/frontend/*term-display*)   ;~> the display, its :poll also yielding [:sse ev] messages"
   (let (poll-tagged (fn (ms)
                       (let (event (receive
-                                    ([:sse-open s] [:sse-open s])
+                                    ([:sse-open s h] [:sse-open s h])
                                     ([:sse e] [:sse e])
                                     ([:sse-closed r] [:sse-closed r])
                                     (after 0 nil)))

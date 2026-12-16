@@ -588,6 +588,20 @@
           (assert= (get resp :status) 200)
           (assert= (body-text resp) "[0 255 7]"))))))
 
+(describe "http: how long the client waits for an answer"
+  (test "a silent server is given up on after :timeout-ms, and one that is in time is heard"
+    (let (me (self))
+      (spawn (do
+               (let (ls (listen 0))
+                 (send me [:port (tcp/local-port ls)])
+                 (serve-loop ls (fn (_req) (do (proc/sleep 300) (text-response "late")))))))
+      (let (port (receive ([:port p] p) (after test/*wait-ms* :timeout))
+            url (str "http://127.0.0.1:" port "/")
+            given-up (fetch url {:timeout-ms 20}))
+        (is (failure? given-up))
+        (assert= (error-message given-up) "http: timed out waiting for a response")
+        (assert= (body-text (answered (fetch url {:timeout-ms test/*wait-ms*}))) "late")))))
+
 ;; A loopback server for `handler`, answering its port (or :timeout).
 (defn- start-test-server (handler)
   (let (me (self))
