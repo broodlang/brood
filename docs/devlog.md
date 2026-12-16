@@ -5154,3 +5154,9 @@ The branching forms after `let`. A test that went red explained a false warning 
 that calls itself from both branches of an operand read as never calling itself. The first fix carried
 "this is the function's own result" down through the inferencer. Sabotaging it showed the rule it
 guarded was needed by nothing, so the rule went and the fix with it.
+
+### 2026-12-16 — An early return at the top of a function (ADR-986)
+
+A probe for the last step, written the way anyone would write it, warned twice on a right program: early
+returns had been read in every sequence except a function's body. The three real projects showed nothing
+at any of these steps, so each is judged by small programs run through the old and the new checker.

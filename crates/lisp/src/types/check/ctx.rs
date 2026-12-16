@@ -680,7 +680,7 @@ struct FileFacts {
     /// bodies share: ambiguous, so no answer (typing the wrong body would be worse than
     /// the flat one). The second `String` is the full printed clause list, for exactly
     /// that collision test.
-    fn_literal_clauses: FastMap<String, Option<(Vec<(Vec<Value>, Value)>, String)>>,
+    fn_literal_clauses: FastMap<String, Option<(Vec<(Vec<Value>, Vec<Value>)>, String)>>,
     /// User-declared sigs that contain type variables (`?A`) — the full
     /// [`SigWithVars`] for unification at call sites.  Populated alongside
     /// [`declared`] when the sig annotation has at least one `?`-symbol.
@@ -1171,6 +1171,12 @@ impl Ctx {
     pub(super) fn with_inferring_self(&self, sym: Symbol) -> Ctx {
         let mut c = self.clone();
         c.inferring_self = Some(sym);
+        c
+    }
+    /// This scope, inferring nobody's signature.
+    pub(super) fn without_inferring_self(&self) -> Ctx {
+        let mut c = self.clone();
+        c.inferring_self = None;
         c
     }
     /// The function whose signature is being inferred, if this `Ctx` is a return-inference one.
@@ -1938,7 +1944,7 @@ impl Ctx {
     }
     /// The surface clauses of the inline pattern-clause `fn` literal whose clause-head
     /// list prints as `key` — see the field. `None` also for an ambiguous key.
-    pub(super) fn fn_literal_clauses(&self, key: &str) -> Option<&Vec<(Vec<Value>, Value)>> {
+    pub(super) fn fn_literal_clauses(&self, key: &str) -> Option<&Vec<(Vec<Value>, Vec<Value>)>> {
         match self.file.fn_literal_clauses.get(key) {
             Some(Some((clauses, _))) => Some(clauses),
             _ => None,
@@ -1950,7 +1956,7 @@ impl Ctx {
     pub(super) fn add_fn_literal_clauses(
         &mut self,
         key: String,
-        clauses: Vec<(Vec<Value>, Value)>,
+        clauses: Vec<(Vec<Value>, Vec<Value>)>,
         printed: String,
     ) {
         use std::collections::hash_map::Entry;

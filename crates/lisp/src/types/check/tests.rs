@@ -20,6 +20,7 @@ mod declarations;
 mod declared_vs_curated;
 mod discarded_catch_lint;
 mod domains;
+mod early_returns;
 mod effective_signatures;
 mod element_types;
 mod gradual_checks;

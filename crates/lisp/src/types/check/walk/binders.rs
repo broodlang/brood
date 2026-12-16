@@ -35,8 +35,15 @@ pub(in crate::types::check) fn diverging_guard_scope(
         return None;
     }
     let (test, then) = (items[1], items[2]);
+    // A call of the function being inferred is ⊥ until a round has its result, which is no
+    // proof that it does not return.
+    let settled = ctx
+        .inferring_self()
+        .is_some()
+        .then(|| ctx.without_inferring_self());
+    let asked = settled.as_ref().unwrap_or(ctx);
     let diverges = |form: Value| {
-        crate::types::check::infer::expr_ty(heap, form, ctx).is_some_and(|t| t.is_never())
+        crate::types::check::infer::expr_ty(heap, form, asked).is_some_and(|t| t.is_never())
     };
     let (then_ctx, else_ctx) = crate::types::check::guards::branch_scopes(heap, test, ctx);
     // The THEN arm cannot have run, so the sequel is the else-scope — the `when` case.
@@ -55,7 +62,8 @@ pub(in crate::types::check) fn diverging_guard_scope(
 /// reads it whenever the argument is left out — and every other form is walked. The body
 /// alone was walked before, and only through `check_into`, which a bare symbol passes: a
 /// default naming a global that had moved to another module passed `nest check` and failed
-/// the first call that left the argument out, in a release's start.
+/// the first call that left the argument out, in a release's start. Answers the scope the last
+/// form, whose value is the function's, is read in.
 fn check_fn_forms(
     heap: &Heap,
     params_form: Option<Value>,
@@ -63,7 +71,7 @@ fn check_fn_forms(
     outer: &Ctx,
     scope: &Ctx,
     out: &mut Vec<Finding>,
-) {
+) -> Ctx {
     // A bare symbol carries no position, so the warning is put on the parameter list, or
     // the first body form that has one
     let anchor = params_form
@@ -73,10 +81,12 @@ fn check_fn_forms(
     if let Some(params_form) = params_form {
         check_param_defaults(heap, params_form, anchor, outer, scope, out);
     }
-    for &body_form in body {
+    visit_body(heap, body, scope, |body_form, scope| {
         check_value_leaf(heap, body_form, anchor, scope, out);
         check_into(heap, body_form, scope, out);
-    }
+        true
+    })
+    .unwrap_or_else(|| scope.clone())
 }
 
 /// Walk each `&optional` default in the scope it is EVALUATED in: `outer`, the scope the
@@ -442,7 +452,7 @@ pub(super) fn check_fn_seeded(
         (Some(Value::Str(_)), Some(_)) => 3,
         _ => 2,
     };
-    check_fn_forms(
+    let scope = check_fn_forms(
         heap,
         Some(params_form),
         &items[body_start..],
@@ -1350,20 +1360,15 @@ pub(super) fn check_let(
         }
     }
     let mut pass = CheckBindings { form, out };
-    let Some(mut scope) = let_scope(heap, items, &binds, ctx, &mut pass) else {
+    let Some(scope) = let_scope(heap, items, &binds, ctx, &mut pass) else {
         return;
     };
-    // The body is a SEQUENCE, so a guard that diverges narrows every form after it
-    // (`diverging_guard_scope`) — the `(when (nil? root) (error …))` early-return idiom.
-    let body = &items[2..];
-    for (index, &body_form) in body.iter().enumerate() {
-        check_into(heap, body_form, &scope, out);
-        if index + 1 < body.len()
-            && let Some(next) = diverging_guard_scope(heap, body_form, &scope)
-        {
-            scope = next;
-        }
-    }
+    // The body is a SEQUENCE, so a guard that diverges narrows every form after it — the
+    // `(when (nil? root) (error …))` early-return idiom.
+    visit_body(heap, &items[2..], &scope, |body_form, scope| {
+        check_into(heap, body_form, scope, out);
+        true
+    });
     // Unused let binding lint. For each bound name, warn if it never appears
     // as a Value::Sym in any part of its visible scope: subsequent binding
     // elements + the body (plus preceding binding elements for letrec, where
@@ -1693,10 +1698,13 @@ fn collect_let_lambda_sites(
                             inner = inner.bind(param, None);
                         }
                     }
-                    return items
-                        .iter()
-                        .skip(2)
-                        .all(|&it| collect_let_lambda_sites(heap, name, arity, it, &inner, sites));
+                    return visit_body(
+                        heap,
+                        items.get(2..).unwrap_or_default(),
+                        &inner,
+                        |it, scope| collect_let_lambda_sites(heap, name, arity, it, scope, sites),
+                    )
+                    .is_some();
                 }
                 if crate::symbol_is!(h, kw::LET)
                     || crate::symbol_is!(h, kw::LETREC)
@@ -1753,21 +1761,13 @@ fn collect_let_lambda_sites(
                         }
                     }
                     let mut pass = LambdaSites { name, arity, sites };
-                    let Some(mut inner) = let_scope(heap, &items, &binds, scope, &mut pass) else {
+                    let Some(inner) = let_scope(heap, &items, &binds, scope, &mut pass) else {
                         return false;
                     };
-                    let body = &items[2..];
-                    for (index, &it) in body.iter().enumerate() {
-                        if !collect_let_lambda_sites(heap, name, arity, it, &inner, sites) {
-                            return false;
-                        }
-                        if index + 1 < body.len()
-                            && let Some(next) = diverging_guard_scope(heap, it, &inner)
-                        {
-                            inner = next;
-                        }
-                    }
-                    return true;
+                    return visit_body(heap, &items[2..], &inner, |it, scope| {
+                        collect_let_lambda_sites(heap, name, arity, it, scope, sites)
+                    })
+                    .is_some();
                 }
                 // The scope a site sits in must be what the WALK sees there (the rule
                 // `sigs::collect_private_sites` learned): a `match` arm's `(ok? m)` under

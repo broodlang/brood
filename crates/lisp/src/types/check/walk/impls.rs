@@ -154,10 +154,10 @@ pub(super) fn check_one_method_return(
         (Some(Value::Str(_)), Some(_)) => 3,
         _ => 2,
     };
-    let Some(&ret_form) = fn_items.get(body_start..).and_then(|b| b.last()) else {
+    let Some((&ret_form, earlier)) = fn_items.get(body_start..).and_then(|b| b.split_last()) else {
         return;
     };
-    let g = gradual_of(heap, ret_form, &scope);
+    let g = gradual_of(heap, ret_form, &sequence_scope(heap, earlier, &scope));
     if !g.consistent_with_mode(ret.clone(), ctx.strict())
         && !ctx.is_suppressed(crate::types::check::ctx::SUPPRESS_TYPE_MISMATCH)
     {
@@ -260,10 +260,10 @@ pub(super) fn check_one_impl_return(
         (Some(Value::Str(_)), Some(_)) => 3,
         _ => 2,
     };
-    let Some(&ret_form) = fn_items.get(body_start..).and_then(|b| b.last()) else {
+    let Some((&ret_form, earlier)) = fn_items.get(body_start..).and_then(|b| b.split_last()) else {
         return;
     };
-    let g = gradual_of(heap, ret_form, &scope);
+    let g = gradual_of(heap, ret_form, &sequence_scope(heap, earlier, &scope));
     if !g.consistent_with_mode(ret.clone(), ctx.strict())
         && !ctx.is_suppressed(crate::types::check::ctx::SUPPRESS_TYPE_MISMATCH)
     {

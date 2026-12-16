@@ -6,6 +6,9 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Fixed: an early return at the top of a function** (`(defn f (x) (when (nil? x) (error …)) …)`) narrows the rest
+of the body, and the result callers see, as it did inside a `let` or a `do` (ADR-986).
+
 **Fixed: false warnings on a function that calls itself from both branches of an inner `if`**
 (KI-428), and a declared result after an early return inside `try` (ADR-985).
 

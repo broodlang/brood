@@ -809,7 +809,7 @@ pub(in crate::types::check) fn image_summary(
 fn summarized(heap: &Heap, sym: Symbol, inputs: &[Option<Ty>]) -> Option<Ty> {
     let arms = loaded_fixed_arms(heap, sym)?;
     let base = Ctx::default();
-    if arms.iter().any(|arm| form_mentions(heap, arm.tail, sym)) {
+    if arms.iter().any(|arm| arm.result_mentions(heap, sym)) {
         return specialize_recursive(heap, sym, &arms, inputs, &base);
     }
     let mut ret: Option<Ty> = None;
@@ -830,7 +830,7 @@ fn summarized(heap: &Heap, sym: Symbol, inputs: &[Option<Ty>]) -> Option<Ty> {
             scope = bind_head(heap, scope, head, input.clone());
         }
         // One untypeable arm makes the union an under-approximation.
-        let ty = expr_ty(heap, arm.tail, &scope)?;
+        let ty = super::walk::body_ty(heap, &arm.body, &scope)?;
         ret = Some(match ret {
             Some(acc) => acc.union(ty),
             None => ty,

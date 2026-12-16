@@ -821,20 +821,14 @@ fn collect_form_sites(
                     typed: self.mentions_target(&items[1..]),
                     sites: self,
                 };
-                let Some(mut inner) =
-                    super::walk::let_scope(heap, &items, &binds, scope, &mut pass)
+                let Some(inner) = super::walk::let_scope(heap, &items, &binds, scope, &mut pass)
                 else {
                     return;
                 };
-                let body_forms = &items[2..];
-                for (index, &body) in body_forms.iter().enumerate() {
-                    self.walk(body, &inner, None);
-                    if index + 1 < body_forms.len()
-                        && let Some(next) = super::walk::diverging_guard_scope(heap, body, &inner)
-                    {
-                        inner = next;
-                    }
-                }
+                super::walk::visit_body(heap, &items[2..], &inner, |body, scope| {
+                    self.walk(body, scope, None);
+                    true
+                });
                 return;
             }
             if super::walk::is_fn_head(head) {
@@ -890,9 +884,10 @@ fn collect_form_sites(
                     for default in param_defaults(self.heap, params_form) {
                         self.walk(default, &inner, None);
                     }
-                    for it in body {
-                        self.walk(it, &inner, None);
-                    }
+                    super::walk::visit_body(heap, &body, &inner, |it, scope| {
+                        self.walk(it, scope, None);
+                        true
+                    });
                 }
                 self.within = outer_within;
                 return;
