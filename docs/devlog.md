@@ -5142,6 +5142,7 @@ straight behind a sheet at β 0.4, red is 0.88 and blue 0.84 though the formulas
   window's GPU: textures, buffers and passes stated whole each frame, kept while they stay the same.
   Work the program cannot do refuses the frame, naming the pass and the binding. First step of
   moving the 3D renderer to b3d; `[:scene …]` is unchanged.
-- A scene's `:glow` (ADR-985) takes such a work in place of its `:bloom`: the pilot, b3d's own bloom.
+- A scene's `:finish` (ADR-985) is such a work that makes the picture of what the scene drew, given
+  to it by name.
 - A work binds by the names in the program's text, and states a uniform as a map, packed by the layout
   naga read from it (ADR-984): nothing is matched by number and no byte is placed by hand.

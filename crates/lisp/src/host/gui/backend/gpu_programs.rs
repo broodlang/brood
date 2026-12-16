@@ -8,7 +8,9 @@ use super::fonts::default_families;
 use super::render::Renderer;
 use crate::host::gui::Op;
 use crate::host::gui::gpu::{GpuWindow, hardware_adapters};
-use crate::host::gui::gpu_program::{Bound, Format, Pass, Work, find, program};
+use crate::host::gui::gpu_program::{
+    Bound, Buffer, FINISH_GIVEN, Format, Pass, Texture, Work, find, program,
+};
 
 const SIDE: u32 = 16;
 
@@ -64,17 +66,35 @@ fn compute(entry: &str, bind: &[(u32, Bound)]) -> Pass {
 }
 
 fn work(textures: &[Format], buffers: &[&[u8]], passes: Vec<Pass>, show: usize) -> Op {
+    let buffers = buffers
+        .iter()
+        .map(|bytes| Buffer::Stated(Arc::from(*bytes)));
+    work_on(textures, false, buffers.collect(), passes, show)
+}
+
+fn work_on(
+    textures: &[Format],
+    kept: bool,
+    buffers: Vec<Buffer>,
+    passes: Vec<Pass>,
+    show: usize,
+) -> Op {
     let work = Work {
         program: find(program(SOURCE).expect("a good program")).expect("it is kept"),
         textures: textures
             .iter()
-            .map(|format| (SIDE, SIDE, *format))
+            .map(|format| Texture {
+                width: SIDE,
+                height: SIDE,
+                format: *format,
+                kept,
+            })
             .collect(),
-        buffers: buffers.iter().map(|bytes| Arc::from(*bytes)).collect(),
+        buffers,
         passes,
         show,
     };
-    assert_eq!(work.refusal(false), None);
+    assert_eq!(work.refusal(FINISH_GIVEN), None);
     Op::Gpu {
         x: 0.0,
         y: 0.0,
@@ -184,36 +204,90 @@ fn a_pass_the_device_refuses_draws_nothing_and_the_frame_goes_on_on_the_gpu() {
 }
 
 #[test]
-fn a_scenes_glow_is_what_its_program_makes_of_the_scenes_light_on_the_gpu() {
-    use crate::host::gui::mesh::Glow;
-    // the scene's light, a dim grey backdrop, given to the program and its tint over the right
-    // half alone; half of that added
-    let scene = |glow| {
+fn a_scenes_finish_is_the_picture_its_program_makes_of_its_light_on_the_gpu() {
+    // the scene's light, an even backdrop, given to the program; what it shows is linear light,
+    // its tint over the right half alone, the same drawn once and as the mean of three rounds
+    let scene = |finish, accumulate| {
         Op::Scene(Arc::new(crate::host::gui::mesh::Scene {
             background: [0.1, 0.1, 0.1, 1.0],
-            glow,
+            finish,
+            accumulate,
             ..super::gpu_scene::empty_scene(SIDE)
         }))
     };
-    let Op::Gpu { work, .. } = work(
-        &[Format::Rgba16Float],
-        &[&floats([0.0, 1.0, 0.0, 1.0])],
-        vec![draw("fs_tint", 0, &[(2, Bound::Buffer(0))])],
-        0,
-    ) else {
-        unreachable!()
+    let finish = |fragment: &str, bind: &[(u32, Bound)]| {
+        let Op::Gpu { work, .. } = work(
+            &[Format::Rgba16Float],
+            &[&floats([0.0, 0.5, 0.0, 1.0])],
+            vec![draw(fragment, 0, bind)],
+            0,
+        ) else {
+            unreachable!()
+        };
+        assert_eq!(work.finish_refusal(), None);
+        Some(work)
     };
-    let glow = Glow {
-        work,
-        intensity: 0.5,
+    let tinted = || finish("fs_tint", &[(2, Bound::Buffer(0))]);
+    let given = || {
+        finish(
+            "fs_mirror",
+            &[(0, Bound::Given("light")), (1, Bound::Nearest)],
+        )
     };
-    for frames in drawn(&[vec![scene(None)], vec![scene(Some(glow))]]) {
-        let [plain, lit] = [&frames[0], &frames[1]];
-        assert_eq!(plain[0], plain[1], "the backdrop is even");
-        assert_eq!(lit[0], plain[0], "no light was added on the left");
-        assert!(
-            lit[1][1] > plain[1][1] + 60,
-            "green on the right: {lit:?} over {plain:?}"
+    for frames in drawn(&[
+        vec![scene(tinted(), 1)],
+        vec![scene(tinted(), 3)],
+        vec![scene(None, 1)],
+        vec![scene(given(), 1)],
+    ]) {
+        assert_eq!(frames[0][0], [0, 0, 0], "the program's own black");
+        // (linear 0.5, encoded)
+        assert!(frames[0][1][1].abs_diff(188) <= 1, "{frames:?}");
+        for (once, averaged) in frames[0].iter().zip(&frames[1]) {
+            for (once, averaged) in once.iter().zip(averaged) {
+                assert!(once.abs_diff(*averaged) <= 1, "{frames:?}");
+            }
+        }
+        assert_ne!(
+            frames[2][0],
+            [0, 0, 0],
+            "brood's own finish shows the backdrop"
         );
+        assert!(frames[3][0][0] > 20, "the light it is given: {frames:?}");
+        assert_eq!(frames[3][0], frames[3][1], "{frames:?}");
+    }
+}
+
+#[test]
+fn what_is_kept_goes_on_from_frame_to_frame_on_the_gpu() {
+    // one added to the kept buffer by each frame's pass, and shown in steps of a grey level
+    let frame = |adds: usize| {
+        let mut passes = vec![compute("cs_add", &[(3, Bound::Buffer(0))]); adds];
+        passes.push(compute(
+            "cs_grey",
+            &[(4, Bound::Texture(0)), (5, Bound::Buffer(0))],
+        ));
+        vec![work_on(
+            &[Format::Rgba8],
+            false,
+            vec![Buffer::Kept(4)],
+            passes,
+            0,
+        )]
+    };
+    // (the third asks for other passes: its buffer goes on)
+    for frames in drawn(&[frame(10), frame(10), frame(5)]) {
+        let greys: Vec<u8> = frames.iter().map(|frame| frame[0][0]).collect();
+        assert_eq!(greys, [10, 20, 25]);
+    }
+    // the tint drawn once into a kept texture is there when nothing draws it
+    let tinted = |passes| {
+        let tint = Buffer::Stated(Arc::from(floats([1.0, 1.0, 0.0, 1.0])));
+        vec![work_on(&[Format::Rgba8], true, vec![tint], passes, 0)]
+    };
+    let draws = vec![draw("fs_tint", 0, &[(2, Bound::Buffer(0))])];
+    for frames in drawn(&[tinted(draws), tinted(Vec::new())]) {
+        assert_eq!(frames[0], frames[1]);
+        assert_eq!(frames[1], [[255, 0, 0], [255, 255, 0]]);
     }
 }

@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use crate::core::heap::Heap;
 use crate::core::value::{self, Value};
-use crate::host::gui::gpu_program::{Bound, Format, Number, Pass, Program, Shape, Work, find};
+use crate::host::gui::gpu_program::{
+    Bound, Buffer, Format, Number, Pass, Program, Shape, Texture, Work, find, given_name,
+};
 use crate::syntax::printer::print;
 
 /// `{:program p :textures [[w h format] …] :buffers [bytes …] :passes [pass …] :show n}`, whose
@@ -37,12 +39,9 @@ pub(super) fn gpu_work(
         .iter()
         .map(|texture| texture_spec(heap, *texture))
         .collect::<Result<_, _>>()?;
-    let mut buffers: Vec<Arc<[u8]>> = items(heap, get("buffers"), ":buffers")?
+    let mut buffers: Vec<Buffer> = items(heap, get("buffers"), ":buffers")?
         .iter()
-        .map(|buffer| match buffer {
-            Value::Bytes(id) => Ok(Arc::from(heap.bytes(*id).as_bytes())),
-            other => Err(format!("a buffer is bytes, not {}", print(heap, *other))),
-        })
+        .map(|buffer| buffer_spec(heap, *buffer))
         .collect::<Result<_, String>>()?;
     // (the uniforms passes state as values, each once however many passes state it)
     let stated = buffers.len();
@@ -56,12 +55,12 @@ pub(super) fn gpu_work(
                 num,
                 &mut |shape, value| {
                     let bytes = packed(heap, shape, value, num)?;
-                    let known = buffers[stated..]
-                        .iter()
-                        .position(|held| held[..] == bytes[..]);
+                    let known = buffers[stated..].iter().position(
+                        |held| matches!(held, Buffer::Stated(held) if held[..] == bytes[..]),
+                    );
                     Ok(stated
                         + known.unwrap_or_else(|| {
-                            buffers.push(Arc::from(bytes));
+                            buffers.push(Buffer::Stated(Arc::from(bytes)));
                             buffers.len() - 1 - stated
                         }))
                 },
@@ -113,38 +112,70 @@ fn index(heap: &Heap, given: Value, what: &str) -> Result<usize, String> {
     }
 }
 
-fn texture_spec(heap: &Heap, given: Value) -> Result<(u32, u32, Format), String> {
-    let wrong = || {
+/// Whether `given`, what follows a resource's own shape, is nothing, or `:kept`.
+fn kept(given: &[Value]) -> Option<bool> {
+    match given {
+        [] => Some(false),
+        [Value::Keyword(name)] if value::symbol_name_ref(*name) == "kept" => Some(true),
+        _ => None,
+    }
+}
+
+/// Bytes, or `[size :kept]`.
+fn buffer_spec(heap: &Heap, given: Value) -> Result<Buffer, String> {
+    match given {
+        Value::Bytes(id) => return Ok(Buffer::Stated(Arc::from(heap.bytes(id).as_bytes()))),
+        Value::Vector(id) => {
+            if let [Value::Int(size), rest @ ..] = heap.vector(id)
+                && kept(rest) == Some(true)
+                && let Ok(size) = usize::try_from(*size)
+            {
+                return Ok(Buffer::Kept(size));
+            }
+        }
+        _ => {}
+    }
+    Err(format!(
+        "a buffer is bytes, or [size :kept], not {}",
+        print(heap, given)
+    ))
+}
+
+/// `[width height format]`, or with `:kept` after it.
+fn texture_spec(heap: &Heap, given: Value) -> Result<Texture, String> {
+    let read = || {
+        let Value::Vector(id) = given else {
+            return None;
+        };
+        let [
+            Value::Int(width),
+            Value::Int(height),
+            Value::Keyword(format),
+            rest @ ..,
+        ] = heap.vector(id)
+        else {
+            return None;
+        };
+        let named = value::symbol_name_ref(*format);
+        let (_, format) = Format::ALL.iter().find(|(name, _)| *name == named)?;
+        Some(Texture {
+            width: u32::try_from(*width).ok()?,
+            height: u32::try_from(*height).ok()?,
+            format: *format,
+            kept: kept(rest)?,
+        })
+    };
+    read().ok_or_else(|| {
         let formats: Vec<String> = Format::ALL
             .iter()
             .map(|(name, _)| format!(":{name}"))
             .collect();
         format!(
-            "a texture is [width height format], its format one of {}, not {}",
+            "a texture is [width height format], or [width height format :kept], its format one of {}, not {}",
             formats.join(" "),
             print(heap, given)
         )
-    };
-    let Value::Vector(id) = given else {
-        return Err(wrong());
-    };
-    let [
-        Value::Int(width),
-        Value::Int(height),
-        Value::Keyword(format),
-    ] = heap.vector(id)[..]
-    else {
-        return Err(wrong());
-    };
-    let format = Format::ALL
-        .iter()
-        .find(|(name, _)| *name == value::symbol_name_ref(format))
-        .map(|(_, format)| *format)
-        .ok_or_else(wrong)?;
-    match (u32::try_from(width), u32::try_from(height)) {
-        (Ok(width), Ok(height)) => Ok((width, height, format)),
-        _ => Err(wrong()),
-    }
+    })
 }
 
 /// `{:draw [vertex fragment] :to n}` with `:clear [r g b a]`, `:vertices` (3), `:instances` (1), or
@@ -273,7 +304,7 @@ fn bindings(
             (None, Some(shape)) => Bound::Buffer(uniform(shape, resource).map_err(named)?),
             (None, None) => {
                 return Err(named(format!(
-                    "a resource is [:texture n], [:buffer n], :input, :smooth or :nearest, not {}",
+                    "a resource is [:texture n], [:buffer n], :smooth, :nearest or the name of a picture it is given, not {}",
                     print(heap, resource)
                 )));
             }
@@ -291,10 +322,9 @@ fn bindings(
 fn bound(heap: &Heap, given: Value) -> Option<Result<Bound, String>> {
     match given {
         Value::Keyword(name) => match value::symbol_name_ref(name) {
-            "input" => Some(Ok(Bound::Input)),
             "smooth" => Some(Ok(Bound::Smooth)),
             "nearest" => Some(Ok(Bound::Nearest)),
-            _ => None,
+            name => given_name(name).map(|name| Ok(Bound::Given(name))),
         },
         Value::Vector(id) => match heap.vector(id)[..] {
             [Value::Keyword(kind), at] => match value::symbol_name_ref(kind) {

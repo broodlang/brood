@@ -6,7 +6,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::super::gpu_program::{Bound, Format, Pass, Program, Work, slots_of};
+use super::super::gpu_program::{Bound, Buffer, Format, Pass, Program, Texture, Work, slots_of};
+
+/// The pictures a work is given where it runs, by name.
+pub(super) type GivenViews<'a> = [(&'static str, &'a wgpu::TextureView)];
 
 fn texel(format: Format) -> wgpu::TextureFormat {
     match format {
@@ -46,7 +49,7 @@ pub(super) struct Programs {
 /// One work's textures and buffers.
 pub(super) struct Running {
     work: Work,
-    given: Option<wgpu::TextureView>,
+    given: Vec<(&'static str, wgpu::TextureView)>,
     textures: Vec<wgpu::TextureView>,
     buffers: Vec<wgpu::Buffer>,
     /// Each pass's bind group (`None` where it binds nothing, or has no pipeline).
@@ -62,7 +65,7 @@ impl Running {
     }
 }
 
-fn pipeline_key(program: &Program, pass: &Pass, textures: &[(u32, u32, Format)]) -> PipelineKey {
+fn pipeline_key(program: &Program, pass: &Pass, textures: &[Texture]) -> PipelineKey {
     match pass {
         Pass::Draw {
             vertex,
@@ -72,7 +75,7 @@ fn pipeline_key(program: &Program, pass: &Pass, textures: &[(u32, u32, Format)])
         } => (
             program.id,
             vertex.clone(),
-            Some((fragment.clone(), textures[*to].2)),
+            Some((fragment.clone(), textures[*to].format)),
         ),
         Pass::Compute { entry, .. } => (program.id, entry.clone(), None),
     }
@@ -86,7 +89,7 @@ impl Programs {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         work: &Work,
-        given: Option<&wgpu::TextureView>,
+        given: &GivenViews,
         running: &mut Option<Running>,
     ) {
         self.make_pipelines(device, work);
@@ -95,23 +98,34 @@ impl Programs {
                 && kept.work.textures == work.textures
                 && kept.work.passes == work.passes
                 && kept.work.show == work.show
-                && kept.given.as_ref() == given
+                && kept.given.len() == given.len()
+                && kept
+                    .given
+                    .iter()
+                    .zip(given)
+                    .all(|((before, held), (now, view))| before == now && held == *view)
                 && kept.work.buffers.len() == work.buffers.len()
                 && kept
                     .work
                     .buffers
                     .iter()
                     .zip(&work.buffers)
-                    .all(|(before, now)| before.len() == now.len())
+                    .all(|(before, now)| match (before, now) {
+                        (Buffer::Stated(before), Buffer::Stated(now)) => before.len() == now.len(),
+                        _ => before == now,
+                    })
         };
         if !running.as_ref().is_some_and(same) {
-            *running = Some(self.make(device, work, given));
+            let before = running.take();
+            *running = Some(self.make(device, work, given, before));
         }
         let running = running.as_mut().expect("just made");
         // (each buffer holds what the frame states as the frame starts, whatever a pass wrote in
         // it the frame before)
-        for (buffer, bytes) in running.buffers.iter().zip(&work.buffers) {
-            queue.write_buffer(buffer, 0, bytes);
+        for (buffer, stated) in running.buffers.iter().zip(&work.buffers) {
+            if let Buffer::Stated(bytes) = stated {
+                queue.write_buffer(buffer, 0, bytes);
+            }
         }
     }
 
@@ -209,7 +223,7 @@ impl Programs {
                             entry_point: Some(fragment),
                             compilation_options: Default::default(),
                             targets: &[Some(wgpu::ColorTargetState {
-                                format: texel(work.textures[*to].2),
+                                format: texel(work.textures[*to].format),
                                 blend: None,
                                 write_mask: wgpu::ColorWrites::ALL,
                             })],
@@ -242,8 +256,11 @@ impl Programs {
         &mut self,
         device: &wgpu::Device,
         work: &Work,
-        given: Option<&wgpu::TextureView>,
+        given: &GivenViews,
+        before: Option<Running>,
     ) -> Running {
+        // (what is kept goes on from the work before, where that asked for the same in its place)
+        let before = before.filter(|before| before.work.program.id == work.program.id);
         let (smooth, nearest) = self.samplers.get_or_insert_with(|| {
             let sampler = |filter| {
                 device.create_sampler(&wgpu::SamplerDescriptor {
@@ -261,19 +278,26 @@ impl Programs {
         let textures: Vec<wgpu::TextureView> = work
             .textures
             .iter()
-            .map(|(width, height, format)| {
+            .enumerate()
+            .map(|(index, texture)| {
+                if texture.kept
+                    && let Some(before) = &before
+                    && before.work.textures.get(index) == Some(texture)
+                {
+                    return before.textures[index].clone();
+                }
                 device
                     .create_texture(&wgpu::TextureDescriptor {
                         label: Some("gpu program"),
                         size: wgpu::Extent3d {
-                            width: *width,
-                            height: *height,
+                            width: texture.width,
+                            height: texture.height,
                             depth_or_array_layers: 1,
                         },
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
-                        format: texel(*format),
+                        format: texel(texture.format),
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING
                             | wgpu::TextureUsages::STORAGE_BINDING,
@@ -285,11 +309,18 @@ impl Programs {
         let buffers: Vec<wgpu::Buffer> = work
             .buffers
             .iter()
-            .map(|bytes| {
+            .enumerate()
+            .map(|(index, buffer)| {
+                if matches!(buffer, Buffer::Kept(_))
+                    && let Some(before) = &before
+                    && before.work.buffers.get(index) == Some(buffer)
+                {
+                    return before.buffers[index].clone();
+                }
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("gpu program"),
                     // (a uniform struct's size is whole 16 bytes)
-                    size: (bytes.len() as u64).next_multiple_of(16),
+                    size: (buffer.size() as u64).next_multiple_of(16),
                     usage: wgpu::BufferUsages::UNIFORM
                         | wgpu::BufferUsages::STORAGE
                         | wgpu::BufferUsages::COPY_DST,
@@ -299,12 +330,18 @@ impl Programs {
             .collect();
         let resource = |bound: &Bound| match bound {
             Bound::Texture(index) => wgpu::BindingResource::TextureView(&textures[*index]),
-            Bound::Input => wgpu::BindingResource::TextureView(given.expect("checked")),
+            Bound::Given(name) => {
+                let (_, view) = given
+                    .iter()
+                    .find(|(each, _)| each == name)
+                    .expect("checked");
+                wgpu::BindingResource::TextureView(view)
+            }
             Bound::Buffer(index) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                 buffer: &buffers[*index],
                 offset: 0,
                 // (the bytes the work states, so a runtime array is as long as they are)
-                size: std::num::NonZeroU64::new(work.buffers[*index].len() as u64),
+                size: std::num::NonZeroU64::new(work.buffers[*index].size() as u64),
             }),
             Bound::Smooth => wgpu::BindingResource::Sampler(smooth),
             Bound::Nearest => wgpu::BindingResource::Sampler(nearest),
@@ -347,7 +384,10 @@ impl Programs {
             .collect();
         Running {
             work: work.clone(),
-            given: given.cloned(),
+            given: given
+                .iter()
+                .map(|(name, view)| (*name, (*view).clone()))
+                .collect(),
             textures,
             buffers,
             groups,

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::host::gui::Op;
-use crate::host::gui::gpu_program::{Bound, Format, Pass, program};
+use crate::host::gui::gpu_program::{Bound, Buffer, Format, Pass, Texture, program};
 
 const SOURCE: &str = "
 @group(0) @binding(0) var<uniform> tint: vec4<f32>;
@@ -47,7 +47,7 @@ fn a_work_is_read_whole() {
     let mut heap = Heap::new();
     let id = program(SOURCE).expect("a good program");
     let source = format!(
-        "[:gpu 1 2 30 40 {{:program {id} :textures [[8 8 :rgba16f] [4 2 :rgba8]] :show 1 {passes}}}]"
+        "[:gpu 1 2 30 40 {{:program {id} :textures [[8 8 :rgba16f] [4 2 :rgba8 :kept]] :show 1 {passes}}}]"
     );
     let op = crate::syntax::reader::read_one(&mut heap, &source).expect("reads");
     // (bytes have no literal: put in by hand)
@@ -78,9 +78,22 @@ fn a_work_is_read_whole() {
     assert_eq!((*x, *y, *w, *h), (1.0, 2.0, 30.0, 40.0));
     assert_eq!(
         work.textures,
-        [(8, 8, Format::Rgba16Float), (4, 2, Format::Rgba8)]
+        [
+            Texture {
+                width: 8,
+                height: 8,
+                format: Format::Rgba16Float,
+                kept: false
+            },
+            Texture {
+                width: 4,
+                height: 2,
+                format: Format::Rgba8,
+                kept: true
+            }
+        ]
     );
-    assert_eq!((work.show, work.buffers[0].len()), (1, 16));
+    assert_eq!((work.show, work.buffers[0].size()), (1, 16));
     assert_eq!(
         work.passes,
         [Pass::Draw {
@@ -110,7 +123,19 @@ fn a_malformed_work_refuses_the_frame_saying_what_it_should_be() {
         (":textures [[8 8 :rgb]]".into(), "one of :rgba8 :rgba16f"),
         (":textures [[0 8 :rgba8]]".into(), "each side is 1 to"),
         (String::new(), ":show is texture 0, and there are 0"),
-        (format!("{textures} :buffers [3]"), "a buffer is bytes"),
+        (
+            format!("{textures} :buffers [3]"),
+            "a buffer is bytes, or [size :kept]",
+        ),
+        (format!("{textures} :buffers [[16]]"), "[size :kept]"),
+        (
+            format!("{textures} :buffers [[6 :kept]]"),
+            "whole 4-byte words",
+        ),
+        (
+            ":textures [[8 8 :rgba8 :held]]".into(),
+            "[width height format :kept]",
+        ),
         (
             draw(""),
             "pass 0: nothing is bound at 0, which takes a buffer",
@@ -170,7 +195,10 @@ fn stated(binds: &[&str]) -> Result<Vec<u8>, String> {
         panic!("a gpu op")
     };
     assert_eq!(work.buffers.len(), 1, "one value is kept once");
-    Ok(work.buffers[0].to_vec())
+    match &work.buffers[0] {
+        Buffer::Stated(bytes) => Ok(bytes.to_vec()),
+        Buffer::Kept(_) => panic!("a stated one"),
+    }
 }
 
 const MANY: &str = "{:counts [7 4294967295] :share 1/2 :turn [1 2 3 4 5 6 7 8 9] \

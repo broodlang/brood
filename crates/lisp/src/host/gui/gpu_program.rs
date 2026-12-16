@@ -58,6 +58,10 @@ impl Stage {
 pub enum Slot {
     /// `texture_2d<f32>`
     Texture,
+    /// `texture_multisampled_2d<f32>`: a picture a scene drew, sample by sample
+    Samples,
+    /// `texture_depth_2d`
+    Depth,
     /// `texture_storage_2d<…>`
     Storage { format: Format },
     /// `sampler`
@@ -72,6 +76,8 @@ impl Slot {
     fn wants(self) -> &'static str {
         match self {
             Slot::Texture | Slot::Storage { .. } => "a texture",
+            Slot::Samples => "a scene's samples",
+            Slot::Depth => "a scene's depth",
             Slot::Sampler => "a sampler, :smooth or :nearest",
             Slot::Uniform { .. } | Slot::Buffer { .. } => "a buffer",
         }
@@ -131,8 +137,8 @@ pub struct Program {
 pub enum Bound {
     /// the work's texture at this index
     Texture(usize),
-    /// the picture the work is given, where it is given one
-    Input,
+    /// a picture the work is given where it runs, by its name (`Given`)
+    Given(&'static str),
     /// the work's buffer at this index
     Buffer(usize),
     /// a sampler, clamped at the edges: linear, or the nearest texel
@@ -160,13 +166,69 @@ pub enum Pass {
     },
 }
 
-/// What a frame asks of a program: textures `(width, height, format)`, buffers with what each
-/// holds as the frame starts, the passes in order, and the texture shown.
+/// The pictures a work is given where it runs: each one's name, and the kind a program reads it
+/// as. A `[:gpu …]` op's work is given none.
+pub type Given = [(&'static str, Slot)];
+
+/// What a scene's `:finish` is given of what the scene drew, at its picture's size, linear and
+/// exposed. What a scene has none of (hair, scattering skin) is one texel that changes nothing.
+pub const FINISH_GIVEN: &Given = &[
+    // its light, each pixel's samples averaged, hair and skin's spread light in it; with
+    // `:temporal`, resolved over the frames
+    ("light", Slot::Texture),
+    // its light as drawn, sample by sample, with neither in it
+    ("samples", Slot::Samples),
+    // its `:fibres`: how much of what is behind them passes, and their colour, premultiplied
+    ("fibre-transmittance", Slot::Texture),
+    ("fibre-light", Slot::Texture),
+    // its skin's scattering light (`:subsurface`) spread over the picture, as it was drawn, and
+    // the skin's colour
+    ("spread-light", Slot::Texture),
+    ("unspread-light", Slot::Texture),
+    ("skin-colour", Slot::Texture),
+];
+
+/// The name `given` is, if a work is given one so called anywhere.
+pub fn given_name(given: &str) -> Option<&'static str> {
+    let (name, _) = FINISH_GIVEN.iter().find(|(name, _)| *name == given)?;
+    Some(name)
+}
+
+/// A texture a work asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    /// whether a frame finds in it what the frame before left (nothing, all 0, the first time)
+    pub kept: bool,
+}
+
+/// A buffer a work asks for.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Buffer {
+    /// holding these bytes as each frame starts
+    Stated(Arc<[u8]>),
+    /// so many bytes, in which a frame finds what the frame before left (all 0 the first time)
+    Kept(usize),
+}
+
+impl Buffer {
+    pub fn size(&self) -> usize {
+        match self {
+            Buffer::Stated(bytes) => bytes.len(),
+            Buffer::Kept(size) => *size,
+        }
+    }
+}
+
+/// What a frame asks of a program: its textures and buffers, the passes
+/// in order, and the texture shown.
 #[derive(Clone, Debug)]
 pub struct Work {
     pub program: Arc<Program>,
-    pub textures: Vec<(u32, u32, Format)>,
-    pub buffers: Vec<Arc<[u8]>>,
+    pub textures: Vec<Texture>,
+    pub buffers: Vec<Buffer>,
     pub passes: Vec<Pass>,
     pub show: usize,
 }
@@ -182,15 +244,24 @@ impl PartialEq for Work {
 }
 
 impl Work {
+    /// Why this is no scene's `:finish`: what `refusal` says, or a picture too coarse for light.
+    pub fn finish_refusal(&self) -> Option<String> {
+        self.refusal(FINISH_GIVEN).or_else(|| {
+            (self.textures[self.show].format != Format::Rgba16Float).then(|| {
+                "a :finish shows linear light, so its :show is an :rgba16f texture".to_string()
+            })
+        })
+    }
+
     /// Why this work cannot be done, if it cannot: an entry point, texture or buffer it names
-    /// that is not there, or a binding that is not what the program reads. `given` says whether
-    /// it is given a picture (`:input`).
-    pub fn refusal(&self, given: bool) -> Option<String> {
+    /// that is not there, or a binding that is not what the program reads. `given` is the
+    /// pictures it is given where it runs.
+    pub fn refusal(&self, given: &Given) -> Option<String> {
         self.checked(given).err()
     }
 
-    fn checked(&self, given: bool) -> Result<(), String> {
-        for (index, (width, height, _)) in self.textures.iter().enumerate() {
+    fn checked(&self, given: &Given) -> Result<(), String> {
+        for (index, Texture { width, height, .. }) in self.textures.iter().enumerate() {
             let fits = |side: &u32| (1..=MOST_SIDE).contains(side);
             if !fits(width) || !fits(height) {
                 return Err(format!(
@@ -198,11 +269,11 @@ impl Work {
                 ));
             }
         }
-        for (index, bytes) in self.buffers.iter().enumerate() {
-            if bytes.is_empty() || bytes.len() % 4 != 0 || bytes.len() > MOST_STORAGE {
+        for (index, buffer) in self.buffers.iter().enumerate() {
+            let size = buffer.size();
+            if size == 0 || size % 4 != 0 || size > MOST_STORAGE {
                 return Err(format!(
-                    "buffer {index} is {} bytes; a buffer is whole 4-byte words, 4 to {MOST_STORAGE} bytes",
-                    bytes.len()
+                    "buffer {index} is {size} bytes; a buffer is whole 4-byte words, 4 to {MOST_STORAGE} bytes"
                 ));
             }
         }
@@ -220,7 +291,7 @@ impl Work {
         Ok(())
     }
 
-    fn pass_checked(&self, pass: &Pass, given: bool) -> Result<(), String> {
+    fn pass_checked(&self, pass: &Pass, given: &Given) -> Result<(), String> {
         match pass {
             Pass::Draw {
                 vertex,
@@ -286,7 +357,7 @@ impl Work {
         slots: &BTreeMap<u32, Slot>,
         bind: &BTreeMap<u32, Bound>,
         target: Option<usize>,
-        given: bool,
+        given: &Given,
     ) -> Result<(), String> {
         let mut read = Vec::new();
         let mut written: Vec<usize> = target.into_iter().collect();
@@ -299,14 +370,31 @@ impl Work {
                 ));
             };
             match (*slot, *bound) {
-                (Slot::Texture, Bound::Input) if given => {}
-                (_, Bound::Input) if !given => {
-                    return Err(format!(
-                        "{binding} is :input, and this work is given no picture"
-                    ));
-                }
+                (slot, Bound::Given(name)) => match given.iter().find(|(each, _)| *each == name) {
+                    Some((_, kind)) if *kind == slot => {}
+                    Some((_, kind)) => {
+                        return Err(format!(
+                            "{binding} takes {}, and :{name} is {}",
+                            slot.wants(),
+                            kind.wants()
+                        ));
+                    }
+                    None => {
+                        let names: Vec<String> =
+                            given.iter().map(|(each, _)| format!(":{each}")).collect();
+                        return Err(match names.is_empty() {
+                            true => {
+                                format!("{binding} is :{name}, and this work is given no picture")
+                            }
+                            false => format!(
+                                "{binding} is :{name}, and this work is given {}",
+                                names.join(" ")
+                            ),
+                        });
+                    }
+                },
                 (Slot::Texture | Slot::Storage { .. }, Bound::Texture(index)) => {
-                    let Some((_, _, format)) = self.textures.get(index) else {
+                    let Some(Texture { format, .. }) = self.textures.get(index) else {
                         return Err(format!(
                             "{binding} is texture {index}, and there are {}",
                             self.textures.len()
@@ -324,22 +412,20 @@ impl Work {
                 }
                 (Slot::Sampler, Bound::Smooth | Bound::Nearest) => {}
                 (Slot::Uniform { least } | Slot::Buffer { least, .. }, Bound::Buffer(index)) => {
-                    let Some(bytes) = self.buffers.get(index) else {
+                    let Some(size) = self.buffers.get(index).map(Buffer::size) else {
                         return Err(format!(
                             "{binding} is buffer {index}, and there are {}",
                             self.buffers.len()
                         ));
                     };
-                    if bytes.len() < least as usize {
+                    if size < least as usize {
                         return Err(format!(
-                            "{binding} reads at least {least} bytes, and buffer {index} holds {}",
-                            bytes.len()
+                            "{binding} reads at least {least} bytes, and buffer {index} holds {size}"
                         ));
                     }
-                    if matches!(slot, Slot::Uniform { .. }) && bytes.len() > MOST_UNIFORM {
+                    if matches!(slot, Slot::Uniform { .. }) && size > MOST_UNIFORM {
                         return Err(format!(
-                            "{binding} is a uniform, at most {MOST_UNIFORM} bytes, and buffer {index} holds {}",
-                            bytes.len()
+                            "{binding} is a uniform, at most {MOST_UNIFORM} bytes, and buffer {index} holds {size}"
                         ));
                     }
                     if matches!(slot, Slot::Buffer { written: true, .. }) {
@@ -486,7 +572,7 @@ mod checking {
                 }
                 let slot = slot_of(&module, variable).ok_or_else(|| {
                     format!(
-                        "{}: @binding({}) is none of texture_2d<f32>, texture_storage_2d (rgba8unorm or rgba16float, write), sampler, var<uniform> and var<storage>",
+                        "{}: @binding({}) is none of texture_2d<f32>, texture_multisampled_2d<f32>, texture_depth_2d, texture_storage_2d (rgba8unorm or rgba16float, write), sampler, var<uniform> and var<storage>",
                         point.name, at.binding
                     )
                 })?;
@@ -591,6 +677,11 @@ mod checking {
                     kind: naga::ScalarKind::Float,
                     multi: false,
                 } => Some(Slot::Texture),
+                naga::ImageClass::Sampled {
+                    kind: naga::ScalarKind::Float,
+                    multi: true,
+                } => Some(Slot::Samples),
+                naga::ImageClass::Depth { multi: false } => Some(Slot::Depth),
                 naga::ImageClass::Storage { format, access }
                     if *access == naga::StorageAccess::STORE =>
                 {
@@ -632,8 +723,16 @@ struct Settings { tint: vec4<f32> };
         let id = program(SOURCE).expect("a good program");
         Work {
             program: find(id).expect("it is kept"),
-            textures: vec![(4, 4, Format::Rgba8), (4, 4, Format::Rgba8)],
-            buffers: vec![Arc::from([0u8; 16]), Arc::from([0u8; 4])],
+            textures: vec![
+                Texture {
+                    width: 4,
+                    height: 4,
+                    format: Format::Rgba8,
+                    kept: false,
+                };
+                2
+            ],
+            buffers: vec![Buffer::Stated(Arc::from([0u8; 16])), Buffer::Kept(4)],
             passes,
             show: 0,
         }
@@ -688,7 +787,7 @@ struct Settings { tint: vec4<f32> };
 
     #[test]
     fn work_the_program_cannot_do_is_refused_by_name() {
-        let refused = |pass: Pass| work(vec![pass]).refusal(false).unwrap_or_default();
+        let refused = |pass: Pass| work(vec![pass]).refusal(&[]).unwrap_or_default();
         let copy = |to, from| {
             draw(
                 "fs_copy",
@@ -720,7 +819,11 @@ struct Settings { tint: vec4<f32> };
                 "at least 16 bytes",
             ),
             (
-                draw("fs_copy", 0, &[(0, Bound::Input), (1, Bound::Smooth)]),
+                draw(
+                    "fs_copy",
+                    0,
+                    &[(0, Bound::Given("light")), (1, Bound::Smooth)],
+                ),
                 "given no picture",
             ),
         ] {
@@ -730,8 +833,20 @@ struct Settings { tint: vec4<f32> };
         let given = work(vec![draw(
             "fs_copy",
             0,
-            &[(0, Bound::Input), (1, Bound::Smooth)],
+            &[(0, Bound::Given("light")), (1, Bound::Smooth)],
         )]);
-        assert_eq!(given.refusal(true), None);
+        assert_eq!(given.refusal(FINISH_GIVEN), None);
+        let samples = given
+            .refusal(&[("light", Slot::Samples)])
+            .unwrap_or_default();
+        assert!(
+            samples.contains("0 takes a texture, and :light is a scene's samples"),
+            "{samples}"
+        );
+        let other = given.refusal(&[("depth", Slot::Depth)]).unwrap_or_default();
+        assert!(
+            other.contains("0 is :light, and this work is given :depth"),
+            "{other}"
+        );
     }
 }

@@ -744,7 +744,7 @@ impl GpuWindow {
             lens_flare: None,
             local_exposure: None,
             bloom: None,
-            glow: None,
+            finish: None,
             accumulate: 1,
             cut: true,
             subsurface: false,
@@ -905,7 +905,7 @@ impl GpuWindow {
         self.works.resize_with(works.len(), || None);
         for (work, running) in works.iter().zip(&mut self.works) {
             self.programs
-                .prepare(&self.device, &self.queue, work, None, running);
+                .prepare(&self.device, &self.queue, work, &[], running);
             if let Some(running) = running
                 && running.shown.is_none()
             {

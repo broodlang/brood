@@ -1408,7 +1408,7 @@ fn parse_gui_ops(
             // `[:gpu x y w h work]` — a GPU program's work and its picture over a pixel rect
             // (ADR-984); work the program cannot do refuses the frame, as a malformed light does.
             let read =
-                gpu_work(heap, arg(&parts, 5), &num).and_then(|work| match work.refusal(false) {
+                gpu_work(heap, arg(&parts, 5), &num).and_then(|work| match work.refusal(&[]) {
                     Some(why) => Err(why),
                     None => Ok(work),
                 });
@@ -2629,6 +2629,19 @@ fn environment_spec(
 
 /// The most times `:accumulate` draws a still (ADR-869).
 const MAX_ACCUMULATE: i64 = 256;
+
+/// What a scene's `:finish` does itself: the keys refused beside it.
+const FINISH_KEYS: &[&str] = &[
+    "depth-of-field",
+    "motion-blur",
+    "auto-exposure",
+    "local-exposure",
+    "bloom",
+    "film-grain",
+    "chromatic-aberration",
+    "vignette",
+    "lens-flare",
+];
 
 /// A `[:scene x y w h spec]` op's spec read into a `mesh::Scene` (ADR-786): `:camera` (16
 /// numbers, a column-major view-projection with clip depth 0 … 1 — required), `:eye [x y z]`,
@@ -3885,39 +3898,24 @@ fn scene_spec(
         intensity,
         radius,
     });
-    // `:glow {:work w :intensity i}`: the glow a package's own GPU program makes of the scene's
-    // light (`:input`), in place of `:bloom`'s (ADR-985)
-    let glow = match get(map, "glow") {
+    // `:finish work`: the picture a package's own GPU program makes of the scene's light, in place
+    // of the keys that say how brood does (ADR-985)
+    let finish = match get(map, "finish") {
         None | Some(Value::Nil) => None,
-        Some(_) if bloom.is_some() => {
-            return Err(":glow stands in for :bloom; give one of them".to_string());
-        }
-        Some(Value::Map(glow)) => {
-            let intensity = match get(glow, "intensity") {
-                Some(given) if is_number(given) && (0.0..=4.0).contains(&num(given)) => num(given),
-                other => {
-                    return Err(format!(
-                        ":glow's :intensity is a number 0 … 4, not {}",
-                        crate::syntax::printer::print(heap, other.unwrap_or(Value::nil()))
-                    ));
-                }
-            };
-            let work = gpu_work(heap, get(glow, "work").unwrap_or(Value::nil()), num)
-                .and_then(|work| match work.refusal(true) {
+        Some(given) => {
+            let beside = FINISH_KEYS
+                .iter()
+                .find(|key| !matches!(get(map, key), None | Some(Value::Nil | Value::Bool(false))));
+            if let Some(key) = beside {
+                return Err(format!(":finish stands in for :{key}; give one of them"));
+            }
+            let work = gpu_work(heap, given, num)
+                .and_then(|work| match work.finish_refusal() {
                     Some(why) => Err(why),
                     None => Ok(work),
                 })
-                .map_err(|why| format!(":glow's :work: {why}"))?;
-            Some(crate::host::gui::mesh::Glow {
-                work: std::sync::Arc::new(work),
-                intensity,
-            })
-        }
-        Some(other) => {
-            return Err(format!(
-                ":glow is {{:work w :intensity i}}, not {}",
-                crate::syntax::printer::print(heap, other)
-            ));
+                .map_err(|why| format!(":finish: {why}"))?;
+            Some(std::sync::Arc::new(work))
         }
     };
     // the shapes seen only in reflections (ADR-795); with the shaped lights, at most
@@ -4075,7 +4073,7 @@ fn scene_spec(
         lens_flare,
         local_exposure,
         bloom,
-        glow,
+        finish,
         show,
         accumulate,
         cut,
