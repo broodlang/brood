@@ -1973,6 +1973,12 @@ pub(super) struct MeshGpu {
     /// The sky through the hair (ADR-958): the box round the frame's hair, its density
     /// `cs_strand_lit` lays the strands into, and the walk that makes each voxel's light of it.
     hair_sky: super::hair_sky::HairSky,
+    /// ADR-974: her body drawn into her box's parity
+    /// (`fs_body_volume`), its scene group (bound to the hair sky's buffers) and a target a pixel
+    /// a column, which nothing reads; off with `BROOD_BODY_VOLUME=0`.
+    body_volume_pipeline: wgpu::RenderPipeline,
+    body_volume_scene_layout: wgpu::BindGroupLayout,
+    body_volume_target: wgpu::TextureView,
     /// The fog's light pass and integration (ADR-900), made the first frame a scene has `:fog`,
     /// and what `fog_volume` reads in a scene without it: one texel.
     fog_pipelines: Option<super::fog::FogPipelines>,
@@ -2290,6 +2296,20 @@ fn one_pixel(device: &wgpu::Device, queue: &wgpu::Queue, rgba: [u8; 4]) -> wgpu:
 /// their alpha or coverage), so its depth may be tested and written before it is shaded.
 fn never_discards(draw: &DrawPlan) -> bool {
     !draw.blended && !draw.distant && matches!(draw.surface, Surface::Skin | Surface::Standard)
+}
+
+/// ADR-974: whether `draw` is a body's solid: its skin alone. The box's inside is told by the parity
+/// of the surfaces before a voxel, so a shell that is not closed in itself (a garment's open tube) or
+/// stands round her (a studio's backdrop, a room) turned all of the box solid.
+fn fills_a_body(draw: &DrawPlan) -> bool {
+    draw.casts && matches!(draw.surface, Surface::Skin)
+}
+
+/// ADR-974: whether her body is drawn into her box (`BROOD_BODY_VOLUME=0`: not, for a
+/// timing pair; the shading's cone then reads an empty body).
+fn body_volume_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BROOD_BODY_VOLUME").map_or(true, |value| value != "0"))
 }
 
 /// The samples a pixel scenes are drawn with on `adapter`'s `device`: four; eight when asked
@@ -3207,6 +3227,91 @@ impl MeshGpu {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
+        // ADR-974, the body volume's: the shadow passes' scene group, the parity it
+        // flips and the boxes; drawn with no depth, every fragment counted, into a 32 × 32 target
+        let body_volume_scene_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("body volume scene"),
+                entries: &[
+                    uniform(0, true),
+                    storage(1),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 21,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: false },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 22,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let body_volume_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("body volume"),
+            bind_group_layouts: &[
+                Some(&body_volume_scene_layout),
+                Some(&draw_layout),
+                Some(&morph_layout),
+            ],
+            immediate_size: 0,
+        });
+        let body_volume_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("body volume"),
+            layout: Some(&body_volume_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_body_volume"),
+                compilation_options: Default::default(),
+                buffers: std::slice::from_ref(&vertex_layout),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_body_volume"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                })],
+            }),
+            multiview_mask: None,
+            cache: super::pipeline_cache::of(device).as_ref(),
+        });
+        let body_volume_target = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("body volume target"),
+                size: wgpu::Extent3d {
+                    width: super::hair_sky::SIDE,
+                    height: super::hair_sky::SIDE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let opacity_pipelines = [false, true].map(|by_index| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("hair opacity"),
@@ -3737,6 +3842,9 @@ impl MeshGpu {
             shadow_range_layout,
             ssgi_pipelines: None,
             hair_sky: super::hair_sky::HairSky::new(device),
+            body_volume_pipeline,
+            body_volume_scene_layout,
+            body_volume_target,
             no_ssgi: buffer(
                 device,
                 "no screen-space global illumination",
@@ -7310,6 +7418,60 @@ impl MeshGpu {
             let sky_hair = hair_sky_scene == Some(index);
             if sky_hair || (hair_sky_scene.is_none() && index == 0) {
                 self.hair_sky.begin(queue, encoder, &hair_skies[index]);
+            }
+            // (ADR-974: her body into her box's parity, down each of its three axes, before
+            // the walk makes the cone's levels from it; timed with the shadows)
+            if sky_hair && body_volume_on() {
+                let near_boxes = hair_skies[index]
+                    .iter()
+                    .filter(|hair_box| hair_box.side == super::hair_sky::SIDE)
+                    .count() as u32;
+                let body_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("body volume scene"),
+                    layout: &self.body_volume_scene_layout,
+                    entries: &[
+                        scene_uniform_entry(),
+                        palette_entry(),
+                        wgpu::BindGroupEntry {
+                            binding: 21,
+                            resource: self.hair_sky.body_bits.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 22,
+                            resource: self.hair_sky.uniform.as_entire_binding(),
+                        },
+                    ],
+                });
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("body volume"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.body_volume_target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Discard,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.body_volume_pipeline);
+                pass.set_bind_group(0, &body_group, &[scene_offset]);
+                pass.set_bind_group(2, &morph_group, &[]);
+                for draw in plans[index].iter().filter(|draw| fills_a_body(draw)) {
+                    let mesh = &self.meshes[&draw.mesh];
+                    // (a mesh whose points only compute passes read holds no vertex buffer)
+                    let Some(vertices) = mesh.vertices.as_ref() else {
+                        continue;
+                    };
+                    pass.set_bind_group(1, &draw_group, &[(draw.at as u64 * DRAW_BYTES) as u32]);
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..near_boxes * 3);
+                }
             }
             // the kept strands' points' opaque shadow (ADR-926), now that the shadow maps are
             // drawn: once a point, for every fragment of the ribbons between (timed with the
