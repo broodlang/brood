@@ -7202,35 +7202,6 @@ impl MeshGpu {
                 .shadow
                 .as_ref()
                 .map_or(&self.no_shadow_ranges, |shadow| &shadow.ranges.buffer);
-            // the soft shadows' mask (ADR-957): each grid texel's lights' soft shadows through
-            // this frame's maps, before the colour pass reads them
-            if let (Some(mask), Some(pipelines)) =
-                (target.shadow_mask.as_ref(), &self.shadow_mask_pipelines)
-                && target.shadow.is_some()
-            {
-                let mask_stamps = self
-                    .timer
-                    .as_mut()
-                    .and_then(|timer| timer.shadow_mask_stamps(index));
-                mask.encode(
-                    device,
-                    queue,
-                    encoder,
-                    pipelines,
-                    &super::shadow_mask::ShadowMaskSceneInputs {
-                        scene_buffer: &self.scene_buffer,
-                        scene_offset,
-                        shadow_maps,
-                        smaller_shadow_maps,
-                        shadow_sampler: &self.shadow_sampler,
-                        ranges: ranges_buffer,
-                    },
-                    &scene.view_proj,
-                    mask_stamps.and_then(|pair| {
-                        self.timer.as_ref().map(|timer| timer.compute_writes(pair))
-                    }),
-                );
-            }
             let mask_buffer = target
                 .shadow_mask
                 .as_ref()
@@ -7499,6 +7470,38 @@ impl MeshGpu {
                 if sky_hair {
                     self.hair_sky.walk(&mut pass);
                 }
+            }
+            // the soft shadows' mask (ADR-957): each grid texel's lights' soft shadows through
+            // this frame's maps, before the colour pass reads them; and after her box is walked,
+            // which a large light's shadow on her is read through (ADR-974)
+            if let (Some(mask), Some(pipelines)) =
+                (target.shadow_mask.as_ref(), &self.shadow_mask_pipelines)
+                && target.shadow.is_some()
+            {
+                let mask_stamps = self
+                    .timer
+                    .as_mut()
+                    .and_then(|timer| timer.shadow_mask_stamps(index));
+                mask.encode(
+                    device,
+                    queue,
+                    encoder,
+                    pipelines,
+                    &super::shadow_mask::ShadowMaskSceneInputs {
+                        scene_buffer: &self.scene_buffer,
+                        scene_offset,
+                        shadow_maps,
+                        smaller_shadow_maps,
+                        shadow_sampler: &self.shadow_sampler,
+                        ranges: ranges_buffer,
+                        hair_pyramid: hair_pyramid_maps,
+                        hair_sky: &self.hair_sky.view,
+                    },
+                    &scene.view_proj,
+                    mask_stamps.and_then(|pair| {
+                        self.timer.as_ref().map(|timer| timer.compute_writes(pair))
+                    }),
+                );
             }
             // (the background is a displayed colour: the light the finish pass shows as it)
             let clear = super::finish::background_light(scene.background, scene.tone);
