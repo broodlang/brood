@@ -590,6 +590,23 @@ impl GpuWindow {
                         0.0,
                     );
                 }
+                // A kernel's picture (ADR-987): made before the passes, drawn here.
+                Op::Kernel { x, y, w, h, run } => {
+                    let index = fb.kernels.len() as u32;
+                    fb.kernels.push(run.clone());
+                    fb.textured(
+                        TexKey::Kernel(index),
+                        *x,
+                        *y,
+                        *w,
+                        *h,
+                        [0.0, 0.0, 1.0, 1.0],
+                        [255; 4],
+                        sprite_mode(TextureFilter::Smooth),
+                        0.0,
+                        0.0,
+                    );
+                }
                 // Pixel-space text: the `Text` walk from a pixel top-left (after the
                 // alignment's shift by the run's shaped width), untouched by grid or scroll.
                 // (with a `:px` size: by its font's own advances at that size, ADR-833)

@@ -5167,3 +5167,9 @@ Fourth part of the checker merge. `walk/handed.rs` holds the one answer, for the
 collectors of call sites. Comparing the two old ones by small programs turned up three wrong
 verdicts (KI-429); brood, b3d and bedit show none of them. Stopped here for the b3d refactor: typing
 operands and callback bodies once is still to do.
+### 2026-12-16 — A package's native library draws on the window's GPU (ADR-987)
+
+`crates/gpu-table`: a table of C functions over integer handles, with brood's side and a library's side
+(`wgpu`'s own types over it). `[:kernel x y w h …]` shows what a library draws, `gui/kernel` runs it
+outside a frame. For moving the 3D renderer to b3d; `crates/gpu-table/examples/tint.rs` is the smallest
+library.

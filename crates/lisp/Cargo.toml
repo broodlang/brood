@@ -85,7 +85,9 @@ audio = ["dep:rodio"]
 # does not exist on macOS (CGL is desktop-GL only, and deprecated) and needs ANGLE on
 # Windows, while wgpu picks the native API per platform behind one code path — and is
 # the same API the in-browser playground would draw with (WebGPU).
-gui-gpu = ["gui", "dep:wgpu", "dep:pollster", "dep:raw-window-handle"]
+# A window's frame may also run a package's native library on the device (`[:kernel …]`, ADR-987):
+# the table it draws through is `crates/gpu-table`, the library `native-kernels`'.
+gui-gpu = ["gui", "native-kernels", "dep:wgpu", "dep:pollster", "dep:raw-window-handle", "dep:brood-gpu-table"]
 # OS clipboard access (`os/clipboard-get` / `os/clipboard-set` for text,
 # `os/clipboard-image` / `os/clipboard-set-image` for images), via `arboard`.
 # Pulled in by `gui` (a windowed editor wants copy/paste with other apps), but its own
@@ -351,6 +353,7 @@ rodio = { version = "0.23",optional = true, default-features = false, features =
 # note above). CPU `gui` builds link none of these.
 wgpu = { version = "30", optional = true, default-features = false, features = ["wgsl", "std", "dx12", "metal", "vulkan"] }
 pollster = { version = "1",optional = true }
+brood-gpu-table = { path = "../gpu-table", optional = true, features = ["host"] }
 raw-window-handle = { version = "0.6", optional = true }
 # OS clipboard: text and images (ADR-392). `image-data` gives `get_image`/`set_image`
 # (RGBA8, which arboard decodes from the platform's PNG/TIFF). It was once left out so
@@ -452,6 +455,8 @@ aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sy
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
+# the other half of the table, for a kernel of the GPU tests' own
+brood-gpu-table = { path = "../gpu-table", features = ["host", "guest"] }
 loom = "0.7"
 # Randomized concurrency testing (PCT), for models with more threads than loom's exhaustive
 # search reaches. Dev-only; the model is gated behind the `shuttle-model` feature.
