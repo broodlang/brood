@@ -139,6 +139,11 @@ parameter types is 48% of b3d's check, 32% of bedit's and 30% of brood's. The wa
 all of it one module probe repeated per file, now fixed (ADR-942). The merge below can save at
 most the walk's share, so deriving callers' parameter types comes first.
 
+**Deriving callers' parameter types, the first cut (ADR-976, 2026-12-16).** Its cost is the walk that
+finds the call sites (34% of b3d's check), not typing their arguments (2%). A form's walk is now kept
+while the facts it read stand, across every pass that asks: b3d −13%, bedit −17%, brood −12%. Of the
+walks left, most are a form's first, about 60% of the time, and the rest follow a return that moved.
+
 **The merge.** The walk computes each form's type from the types its children returned and
 hands it upward; each binding form gets one scope, built by one rule (the walk's
 `let_bind_scope`); a callback is typed once per call site. `expr_ty` stays as the entry point

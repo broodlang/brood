@@ -5066,3 +5066,8 @@ contact pass on an integrated Intel card, ten alternating rounds: 6.77 ms to 6.3
 pushed before bedit took them, and the downstream job was red for two pushes.
 `scripts/downstream-renames.sh` looks for each name a push adds to the rename ledger in the commits
 `ci.yml` pins, in under a second; on that push it names the three calls.
+
+**`nest check` 12 to 17% cheaper (ADR-976).** The walk that finds a file's call sites is kept while the
+facts it read stand, in one cache for every pass that asks. The first version answered faster still and
+wrongly, two false warnings in b3d: a `defn-`'s `def` is inside a `do`, and the cache had only ever
+looked for an outermost one. That gap was there before and hidden.
