@@ -54,7 +54,8 @@
 //! (see `crate::host::net` and the `bytes` type).
 
 use std::io::{Read, Write};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(not(target_os = "linux"))]
+pub use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
@@ -70,6 +71,12 @@ use crate::process::{
 
 #[cfg(windows)]
 mod conpty;
+// Linux starts a pipe child with `posix_spawn`, which does not copy this process as the
+// `fork` behind `std`'s `pre_exec` does; its `Command` and `Child` stand in for `std`'s.
+#[cfg(target_os = "linux")]
+mod launch;
+#[cfg(target_os = "linux")]
+pub use launch::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 pub mod program; // the one resolver: where os/which and every spawn find a program (ADR-607)
 
 /// What a registry entry keeps of a pty child's terminal, for `pty_resize` and
@@ -129,12 +136,15 @@ struct Proc {
     pty: Option<PtyEndpoint>,
 }
 
-/// A child: a `std::process::Child` — every `os/spawn` child, and a Unix pty child — or,
-/// on Windows, a child attached to a pseudoconsole, which `Command` cannot start (KI-369)
-/// and so has only a raw process handle. The waiter, `close` and `signal` go through
-/// these methods and never ask which.
+/// A child: a [`Child`] — every `os/spawn` child, and a Unix pty child — or, on Windows, a
+/// child attached to a pseudoconsole, which `Command` cannot start (KI-369) and so has
+/// only a raw process handle. On Linux a pty child is `std`'s own `Child`, started by a
+/// `fork` (it takes its terminal before it `exec`s), where every other is [`launch`]'s.
+/// The waiter, `close` and `signal` go through these methods and never ask which.
 enum ChildProcess {
     Standard(Child),
+    #[cfg(target_os = "linux")]
+    Terminal(std::process::Child),
     #[cfg(windows)]
     Console(conpty::ConsoleChild),
 }
@@ -145,12 +155,16 @@ impl ChildProcess {
     fn id(&self) -> u32 {
         match self {
             ChildProcess::Standard(child) => child.id(),
+            #[cfg(target_os = "linux")]
+            ChildProcess::Terminal(child) => child.id(),
         }
     }
 
     fn kill(&mut self) -> std::io::Result<()> {
         match self {
             ChildProcess::Standard(child) => child.kill(),
+            #[cfg(target_os = "linux")]
+            ChildProcess::Terminal(child) => child.kill(),
             #[cfg(windows)]
             ChildProcess::Console(child) => child.kill(),
         }
@@ -171,6 +185,10 @@ impl ChildProcess {
     fn reap(&mut self) {
         match self {
             ChildProcess::Standard(child) => {
+                let _ = child.wait();
+            }
+            #[cfg(target_os = "linux")]
+            ChildProcess::Terminal(child) => {
                 let _ = child.wait();
             }
             #[cfg(windows)]
@@ -893,8 +911,12 @@ pub fn apply_env(command: &mut Command, env: &[EnvEntry]) {
 /// never noticed. A non-interactive `sh` cannot undo it either — POSIX forbids it from
 /// resetting a signal that was ignored on entry. Interactive shells reset both for a
 /// foreground job for exactly this reason; a spawned child is the runtime's foreground job.
+///
+/// A `pre_exec` hook makes `std` start the child with `fork`, which copies this process:
+/// Linux's pipe children get the same through [`launch`] instead, and only its pty child,
+/// which forks anyway, and the grammar-vetting child come here.
 #[cfg(unix)]
-pub fn reset_inherited_signals(command: &mut Command) {
+pub fn reset_inherited_signals(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: runs in the forked child before exec, where only async-signal-safe calls are
     // allowed; `signal` is one.
@@ -908,7 +930,7 @@ pub fn reset_inherited_signals(command: &mut Command) {
 }
 
 #[cfg(not(unix))]
-pub fn reset_inherited_signals(_command: &mut Command) {}
+pub fn reset_inherited_signals(_command: &mut std::process::Command) {}
 
 /// Start a pipe child in a NEW SESSION (`setsid`), which also makes it the leader of its own
 /// process group — so a `killpg` on its pid still ends it and everything it started — and
@@ -918,8 +940,10 @@ pub fn reset_inherited_signals(_command: &mut Command) {}
 /// it was in a background group of the runtime's session. With no terminal it fails at once
 /// instead ("no tty present"), which a caller can report. Emacs does the same for its pipe
 /// processes (Bug#30762). A pty child (`spawn_pty`) gets its own session and terminal.
+/// On Linux [`launch`] starts every pipe child so, with no `fork`; this is for a `std`
+/// command there (the grammar-vetting child's).
 #[cfg(unix)]
-pub fn new_session(command: &mut Command) {
+pub fn new_session(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: runs in the forked child before exec; `setsid` is async-signal-safe. It fails
     // only for a process-group leader, which a freshly forked child never is.
@@ -929,6 +953,32 @@ pub fn new_session(command: &mut Command) {
             Ok(())
         });
     }
+}
+
+/// What every pipe child is given: a session of its own ([`new_session`]) and the default
+/// SIGINT and SIGQUIT ([`reset_inherited_signals`]). On Linux [`launch`] gives every child
+/// it starts both; Windows has neither.
+fn isolate(command: &mut Command) {
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        new_session(command);
+        reset_inherited_signals(command);
+    }
+    #[cfg(not(all(unix, not(target_os = "linux"))))]
+    let _ = command;
+}
+
+/// The [`Command`] of a pipe child running `prog`, found as [`program::resolve`] finds it;
+/// the child still sees `prog` as its `argv[0]`.
+fn pipe_command(prog: &str, cwd: Option<&str>, env: &[EnvEntry]) -> std::io::Result<Command> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = Command::new(program::resolve(prog, cwd, env)?);
+        command.arg0(prog);
+        Ok(command)
+    }
+    #[cfg(not(target_os = "linux"))]
+    program::command(prog, cwd, env)
 }
 
 /// Put `args` on `command`. With `raw` on Windows each is written into the command line
@@ -1083,19 +1133,17 @@ pub fn detach(
     env: &[EnvEntry],
     raw: bool,
 ) -> std::io::Result<()> {
-    let mut command = program::command(prog, cwd, env)?;
+    let mut command = pipe_command(prog, cwd, env)?;
     add_args(&mut command, args, raw);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    new_session(&mut command);
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
     apply_env(&mut command, env);
-    reset_inherited_signals(&mut command);
+    isolate(&mut command);
     let mut child = spawn_detached(&mut command)?;
     // Reap it when it ends, so it leaves no zombie; a refused thread only costs that.
     let _ = std::thread::Builder::new()
@@ -1114,7 +1162,7 @@ pub fn spawn(
     raw_args: bool,
     subscriber: u64,
 ) -> std::io::Result<u64> {
-    let mut command = program::command(prog, cwd, env)?;
+    let mut command = pipe_command(prog, cwd, env)?;
     add_args(&mut command, args, raw_args);
     own_hidden_console(&mut command);
     command
@@ -1125,13 +1173,11 @@ pub fn spawn(
     // `sh -c "make"` killed alone left `make` and its compilers running, holding the output
     // pipes. (A pty child already leads its own session — `spawn_pty` — and the same
     // `killpg` covers it.)
-    #[cfg(unix)]
-    new_session(&mut command);
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
     apply_env(&mut command, env);
-    reset_inherited_signals(&mut command);
+    isolate(&mut command);
     // Before the spawn: once there is a child, every failure would have to clean it up.
     let lifecycle = Arc::new(Lifecycle::new(2)?);
     let ChildThreads {
@@ -1195,16 +1241,14 @@ pub struct StageSpec {
 /// inherited signal dispositions reset, its stderr piped. Its stdin and stdout are the
 /// chain's to set ([`spawn_chain`]).
 fn stage_command(stage: &StageSpec) -> std::io::Result<Command> {
-    let mut command = program::command(&stage.prog, stage.cwd.as_deref(), &stage.env)?;
+    let mut command = pipe_command(&stage.prog, stage.cwd.as_deref(), &stage.env)?;
     add_args(&mut command, &stage.args, stage.raw_args);
     own_hidden_console(&mut command);
-    #[cfg(unix)]
-    new_session(&mut command);
     if let Some(dir) = &stage.cwd {
         command.current_dir(dir);
     }
     apply_env(&mut command, &stage.env);
-    reset_inherited_signals(&mut command);
+    isolate(&mut command);
     command.stderr(Stdio::piped());
     Ok(command)
 }
@@ -1814,7 +1858,14 @@ pub fn spawn_pty(
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    apply_env(&mut command, env);
+    // (`apply_env`'s reading of `:env`, on `std`'s own command: Linux's pipe children have
+    // another, `launch`'s)
+    for (name, value) in env {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
     reset_inherited_signals(&mut command);
     // A terminal-oriented program wants to know it has one — unless `:env` named `TERM`,
     // to set it or (with nil) to remove it.
@@ -1870,8 +1921,12 @@ pub fn spawn_pty(
     // Hand the master to the registry as a raw fd — deliberately, and `close` releases
     // it. Everything above this line was owned, so no earlier exit could leak it.
     let master = std::os::fd::IntoRawFd::into_raw_fd(master);
+    #[cfg(target_os = "linux")]
+    let child = ChildProcess::Terminal(child);
+    #[cfg(not(target_os = "linux"))]
+    let child = ChildProcess::Standard(child);
     let (id, child, binary) = register_child(
-        ChildProcess::Standard(child),
+        child,
         None,
         Vec::new(),
         start_stdin_writer(writer_thread, write_file),
@@ -2055,7 +2110,7 @@ mod inherited_signal_tests {
 
     /// The child's ignored-signal mask, read from its own `/proc/self/status`.
     fn child_ignored_mask(reset: bool) -> u64 {
-        let mut command = Command::new("grep");
+        let mut command = std::process::Command::new("grep");
         command.args(["SigIgn", "/proc/self/status"]);
         if reset {
             reset_inherited_signals(&mut command);
