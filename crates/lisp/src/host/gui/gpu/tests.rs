@@ -2295,6 +2295,24 @@ fn a_wide_lights_contact_shadow_is_marched_over_its_disc() {
 }
 
 #[test]
+fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
+    // ADR-974: what is hers by the cone through her box, what is beyond it by the map from where
+    // the light's way leaves the box; the cone's wherever some of the light is under the horizon
+    assert!(MESH_SRC.contains("var wide = 1.0 - smoothstep(0.0, light_half, rise);"));
+    // … and toward the box's walls the map's whole answer, as it is beyond them
+    assert!(MESH_SRC.contains("boxed = beyond * contact * mix(mapped_own, coned_own, wide);"));
+    assert!(MESH_SRC.contains("seen = mix(seen, boxed, within);"));
+    // a hair gap read from the maps only as deep as their second step says where the hair lies
+    assert!(
+        super::shaders::HAIR_PYRAMID_SRC
+            .contains("HAIR_STEPS: vec3<f32> = vec3<f32>(0.02, 0.07, 0.25)")
+    );
+    assert!(MESH_SRC.contains("const HAIR_GAP_KNOWN: f32 = 0.07;"));
+    // a skin scattered across the screen takes a shaped light's Lambert integral exactly
+    assert!(MESH_SRC.contains("(surface_kind() != 0u || scatters)"));
+}
+
+#[test]
 fn a_stretched_knits_cover_rides_in_the_clamp_slots() {
     // ADR-840: on a draw with the stretch and a knit cover, DrawU::clamps[0] holds the cover and
     // the layers (its clamp planes set aside, as an eye's are); the shader reads them as so
