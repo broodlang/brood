@@ -2300,7 +2300,9 @@ fn a_wide_lights_shadow_on_skin_is_read_through_her_box() {
     // her hair together; what is beyond her by the map from where the light's way leaves her box
     assert!(MESH_SRC.contains("return beyond * seen / whole;"));
     assert!(MESH_SRC.contains("through = through * pow(1.0 - body, long / block);"));
-    assert!(MESH_SRC.contains("through = through * hair_step_through(view,"));
+    assert!(MESH_SRC.contains("let hair = hair_step_through(view,"));
+    // hair close to the skin takes more of its light than its own loss, hair further off not
+    assert!(MESH_SRC.contains("select(1.0, SKIN_HAIR_NEAR, far < SKIN_HAIR_CLOSE)"));
     // a rectangular light's rays over its own width and height
     assert!(MESH_SRC.contains("right = emitter.right.xyz * emitter.right.w;"));
     // and the hair's maps written and read through one fit
