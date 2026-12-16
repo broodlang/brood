@@ -5078,3 +5078,9 @@ one string instead of a list (bedit's manifest read 126 ms to 37, the check's pe
 The image rewrite, next on that list, had already been fixed: 13 ms of sections and 9 of
 registrations at 2 000 modules. What is left is a dozen steps of 10 to 40 ms and, on bedit, loading
 the modules the edited file's check needs.
+
+**A forwarder native code keeps entering is compiled (ADR-978).** `(f (f x))` between native callers:
+5 525 instructions an iteration to 2 122. The cost gate still refuses it at first and admits it after
+a thousand entries from native code, so boot and prelude helpers, which the VM calls, stay as they
+were: those were why lifting the gate had been refused. The count first had a field of its own, which
+cost `pfib` 6 % cycles at tier 1 by making the arm's struct longer; it now uses the hotness counter.

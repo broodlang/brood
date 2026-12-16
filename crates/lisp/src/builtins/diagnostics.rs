@@ -652,11 +652,8 @@ pub(super) fn jit_arm_state(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
                                 && p != crate::jit::BAILED
                                 && p != crate::jit::QUEUED
                                 && arm.settled_code.load(Acquire) == p;
-                            let reason = (p == crate::jit::BAILED).then(|| {
-                                arm.bail_reason
-                                    .get()
-                                    .map_or_else(|| "unrecorded".to_string(), |r| r.to_string())
-                            });
+                            let reason = (p == crate::jit::BAILED)
+                                .then(|| arm.bail_reason().unwrap_or("unrecorded").to_string());
                             (
                                 st,
                                 arm.jit_deopts.load(Acquire) as i64,

@@ -1208,7 +1208,7 @@ pub(super) mod codegen {
     }
 
     impl BailReason {
-        fn as_str(self) -> &'static str {
+        pub(crate) fn as_str(self) -> &'static str {
             match self {
                 BailReason::CallMediatedBoxed => "call-mediated-boxed",
             }
@@ -1312,6 +1312,12 @@ pub(super) mod codegen {
                     .as_ref()
                     .is_some_and(|spliced| non_tail_call_count(&spliced.code) == 0)
             }) {
+                return Ok(());
+            }
+            // The cost model is a forwarder's among VM callers. One that native code keeps
+            // entering is admitted on that evidence (ADR-978).
+            #[cfg(feature = "jit")]
+            if arm.admits_forwarder() {
                 return Ok(());
             }
             return Err(record_bail(BailReason::CallMediatedBoxed));

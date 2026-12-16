@@ -831,12 +831,11 @@ Moved here from the retired handoff page (2026-12-15):
       (ADR-938) is done, typing each form once is begun (ADR-940, 941), and a form's call sites are
       found again only when a fact read moved (ADR-976: b3d −13%, bedit −17%); next is the merge of
       the walk and the inferencer. Memos are refuted (ADR-937).
-- [ ] **Native ↔ VM crossings** — a forwarder the `call-mediated-boxed` gate refuses, between
-      native neighbours, pays a nested VM driver per crossing (3 549 instructions an iteration
-      where the admitted one is 587, 2026-12-14). Lifting the gate won no benchmark row. The
-      structural fixes: a cheaper nested VM entry; a tail site's call through the inline blob
-      rather than the callback (`xcall_wanted` asks for a non-tail call); a cheaper
-      native → native link (`docs/call-convention.md`).
+- [ ] **Native ↔ VM crossings** — a refused forwarder between native callers is now compiled after a
+      thousand such entries (ADR-978: 5 525 → 2 122 instructions an iteration). Left, none with a
+      benchmark row behind it: a cheaper nested VM entry for an arm refused for another reason; a
+      tail site's call through the inline blob rather than the callback (`xcall_wanted` asks for a
+      non-tail call); a cheaper native → native link (`docs/call-convention.md`).
 - [ ] **What an edit costs at scale** — `docs/large-project-scaling.md`, Findings 4 and 5. The
       lints and the manifest are done (ADR-977: 0.80 → 0.58 s at 2 000 modules); what is left is
       many small steps, so a resident checker is the next one that matters. Registry data

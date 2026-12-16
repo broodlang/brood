@@ -413,6 +413,10 @@ pub(crate) fn jit_dispatch_call(
                     Nested::Raised | Nested::Unresolved => None,
                 };
             }
+            // Not on the way down past the cap, where the VM is where the call should run.
+            if code == crate::jit::BAILED && !link_over_cap {
+                arm.note_crossing();
+            }
             vm_arm = Some((arm, callee_env));
         }
     }
