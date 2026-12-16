@@ -974,7 +974,8 @@ Returns nil when there is nothing to report.
 ;; Opt out with `BROOD_NO_CHECK_CACHE=1`.
 ; v2: check-result entries gained a 5th field, the KI-17 require-closure (ADR-189).
 ; v5: an entry's warnings are `{:category :text …}` maps, no longer GNU strings (ADR-698).
-(def *check-cache-version* "v5")
+;; v6: an entry's dep-keys are one string, no longer a map of lists (ADR-977).
+(def *check-cache-version* "v6")
 ;; The stamp every manifest carries: the binary, the manifest format, and the values of
 ;; the flags that change what a walk does (`%check-walk-flags`, the list `brood file`'s
 ;; pre-flight cache keys on too, ADR-371) — a verdict taken under `BROOD_NO_IMAGE_SIGS=1`
@@ -1174,41 +1175,168 @@ check-result cache and the `--failed`/`--stale` records live in; created on dema
 (defn- project-gather-extracts (files)
   (fold (project-pscan files) {} (fn (m pair) (let ([p e] pair) (%map-assoc m p e)))))
 
-;; Warning strings for private defs unreferenced anywhere in `files`. `used` =
-;; the bare name appears ≥2× (its own def, plus a same-module call) OR — when a
-;; module qualifies it — the qualified `mod/name` appears at all (a cross-module /
-;; test reference). The parse + per-file scan is fanned across the worker pool
-;; upstream (`project-gather-extracts`, `:scan-entries`), producing the `extracts`
-;; map this consumes; here the driver tallies the per-file counts
-;; into a GLOBAL merged count that decides each private def's fate (so cross-module
-;; references are seen). A scan
-;; worker that dies leaves the counts under-complete for its slice — which could
-;; only suppress a real warning or add a false one — so it is surfaced rather than
-;; dropped silently.
-;; `extracts` is `{path -> [mtime counts privs def-names]}` (from
-;; `project-gather-extracts`). The GLOBAL merged counts decide each private def's
-;; fate (so cross-module references are seen), then each file's `privs` are judged.
-(defn- project-unused-private-warnings (extracts)
-  ;; One tally over every file's `[name count]` pairs, which the compiler builds in place
-  ;; (ADR-360 §6). Merging each file's map into an accumulator with `%map-assoc` path-copied
-  ;; it per entry: ~280 MB of garbage on a 300 × 3k project, the largest part of the check's
-  ;; peak (large-project-scaling.md, item 4).
-  (let (counts (fold (apply append
-                       (map (%map-pairs extracts) (fn (kv) (%map-pairs (nth (second kv) 1)))))
-                 {}
-                 (fn (m e) (let (k (first e)) (assoc m k (+ (get m k 0) (second e)))))))
-    ;; Per-file warning lists are consed on and flattened once, keeping it linear.
-    (apply append
-      (fold extracts
-        '()
-        (fn (acc [path entry])
-          (cons (seq/keep (nth entry 2)
-                  (fn ([bare qualified])
-                    (let (used (or (>= (%map-get counts bare 0) 2)
-                                 (and (not (= qualified bare))
-                                   (>= (%map-get counts qualified 0) 1))))
-                      (when (not used) (str path ": warning: unused private function: " bare)))))
+;; ── the lints' record: what an edit has to look at again ──────────────────────
+;; Both lints are questions about the whole project, and scanning every file to answer them
+;; was the largest part of a check after one edit (large-project-scaling.md, Finding 4). What
+;; one file's edit can change is small, so the last answer is kept per file, as
+;; `{path -> [size mtime defines open]}`:
+;;   - `defines`: a digest of the globals a SOURCE file defines, nil for a test file. While no
+;;     digest moved and no file went, the duplicates are the ones recorded (`:duplicates`).
+;;   - `open`: the file's privates nothing in the file itself uses, as `[bare qualified witness]`.
+;;     The witness is another file that mentions the name, or nil: no file does, the warning.
+;; An edit rescans the edited files alone. An open private is settled again only if its witness
+;; was edited or went; unedited files are read only for a private that lost its witness and
+;; that no edited file mentions. No record (or the cache off) is the same code with every file
+;; edited, which is what the record is measured against (`whole_project_lints_record.rs`).
+
+;; The privates of a file's `extract` that the file itself does not use: the bare name appears
+;; only at its definition, and the qualified one nowhere.
+(defn- project-open-privates (extract)
+  (let ([_ counts privates _] extract)
+    (seq/filter privates
+      (fn ([bare qualified])
+        (not (or (>= (%map-get counts bare 0) 2)
+               (and (not (= qualified bare)) (>= (%map-get counts qualified 0) 1))))))))
+
+;; Which files of `extracts` mention each of `names`: `{name -> paths}`, at most two paths each,
+;; enough to find one that is not the file asking.
+(defn- project-mentioned-in (extracts names)
+  (fold extracts
+    {}
+    (fn (found [path extract])
+      (fold (%map-pairs (nth extract 1))
+        found
+        (fn (acc [name _])
+          (if (contains? names name)
+            (let (paths (%map-get acc name nil))
+              (if (< (count paths) 2) (%map-assoc acc name (cons path paths)) acc))
             acc))))))
+
+;; Give each of `pending`, `[path bare qualified lost?]`, its witness among `extracts`, or nil:
+;; the list of `[path bare qualified lost? witness]`.
+(defn- project-find-witnesses (pending extracts)
+  (let (names (into #{} (mapcat pending (fn ([_ bare qualified _]) [bare qualified])))
+        mentioned (if (empty? names) {} (project-mentioned-in extracts names)))
+    (map pending
+      (fn ([path bare qualified lost?])
+        [path
+          bare
+          qualified
+          lost?
+          (seq/find (append (%map-get mentioned bare nil) (%map-get mentioned qualified nil))
+            (fn (other) (not (= other path))))]))))
+
+;; The open privates of every file, `{path -> [[bare qualified witness] …]}`. `recorded` is the
+;; last record, `extracts` the edited files' scans, and `unedited` the rest of the project.
+(defn- project-open-by-file (recorded extracts unedited)
+  (let (standing (into #{} unedited)
+        before (fn (path) (nth (%map-get recorded path nil) 3 nil))
+        ;; `[path bare qualified lost? witness]` for every open private, the witness its
+        ;; record's while that file stands unedited. `lost?` says an unedited file may mention
+        ;; the name all the same: not so where the record says no file did.
+        carried (fn (path bare qualified)
+                  (let (entry (seq/find (before path)
+                                (fn ([name key _]) (and (= name bare) (= key qualified))))
+                        witness (nth entry 2 nil)
+                        kept (when (contains? standing witness) witness))
+                    [path
+                      bare
+                      qualified
+                      (and (nil? kept) (or (nil? entry) (not (nil? witness))))
+                      kept]))
+        all (append (mapcat unedited
+                      (fn (path)
+                        (map (before path) (fn ([bare qualified _]) (carried path bare qualified)))))
+              (mapcat (%map-pairs extracts)
+                (fn ([path extract])
+                  (map (project-open-privates extract)
+                    (fn ([bare qualified]) (carried path bare qualified))))))
+        settled? (fn ([_ _ _ _ witness]) (not (nil? witness)))
+        unsettled (fn (entries)
+                    (map (seq/reject entries settled?)
+                      (fn ([path bare qualified lost? _]) [path bare qualified lost?])))
+        first-look (project-find-witnesses (unsettled all) extracts)
+        lost (seq/filter (unsettled first-look) (fn ([_ _ _ lost?]) lost?))
+        second-look (if (or (empty? lost) (empty? unedited))
+                      nil
+                      (project-find-witnesses lost (project-gather-extracts unedited)))
+        answered (if (nil? second-look)
+                   first-look
+                   (append second-look
+                     (seq/reject first-look
+                       (fn ([_ _ _ lost? witness]) (and lost? (nil? witness)))))))
+    (fold (append (seq/filter all settled?) answered)
+      {}
+      (fn (acc [path bare qualified _ witness])
+        (%map-assoc acc path (conj (%map-get acc path []) [bare qualified witness]))))))
+
+;; A warning per open private no file mentions, in the order of `files`.
+(defn- project-unused-private-warnings (files open)
+  (mapcat files
+    (fn (path)
+      (seq/keep (%map-get open path nil)
+        (fn ([bare _ witness])
+          (when (nil? witness) (str path ": warning: unused private function: " bare)))))))
+
+;; The two lints over the project at `root`: `[duplicate-warnings unused-warnings]`, from the
+;; record and the files edited since; the record is rewritten when anything was.
+(defn- project-lint-warnings (root)
+  (let (sources (project/source-files root)
+        source? (into #{} sources)
+        files (seq/distinct (all-files root))
+        listed? (into #{} files)
+        recorded (project-read-cache root "lints")
+        ;; Taken before the scan: a write racing it leaves the older stamp, seen next run.
+        stamps (fold files
+                 {}
+                 (fn (acc path)
+                   (let (state (file/stat path))
+                     (%map-assoc acc path [(get state :size) (get state :mtime)]))))
+        stands? (fn (path)
+                  (let (entry (%map-get recorded path nil))
+                    (and entry
+                      (= [(nth entry 0) (nth entry 1)] (%map-get stamps path nil))
+                      (= (nil? (nth entry 2)) (not (contains? source? path))))))
+        unedited (seq/filter files stands?)
+        edited (seq/filter files (fn (path) (not (stands? path))))
+        gone? (any? (keys recorded) (fn (path) (and (string? path) (not (contains? listed? path)))))
+        t0 (os/now-ns)
+        extracts (project-gather-extracts edited)
+        _ (project-check-trace (str "lints-extract (" (count edited) " of " (count files) " files)")
+            t0)
+        defines (fold (%map-pairs extracts)
+                  {}
+                  (fn (acc [path extract])
+                    (%map-assoc acc
+                      path
+                      (when (contains? source? path) (hash/md5 (pr-str (nth extract 3)))))))
+        t1 (os/now-ns)
+        same-globals? (and (contains? recorded :duplicates)
+                        (not gone?)
+                        (every? edited
+                          (fn (path)
+                            (= (%map-get defines path nil) (nth (%map-get recorded path nil) 2 nil)))))
+        duplicates (if same-globals?
+                     (%map-get recorded :duplicates nil)
+                     (project-duplicate-def-warnings (project-defs root sources)))
+        _ (project-check-trace "lints-duplicates" t1)
+        t2 (os/now-ns)
+        open (project-open-by-file recorded extracts unedited)
+        _ (project-check-trace "lints-unused" t2)
+        t3 (os/now-ns))
+    (when (or gone? (not (empty? edited)))
+      (project-write-cache root
+        "lints"
+        (fold files
+          {:duplicates (vec duplicates)}
+          (fn (acc path)
+            (let ([size mtime] (%map-get stamps path nil)
+                  digest (if (contains? extracts path)
+                           (%map-get defines path nil)
+                           (nth (%map-get recorded path nil) 2)))
+              (%map-assoc acc path [size mtime digest (%map-get open path nil)]))))))
+    (project-check-trace "lints-write" t3)
+    [duplicates (project-unused-private-warnings files open)]))
 
 ;; The whole-project lints (duplicate-defs, unused-private) for a check that REPORTS on
 ;; `paths` — the whole project, or the listed files of `nest check FILE…`. Always computed
@@ -1221,22 +1349,11 @@ check-result cache and the `--failed`/`--stale` records live in; created on dema
 (defn- project-whole-lints (root paths)
   (if (= (os/env "BROOD_NO_CHECK") "1")
     [0 nil]
-    (let (files (all-files root)
-          listed (map paths path/absolute)
+    (let (listed (map paths path/absolute)
           ;; a duplicate-def warning names its files mid-message; an unused-private one
           ;; leads with its file — both are kept by the path they mention
           keep? (fn (w) (any? listed (fn (p) (includes? w p))))
-          ;; native parallel scan every run — cheaper than any disk cache (see
-          ;; `project-gather-extracts`)
-          t0 (os/now-ns)
-          extracts (project-gather-extracts files)
-          _ (project-check-trace "lints-extract" t0)
-          t1 (os/now-ns)
-          dups (project-duplicate-def-warnings (project-defs root (project/source-files root)))
-          _ (project-check-trace "lints-duplicates" t1)
-          t2 (os/now-ns)
-          unused (project-unused-private-warnings extracts)
-          _ (project-check-trace "lints-unused" t2))
+          [dups unused] (project-lint-warnings root))
       (fold (append (project-unknown-check-categories root)
               (map (seq/filter dups keep?) (fn (w) {:category :duplicate-def :text w}))
               (map (seq/filter unused keep?) (fn (w) {:category :unused-private :text w})))

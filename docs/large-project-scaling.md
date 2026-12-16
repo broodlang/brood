@@ -329,8 +329,8 @@ three — it is paid once — but at 300M lines an hour becomes five minutes on 
    nothing running it; fixed with the row.
 7. **What an edit costs at scale** (Finding 4) — **open, 2026-12-12.** Three O(project) passes
    were made cheaper the same day: the fingerprint batch, the closure walk, the listing memo.
-   Still open, in order: the preload of every module, the image rewrite's whole-heap walks,
-   the whole-project lints and the text manifest. Beyond those, a resident checker.
+   Since done: the preload (ADR-968), the image rewrite's walks, the whole-project lints and the
+   manifest's parse (ADR-977). Beyond those, a resident checker.
 8. ~~**An edit reloads the project, not the edit**~~ (Finding 5) — **DONE 2026-12-14,
    ADR-964** (Design A): a bedit body edit reloads 6.4 modules on average (median 1), `codefold`
    30 where it was 305. Was: open, needs a decision, 2026-12-12. ADR-419's dependency rule (every module prefix in a file's text, closed
@@ -384,14 +384,16 @@ What remains O(project) per edit, largest first at scale. Each needs design, not
   same heap. A fact that does not depend on load state, such as an unloaded std global's
   kind taken from the stdlib image's signature index, would let the preload cover only the
   re-check set.
-- **The image rewrite walks every global and registration** (rig 255 ms at 2 000, of which
+- ~~**The image rewrite walks every global and registration**~~ — done: 13 ms of sections and 9 ms of
+  registrations at 2 000 modules (measured 2026-12-16). Was: (rig 255 ms at 2 000, of which
   10 ms is writing). `image-sections` groups all 102 000 fresh names by section (110 ms, a map
   update per name) and `stdimage/registrations-by-module` walks every registry, then the
   sections of kept modules are thrown away for a byte copy. The kept modules' groups could
   come from the previous image's record.
-- **Whole-project lints** (duplicates, unused: rig +0.18 s per 1 000) re-aggregate every file's
-  extract on each run.
-- **The check manifest is one text file** of every file's full dep-key lists (bedit 7.8 MB:
+- ~~**Whole-project lints** (duplicates, unused: rig +0.18 s per 1 000) re-aggregate every file's
+  extract on each run.~~ Done 2026-12-16 (ADR-977): 246 → 31 ms at 2 000 modules.
+- ~~**The check manifest is one text file**~~ — still one text file, but a file's names are one
+  string in it (ADR-977): bedit's read 126 → 37 ms. Was: of every file's full dep-key lists (bedit 7.8 MB:
   parse 85 ms, print 19 ms), read on every check and rewritten whole when anything is
   re-checked. A table of distinct globals with per-file indices would shrink it about 5×.
   Binary encoding (the image's `to_message`) would cut the parse too.

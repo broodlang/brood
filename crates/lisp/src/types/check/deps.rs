@@ -116,14 +116,20 @@ pub(super) fn obs_registry(heap: &Heap, name: &str) -> Option<Value> {
 
 // ── dep-keys value + fingerprint ──────────────────────────────────────────────
 
-const K_SYMS: &str = "syms";
-const K_KNS: &str = "kns";
-const K_EXP: &str = "exp";
-const K_FILES: &str = "files";
+/// What an entry of the dep-keys text names, as the first character of its line.
+const K_SYMS: char = 's';
+const K_KNS: char = 'k';
+const K_EXP: char = 'e';
+const K_FILES: char = 'f';
 
-/// Take the recorded observations and build the serializable dep-keys value
-/// `{:syms [names] :kns [prefixes] :exp [prefixes] :files [paths]}` (sorted for a
-/// stable on-disk form). Empty record → empty lists.
+/// Take the recorded observations and build the dep-keys value: ONE string, a line per
+/// observation, its kind's character then its name (globals, known-namespace prefixes, export
+/// prefixes, files; each sorted, for a stable on-disk form). Empty record → `""`.
+///
+/// A string and not a map of lists, because nothing in Brood looks inside it: the manifest
+/// carries one per file (bedit: 527 entries, 363 000 names), and an edit's check reads and
+/// rewrites them all to look into a handful. As lists, each name was a heap value to parse,
+/// keep and print again.
 pub(super) fn take_dep_keys(heap: &mut Heap) -> Value {
     let dep = heap.take_check_dep_record().unwrap_or_default();
     // Exclude a file's OWN def-name from the dep-keys ONLY when it's fully
@@ -147,22 +153,52 @@ pub(super) fn take_dep_keys(heap: &mut Heap) -> Value {
     let mut files: Vec<String> = dep.files.into_iter().collect();
     files.sort_unstable();
 
-    let syms_list = string_list(heap, &syms);
-    let known_namespaces_list = string_list(heap, &known_namespaces);
-    let exports_list = string_list(heap, &exports);
-    let files_list = string_list(heap, &files);
-    heap.map_from_pairs(vec![
-        (Value::keyword(value::intern(K_SYMS)), syms_list),
-        (Value::keyword(value::intern(K_KNS)), known_namespaces_list),
-        (Value::keyword(value::intern(K_EXP)), exports_list),
-        (Value::keyword(value::intern(K_FILES)), files_list),
-    ])
+    let mut text = String::new();
+    for (kind, names) in [
+        (K_SYMS, &syms),
+        (K_KNS, &known_namespaces),
+        (K_EXP, &exports),
+        (K_FILES, &files),
+    ] {
+        for name in names {
+            text.push(kind);
+            push_escaped(&mut text, name);
+            text.push('\n');
+        }
+    }
+    heap.alloc_string(&text)
 }
 
-/// A Brood list of `strings`.
-fn string_list(heap: &mut Heap, strings: &[String]) -> Value {
-    let items: Vec<Value> = strings.iter().map(|s| heap.alloc_string(s)).collect();
-    heap.list(items)
+/// Append `name` with a newline in it (a file path may hold one) written `\n`, and so a
+/// backslash `\\`: a line of the dep-keys text is one name whatever the name is.
+fn push_escaped(text: &mut String, name: &str) {
+    if !name.contains(['\\', '\n']) {
+        text.push_str(name);
+        return;
+    }
+    for character in name.chars() {
+        match character {
+            '\\' => text.push_str("\\\\"),
+            '\n' => text.push_str("\\n"),
+            other => text.push(other),
+        }
+    }
+}
+
+/// The name [`push_escaped`] wrote.
+fn unescaped(written: &str) -> std::borrow::Cow<'_, str> {
+    if !written.contains('\\') {
+        return written.into();
+    }
+    let mut name = String::with_capacity(written.len());
+    let mut characters = written.chars();
+    while let Some(character) = characters.next() {
+        name.push(match character {
+            '\\' if characters.next() == Some('n') => '\n',
+            other => other,
+        });
+    }
+    name.into()
 }
 
 /// Last-modified stamp for `path` (epoch-millis), or a sentinel if it's missing —
@@ -499,21 +535,22 @@ pub(super) fn fingerprint(heap: &Heap, dep_keys: Value) -> String {
     fingerprint_memo(heap, dep_keys, &mut FactMemo::default())
 }
 
-/// The strings of a `:key`'d field of the dep-keys map, handed to `visit` borrowed.
-fn each_field_string(
-    heap: &Heap,
-    map_id: crate::core::value::MapId,
-    key: &str,
-    mut visit: impl FnMut(&str),
-) {
-    let Some(field) = heap.map_get(map_id, Value::keyword(value::intern(key))) else {
-        return;
-    };
-    for item in heap.seq_items(field).unwrap_or_default() {
-        if let Value::Str(id) = item {
-            visit(heap.string(id));
-        }
-    }
+/// Every observation of a dep-keys text, as its kind and its name, in order: one pass, since a
+/// warm check reads every file's.
+fn observations(dep_keys: &str) -> impl Iterator<Item = (char, std::borrow::Cow<'_, str>)> {
+    let escaped = dep_keys.contains('\\');
+    dep_keys.split('\n').filter_map(move |line| {
+        let kind = line.chars().next()?;
+        let written = &line[kind.len_utf8()..];
+        Some((
+            kind,
+            if escaped {
+                unescaped(written)
+            } else {
+                written.into()
+            },
+        ))
+    })
 }
 
 /// The fact `compute` renders for `name`, from `memo` when this batch already rendered it.
@@ -549,45 +586,34 @@ impl FnvStream {
 
 /// [`fingerprint`], reading and filling `memo` — the same stamp, computed once per fact.
 pub(crate) fn fingerprint_memo(heap: &Heap, dep_keys: Value, memo: &mut FactMemo) -> String {
-    let Value::Map(id) = dep_keys else {
+    let Value::Str(id) = dep_keys else {
         return "∅".to_string();
     };
+    let observed = heap.string(id);
     // The stamp is the FNV-1a of `s:<name>=<fact>;` for each observed global, then the
     // `k:`, `e:` and `f:` entries the same way, hashed as they are produced.
     let mut hash = FnvStream::new();
-    each_field_string(heap, id, K_SYMS, |name| {
-        hash.feed("s:");
+    let known = heap.known_ns_prefixes();
+    for (kind, name) in observations(observed) {
+        let name = name.as_ref();
+        let fact = match kind {
+            K_SYMS => memoised(&mut memo.syms, name, || {
+                fact_of_sym(heap, value::intern(name))
+            }),
+            K_KNS if known.contains(name) => "1",
+            K_KNS => "0",
+            K_EXP => memoised(&mut memo.exports, name, || exports_fact(heap, name)),
+            // A `reflect/load`ed file's definitions were taken as bound: any edit of it may
+            // change which names are, so its mtime is its fact.
+            _ => memoised(&mut memo.mtimes, name, || mtime_stamp(name)),
+        };
+        hash.feed(kind.encode_utf8(&mut [0; 4]));
+        hash.feed(":");
         hash.feed(name);
         hash.feed("=");
-        hash.feed(memoised(&mut memo.syms, name, || {
-            fact_of_sym(heap, value::intern(name))
-        }));
+        hash.feed(fact);
         hash.feed(";");
-    });
-    let known = heap.known_ns_prefixes();
-    each_field_string(heap, id, K_KNS, |prefix| {
-        hash.feed("k:");
-        hash.feed(prefix);
-        hash.feed(if known.contains(prefix) { "=1;" } else { "=0;" });
-    });
-    each_field_string(heap, id, K_EXP, |prefix| {
-        hash.feed("e:");
-        hash.feed(prefix);
-        hash.feed("=");
-        hash.feed(memoised(&mut memo.exports, prefix, || {
-            exports_fact(heap, prefix)
-        }));
-        hash.feed(";");
-    });
-    // A `reflect/load`ed file's definitions were taken as bound: any edit of it may
-    // change which names are, so its mtime is its fact.
-    each_field_string(heap, id, K_FILES, |path| {
-        hash.feed("f:");
-        hash.feed(path);
-        hash.feed("=");
-        hash.feed(memoised(&mut memo.mtimes, path, || mtime_stamp(path)));
-        hash.feed(";");
-    });
+    }
     // FNV-1a is fixed-constant → deterministic within a build; the cache carries a
     // (system/build-id) stamp so cross-build reuse can't happen anyway.
     format!("{:016x}", hash.0)
@@ -680,33 +706,28 @@ impl Moved {
         dep_keys: Value,
         memo: &mut std::collections::HashMap<String, bool>,
     ) -> bool {
-        let Value::Map(id) = dep_keys else {
+        let Value::Str(id) = dep_keys else {
             return true;
         };
-        let mut touched = false;
-        each_field_string(heap, id, K_SYMS, |name| {
-            if touched {
-                return;
-            }
-            touched = match memo.get(name) {
-                Some(answer) => *answer,
-                None => {
-                    let answer = self.name_moved(heap, name);
-                    memo.insert(name.to_string(), answer);
-                    answer
-                }
-            };
-        });
+        let observed = heap.string(id);
         // A known-namespace prefix and an export set's key are both spelled `a/b/`.
         let under = |prefix: &str| {
             let module = prefix.trim_end_matches('/');
             !module.is_empty() && self.prefixes.contains(&format!("{module}/"))
         };
-        each_field_string(heap, id, K_KNS, |prefix| touched = touched || under(prefix));
-        each_field_string(heap, id, K_EXP, |prefix| touched = touched || under(prefix));
-        // A read file's mtime is not the reload's to know: re-stamp.
-        each_field_string(heap, id, K_FILES, |_| touched = true);
-        touched
+        observations(observed).any(|(kind, name)| match kind {
+            K_SYMS => match memo.get(name.as_ref()) {
+                Some(answer) => *answer,
+                None => {
+                    let answer = self.name_moved(heap, &name);
+                    memo.insert(name.into_owned(), answer);
+                    answer
+                }
+            },
+            K_KNS | K_EXP => under(&name),
+            // A read file's mtime is not the reload's to know: re-stamp.
+            _ => true,
+        })
     }
 }
 
@@ -724,38 +745,39 @@ pub(super) fn observed_modules(heap: &Heap, batch: &[Value]) -> Vec<String> {
     let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut modules: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for dep_keys in batch {
-        let Value::Map(id) = *dep_keys else {
+        let Value::Str(id) = *dep_keys else {
             continue;
         };
-        each_field_string(heap, id, K_SYMS, |name| {
-            if !seen_names.insert(name.to_string()) {
-                return;
+        let observed = heap.string(id);
+        for (kind, name) in observations(observed) {
+            match kind {
+                K_SYMS => {
+                    if seen_names.contains(name.as_ref()) {
+                        continue;
+                    }
+                    if let Some(module) = module_of(&name) {
+                        modules.insert(module.to_string());
+                    }
+                    let sym = value::intern(&name);
+                    let rooted = heap
+                        .root_qualified_ref(sym)
+                        .unwrap_or_else(|| crate::eval::macros::resolve_reference(heap, sym));
+                    if rooted != sym
+                        && let Some(module) = module_of(value::symbol_name_ref(rooted))
+                    {
+                        modules.insert(module.to_string());
+                    }
+                    seen_names.insert(name.into_owned());
+                }
+                K_KNS | K_EXP => {
+                    let module = name.trim_end_matches('/');
+                    if !module.is_empty() {
+                        modules.insert(module.to_string());
+                    }
+                }
+                _ => {}
             }
-            if let Some(module) = module_of(name) {
-                modules.insert(module.to_string());
-            }
-            let sym = value::intern(name);
-            let rooted = heap
-                .root_qualified_ref(sym)
-                .unwrap_or_else(|| crate::eval::macros::resolve_reference(heap, sym));
-            if rooted != sym
-                && let Some(module) = module_of(value::symbol_name_ref(rooted))
-            {
-                modules.insert(module.to_string());
-            }
-        });
-        each_field_string(heap, id, K_KNS, |prefix| {
-            let module = prefix.trim_end_matches('/');
-            if !module.is_empty() {
-                modules.insert(module.to_string());
-            }
-        });
-        each_field_string(heap, id, K_EXP, |prefix| {
-            let module = prefix.trim_end_matches('/');
-            if !module.is_empty() {
-                modules.insert(module.to_string());
-            }
-        });
+        }
     }
     modules.into_iter().collect()
 }
@@ -995,5 +1017,37 @@ mod fnv_stream_tests {
         }
         assert_eq!(stream.0, fnv1a(&pieces.concat()));
         assert_eq!(FnvStream::new().0, fnv1a(""));
+    }
+}
+
+#[cfg(test)]
+mod observation_text_tests {
+    use super::{K_FILES, K_SYMS, observations, push_escaped};
+
+    #[test]
+    fn an_observed_name_comes_back_from_its_line_whatever_it_holds() {
+        let names = [
+            "plain/name",
+            "two\nlines",
+            "back\\slash",
+            "\\n",
+            "ends\r",
+            "",
+        ];
+        let mut text = String::new();
+        for name in names {
+            for kind in [K_SYMS, K_FILES] {
+                text.push(kind);
+                push_escaped(&mut text, name);
+                text.push('\n');
+            }
+        }
+        let expected: Vec<(char, &str)> = names
+            .iter()
+            .flat_map(|&name| [(K_SYMS, name), (K_FILES, name)])
+            .collect();
+        let read: Vec<_> = observations(&text).collect();
+        let read: Vec<(char, &str)> = read.iter().map(|(kind, name)| (*kind, &**name)).collect();
+        assert_eq!(read, expected);
     }
 }
