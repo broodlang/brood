@@ -20,10 +20,9 @@
 //!
 //! The CPU painter draws no scene (ADR-909).
 
-use super::bloom::BloomTarget;
 use super::local_exposure::LocalExposureTarget;
 use super::scenes::LIGHT_FORMAT;
-use crate::host::gui::mesh::{Bloom, LocalExposure};
+use crate::host::gui::mesh::LocalExposure;
 
 /// The scene picture the textured pipeline draws: premultiplied, sRGB-encoded, 8 bits.
 pub(super) const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -593,8 +592,8 @@ pub(super) struct Finishing<'a> {
     pub(super) fibres: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
     /// Its local exposure's grid and settings, when it has `:local-exposure`.
     pub(super) local: Option<(&'a LocalExposureTarget, LocalExposure)>,
-    /// Its bloom chain and settings, when it has `:bloom`.
-    pub(super) bloom: Option<(&'a BloomTarget, Bloom)>,
+    /// The glow added to its light and how much of it, when it has `:bloom` or `:glow`.
+    pub(super) glow: Option<(&'a wgpu::TextureView, f32)>,
     /// Its finish uniform (`FINISH_UNIFORM_BYTES`).
     pub(super) uniform: &'a wgpu::Buffer,
     /// A round of an accumulated still (ADR-869): whether it is the first (the sum cleared) and
@@ -1063,7 +1062,7 @@ impl FinishPass {
         });
         let flags = [
             if finishing.local.is_some() { 1.0 } else { 0.0 },
-            finishing.bloom.map_or(0.0, |(_, bloom)| bloom.intensity),
+            finishing.glow.map_or(0.0, |(_, intensity)| intensity),
             finishing.adding.map_or(0.0, |(_, weight)| weight),
             if finishing.scattered.is_some() {
                 1.0
@@ -1088,7 +1087,7 @@ impl FinishPass {
             finishing.fibres,
             finishing.uniform,
             finishing.local.map(|(local, _)| &local.grid),
-            finishing.bloom.map(|(bloom, _)| bloom.glow()),
+            finishing.glow.map(|(glow, _)| glow),
             finishing.scattered,
             finishing.adapted,
         );

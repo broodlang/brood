@@ -2349,6 +2349,14 @@ pub struct Bloom {
     pub radius: f32,
 }
 
+/// A scene's `:glow` (ADR-985): a GPU program's work given the scene's seen light, and how much of
+/// the picture it shows is added to that light before the tone curve.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Glow {
+    pub work: std::sync::Arc<super::gpu_program::Work>,
+    pub intensity: f32,
+}
+
 impl Default for Bloom {
     fn default() -> Bloom {
         Bloom {
@@ -3130,6 +3138,8 @@ pub struct Scene {
     /// The light scattered round what is bright (`:bloom`, ADR-860), or none. The GPU painter's
     /// alone.
     pub bloom: Option<Bloom>,
+    /// `:glow` (ADR-985): a package's own picture of the glow, in place of `:bloom`'s.
+    pub glow: Option<Glow>,
     /// A diagnostic (`:show`): one term of the shading drawn alone in place of the picture, by
     /// its number ([`shown_term`]); 0 the picture itself. The GPU painter's alone.
     pub show: u32,
@@ -6495,6 +6505,7 @@ mod tests {
             lens_flare: None,
             local_exposure: None,
             bloom: None,
+            glow: None,
             show: 0,
             accumulate: 1,
             cut: false,

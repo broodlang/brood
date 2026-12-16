@@ -121,6 +121,10 @@ impl GpuWindow {
                                 .as_ref()
                                 .and_then(|scenes| scenes.targets.get(*index as usize))
                                 .map(|target| &target.composite),
+                            TexKey::Work(index) => self
+                                .works
+                                .get(*index as usize)
+                                .and_then(|running| running.as_ref()?.shown.as_ref()),
                         };
                         let Some(bind_group) = bind_group else {
                             continue;

@@ -307,6 +307,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "Forget mesh handle of window id; a later draw naming it in a [:scene …] draws nothing. Idempotent. Returns nil.",
         gui_mesh_free);
     primitives.def(
+        "%gui-program",
+        Arity::exact(1),
+        Sig::new(vec![string], int),
+        &["source"],
+        "The id of the GPU program source (WGSL) is, for [:gpu …] ops, checked the first time it is seen: the same text is the same program, in every window (ADR-984). Errors, with the compiler's message and its line, for text that is no WGSL, and for a program that uses what a work cannot bind. Needs no window.",
+        gui_program);
+    primitives.def(
         "%gui-input!",
         Arity::exact(2),
         Sig::new(vec![int, kw], nil_ty),

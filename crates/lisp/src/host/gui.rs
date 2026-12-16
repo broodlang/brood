@@ -1054,13 +1054,23 @@ pub enum Op {
     /// paints ([`holds_scene`]). The terminal and the browser tab skip it. Frame-global: a
     /// memoised fragment never carries one.
     Scene(std::sync::Arc<mesh::Scene>),
+    /// A GPU program's work done, and the texture it shows drawn over a pixel rect
+    /// (`[:gpu x y w h work]`, ADR-984), premultiplied and encoded as a sprite's texels are.
+    /// The GPU painter's alone, as a scene is; frame-global likewise.
+    Gpu {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        work: std::sync::Arc<gpu_program::Work>,
+    },
 }
 
-/// Whether `ops` hold a `[:scene …]` op anywhere, regions and fragments included: a frame the
-/// CPU painter is refused (ADR-909).
+/// Whether `ops` hold a `[:scene …]` or `[:gpu …]` op anywhere, regions and fragments included: a
+/// frame the CPU painter is refused (ADR-909, ADR-984).
 pub fn holds_scene(ops: &[Op]) -> bool {
     ops.iter().any(|op| match op {
-        Op::Scene(_) => true,
+        Op::Scene(_) | Op::Gpu { .. } => true,
         Op::ScrollRegion { ops, .. } | Op::CellRegion { ops, .. } | Op::AboveSeam { ops } => {
             holds_scene(ops)
         }
@@ -1612,6 +1622,10 @@ pub(crate) mod effects; // lighting, post-processing and particles, shared by bo
 // draw, built always because `Op` carries a scene whether or not a painter is compiled in
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub mod mesh;
+
+// a package's own GPU programs and what a frame asks of them (ADR-984): `Op` carries the work
+#[cfg_attr(not(feature = "gui-gpu"), allow(dead_code))]
+pub mod gpu_program;
 
 // an offline path-traced reference for a `[:scene …]` op (ADR-886): the painters' scene rendered to
 // ground truth, built always as `mesh` is (it needs no window)

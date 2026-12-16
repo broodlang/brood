@@ -83,6 +83,8 @@ mod gtao;
 // the sky through the hair (ADR-958)
 mod hair_sky;
 mod posed_reader;
+// the GPU programs a package brings (ADR-984)
+mod programs;
 mod resident_maps;
 mod scenes;
 mod setup;
@@ -146,6 +148,8 @@ enum TexKey {
     Picture(u32),
     /// The picture the frame's `n`th `[:scene …]` op rendered (ADR-786).
     Scene(u32),
+    /// What the frame's `n`th `[:gpu …]` op shows (ADR-984).
+    Work(u32),
 }
 
 /// A texture the app uploaded, bound for the textured pipeline.
@@ -294,6 +298,9 @@ pub struct GpuWindow {
     /// The 3D meshes and the targets `[:scene …]` ops render into, made the first time a
     /// mesh is uploaded or a frame carries a scene (ADR-786).
     scenes: Option<MeshGpu>,
+    /// The GPU programs' pipelines, and what each `[:gpu …]` op of the last frame keeps (ADR-984).
+    programs: programs::Programs,
+    works: Vec<Option<programs::Running>>,
     /// What `gui/posed` poses a stated scene with (ADR-954): scenes' passes of their own, on this
     /// device, lent the window's meshes for each call, so nothing a window's frames keep (their
     /// history, their lights, their reads) is touched. Made at the first call.
@@ -737,6 +744,7 @@ impl GpuWindow {
             lens_flare: None,
             local_exposure: None,
             bloom: None,
+            glow: None,
             accumulate: 1,
             cut: true,
             subsurface: false,
@@ -885,6 +893,41 @@ impl GpuWindow {
     pub fn free_texture(&mut self, tex: u32) {
         self.textures.remove(&tex);
         self.texture_generation += 1;
+    }
+
+    /// The frame's `[:gpu …]` works done, each picture bound for the quad that shows it; what a
+    /// work the frame no longer carries kept goes back.
+    fn run_works(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        works: &[std::sync::Arc<crate::host::gui::gpu_program::Work>],
+    ) {
+        self.works.resize_with(works.len(), || None);
+        for (work, running) in works.iter().zip(&mut self.works) {
+            self.programs
+                .prepare(&self.device, &self.queue, work, None, running);
+            if let Some(running) = running
+                && running.shown.is_none()
+            {
+                running.shown = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("a gpu program's picture"),
+                    layout: &self.tex_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(running.picture()),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.smooth_sampler),
+                        },
+                    ],
+                }));
+            }
+            if let Some(running) = running {
+                self.programs.encode(encoder, running);
+            }
+        }
     }
 
     /// A picture resampled off the GUI thread landed (ADR-695): a memoised fragment that drew
@@ -1056,6 +1099,7 @@ impl GpuWindow {
             // no scene this frame: their targets go back
             scenes.targets.clear();
         }
+        self.run_works(&mut encoder, &fb.works);
         if let Some(particles) = &self.particles {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("particle step"),

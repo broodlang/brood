@@ -60,6 +60,7 @@ wasm_unsupported_builtins!(
     gui_mesh,
     gui_posed_positions,
     gui_mesh_free,
+    gui_program,
     gui_input,
     gui_sound,
     gui_sound_free,

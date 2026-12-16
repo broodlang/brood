@@ -11,6 +11,11 @@ use crate::builtins::display::*;
 use crate::builtins::numeric::num_to_f64;
 
 mod fragments;
+mod gpu_work;
+#[cfg(all(test, feature = "gui-gpu"))]
+mod gpu_work_tests;
+
+use gpu_work::gpu_work;
 
 // ---- the GUI frontend (ADR-046, feature "gui") ------------------------------
 //
@@ -706,6 +711,7 @@ struct GuiOpTags {
     crt_t: value::Symbol,
     emitter_t: value::Symbol,
     scene_t: value::Symbol,
+    gpu_t: value::Symbol,
     burst_t: value::Symbol,
     seam_t: value::Symbol,
     above_seam_t: value::Symbol,
@@ -747,6 +753,7 @@ impl GuiOpTags {
             crt_t: value::intern("crt"),
             emitter_t: value::intern("emitter"),
             scene_t: value::intern("scene"),
+            gpu_t: value::intern("gpu"),
             burst_t: value::intern("burst"),
             seam_t: value::intern("seam"),
             above_seam_t: value::intern("above-seam"),
@@ -1396,6 +1403,24 @@ fn parse_gui_ops(
                 }
                 Ok(None) => {}
                 Err(why) => tags.refuse(format!("a [:scene …] op: {why}")),
+            }
+        } else if tag == tags.gpu_t {
+            // `[:gpu x y w h work]` — a GPU program's work and its picture over a pixel rect
+            // (ADR-984); work the program cannot do refuses the frame, as a malformed light does.
+            let read =
+                gpu_work(heap, arg(&parts, 5), &num).and_then(|work| match work.refusal(false) {
+                    Some(why) => Err(why),
+                    None => Ok(work),
+                });
+            match read {
+                Ok(work) => ops.push(crate::host::gui::Op::Gpu {
+                    x: num(arg(&parts, 1)),
+                    y: num(arg(&parts, 2)),
+                    w: num(arg(&parts, 3)),
+                    h: num(arg(&parts, 4)),
+                    work: std::sync::Arc::new(work),
+                }),
+                Err(why) => tags.refuse(format!("a [:gpu …] op: {why}")),
             }
         } else if tag == tags.burst_t {
             // `[:burst id count]`.
@@ -3860,6 +3885,41 @@ fn scene_spec(
         intensity,
         radius,
     });
+    // `:glow {:work w :intensity i}`: the glow a package's own GPU program makes of the scene's
+    // light (`:input`), in place of `:bloom`'s (ADR-985)
+    let glow = match get(map, "glow") {
+        None | Some(Value::Nil) => None,
+        Some(_) if bloom.is_some() => {
+            return Err(":glow stands in for :bloom; give one of them".to_string());
+        }
+        Some(Value::Map(glow)) => {
+            let intensity = match get(glow, "intensity") {
+                Some(given) if is_number(given) && (0.0..=4.0).contains(&num(given)) => num(given),
+                other => {
+                    return Err(format!(
+                        ":glow's :intensity is a number 0 … 4, not {}",
+                        crate::syntax::printer::print(heap, other.unwrap_or(Value::nil()))
+                    ));
+                }
+            };
+            let work = gpu_work(heap, get(glow, "work").unwrap_or(Value::nil()), num)
+                .and_then(|work| match work.refusal(true) {
+                    Some(why) => Err(why),
+                    None => Ok(work),
+                })
+                .map_err(|why| format!(":glow's :work: {why}"))?;
+            Some(crate::host::gui::mesh::Glow {
+                work: std::sync::Arc::new(work),
+                intensity,
+            })
+        }
+        Some(other) => {
+            return Err(format!(
+                ":glow is {{:work w :intensity i}}, not {}",
+                crate::syntax::printer::print(heap, other)
+            ));
+        }
+    };
     // the shapes seen only in reflections (ADR-795); with the shaped lights, at most
     // `MAX_EMITTERS`
     let emitters = reflected_emitters_spec(heap, get(map, "emitters"), num)?;
@@ -4015,6 +4075,7 @@ fn scene_spec(
         lens_flare,
         local_exposure,
         bloom,
+        glow,
         show,
         accumulate,
         cut,
@@ -5497,6 +5558,15 @@ pub(in crate::builtins) fn gui_posed_positions(
         }
     }
     Ok(heap.alloc_bytes(crate::core::blob::SharedBlob::new(&bytes)))
+}
+
+/// `(%gui-program source)` — the id of the GPU program `source` (WGSL) is, checked the first time
+/// it is seen (ADR-984). A program belongs to the process, so no window is named.
+pub(in crate::builtins) fn gui_program(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let source = expect_string(heap, "%gui-program", arg(args, 0))?;
+    crate::host::gui::gpu_program::program(&source)
+        .map(|id| Value::int(i64::from(id)))
+        .map_err(|why| LispError::runtime(format!("%gui-program: {why}")))
 }
 
 /// `(%gui-mesh-free id handle)` — forget mesh `handle` of window `id`.

@@ -161,6 +161,9 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
         "CACHES",
         ProcessUniqueKeys,
     ),
+    // A package's GPU programs (ADR-984), found by their whole text: what one runtime is told of a
+    // text holds for every other.
+    ("host/gui/gpu_program.rs", "PROGRAMS", ProcessUniqueKeys),
     ("host/gui/scene_push_outs.rs", "LOG", Diagnostic),
     // a probe's asked draw and its posed vertices read back (ADR-841): one GPU per process
     ("host/gui/scene_posed.rs", "REQUEST", Diagnostic),

@@ -1435,6 +1435,8 @@ pub(super) struct SceneTarget {
     local: Option<LocalExposureTarget>,
     /// Its bloom chain (ADR-860), while it has `:bloom`.
     bloom: Option<super::bloom::BloomTarget>,
+    /// What its `:glow`'s program keeps (ADR-985), while it has one.
+    glow: Option<super::programs::Running>,
     /// Its bounced light's probes on the card (ADR-861), while it has `:probes`.
     probes: Option<ProbeBuffer>,
     /// Its finish pass's settings (`finish::FINISH_UNIFORM_BYTES`), written each frame.
@@ -1904,6 +1906,8 @@ pub(super) struct MeshGpu {
     /// first frame a scene has the key, so a game without it never compiles them.
     local_passes: Option<LocalExposurePasses>,
     bloom_passes: Option<super::bloom::BloomPasses>,
+    /// The pipelines of the scenes' GPU programs (ADR-985).
+    programs: super::programs::Programs,
     /// The depth of field's passes (ADR-902), made the first frame a scene has the key.
     depth_of_field_pipelines: Option<super::depth_of_field::DepthOfFieldPipelines>,
     /// The motion blur's passes (ADR-903), made the first frame a scene has the key.
@@ -3837,6 +3841,7 @@ impl MeshGpu {
             subsurface_passes: None,
             local_passes: None,
             bloom_passes: None,
+            programs: Default::default(),
             depth_of_field_pipelines: None,
             motion_blur_pipelines: None,
             auto_exposure_passes: None,
@@ -4270,6 +4275,7 @@ impl MeshGpu {
             auto_exposure: None,
             local: None,
             bloom: None,
+            glow: None,
             probes: kept_probes,
             finish_uniform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("scene finish"),
@@ -5592,6 +5598,7 @@ impl MeshGpu {
             // (and with `:auto-exposure`, which meters it, ADR-905)
             if scene.local_exposure.is_some()
                 || scene.bloom.is_some()
+                || scene.glow.is_some()
                 || scene.auto_exposure.is_some()
                 || scene.lens_flare.is_some()
                 || motions[index].is_some()
@@ -5852,6 +5859,13 @@ impl MeshGpu {
                     }
                 }
                 _ => target.bloom = None,
+            }
+            match (&target.seen, &scene.glow) {
+                (Some(seen), Some(glow)) => {
+                    self.programs
+                        .prepare(device, queue, &glow.work, Some(seen), &mut target.glow)
+                }
+                _ => target.glow = None,
             }
             match (&target.seen, scene.auto_exposure) {
                 (Some(seen), Some(_)) => {
@@ -8343,6 +8357,10 @@ impl MeshGpu {
                 );
                 passes.encode(encoder, bloom);
             }
+            // (a package's glow, made from the same light at the same point, ADR-985)
+            if let Some(glow) = &target.glow {
+                self.programs.encode(encoder, glow);
+            }
             // an accumulated still (ADR-869): its rounds added into its sum, the sum encoded into
             // its picture after the last; a round past its own n draws nothing new
             let still = target
@@ -8367,7 +8385,14 @@ impl MeshGpu {
                     light: resolved.unwrap_or(&target.color),
                     fibres: fibres.filter(|_| resolved.is_none()),
                     local: target.local.as_ref().zip(scene.local_exposure),
-                    bloom: target.bloom.as_ref().zip(made_bloom(scene)),
+                    glow: match (&target.glow, &scene.glow) {
+                        (Some(running), Some(glow)) => Some((running.picture(), glow.intensity)),
+                        _ => target
+                            .bloom
+                            .as_ref()
+                            .zip(made_bloom(scene))
+                            .map(|(chain, bloom)| (chain.glow(), bloom.intensity)),
+                    },
                     uniform: &target.finish_uniform,
                     adding,
                     scattered: scattered.filter(|_| resolved.is_none()),
@@ -8398,6 +8423,9 @@ impl MeshGpu {
 /// chain at the bloom's defaults whose glow is not itself added (intensity 0), for the flare's
 /// ghosts and halo (ADR-906).
 fn made_bloom(scene: &Scene) -> Option<crate::host::gui::mesh::Bloom> {
+    if scene.glow.is_some() {
+        return None;
+    }
     scene.bloom.or_else(|| {
         scene.lens_flare.map(|_| crate::host::gui::mesh::Bloom {
             intensity: 0.0,
@@ -8959,6 +8987,7 @@ pub(super) fn bare_scene() -> Scene {
         lens_flare: None,
         local_exposure: None,
         bloom: None,
+        glow: None,
         show: 0,
         accumulate: 1,
         cut: false,

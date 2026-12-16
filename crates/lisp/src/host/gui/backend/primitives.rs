@@ -25,8 +25,8 @@ pub fn render_frame(
 /// there (ADR-909: the CPU painter draws no 3D).
 fn scene_refused(why: &str) -> String {
     format!(
-        "a [:scene …] op needs the GPU painter, and this frame would be painted by the CPU \
-         painter, which draws no 3D (ADR-909): {why}"
+        "a [:scene …] or [:gpu …] op needs the GPU painter, and this frame would be painted by \
+         the CPU painter, which draws no 3D (ADR-909) and runs no GPU program (ADR-984): {why}"
     )
 }
 

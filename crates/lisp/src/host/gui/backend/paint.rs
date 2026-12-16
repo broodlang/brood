@@ -806,7 +806,7 @@ pub(super) fn render_ops<P: Painter>(
             // A 3D scene is the GPU painter's alone (ADR-909): `gui-draw` and `gui/render-frame`
             // refuse one for the CPU painter, so the walk meets one only in `gui/capture` of a
             // GPU window, which leaves it out as it does that window's sprites.
-            Op::Scene(_) => {}
+            Op::Scene(_) | Op::Gpu { .. } => {}
             // Pixel-space text: the `Text` walk with the run's top-left given in
             // pixels (after the alignment's shift by the run's shaped width) rather
             // than derived from a cell; unaffected by grid origin and scroll.

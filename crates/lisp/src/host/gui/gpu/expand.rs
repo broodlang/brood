@@ -590,6 +590,23 @@ impl GpuWindow {
                         0.0,
                     );
                 }
+                // A GPU program's work (ADR-984): done before the passes, its picture drawn here.
+                Op::Gpu { x, y, w, h, work } => {
+                    let index = fb.works.len() as u32;
+                    fb.works.push(work.clone());
+                    fb.textured(
+                        TexKey::Work(index),
+                        *x,
+                        *y,
+                        *w,
+                        *h,
+                        [0.0, 0.0, 1.0, 1.0],
+                        [255; 4],
+                        sprite_mode(TextureFilter::Smooth),
+                        0.0,
+                        0.0,
+                    );
+                }
                 // Pixel-space text: the `Text` walk from a pixel top-left (after the
                 // alignment's shift by the run's shaped width), untouched by grid or scroll.
                 // (with a `:px` size: by its font's own advances at that size, ADR-833)

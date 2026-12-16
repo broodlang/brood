@@ -512,6 +512,8 @@ impl GpuWindow {
             effects: None,
             particles: None,
             scenes: None,
+            programs: Default::default(),
+            works: Vec::new(),
             posing: None,
             scene_samples,
             runs: RunCache::default(),

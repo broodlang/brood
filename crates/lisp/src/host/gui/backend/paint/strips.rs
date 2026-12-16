@@ -55,9 +55,14 @@ pub(super) fn op_band(op: &Op, dy: isize, rows: &RowMap) -> Option<(isize, isize
                 .clamp(isize::MIN as f32, isize::MAX as f32) as isize;
             Some((top, bottom.max(top)))
         }
-        // A 3D scene covers its own rect (ADR-786).
-        Op::Scene(scene) => {
-            let (top, bottom) = (scene.y.floor(), (scene.y + scene.h).ceil());
+        // A 3D scene covers its own rect (ADR-786), a GPU program's picture its own (ADR-984).
+        Op::Scene(_) | Op::Gpu { .. } => {
+            let (y, h) = match op {
+                Op::Scene(scene) => (scene.y, scene.h),
+                Op::Gpu { y, h, .. } => (*y, *h),
+                _ => unreachable!("one of the two"),
+            };
+            let (top, bottom) = (y.floor(), (y + h).ceil());
             if !top.is_finite() || !bottom.is_finite() {
                 return Some((isize::MIN, isize::MAX));
             }
@@ -1162,6 +1167,7 @@ pub(super) fn leaf_columns(
             pixels(x + w / 2.0 - half, x + w / 2.0 + half)
         }
         Op::Scene(scene) => pixels(scene.x, scene.x + scene.w),
+        Op::Gpu { x, w, .. } => pixels(*x, x + w),
         Op::TextPx {
             x, s, face, align, ..
         } => {

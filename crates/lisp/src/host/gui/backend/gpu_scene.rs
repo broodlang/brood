@@ -77,6 +77,7 @@ fn scene() -> Scene {
         lens_flare: None,
         local_exposure: None,
         bloom: None,
+        glow: None,
         show: 0,
         accumulate: 1,
         cut: false,
@@ -118,6 +119,16 @@ fn scene() -> Scene {
                 ..Material::default()
             },
         }],
+    }
+}
+
+/// A `side`×`side` scene of nothing but its backdrop.
+pub(super) fn empty_scene(side: u32) -> Scene {
+    Scene {
+        w: side as f32,
+        h: side as f32,
+        draws: Vec::new(),
+        ..scene()
     }
 }
 

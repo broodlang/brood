@@ -5135,3 +5135,13 @@ two thirds of the light that arrives 100° to 120° round from the eye. TT's lob
 beside its square now, TRT's width follows β, R is blurred by β and takes the exact Fresnel (Schlick's
 left dark hair's blue at 0.76). Drawn at β 0.22: 0.64–0.97 of the traced before, 0.94–1.09 after. **Open:**
 straight behind a sheet at β 0.4, red is 0.88 and blue 0.84 though the formulas agree there.
+
+### 2026-12-16 — A package brings its own GPU programs (ADR-984)
+
+- `gui/program` takes WGSL, checked by naga in the caller; `[:gpu x y w h work]` runs it on the
+  window's GPU: textures, buffers and passes stated whole each frame, kept while they stay the same.
+  Work the program cannot do refuses the frame, naming the pass and the binding. First step of
+  moving the 3D renderer to b3d; `[:scene …]` is unchanged.
+- A scene's `:glow` (ADR-985) takes such a work in place of its `:bloom`: the pilot, b3d's own bloom.
+- A work binds by the names in the program's text, and states a uniform as a map, packed by the layout
+  naga read from it (ADR-984): nothing is matched by number and no byte is placed by hand.
