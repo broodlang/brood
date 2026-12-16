@@ -1,0 +1,613 @@
+//! A painter written against `wgpu` draws the same picture on a device of its own and, as a
+//! [`Kernel`], over the table; and what a library gets wrong fails its frame alone.
+//!
+//! Needs a GPU: where there is none, each test says so and passes, as brood's GPU tests do.
+
+use brood_gpu_table::guest::{Gpu, Kernel};
+use brood_gpu_table::host::{Frame, Host};
+use brood_gpu_table::{Handle, Table};
+use std::ffi::c_void;
+use wgpu::util::DeviceExt;
+
+const SIDE: u32 = 64;
+const SOURCE: &str = "
+struct Tint { colour: vec4<f32> };
+@group(0) @binding(0) var<uniform> tint: Tint;
+@group(0) @binding(1) var picture: texture_2d<f32>;
+@group(0) @binding(2) var smooth_sampler: sampler;
+struct Corner { @builtin(position) place: vec4<f32>, @location(0) at: vec2<f32> };
+@vertex fn vertex(@location(0) place: vec3<f32>) -> Corner {
+    return Corner(vec4<f32>(place, 1.0), place.xy * 0.5 + 0.5);
+}
+@fragment fn fragment(corner: Corner) -> @location(0) vec4<f32> {
+    return tint.colour * textureSample(picture, smooth_sampler, corner.at);
+}
+@group(0) @binding(0) var<storage, read_write> counted: array<u32>;
+@compute @workgroup_size(4) fn count(@builtin(global_invocation_id) id: vec3<u32>) {
+    counted[id.x] = id.x * 3u + arrayLength(&counted);
+}";
+
+/// Vertex, index and uniform buffers, a texture written and one copied, depth, a bind group with a
+/// dynamic offset, a compute pass over an automatic layout, and what it wrote read back.
+struct Painter {
+    triangles: wgpu::RenderPipeline,
+    count: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    counted: wgpu::Buffer,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    colour: wgpu::Texture,
+    depth: wgpu::TextureView,
+}
+
+fn texture(
+    device: &wgpu::Device,
+    side: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("a test's texture"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
+}
+
+const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+impl Painter {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Painter {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
+        });
+        let checks = texture(
+            device,
+            2,
+            COLOUR,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        let texels = [
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        queue.write_texture(
+            checks.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: None,
+            },
+            checks.size(),
+        );
+        let mut tints = vec![0u8; 512];
+        for (place, value) in [
+            (0, 1.0f32),
+            (1, 0.5),
+            (2, 1.0),
+            (3, 1.0),
+            (64, 0.25),
+            (65, 1.0),
+            (66, 0.5),
+            (67, 1.0),
+        ] {
+            tints[place * 4..place * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let buffer = |contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents,
+                usage,
+            })
+        };
+        let places: Vec<u8> = [
+            [-0.9f32, -0.9, 0.6],
+            [0.7, -0.8, 0.2],
+            [0.1, 0.9, 0.4],
+            [-0.7, 0.8, 0.1],
+        ]
+        .iter()
+        .flatten()
+        .flat_map(|number| number.to_le_bytes())
+        .collect();
+        let corners: Vec<u8> = [0u32, 1, 2, 0, 1, 3]
+            .iter()
+            .flat_map(|number| number.to_le_bytes())
+            .collect();
+        let tints = buffer(&tints, wgpu::BufferUsages::UNIFORM);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                entry(
+                    0,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                ),
+                entry(
+                    1,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    2,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &tints,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(16),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &checks.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let triangles = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("triangles"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: None,
+                    bind_group_layouts: &[Some(&layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    }],
+                })],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(COLOUR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let count = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("count"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let target = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        Painter {
+            triangles,
+            count,
+            group,
+            counted: buffer(
+                &[0; 32],
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            ),
+            vertices: buffer(&places, wgpu::BufferUsages::VERTEX),
+            indices: buffer(&corners, wgpu::BufferUsages::INDEX),
+            colour: texture(device, SIDE, COLOUR, target | wgpu::TextureUsages::COPY_SRC),
+            depth: texture(device, SIDE, wgpu::TextureFormat::Depth32Float, target)
+                .create_view(&Default::default()),
+        }
+    }
+
+    /// A frame drawn, and what the compute pass wrote read back.
+    fn paint(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 32,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let counted = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.count.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: self.counted.as_entire_binding(),
+            }],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.count);
+            pass.set_bind_group(0, &counted, &[]);
+            pass.dispatch_workgroups(2, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&self.counted, 0, &read, 0, 32);
+        {
+            let view = self.colour.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.1,
+                            g: 0.2,
+                            b: 0.3,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.triangles);
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_viewport(2.0, 1.0, 60.0, 62.0, 0.0, 1.0);
+            pass.set_bind_group(0, &self.group, &[0]);
+            pass.draw_indexed(0..3, 0, 0..1);
+            pass.set_bind_group(0, &self.group, &[256]);
+            pass.draw_indexed(3..6, 0, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+        read_back(device, &read)
+    }
+}
+
+fn read_back(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
+    let (said, heard) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |mapped| {
+            said.send(mapped).expect("the test is listening");
+        });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the device answers");
+    heard.recv().expect("the map answers").expect("mapped");
+    let bytes = buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped")
+        .to_vec();
+    buffer.unmap();
+    bytes
+}
+
+fn pixels(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(SIDE * SIDE * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIDE * 4),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    read_back(device, &read)
+}
+
+impl Kernel for Painter {
+    fn new(gpu: &Gpu) -> Result<Painter, String> {
+        Ok(Painter::new(&gpu.device, &gpu.queue))
+    }
+
+    /// `data`'s first letter says what the frame does, right or wrong.
+    fn frame(&mut self, gpu: &Gpu, data: &[u8], lent: &[wgpu::Texture]) -> Result<(), String> {
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        match data {
+            b"paint" => {
+                let counted = self.paint(device, queue);
+                gpu.show(&self.colour);
+                gpu.answer(&counted);
+            }
+            b"lent" => {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_texture(
+                    lent[0].as_image_copy(),
+                    self.copied(device).as_image_copy(),
+                    lent[0].size(),
+                );
+                queue.submit([encoder.finish()]);
+                gpu.show(&lent[0]);
+            }
+            b"refused" => {
+                let _ = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("too large"),
+                    size: 1 << 50,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+            }
+            b"panics" => panic!("the painter slipped"),
+            b"outside" => {
+                let _ = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            }
+            _ => return Err("nothing known to draw".to_string()),
+        }
+        Ok(())
+    }
+}
+
+impl Painter {
+    fn copied(&self, device: &wgpu::Device) -> wgpu::Texture {
+        texture(device, SIDE, COLOUR, wgpu::TextureUsages::COPY_DST)
+    }
+}
+
+brood_gpu_table::export!(paint_kernel, Painter);
+
+/// A device, and a kernel's frames on it.
+struct Trial {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    host: Box<Host>,
+    table: Box<Table>,
+    kept: *mut c_void,
+}
+
+impl Trial {
+    fn new() -> Option<Trial> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let host = Box::new(Host::new(device.clone(), queue.clone(), None));
+        let table = Box::new(host.table());
+        Some(Trial {
+            device,
+            queue,
+            host,
+            table,
+            kept: std::ptr::null_mut(),
+        })
+    }
+
+    fn frame(&mut self, data: &[u8], lent: &[Handle]) -> Result<Frame, String> {
+        let (table, kept) = (&raw const *self.table, &raw mut self.kept);
+        // SAFETY: called as `Entry` says, with this trial's own table, slot, bytes and handles.
+        self.host.frame(|| unsafe {
+            paint_kernel(
+                table,
+                kept,
+                data.as_ptr(),
+                data.len(),
+                lent.as_ptr(),
+                lent.len(),
+            )
+        })
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        let nothing = std::ptr::null();
+        // SAFETY: no table: the kernel frees what it kept in this slot.
+        unsafe {
+            paint_kernel(
+                std::ptr::null(),
+                &raw mut self.kept,
+                nothing,
+                0,
+                std::ptr::null(),
+                0,
+            )
+        };
+    }
+}
+
+fn trial() -> Option<Trial> {
+    let trial = Trial::new();
+    if trial.is_none() {
+        eprintln!("skipped: no GPU here");
+    }
+    trial
+}
+
+#[test]
+fn a_painter_draws_the_same_picture_over_the_table() {
+    let Some(mut trial) = trial() else { return };
+    let direct = Painter::new(&trial.device, &trial.queue);
+    let counted = direct.paint(&trial.device, &trial.queue);
+    let picture = pixels(&trial.device, &trial.queue, &direct.colour);
+    assert_eq!(counted[..8], [8, 0, 0, 0, 11, 0, 0, 0]);
+    let mut colours: Vec<&[u8]> = picture.chunks(4).collect();
+    colours.sort_unstable();
+    colours.dedup();
+    assert!(
+        colours.len() > 100,
+        "{} colours: a blank picture",
+        colours.len()
+    );
+    for _ in 0..3 {
+        let frame = trial.frame(b"paint", &[]).expect("the frame draws");
+        let shown = frame.shown.expect("a picture");
+        assert_eq!(frame.answered.as_deref(), Some(&counted[..]));
+        assert!(
+            pixels(&trial.device, &trial.queue, &shown) == picture,
+            "another picture"
+        );
+    }
+}
+
+#[test]
+fn a_library_keeps_nothing_more_from_frame_to_frame_and_nothing_at_its_end() {
+    let Some(mut trial) = trial() else { return };
+    trial.frame(b"paint", &[]).expect("the frame draws");
+    let kept = trial.host.count();
+    for _ in 0..3 {
+        trial.frame(b"paint", &[]).expect("the frame draws");
+    }
+    assert_eq!(trial.host.count(), kept);
+    let nothing = std::ptr::null();
+    // SAFETY: no table: the kernel frees what it kept in this slot, and leaves it null.
+    unsafe {
+        paint_kernel(
+            std::ptr::null(),
+            &raw mut trial.kept,
+            nothing,
+            0,
+            std::ptr::null(),
+            0,
+        )
+    };
+    assert_eq!(trial.host.count(), 0);
+}
+
+#[test]
+fn a_lent_picture_is_drawn_with_and_stays_the_hosts() {
+    let Some(mut trial) = trial() else { return };
+    let usage = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
+    let picture = texture(&trial.device, SIDE, COLOUR, usage);
+    let lent = trial.host.lend(&picture);
+    for _ in 0..2 {
+        let frame = trial.frame(b"lent", &[lent]).expect("the frame draws");
+        assert!(frame.shown == Some(picture.clone()));
+    }
+    trial.host.take_back(lent);
+    let why = trial
+        .frame(b"lent", &[lent])
+        .expect_err("the picture was taken back");
+    assert!(why.contains("names nothing"), "{why}");
+}
+
+#[test]
+fn what_a_library_gets_wrong_fails_its_frame_alone() {
+    let Some(mut trial) = trial() else { return };
+    for (data, said) in [
+        (&b"refused"[..], "too large"),
+        (b"panics", "the painter slipped"),
+        (b"outside", "error scopes"),
+        (b"?", "nothing known to draw"),
+    ] {
+        let why = trial.frame(data, &[]).expect_err("a failed frame");
+        assert!(why.contains(said), "{why}");
+        trial.frame(b"paint", &[]).expect("the next frame draws");
+    }
+}
+
+#[test]
+fn a_handle_or_message_that_is_wrong_is_refused_by_name() {
+    let Some(trial) = trial() else { return };
+    let table = &trial.table;
+    let (context, nothing) = (table.context, std::ptr::null());
+    let usage = wgpu::TextureUsages::COPY_SRC;
+    let picture = trial
+        .host
+        .lend(&texture(&trial.device, SIDE, COLOUR, usage));
+    let refusal = |call: &dyn Fn()| {
+        trial
+            .host
+            .frame(|| {
+                call();
+                0
+            })
+            .expect_err("a refused call")
+    };
+    let junk = [255u8; 9];
+    // SAFETY: the table's own functions and context, with wrong handles and bytes but no wrong
+    // pointer.
+    unsafe {
+        let why = refusal(&|| (table.write_buffer)(context, picture, 0, nothing, 0));
+        assert!(why.contains("is a texture, not a buffer"), "{why}");
+        let why = refusal(&|| (table.draw)(context, 7, 0, 3, 0, 1));
+        assert!(why.contains("names nothing"), "{why}");
+        let why = refusal(&|| (table.command)(context, picture, junk.as_ptr(), junk.len()));
+        assert!(why.contains("does not read"), "{why}");
+        let why = refusal(&|| {
+            (table.make)(context, junk.as_ptr(), junk.len());
+        });
+        assert!(why.contains("does not read"), "{why}");
+        let why = refusal(&|| {
+            (table.finish)(context, picture);
+        });
+        assert!(why.contains("is a texture, not an encoder"), "{why}");
+        // (refused, and still there)
+        assert_eq!(trial.host.count(), 1);
+        // a spent handle's slot is used again, under another handle
+        let spent = trial
+            .host
+            .lend(&texture(&trial.device, SIDE, COLOUR, usage));
+        trial.host.take_back(spent);
+        let again = trial
+            .host
+            .lend(&texture(&trial.device, SIDE, COLOUR, usage));
+        assert_ne!(spent, again);
+        let why = refusal(&|| (table.show)(context, spent));
+        assert!(why.contains("names nothing"), "{why}");
+    }
+}
