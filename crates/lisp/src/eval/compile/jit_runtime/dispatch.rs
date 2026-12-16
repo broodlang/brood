@@ -406,7 +406,7 @@ pub(crate) fn jit_dispatch_call(
                     unwind,
                 };
                 let env = exit.env;
-                return match finish_nested(heap, exit.outcome, ret, &frame, false, |_| {
+                return match finish_nested(heap, exit.outcome, ret, &frame, None, |_| {
                     Some((arm, env, true))
                 }) {
                     Nested::Done(v) => checked_result(heap, contract, v),

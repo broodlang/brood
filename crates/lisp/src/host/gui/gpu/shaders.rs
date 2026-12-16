@@ -1165,6 +1165,7 @@ struct ShadowView {
     info: vec4<f32>,            // texel size (at 1 m for a perspective view), resolution, near, far
     map: vec4<f32>,             // where its map is kept (ADR-800): its array's side, the array (0 or 1), its layer; 1 for a perspective view (ADR-827)
     hair: vec4<f32>,            // where its hair can be in its opacity maps, in their texels: left, top, right, bottom (ADR-827; left past right: none)
+    fitted: vec4<f32>,          // its opacity maps' part of the view (ADR-983): how many times finer than the whole of it, then the shift, in clip units
 };
 struct SceneU {
     view_proj: mat4x4<f32>,
@@ -1859,22 +1860,17 @@ const BODY_CONE_STEPS: u32 = 10u;
 // a light this much wider than it is far (its size over its distance) is a large one, whose
 // shadow her own box casts
 const BODY_CONE_WIDEST: f32 = 0.2;
-// the narrowest penumbra (voxels) the cone resolves, wholly from twice that: one narrower is the
-// map's (a cone's sample is a voxel's filtered value, so a shade's edge is smeared over one and a half)
-const BODY_CONE_FINEST: f32 = 1.5;
 // the widest block (voxels) the cone reads: a wider cone takes four taps of it across its section
 const BODY_TAP_BLOCK: f32 = 4.0;
 // the light left (a share) under which the cone is not marched on
 const BODY_CONE_DARK: f32 = 0.004;
-// how far under the skin's horizon (the sine) past a light's own half width nothing of it reaches the
-// skin, the room its finer normals turn in left over
-const BODY_CONE_BEHIND: f32 = 0.2;
-// what hair near skin (within the cone's starting gap) takes from it, over the opacity maps' grey
-// loss of as many hairs: path traced, some 0.72 of the light that meets a hair over her temple, cheek
-// and neck never reaches the skin under it, the rest scattered on to it, where a red hair's own loss
-// along the light's way is 0.39 (measured 2026-12-15 on Amy's under her key: 1.85 by that, 1.6 the
-// least error over her face and neck together)
+// what hair near skin (a ray's steps ending within `SKIN_HAIR_CLOSE` metres) takes from it, over the
+// opacity maps' grey loss of as many hairs: path traced, some 0.72 of the light that meets a hair
+// over her temple and cheek never reaches the skin under it, where a red hair's own loss along the
+// light's way is 0.39. Hair further off at its own loss: its scattered light reaches the skin from all
+// the locks about the light's way (1.6 there too left her neck 4 L* dark)
 const SKIN_HAIR_NEAR: f32 = 1.6;
+const SKIN_HAIR_CLOSE: f32 = 0.05;
 // and what hair takes of the sky over skin, over what it absorbs (ADR-958's): some of what it
 // scatters goes back out to the sky (the same traces, under her sky alone)
 const SKIN_HAIR_SKY: f32 = 1.5;
@@ -2019,52 +2015,119 @@ fn boxes_light(light: Light, world: vec3<f32>, found: HairSkyPlace) -> bool {
         && light.direction.w > BODY_CONE_WIDEST * length(light.position.xyz - world);
 }
 
-// the light of a large `light` her own body and hair, and what is beyond her, leave to a point of a
-// surface whose normal is `normal` at `found` in her box: by a cone through the box, in place of the
-// maps, which see her from the light's middle alone. Run by the soft shadows' mask (`cs_shadow_mask`),
-// never by a fragment: two soft shadows and a march at each, for a shadow no finer than a voxel,
-// were half the colour pass again
-fn boxed_shadow(light: Light, view_index: u32, world: vec3<f32>, found: HairSkyPlace, normal: vec3<f32>, to_light: vec3<f32>, turn: f32, hair_through: f32) -> f32 {
-    let away = length(light.position.xyz - world);
-    let rise = dot(normal, to_light);
-    let light_half = sin(atan(light.direction.w * 0.5 / max(away, 1e-3)));
-    // (a surface turned from all of the light takes none of it)
-    if (rise < -light_half - BODY_CONE_BEHIND) {
-        return 0.0;
-    }
+// ADR-983: the rays a large light's shadow on her is taken by, across and down the light, and the
+// distances (metres) between whose ends each ray's steps stand
+const PANEL_ACROSS: u32 = 4u;
+const PANEL_DOWN: u32 = 3u;
+const PANEL_STEPS: u32 = 9u;
+const PANEL_ENDS: array<f32, 10> = array<f32, 10>(0.0, 0.02, 0.045, 0.08, 0.125, 0.19, 0.29, 0.42, 0.62, 0.9);
+
+// the share of a large `light` (the scene's `slot`th) her own body and hair, and what is beyond her,
+// leave to a point of a surface whose normal is `normal` at `found` in her box (ADR-974, ADR-983):
+// the mean over rays to points spread over the light's own shape, each by the cosine it arrives at
+// and each walked once past both: her body from the box's solid, her hair from the light's
+// opacity maps, where the ray's step projects into them, the hair between the step's two ends
+// alone. Both on one ray, since they stop the same part of the light as often as not: her
+// jaw and her locks each taken as a share of the whole light, and the two multiplied, left her neck's far side
+// half what the path tracer has. The hair from the maps, not the box: its voxels are as wide as a
+// lock, and her locks' shadows were one haze over her neck. Run by the soft shadows' mask
+// (`cs_shadow_mask`), never by a fragment
+fn boxed_shadow(light: Light, slot: u32, view_index: u32, world: vec3<f32>, found: HairSkyPlace, normal: vec3<f32>, to_light: vec3<f32>, turn: f32) -> f32 {
     // (the map from where her box ends toward the light: what is beyond her)
     let beyond = shadow_visibility(light, body_box_exit(found, world, to_light), normal, to_light, turn);
     if (beyond <= 0.0) {
         return 0.0;
     }
-    let coned_far = body_cone_through(found, normal, to_light, light.direction.w, away);
-    // (the hair the cone passes over: it starts a voxel off her skin and three quarters of one on
-    // toward the light, clear of her own body, some 3 cm, and at her temple all her hair lies within
-    // that: the maps' hair within that gap alone, `hair_gap_through`)
-    let gap = (rise + 0.75) * found.voxel;
-    let in_box = clamp(body_level_at(found.box, found.place + (normal + to_light * 0.75) * 0.5, 0u).r, 1e-4, 1.0);
-    let hair_near = hair_gap_through(light, view_index, world, gap, pow(in_box, gap / found.voxel));
-    // (the hair further off at what it absorbs alone: its scattered light reaches the skin from all
-    // the locks about the light's way)
-    let coned_own = coned_far.y * pow(max(hair_near, 1e-6), SKIN_HAIR_NEAR);
-    // Her own body and hair: the cone's, and where the map has a blocker so near (her jaw over her
-    // neck) that the cone's voxels pass it by, its penumbra narrow, the darker of the two: the map's
-    // one view from the light's middle is near enough right there, and what the cone missed can only
-    // take light away. Never the map's where it is the lighter: at the edge of such a shade the map
-    // said lit, a step of a tap from where it knew of no blocker and the cone stood, and her arm had
-    // a torn line down it. And the cone's alone wherever some of the light stands under the skin's own
-    // horizon: the map finds the skin there in its own shade, a near blocker, and gave black to the
-    // shaded side of her neck, which the light's near edge still reaches
-    var wide = 1.0 - smoothstep(0.0, light_half, rise);
-    var mapped_own = coned_own;
-    if (wide < 1.0) {
-        soft_shadow_width = 1e30;
-        soft_shadow_umbra = 1e30;
-        let whole = shadow_visibility(light, world, normal, to_light, turn);
-        mapped_own = min(coned_own, clamp(whole / max(beyond, 1e-3), 0.0, 1.0) * hair_through);
-        wide = max(wide, smoothstep(BODY_CONE_FINEST, 2.0 * BODY_CONE_FINEST, min(soft_shadow_width, soft_shadow_umbra) / found.voxel));
+    // (the light's half width and half height: a rectangle's own, any other shape's a disc square
+    // to its way here)
+    var right = right_of(to_light) * (light.direction.w * 0.5);
+    var up = cross(to_light, right);
+    var inscribed = 0.8660254;
+    let shape = shaped_emitter(slot);
+    if (shape < u32(scene.picture.z)) {
+        let emitter = scene.emitters[shape];
+        if (u32(emitter.centre.w) == 2u) {
+            right = emitter.right.xyz * emitter.right.w;
+            up = cross(emitter.facing.xyz, emitter.right.xyz) * emitter.radiance.w;
+            inscribed = 1.0;
+        }
     }
-    return beyond * mix(mapped_own, coned_own, wide);
+    let view = scene.shadows[view_index];
+    let perspective = view.map.w > 0.5;
+    let start = project_into(view, world);
+    let place = hair_map_place(view, start.at);
+    // (how far apart two neighbouring rays run, a metre from the skin, over a map texel there: a
+    // step reads the level whose texels are as wide as that gap, so a lock the rays pass
+    // one after another lays one soft shadow, not one copy of itself a ray)
+    let away = length(light.position.xyz - world);
+    let apart = min(length(right) / f32(PANEL_ACROSS), length(up) / f32(PANEL_DOWN)) * 2.0 * inscribed / max(away, 1e-3);
+    let texel = hair_map_texel(view) * select(1.0, away, perspective);
+    let gap = apart / max(texel, 1e-9);
+    let haired = start.inside && place.x >= view.hair.x && place.y >= view.hair.y && place.x <= view.hair.z && place.y <= view.hair.w;
+    var ends = PANEL_ENDS;
+    var seen = 0.0;
+    var whole = 0.0;
+    for (var ray = 0u; ray < PANEL_ACROSS * PANEL_DOWN; ray = ray + 1u) {
+        let cell = vec2<f32>(f32(ray % PANEL_ACROSS), f32(ray / PANEL_ACROSS)) + vec2<f32>(0.5);
+        let share = (cell / vec2<f32>(f32(PANEL_ACROSS), f32(PANEL_DOWN)) * 2.0 - vec2<f32>(1.0)) * inscribed;
+        let way = normalize(light.position.xyz + right * share.x + up * share.y - world);
+        let facing = dot(normal, way);
+        if (facing <= 0.0) {
+            continue;
+        }
+        whole = whole + facing;
+        var through = facing;
+        for (var step = 0u; step < PANEL_STEPS; step = step + 1u) {
+            let near = ends[step];
+            let far = ends[step + 1u];
+            let middle = (near + far) * 0.5;
+            let long = (far - near) / found.voxel;
+            let at = found.place + normal + way * (middle / found.voxel);
+            if (any(at < vec3<f32>(0.0)) || any(at >= vec3<f32>(found.side))) {
+                break;
+            }
+            // (her body: the level whose voxel is as wide as the step is long, less her own
+            // under the receiver's tangent plane, which never stands between it and a light above
+            // that plane: the share of a ball as big as the voxel under the plane, a spherical
+            // cap, (1 − x)²(2 + x)/4 at x its centre's height over the plane in radii)
+            let level = u32(clamp(round(log2(max(long, 1.0))), 0.0, 2.0));
+            let block = f32(1u << level);
+            let height = clamp(dot(at - found.place, normal) / (0.62 * block), -1.0, 1.0);
+            let own = (1.0 - height) * (1.0 - height) * (2.0 + height) * 0.25;
+            let body = clamp((body_level_at(found.box, at, level).a - own) / max(1.0 - own, 1e-3), 0.0, 0.999);
+            through = through * pow(1.0 - body, long / block);
+            if (haired) {
+                let hair = hair_step_through(view, view_index, perspective, gap, world, way, near, middle, far);
+                through = through * pow(max(hair, 1e-6), select(1.0, SKIN_HAIR_NEAR, far < SKIN_HAIR_CLOSE));
+            }
+            if (through < BODY_CONE_DARK) {
+                break;
+            }
+        }
+        seen = seen + through;
+    }
+    if (whole <= 0.0) {
+        return 0.0;
+    }
+    return beyond * seen / whole;
+}
+
+// the light the hair between `near` and `far` metres from `world` along `way` lets through: the
+// opacity maps where that step's middle projects, at the level as coarse as the rays stand apart
+// there (`gap` of the maps' texels a metre), read at the depths of its two ends
+fn hair_step_through(view: ShadowView, view_index: u32, perspective: bool, gap: f32, world: vec3<f32>, way: vec3<f32>, near: f32, middle: f32, far: f32) -> f32 {
+    let projected = project_into(view, world + way * middle);
+    if (!projected.inside) {
+        return 1.0;
+    }
+    // (level 0's texels are two of the maps')
+    let level = i32(round(clamp(log2(max(gap * middle, 2.0)) - 1.0, 0.0, f32(HAIR_PYRAMID_LEVELS - 1))));
+    let texels = hair_texels(view_index, hair_map_place(view, projected.at), level);
+    let from_near = view_distance(view, perspective, project_into(view, world + way * near).depth);
+    let from_far = view_distance(view, perspective, project_into(view, world + way * far).depth);
+    let to_near = hair_texels_through(texels, from_near);
+    let to_far = hair_texels_through(texels, from_far);
+    return clamp(to_near / max(to_far, 1e-4), 0.0, 1.0);
 }
 
 // ADR-974: her body drawn into her box along each axis (the instance: box × 3 + axis), as
@@ -4180,7 +4243,20 @@ fn project_raw(view: ShadowView, point: vec3<f32>) -> Projected {
     return Projected(unit * view.info.y, clip.z / clip.w, true);
 }
 
-// `project_into`: `inside` false outside the map or past its depth too
+// ADR-983: where `at` (in a view's own texels) lies in its hair's opacity maps, in theirs: the
+// maps are drawn over the part of the view that holds her hair alone (`scenes::hair_fit`)
+fn hair_map_place(view: ShadowView, at: vec2<f32>) -> vec2<f32> {
+    let unit = at / max(view.info.y, 1.0);
+    let clip = vec2<f32>(unit.x * 2.0 - 1.0, 1.0 - unit.y * 2.0) * view.fitted.x + view.fitted.yz;
+    return vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5) * HAIR_OPACITY_SIDE;
+}
+
+// a texel's width in those maps, in metres a metre off (a perspective view's) or anywhere
+fn hair_map_texel(view: ShadowView) -> f32 {
+    return view.info.x * max(view.info.y, 1.0) / (HAIR_OPACITY_SIDE * max(view.fitted.x, 1.0));
+}
+
+// `project_raw`: `inside` false outside the map or past its depth too
 fn project_into(view: ShadowView, point: vec3<f32>) -> Projected {
     var projected = project_raw(view, point);
     let side = view.info.y;
@@ -4728,7 +4804,10 @@ fn hair_texels(view_index: u32, place: vec2<f32>, level: i32) -> HairTexels {
 // ADR-879: the light let through to `distance` at `place`, from one level of the pyramid: each of
 // the four texels about it read at that distance, then mixed
 fn hair_level_through(view_index: u32, place: vec2<f32>, level: i32, distance: f32) -> f32 {
-    let texels = hair_texels(view_index, place, level);
+    return hair_texels_through(hair_texels(view_index, place, level), distance);
+}
+
+fn hair_texels_through(texels: HairTexels, distance: f32) -> f32 {
     let top = mix(hair_through_at(texels.top_left, distance), hair_through_at(texels.top_right, distance), texels.fraction.x);
     let bottom = mix(hair_through_at(texels.bottom_left, distance), hair_through_at(texels.bottom_right, distance), texels.fraction.x);
     return mix(top, bottom, texels.fraction.y);
@@ -4750,7 +4829,7 @@ fn hair_transmittance(light: Light, view_index: u32, world: vec3<f32>) -> f32 {
     }
     let perspective = view.map.w > 0.5;
     let distance = view_distance(view, perspective, projected.depth);
-    let place = projected.at * (HAIR_OPACITY_SIDE / max(view.info.y, 1.0));
+    let place = hair_map_place(view, projected.at);
     let at = place - vec2<f32>(0.5);
     // (outside where its hair can be, no texel loaded: most of what a light falls on)
     if (at.x < view.hair.x || at.y < view.hair.y || at.x > view.hair.z || at.y > view.hair.w) {
@@ -4792,7 +4871,7 @@ fn hair_transmittance(light: Light, view_index: u32, world: vec3<f32>) -> f32 {
         }
         nearest = nearest / found;
         var penumbra = size * (distance - nearest);
-        var texel = view.info.x * max(view.info.y, 1.0) / HAIR_OPACITY_SIDE;
+        var texel = hair_map_texel(view);
         if (perspective) {
             penumbra = penumbra / max(nearest, 1e-4);
             texel = texel * distance;
@@ -4823,14 +4902,14 @@ fn hair_gap_through(light: Light, view_index: u32, world: vec3<f32>, gap: f32, e
     }
     let perspective = view.map.w > 0.5;
     let distance = view_distance(view, perspective, projected.depth);
-    let place = projected.at * (HAIR_OPACITY_SIDE / max(view.info.y, 1.0));
+    let place = hair_map_place(view, projected.at);
     let at = place - vec2<f32>(0.5);
     if (at.x < view.hair.x || at.y < view.hair.y || at.x > view.hair.z || at.y > view.hair.w) {
         return 1.0;
     }
     // (the penumbra of hair half the gap away)
     var penumbra = light.direction.w * gap * 0.5;
-    var texel = view.info.x * max(view.info.y, 1.0) / HAIR_OPACITY_SIDE;
+    var texel = hair_map_texel(view);
     if (perspective) {
         penumbra = penumbra / max(distance, 1e-4);
         texel = texel * distance;
@@ -7715,12 +7794,11 @@ fn cs_shadow_mask(@builtin(global_invocation_id) id: vec3<u32>) {
         let boxed_here = boxed_share(light, world, in_her_box);
         if (boxed_here > 0.0) {
             let view_index = light_view(light, world);
-            let hair_through = hair_transmittance(light, view_index, world);
             var whole = 0.0;
             if (boxed_here < 1.0) {
-                whole = shadow_visibility(light, world, normal, arrival.to_light, turn) * hair_through;
+                whole = shadow_visibility(light, world, normal, arrival.to_light, turn) * hair_transmittance(light, view_index, world);
             }
-            let boxed = boxed_shadow(light, view_index, world, in_her_box, normal, arrival.to_light, turn, hair_through);
+            let boxed = boxed_shadow(light, slot, view_index, world, in_her_box, normal, arrival.to_light, turn);
             seen[channel] = min(mix(whole, boxed, boxed_here), SHADOW_MASK_HIGHEST);
             boxed_lights = boxed_lights | (1u << channel);
             continue;
@@ -8557,7 +8635,13 @@ fn shadow_strand_clip(view_index: u32, centre: vec3<f32>, direction: vec3<f32>, 
     // the scale itself, as `scenes::opacity_thinning` reads it)
     let scale = length(vec3<f32>(view_proj[0][1], view_proj[1][1], view_proj[2][1]));
     let side = select(-1.0, 1.0, uv.x >= 0.0);
-    return here + vec4<f32>(across * (side * 0.5 * width * scale), 0.0, 0.0);
+    let drawn = here + vec4<f32>(across * (side * 0.5 * width * scale), 0.0, 0.0);
+    // (a `:fibres` strand is drawn into the opacity maps alone, over her hair's part of the view)
+    if (fibre_draw()) {
+        let fitted = scene.shadows[view_index].fitted;
+        return vec4<f32>(drawn.xy * fitted.x + fitted.yz * drawn.w, drawn.zw);
+    }
+    return drawn;
 }
 
 struct ShadowOut {

@@ -90,8 +90,8 @@ const HAIR_PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Floa
 /// The `SceneU` uniform (each shadow view says where its map is kept, ADR-800, and where its hair
 /// can be, ADR-827; its `:keep-off` capsules last, ADR-890), padded to
 /// the dynamic-offset alignment (6400 since the fog's grid, ADR-900; 8960 since a scene takes
-/// 128 capsules, `KEEP_OFF_MOST`).
-pub(super) const SCENE_BYTES: u64 = 8960;
+/// 128 capsules, `KEEP_OFF_MOST`; 9472 since a shadow view says where its hair's maps lie, ADR-983).
+pub(super) const SCENE_BYTES: u64 = 9472;
 /// The most `:keep-off` capsules a scene's strands are kept out of (ADR-890; `SceneU::keep_off`).
 pub(super) const KEEP_OFF_MOST: usize = crate::host::gui::mesh::KEEP_OFF_MOST;
 /// The `DrawU` uniform (560 bytes since a `:fibres` surface's dye, ADR-880; past the 512 it had
@@ -8832,6 +8832,50 @@ fn box_corners(bounds: Bounds, margin: f32) -> [[f32; 3]; 8] {
     })
 }
 
+/// The part of a shadow view its hair's opacity maps are drawn over (ADR-983): how many times finer
+/// than the whole view (one scale both ways, its texels square), then the shift, in clip units, so
+/// a point at `(x, y)` of the view's clip plane lies at `(x, y) × scale + shift` of the maps'. Her
+/// hair's world box projected, with room for the widest penumbra search round it. The scale by
+/// steps of a quarter of an octave and the shift by whole texels, so her hair's box breathing with her
+/// sway does not slide the maps' texels under her shadow. `[1, 0, 0, 0]`, the whole view, without
+/// hair, where the box passes behind a perspective view's eye, or fills the view.
+fn hair_fit(view_proj: &[f32; 16], hair: Option<Bounds>) -> [f32; 4] {
+    let whole = [1.0, 0.0, 0.0, 0.0];
+    let Some(bounds) = hair else {
+        return whole;
+    };
+    let mut low = [f32::MAX; 2];
+    let mut high = [f32::MIN; 2];
+    for corner in box_corners(bounds, 0.05) {
+        let clip = transform(view_proj, corner, 1.0);
+        if clip[3] <= 1e-6 {
+            return whole;
+        }
+        for axis in 0..2 {
+            let place = (clip[axis] / clip[3]).clamp(-1.0, 1.0);
+            low[axis] = low[axis].min(place);
+            high[axis] = high[axis].max(place);
+        }
+    }
+    let extent = (high[0] - low[0]).max(high[1] - low[1]);
+    if extent.is_nan() || extent <= 1e-4 {
+        return whole;
+    }
+    let side = HAIR_OPACITY_SIDE as f32;
+    let room = 2.0 * (1.0 - 2.0 * 17.0 / side);
+    let scale = ((room / extent).log2() * 4.0).floor() / 4.0;
+    if scale <= 0.0 {
+        return whole;
+    }
+    let scale = scale.exp2();
+    let texel = 2.0 / side;
+    let shift = |axis: usize| {
+        let middle = (low[axis] + high[axis]) * 0.5;
+        (-middle * scale / texel).round() * texel
+    };
+    [scale, shift(0), shift(1), 0.0]
+}
+
 /// Where a scene's casting hair can be in a shadow view's opacity maps (ADR-827): its world box
 /// projected, in their texels (left, top, right, bottom), grown by the widest penumbra search
 /// (16 texels, and one for the bilinear read); `[1, 1, 0, 0]`, nothing, without hair in the view.
@@ -8845,6 +8889,7 @@ fn hair_rect(view_proj: &[f32; 16], hair: Option<Bounds>) -> [f32; 4] {
     if !seen_by(view_proj, bounds, 0.05) {
         return nothing;
     }
+    let fit = hair_fit(view_proj, hair);
     let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for corner in box_corners(bounds, 0.05) {
         let clip = transform(view_proj, corner, 1.0);
@@ -8852,8 +8897,8 @@ fn hair_rect(view_proj: &[f32; 16], hair: Option<Bounds>) -> [f32; 4] {
         if clip[3] <= 1e-6 {
             return [0.0, 0.0, side, side];
         }
-        let x = (clip[0] / clip[3] * 0.5 + 0.5) * side;
-        let y = (0.5 - clip[1] / clip[3] * 0.5) * side;
+        let x = ((clip[0] / clip[3] * fit[0] + fit[1]) * 0.5 + 0.5) * side;
+        let y = (0.5 - (clip[1] / clip[3] * fit[0] + fit[2]) * 0.5) * side;
         rect = [
             rect[0].min(x),
             rect[1].min(y),
@@ -9101,8 +9146,10 @@ fn scene_words(
                 );
                 // where its hair can be in its opacity maps (ADR-827)
                 floats(&mut words, &hair_rect(&view.view_proj, hair));
+                // and the part of the view those maps are drawn over (ADR-983)
+                floats(&mut words, &hair_fit(&view.view_proj, hair));
             }
-            None => words.extend_from_slice(&[0; 28]),
+            None => words.extend_from_slice(&[0; 32]),
         }
     }
     // the ambient occlusion: its radius (0: none), strength, and view (one past its index, 0:
@@ -9345,7 +9392,8 @@ fn opacity_thinning(view_proj: &[f32; 16], hair: Option<Bounds>, root_width: f32
     if nearest <= 1e-6 || !scale.is_finite() || scale <= 0.0 || root_width <= 0.0 {
         return 1.0;
     }
-    let texel = 2.0 * nearest / (scale * HAIR_OPACITY_SIDE as f32);
+    let fit = hair_fit(view_proj, hair)[0];
+    let texel = 2.0 * nearest / (scale * fit * HAIR_OPACITY_SIDE as f32);
     (texel / (FIBRE_SHADOW_SHARE as f32 * root_width)).clamp(1.0, FIBRE_SHADOW_THINNEST)
 }
 
@@ -10209,5 +10257,56 @@ mod strand_point_tests {
                 first_wrong.map(|word| word % VERTEX_FLOATS)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod hair_fit_tests {
+    use super::{HAIR_OPACITY_SIDE, hair_fit, hair_rect};
+
+    /// A view straight down z, `half` metres to each side of its middle.
+    fn flat_view(half: f32) -> [f32; 16] {
+        let scale = 1.0 / half;
+        [
+            scale, 0.0, 0.0, 0.0, //
+            0.0, scale, 0.0, 0.0, //
+            0.0, 0.0, 0.1, 0.0, //
+            0.0, 0.0, 0.5, 1.0,
+        ]
+    }
+
+    #[test]
+    fn the_hairs_maps_are_drawn_over_her_hair_alone() {
+        // ADR-983: hair half a metre wide in a view eleven across: its maps many times finer
+        let hair = Some([[0.75, 1.0, -0.2], [1.25, 1.6, 0.2]]);
+        let view = flat_view(5.5);
+        let [scale, across, up, _] = hair_fit(&view, hair);
+        assert!(scale > 8.0, "the maps are {scale} times finer");
+        // its box lies wholly within them, with the widest penumbra search's room round it
+        let [left, top, right, bottom] = hair_rect(&view, hair);
+        let side = HAIR_OPACITY_SIDE as f32;
+        assert!(left >= 0.0 && top >= 0.0 && right <= side && bottom <= side);
+        assert!(right - left > side * 0.5, "{left} to {right} of {side}");
+        // and a shift is of whole texels
+        for shift in [across, up] {
+            let texels = shift * side / 2.0;
+            assert!((texels - texels.round()).abs() < 1e-2, "{texels} texels");
+        }
+    }
+
+    #[test]
+    fn hair_breathing_with_her_sway_keeps_its_maps_scale() {
+        let view = flat_view(5.5);
+        let scale =
+            |grown: f32| hair_fit(&view, Some([[0.75, 1.0, -0.2], [1.25, 1.6 + grown, 0.2]]))[0];
+        assert_eq!(scale(0.0), scale(0.004));
+    }
+
+    #[test]
+    fn a_view_with_no_hair_or_filled_by_it_keeps_its_whole_maps() {
+        let whole = [1.0, 0.0, 0.0, 0.0];
+        assert_eq!(hair_fit(&flat_view(5.5), None), whole);
+        let wide = Some([[-9.0, -9.0, -1.0], [9.0, 9.0, 1.0]]);
+        assert_eq!(hair_fit(&flat_view(5.5), wide), whole);
     }
 }

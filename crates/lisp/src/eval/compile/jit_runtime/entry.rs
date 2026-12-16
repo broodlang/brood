@@ -65,6 +65,9 @@ pub(crate) struct NativeExit {
     pub(crate) gateway: u64,
     /// The callee's env as it is now — a collection inside the call may have moved it.
     pub(crate) env: EnvId,
+    /// The code that ran (`NativeEntry::code`): a deopt from code its arm no longer runs is
+    /// not counted against the code it runs now (`deopt_feedback_for`).
+    pub(crate) code: *const u8,
 }
 
 /// Run one native activation: install its state in the heap fields the runtime's callbacks
@@ -79,9 +82,10 @@ pub(crate) struct NativeExit {
 /// reached depth 75 and every inline call fell to the callback path).
 #[inline(always)]
 pub(crate) fn enter_native(heap: &mut Heap, entry: NativeEntry, out: *mut Value) -> NativeExit {
+    let code = entry.code;
     // SAFETY: the caller hands over a finalized `JitArmFn` kept alive for the process in
     // `GLOBAL_JIT`, epoch-checked, with its frame built at `roots[base..]`.
-    let f: crate::jit::JitArmFn = unsafe { std::mem::transmute(entry.code) };
+    let f: crate::jit::JitArmFn = unsafe { std::mem::transmute(code) };
     let env_base = heap.env_roots_len();
     let env_root = match entry.env {
         EntryEnv::Bare(e) => heap.root_env(e),
@@ -131,6 +135,7 @@ pub(crate) fn enter_native(heap: &mut Heap, entry: NativeEntry, out: *mut Value)
         outcome,
         gateway,
         env,
+        code,
     }
 }
 
@@ -174,10 +179,7 @@ fn native_feedback_slow(
         if crate::diagnostics::debug_flags::jit_bail_trace() {
             trace_deopt_site(heap, arm, base, nslots);
         }
-        jit_any_deopt_feedback(heap, arm);
-        if arm.deopt_watch {
-            jit_deopt_feedback(heap, arm);
-        }
+        deopt_feedback_for(heap, arm, exit.code);
     } else if arm.deopt_watch && arm.jit_deopts.load(Relaxed) != 0 {
         arm.jit_deopts.store(0, Relaxed);
     }
@@ -242,8 +244,10 @@ pub(crate) enum Nested {
 
 /// Finish a nested native call's `outcome` (see the module doc). `ret` is the value outcome 0
 /// wrote; `resolve` names the callee, and is asked at most once, only when an outcome needs
-/// it. `count_deopt`: this caller has not given the arm its deopt feedback yet (the fast link,
-/// which carries no arm on its hot path).
+/// it. `count_deopt`: `Some(code that ran)` when this caller has not given the arm its deopt
+/// feedback yet (the fast link, which carries no arm on its hot path; the code null when the
+/// inline path did not carry it), so a deopt of code the arm no longer runs is told apart
+/// (`deopt_feedback_for`).
 ///
 /// Every re-entry into the evaluator from here runs with the native depth raised (KI-11): the
 /// native frame that made this call is still on the stack, and with the depth rolled back a
@@ -254,7 +258,7 @@ pub(crate) fn finish_nested(
     outcome: i64,
     ret: Value,
     frame: &NestedFrame,
-    count_deopt: bool,
+    count_deopt: Option<*const u8>,
     resolve: impl FnOnce(&Heap) -> Option<NestedCallee>,
 ) -> Nested {
     let mut resolve = Some(resolve);
@@ -387,11 +391,10 @@ pub(crate) fn finish_nested(
                 }
                 return Nested::Unresolved;
             };
-            if count_deopt && outcome == outcome::DEOPT {
-                jit_any_deopt_feedback(heap, &arm);
-                if arm.deopt_watch {
-                    jit_deopt_feedback(heap, &arm);
-                }
+            if let Some(ran) = count_deopt
+                && outcome == outcome::DEOPT
+            {
+                deopt_feedback_for(heap, &arm, ran);
             }
             // The shape check: a resolver that re-resolved through the IC may name a
             // different arm than the one whose native ran, and its journal cannot be read out
