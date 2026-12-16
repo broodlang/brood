@@ -3278,7 +3278,6 @@ fn scene_spec(
                 ));
             }
         };
-        material.vertex_lit = flag("vertex-lit")?;
         material.distant = flag("distant")?;
         if material.distant && !material.unlit {
             return Err(
@@ -7681,16 +7680,6 @@ mod gui_scene_light_tests {
         let plain = scene_with("[]", "{}").expect("a scene");
         assert!(plain.draws[0].material.contact_shadows);
         assert!(scene_with("[]", "{:contact-shadows 0.5}").is_err());
-    }
-
-    #[test]
-    fn vertex_lit_is_read_off_by_default_and_a_wrong_one_refused() {
-        // ADR-979
-        let sheet = scene_with("[]", "{:vertex-lit true}").expect("a scene");
-        assert!(sheet.draws[0].material.vertex_lit);
-        let plain = scene_with("[]", "{}").expect("a scene");
-        assert!(!plain.draws[0].material.vertex_lit);
-        assert!(scene_with("[]", "{:vertex-lit 0.5}").is_err());
     }
 
     #[test]

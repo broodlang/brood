@@ -1626,12 +1626,6 @@ pub struct Material {
     /// steps a light a fragment, found nothing there to shade it by. The GPU painter only;
     /// skin makes its own march (ADR-837) and is not asked.
     pub contact_shadows: bool,
-    /// Whether a shaped light's diffuse light on it is worked out at its vertices and carried
-    /// between them (`:vertex-lit`, ADR-979), for a large smooth surface (a studio's backdrop, a
-    /// floor): the polygon integral is the dearest thing a plain fragment does, and over such a
-    /// surface it hardly changes from one pixel to the next. Its shadows stay a pixel's own. The
-    /// first `VERTEX_LIT` lights; not skin, hair, fibres or an eye. The GPU painter only.
-    pub vertex_lit: bool,
     /// Drawn round the eye at the far plane (ADR-856, `:unlit` only): its model's turn and scale
     /// place it about the eye wherever the eye is, its translation is not used, and it is written
     /// at the far plane's depth, behind everything and never clipped: a sky's dome.
@@ -1765,7 +1759,6 @@ impl Default for Material {
             unlit: false,
             occlusion_shadows: false,
             contact_shadows: true,
-            vertex_lit: false,
             distant: false,
             fibres: false,
             clamp_planes: Vec::new(),
