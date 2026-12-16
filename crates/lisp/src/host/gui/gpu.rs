@@ -83,6 +83,8 @@ mod gtao;
 // the sky through the hair (ADR-958)
 mod hair_sky;
 mod posed_reader;
+// a package's native kernels drawing on this device (ADR-987)
+mod kernels;
 mod resident_maps;
 mod scenes;
 mod setup;
@@ -146,6 +148,8 @@ enum TexKey {
     Picture(u32),
     /// The picture the frame's `n`th `[:scene …]` op rendered (ADR-786).
     Scene(u32),
+    /// What the frame's `n`th `[:kernel …]` op shows (ADR-987).
+    Kernel(u32),
 }
 
 /// A texture the app uploaded, bound for the textured pipeline.
@@ -294,6 +298,9 @@ pub struct GpuWindow {
     /// The 3D meshes and the targets `[:scene …]` ops render into, made the first time a
     /// mesh is uploaded or a frame carries a scene (ADR-786).
     scenes: Option<MeshGpu>,
+    /// The native kernels run on this device, with all they keep on it, and what the frame's
+    /// `[:kernel …]` ops show (ADR-987).
+    kernels: kernels::Kernels,
     /// What `gui/posed` poses a stated scene with (ADR-954): scenes' passes of their own, on this
     /// device, lent the window's meshes for each call, so nothing a window's frames keep (their
     /// history, their lights, their reads) is touched. Made at the first call.
@@ -1056,6 +1063,7 @@ impl GpuWindow {
             // no scene this frame: their targets go back
             scenes.targets.clear();
         }
+        self.draw_kernels(&fb.kernels);
         if let Some(particles) = &self.particles {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("particle step"),

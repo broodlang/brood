@@ -513,7 +513,7 @@ fn layout_number(heap: &Heap, who: &str, value: Value) -> Result<f64, LispError>
 
 /// How many items the collection `value` (a vector, a proper list or nil) holds.
 #[cfg(feature = "native-kernels")]
-fn item_count(heap: &Heap, who: &str, value: Value) -> Result<usize, LispError> {
+pub(crate) fn item_count(heap: &Heap, who: &str, value: Value) -> Result<usize, LispError> {
     let mut count = 0;
     each_item(heap, who, value, |_| {
         count += 1;
@@ -525,7 +525,7 @@ fn item_count(heap: &Heap, who: &str, value: Value) -> Result<usize, LispError> 
 /// `visit` on each item of the collection `value` (a vector, a proper list or nil), in order,
 /// in place.
 #[cfg(feature = "native-kernels")]
-fn each_item(
+pub(crate) fn each_item(
     heap: &Heap,
     who: &str,
     value: Value,

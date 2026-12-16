@@ -187,6 +187,9 @@ pub fn posed(
 ) -> Result<super::scene_posed::Posed, String> {
     Err(NOT_COMPILED.into())
 }
+pub fn kernel(_id: u64, _run: super::KernelRun) -> Result<Vec<u8>, String> {
+    Err(NOT_COMPILED.into())
+}
 /// No backend, so no window is ever open.
 pub fn window_ids() -> Vec<u64> {
     Vec::new()

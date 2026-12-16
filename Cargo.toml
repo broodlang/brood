@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lisp", "crates/cli", "crates/nest", "crates/lsp", "crates/playground", "crates/tab"]
+members = ["crates/lisp", "crates/cli", "crates/nest", "crates/lsp", "crates/playground", "crates/tab", "crates/gpu-table"]
 
 [workspace.lints.rust]
 # `brood_asan` is set by the `asan` make target (`--cfg brood_asan`) so the instrumented

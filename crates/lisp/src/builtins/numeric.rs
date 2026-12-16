@@ -455,7 +455,7 @@ fn both_exact(a: Value, b: Value) -> bool {
 /// like [`expect_number`] but a `BigInt`/`Decimal` also coerces (via its
 /// `to_f64`), so a mixed `(+ 2^200 1.5)` / `(+ 1.5M 2.0)` works rather than
 /// rejecting it. A decimal coerced to f64 is the float-contagion path.
-pub(super) fn num_to_f64(heap: &Heap, who: &str, v: Value) -> Result<f64, LispError> {
+pub(crate) fn num_to_f64(heap: &Heap, who: &str, v: Value) -> Result<f64, LispError> {
     use num_traits::ToPrimitive;
     match v {
         Value::BigInt(id) => Ok(heap.bigint(id).to_f64().unwrap_or(f64::INFINITY)),

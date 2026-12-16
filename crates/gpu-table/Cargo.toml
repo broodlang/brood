@@ -1,0 +1,38 @@
+[package]
+name = "brood-gpu-table"
+description = "A package's native library draws on brood's GPU device: a C table of handles, and wgpu's own types over it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# brood's side: answers the table from a real wgpu device
+host = ["wgpu/wgsl", "dep:pollster"]
+# the package's side: `wgpu::Device` and `wgpu::Queue` over the table, for a `cdylib`
+guest = ["wgpu/custom"]
+
+[dependencies]
+# the minor version is part of what crosses (its types are the messages): see `VERSION`
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl", "serde"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+pollster = { version = "1", optional = true }
+blake3 = { version = "1", default-features = false, features = ["pure"] }
+
+[dev-dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
+
+[[example]]
+name = "tint"
+crate-type = ["cdylib"]
+required-features = ["guest"]
+
+[[test]]
+name = "same_picture"
+required-features = ["host", "guest"]
+
+[lints]
+workspace = true

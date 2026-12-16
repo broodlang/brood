@@ -10,6 +10,8 @@ pub(crate) mod dial; // dialling a TCP peer by name with the resolve and the con
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file_watch; // file change notification as process messages (ADR-782); wasm has none
 pub mod gui; // optional windowed display backend (feature "gui") — ADR-046 frontend #2
+#[cfg(feature = "gui-gpu")]
+pub(crate) mod kernel_data; // a Brood value as a drawing kernel reads it (ADR-987)
 #[cfg(feature = "native-kernels")]
 pub mod native;
 #[cfg(not(target_arch = "wasm32"))]
