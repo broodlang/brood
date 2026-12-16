@@ -12328,3 +12328,171 @@ fn a_far_draws_map_is_held_smaller_and_comes_back_whole_on_the_gpu() {
         );
     }
 }
+
+// ADR-822: the skin relax on a tube bent 90°, whose passes write squeezed points alone, a still
+// neighbour read from whichever half of the work a pass reads. So both halves must hold it: the
+// same tube bent and moved is relaxed as the first, moved (a half left unfilled pulls the squeezed
+// skin toward the world's origin); the skin off the bend stays where its bones put it, and the
+// bend's inside is moved.
+#[test]
+fn a_bent_tubes_squeezed_skin_is_relaxed_the_same_wherever_it_stands_on_the_gpu() {
+    // (it asks for a read-back: one test at a time, ADR-841)
+    let _turn = READBACK_TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    use crate::host::gui::mesh::Contact;
+    use crate::host::gui::scene_posed;
+    let (rings, sides) = (49usize, 24usize);
+    let radius = 0.1f32;
+    // (a blend over the tube's middle third, as a joint's skin is weighted)
+    let upper = |height: f32| ((height + 0.2) / 0.4).clamp(0.0, 1.0);
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    for ring in 0..rings {
+        for around in 0..sides {
+            let height = ring as f32 / (rings - 1) as f32 * 1.2 - 0.6;
+            let angle = around as f32 / sides as f32 * std::f32::consts::TAU;
+            positions.extend_from_slice(&[radius * angle.cos(), height, radius * angle.sin()]);
+            normals.extend_from_slice(&[angle.cos(), 0.0, angle.sin()]);
+            joints.extend_from_slice(&[0u8, 1, 0, 0]);
+            weights.extend_from_slice(&[1.0 - upper(height), upper(height), 0.0, 0.0]);
+        }
+    }
+    let count = rings * sides;
+    let mut indices: Vec<u8> = Vec::new();
+    for ring in 0..rings - 1 {
+        for around in 0..sides {
+            let corner = (ring * sides + around) as u32;
+            let beside = (ring * sides + (around + 1) % sides) as u32;
+            let (above, across) = (corner + sides as u32, beside + sides as u32);
+            for index in [corner, above, beside, beside, above, across] {
+                indices.extend(index.to_le_bytes());
+            }
+        }
+    }
+    let tube = Mesh::from_parts(MeshParts {
+        positions: bytes_of(&positions),
+        normals: bytes_of(&normals),
+        joints,
+        weights: bytes_of(&weights),
+        indices,
+        indices_wide: true,
+        softness: bytes_of(&vec![1.0; count]),
+        ..MeshParts::default()
+    })
+    .expect("a tube");
+    let shift = [0.3f32, -0.1, 0.2];
+    // (the upper bone turned 90° about z through the joint, then both moved)
+    let palette = |by: [f32; 3]| -> [[f32; 16]; 2] {
+        [
+            [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, by[0], by[1], by[2],
+                1.0,
+            ],
+            [
+                0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, by[0], by[1], by[2],
+                1.0,
+            ],
+        ]
+    };
+    let shot = |by: [f32; 3]| {
+        let mut scene = self::scene();
+        scene.w = 32.0;
+        scene.h = 32.0;
+        scene.palettes = vec![Arc::from(&palette(by).concat()[..])];
+        scene.draws = vec![Draw {
+            loose: None,
+            mesh: 1,
+            model: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            palette: Some(0),
+            morphs: vec![],
+            material: Material {
+                deform: true,
+                double_sided: true,
+                ..Material::default()
+            },
+        }];
+        // (a contact far off, so the tube is posed by the contact passes and presses nothing)
+        scene.contacts = vec![Contact::Sphere {
+            centre: [0.0, 0.0, 50.0],
+            radius: 0.1,
+        }];
+        Arc::new(scene)
+    };
+    let adapters = hardware_adapters();
+    if adapters.is_empty() {
+        eprintln!("skipped the GPU: no hardware GPU adapter here (a software one does not count)");
+        return;
+    }
+    let apart = |one: &[f32], other: &[f32]| -> f32 {
+        (0..3)
+            .map(|axis| (one[axis] - other[axis]).powi(2))
+            .sum::<f32>()
+            .sqrt()
+    };
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        let name = format!("{} ({:?})", info.name, info.backend);
+        let mut gpu = match GpuWindow::offscreen(adapter, 32, 32) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("skipped {name}: {error}");
+                continue;
+            }
+        };
+        gpu.upload_mesh(1, &tube);
+        let mut posed = |by: [f32; 3]| -> Vec<f32> {
+            let frame = [Op::Scene(shot(by))];
+            let mut renderer = Renderer::new(1.0, default_families(), 15.0);
+            scene_posed::request(0);
+            for _ in 0..20 {
+                gpu.paint(&frame, &mut renderer)
+                    .expect("an offscreen frame is never skipped");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if let Some(sample) = scene_posed::latest()
+                    && scene_posed::requested().is_none()
+                {
+                    return sample.positions;
+                }
+            }
+            panic!("{name}: the posed skin was never read back");
+        };
+        let here = posed([0.0; 3]);
+        let there = posed(shift);
+        assert_eq!((here.len(), there.len()), (count * 3, count * 3), "{name}");
+        let mut most_relaxed = 0.0f32;
+        for vertex in 0..count {
+            let rest = &positions[vertex * 3..vertex * 3 + 3];
+            let share = upper(rest[1]);
+            let bones = [
+                (1.0 - share) * rest[0] - share * rest[1],
+                (1.0 - share) * rest[1] + share * rest[0],
+                rest[2],
+            ];
+            let relaxed = &here[vertex * 3..vertex * 3 + 3];
+            let moved = apart(relaxed, &bones);
+            most_relaxed = most_relaxed.max(moved);
+            if rest[1].abs() > 0.3 {
+                assert!(
+                    moved < 1e-5,
+                    "{name}: vertex {vertex} off the bend moved {moved} m"
+                );
+            }
+            let back = [0, 1, 2].map(|axis| there[vertex * 3 + axis] - shift[axis]);
+            let strayed = apart(relaxed, &back);
+            assert!(
+                strayed < 2e-5,
+                "{name}: vertex {vertex} is relaxed {strayed} m apart where the tube is moved"
+            );
+        }
+        eprintln!("{name}: the bend's skin relaxed by up to {most_relaxed} m");
+        assert!(
+            most_relaxed > 1e-3,
+            "{name}: the bend's inside was not relaxed ({most_relaxed} m)"
+        );
+    }
+}
