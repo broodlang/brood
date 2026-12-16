@@ -20,6 +20,16 @@
 //! trace; losing the absorbed share, within 0 to 9.
 //!
 //! A woman small on the picture has a box of `FAR_SIDE` voxels a side, an eighth of the walk.
+//!
+//! ADR-974, what a wide light's shadow on her is read from: a near
+//! woman's body is laid into her box too, as a solid. Her draws are drawn three times into it, along
+//! each axis (`vs_body_volume`, `fs_body_volume` in `MESH_SRC`), each fragment flipping the bits of
+//! its column of voxels beyond it (`body_bits`, a word a column), so a column's bits are the parity
+//! of her surface before each voxel; a voxel is inside where two axes of three say so (her mesh has
+//! openings: through the bust's cut the parity along one axis turns over). Then `levels` writes a
+//! chain of `LEVELS` coarser boxes after the header, each voxel's light let through the hair across
+//! one of the box's voxels (at their whole loss, and at what they absorb alone) and her body's share of it, for a cone toward a large light
+//! (`body_cone_through`).
 
 /// Voxels along each side of a near woman's box: the texture's room for each box.
 pub(super) const SIDE: u32 = 32;
@@ -39,6 +49,10 @@ pub(super) const STRIDE: u32 = 4;
 /// `HAIR_SKY_FIXED` in `MESH_SRC`: the density's words count crossings a metre in these steps.
 #[cfg(test)]
 pub(super) const FIXED: f32 = 64.0;
+/// ADR-974: the cone's levels after the header: each voxel twice the last, `SIDE` down to 4.
+pub(super) const LEVELS: u32 = 4;
+/// … the slices they take a box (32 + 16 + 8 + 4).
+pub(super) const LEVEL_SLICES: u32 = 60;
 /// The texture's format: filterable, and written by a compute pass.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Voxels of margin round a woman's hair, so the skin beside her outermost locks is inside.
@@ -55,6 +69,86 @@ const FIXED: f32 = 64.0;
 @group(0) @binding(1) var sky: texture_storage_3d<rgba16float, write>;
 // two vec4 a box: its low corner and voxel; its side and 1 when it is there
 @group(0) @binding(2) var<uniform> boxes: array<vec4<f32>, 16>;
+// ADR-974: her body's parity, a word a column of voxels, three axes a box
+@group(0) @binding(3) var<storage, read> body_bits: array<u32>;
+// which of the cone's levels a `levels` pipeline writes
+override LEVEL: u32 = 0u;
+const LEVELS_START: u32 = SIDE * DIRECTIONS + 1u;
+
+// a level's first slice after the header (32, 16, 8, 4 slices before it)
+fn level_start(level: u32) -> u32 {
+    var start = LEVELS_START;
+    var size = SIDE;
+    for (var before = 0u; before < level; before = before + 1u) {
+        start = start + size;
+        size = size / 2u;
+    }
+    return start;
+}
+
+// her body at a voxel: inside where two of the three axes' parity says so
+fn body_at(box: u32, cell: vec3<u32>) -> f32 {
+    let column = SIDE * SIDE;
+    let along_x = (body_bits[(box * 3u) * column + cell.z * SIDE + cell.y] >> cell.x) & 1u;
+    let along_y = (body_bits[(box * 3u + 1u) * column + cell.z * SIDE + cell.x] >> cell.y) & 1u;
+    let along_z = (body_bits[(box * 3u + 2u) * column + cell.y * SIDE + cell.x] >> cell.z) & 1u;
+    return select(0.0, 1.0, along_x + along_y + along_z >= 2u);
+}
+
+// ADR-974: a level of the cone's chain, each voxel the mean of the box's own voxels under it:
+// what the hair lets through across the block's own width, r at the hairs' whole loss and g at what
+// they absorb alone, each the mean of the three colours' (the mean over its columns down each
+// axis of e^(−crossed), not e^(−mean crossed): hair is in locks, and light goes on between them,
+// which a mean density darkens away), and the share of those columns her body meets, a (what of
+// the block her body covers as the light sees it: a solid covers more of a view than of a volume)
+@compute @workgroup_size(4, 4, 4)
+fn levels(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = SIDE >> LEVEL;
+    let box = id.z / size;
+    let cell = vec3<u32>(id.x, id.y, id.z % size);
+    if (box >= BOXES || any(cell >= vec3<u32>(size))) {
+        return;
+    }
+    let shape = boxes[box * 2u + 1u];
+    let side = u32(shape.x);
+    if (shape.y < 0.5 || side < SIDE) {
+        return;
+    }
+    let span = 1u << LEVEL;
+    let voxel = boxes[box * 2u].w;
+    // (the hair: what passes the block across its whole width, column by column down each axis,
+    // the mean of the columns' e^(−crossed): a lock in a block is one lock across it, which the
+    // light either meets or misses, not voxels met independently one after another)
+    var through = vec3<f32>(0.0);
+    let third = vec3<f32>(1.0 / 3.0);
+    var body = 0.0;
+    for (var axis = 0u; axis < 3u; axis = axis + 1u) {
+        for (var v = 0u; v < span; v = v + 1u) {
+            for (var u = 0u; u < span; u = u + 1u) {
+                var crossed = vec3<f32>(0.0);
+                var absorbed = vec3<f32>(0.0);
+                var met = 0.0;
+                for (var along = 0u; along < span; along = along + 1u) {
+                    var offset = vec3<u32>(along, u, v);
+                    if (axis == 1u) {
+                        offset = vec3<u32>(u, along, v);
+                    } else if (axis == 2u) {
+                        offset = vec3<u32>(u, v, along);
+                    }
+                    let fine = cell * span + offset;
+                    crossed = crossed + lost_at(box, vec3<i32>(fine));
+                    absorbed = absorbed + crossed_at(box, vec3<i32>(fine));
+                    met = max(met, body_at(box, fine));
+                }
+                through = through + vec3<f32>(dot(exp(-crossed * voxel), third), dot(exp(-absorbed * voxel), third), 0.0);
+                body = body + met;
+            }
+        }
+    }
+    let columns = f32(span * span);
+    let mean = vec4<f32>(through / (3.0 * columns), body / (3.0 * columns));
+    textureStore(sky, vec3<u32>(box * SIDE + cell.x, cell.y, level_start(LEVEL) + cell.z), mean);
+}
 
 fn direction_of(way: u32) -> vec3<f32> {
     if (way < 6u) {
@@ -70,7 +164,13 @@ fn direction_of(way: u32) -> vec3<f32> {
 }
 
 fn crossed_at(box: u32, cell: vec3<i32>) -> vec3<f32> {
-    let index = ((box * SIDE + u32(cell.z)) * SIDE * SIDE + u32(cell.y) * SIDE + u32(cell.x)) * 3u;
+    let index = ((box * SIDE + u32(cell.z)) * SIDE * SIDE + u32(cell.y) * SIDE + u32(cell.x)) * 6u;
+    return vec3<f32>(f32(density[index]), f32(density[index + 1u]), f32(density[index + 2u])) / FIXED;
+}
+
+// (ADR-974) the same voxel's crossings at the hairs' whole loss, for a light's shadow
+fn lost_at(box: u32, cell: vec3<i32>) -> vec3<f32> {
+    let index = ((box * SIDE + u32(cell.z)) * SIDE * SIDE + u32(cell.y) * SIDE + u32(cell.x)) * 6u + 3u;
     return vec3<f32>(f32(density[index]), f32(density[index + 1u]), f32(density[index + 2u])) / FIXED;
 }
 
@@ -182,8 +282,12 @@ pub(super) struct HairSky {
     pub(super) view: wgpu::TextureView,
     /// What `cs_strand_lit` adds to (group 3, binding 19).
     pub(super) density: wgpu::Buffer,
-    uniform: wgpu::Buffer,
+    /// ADR-974: her body's parity, what `fs_body_volume` flips (group 0, binding 21).
+    pub(super) body_bits: wgpu::Buffer,
+    /// The boxes (two vec4 each), also what `vs_body_volume` reads (group 0, binding 22).
+    pub(super) uniform: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
+    level_pipelines: Vec<wgpu::ComputePipeline>,
     group: wgpu::BindGroup,
 }
 
@@ -211,7 +315,7 @@ impl HairSky {
             size: wgpu::Extent3d {
                 width: SIDE * BOXES,
                 height: SIDE,
-                depth_or_array_layers: SIDE * DIRECTIONS + 1,
+                depth_or_array_layers: SIDE * DIRECTIONS + 1 + LEVEL_SLICES,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -225,7 +329,13 @@ impl HairSky {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let density = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hair sky density"),
-            size: u64::from(BOXES * SIDE * SIDE * SIDE * 3 * 4),
+            size: u64::from(BOXES * SIDE * SIDE * SIDE * 6 * 4),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let body_bits = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("body volume bits"),
+            size: u64::from(BOXES * 3 * SIDE * SIDE * 4),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -272,22 +382,46 @@ impl HairSky {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hair sky"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("hair sky"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("hair sky"),
-                    bind_group_layouts: &[Some(&layout)],
-                    immediate_size: 0,
-                }),
-            ),
+            layout: Some(&pipeline_layout),
             module: &module,
             entry_point: Some("depths"),
             compilation_options: Default::default(),
             cache: super::pipeline_cache::of(device).as_ref(),
         });
+        let level_pipelines = (0..LEVELS)
+            .map(|level| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("body volume level"),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some("levels"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[("LEVEL", f64::from(level))],
+                        ..Default::default()
+                    },
+                    cache: super::pipeline_cache::of(device).as_ref(),
+                })
+            })
+            .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("hair sky"),
             layout: &layout,
@@ -304,14 +438,20 @@ impl HairSky {
                     binding: 2,
                     resource: uniform.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: body_bits.as_entire_binding(),
+                },
             ],
         });
         HairSky {
             texture,
             view,
             density,
+            body_bits,
             uniform,
             pipeline,
+            level_pipelines,
             group,
         }
     }
@@ -365,6 +505,7 @@ impl HairSky {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         queue.write_buffer(&self.uniform, 0, &bytes);
         encoder.clear_buffer(&self.density, 0, None);
+        encoder.clear_buffer(&self.body_bits, 0, None);
     }
 
     /// Records the walk in `pass`, after `cs_strand_lit`'s dispatches have laid the hair into
@@ -374,6 +515,12 @@ impl HairSky {
         pass.set_bind_group(0, &self.group, &[]);
         let groups = SIDE.div_ceil(4);
         pass.dispatch_workgroups(groups, groups, groups * BOXES);
+        // (ADR-974: the cone's levels, from the density and her body's parity)
+        for (level, pipeline) in self.level_pipelines.iter().enumerate() {
+            let size = (SIDE >> level).div_ceil(4);
+            pass.set_pipeline(pipeline);
+            pass.dispatch_workgroups(size, size, size * BOXES);
+        }
     }
 }
 

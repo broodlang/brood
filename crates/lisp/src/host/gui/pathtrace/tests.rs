@@ -134,6 +134,7 @@ fn sphere_scene(side: f32, material: Material, lights: Vec<Light>, ambient: f32)
         contact_onlys: Vec::new(),
         contact_withins: Vec::new(),
         contact_owners: Vec::new(),
+        contact_squashes: Vec::new(),
         cords: Vec::new(),
         draws: vec![Draw {
             mesh: 1,
