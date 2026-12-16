@@ -829,8 +829,9 @@ Moved here from the retired handoff page (2026-12-15):
 - [ ] **The checker's speed** — the plan and every measurement are in
       [`docs/checker-speed-plan.md`](docs/checker-speed-plan.md): image answers kept for the run
       (ADR-938) is done, typing each form once is begun (ADR-940, 941), and a form's call sites are
-      found again only when a fact read moved (ADR-976: b3d −13%, bedit −17%); next is the merge of
-      the walk and the inferencer. Memos are refuted (ADR-937).
+      found again only when a fact read moved (ADR-976: b3d −13%, bedit −17%); the merge
+      of the walk and the inferencer is under way, for the design more than the speed: `let` has one
+      rule (ADR-984), then `if`, `fn` and calls. Memos are refuted (ADR-937).
 - [ ] **Native ↔ VM crossings** — a refused forwarder between native callers is now compiled after a
       thousand such entries (ADR-978: 5 525 → 2 122 instructions an iteration). Left, none with a
       benchmark row behind it: a cheaper nested VM entry for an arm refused for another reason; a

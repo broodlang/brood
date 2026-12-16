@@ -620,6 +620,26 @@ fn collect_form_sites(
         /// under what the walk binds it to.
         pending_fn_params: Option<Vec<Option<Ty>>>,
     }
+    /// The walk's part in reading a `let`: a site under a binding's value is recorded in the
+    /// scope that value is evaluated in.
+    struct BindingSites<'pass, 'walker> {
+        typed: bool,
+        sites: &'pass mut Walker<'walker>,
+    }
+    impl super::walk::LetPass for BindingSites<'_, '_> {
+        fn types_bindings(&self) -> bool {
+            self.typed
+        }
+        fn type_of(&mut self, heap: &Heap, rhs: Value, scope: &Ctx) -> Option<Ty> {
+            super::infer::with_fresh_depth(|| expr_ty(heap, rhs, scope))
+        }
+        fn reach(&mut self, _heap: &Heap, binding: &super::walk::Binding, scope: &Ctx) -> bool {
+            self.sites.pending_fn_params = binding.params.map(<[_]>::to_vec);
+            self.sites.walk(binding.rhs, scope, None);
+            self.sites.pending_fn_params = None;
+            true
+        }
+    }
     impl Walker<'_> {
         /// Whether a target is named anywhere in `forms` — the only way a site can be
         /// recorded under them, so the scope they are walked in matters only then. A
@@ -794,81 +814,18 @@ fn collect_form_sites(
                     }
                     return;
                 };
-                let mut inner = scope.clone();
-                // The pre-binding `check_let` does: `letrec` every name, `let` its
-                // `fn`-valued ones (a closure resolves its own name by late lookup).
-                for pair in binds.chunks(2) {
-                    if let (Some(&Value::Sym(n)), Some(&rhs)) = (pair.first(), pair.get(1))
-                        && (crate::symbol_is!(head, kw::LETREC)
-                            || super::walk::fn_form_items(heap, rhs).is_some())
-                    {
-                        inner = inner.bind(n, None);
-                    }
-                }
-                // A `fn`-valued binder's parameters are derived from its callers — the
-                // later bindings and the body — as `check_let` derives them (ADR-355), and
-                // its body is walked under them: a site inside `(let (step (fn (l) … (f
-                // (+ l dir)))) … (step line))` hands `f` the `int` the walk sees there,
-                // not the `number` an unknown `l` makes of the arithmetic. The sites are
-                // typed in the scope every binder is bound in, built once ahead.
                 // Typing the bindings is this walk's cost (a fifth of checking b3d), and it
                 // buys only the scope a site is recorded in: under a `let` that names no
                 // target, nothing is recorded, and every binder is read as unknown.
-                let typed = self.mentions_target(&items[1..]);
-                let full = if typed
-                    && binds.chunks(2).any(|pair| {
-                        matches!(pair.first(), Some(Value::Sym(_)))
-                            && pair
-                                .get(1)
-                                .is_some_and(|&rhs| super::walk::fn_form_items(heap, rhs).is_some())
-                    }) {
-                    let mut full = inner.clone();
-                    for pair in binds.chunks(2) {
-                        let (Some(&pat), Some(&rhs)) = (pair.first(), pair.get(1)) else {
-                            continue;
-                        };
-                        let rhs_ty = super::infer::with_fresh_depth(|| expr_ty(heap, rhs, &full));
-                        full = super::walk::let_bind_scope(heap, full, pat, rhs, rhs_ty);
-                    }
-                    Some(full)
-                } else {
-                    None
+                let mut pass = BindingSites {
+                    typed: self.mentions_target(&items[1..]),
+                    sites: self,
                 };
-                for (index, pair) in binds.chunks(2).enumerate() {
-                    let (Some(&pat), Some(&rhs)) = (pair.first(), pair.get(1)) else {
-                        continue;
-                    };
-                    let derived = match (pat, full.as_ref()) {
-                        (Value::Sym(name), Some(full))
-                            if super::walk::fn_form_items(heap, rhs).is_some() =>
-                        {
-                            let visible: Vec<Value> = binds[index * 2 + 2..]
-                                .iter()
-                                .skip(1)
-                                .step_by(2)
-                                .copied()
-                                .chain(items[2..].iter().copied())
-                                .collect();
-                            super::walk::derived_let_lambda(heap, name, rhs, &visible, full)
-                        }
-                        _ => None,
-                    };
-                    self.pending_fn_params = derived.as_ref().map(|(tys, _)| tys.clone());
-                    self.walk(rhs, &inner, None);
-                    self.pending_fn_params = None;
-                    let rhs_ty = derived
-                        .as_ref()
-                        .and_then(|(tys, ret)| super::walk::derived_let_lambda_arrow(tys, ret))
-                        .or_else(|| {
-                            typed.then(|| {
-                                super::infer::with_fresh_depth(|| expr_ty(heap, rhs, &inner))
-                            })?
-                        });
-                    // One rule set with `check_let` (`let_bind_scope`): a guard result
-                    // stored in a temporary — `and`'s `(let (g (int? y)) (if g …))` —
-                    // narrows `y` at a site under the `if`, as it does in the walk.
-                    inner = super::walk::let_bind_scope(heap, inner, pat, rhs, rhs_ty);
-                }
+                let Some(mut inner) =
+                    super::walk::let_scope(heap, &items, &binds, scope, &mut pass)
+                else {
+                    return;
+                };
                 let body_forms = &items[2..];
                 for (index, &body) in body_forms.iter().enumerate() {
                     self.walk(body, &inner, None);

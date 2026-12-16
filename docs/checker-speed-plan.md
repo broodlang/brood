@@ -156,6 +156,16 @@ for callers outside the walk (signature inference, the LSP).
 - Size: large. `walk/` and `infer.rs` (over 3 000 lines) are both restructured; `expr_ty`
   stays as the entry point for callers outside the walk (signature inference, the LSP).
 
+**How it is being built (2026-12-16, the owner: for the design, its cost aside).** Not `check_into`
+returning types beside an `expr_ty` kept for everyone else, which would leave two implementations, but
+one typing that reports findings when it is given somewhere to put them. One form at a time, the
+output of brood, b3d and bedit compared after each:
+
+1. `let` and `letrec`: **built (ADR-984)**. One rule for seven passes; +9 % on b3d, +2 % on bedit and brood.
+2. `if`, `do` and the branching forms, where `expr_ty` and `gradual_of` still differ.
+3. `fn`, calls and callbacks.
+4. The old inferencer and the memos that exist because forms are typed again and again go.
+
 **What the merge can still save (measured 2026-12-16, after ADR-976).** Every type asked for by the
 walk was charged to it, and each form counted the first time it was typed under one top-level form
 and again every time after. Sequential, no check cache, share of the whole run:

@@ -1119,7 +1119,7 @@ fn check_dead_branch(heap: &Heap, branch: Value, form: Value, ctx: &Ctx, out: &m
 /// pre-bind scope — the one place the rules live, so every walker that must see a
 /// `let` body the way `check_let` does (the caller-derived site collector,
 /// `sigs::collect_private_sites`) binds identically. A symbol binder gets the type, a
-/// `fn` literal's parameter domains as a per-name fact (`sigs::let_bound_lambda_sig`),
+/// `fn` literal for its call-site signature (`sigs::let_fn_sig`),
 /// a BICONDITIONAL guard result as a guard alias (a `then_only`/`else_only` one must
 /// not be, or a later `(if alias …)` would negate it in the other branch — the `and`
 /// short-circuit), and a plain `(let (name other) …)` as an alias of `other` — the
@@ -1149,9 +1149,14 @@ pub(in crate::types::check) fn let_bind_scope(
     if let Some(facts) = test_facts {
         scope = scope.add_cond_facts(name, facts);
     }
-    if let Some(sig) = super::super::sigs::let_bound_lambda_sig(heap, rhs, rhs_ty.as_ref(), &scope)
-    {
-        scope = scope.bind_let_fn_sig(name, sig);
+    if fn_form_items(heap, rhs).is_some() {
+        let lambda = crate::types::check::ctx::LetLambda {
+            form: rhs,
+            arrow: rhs_ty,
+            scope: scope.clone(),
+            sig: std::sync::OnceLock::new(),
+        };
+        scope = scope.bind_let_lambda(name, lambda);
     }
     if let Some(guard) = rhs_guard
         && !guard.then_only
@@ -1300,112 +1305,56 @@ pub(super) fn check_let(
     if !letrec {
         check_numeric_or(heap, form, ctx, out);
     }
-    let mut scope = ctx.clone();
-    // letrec: pre-bind every name to `None` (in scope, no known type) so each
-    // RHS can refer to its peers (and to itself).
-    if letrec {
-        let mut j = 0;
-        while j < binds.len() {
-            if let Value::Sym(name) = binds[j] {
-                scope = scope.bind(name, None);
+    struct CheckBindings<'findings> {
+        form: Value,
+        out: &'findings mut Vec<Finding>,
+    }
+    impl LetPass for CheckBindings<'_> {
+        fn reach(&mut self, heap: &Heap, binding: &Binding, scope: &Ctx) -> bool {
+            // The value is an evaluated position — a bare unbound symbol there
+            // (`(let (x typo) …)`) is a reference error.
+            check_value_leaf(heap, binding.rhs, self.form, scope, self.out);
+            match (binding.params, fn_form_items(heap, binding.rhs)) {
+                (Some(params), Some(fn_items)) => {
+                    check_fn_bound_with(heap, &fn_items, scope, self.out, params, true)
+                }
+                _ => check_into(heap, binding.rhs, scope, self.out),
             }
-            j += 2;
+            true
         }
-    } else {
-        // Plain `let` is sequential, but a binding whose RHS is a `fn`/`lambda`
-        // captures the let frame — the closure resolves its own binding name (and
-        // its fn-valued siblings) by late lookup when *called*, so a self- or
-        // mutually-recursive `let`-bound closure works at runtime. Pre-bind those
-        // names so the unbound check agrees. Only fn-valued names, and only widening
-        // scope, so an eager forward reference in a non-closure RHS still surfaces. A typed
-        // lambda, `(%typed-fn 'SIG (fn …))`, is the same closure.
-        let mut j = 0;
-        while j < binds.len() {
-            if let Value::Sym(name) = binds[j]
-                && (fn_form_items(heap, binds[j + 1]).is_some()
-                    || crate::eval::macros::typed_fn_lambda(heap, binds[j + 1]).is_some())
+
+        fn bound(
+            &mut self,
+            heap: &Heap,
+            binding: &Binding,
+            ty: Option<&Ty>,
+            before: &Ctx,
+            after: &mut Ctx,
+        ) {
+            let (form, pattern, rhs) = (self.form, binding.pattern, binding.rhs);
+            check_shadowed_local(heap, form, pattern, rhs, ty, before, self.out);
+            // Dead-clause lint eligibility: a surface (non-gensym), precisely-typed
+            // `let`-local joins the set the dead-clause lint may flag, so a later guard
+            // that narrows it to `never` is caught — `(let (x 5) (cond (string? x) …))`.
+            // Precise is non-redefinable: a literal or an integer-closed expression, never
+            // a call's result or a global — the reload-safe subset (ADR-131).
+            if let Value::Sym(name) = pattern
+                && ty.is_some_and(|ty| !ty.is_never())
+                && !is_gensym_sym(name)
+                && heap.form_pos_only(form).is_some()
+                && !heap.is_synthetic(form)
+                && is_precise(heap, rhs, before)
             {
-                scope = scope.bind(name, None);
+                after.mark_dead_clause_local(name);
             }
-            j += 2;
         }
     }
-    // A `fn`-valued binder's parameters are derived from its callers — the later bindings
-    // and the body, which is everything the name is visible in (`let_lambda_derived_params`).
-    // Those sites are typed in the scope every binder is bound in, so the scope is built
-    // once ahead of the checking pass; only a let that binds a literal pays for it.
-    let has_fn_binder = (0..binds.len())
-        .step_by(2)
-        .any(|j| matches!(binds[j], Value::Sym(_)) && fn_form_items(heap, binds[j + 1]).is_some());
-    let derived_for: Vec<Option<(Vec<Option<Ty>>, Option<Ty>)>> = if has_fn_binder {
-        let mut full = scope.clone();
-        let mut j = 0;
-        while j < binds.len() {
-            let rhs_ty = expr_ty(heap, binds[j + 1], &full);
-            full = let_bind_scope(heap, full, binds[j], binds[j + 1], rhs_ty);
-            j += 2;
-        }
-        (0..binds.len())
-            .step_by(2)
-            .map(|j| {
-                let Value::Sym(name) = binds[j] else {
-                    return None;
-                };
-                let rhs = binds[j + 1];
-                fn_form_items(heap, rhs)?;
-                let visible: Vec<Value> = binds[j + 2..]
-                    .iter()
-                    .skip(1)
-                    .step_by(2)
-                    .copied()
-                    .chain(items[2..].iter().copied())
-                    .collect();
-                derived_let_lambda(heap, name, rhs, &visible, &full)
-            })
-            .collect()
-    } else {
-        Vec::new()
+    let mut pass = CheckBindings { form, out };
+    let Some(mut scope) = let_scope(heap, items, &binds, ctx, &mut pass) else {
+        return;
     };
-    let mut i = 0;
-    while i < binds.len() {
-        let (pat, rhs) = (binds[i], binds[i + 1]);
-        // The RHS is an evaluated value position — a bare unbound symbol there
-        // (`(let (x typo) …)`) is a reference error.
-        check_value_leaf(heap, rhs, form, &scope, out);
-        let derived = derived_for.get(i / 2).and_then(|d| d.as_ref());
-        match (derived, fn_form_items(heap, rhs)) {
-            (Some((tys, _)), Some(fn_items)) => {
-                check_fn_bound_with(heap, &fn_items, &scope, out, tys, true)
-            }
-            _ => check_into(heap, rhs, &scope, out),
-        }
-        let rhs_ty = derived
-            .and_then(|(tys, ret)| derived_let_lambda_arrow(tys, ret))
-            .or_else(|| expr_ty(heap, rhs, &scope));
-        // Is the RHS *precise* (non-redefinable)? Computed in the pre-bind scope.
-        // `dynamic == false` ⇔ a literal / integer-closed expression, never a
-        // call-result or global reference — the reload-safe subset the dead-clause
-        // lint may key off (ADR-131).
-        let rhs_precise = is_precise(heap, rhs, &scope);
-        check_shadowed_local(heap, form, pat, rhs, rhs_ty.as_ref(), &scope, out);
-        scope = let_bind_scope(heap, scope, pat, rhs, rhs_ty.clone());
-        // Dead-clause lint eligibility: a surface (non-gensym), precisely-typed
-        // `let`-local joins the set the dead-clause lint may flag, so a later guard
-        // that narrows it to `never` is caught — `(let (x 5) (cond (string? x) …))`.
-        if let Value::Sym(name) = pat
-            && rhs_precise
-            && rhs_ty.as_ref().is_some_and(|t| !t.is_never())
-            && !is_gensym_sym(name)
-            && heap.form_pos_only(form).is_some()
-            && !heap.is_synthetic(form)
-        {
-            scope.mark_dead_clause_local(name);
-        }
-        i += 2;
-    }
     // The body is a SEQUENCE, so a guard that diverges narrows every form after it
     // (`diverging_guard_scope`) — the `(when (nil? root) (error …))` early-return idiom.
-    let mut scope = scope;
     let body = &items[2..];
     for (index, &body_form) in body.iter().enumerate() {
         check_into(heap, body_form, &scope, out);
@@ -1538,6 +1487,10 @@ fn check_shadowed_local(
     ));
 }
 
+/// A `let`-bound `fn` literal's parameter types, as its callers hand them over, and its result
+/// under them.
+pub(in crate::types::check) type DerivedLambda = (Vec<Option<Ty>>, Option<Ty>);
+
 /// A `let`-bound `fn` literal's caller-derived parameter types and, under them, its result —
 /// what both the walk (`check_let`, to check the body) and the inference (`expr_ty`'s `let`,
 /// to type the name's calls) bind the name from. `visible` is every form the binding is
@@ -1549,7 +1502,7 @@ pub(in crate::types::check) fn derived_let_lambda(
     rhs: Value,
     visible: &[Value],
     scope: &Ctx,
-) -> Option<(Vec<Option<Ty>>, Option<Ty>)> {
+) -> Option<DerivedLambda> {
     fn_form_items(heap, rhs)?;
     let derived = let_lambda_derived_params(heap, name, rhs, visible, scope)?;
     if derived.iter().all(Option::is_none) {
@@ -1577,49 +1530,6 @@ pub(in crate::types::check) fn derived_let_lambda_arrow(
 ) -> Option<Ty> {
     ret.as_ref()
         .map(|r| Ty::arrow(Sig::new(vec![Ty::ANY; tys.len()], r.clone())))
-}
-
-/// The type a `let` binding's right-hand side is bound as, for the INFERENCE paths
-/// (`infer`'s `let`, `gradual_of`'s): a `fn` literal bound to a name is typed from its
-/// callers (`derived_let_lambda`, over the later bindings and the body), anything else by
-/// `expr_ty`. `binds` is the whole binding list, `i` the binder's index in it, `items` the
-/// `let` form's items, `scope` the scope so far. Shared so the three `let` typings agree
-/// — the walk binds the same arrow in `check_let`.
-pub(in crate::types::check) fn let_rhs_ty(
-    heap: &Heap,
-    binds: &[Value],
-    i: usize,
-    items: &[Value],
-    scope: &Ctx,
-) -> Option<Ty> {
-    let derived_arrow = match binds[i] {
-        Value::Sym(name) if fn_form_items(heap, binds[i + 1]).is_some() => {
-            let visible: Vec<Value> = binds[i + 2..]
-                .iter()
-                .skip(1)
-                .step_by(2)
-                .copied()
-                .chain(items[2..].iter().copied())
-                .collect();
-            // The name is in scope for its sites, bound to nothing yet — the pre-bind
-            // `check_let` makes for a `fn`-valued binder. Without it a site's typing
-            // resolves the name to a GLOBAL of the same spelling: `(reduce xs '() step)`
-            // under `(let (step (fn (a v) a)) …)` read the file's `step` — `conj` — and
-            // the local's derivation came back holding a list.
-            let scope = scope.clone().bind(name, None);
-            derived_let_lambda(heap, name, binds[i + 1], &visible, &scope)
-                .and_then(|(tys, ret)| derived_let_lambda_arrow(&tys, &ret))
-        }
-        // A typed lambda declares its parameters, so nothing is derived; only an open result
-        // is typed, with the binder's own calls read as the loop they are.
-        Value::Sym(name) => list_items(heap, binds[i + 1])
-            .and_then(|rhs| crate::types::check::infer::typed_fn_parts(heap, &rhs))
-            .and_then(|(sig, lambda)| {
-                crate::types::check::infer::typed_lambda_arrow(heap, sig, lambda, Some(name), scope)
-            }),
-        _ => None,
-    };
-    derived_arrow.or_else(|| expr_ty(heap, binds[i + 1], scope))
 }
 
 /// The **caller-derived parameter types of a `let`-bound `fn` literal** — the same
@@ -1816,36 +1726,36 @@ fn collect_let_lambda_sites(
                     // `(let ([line from to] (nth rows k)) (row-op k line from to))` types
                     // its arguments — the same sequential binding `expr_ty`'s `let` does.
                     // A `fn` binder here is bound to its literal's own arrow, never to one
-                    // derived from ITS callers: the scope `check_let` types every site in
-                    // binds them so too. Deriving it here walked its reach, deriving each
-                    // `fn` binder there in turn, so a nest of lets was derived once per
-                    // helper above it: 2^depth along a chain of local helpers calling local
-                    // helpers (b3d-stride's 79-binding `moved` did not finish in ten
-                    // minutes). Its name is bound first, as `let_rhs_ty` does, so a
-                    // self-call reads the local, not a global of the same spelling.
-                    let mut inner = scope.clone();
-                    let mut j = 0;
-                    while j < binds.len() {
-                        if !collect_let_lambda_sites(heap, name, arity, binds[j + 1], &inner, sites)
-                        {
-                            return false;
-                        }
-                        let rhs_ty = match binds[j] {
-                            Value::Sym(binder) if fn_form_items(heap, binds[j + 1]).is_some() => {
-                                expr_ty(heap, binds[j + 1], &inner.clone().bind(binder, None))
-                            }
-                            _ => expr_ty(heap, binds[j + 1], &inner),
-                        };
-                        match binds[j] {
-                            Value::Sym(b) => inner = inner.bind(b, rhs_ty),
-                            pat => {
-                                for (sym, ty) in pattern_bindings(heap, pat, rhs_ty.as_ref()) {
-                                    inner = inner.bind(sym, ty);
-                                }
-                            }
-                        }
-                        j += 2;
+                    // derived from ITS callers (`LetPass::derives_parameters`): deriving it
+                    // walked its reach, deriving each `fn` binder there in turn, so a nest
+                    // of lets was derived once per helper above it: 2^depth along a chain of
+                    // local helpers calling local helpers (b3d-stride's 79-binding `moved`
+                    // did not finish in ten minutes).
+                    struct LambdaSites<'sites> {
+                        name: Symbol,
+                        arity: usize,
+                        sites: &'sites mut Vec<Vec<Option<Ty>>>,
                     }
+                    impl LetPass for LambdaSites<'_> {
+                        fn derives_parameters(&self) -> bool {
+                            false
+                        }
+                        fn reach(&mut self, heap: &Heap, binding: &Binding, scope: &Ctx) -> bool {
+                            let (name, arity) = (self.name, self.arity);
+                            collect_let_lambda_sites(
+                                heap,
+                                name,
+                                arity,
+                                binding.rhs,
+                                scope,
+                                self.sites,
+                            )
+                        }
+                    }
+                    let mut pass = LambdaSites { name, arity, sites };
+                    let Some(mut inner) = let_scope(heap, &items, &binds, scope, &mut pass) else {
+                        return false;
+                    };
                     let body = &items[2..];
                     for (index, &it) in body.iter().enumerate() {
                         if !collect_let_lambda_sites(heap, name, arity, it, &inner, sites) {

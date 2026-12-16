@@ -955,7 +955,10 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
     // `(do … last)` → gradual(last). Empty `(do)` → nil.
     if crate::symbol_is!(head, kw::DO) {
         return match items.last() {
-            Some(&last) if items.len() > 1 => Some(gradual_of(heap, last, ctx)),
+            Some(&last) if items.len() > 1 => {
+                let scope = sequence_scope(heap, &items[1..items.len() - 1], ctx);
+                Some(gradual_of(heap, last, &scope))
+            }
             _ => Some(GradualTy::stat(NIL_TY)),
         };
     }
@@ -974,54 +977,9 @@ pub(super) fn gradual_of_compound(heap: &Heap, expr: Value, ctx: &Ctx) -> Option
         if binds.len() % 2 != 0 || items.len() < 3 {
             return None;
         }
-        let mut scope = ctx.clone();
-        let mut i = 0;
-        while i < binds.len() {
-            let rhs_ty = super::binders::let_rhs_ty(heap, &binds, i, &items, &scope);
-            match binds[i] {
-                Value::Sym(name) => {
-                    let index_bounds =
-                        crate::types::check::guards::offset_bounds(heap, binds[i + 1], &scope);
-                    scope = scope.bind(name, rhs_ty);
-                    for (collection, offset) in index_bounds {
-                        scope = scope.add_index_bound(name, collection, offset);
-                    }
-                    // `(let (v el) …)` — the pattern matcher's binder over its temp — makes
-                    // `v` and `el` one value, so a narrowing of `el` (through its path
-                    // alias) reaches `v`, as in the walk's `let_bind_scope`.
-                    if let Value::Sym(target) = binds[i + 1] {
-                        scope = scope.add_alias(name, target);
-                    }
-                    // The COUNT alias (ADR-350), so a length or index fact resting on
-                    // `(let (n (count xs)) …)` reaches the return check (which comes
-                    // through here) as well as the walk's argument checks. See
-                    // `guards::count_alias_target`.
-                    if let Some(xs) =
-                        crate::types::check::guards::count_alias_target(heap, binds[i + 1], &scope)
-                    {
-                        scope = scope.add_count_alias(name, xs);
-                    }
-                    // …and the PATH alias, for the same reason: the `match` compiler's
-                    // `(let (el (%vector-ref m 0)) (if (%eq el :ok) …))` narrows `m` to the
-                    // clause's tuple in the walk and in `expr_ty`; without it here a match
-                    // over `(or (tuple :ok int) (tuple :err string))` would return
-                    // `int | string` from the `:ok` arm to the return check — a strict false
-                    // positive on every tagged-tuple dispatch with a declared result.
-                    if let Some((base, keys)) =
-                        crate::types::check::guards::path_of(heap, binds[i + 1])
-                        && !keys.is_empty()
-                        && scope.is_lexical_local(base)
-                    {
-                        scope = scope.add_path_alias(name, base, keys);
-                    }
-                }
-                pat => {
-                    scope = bind_pattern(heap, scope, pat, binds[i + 1], rhs_ty.as_ref());
-                }
-            }
-            i += 2;
-        }
         let &last = items.last()?;
+        let scope = let_scope(heap, &items, &binds, ctx, &mut ScopeOnly)?;
+        let scope = sequence_scope(heap, &items[2..items.len() - 1], &scope);
         return Some(gradual_of(heap, last, &scope));
     }
     // `(cond t1 r1 … else rN)` → join of the result positions (odd index ≥ 2).

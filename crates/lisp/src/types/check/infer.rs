@@ -4,7 +4,7 @@ use super::ctx::{Ctx, resolve_clause_overload_ret, resolve_overload_ret};
 use super::guards::path_of;
 use super::known_ops;
 use super::sigs::{declared_heap_overload, sig_of};
-use super::walk::{bindings, is_fn_head, list_items};
+use super::walk::{ScopeOnly, bindings, is_fn_head, let_scope, list_items, sequence_scope};
 use crate::core::heap::Heap;
 use crate::core::keywords as kw;
 use crate::core::value::{self, Symbol, Tag, Value};
@@ -966,67 +966,11 @@ fn control_flow_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> Opt
         if binds.len() % 2 != 0 {
             return None;
         }
-        let mut scope = ctx.clone();
-        let mut i = 0;
-        while i < binds.len() {
-            // A `fn`-valued binder is typed from its callers — the later bindings and the
-            // body — so a call of it types as the body does over what they hand it
-            // (`walk::let_rhs_ty`; the walk binds the same arrow).
-            let rhs_ty = super::walk::let_rhs_ty(heap, &binds, i, items, &scope);
-            // A symbol takes its type and, when the RHS is an access path, the PATH ALIAS
-            // a guard on it narrows through (`Ctx::add_path_alias`, as the walk's
-            // `let_bind_scope` records it) — so the `match` compiler's `(let (el
-            // (%vector-ref m 0)) (if (%eq el :ok) …))` narrows `m`'s tuple alternatives
-            // under inference as it does under the walk, and a function's inferred RETURN
-            // reads the arm's own positions. Bound plainly, `[:ok claims c]` inferred
-            // `claims` as the union over every arm of what it matched on — `502 | map`.
-            // Only the alias, deliberately: the walk's full rule (guard aliases, a
-            // let-bound lambda's sig) re-infers per binding, and this inference runs
-            // inside every expression the walk asks about — on `std/prelude/match.blsp`,
-            // the match compiler's nest of lets, the full rule here took a 0.9 s check
-            // past two minutes.
-            match binds[i] {
-                Value::Sym(name) => {
-                    // A few symbol compares, like the count alias below.
-                    let index_bounds = super::guards::offset_bounds(heap, binds[i + 1], &scope);
-                    scope = scope.bind(name, rhs_ty);
-                    for (collection, offset) in index_bounds {
-                        scope = scope.add_index_bound(name, collection, offset);
-                    }
-                    // A symbol RHS is the same value (the walk's `let_bind_scope` rule): a
-                    // narrowing of one reaches the other. One map insert, not the
-                    // re-inferring half of the walk's rule ruled out below.
-                    if let Value::Sym(target) = binds[i + 1] {
-                        scope = scope.add_alias(name, target);
-                    }
-                    if let Some((base, keys)) = path_of(heap, binds[i + 1])
-                        && !keys.is_empty()
-                        && scope.is_lexical_local(base)
-                    {
-                        scope = scope.add_path_alias(name, base, keys);
-                    }
-                    // …and the COUNT alias (`guards::count_alias_target`, ADR-350): two
-                    // symbol compares per binding, so it is not the re-inferring half of
-                    // the walk's rule the note above rules out on cost.
-                    if let Some(xs) = super::guards::count_alias_target(heap, binds[i + 1], &scope)
-                    {
-                        scope = scope.add_count_alias(name, xs);
-                    }
-                }
-                // A destructuring binding: each positional binder takes the element type,
-                // unknown where it can't be pinned, and the path it names
-                // (`super::walk::bind_pattern`).
-                pat => {
-                    scope =
-                        super::walk::bind_pattern(heap, scope, pat, binds[i + 1], rhs_ty.as_ref());
-                }
-            }
-            i += 2;
-        }
-        let last = *items.last()?;
         if items.len() < 3 {
             return None;
         }
+        let last = *items.last()?;
+        let scope = let_scope(heap, items, &binds, ctx, &mut ScopeOnly)?;
         let scope = sequence_scope(heap, &items[2..items.len() - 1], &scope);
         return expr_ty_continued(heap, last, &scope);
     }
@@ -1558,25 +1502,6 @@ fn division_result(tys: &[Ty]) -> Option<Ty> {
             odometer[place] = 0;
         }
     }
-}
-
-/// The scope the LAST form of a body sequence is typed in, after folding every preceding
-/// form's [`diverging guard`](super::walk::diverging_guard_scope) into it.
-///
-/// Inference types a `do`/`let` body as the type of its last form and never looked at the
-/// forms before it — which is right for values (they are evaluated for effect) and wrong for
-/// SCOPE: `(when (nil? root) (error …))` proves `root` is not nil for everything after it,
-/// and that includes the body's result. Without this the walk narrowed (no warning inside
-/// the function) while the inferred RETURN still carried the `nil`, so every caller was
-/// reported instead — the same walk/inference split that let ADR-316 false-positive.
-fn sequence_scope(heap: &Heap, earlier: &[Value], ctx: &Ctx) -> Ctx {
-    let mut scope = ctx.clone();
-    for &form in earlier {
-        if let Some(next) = super::walk::diverging_guard_scope(heap, form, &scope) {
-            scope = next;
-        }
-    }
-    scope
 }
 
 /// A record shape and whether it is open — for the sinks that carry a shape forward.

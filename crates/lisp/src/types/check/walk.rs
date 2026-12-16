@@ -28,6 +28,7 @@ mod binders;
 mod calls;
 mod every_copy;
 mod impls;
+mod let_scope;
 mod shape;
 mod unbound;
 
@@ -35,6 +36,7 @@ pub(in crate::types::check) use binders::*;
 pub(in crate::types::check) use calls::*;
 pub(in crate::types::check) use every_copy::check_top_level;
 pub(in crate::types::check) use impls::*;
+pub(in crate::types::check) use let_scope::*;
 pub(in crate::types::check) use shape::*;
 pub(in crate::types::check) use unbound::*;
 
@@ -729,8 +731,9 @@ fn check_named_call(
     // A `let`-bound `fn` LITERAL carries its parameter domains as a per-name fact
     // (`sigs::let_bound_lambda_sig`) — read ahead of the arrow, which types only the
     // result; same arity either way.
-    let sig = ctx
-        .let_fn_sig(s)
+    let bound_literal = super::sigs::let_fn_sig(heap, s, ctx);
+    let sig = bound_literal
+        .clone()
         .or_else(|| local_arrow.clone())
         .or_else(|| declared.clone())
         .or_else(|| {
@@ -767,7 +770,7 @@ fn check_named_call(
     // `apply-it` had to supply a one-argument function to satisfy that parameter, so
     // calling it with two always raises. Without this the arrow described the call's
     // types (ADR-273) but not its shape, which is half a contract.
-    let arity = if let Some(sg) = ctx.let_fn_sig(s).as_ref().or(local_arrow.as_ref()) {
+    let arity = if let Some(sg) = bound_literal.as_ref().or(local_arrow.as_ref()) {
         Some(arity_of_sig(sg))
     } else if ctx.is_lexical_local(s) {
         None

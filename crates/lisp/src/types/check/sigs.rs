@@ -1829,6 +1829,18 @@ pub(super) fn let_bound_lambda_sig(
     Some(Sig::new(domains, ret))
 }
 
+/// The call-site signature of the `fn` literal `sym` is `let`-bound to, if it is bound to one
+/// ([`let_bound_lambda_sig`]), worked out the first time a call asks.
+pub(super) fn let_fn_sig(heap: &Heap, sym: Symbol, ctx: &Ctx) -> Option<Sig> {
+    let lambda = ctx.let_lambda(sym)?;
+    lambda
+        .sig
+        .get_or_init(|| {
+            let_bound_lambda_sig(heap, lambda.form, lambda.arrow.as_ref(), &lambda.scope)
+        })
+        .clone()
+}
+
 /// The arrow type of a **bare global function reference** handed as an argument to a call
 /// being specialized — `inc` in `(my-map xs inc)` — or `None` for anything else.
 ///
