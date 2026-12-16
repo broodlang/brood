@@ -311,18 +311,23 @@ impl CollectedSites {
 /// is typed in — and it ran whole on every round of every joint round: 4.2 s of the 11 s
 /// `nest check` spent over `std/`, against 0.2 s typing the sites it collected. A form's
 /// walk depends on exactly two moving things: the derived types of its OWN parameters
-/// (bound by the `fn` arm) and, through the scope, the returns and derived parameters of
+/// (bound by the `fn` arm, for each function the form defines) and, through the scope, the returns and derived parameters of
 /// the candidates its body reaches — transitively, since typing a call re-types the
 /// callee's body under the arguments (`specialize_call`). So a form is re-walked when
 /// either moved, and its last walk is handed out otherwise; the sites' captured scopes are
-/// re-based on the current facts when read (`Site::param_ty`). `BROOD_NO_DERIVE_CACHE=1`
+/// re-based on the current facts when read (`Site::param_ty`). What a form reaches is more
+/// than what its walk read: a callee's return moves and the walk asked only for its
+/// parameters, or typed no call of it at all. So a form reaching a mover is still not walked
+/// again while every fact its last walk read stands at the version it read
+/// ([`WalkedForm::reads_stand`]). `BROOD_NO_DERIVE_CACHE=1`
 /// walks everything every round, and `check_derivation_cache_is_inert` runs both over the
 /// tree and requires the same verdicts.
 pub(in crate::types::check) struct SiteCache {
-    /// Per form: the own-parameter types the last walk was under, and its result.
-    walked: Vec<Option<(Option<Vec<Option<Ty>>>, Rc<PrivateSites>)>>,
-    /// Per form: the candidate a top-level `(def name …)` binds.
-    def_of: Vec<Option<Symbol>>,
+    /// Per form: its last walk.
+    walked: Vec<Option<WalkedForm>>,
+    /// Per form: the candidates it defines, by a `(def name …)` anywhere in it — a private
+    /// function's sits in a `do` beside its `%mark-private`.
+    defines: Vec<Vec<Symbol>>,
     /// Per form: the candidates it reaches, transitively through the candidates' bodies
     /// (always including the form's own definition).
     reaches: Vec<HashSet<Symbol>>,
@@ -334,25 +339,84 @@ pub(in crate::types::check) struct SiteCache {
     pub(in crate::types::check) reuses: u32,
 }
 
+/// The candidates `form` defines: the name of every `(def name …)` in it, quoted data apart.
+fn defined_candidates(
+    heap: &Heap,
+    form: Value,
+    candidates: &HashMap<Symbol, Value>,
+) -> Vec<Symbol> {
+    let mut defined = Vec::new();
+    let mut work = vec![form];
+    while let Some(node) = work.pop() {
+        match node {
+            Value::Pair(_) => {
+                let Some(items) = list_items(heap, node) else {
+                    continue;
+                };
+                if let Some(&Value::Sym(head)) = items.first() {
+                    if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE)
+                    {
+                        continue;
+                    }
+                    if let Some(&Value::Sym(name)) = items.get(1)
+                        && crate::symbol_is!(head, kw::DEF)
+                        && candidates.contains_key(&name)
+                        && !defined.contains(&name)
+                    {
+                        defined.push(name);
+                    }
+                }
+                work.extend(items);
+            }
+            Value::Vector(id) => work.extend(heap.vector(id).iter().copied()),
+            Value::Map(id) => {
+                for (key, entry) in heap.map_entries(id) {
+                    work.push(key);
+                    work.push(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+    defined
+}
+
+/// One form's last walk: what it found and what it rested on.
+struct WalkedForm {
+    /// The derived parameters of each function the form defines, as the walk bound them.
+    own: Vec<Option<Vec<Option<Ty>>>>,
+    sites: Rc<PrivateSites>,
+    /// Every fixpoint fact the walk read, at the version it read. `None` when a question
+    /// under it was refused (a name in flight, the nesting bound): such an answer is a fact
+    /// about where it was asked, as for `KeptReturn`.
+    reads: Option<Vec<((Symbol, super::super::ctx::Fact), u64)>>,
+    /// The file's other facts and the image, as the walk found them.
+    shared: u64,
+    epoch: u64,
+}
+
+impl WalkedForm {
+    /// Would the walk read today what it read then?
+    fn reads_stand(&self, heap: &Heap, ctx: &Ctx) -> bool {
+        self.shared == ctx.shared_fact_version()
+            && self.epoch == heap.global_epoch()
+            && self.reads.as_ref().is_some_and(|reads| {
+                reads
+                    .iter()
+                    .all(|&(read, version)| ctx.fact_version(read) == version)
+            })
+    }
+}
+
 impl SiteCache {
     pub(in crate::types::check) fn new(
         heap: &Heap,
         forms: &[Value],
         candidates: &HashMap<Symbol, Value>,
     ) -> SiteCache {
-        let def_of: Vec<Option<Symbol>> = forms
+        let defines: Vec<Vec<Symbol>> = forms
             .iter()
-            .map(|&form| {
-                let items = list_items(heap, form)?;
-                match (items.first(), items.get(1)) {
-                    (Some(&Value::Sym(head)), Some(&Value::Sym(name)))
-                        if crate::symbol_is!(head, kw::DEF) && candidates.contains_key(&name) =>
-                    {
-                        Some(name)
-                    }
-                    _ => None,
-                }
-            })
+            .map(|&form| defined_candidates(heap, form, candidates))
             .collect();
         // The candidates each form names, by spelling — every symbol in it, quoted or not.
         let refs: Vec<HashSet<Symbol>> = forms
@@ -385,17 +449,17 @@ impl SiteCache {
                 out
             })
             .collect();
-        let refs_of: HashMap<Symbol, &HashSet<Symbol>> = def_of
+        let refs_of: HashMap<Symbol, &HashSet<Symbol>> = defines
             .iter()
             .zip(&refs)
-            .filter_map(|(name, set)| name.map(|n| (n, set)))
+            .flat_map(|(names, set)| names.iter().map(move |&name| (name, set)))
             .collect();
         let reaches: Vec<HashSet<Symbol>> = refs
             .iter()
-            .zip(&def_of)
+            .zip(&defines)
             .map(|(direct, own)| {
                 let mut closure: HashSet<Symbol> = direct.clone();
-                closure.extend(*own);
+                closure.extend(own);
                 let mut work: Vec<Symbol> = closure.iter().copied().collect();
                 while let Some(name) = work.pop() {
                     if let Some(more) = refs_of.get(&name) {
@@ -410,8 +474,8 @@ impl SiteCache {
             })
             .collect();
         SiteCache {
-            walked: vec![None; forms.len()],
-            def_of,
+            walked: forms.iter().map(|_| None).collect(),
+            defines,
             reaches,
             opaque: false,
             disabled: std::env::var_os("BROOD_NO_DERIVE_CACHE").is_some(),
@@ -426,7 +490,8 @@ impl SiteCache {
 /// candidate's own body bound to its CURRENT derived types, a public function's unknown.
 /// `None` when the file holds an unexpanded macro call, which could construct a call the
 /// walk cannot see. `moved` names the candidates whose returns or derived parameters
-/// changed since the cache's last walk — `None` when unknown, which walks every form.
+/// changed since the cache's last walk — `None` when unknown, which asks each form's last walk
+/// whether what it read still stands.
 fn collect_private_sites(
     heap: &Heap,
     forms: &[Value],
@@ -442,30 +507,43 @@ fn collect_private_sites(
     }
     let mut parts: Vec<Rc<PrivateSites>> = Vec::with_capacity(forms.len());
     for (index, &form) in forms.iter().enumerate() {
-        let own: Option<Vec<Option<Ty>>> =
-            cache.def_of[index].and_then(|n| derived.get(&n).cloned());
-        let reusable = !cache.disabled
-            && moved.is_some_and(|moved| moved.is_disjoint(&cache.reaches[index]))
-            && cache.walked[index]
-                .as_ref()
-                .is_some_and(|(walked_under, _)| *walked_under == own);
-        if reusable {
+        let own: Vec<Option<Vec<Option<Ty>>>> = cache.defines[index]
+            .iter()
+            .map(|name| derived.get(name).cloned())
+            .collect();
+        let kept = cache.walked[index].as_ref().filter(|walked| {
+            !cache.disabled
+                && walked.own == own
+                && (moved.is_some_and(|moved| moved.is_disjoint(&cache.reaches[index]))
+                    || walked.reads_stand(heap, ctx))
+        });
+        if let Some(walked) = kept {
+            parts.push(walked.sites.clone());
             cache.reuses += 1;
-            parts.push(
-                cache.walked[index]
-                    .as_ref()
-                    .map(|(_, part)| part.clone())
-                    .expect("checked"),
-            );
             continue;
         }
-        let Some(part) = collect_form_sites(heap, form, targets, candidates, derived, ctx) else {
+        let refusals_before = refusals();
+        let (walk, reads) = super::super::ctx::with_fact_reads(|| {
+            collect_form_sites(heap, form, targets, candidates, derived, ctx)
+        });
+        let Some(part) = walk else {
             cache.opaque = true;
             return None;
         };
         let part = Rc::new(part);
         cache.walks += 1;
-        cache.walked[index] = Some((own, part.clone()));
+        cache.walked[index] = Some(WalkedForm {
+            own,
+            sites: part.clone(),
+            reads: (refusals() == refusals_before).then(|| {
+                reads
+                    .into_iter()
+                    .map(|read| (read, ctx.fact_version(read)))
+                    .collect()
+            }),
+            shared: ctx.shared_fact_version(),
+            epoch: heap.global_epoch(),
+        });
         parts.push(part);
     }
     Some(CollectedSites { parts })
@@ -1007,6 +1085,7 @@ pub(in crate::types::check) fn derive_count_aliases(
     candidates: &HashMap<Symbol, Value>,
     live: &HashMap<Symbol, usize>,
     ctx: &mut Ctx,
+    cache: &mut SiteCache,
 ) {
     let targets: HashSet<Symbol> = candidates.keys().copied().collect();
     let all_pairs = |arity: usize| -> Vec<(usize, usize)> {
@@ -1016,16 +1095,16 @@ pub(in crate::types::check) fn derive_count_aliases(
     };
     let is_self_site = |site: &Site, name: Symbol| matches!(site, Site::Call(_, _, Some(within)) if *within == name);
     let mut relations: HashMap<Symbol, Vec<(usize, usize)>> = HashMap::new();
-    // Every walk here is whole: the relations set on `ctx` between walks are what the
-    // walk's scopes are built from, and the cache does not track them.
-    let mut cache = SiteCache::new(heap, forms, candidates);
+    // The relations set on `ctx` between walks are what the walk's scopes are built from:
+    // facts like the rest (`Fact::DerivedCounts`), so a form whose walk read none that moved
+    // keeps it.
     let none: HashMap<Symbol, Vec<Option<Ty>>> = HashMap::new();
     for _ in 0..MAX_DERIVE_ROUNDS {
         // The external sites, under the previous round's relations.
         ctx.set_derived_count_aliases(relations.clone());
-        let Some(collected) = collect_private_sites(
-            heap, forms, &targets, candidates, &none, ctx, &mut cache, None,
-        ) else {
+        let Some(collected) =
+            collect_private_sites(heap, forms, &targets, candidates, &none, ctx, cache, None)
+        else {
             relations.clear();
             break;
         };
@@ -1053,9 +1132,9 @@ pub(in crate::types::check) fn derive_count_aliases(
         }
         // The self-sites, under the candidates assumed as well.
         ctx.set_derived_count_aliases(candidates_now.clone());
-        let Some(collected) = collect_private_sites(
-            heap, forms, &targets, candidates, &none, ctx, &mut cache, None,
-        ) else {
+        let Some(collected) =
+            collect_private_sites(heap, forms, &targets, candidates, &none, ctx, cache, None)
+        else {
             relations.clear();
             break;
         };
@@ -1099,9 +1178,9 @@ pub(in crate::types::check) fn live_private_functions(
     forms: &[Value],
     candidates: &HashMap<Symbol, Value>,
     ctx: &Ctx,
+    cache: &mut SiteCache,
 ) -> Option<HashMap<Symbol, usize>> {
     let targets: HashSet<Symbol> = candidates.keys().copied().collect();
-    let mut cache = SiteCache::new(heap, forms, candidates);
     let first = collect_private_sites(
         heap,
         forms,
@@ -1109,7 +1188,7 @@ pub(in crate::types::check) fn live_private_functions(
         candidates,
         &HashMap::new(),
         ctx,
-        &mut cache,
+        cache,
         None,
     )?;
     // A self-call is not a site that seeds anything: the least fixpoint starts every

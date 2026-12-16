@@ -828,8 +828,9 @@ Moved here from the retired handoff page (2026-12-15):
 
 - [ ] **The checker's speed** — the plan and every measurement are in
       [`docs/checker-speed-plan.md`](docs/checker-speed-plan.md): image answers kept for the run
-      (ADR-938) is done, typing each form once is begun (ADR-940, 941); next is deriving callers'
-      parameter types, 48% of b3d's check. Memos are refuted (ADR-937).
+      (ADR-938) is done, typing each form once is begun (ADR-940, 941), and a form's call sites are
+      found again only when a fact read moved (ADR-976: b3d −13%, bedit −17%); next is the merge of
+      the walk and the inferencer. Memos are refuted (ADR-937).
 - [ ] **Native ↔ VM crossings** — a forwarder the `call-mediated-boxed` gate refuses, between
       native neighbours, pays a nested VM driver per crossing (3 549 instructions an iteration
       where the admitted one is 587, 2026-12-14). Lifting the gate won no benchmark row. The

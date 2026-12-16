@@ -525,13 +525,17 @@ pub(super) fn derive_caller_params(
         .keys()
         .map(|&name| (name, ctx.inferred_fn_sig(name)))
         .collect();
+    // The site walks, memoised per form across everything below that asks for them: which
+    // functions are live, the count relations, and every round of the derivation.
+    let mut site_cache = sigs::SiteCache::new(heap, expanded, &candidates);
     // Only a LIVE function's return starts at ⊥. An escaped or site-less one is never
     // derived, and its in-file callers read its return while the others iterate: a ⊥ there
     // would make THEIR derived parameters under-approximate.
-    let live = sigs::live_private_functions(heap, expanded, &candidates, ctx).unwrap_or_default();
+    let live = sigs::live_private_functions(heap, expanded, &candidates, ctx, &mut site_cache)
+        .unwrap_or_default();
     // The count relations between a live function's parameters that its sites establish
     // (ADR-350) — syntactic, so settled once here, for every round and for the walk.
-    sigs::derive_count_aliases(heap, expanded, &candidates, &live, ctx);
+    sigs::derive_count_aliases(heap, expanded, &candidates, &live, ctx, &mut site_cache);
     for (&name, sig) in &original {
         if let (Some(sig), true) = (sig, live.contains_key(&name)) {
             let mut floor = sig.clone();
@@ -559,9 +563,8 @@ pub(super) fn derive_caller_params(
     let mut older_returns: HashMap<Symbol, Ty> = HashMap::new();
     // Every value each return has held, to tell a cycle from a move (see the loop).
     let mut returns_held: HashMap<Symbol, Vec<Ty>> = HashMap::new();
-    // The site walks, memoised per form across every round, with the names whose return or
-    // derived parameters moved since the last derivation — `None` walks everything.
-    let mut site_cache = sigs::SiteCache::new(heap, expanded, &candidates);
+    // The names whose return or derived parameters moved since the last derivation — `None`
+    // before the first, when only what each form's walk read can say.
     let mut moved: Option<HashSet<Symbol>> = None;
     let mut derivation_declined = false;
     for round in 0..MAX_JOINT_ROUNDS {
