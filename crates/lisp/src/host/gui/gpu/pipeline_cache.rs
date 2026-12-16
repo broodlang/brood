@@ -16,27 +16,39 @@
 //! own header (format, backend, adapter, driver) and falls back to an empty cache on a mismatch, but
 //! does not yet hash the data, which goes to the driver as it is; so a file whose hash does not hold
 //! (cut short, overwritten, another program's) is never handed over, and the cache starts empty. It
-//! is written whole beside itself and renamed in, so a reader never sees half of one. Over
-//! `MOST_BYTES` it starts afresh: the driver's data keeps every build's pipelines.
+//! is written whole beside itself and renamed in, so a reader never sees half of one. The driver's
+//! data keeps every build's pipelines, so once it would pass `MOST_BYTES` the file is removed and
+//! the next run starts afresh.
+//!
+//! WHEN IT IS WRITTEN: only when the cache holds something the file does not. Asking for a pipeline
+//! says nothing of that, since one the file already had is found, not compiled; so the data's hash
+//! is compared with the file's (`worth_writing`). Written whenever a pipeline was asked for, a file
+//! of 285 MB was written again two or three times by every run that drew one still (2026-12-16).
+//! What is new is written at the frame that compiled it, not held back: a short run ends without
+//! its device closing, and what it compiled (up to a minute's work) would be compiled again.
 //!
 //! Only Vulkan honours a pipeline cache (`pipeline_cache_key` is `None` elsewhere): on other
 //! backends, or an adapter without the feature, pipelines are made with no cache, as before.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const MAGIC: &[u8; 8] = b"BRDPIPE1";
 /// The frame round the data: magic, length (u64, little-endian), BLAKE3 hash.
 const FRAME: usize = 8 + 8 + 32;
-/// A cache file larger than this starts afresh (bytes).
-const MOST_BYTES: usize = 512 * 1024 * 1024;
+/// A cache file larger than this starts afresh (bytes). The whole file is written at each change,
+/// and one build's pipelines are a few MB of it (womanblend's face still, 7 MB).
+const MOST_BYTES: usize = 128 * 1024 * 1024;
 
 struct Kept {
     cache: wgpu::PipelineCache,
     path: PathBuf,
-    /// a pipeline was made with the cache since it was last written
-    dirty: bool,
+    /// a pipeline was asked of the cache since it was last compared with its file
+    asked: bool,
+    /// the hash of the data the file held when it was last read or written here (`None`: no file
+    /// to trust)
+    in_file: Option<blake3::Hash>,
 }
 
 /// Each device's cache, by the device's `identity`.
@@ -156,6 +168,7 @@ pub(super) fn open(adapter: &wgpu::Adapter, device: &wgpu::Device) {
             fallback: true,
         })
     };
+    let in_file = data.map(blake3::hash);
     CACHES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -165,64 +178,100 @@ pub(super) fn open(adapter: &wgpu::Adapter, device: &wgpu::Device) {
             Kept {
                 cache,
                 path,
-                dirty: false,
+                asked: false,
+                in_file,
             },
         );
 }
 
 /// The cache to make a pipeline on `device` with (`None`: make it without), marking the cache
-/// as having something new to write.
+/// as one that may have something new to write.
 pub(super) fn of(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
     let mut caches = CACHES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let kept = caches.as_mut()?.get_mut(&identity(device)?)?;
-    kept.dirty = true;
+    kept.asked = true;
     Some(kept.cache.clone())
 }
 
-/// Write `device`'s cache to its file if a pipeline was made with it since it was last written:
-/// called after a frame is submitted, so a run's first frames, where its pipelines are made, are
-/// kept even if it is killed later. A failure to write is said once and costs nothing else.
+/// Write `device`'s cache to its file if it holds something the file does not: called after a frame
+/// is submitted, so a run's first frames, where its pipelines are made, are kept even if it is
+/// killed later. A failure to write is said once and costs nothing else.
 pub(super) fn save(device: &wgpu::Device) {
-    let (cache, path) = {
+    let Some(identity) = identity(device) else {
+        return;
+    };
+    let (cache, path, in_file) = {
         let mut caches = CACHES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(kept) = identity(device)
-            .and_then(|identity| caches.as_mut().and_then(|caches| caches.get_mut(&identity)))
-        else {
+        let Some(kept) = caches.as_mut().and_then(|caches| caches.get_mut(&identity)) else {
             return;
         };
-        if !kept.dirty {
+        if !kept.asked {
             return;
         }
-        kept.dirty = false;
-        (kept.cache.clone(), kept.path.clone())
+        kept.asked = false;
+        (kept.cache.clone(), kept.path.clone(), kept.in_file)
     };
     let Some(data) = cache.get_data() else {
         return;
     };
-    if data.len() > MOST_BYTES {
-        return;
-    }
-    let written = (|| -> std::io::Result<()> {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
+    let hash = blake3::hash(&data);
+    let outcome = if in_file == Some(hash) {
+        "nothing new to write"
+    } else {
+        match write(&path, &data) {
+            Ok(outcome) => {
+                if let Some(kept) = CACHES
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_mut()
+                    .and_then(|caches| caches.get_mut(&identity))
+                {
+                    kept.in_file = Some(hash);
+                }
+                outcome
+            }
+            Err(error) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    eprintln!(
+                        "brood gui: pipeline cache {} not written: {error}",
+                        path.display()
+                    )
+                });
+                return;
+            }
         }
-        let beside = path.with_extension(format!("bin.{}.writing", std::process::id()));
-        std::fs::write(&beside, framed(&data))?;
-        std::fs::rename(&beside, &path)
-    })();
-    if let Err(error) = written {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| {
-            eprintln!(
-                "brood gui: pipeline cache {} not written: {error}",
-                path.display()
-            )
-        });
+    };
+    if std::env::var_os("BROOD_GUI_TRACE").is_some() {
+        eprintln!("brood gui: pipeline cache {} bytes, {outcome}", data.len());
     }
+}
+
+/// Put `data` in the file at `path`, or, past the bound, remove the file there, so the next run
+/// starts afresh: left as it was, every later run would compile again what did not fit. What was
+/// done, in words.
+fn write(path: &Path, data: &[u8]) -> std::io::Result<&'static str> {
+    if data.len() > MOST_BYTES {
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok("past its bound, its file removed"),
+        };
+    }
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let beside = path.with_extension(format!("bin.{}.writing", std::process::id()));
+    std::fs::write(&beside, framed(data))
+        .and_then(|()| std::fs::rename(&beside, path))
+        .inspect_err(|_| {
+            // (part of a file, on a full disk, only keeps it full)
+            let _ = std::fs::remove_file(&beside);
+        })?;
+    Ok("written")
 }
 
 /// Forget `device`'s cache (the device is going away).
@@ -247,6 +296,25 @@ mod tests {
     fn a_framed_cache_reads_back_its_data() {
         let data = b"pipeline bytes".to_vec();
         assert_eq!(unframed(&framed(&data)), Ok(&data[..]));
+    }
+
+    #[test]
+    fn a_cache_past_its_bound_leaves_no_file_behind() {
+        let folder =
+            std::env::temp_dir().join(format!("brood-pipeline-cache-{}", std::process::id()));
+        let path = folder.join("adapter.bin");
+        assert_eq!(write(&path, b"pipeline bytes").unwrap(), "written");
+        let kept = std::fs::read(&path).unwrap();
+        assert_eq!(unframed(&kept), Ok(&b"pipeline bytes"[..]));
+        let grown = vec![0; MOST_BYTES + 1];
+        for _ in 0..2 {
+            assert_eq!(
+                write(&path, &grown).unwrap(),
+                "past its bound, its file removed"
+            );
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
