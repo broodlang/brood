@@ -47,9 +47,23 @@ pub(super) fn pick_present_mode(
         .unwrap_or(Fifo)
 }
 
+/// The process's one GPU instance, made at the first window and kept until the process ends.
+///
+/// Every window, headless target and GPU test made its own, and dropped it with itself. The Vulkan
+/// loader keeps the instances it has made in a list, which it walks without a lock to find a
+/// handle's driver (to name an object, as wgpu does in a debug build at every new device), so one
+/// thread opening a window while another opened or closed one crashed inside `libvulkan` (SIGSEGV:
+/// the GPU tests run in parallel, at another test each time). One instance is never taken out of
+/// that list, and wgpu's own is made to be shared between threads.
+fn instance() -> &'static wgpu::Instance {
+    static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+    INSTANCE
+        .get_or_init(|| wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()))
+}
+
 impl GpuWindow {
     pub fn new(window: Rc<Window>, vsync: Option<bool>) -> Result<GpuWindow, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = instance();
         let raw_display_handle = window
             .display_handle()
             .map_err(|e| format!("display handle: {e}"))?
@@ -136,7 +150,7 @@ impl GpuWindow {
     /// software one refused as a window refuses it (`refuse_software`), and its name is
     /// printed once, so a run can show which GPU drew its frames.
     pub(crate) fn headless(w: u32, h: u32) -> Result<GpuWindow, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
@@ -529,7 +543,7 @@ impl GpuWindow {
 /// out, as `GpuWindow::new` leaves them out. Empty on a machine without a GPU (CI).
 #[cfg(test)]
 pub(crate) fn hardware_adapters() -> Vec<wgpu::Adapter> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = instance();
     pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
         .into_iter()
         .filter(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu)

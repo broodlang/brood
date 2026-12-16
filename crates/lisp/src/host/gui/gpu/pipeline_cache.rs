@@ -44,9 +44,10 @@ static CACHES: Mutex<Option<HashMap<usize, Kept>>> = Mutex::new(None);
 
 /// What tells one device from every other in the process: the address of its Vulkan device
 /// (`None` off Vulkan, where there is no pipeline cache). Not `wgpu::Device` itself, whose
-/// equality is its id within its own instance alone: each window (and each GPU test) makes an
-/// instance of its own, whose first devices share an id, so a device was handed another's
-/// cache and wgpu panicked on an id it does not hold. An entry's cache holds its device alive,
+/// equality is its id within its own instance alone: while each window (and each GPU test) made an
+/// instance of its own, their first devices shared an id, so a device was handed another's
+/// cache and wgpu panicked on an id it does not hold (one instance now, `setup::instance`, but an
+/// id is still used again once its device is gone). An entry's cache holds its device alive,
 /// so no other device can take that address while the entry stands.
 fn identity(device: &wgpu::Device) -> Option<usize> {
     // SAFETY: only the Vulkan device's address is read; nothing is called on it, and the guard
