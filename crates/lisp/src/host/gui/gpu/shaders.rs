@@ -1845,6 +1845,13 @@ const BODY_CONE_WIDEST: f32 = 0.2;
 const BODY_TAP_BLOCK: f32 = 4.0;
 // the light left (a share) under which the cone is not marched on
 const BODY_CONE_DARK: f32 = 0.004;
+// what hair near skin (a ray's steps ending within `SKIN_HAIR_CLOSE` metres) takes from it, over the
+// opacity maps' grey loss of as many hairs: path traced, some 0.72 of the light that meets a hair
+// over her temple and cheek never reaches the skin under it, where a red hair's own loss along the
+// light's way is 0.39. Hair further off at its own loss: its scattered light reaches the skin from all
+// the locks about the light's way (1.6 there too left her neck 4 L* dark)
+const SKIN_HAIR_NEAR: f32 = 1.6;
+const SKIN_HAIR_CLOSE: f32 = 0.05;
 // and what hair takes of the sky over skin, over what it absorbs (ADR-958's): some of what it
 // scatters goes back out to the sky (the same traces, under her sky alone)
 const SKIN_HAIR_SKY: f32 = 1.5;
@@ -2071,7 +2078,8 @@ fn boxed_shadow(light: Light, slot: u32, view_index: u32, world: vec3<f32>, foun
             let body = clamp((body_level_at(found.box, at, level).a - own) / max(1.0 - own, 1e-3), 0.0, 0.999);
             through = through * pow(1.0 - body, long / block);
             if (haired) {
-                through = through * hair_step_through(view, view_index, perspective, gap, world, way, near, middle, far);
+                let hair = hair_step_through(view, view_index, perspective, gap, world, way, near, middle, far);
+                through = through * pow(max(hair, 1e-6), select(1.0, SKIN_HAIR_NEAR, far < SKIN_HAIR_CLOSE));
             }
             if (through < BODY_CONE_DARK) {
                 break;
