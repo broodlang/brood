@@ -1163,7 +1163,7 @@ pub(crate) fn hof_apply_native(
     };
     let env = exit.env;
     Some(
-        match finish_nested(heap, exit.outcome, ret, &frame, false, |_| {
+        match finish_nested(heap, exit.outcome, ret, &frame, None, |_| {
             Some((ArmHandle::new(arm.clone()), env, true))
         }) {
             Nested::Done(v) => Ok(v),
