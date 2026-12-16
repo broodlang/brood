@@ -113,6 +113,7 @@ pub(crate) fn jit_run_fast_link(
             native_depth,
             callee_env: exit.env,
             code: code as *const u8,
+            linked: std::ptr::null(),
             unwind,
         },
         out,
@@ -161,7 +162,8 @@ pub(crate) fn jit_latch_dirty_blocked(
 /// already run the ceremony restores, so this is [`fast_link_cold_outcome`] with the caller
 /// context read back off the heap. The callee env is `GLOBAL` by the inline path's own
 /// guard, and the code pointer does not ride out of the IR, so the callee is resolved
-/// through the IC and then its name.
+/// through the IC and then its name. The deopt feedback alone is told the code the site's
+/// link names (`FastLinkSite::linked`).
 #[cfg(feature = "jit")]
 #[allow(clippy::too_many_arguments)]
 #[cold]
@@ -179,6 +181,7 @@ pub(crate) fn jit_xcall_cold_outcome(
     unwind: bool,
 ) -> i64 {
     let native_depth = heap.jit_native_depth;
+    let linked = heap.vm_fast_link_code(site);
     match fast_link_cold_outcome(
         heap,
         outcome,
@@ -192,6 +195,7 @@ pub(crate) fn jit_xcall_cold_outcome(
             native_depth,
             callee_env: EnvId::GLOBAL,
             code: std::ptr::null(),
+            linked,
             unwind,
         },
         out,
@@ -215,6 +219,10 @@ pub(crate) struct FastLinkSite {
     callee_env: EnvId,
     /// The code that ran, or null when the inline path did not carry it out.
     code: *const u8,
+    /// The code the site's link names now, for the deopt feedback alone: what ran, unless the
+    /// call itself dropped the link (null) or made it again. Never for resolving the callee: a
+    /// link made again names code that did not run, whose arm does not match this frame.
+    linked: *const u8,
     unwind: bool,
 }
 
@@ -268,7 +276,12 @@ fn fast_link_cold_outcome(
                 }
             })
     };
-    match finish_nested(heap, outcome, Value::Nil, &frame, true, resolve) {
+    let ran = if call.code.is_null() {
+        call.linked
+    } else {
+        call.code
+    };
+    match finish_nested(heap, outcome, Value::Nil, &frame, Some(ran), resolve) {
         Nested::Done(v) => {
             // SAFETY: `out` is the caller's slot, valid for the whole call, written once —
             // after all of the re-entry's allocation, which keeps the un-rooted slot safe.

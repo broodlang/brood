@@ -5,6 +5,35 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-426 — a function several processes call was latched onto the VM by deopts of code it no longer ran ✅ fixed 2026-12-16
+
+**Symptom.** In a program of many processes that share hot float code, some functions went to the VM
+for good: `dev/jit-state` says `:bailed`, `deopt-thrash-latched:slot-int-guard(tag=4)`, another
+handful each run. womanblend with four women on the treadmill lost some ten a run (`b3d-hips/hips-placed`,
+`womanblend-face/wanted`, `womanblend-rest/carriage`); with one woman, none of that reason.
+
+**Cause.** An arm that reads floats through `nth` is lowered on the integer path and re-lowered in
+float context after four integer-guard deopts. The reset drops the fast links of the process that
+made it; a peer's own links still enter the old code, whose guard the peer's floats fail at every
+call. Those deopts were counted on the arm, which by then ran other code: four re-lowered it again
+(arithmetic by tag, for nothing), sixteen in a row latched it.
+
+**Why it survived.** One process cannot show it, and a peer that calls often enough between the resets
+has its successes clear the count. It needs a peer that linked the old code and then meets floats.
+
+**Fix.** A native exit carries the code that ran (`NativeExit::code`); the inline path, which has no
+pointer to carry, reads it off the site's link (`FastLinkSite::linked`, for the feedback alone).
+`deopt_feedback_for` counts a deopt only when that code is the arm's now; otherwise it is told
+(`:deopts-total`, the monitor) and this process's links to the old code are dropped.
+
+**Measured.** Four women, whklat: functions latched for an integer guard meeting a float, 6 in a run
+before, 0, 1 and 2 in three runs after (what latches those is not found). No difference in time that can
+be told from the noise (four rounds in turn, walking 27.9 to 29.7 ms a tick before, 27.8 to 30.0
+after): the functions lost were not the hot ones.
+
+**Guard.** `tests/jit_peer_stale_deopt_test.blsp` (three peers with old links; red 6 of 6 before) and
+`deopts_of_replaced_code_do_not_latch_the_code_that_replaced_it`.
+
 ## KI-425 — `nest check` after an edit kept verdicts the edit had made wrong, and failed on a cycle that is not there ✅ fixed 2026-12-16
 
 **Symptom.** Each of these, after the first `nest check` of a project, answered what was true before
