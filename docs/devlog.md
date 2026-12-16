@@ -5061,3 +5061,8 @@ every such point from one half of the work to the other. The gather fills both h
 passes write squeezed points only. A bent tube of 72 000 points is posed bit for bit as before; the
 contact pass on an integrated Intel card, ten alternating rounds: 6.77 ms to 6.30 straight, 7.18 to
 6.95 bent.
+
+**The pre-push hook asks the pinned bedit and b3d about a rename.** ADR-975's three names were
+pushed before bedit took them, and the downstream job was red for two pushes.
+`scripts/downstream-renames.sh` looks for each name a push adds to the rename ledger in the commits
+`ci.yml` pins, in under a second; on that push it names the three calls.

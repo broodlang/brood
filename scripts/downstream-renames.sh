@@ -1,0 +1,51 @@
+#!/bin/sh
+# A renamed public name must not still be called by the bedit or b3d that CI runs.
+#
+# CI's downstream jobs run bedit and b3d at the commits `.github/workflows/ci.yml` pins
+# (`BEDIT_REF`, `B3D_REF`). A rename pushed before the pin moves to a commit that takes it
+# reddens `main` twenty minutes later (ADR-975, 2026-12-16: three names, two red runs). This
+# asks the same question of the sibling checkouts in under a second: every OLD name this push
+# adds to the rename ledger (`crates/lisp/src/renames.rs`), looked for in the pinned commits.
+#
+#   scripts/downstream-renames.sh [BASE]     BASE: what the push is against (default: upstream)
+#
+# A name counts where code could hold it: called, quoted or passed, not in a `;` comment or in
+# a docstring's backticks. A name without a module (`run!`) is counted only where it is called,
+# since a local may share it. No sibling checkout, or one without the pinned commit, is a note:
+# CI still asks. Exit 1 names each place left.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+base=${1:-$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo origin/main)}
+ledger=crates/lisp/src/renames.rs
+siblings=${DOWNSTREAM_DIR:-..}
+
+# An entry is `("old", "new", "ADR-n")`, over one line or several: the first string after an ADR.
+renamed=$(git diff "$base" -- "$ledger" | grep -E '^\+[^+]' | grep -vE '^\+[[:space:]]*//' \
+    | grep -oE '"[^"]*"' | tr -d '"' | awk '/^ADR-[0-9]+$/ { first = 1; next } first != 0 { print; first = 0 } BEGIN { first = 1 }')
+[ -n "$renamed" ] || exit 0
+
+left=0
+for pinned in bedit:BEDIT_REF b3d:B3D_REF; do
+    repo=${pinned%%:*}; variable=${pinned#*:}
+    commit=$(sed -nE "s/^  $variable: *([0-9a-f]+).*/\1/p" .github/workflows/ci.yml | head -1)
+    if ! git -C "$siblings/$repo" cat-file -e "$commit^{commit}" 2>/dev/null; then
+        echo "downstream-renames: no $repo at $variable ($commit) in $siblings/$repo, not asked (git fetch there)" >&2
+        continue
+    fi
+    for old in $renamed; do
+        literal=$(printf '%s' "$old" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+        case "$old" in
+            */*) before="(^|[[:space:]('\[{,@])" ;;
+            *) before='\(' ;;
+        esac
+        places=$(git -C "$siblings/$repo" grep -nE "$before$literal(\$|[])}[:space:]])" "$commit" -- '*.blsp' \
+            | sed "s|^$commit:|$repo/|" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*;')
+        [ -n "$places" ] || continue
+        left=1
+        printf '%s\n' "$places" | head -5 | sed "s|^|  $old: |" >&2
+    done
+done
+[ "$left" -eq 0 ] && exit 0
+echo "downstream-renames: the pinned downstream commits still call renamed names (above). In that repo:
+  nest check --fix-renames, commit, push; then move its pin in ci.yml (bedit: make smoke-bedit ARGS=--bump)" >&2
+exit 1
