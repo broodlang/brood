@@ -54,7 +54,7 @@ framing for pushing events over `http`'s streaming seam.
     (exit conn :kill)            ; disconnect
 
 `connect` spawns a reader **process** that opens the stream and delivers each
-event to `subscriber`'s mailbox as `[:sse {:event :data :id}]` (`[:sse-open status]`
+event to `subscriber`'s mailbox as `[:sse {:event :data :id}]` (`[:sse-open status headers]`
 once a 2xx head arrives, then exactly one `[:sse-closed reason]` when the link ends —
 `reason` is `{:status :headers :body}` when the server refused with a non-2xx status);
 it returns that process's pid (kill it to disconnect; it also stops by itself when the
@@ -254,7 +254,7 @@ close, `Content-Length`, the cap or the timeout, then report it with `refused`."
 
 (defn- read-head (sock subscriber watch buf)
   "Read until the HTTP response head's blank line. A 2xx status sends `[:sse-open
-status]` and hands the leftover text to `stream`; any other status reads the body
+status headers]` and hands the leftover text to `stream`; any other status reads the body
 for the refusal."
   (receive
     ([:tcp ^sock d]
@@ -267,7 +267,7 @@ for the refusal."
             (let ([head-text rest] split head (parse-head head-text))
               (if (success? (get head :status))
                 (let ([events state] (feed ["" ""] rest))
-                  (send subscriber [:sse-open (get head :status)])
+                  (send subscriber [:sse-open (get head :status) (get head :headers)])
                   (doseq (ev events) (send subscriber [:sse ev]))
                   (stream sock subscriber watch state))
                 (read-refusal sock subscriber watch head (list rest) (count (string/->bytes rest))))))))
@@ -304,7 +304,8 @@ no-cache`, Host / User-Agent / Connection, any of them overridable), a body (str
 replacing the system's trust store (a private CA, a `tls/self-signed` dev server).
 
 The subscriber receives, in order:
-- `[:sse-open status]` once a 2xx response head arrives;
+- `[:sse-open status headers]` once a 2xx response head arrives (`headers`: name, in lower
+  case, → value: a request id, the rate limits left);
 - `[:sse {:event :data :id}]` per event (`:event` defaults to `\"message\"`, `:data` is
   the raw payload, multi-line data joined by `\\n`);
 - exactly one `[:sse-closed reason]` at the end: `:closed` (the server closed the
@@ -317,7 +318,7 @@ its pid; `(exit pid :kill)` disconnects, and the reader also closes the stream b
 when `subscriber` exits. A bad URL or a CR/LF in the method, target or a header raises
 here, in the caller. Sent as HTTP/1.0 (see the module notes).
 
-    (sse/connect \"https://example.com/events\" (self))   ;~> the reader's pid; [:sse-open 200], [:sse {…}]… follow"
+    (sse/connect \"https://example.com/events\" (self))   ;~> the reader's pid; [:sse-open 200 {…}], [:sse {…}]… follow"
   (let (u (http/parse-url url)
         body (bytes/append (or (get opts :body) ""))
         headers (http/request-headers u
