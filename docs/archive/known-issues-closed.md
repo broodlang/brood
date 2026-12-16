@@ -21,6 +21,35 @@ Found while giving the walk and the inferencer one `let` rule. Each of these was
 Fixed by one rule for all seven passes, `walk::let_scope` (ADR-984). Guard:
 `check/tests/one_let_rule.rs`.
 
+## KI-426 — a function several processes call was latched onto the VM by deopts of code it no longer ran ✅ fixed 2026-12-16
+
+**Symptom.** In a program of many processes that share hot float code, some functions went to the VM
+for good: `dev/jit-state` says `:bailed`, `deopt-thrash-latched:slot-int-guard(tag=4)`, another
+handful each run. womanblend with four women on the treadmill lost some ten a run (`b3d-hips/hips-placed`,
+`womanblend-face/wanted`, `womanblend-rest/carriage`); with one woman, none of that reason.
+
+**Cause.** An arm that reads floats through `nth` is lowered on the integer path and re-lowered in
+float context after four integer-guard deopts. The reset drops the fast links of the process that
+made it; a peer's own links still enter the old code, whose guard the peer's floats fail at every
+call. Those deopts were counted on the arm, which by then ran other code: four re-lowered it again
+(arithmetic by tag, for nothing), sixteen in a row latched it.
+
+**Why it survived.** One process cannot show it, and a peer that calls often enough between the resets
+has its successes clear the count. It needs a peer that linked the old code and then meets floats.
+
+**Fix.** A native exit carries the code that ran (`NativeExit::code`); the inline path, which has no
+pointer to carry, reads it off the site's link (`FastLinkSite::linked`, for the feedback alone).
+`deopt_feedback_for` counts a deopt only when that code is the arm's now; otherwise it is told
+(`:deopts-total`, the monitor) and this process's links to the old code are dropped.
+
+**Measured.** Four women, whklat: functions latched for an integer guard meeting a float, 6 in a run
+before, 0, 1 and 2 in three runs after (what latches those is not found). No difference in time that can
+be told from the noise (four rounds in turn, walking 27.9 to 29.7 ms a tick before, 27.8 to 30.0
+after): the functions lost were not the hot ones.
+
+**Guard.** `tests/jit_peer_stale_deopt_test.blsp` (three peers with old links; red 6 of 6 before) and
+`deopts_of_replaced_code_do_not_latch_the_code_that_replaced_it`.
+
 ## KI-425 — `nest check` after an edit kept verdicts the edit had made wrong, and failed on a cycle that is not there ✅ fixed 2026-12-16
 
 **Symptom.** Each of these, after the first `nest check` of a project, answered what was true before
@@ -4554,7 +4583,6 @@ that run the suite (`clippy + test` and this one) failed on the *same* case. Wha
 only whether the box was slow enough to cross the cap — the test had been sitting one
 contention spike away from red since it was written. A "flake" that is really a fixed cost
 against a fixed deadline looks random and is not.
-
 
 ## KI-38 — three boot-wait tests fail together under peak suite load · **fixed 2026-08-08**
 
@@ -10394,7 +10422,6 @@ either alone.
 nothing about the sig forms in `std/` — they did not run. Check it with a private cache
 directory, or `BROOD_NO_STDIMAGE=1`.
 
-
 ## KI-123 — KI-117's per-frame trace push cost `errors-deep` 61% ✅ fixed 2026-09-10
 
 **What was seen.** The 0.27.0 Brood-column refresh in `brood-benchmarks` read `errors-deep`
@@ -10539,7 +10566,6 @@ red from the same runner, toolchain and target on the unfixed source; the new jo
 it only in `cargo check` versus `cargo build`, and a type error is diagnosed in the same pass
 either way. If a cheap way to red the job on purpose appears — a throwaway branch with the
 conversion reverted — take it and replace this paragraph.
-
 
 ## KI-131 — lazy loading met `%isolate`: the runner's driver died on `math/max` ✅ FIXED 2026-09-12
 
@@ -12443,7 +12469,6 @@ flows back through several returns typed `number`, so the position reads as poss
 and `(nth codes p)` as `nil | int`. The checker did not regress — the same two files gave 14
 findings under the pre-ADR-350 checker and 8 under this one. std/ is at zero plain and strict.
 
-
 ## KI-147 — `nest release` refused every hive bundle since v0.28.0: a false `circular (:use …)` ✅ FIXED 2026-09-16 (v0.29.1)
 
 **Symptom.** `fly deploy` of hive on brood v0.29.0 died in `nest release`'s boot check:
@@ -12474,7 +12499,6 @@ bundles 3/3.
 `release_bundle.rs`'s apps are inert, `nest run --check-boot` loads in dependency order in
 one process, and hive's own suite runs the installed `nest`, not a bundle (its `bin/ci` says
 so). The boot check itself was the gate that worked — it refused to ship the artifact.
-
 
 ## KI-166 — a map's iteration order depends on how the prelude arrived ✅ FIXED 2026-09-20 — a symbol hashes by its SPELLING now (was 🔶 WATCH 2026-09-19)
 
@@ -12765,7 +12789,6 @@ the ones a built-in cannot prove: a `(tuple int int int int)` off an open widget
 a record off the open model, and seven late-bound `reflect/eval` command results. Each is
 one `(sig p? (any -> (is T)))` away from being proved at the read — once a declared guard
 narrows.
-
 
 ## KI-162 — `nest check --fix-sigs` writes each `sig` ABOVE its `defn`, which `sig_placement.rs` forbids tree-wide ✅ FIXED 2026-09-17
 
@@ -15521,7 +15544,6 @@ with an `(m {})` default called 20 000 times without it, asserted to reach `:nat
 got nil`; after, 9/9 on tiers 0–2. bedit at `BEDIT_REF`: 2463/2464 locally (the one is the
 Elixir 1.21-dev `dbg` header the handoff records).
 
-
 ## KI-272 — a `receive` pattern with a decimal, ratio or bignum literal raised "expected a map" on every message ✅ FIXED 2026-10-17
 
 **Symptom.** `(receive ([:price 19.99M] :priced) (after 1000 :timeout))` raised, on every
@@ -15719,7 +15741,6 @@ default disposition in every spawned child, the reset an interactive shell gives
 both signals ignored in the test process, a child spawned without the reset shows them ignored in
 `/proc/self/status` (the control) and one spawned with it does not. bedit's bshell suite run under
 `trap "" INT`: 0/3 before, 3/3 after.
-
 
 ## KI-279 — the stuck-victim memory test raced who reached a safepoint first ✅ FIXED 2026-10-18
 
@@ -17159,7 +17180,6 @@ whole. The other cross-process file handshakes in the tests use a file's existen
 **Guard.** Widening the window (an empty `port.txt`, 300 ms, then the port) failed the test
 every run, with the client's own error in the new report; with the rename, the same widened
 window on `port.tmp` passes.
-
 
 ## KI-336 — a non-Latin keyboard layout lost every Control and Meta shortcut ✅ FIXED 2026-11-03
 
