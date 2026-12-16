@@ -39,6 +39,10 @@ Brood."
 ;; size limits below: `(def http/*read-timeout-ms* 60000)` to wait longer.
 (def *read-timeout-ms* 15000)
 
+;; How long the client (`request`, `fetch`, `post`) waits for a server that says nothing,
+;; before the first byte or between two. `:timeout-ms` in a request's `opts` is that one's own.
+(def *response-timeout-ms* 30000)
+
 ;; The client reads UNTRUSTED server output: a malicious/endless response body
 ;; (no Content-Length, just steady bytes) would otherwise grow the accumulator
 ;; until OOM — the silence timeout never fires while data trickles. Cap the total
@@ -745,16 +749,16 @@ knows the body is text — the map itself always carries byte-faithful `bytes`.
 ;; `bytes` chunks and TLS string chunks both land byte-faithfully). Per-chunk
 ;; concatenation was O(body²). Bounded by `http/*max-response-bytes*` so an endless
 ;; server body can't OOM the client.
-(defn- http-collect (sock acc have)
+(defn- http-collect (sock acc have wait)
   (receive
     ([:tcp ^sock d]
       (let (have2 (+ have (http-chunk-size d)))
         (if (> have2 http/*max-response-bytes*)
           (do (tcp/close sock) [:error "http: response exceeded http/*max-response-bytes*"])
-          (http-collect sock (cons d acc) have2))))
+          (http-collect sock (cons d acc) have2 wait))))
     ([:tcp-closed ^sock] [:ok (bytes/append (reverse acc))])
     ([:tcp-error ^sock msg] [:error msg])
-    (after 30000 [:error "http: timed out waiting for a response"])))
+    (after wait [:error "http: timed out waiting for a response"])))
 
 (defn request-headers (u body-bytes extra)
   "The request header map: Host / User-Agent / Connection: close, plus
@@ -792,9 +796,9 @@ any header carries a CR or LF (request splitting).
       (render-headers headers)
       "\r\n")))
 
-(defn- http-collect-response (sock)
+(defn- http-collect-response (sock wait)
   ;; `request`'s read: the whole response off a connected `sock`, then the socket closed
-  (let (result (http-collect sock nil 0))
+  (let (result (http-collect sock nil 0 wait))
     ;; Always close our side. The success path's peer-close already reclaimed
     ;; the fd (`close` is idempotent → a harmless no-op), but the timeout/error
     ;; path did NOT: without this, a server that accepts then stalls leaks one
@@ -815,7 +819,9 @@ message says why, since no response exists to answer with. Adds Host / User-Agen
 Connection: close, and (with a body) Content-Length as the body's byte count —
 each overridable via `:headers`. Over `https://`, `opts` may also carry `:ca` —
 a PEM certificate replacing the system's trust store as the trust anchor (private CAs,
-`tls/self-signed` dev servers). Must run in a process (it `receive`s the
+`tls/self-signed` dev servers). `:timeout-ms` is how long the server may say nothing, before
+its answer or in the middle of it (default `http/*response-timeout-ms*`, 30 s): give a call that
+works long before it answers more. Must run in a process (it `receive`s the
 response); the root process counts."
   (let (u (parse-url url)
         ;; A relative or empty URL parses to a nil host; say so here rather than let it
@@ -844,7 +850,9 @@ response); the root process counts."
                      (do (tcp/set-binary s true) (tcp/send s [head body-bytes]) s)
                      (catch e (do (tcp/close s) (throw e))))))
                (catch e (failure (error-message e)))))
-    (if (failure? sock) sock (http-collect-response sock))))
+    (if (failure? sock)
+      sock
+      (http-collect-response sock (or (/get opts :timeout-ms) http/*response-timeout-ms*)))))
 
 (defn fetch (url &optional (opts {}))
   "GET `url` (http or https) — `request` with method \"GET\". `opts` may carry a

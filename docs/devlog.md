@@ -5084,3 +5084,12 @@ the modules the edited file's check needs.
 a thousand entries from native code, so boot and prelude helpers, which the VM calls, stay as they
 were: those were why lifting the gate had been refused. The count first had a field of its own, which
 cost `pfib` 6 % cycles at tier 1 by making the arm's struct longer; it now uses the hotness counter.
+
+### 2026-12-16 — the HTTP client's wait is the caller's to say; a stream's headers reach its reader
+
+`http/request` gave up after 30 s of silence, fixed in `http-collect`; an MCP tool that works for a
+minute before it answers could not be called over HTTP. `:timeout-ms` in the request's options says it
+for one request, `http/*response-timeout-ms*` for all. `sse/connect` now sends
+`[:sse-open status headers]`: the head was parsed and its headers thrown away, and OpenRouter's
+`X-Generation-Id`, with which a stopped reply's bill can be looked up, is nowhere else. Both were
+found from plaude.
