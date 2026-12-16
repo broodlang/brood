@@ -197,7 +197,7 @@ dev/release parity for package-rooting (ADR-070). Errors if `root` is nil (not i
     ;; `:dev-dependencies` is test/dev-only, so it is deliberately excluded from the
     ;; shipped bundle. (This is the payoff of keeping dev-deps in their own slot.)
     (let (src-dirs (project/abs-paths root project/*source-paths*)
-          ;; `ensure-deps` resolves the deps AND, via `package-register-rooting`, writes each
+          ;; `ensure-deps` resolves the deps AND, via `package-roots/register-modules`, writes each
           ;; dep module's ROOTED name → path into `*module-files*` — the exact map the
           ;; dep-embedding below reads. Returns the dep source dirs (used only to attribute
           ;; those registry entries to a bundled dep).
@@ -258,7 +258,7 @@ dev/release parity for package-rooting (ADR-070). Errors if `root` is nil (not i
             dep-packages
             ;; the project's own modules by their `(defmodule …)` names, as `setup` registers
             ;; them from disk: what `reflect/project-modules` answers in the bundle (ADR-606)
-            (seq/reject (seq/distinct (map (/apply append (map src-dirs package/module-files))
+            (seq/reject (seq/distinct (map (/apply append (map src-dirs package-roots/module-files))
                                         (fn (module-file) (->string (first module-file)))))
               (fn (module) (includes? test-support module))))
           (fold pairs nil (fn (acc p) (cons (first p) (cons (second p) acc)))))))))
@@ -695,8 +695,9 @@ nothing. Called by `nest release --target` when no runtime for the target is on 
   (require-one 'http)
   (let (url (release-runtime-url version triple)
         ;; a runtime with the window is tens of megabytes, past the default response cap
-        runtime (binding (http/*max-response-bytes* (* 512 1024 1024)) (package/fetch-bytes url))
-        expected (release-checksum-of (string/bytes-> (package/fetch-bytes (str url ".sha256"))))
+        runtime (binding (http/*max-response-bytes* (* 512 1024 1024))
+                  (package-cache/fetch-bytes url))
+        expected (release-checksum-of (string/bytes-> (package-cache/fetch-bytes (str url ".sha256"))))
         got (hash/sha256-bytes runtime))
     (when (not (= expected got))
       (error "the runtime at "

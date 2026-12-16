@@ -67,7 +67,7 @@ pub enum Message {
     Keyword(Symbol),
     /// A closure sent **by shared handle** rather than by deep copy — the serialised
     /// counterpart of ADR-194's L1 fast path, and the fix for the throughput/RSS decay in
-    /// `docs/handoff.md` thread 6.
+    /// ADR-194.
     ///
     /// Only ever produced when the closure already lives in the shared RUNTIME region and
     /// the target process is on the **same runtime** (`Mailbox::runtime_tag`), so the handle

@@ -25,7 +25,7 @@
 > **Update (2026-08-13): cross-file require-by-name shipped for named projects (ADR-223 Phase 2
 > MVP), still without the persisted index.** §7-step-5's payoff — reaching a co-located
 > secondary module across files by its own name — reduced for the root project to one scan
-> generalization (`package/module-files` now records every `(defmodule …)`, not just
+> generalization (`package-roots/module-files` now records every `(defmodule …)`, not just
 > the first), which feeds the existing ADR-070 rooting registry (`*module-files*`) that
 > `require` already consults. So the *addressing* the index was meant to provide is, for the
 > in-project named case, already covered by the rooting registry. What the persisted index still

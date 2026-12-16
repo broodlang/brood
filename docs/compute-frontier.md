@@ -1258,8 +1258,7 @@ confirming §2d.
 
 Written after the §2h–§2k session. Every item below was profiled (`cycles:pp`, default row
 sizes; **LBR for call graphs** — fp unwinding through JIT frames produces garbage and once
-reported `set_ic_bases` calling `memmove`), not inferred from an older table. The ephemeral
-copy in `handoff.md` points here.
+reported `set_ic_bases` calling `memmove`), not inferred from an older table.
 
 ### 7.1 The `call-mediated-boxed` bail class — CLOSED 2026-08-31: correctly rejected, three ways
 

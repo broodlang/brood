@@ -517,7 +517,7 @@ with three deliberately small choices:
 - **ed25519** (`ed25519-dalek`, sibling of the `x25519-dalek` already vetted in for the
   ADR-034 handshake). The only new Rust is the primitive trio `%ed25519-keygen` /
   `%ed25519-sign` / `%ed25519-verify` (raw bytes in and out, like `%digest`); key storage,
-  the publish flow, and the TOFU pin are all Brood policy in `std/tool/package.blsp`
+  the publish flow, and the TOFU pin are all Brood policy in `std/tool/package-publish.blsp` and `package-registry.blsp`
   (ADR-006).
 
 **What is signed** is the release's 32-byte **sha256 checksum**, not the tarball. The
@@ -711,13 +711,24 @@ Written before the code; updated to the names that landed.
   `(hash/sha256-bytes (file/slurp-bytes path))` — byte-level, so a binary asset hashes
   correctly — and the canonical directory hash is a Brood tree-walk combining
   per-file hashes (see [Reproducibility notes](#reproducibility-notes) below); both
-  live in `std/tool/package.blsp`, not the kernel. Also hashes the lock manifest.
+  live in `std/tool/package-cache.blsp`, not the kernel. Also hashes the lock manifest.
 - `(%untar-gz …)` — extracts a downloaded `:tarball` dep into `_deps/`. The download
   itself is Brood, over `std/net/http`; no `%http-get` primitive was needed.
 - `(%rm-rf path)` — explicit because `nest update` overwrites cached deps.
   Bounded to paths under `_deps/`; refuses anything outside.
 
-**Brood policy** (`std/tool/package.blsp`):
+**Brood policy** is six modules, each built only on the ones below it (ADR-975):
+
+| Module | What it holds |
+|--------|---------------|
+| `package` | the dependency kinds, the resolution walk, the lock file, the `nest` verbs |
+| `package-solve` | a version for each registry package: the lock's, or a fresh solve |
+| `package-install` | one package installed at runtime, with no project (an editor's plugins) |
+| `package-registry` | the registry's HTTP client; fetching one release, checksum and signature |
+| `package-cache` | `_deps/`: directories, stamps, tree hashes, downloads, unpacking |
+| `package-roots` | which package owns which module, and the collision checks |
+
+`package-manifest` (`nest add`/`remove`) and `package-publish` sit on top. In `package`:
 
 - `(read-lockfile root)` / `(write-lockfile root entries)`.
 - `(resolve-deps manifest lock)` — the walk in [Resolution
@@ -747,15 +758,15 @@ Approximates `git archive | sha256sum` but doesn't depend on git's behaviour.
 Skips `_deps/` (a dep's nested `_deps/` is its own concern, not part of this
 dep's content hash) and `.git/`.
 
-As implemented in `std/tool/package.blsp`:
+As implemented in `std/tool/package-cache.blsp`:
 
 ```lisp fragment
-(defn- package-sha256-file (path) (hash/sha256-bytes (file/slurp-bytes path)))
+(defn- sha256-file (path) (hash/sha256-bytes (file/slurp-bytes path)))
 
 (defn tree-hash (dir)
-  (hash/sha256 (string/join (map (package-tree-files dir)
+  (hash/sha256 (string/join (map (tree-files dir)
                               (fn (rel)
-                                (str rel "\0" (package-sha256-file (path/join dir rel)) "\n")))
+                                (str rel "\0" (sha256-file (path/join dir rel)) "\n")))
                  "")))
 ```
 

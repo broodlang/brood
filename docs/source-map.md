@@ -312,8 +312,13 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
 - `tool/nest.blsp` (`nest`) — The `nest` command line: argv parsing and dispatch for the subcommands implemented in Brood (ADR-322).
 - `tool/observer.blsp` (`observer`) — An interactive process observer — showing this runtime's node stats and a navigable table of live processes (id, name, status, mailbox backlog, memory, monitors), built on the display seam (M3, ADR-046) over `proc/info`.
 - `tool/package.blsp` (`package`) — The package manager behind `nest fetch` and friends (ADR-037).
+- `tool/package-cache.blsp` (`package-cache`) — The dependency cache: where a fetched dependency's directory is, the stamp that says what is in it, its content hash and its manifest's own dependencies, and how bytes get from a URL into it.
+- `tool/package-install.blsp` (`package-install`) — Install one registry package into a directory while a program runs: how an application offers its users plugins, with no manifest and no lock file.
 - `tool/package-manifest.blsp` (`package-manifest`) — `nest add` and `nest remove`: add a dependency to the project manifest's :dependencies, or take one out, keeping the rest of the file and its comments, then re-resolve the lock file.
 - `tool/package-publish.blsp` (`package-publish`) — The registry verbs behind `nest search`, `nest publish`, `nest release` and `nest key-gen`: search the hive registry, build and post a release (signed when a key exists), bump the manifest's version and tag it.
+- `tool/package-registry.blsp` (`package-registry`) — The package registry's client: its URLs and answers, a package's releases, and fetching one release into `_deps/` with its checksum verified and its signature judged (ADR-212).
+- `tool/package-roots.blsp` (`package-roots`) — Module ownership: the modules a source directory provides, the package each belongs to, and the refusal of two that would bind the same names.
+- `tool/package-solve.blsp` (`package-solve`) — Which version of each registry package a project gets: the lock's own answer while it still fits the manifest, else a fresh solve over the registry's releases.
 - `tool/perf.blsp` (`perf`) — One-call performance triage: `(perf/report)` answers *where the time goes*.
 - `tool/proctree.blsp` (`proctree`) — Order a flat `proc/info` list as a parent→child forest.
 - `tool/profile.blsp` (`profile`) — Find what is slow in a running program, by function, without changing it.

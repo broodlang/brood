@@ -1024,6 +1024,43 @@ pub const RENAMES: &[(&str, &str, &str)] = &[
         "profile/folded {:stacks histogram}",
         "ADR-791",
     ),
+    // ADR-975 — the package manager split into layers.
+    ("package/tree-hash", "package-cache/tree-hash", "ADR-975"),
+    (
+        "package/fetch-bytes",
+        "package-cache/fetch-bytes",
+        "ADR-975",
+    ),
+    (
+        "package/signature-verdict",
+        "package-registry/signature-verdict",
+        "ADR-975",
+    ),
+    (
+        "package/registry-latest-version",
+        "package-install/latest-version",
+        "ADR-975",
+    ),
+    (
+        "package/registry-enhancers",
+        "package-install/enhancers",
+        "ADR-975",
+    ),
+    (
+        "package/registry-install",
+        "package-install/install",
+        "ADR-975",
+    ),
+    (
+        "package/module-files",
+        "package-roots/module-files",
+        "ADR-975",
+    ),
+    (
+        "package/record-ns-packages",
+        "package-roots/record-ns-packages",
+        "ADR-975",
+    ),
 ];
 
 /// Where `old` went, if it is a ledgered rename: `(new, adr)`.

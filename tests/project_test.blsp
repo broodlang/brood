@@ -15,7 +15,7 @@
   (:use-internals project-run)
   (:use-internals project-release)
   (:use-internals scaffold)
-  (:use-internals package :only [package-guard-collisions])
+  (:use-internals package-roots :only [])
   (:use test)
   (:use project))
 
@@ -1010,7 +1010,7 @@
 ;; ── ADR-223 Phase 2: cross-file require-by-name for a co-located module ──────────
 ;; Phase 1 let a file declare more than one `(defmodule …)`; Phase 2 makes a co-located
 ;; SECONDARY module reachable across files by its own name. The whole mechanism is one
-;; generalization — the file→module scan (`package/module-files`) now emits EVERY
+;; generalization — the file→module scan (`package-roots/module-files`) now emits EVERY
 ;; declared module, so `setup` registers `pkg/secondary → file` and the existing
 ;; `*module-files*` require branch loads it. Named (ADR-070 rooted) projects only.
 ;; These blocks mutate the process-global registries, so they run `:isolated` and each uses
@@ -1026,7 +1026,7 @@
       (file/mkdir dir)
       (file/spit (path/join dir "shapes.blsp")
         "(defmodule shapes) (defn area () 1) (defmodule shapes-internal) (defn secret () 42)")
-      (let (pairs (package/module-files dir)
+      (let (pairs (package-roots/module-files dir)
             names (sort (map pairs (fn (p) (->string (first p))))))
         (assert= names (list "shapes" "shapes-internal"))
         ;; every declared module maps back to the one file that declares it
@@ -1076,7 +1076,7 @@
         (assert= (pkgc/consumer/call-secret) 42))))
 
   (test "two files declaring the same module name collide loudly (secondary included)"
-    ;; the generalized `package-provided-modules` now surfaces secondaries, so the
+    ;; the generalized `package-roots/provided-modules` now surfaces secondaries, so the
     ;; ADR-070 detect-and-reject guard catches a duplicate declared in a second module.
     (let (root (temp-dir "brood-coloc-"))
       (file/mkdir root)
@@ -1088,7 +1088,7 @@
         (file/spit (path/join src "b.blsp") "(defmodule bee) (defmodule dup)")
         (project/setup root)
         (let (msg (try
-                    (do (package/package-guard-collisions root nil) :no-error)
+                    (do (package-roots/check-collisions root nil) :no-error)
                     (catch e (error-message e))))
           (is (includes? (str msg) "dup"))))))
 

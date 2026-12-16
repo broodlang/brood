@@ -53,7 +53,7 @@ before any feature.
   [devlog.md](devlog.md) entry for the narrative.
 - **A design choice** → an ADR in [decisions.md](decisions.md); cite it from here.
 - **A trap in how to measure or verify something** → [benchmarking.md](benchmarking.md) or
-  [handoff.md](handoff.md).
+  [working-in-the-repo.md](working-in-the-repo.md).
 - **A user-visible break** → [CHANGELOG.md](../CHANGELOG.md), under the release that ships it.
 
 ## Before you call the tree green

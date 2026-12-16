@@ -145,7 +145,7 @@
 
 ;; A config file is data, so the type checker passes over it; an editor shows what is wrong
 ;; with it against the settings of the group that declared the file (reported 2026-11-16: a
-;; registry token written under `:package/registry-token` was only flagged when nest next
+;; registry token written under `:registry-token` was only flagged when nest next
 ;; loaded the config, never while the file was open).
 (defn std-settings-test-file ()
   (path/join (or (test/scratch-dir) "/tmp") "std-settings-test-config.blsp"))

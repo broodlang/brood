@@ -1,0 +1,318 @@
+;; std/tool/package-registry.blsp — the client of the hosted package registry, hive (ADR-037).
+
+(defmodule package-registry
+  "The package registry's client: its URLs and answers, a package's releases, and fetching one
+release into `_deps/` with its checksum verified and its signature judged (ADR-212)."
+  (:use project)
+  (:use-internals package-cache :only []))
+
+;; The registry is a hosted service (hive) speaking a small JSON API over HTTP.
+;; `:registry` is its base URL. `nest search` GETs /api/v1/packages?q=; a
+;; `[name :version "x"]` dep GETs the release metadata, downloads the immutable
+;; source tarball, verifies its sha256, and extracts it into _deps/<name>/ — an
+;; EXACT version match, no semver solver (ADR-037's direct-refs-only invariant).
+;; `nest publish` builds a source tarball and POSTs it (Bearer-token authed);
+;; releases are immutable, so the server refuses a re-publish. A base URL override
+;; may be passed to the registry functions (tests point it at a loopback server).
+
+(defn- without-trailing-slash (url)
+  "`url` without a trailing slash."
+  (if (string/ends-with? url "/") (string/substring url 0 (- (count url) 1)) url))
+
+(defn- base-url (index)
+  "The registry base URL: `index` when given, else the configured `:registry`."
+  (without-trailing-slash (or index project/*config-registry*)))
+
+(defn- token ()
+  "The publish auth token: `$HIVE_TOKEN`, else the `:token` config."
+  (let (env (os/env "HIVE_TOKEN"))
+    (if (or (nil? env) (= env "")) project/*config-registry-token* env)))
+
+(defn- release-url (base name version)
+  (str base "/api/v1/packages/" (->string name) "/releases/" version))
+(defn- tarball-url (base name version)
+  (str (release-url base name version) "/tarball"))
+
+(defn- error-text (resp)
+  "The server's `:error` message from a JSON error body, or a generic HTTP line."
+  ;; check-allow :discarded-catch — a body / signature / name that does not parse or verify is the negative answer
+  (let (parsed (check-allow :discarded-catch
+                 (try (json/decode (http/body-text resp)) (catch _ nil))))
+    (if (and (map? parsed) (get parsed :error))
+      (get parsed :error)
+      (str "HTTP " (get resp :status)))))
+
+(defn- get-json (url)
+  "GET `url` and parse its JSON body: on 2xx, the decoded JSON OBJECT (every registry
+  endpoint answers one; a body that is not an object is an error like any other, not a map
+  the callers then `get` from). Otherwise a `failure`: one whose fields carry the `:status`
+  for an answer the registry gave (with the server's `:error` text as the message when
+  present), and a plain one when the registry could not be reached."
+  (let (resp (http/fetch url)
+        status (if (failure? resp) 0 (get resp :status)))
+    (cond
+      (failure? resp) (failure "cannot reach the registry at " url ": " (error-message resp))
+      (and (>= status 200) (< status 300))
+      ;; a body that is not JSON at all (a proxy's HTML page, a truncated answer) is the
+      ;; registry answering badly, an error like the rest — never a raise out of here
+        (let (data (try (json/decode (http/body-text resp)) (catch e (failure (error-message e)))))
+          (cond
+            (map? data) data
+            (failure? data)
+              (failure/with {:status status}
+                "the registry at "
+                url
+                " answered with no JSON: "
+                (error-message data))
+            else
+              (failure/with {:status status}
+                "the registry at " url " answered with a JSON value that is not an object")))
+      else (failure/with {:status status} (error-text resp)))))
+
+(defn- not-found? (answer)
+  ;; whether `get-json` came back with the registry's 404
+  (and (failure? answer) (= (get (fields answer) :status) 404)))
+
+;; --- the resolver's registry provider (ADR-209) ---------------------------------
+;; The resolver needs, per package, its versions AND each release's deps. That is ONE
+;; request: the `/releases` list carries each release's `:dependencies` (the registry-index
+;; model — Cargo's index, npm's packument — so resolving N packages is N requests, not
+;; N×versions). Names cross as symbols; the URL wants the string, so `(->string name)`.
+
+;; A dependency name the REGISTRY serves becomes `_deps/<name>/` exactly like one the user
+;; typed, but nobody reviewed it: a compromised registry answering `"../.."` must not get
+;; that far. Refused at the boundary, naming the release that carried it.
+(defn- checked-dep-name (package-name dep-name)
+  (when (not (project/valid-dep-name? dep-name))
+    (error "package: the registry lists a dependency of "
+      (->string package-name)
+      " named "
+      (pr-str dep-name)
+      ", which is not a plain package name — refusing it"))
+  (symbol dep-name))
+
+;; A registry-supplied external URL must be http(s). Unlike a `:tarball` MANIFEST dep (where
+;; the user typed the URL and `file://` is a legitimate offline/local source), this URL comes
+;; from the registry's JSON — a compromised or MITM'd (plain-http) registry must NOT be able to
+;; point the client at a `file://` (or other) local resource to read + extract (the sha256 pin
+;; is no defence, since the same party supplies the checksum). Every path that downloads a
+;; release's `:source_url` goes through this check (ADR-211).
+(defn- check-source-url (name version source-url)
+  (when (and (not (string/starts-with? source-url "https://"))
+          (not (string/starts-with? source-url "http://")))
+    (error "package: "
+      (->string name)
+      " "
+      version
+      " declares a non-http(s) source URL — refusing (a registry release's external bytes must"
+      " come from http(s), got: "
+      source-url
+      ")")))
+
+(defn- releases-url (base name)
+  (str base "/api/v1/packages/" (->string name) "/releases"))
+
+(defn- fetch-releases (base name)
+  "Every published release of `name` at `base` as `[{:version V :dependencies [[dep-name
+range]...]} ...]`, in ONE request. An unknown package (404) is nil (the resolver reports it
+as having no versions rather than raising mid-search); any other error raises."
+  (let (data (get-json (releases-url base name)))
+    (cond
+      (not-found? data) nil
+      (failure? data)
+        (error "package: listing releases of "
+          (->string name)
+          " failed: "
+          (error-message data))
+      else
+        (map (or (get data :releases) nil)
+          (fn (release)
+            {:version (get release :version)
+             ;; the release's runtime-version constraint (ADR-209), nil/"" if the
+             ;; release predates it or the registry doesn't serve it — treated as
+             ;; unconstrained, so this stays backward-compatible with old releases.
+             :brood (get release :brood)
+             :dependencies (map (or (get release :dependencies) nil)
+                             (fn (d) [(checked-dep-name name (get d :name)) (get d :version)]))})))))
+
+;; A registry dep names a package + a version RANGE, resolved to a concrete version by
+;; the backtracking resolver (ADR-209). Resolution here fetches that concrete version:
+;; reuse the cached
+;; extraction when the lock's sha still stamps _deps/<name>/ (network-free), else GET
+;; the release metadata for its checksum, download the tarball, verify the sha256, and
+;; extract it. The lock records the version + the checksum (the integrity pin, standing
+;; in for git's commit).
+(defn- resolve-release (root dep locked index)
+  (let (name (get dep :name)
+        version (get dep :version)
+        target (package-cache/directory root name)
+        locked-sha (and locked
+                     (= (plist-get locked :registry) version)
+                     (plist-get locked :sha256))
+        ;; the pubkey TOFU-pinned by a prior install (nil if the package was unsigned then).
+        locked-pubkey (and locked (plist-get locked :pubkey)))
+    (if (and locked-sha (package-cache/stamped? target :sha256 locked-sha))
+      ;; cache hit: reuse the pinned sha + carry the pinned key forward into the lock.
+      (resolved-entry dep target version locked-sha locked-pubkey)
+      (fetch-release dep (base-url index) target name version locked-pubkey))))
+
+(defn- resolved-entry (dep target version checksum pubkey)
+  "A resolved registry entry: the dep with its resolution fields assoc'd on (`:pubkey` the
+TOFU-pinned signing key, nil for an unsigned package)."
+  (assoc dep
+    :resolved-path target
+    :version version
+    :sha256 checksum
+    :pubkey pubkey
+    :deps (package-cache/manifest-deps (path/join target "project.blsp"))))
+
+(defn- fetch-release (dep base target name version locked-pubkey)
+  (let (meta (get-json (release-url base name version)))
+    (cond
+      (not-found? meta)
+        (error "package: no registry entry for "
+          name
+          " "
+          version
+          " (run `nest search "
+          (->string name)
+          "` to see what's published)")
+      (failure? meta) (error "package: " (error-message meta))
+      else
+        (let (checksum (get meta :checksum))
+          (when (nil? checksum)
+            (error "package: registry release " name " " version " has no checksum"))
+          (download-release dep
+            base
+            target
+            name
+            version
+            checksum
+            (get meta :source_url)
+            (get meta :signature)
+            (get meta :pubkey)
+            locked-pubkey)))))
+
+;; The hive-hosted tarball bytes for a release (root-level layout), erroring on a non-2xx.
+(defn- download-hosted (base name version)
+  (let (resp (http/fetch (tarball-url base name version))
+        status (if (failure? resp) 0 (get resp :status)))
+    ;; the reason, not just the number: the transport's complaint, or the server's text
+    (cond
+      (failure? resp)
+        (error "package: downloading " name " " version " failed: " (error-message resp))
+      (not (and (>= status 200) (< status 300)))
+        (error "package: downloading " name " " version " failed: " (error-text resp))
+      else (get resp :body))))
+
+(defn- download-release
+  (dep base target name version checksum source-url signature pubkey locked-pubkey)
+  ;; A release may host its bytes EXTERNALLY — a `:source_url` (a GitHub/S3/CDN tarball),
+  ;; in which case the registry holds only metadata + the checksum and the bytes are
+  ;; fetched from there. An external archive follows the `tar czf pkg-x.y.z/` / GitHub
+  ;; convention (one wrapper dir → strip 1); a hive-hosted tarball is root-level (strip 0).
+  ;; EITHER WAY the sha256 is verified before anything is extracted — the registry is never
+  ;; trusted for the bytes, so an external URL is exactly as safe as a hosted one.
+  (let (external (and source-url (not (= source-url ""))))
+    (when external (check-source-url name version source-url))
+    (let (bytes (if external
+                  (package-cache/fetch-bytes source-url)
+                  (download-hosted base name version))
+          got (hash/sha256-bytes bytes))
+      (when (not (= got checksum))
+        (error "package: "
+          name " " version " sha256 mismatch — the registry declares " checksum
+          " but the download hashed to " got " (tampered or corrupted — do not trust it)"))
+      ;; Signature (ADR-212): advisory TOFU check over the verified checksum. Returns the pubkey
+      ;; to PIN in the lock (the pinned one wins — TOFU is sticky, first-seen).
+      (let (pinned (key-to-pin name version checksum signature pubkey locked-pubkey))
+        (package-cache/replace-with bytes target (if external 1 0))
+        (package-cache/write-stamp target
+          :registry (->string name)
+          :version version
+          :sha256 checksum
+          :registry-url base)
+        (resolved-entry dep target version checksum pinned)))))
+
+;; Advisory signature + TOFU check (ADR-212). NEVER errors — every problem is a warning, so a
+;; signing issue can't block an install (the type-checker stance). The decision is a VERDICT,
+;; `{:status :pin :warning}`, so the two callers say it their own way: the lock path prints it,
+;; and a runtime install (an editor's plugin) returns it for the user to see — stdout is
+;; nowhere an editor's user is looking.
+;;
+;; `:pin` is the pubkey to keep: the already-pinned key when there is one (TOFU keeps the
+;; first-seen key and only WARNS on a change — it does not silently adopt a new one), else the
+;; release's key IF its signature verified (never pin a key that hasn't proven control by
+;; producing a valid signature). `:status` is one of `:verified`, `:bad-signature`,
+;; `:key-changed`, `:signature-dropped`, `:unsigned`.
+(defn signature-verdict
+  (name:any version:any checksum:any signature:any pubkey:any pinned-pubkey:any -> map)
+  "The ADR-212 verdict on a release: whether its signature verifies, against the key
+pinned on first use. `{:status :pin :warning}` — `:pin` the key to keep, `:warning` a sentence
+for the user or nil. Never raises: every input here comes from a registry or a file.
+
+    (get (package-registry/signature-verdict \"p\" \"1.0.0\" \"abc\" nil nil nil) :status)   ;=> :unsigned"
+  ;; `signature`/`pubkey`/`pinned-pubkey` are attacker-controlled (registry JSON / the lock), so
+  ;; type-guard to STRINGS before touching hex-decode — a non-string (a JSON number/array) would
+  ;; otherwise throw out of hex-decode and turn this advisory check into a hard install block. The
+  ;; verify itself is wrapped in a `try` as belt-and-suspenders: nothing may escape this function.
+  (let (signed (and (string? signature) (string? pubkey) (not (= signature "")) (not (= pubkey "")))
+        had-pin (and (string? pinned-pubkey) (not (= pinned-pubkey "")))
+        label (str (->string name) " " version)
+        verified (and signed
+                   ;; check-allow :discarded-catch — a body / signature / name that does not parse or verify is the negative answer
+                   (check-allow :discarded-catch
+                     (try
+                       (crypto/verify (encoding/hex-decode-bytes pubkey)
+                         (signing-payload (->string name) version checksum)
+                         (encoding/hex-decode-bytes signature))
+                       (catch _ false)))))
+    (cond
+      (and signed (not verified))
+      ;; establish no new trust: keep the old pin (nil when there was none), so a later good
+      ;; install pins it
+        {:status :bad-signature
+         :pin (when had-pin pinned-pubkey)
+         :warning (str label
+                    " carries a signature that does NOT verify against its key (possible tampering).")}
+      ;; a genuine key change is only meaningful when the new signature actually verifies
+      (and verified had-pin (not (= pinned-pubkey pubkey)))
+        {:status :key-changed
+         :pin pinned-pubkey
+         :warning (str label
+                    " is signed by a DIFFERENT key than the one pinned"
+                    " — a legitimate key rotation, or a compromise. Delete the pin to re-pin.")}
+      verified {:status :verified :pin (if had-pin pinned-pubkey pubkey) :warning nil}
+      ;; unsigned now, but a prior release was signed → a dropped signature (downgrade).
+      had-pin
+        {:status :signature-dropped
+         :pin pinned-pubkey
+         :warning (str label
+                    " is unsigned, but a previous release was signed (a dropped signature).")}
+      ;; unsigned, never pinned — the common case in a mostly-unsigned ecosystem; stay quiet.
+      else {:status :unsigned :pin nil :warning nil})))
+
+(defn- key-to-pin (name version checksum signature pubkey locked-pubkey)
+  ;; the lock path: print the verdict's warning, return the key to pin in the lock
+  (let (verdict (signature-verdict name version checksum signature pubkey locked-pubkey))
+    (when (:warning verdict) (io/puts "package: WARNING —" (:warning verdict)))
+    (:pin verdict)))
+
+(defn- search-url (base term enhances)
+  "The search URL for `term`, narrowed to packages that ENHANCE `enhances` when that
+is given (a plain application name — the registry matches it against each package's
+published `:enhances` names and knows nothing else about it)."
+  (str base
+    "/api/v1/packages?q="
+    (url/percent-encode term)
+    (if (or (nil? enhances) (= enhances ""))
+      ""
+      (str "&enhances=" (url/percent-encode enhances)))))
+
+;; The canonical bytes a release signature covers (ADR-212): the package NAME, VERSION, and
+;; checksum bound together (newline-separated), so a valid `(signature, pubkey)` can't be lifted
+;; onto a different package or version — only the exact release it was made for verifies. The
+;; checksum still binds the tarball bytes (the downloader verifies bytes→checksum first), so the
+;; chain is signature → (name, version, checksum) → bytes.
+(defn- signing-payload (name-str version checksum)
+  (string/->bytes (str name-str "\n" version "\n" checksum)))

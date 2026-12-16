@@ -1,0 +1,171 @@
+;; std/tool/package-solve.blsp — choosing versions for registry dependencies (ADR-209).
+
+(defmodule package-solve
+  "Which version of each registry package a project gets: the lock's own answer while it still
+fits the manifest, else a fresh solve over the registry's releases."
+  (:use format)
+  (:use project)
+  (:use-internals package-registry :only []))
+
+;; The collected registry requirements are the solver's roots (a name may appear more
+;; than once with different ranges — the solver intersects them). The result is one
+;; concrete version per registry package across the transitive closure; each is then
+;; fetched + extracted exactly like a pinned `:version` dep was before.
+;;
+;; Network is confined to a bounded PRE-FETCH: before solving, the registry closure is
+;; walked once (each package fetched a single time) into an immutable map, and the solve
+;; then runs as a PURE function over it — the very injected-provider shape the resolver is
+;; built around. So backtracking never re-hits the registry, however many versions it tries.
+
+(defn- solve-closure (root registry-reqs lock-index lock)
+  (if (empty? registry-reqs)
+    nil
+    (let (locked (locked-solution lock))
+      (if (covers? locked registry-reqs)
+        ;; The lock already pins a solution that still satisfies the manifest's ranges —
+        ;; reuse it network-free (each fetch hits the `_deps/` cache), the fast path that
+        ;; keeps a plain `nest run`/`test` from re-querying the registry every time.
+        (fetch-solution root locked lock-index nil)
+        ;; Not fully covered (a dep was added/changed, or `nest update` dropped names) →
+        ;; solve fresh, but hand the solver the still-locked versions as PREFERENCES so
+        ;; the deps that didn't change keep their pins instead of jumping to newest.
+        (solve-fresh root registry-reqs lock-index locked)))))
+
+(defn- solve-fresh (root registry-reqs lock-index preferred)
+  (let (base (package-registry/base-url nil)
+        roots (map registry-reqs (fn (d) [(get d :name) (get d :version)]))
+        prefetched (prefetch base (map registry-reqs (fn (d) (get d :name)))))
+    ;; Brood-version gate BEFORE the solve, so a runtime mismatch reports as one (ADR-209)
+    ;; rather than as an opaque "no version satisfies" from deep in the backtracker.
+    (check-brood-compatible prefetched)
+    (let (solution (resolver/resolve roots (provider prefetched) preferred))
+      (if (failure? solution)
+        (error "package: could not resolve dependency versions — " (error-message solution))
+        (fetch-solution root solution lock-index base)))))
+
+;; Fetch + extract every package of a resolved `{name → version}` solution into entries.
+;; `base` is nil on the lock-reuse path (each fetch is served from the `_deps/` cache, and
+;; only falls back to the configured registry when the cache is cold) and the resolved base
+;; on a fresh solve. The one place a chosen concrete version becomes an on-disk dependency.
+(defn- fetch-solution (root solution lock-index base)
+  (map (%map-pairs solution)
+    (fn ([name version])
+      (package-registry/resolve-release root
+        (project/dep-registry name version)
+        (get lock-index name)
+        base))))
+
+;; --- the registry pre-fetch (ADR-209) -------------------------------------------
+;; Walk the registry closure from `names` into `{name → [{:version V :dependencies
+;; [[dep-name range]...]} ...]}`, each package fetched exactly once. This is the ONLY
+;; network resolution does, and at scale (300+ packages) it is the whole cost — so it is
+;; parallelised: each breadth-first LEVEL is fetched CONCURRENTLY. Brood's HTTP is
+;; non-blocking (ADR-062), so a spawned fetcher parks on socket I/O rather than pinning a
+;; worker, and a level's fetches overlap end-to-end instead of summing. A 300-package
+;; closure resolves in a handful of round-trip-bounded rounds, not 300 sequential GETs.
+(defn- prefetch (base names)
+  (prefetch-levels base (seq/distinct names) {}))
+
+(defn- prefetch-levels (base frontier fetched)
+  (if (empty? frontier)
+    fetched
+    (let (results (fetch-level base frontier)
+          fetched2 (fold results fetched (fn (m pair) (assoc m (first pair) (second pair))))
+          discovered (seq/distinct (apply append
+                                     (map results
+                                       (fn (pair) (release-dep-names (second pair))))))
+          next-frontier (seq/filter discovered (fn (name) (not (contains? fetched2 name)))))
+      (prefetch-levels base next-frontier fetched2))))
+
+;; Fetch every package in `frontier` CONCURRENTLY — one spawned process each, results
+;; gathered by mailbox. A failed fetch comes back tagged so a dead worker can't hang the
+;; gather; the first failure raises with the package named. Returns `[[name releases]...]`.
+(defn- fetch-level (base frontier)
+  (let (me (self))
+    (doseq (name frontier)
+      (spawn (send me
+               [:fetched
+                 name
+                 (try
+                   [:ok (package-registry/fetch-releases base name)]
+                   (catch e [:error (error-message e)]))])))
+    (gather-level me (count frontier) nil)))
+
+(defn- gather-level (me remaining acc)
+  (if (= remaining 0)
+    acc
+    (receive
+      ([:fetched name result]
+        (match result
+          ([:ok releases] (gather-level me (- remaining 1) (cons [name releases] acc)))
+          ([:error message]
+            (error "package: fetching " (->string name) " from the registry failed: " message)))))))
+
+;; The distinct dep-name symbols across a package's releases — the frontier to prefetch next.
+(defn- release-dep-names (releases)
+  (seq/distinct (apply append (map releases (fn (release) (map (get release :dependencies) first))))))
+
+;; A PURE provider over the prefetched map (no I/O), so the resolver's backtracking is free:
+;; Whether a release's `:brood` runtime constraint (ADR-209) is satisfied by the brood we
+;; are running. A nil/empty constraint is unconstrained — releases published before the
+;; registry served `:brood` carry none, so this stays backward-compatible.
+(defn- runs-here? (release)
+  (let (constraint (get release :brood))
+    (or (nil? constraint)
+      (= constraint "")
+      (version/satisfies? (system/brood-version) constraint))))
+
+;; Guard: raise a CLEAR, brood-specific error if any package in the closure has releases but
+;; NONE the running brood can satisfy. Without this the resolver reports an opaque "no version
+;; of X satisfies …" for what is really a runtime-version mismatch — the exact confusing
+;; failure the `:brood` constraint exists to prevent. A package with at least one compatible
+;; release is left to the solver, which (via the provider below) only ever sees the compatible
+;; ones. This makes the resolver care about the brood version, not just the root-project setup gate.
+(defn- check-brood-compatible (fetched)
+  (doseq (entry (%map-pairs fetched))
+    (let ([name releases] entry)
+      (when (and (not (empty? releases)) (empty? (seq/filter releases runs-here?)))
+        (let (needed (seq/distinct (seq/filter (map releases (fn (r) (get r :brood)))
+                                     (fn (c) (and c (not (= c "")))))))
+          (error "package: no published release of "
+            (->string name)
+            " is compatible with the brood you are running ("
+            (system/brood-version)
+            "). "
+            (->string name)
+            "'s releases require Brood "
+            (string/join needed " / ")
+            " — upgrade brood, or depend on an older "
+            (->string name)
+            " that predates the requirement."))))))
+
+;; `versions` reads the release list — filtered to the brood-compatible releases, so the
+;; solver never selects a version the running runtime can't load; `deps` finds the matching
+;; release's declared deps.
+(defn- provider (fetched)
+  (resolver/make-provider (fn (name)
+                            (map (seq/filter (get fetched name) runs-here?)
+                              (fn (release) (get release :version))))
+    (fn (name version)
+      (get (seq/find (get fetched name) (fn (r) (= (get r :version) version))) :dependencies))))
+
+;; {name → locked concrete version} for every `:registry` row of the prior lock — the
+;; previously-computed solution, reused when it still satisfies the manifest.
+(defn- locked-solution (lock)
+  (fold lock
+    {}
+    (fn (m v)
+      (let (row (vec->list v)
+            plist (rest row))
+        (if (plist-get plist :registry)
+          (assoc m (first row) (plist-get plist :registry))
+          m)))))
+
+;; Whether the locked solution still satisfies every collected registry requirement —
+;; the manifest hasn't asked for a range the pinned version misses. (Transitive
+;; constraints are not re-checked: the lock is authoritative until `nest update`.)
+(defn- covers? (locked registry-reqs)
+  (every? registry-reqs
+    (fn (d)
+      (let (pinned (get locked (get d :name)))
+        (and pinned (version/satisfies? pinned (get d :version)))))))

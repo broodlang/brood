@@ -59,8 +59,8 @@ and **observability**. See "What's next — by area".
 **Refreshed 2026-11-06:** the language design pass is finished (ADR-500..620, section below). The
 seq protocol is on abilities, observability shipped, and `std/markdown` exists as a small
 subset; `std/url` is still RFC 3986, not WHATWG. `docs/known-issues.md` holds one open entry,
-KI-370, a `nest check` warning seen once. The order of what comes next is in
-[`docs/handoff.md`](docs/handoff.md).
+KI-370, a `nest check` warning seen once. What comes next is the
+"Still open" list below.
 
 ## Active work — dated findings & backlogs
 
@@ -824,6 +824,29 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
       compilation, position lookups), not the computed-head branch — the lever pays only at
       large N, so it stays parked.
 
+Moved here from the retired handoff page (2026-12-15):
+
+- [ ] **The checker's speed** — the plan and every measurement are in
+      [`docs/checker-speed-plan.md`](docs/checker-speed-plan.md): image answers kept for the run
+      (ADR-938) is done, typing each form once is begun (ADR-940, 941); next is deriving callers'
+      parameter types, 48% of b3d's check. Memos are refuted (ADR-937).
+- [ ] **Native ↔ VM crossings** — a forwarder the `call-mediated-boxed` gate refuses, between
+      native neighbours, pays a nested VM driver per crossing (3 549 instructions an iteration
+      where the admitted one is 587, 2026-12-14). Lifting the gate won no benchmark row. The
+      structural fixes: a cheaper nested VM entry; a tail site's call through the inline blob
+      rather than the callback (`xcall_wanted` asks for a non-tail call); a cheaper
+      native → native link (`docs/call-convention.md`).
+- [ ] **What an edit costs at scale** — `docs/large-project-scaling.md`, Findings 4 and 5. Largest
+      first: the whole-project lints (235 ms at 2 000 modules), the image rewrite's whole-heap
+      walks, the 7.8 MB text manifest. A resident checker is the O(changed) endgame. Registry data
+      another module wrote is still not a reload edge (ADR-419, 964).
+- [ ] **Coverage gaps downstream** — the GPU painter is tested on no machine but the owner's (CI
+      has no adapter, and `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub
+      relay no meshes, so a shared session shows no scenes. Before moving `B3D_REF`, run `make
+      smoke-b3d` on the new commit and read its exit status.
+- [ ] **Language features waiting for a trigger** — view patterns (the candidates list below),
+      function modifiers (`docs/deferred.md` §11), parametric abilities.
+
 > Numbers below **re-measured 2026-08-29** with a surface audit (since deleted) rather than
 > carried forward. Three of this list's claims had gone stale in the reader's favour — an
 > item recorded as open can be *fixed* and still read as work, which is its own cost.
@@ -1084,7 +1107,7 @@ Shipped as ADRs:
       tests/ and ten downstream repos hold one instance of the shape it replaces, and that one
       is not a `match`, so the need has not appeared. The cost it would have had is gone:
       ADR-755 gave the Rust side one reading of the pattern grammar, so a new form no longer
-      means teaching ten readers (`docs/handoff.md` thread 8). **Trigger:** a `match`,
+      means teaching ten readers. **Trigger:** a `match`,
       `receive` or `fn` clause converting a nested value in both guard and body. **Shape if
       it fires:** `(app f pat)` (Racket, `pcase`), refused in `receive`; no user-defined
       pattern heads (they break ADR-755's static reading).

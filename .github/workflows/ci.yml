@@ -715,7 +715,7 @@ jobs:
         run: ./scripts/smoke-bedit.sh --require
 
   # DOWNSTREAM smoke: b3d (github.com/broodlang/b3d) against the brood under test — the CI half
-  # of `make smoke-b3d`. b3d holds the 3D kernels moved out of the runtime (handoff item 6),
+  # of `make smoke-b3d`. b3d holds the 3D kernels moved out of the runtime,
   # called through `native/call` and its layouts; nothing in brood's own gates calls them, and
   # b3d has no CI of its own. Pinned at `B3D_REF` (top of file) like bedit, so only brood can
   # turn it red; bump the pin in the brood commit whose change b3d adopts.

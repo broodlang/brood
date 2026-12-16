@@ -5046,3 +5046,12 @@ took every default feature of `brood`, so the flags changed `brood` alone. They 
 now, the two as defaults of their own; `wasm` stays fixed in, since `nest run` and `nest test` run
 the project's code and a package may ship a `.wasm`. Guard: `scripts/ci/check-optional-features.sh`,
 in CI.
+
+**The package manager in layers (ADR-975).** `package` was 1 706 lines and is now six modules with
+no call upward: `package`, `package-solve`, `package-install`, `package-registry`, `package-cache`,
+`package-roots`. A failed download or a wrong checksum no longer deletes the copy in `_deps/`, and a
+project with no dependencies loads only `package-roots`. Found on the way: a bare `nest check` here
+covers `tests/` only, so an unbound name in `std/` passed it; `make check-desktop` names the files.
+
+**`docs/handoff.md` is gone.** Its open items are in ROADMAP's "Still open", its flake-hunting notes
+in `working-in-the-repo.md`. The rest was state that had gone stale or work already in this log.

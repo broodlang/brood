@@ -6,6 +6,13 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Changed: the package manager is six modules (ADR-975).** Public names that moved:
+`package/registry-install`, `registry-enhancers` and `registry-latest-version` are
+`package-install/install`, `enhancers` and `latest-version`; `package/fetch-bytes` and `tree-hash`
+are in `package-cache`, `module-files` and `record-ns-packages` in `package-roots`,
+`signature-verdict` in `package-registry`. `nest check --fix-renames` rewrites them. Also fixed: a
+failed download or a wrong checksum no longer deletes the copy already in `_deps/`.
+
 **Added: `nest new` and `nest update-tooling` install the `brood-debug` skill** beside
 `writing-brood`. Also new: `seq/list-chunks`, `vcs/git-tracked-files`, `project/read-manifest`,
 `project/manifest-options` and `project/source-module`.

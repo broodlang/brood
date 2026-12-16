@@ -11,7 +11,9 @@ take one out, keeping the rest of the file and its comments, then re-resolve the
   (:use package :exclude [update])
   ;; `:only []`: the grant to reach `package`'s privates qualified, without referring its
   ;; public names a second time — that refer would bring back the `update` excluded above.
-  (:use-internals package :only []))
+  (:use-internals package :only [])
+  (:use-internals package-cache :only [])
+  (:use-internals package-roots :only []))
 
 ;; --- editing the manifest: `nest add` / `nest remove` -----------------------
 ;; These mutate project.blsp's :dependencies clause while preserving the rest of
@@ -209,7 +211,7 @@ take one out, keeping the rest of the file and its comments, then re-resolve the
                             (let (entries (resolve-deps root
                                             project/*dependencies*
                                             (read-lockfile root)))
-                              (package/package-guard-collisions root entries)
+                              (package-roots/check-collisions root entries)
                               (write-lockfile root entries))
                             :%added)
                           (catch e (list :%add-failed e))))
@@ -230,7 +232,7 @@ take one out, keeping the rest of the file and its comments, then re-resolve the
         (when (not (package-has-dep? project/*dependencies* name-sym))
           (error "package: " name " is not a dependency"))
         (let (manifest (path/join root "project.blsp")
-              target (package/package-git-target root name-sym))
+              target (package-cache/directory root name-sym))
           ;; Same locked compare-and-swap as `add`: a concurrent edit must not be
           ;; erased by this removal (or vice versa).
           (package-edit-manifest root (fn (src) (package-manifest-remove src name-sym)))

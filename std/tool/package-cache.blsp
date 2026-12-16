@@ -1,0 +1,144 @@
+;; std/tool/package-cache.blsp — what is on disk under `_deps/` (ADR-037, docs/packages.md).
+
+(defmodule package-cache
+  "The dependency cache: where a fetched dependency's directory is, the stamp that says what is
+in it, its content hash and its manifest's own dependencies, and how bytes get from a URL into
+it. It knows no dependency kind and no registry; `package` and `package-registry` are built on it."
+  (:use project))
+
+;; --- canonical directory content hash (ADR-037 reproducibility) --------------
+;; A directory's hash is Brood over the `hash/sha256` digest: walk files in
+;; sorted order, and for each emit "<rel-path>\0<file-hash>\n", then hash the lot.
+;; Approximates `git archive | sha256sum` without depending on git. Skips _deps/
+;; and .git/ (a dep's nested cache / VCS data is not part of its content).
+
+;; Skip _deps/ and .git/ (a dep's nested cache / VCS data isn't part of its
+;; content) and .brood-pkg.blsp (the cache stamp we write *into* the dir post-clone
+;; — excluding it keeps the tree hash invariant whether or not the stamp is present,
+;; so a re-resolve of an unchanged commit produces the same hash).
+(def- *hash-skip* (list "_deps" ".git" ".brood-pkg.blsp"))
+
+;; The file paths under `dir`, relative to it, sorted. Recurses into subdirs.
+(defn- tree-files (dir) (sort (tree-files-walk dir "" nil)))
+(defn- tree-files-walk (dir prefix found)
+  ;; Threads one accumulator through the whole walk, so it stays linear in the file count.
+  (fold (file/ls dir)
+    found
+    (fn (acc entry)
+      (if (includes? *hash-skip* entry)
+        acc
+        (let (full (path/join dir entry)
+              relative (if (= prefix "") entry (str prefix "/" entry)))
+          (if (file/dir? full)
+            (tree-files-walk full relative acc)
+            (cons relative acc)))))))
+
+;; Hash the file's raw bytes, not a UTF-8 string: `file/slurp` throws on a binary
+;; asset (image, font, …). For a text file the hash is identical to hashing the
+;; string (its UTF-8 bytes are the file bytes).
+(defn- sha256-file (path) (hash/sha256-bytes (file/slurp-bytes path)))
+
+(defn tree-hash (dir)
+  "The canonical SHA-256 (hex) of a directory's file contents — order-independent of the filesystem, stable across machines (ADR-037).
+
+    (package-cache/tree-hash \"/path/to/proj/_deps/json\")   ;~> \"9f2c…\" — 64 hex digits"
+  (hash/sha256 (string/join (map (tree-files dir)
+                              (fn (rel)
+                                (str rel "\0" (sha256-file (path/join dir rel)) "\n")))
+                 "")))
+
+;; --- reading a dependency's own manifest -------------------------------------
+;; A dep declares its own deps in its project.blsp. We read (not eval) the first
+;; form; if it's a `(project …)` call, pull :dependencies from its plist and
+;; normalise with the manifest parser. Avoids `reflect/load`, which would clobber the
+;; root project's *project-* globals.
+(defn- manifest-deps (manifest-path)
+  (let (options (project/read-manifest manifest-path))
+    (when options (project/parse-deps (plist-get options :dependencies)))))
+
+;; --- the cache directory ------------------------------------------------------
+
+(defn- root-directory (root) (path/join root "_deps"))
+;; Every fetched dep's directory is computed here, and every one of them may be deleted
+;; and re-created, so the name is re-checked at the point it becomes a path: a name that
+;; slipped past an entry point (a lock, a registry, a caller of a public verb) must not
+;; aim `%rm-rf` outside `_deps/`.
+(defn- directory (root name)
+  (let (name-str (->string name))
+    (when (not (project/valid-dep-name? name-str))
+      (error "package: refusing dependency name "
+        (pr-str name-str)
+        " — it is not a single plain directory name, so _deps/"
+        name-str
+        " would point outside _deps/"))
+    (path/join (root-directory root) name-str)))
+
+;; --- the stamp -----------------------------------------------------------------
+;; `.brood-pkg.blsp`, written into a directory once its content is whole, says what the
+;; directory holds: a git commit, or the sha256 of the archive it was unpacked from.
+
+(defn- stamp-path (target) (path/join target ".brood-pkg.blsp"))
+
+(defn- stamped? (target key value)
+  "Whether the dependency cached at `target` is the one whose stamp says `key` is `value`,
+so that it need not be fetched again."
+  (let (stamp (stamp-path target))
+    (and (file/exists? stamp)
+      (let (form (reflect/read-first (file/slurp stamp)))
+        (and (pair? form)
+          (= (first form) 'brood-pkg)
+          (= value (plist-get (rest form) key)))))))
+
+(defn- write-stamp (target & facts)
+  "Stamp `target` with `facts`, a plist `stamped?` can be asked about; the time is added."
+  (file/spit (stamp-path target)
+    (str ";; .brood-pkg.blsp — written by the package manager. Do not edit by hand.\n"
+      (pr-str (append (cons 'brood-pkg facts) (list :fetched-at (os/now))))
+      "\n")))
+
+;; --- downloading and unpacking -------------------------------------------------
+
+(def- *max-redirects* 5)
+
+(defn- http-fetch (url redirects-left)
+  (let (resp (http/fetch url)
+        status (if (failure? resp) 0 (get resp :status)))
+    (cond
+      (failure? resp) (error "package: cannot fetch " url ": " (error-message resp))
+      (and (>= status 200) (< status 300)) (get resp :body)
+      (and (>= status 300) (< status 400) (> redirects-left 0))
+        (let (loc (get (get resp :headers)
+                    "location"))
+          (if (nil? loc)
+            (error "package: "
+              url " returned HTTP " status " with no Location header")
+            (http-fetch loc
+              (dec redirects-left))))
+      else (error "package: fetching " url " returned HTTP " status))))
+
+(defn fetch-bytes (url)
+  "The bytes at `url`: a `file://` path is read directly (offline / local artifact);
+an http(s) URL is GET'd (following up to *max-redirects* redirects) and its
+2xx body returned. Throws on a non-2xx status or a transport error. Shared by the
+package manager and `nest release --target`'s runtime download.
+
+    (package-cache/fetch-bytes \"https://github.com/broodlang/brood/releases/download/v0.51.0/x.sha256\")   ;~> #b\"…\""
+  (if (string/starts-with? url "file://")
+    (file/slurp-bytes (string/substring url 7))
+    (http-fetch url *max-redirects*)))
+
+(defn- unpack (bytes target strip)
+  "Unpack the gzipped tar `bytes` into the directory `target`, dropping `strip` leading path
+components. Raises when the archive does not extract. The bytes are the caller's to verify first."
+  (let (archive (str target ".tar.gz"))
+    (file/mkdir (path/dirname target))
+    (file/spit-bytes archive bytes)
+    ;; A large archive takes a while, so it runs on the offload pool (ADR-144).
+    (let (broken (try (do (proc/offload %untar-gz archive target strip) nil) (catch e e)))
+      (file/rm archive)
+      (when broken (throw broken)))))
+
+(defn- replace-with (bytes target strip)
+  "`unpack` into a directory of `_deps/`, in place of what it held."
+  (when (file/dir? target) (%rm-rf target))
+  (unpack bytes target strip))

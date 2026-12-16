@@ -123,6 +123,45 @@ leaves a one-line record under `$XDG_STATE_HOME/brood/crashes/` instead (ADR-635
 `gdb --batch -ex run -ex bt <test-binary>` (`rr` isn't installed, and `valgrind` won't see a
 *logical* use-after-GC over safe `Vec` slabs).
 
+## Flake hunting
+
+A one-in-N race passes N-1 runs; repetition is the evidence. The tools:
+
+- `make gcstress` — the concurrency/mailbox files under `BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1`
+  on the debug build (`full.yml` runs it).
+- `make test-both` — the suite at the default ceiling and on the tree-walker (`BROOD_TIER=0`).
+- `scripts/fuzz/run.sh <generator> [count] [seed]` — the engine differential (tree-walker, VM,
+  JIT, GC-stress) over generated programs; `make stress` for the program fuzzer, the reader
+  fuzzer and the property/race corpus (`full.yml` runs it).
+- `make runtime-soak [SOAK_SECONDS=600]` — boots `stress/runtime_soak.blsp` fresh round after
+  round (first module loads raced across a 240-process fan, warm spawn bursts, link churn,
+  large copies), cycling tiers, one worker and the GC verifier; stops at the first lost
+  process, hang or watchdog line. The hunt for KI-88 and KI-127, whose causes were never
+  found; `full.yml` runs it for 30 minutes and keeps every round's record.
+- The weekly workflow (`.github/workflows/full.yml`) runs the suite three times, the tree-walker
+  differential, the stress suite, ASAN, TSAN + loom, and a `perf-stats` build; `soak.yml` runs the
+  node soak for five hours under GC stress.
+- A flake hunt keeps its logs on success too: a loop that deletes them when green cannot be
+  believed afterwards.
+- CI and `full.yml` run the suite through `scripts/nextest-no-flakes.sh`, so a test that
+  passes only on nextest's retry fails the job and is named. Before it, `FLAKY 2/2` was green
+  and unread (`dns_test` failed its first try in four of six runs before anyone looked).
+- Several runtimes in one process is a real configuration (embedders, `cargo test` threads,
+  the sanitizer jobs): state that belongs to a runtime lives on `RuntimeCode`, never
+  in a `static` (KI-224, KI-226). `crates/lisp/tests/process_wide_statics.rs` makes every
+  lock-holding `static` in `crates/lisp/src` state why it is process-wide.
+- A test that times out names what it was stuck on: the runner reads the hung worker and the
+  processes it spawned before the kill (running / waiting with N unmatched messages / waiting
+  with nothing queued).
+- Don't build the debug profile while a suite runs: `cargo build` relinks `target/debug/brood`
+  under the running tests. Release builds are safe.
+- Probes worth keeping: a program in `unshare -U` with `ulimit -u N` gets an exact thread budget
+  (`crates/cli/tests/thread_exhaustion.rs`); `systemd-run --user --scope -p MemoryMax=…` gives a
+  real container cap locally.
+- `treesit_module_test`'s grammar-swap describe never runs in CI: it needs the JSON and TOML
+  grammars in `$BROOD_TEST_GRAMMARS` (KI-419 hid there). Install them with
+  `editor/grammar-install/grammar-install` into a scratch directory to run it.
+
 ## When you rename or reorder a stdlib function
 
 A rename wave or argument reorder is not a find-and-replace (ADR-302/308 cost ten bugs, six

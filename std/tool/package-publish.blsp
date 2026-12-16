@@ -13,6 +13,8 @@ manifest's version and tag it."
   ;; `:only []`: the grant to reach `package`'s privates qualified, without referring its
   ;; public names a second time — that refer would bring back the `update` excluded above.
   (:use-internals package :only [])
+  (:use-internals package-cache :only [])
+  (:use-internals package-registry :only [])
   (:use-internals package-manifest))
 
 ;; --- `nest search` / `nest publish` (hive HTTP API) -------------------------
@@ -37,9 +39,9 @@ application (`nest search --enhances bedit zig`). Backs `nest search`.
     (package-publish/search \"json\" :enhances \"bedit\")   ;~> nil — one name / version / description line printed per hit"
   (let (term-string (or term "")
         enhances (plist-get opts :enhances)
-        base (package/registry-base-for (plist-get opts :index))
-        url (package/registry-search-url base term-string enhances))
-    (let (data (package/registry-get-json url))
+        base (package-registry/base-url (plist-get opts :index))
+        url (package-registry/search-url base term-string enhances))
+    (let (data (package-registry/get-json url))
       (if (failure? data)
         (error "package: " (error-message data))
         (do
@@ -90,9 +92,9 @@ from the work tree, which `tar` could not read."
   whatever untracked build artifact happens to lie there, and a tarball whose contents
   depend on what you last built is not reproducible. The excludes are applied to that list
   here, in Brood: tar's `--exclude` patterns do not match explicitly named members."
-  (let (out (path/join (package/package-deps-dir root)
+  (let (out (path/join (package-cache/root-directory root)
               (str project/*name* "-" project/*version* ".tar.gz")))
-    (file/mkdir (package/package-deps-dir root))
+    (file/mkdir (package-cache/root-directory root))
     (when (file/exists? out) (file/rm out))
     (let (code (os/run-process "tar" (into ["-czf" out "-C" root] (registry-source-files root))))
       (when (not (= code 0))
@@ -178,7 +180,7 @@ to overwrite an existing key unless `:force true`. Backs `nest key gen`.
     (if (nil? key)
       nil
       [(encoding/hex-encode-bytes (crypto/sign (encoding/hex-decode-bytes (get key :private))
-                                    (package/package-signing-payload project/*name*
+                                    (package-registry/signing-payload project/*name*
                                       project/*version* checksum)))
         (get key :public)])))
 
@@ -261,8 +263,8 @@ published is refused. Backs `nest publish`.
   (let (index (plist-get opts :index)
         source-url (plist-get opts :source-url))
     (package/package-in-project (fn (root)
-                                  (let (base (package/registry-base-for index)
-                                        token (package/registry-token))
+                                  (let (base (package-registry/base-url index)
+                                        token (package-registry/token))
                                     (when (nil? project/*name*)
                                       (error "package: project has no :name"))
                                     (when (reflect/reserved-package-name? project/*name*)
@@ -301,7 +303,7 @@ published is refused. Backs `nest publish`.
 (defn- registry-publish-external (base token source-url)
   ;; Fetch the external tarball ONCE — to hash its bytes into the checksum and prove the URL
   ;; is reachable now — then POST metadata only; no bytes cross to the registry.
-  (let (bytes (package/fetch-bytes source-url)
+  (let (bytes (package-cache/fetch-bytes source-url)
         checksum (hash/sha256-bytes bytes)
         sig (package-sign-checksum checksum))
     (report-brood-constraint project/*brood*)
@@ -333,7 +335,7 @@ published is refused. Backs `nest publish`.
         (error "package: cannot reach the registry at " base ": " (error-message resp))
       (and (>= status 200) (< status 300))
         (io/puts (str "package: published " project/*name* " " project/*version* "."))
-      else (error "package: publish failed (HTTP " status "): " (package/registry-error-text resp)))))
+      else (error "package: publish failed (HTTP " status "): " (package-registry/error-text resp)))))
 
 (defn- semver-bump (current level)
   (let (segments (map (string/split current ".") string/->number)

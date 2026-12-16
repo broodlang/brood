@@ -547,7 +547,7 @@ it, after the name> :temporary <a directory to remove afterwards, or nil>}`."
           (when (not (project/valid-dep-name? source))
             (error "new: --from " (pr-str source) " is not a path, a git URL or a package name"))
           (file/mkdir dest)
-          (let (installed (package/registry-install source dest))
+          (let (installed (package-install/install source dest))
             ;; a failed install is a value carrying its reason (ADR-559); `nest new` stops on it
             (when (failure? installed) (error "new: " (error-message installed)))
             {:root (:path installed)
