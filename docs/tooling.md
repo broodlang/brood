@@ -107,6 +107,9 @@ refuses to launch over an unbound symbol in the entry point's require-closure
 - `nest check` is the dedicated mode: same walk as the auto-check but no
   eval, warnings to **stdout** (pipeable), **exit non-zero** when any
   warning fires (for CI).
+- `nest check --watch [FILES]` stays up with the project loaded and, on every save, prints what
+  a fresh `nest check` would (ADR-980). A save that does not read is reported and changes
+  nothing; a new or deleted source file, the manifest or a dependency makes it start over.
 - Set `BROOD_NO_CHECK=1` to silence the auto-check (e.g. when timing a hot
   path, or while the checker has known false positives in your code).
 

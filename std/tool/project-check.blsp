@@ -620,13 +620,7 @@ module included), built from the whole `files` universe — the KI-17 reachabili
                     (let ([p e] key-value) (%map-assoc m p (project-entry-at e gen)))))
                 reuse)
         entries (fold fresh reuse (fn (m key-value) (let ([p e] key-value) (%map-assoc m p e))))
-        ;; print every file's warnings (reused + fresh) and tally them — in FILE order, so
-        ;; a replayed run (ADR-382) prints what this one printed
-        n (fold files
-            *tally-zero*
-            (fn (n p)
-              (let (e (%map-get entries p nil))
-                (if e (fold (nth e 1) n project-tally-warning) n))))
+        n (project-print-verdicts files entries)
         ;; AS PRINTED and in the order printed: a replay (ADR-382) prints these lines
         ;; verbatim, and it had printed the raw warnings in reverse file order, an advisory
         ;; note without its `(advisory — not gating)` marker
@@ -643,6 +637,14 @@ module included), built from the whole `files` universe — the KI-17 reachabili
         (project-check-trace "write-cache" t4)))
     ;; a vector, so "no warnings" (`[]`) stays distinct from the fresh path's "no lines" (nil)
     [n (vec lines)]))
+
+;; Print every file's warnings (reused + fresh) and tally them — in FILE order, so a replayed
+;; run (ADR-382) prints what this one printed.
+(defn- project-print-verdicts (files entries)
+  (fold files
+    *tally-zero*
+    (fn (n p)
+      (let (e (%map-get entries p nil)) (if e (fold (nth e 1) n project-tally-warning) n)))))
 
 ;; A manifest entry `[mtime warnings dep-keys fp closure]` marked good for image `gen`
 ;; (ADR-968); without a `gen` it stays as it is.
@@ -975,7 +977,7 @@ Returns nil when there is nothing to report.
 ; v2: check-result entries gained a 5th field, the KI-17 require-closure (ADR-189).
 ; v5: an entry's warnings are `{:category :text …}` maps, no longer GNU strings (ADR-698).
 ;; v6: an entry's dep-keys are one string, no longer a map of lists (ADR-977).
-(def *check-cache-version* "v6")
+(def *check-cache-version* "v7")
 ;; The stamp every manifest carries: the binary, the manifest format, and the values of
 ;; the flags that change what a walk does (`%check-walk-flags`, the list `brood file`'s
 ;; pre-flight cache keys on too, ADR-371) — a verdict taken under `BROOD_NO_IMAGE_SIGS=1`
@@ -1487,6 +1489,130 @@ check-result cache and the `--failed`/`--stale` records live in; created on dema
         (when (and key file-lines)
           (project-verdict-write! root key (append (reverse lint-lines) (seq file-lines)) gating))
         gating))))
+
+;; ── a check that stays loaded (ADR-980) ──────────────────────────────────────
+;; `nest check --watch` after its first run: the project stays loaded, its verdicts in memory.
+;; A save reloads what the edit reaches (`project-image/reload-edited`) and re-checks the files
+;; whose verdict it can have moved, by the rule a one-shot check reads its cache with
+;; (ADR-968). Nothing is installed, materialised, parsed back or written. `resident` is that
+;; state: `{:root :paths :image :verdicts}`.
+
+(defn- project-resident-files (root paths)
+  (if (empty? paths) (all-files root) (map paths path/absolute)))
+
+;; The items of `items` whose index answers truthy to `flag?`, in order.
+(defn- project-flagged (items flag?)
+  (seq/keep (seq/enumerate items) (fn ([index item]) (when (flag? index) item))))
+
+;; The verdict of every file in `files`: kept from `held` where its text, its closure and every
+;; fact it observed stand, checked now otherwise. `moved` is `[modules names]` since `held` was
+;; stamped, so a verdict that observed none of them is kept unread; nil when that is not known,
+;; and every stamp is read.
+(defn- project-resident-verdicts (files closures held moved)
+  (let (standing (seq/filter files
+                   (fn (p)
+                     (let (entry (%map-get held p nil))
+                       (and entry
+                         (= (nth entry 0) (file/mtime p))
+                         (= (nth entry 4 nil) (%map-get closures p nil))))))
+        dep-keys (fn (paths) (map paths (fn (p) (nth (%map-get held p nil) 2))))
+        touched (if moved
+                  (%check-deps-moved (dep-keys standing)
+                    (first moved)
+                    (second moved)
+                    (when project/*name* (str (->string project/*name*) "/")))
+                  (vec (map standing (fn (_) true))))
+        verify (project-flagged standing (fn (index) (nth touched index)))
+        stamps (reflect/check-deps-fps (dep-keys verify))
+        standing-stamps (vec (map verify (fn (p) (nth (%map-get held p nil) 3))))
+        stale (into #{}
+                (project-flagged verify
+                  (fn (index) (not (= (nth stamps index) (nth standing-stamps index))))))
+        kept (seq/reject standing (fn (p) (contains? stale p)))
+        keeps? (into #{} kept)
+        checked (project-pcheck-deps (project-with-closures (seq/reject files
+                                                              (fn (p) (contains? keeps? p)))
+                                       closures))
+        ;; stamped here, not in the worker, as the cached path does
+        fresh-stamps (reflect/check-deps-fps (map checked (fn (pair) (nth (second pair) 2 nil))))
+        restamped (map (seq/enumerate checked)
+                    (fn ([index [p [mtime warnings observed _ closure]]])
+                      [p [mtime warnings observed (nth fresh-stamps index) closure]])))
+    (fold restamped
+      (fold kept {} (fn (m p) (%map-assoc m p (%map-get held p nil))))
+      (fn (m pair) (%map-assoc m (first pair) (second pair))))))
+
+(defn resident (root paths)
+  "Load the whole project at `root` into this process, after a check of `paths` (empty for
+every file) has run in it, and answer the state [[recheck]] applies a save to; nil when the
+project keeps no image record to reload by.
+
+    (project-check/resident \"/path/to/proj\" [])   ;~> {:root \"/path/to/proj\" :verdicts {…} …}"
+  (project-ensure-loaded root)
+  (project-image/materialize-all)
+  (let (image (project-image/edit-state root))
+    (when image
+      (let (files (project-resident-files root paths)
+            closures (project-require-closures (all-files root)))
+        (project-preload! files closures)
+        {:root root
+         :paths paths
+         :image image
+         :verdicts (project-resident-verdicts files
+                     closures
+                     (project-read-cache root (project-check-manifest "checks"))
+                     nil)}))))
+
+;; Whether one of `changed` is a test-tree file whose module this process holds (a helper some
+;; file requires): it is not a source file, so no reload plan covers it.
+(defn- project-holds-test-module? (root changed)
+  (let (source? (into #{} (project/source-files root)) held? (into #{} (map *features* ->string)))
+    (any? changed
+      (fn (file)
+        (and (not (contains? source? file))
+          (any? (or (module-index/modules-of root file) nil)
+            (fn (m) (contains? held? (->string (%root-module-name m))))))))))
+
+(defn recheck (state changed)
+  "Apply the files as they are now to `state` ([[resident]]), print what `nest check` would,
+and answer `[new-state gating-count]`. `changed` lists the files that moved since. nil, with
+nothing printed or touched, when the change is not one a loaded project can take
+([[project-image/reload-edited]]). Raises when an edited module does not load.
+
+    (project-check/recheck state [\"/path/to/proj/src/app.blsp\"])   ;~> [{:root \"/path/to/proj\" …} 2]"
+  (if (project-holds-test-module? (get state :root) changed) nil (project-recheck-loaded state)))
+
+(defn- project-recheck-loaded (state)
+  (let (root (get state :root)
+        paths (get state :paths)
+        started (os/now-ns)
+        loaded-before (into #{} (map *features* ->string))
+        reload (project-image/reload-edited root (get state :image)))
+    (when reload
+      (project-check-trace (str "resident-reload (" (count (get reload :modules)) " modules)")
+        started)
+      (let (t1 (os/now-ns)
+            files (project-resident-files root paths)
+            [lint-count _] (project-whole-lints root files)
+            closures (project-require-closures (all-files root))
+            held (get state :verdicts)
+            edited (seq/filter files
+                     (fn (p) (not (= (nth (%map-get held p nil) 0 nil) (file/mtime p)))))
+            _ (project-check-trace "resident-lints" t1)
+            t2 (os/now-ns)
+            _ (project-preload! edited closures)
+            ;; a module the edit brought in binds names other files had looked for
+            arrived (seq/reject (map *features* ->string) (fn (m) (contains? loaded-before m)))
+            _ (project-check-trace "resident-preload" t2)
+            t3 (os/now-ns)
+            verdicts (project-resident-verdicts files
+                       closures
+                       held
+                       [(append (get reload :modules) arrived) (get reload :names)])
+            _ (project-check-trace "resident-verdicts" t3)
+            tally (project-print-verdicts files verdicts))
+        [(assoc state :image (get reload :state) :verdicts verdicts)
+          (+ lint-count (first tally))]))))
 
 ;; (check-files paths) — advisory-check a specific list of files, the entry
 ;; behind `nest check FILE…`. Loads the project image *first* (same

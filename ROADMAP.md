@@ -837,9 +837,9 @@ Moved here from the retired handoff page (2026-12-15):
       tail site's call through the inline blob rather than the callback (`xcall_wanted` asks for a
       non-tail call); a cheaper native → native link (`docs/call-convention.md`).
 - [ ] **What an edit costs at scale** — `docs/large-project-scaling.md`, Findings 4 and 5. The
-      lints and the manifest are done (ADR-977: 0.80 → 0.58 s at 2 000 modules); what is left is
-      many small steps, so a resident checker is the next one that matters. Registry data
-      another module wrote is still not a reload edge (ADR-419, 964).
+      lints and the manifest are done (ADR-977), and `nest check --watch` pays the rest once
+      (ADR-980: bedit 1.29 → 0.46 s). What a wide edit costs is now the checker itself, the item
+      above. Registry data another module wrote is still not a reload edge (ADR-419, 964).
 - [ ] **Coverage gaps downstream** — the GPU painter is tested on no machine but the owner's (CI
       has no adapter, and `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub
       relay no meshes, so a shared session shows no scenes. Before moving `B3D_REF`, run `make

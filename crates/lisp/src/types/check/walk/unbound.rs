@@ -38,7 +38,7 @@ pub(in crate::types::check) fn stability_msg_in(
 
 /// [`stability_msg_in`] with no file in view: the image's word on `sym`.
 pub(in crate::types::check) fn stability_msg(heap: &Heap, sym: Symbol) -> Option<(Lint, String)> {
-    let meta = heap.name_meta(sym)?;
+    let meta = crate::types::check::deps::obs_name_meta(heap, sym)?;
     let name = name_of(sym);
     if let Some(version) = &meta.deprecated {
         let replacement = match meta.use_instead {

@@ -322,12 +322,13 @@ before working in any Rust component:
   file to learn which file declares, or requires, which module;
   `project-check` — the `nest check` driver, its result cache, the whole-project lints;
   `project-fix` — `--fix-renames`, `--suggest-sigs` and `--fix-sigs`, which rewrite source; `project-run` — `run-tests` (with
-  `--failed`, `--stale`, coverage), `run` and `check-boot`; `project-release` — bundle
+  `--failed`, `--stale`, coverage), `run` and `check-boot`; `project-watch` — waiting for saves, for `nest test --watch` and
+  `nest check --watch`; `project-release` — bundle
   collection, artifact naming, the release report and `--brood-build-info`. Bare module
   names (ADR-085), so a call is `project-check/check`, `project-run/run-tests`.
   `nest new` scaffolding is `scaffold`, the dispatch is `nest` (ADR-322).
 - **Depends on:** the filesystem primitives + `test` (loaded only when tests run — a lean
-  release runtime strips it). The five reference each other only by qualified name, never
+  release runtime strips it). The six reference each other only by qualified name, never
   `(:use …)`: a qualified reference loads lazily, so the cycle `project` ⇄ `project-image`
   is fine, where a refer-all into a module still loading is an error. See ADR-020.
 

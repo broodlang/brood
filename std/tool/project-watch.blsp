@@ -1,0 +1,185 @@
+;; std/tool/project-watch.blsp
+
+(defmodule project-watch
+  "Staying up and acting on saves: how a tool waits for a project's files to change and says
+what did (shared by `nest test --watch`, in `project-run`), and the loop behind `nest check
+--watch`.")
+
+;; The loop waits on the OS (`file/watch` on each directory that holds a watched file, ADR-782)
+;; and compares mtimes when it is told something changed, or every `*backstop-ms*` regardless;
+;; where no directory can be watched it looks every `*poll-ms*`.
+
+(def- *poll-ms* 200)
+(def- *backstop-ms* 5000)
+;; How long a watcher lets a burst of writes land before it reads the stamps it acts on: an
+;; editor's save can be several writes.
+(def *settle-ms* 50)
+
+(defn test-tree (root)
+  "Every `.blsp` file under the test paths of the project at `root`: helpers too, not only
+`*_test.blsp`.
+
+    (project-watch/test-tree \"/path/to/proj\")   ;~> (\"/path/to/proj/tests/app_test.blsp\" …)"
+  (apply append
+    (map (map project/*test-paths* (fn (d) (path/join root d)))
+      (fn (dir)
+        (if (file/dir? dir)
+          (seq/filter (file/walk-files dir) (fn (f) (string/ends-with? f ".blsp")))
+          nil)))))
+
+(defn stamps (files)
+  "`{file -> mtime}`, nil for a file that is not there.
+
+    (project-watch/stamps [\"/nonexistent.blsp\"])   ;=> {\"/nonexistent.blsp\" nil}"
+  (fold files {} (fn (m f) (assoc m f (file/mtime f)))))
+
+(defn changed (files before after)
+  "The `files` present in the stamps `after` that do not have the stamp they had in `before`: a
+new file counts, a deleted one does not.
+
+    (project-watch/changed [\"a\" \"b\" \"c\"] {\"a\" 1 \"b\" 1} {\"a\" 1 \"b\" 2 \"c\" 1})   ;=> (\"b\" \"c\")"
+  (seq/filter files
+    (fn (f) (let (now (get after f)) (and (not (nil? now)) (not (= now (get before f))))))))
+
+(defn subscribed (held files)
+  "`held` (directory -> watch handle, nil where it could not be watched) with every directory
+holding one of `files` watched.
+
+    (project-watch/subscribed {} [])   ;=> {}"
+  (fold (seq/distinct (map files path/dirname))
+    held
+    (fn (acc dir)
+      (if (contains? acc dir)
+        acc
+        (let (handle (file/watch dir)) (assoc acc dir (if (failure? handle) nil handle)))))))
+
+(defn- drain ()
+  ;; the rest of a burst: the stamps say what changed, so one look covers them all
+  (receive ([:file-watch _ _ _] (drain)) (after 0 nil)))
+
+(defn wait (held)
+  "Return when the OS reports a change in a directory `held` ([[subscribed]]) watches, or when
+the next look is due anyway.
+
+    (project-watch/wait {})   ;~> nil — after one poll interval, nothing being watched"
+  (receive
+    ([:file-watch _ _ _] (drain))
+    (after (if (any? (vals held) (fn (handle) (not (nil? handle)))) *backstop-ms* *poll-ms*)
+      nil)))
+
+(defn banner (files action)
+  "Say on stderr that `files` are watched and that a save will `action`.
+
+    (project-watch/banner [\"a.blsp\"] \"rerun\")   ;~> nil — \"watching 1 files — save to rerun, Ctrl-C to stop\""
+  (io/puts (str "\nwatching " (count files) " files — save to " action ", Ctrl-C to stop")
+    :to *err*))
+
+(defn announce (files)
+  "Say on stderr which files changed, as the working directory spells them.
+
+    (project-watch/announce [\"/path/to/proj/src/app.blsp\"])   ;~> nil — \"── src/app.blsp changed\""
+  (io/puts (str "\n── "
+             (string/join (map files (fn (f) (path/relative-to f (file/cwd)))) ", ")
+             " changed")
+    :to *err*))
+
+;; --- `nest check --watch` (ADR-980) -----------------------------------------------
+;; The first run is an ordinary `nest check`. Then the project stays loaded and each save is
+;; applied to it (`project-check/recheck`), by the plan and the reuse rule a one-shot check
+;; after the same edit would follow, so the two say the same thing.
+;;
+;; A change a loaded project cannot take (a source file added or deleted, the manifest, a
+;; dependency) starts the process over, and so does a module that failed to load: that leaves
+;; half an edit behind, and a fresh process has none of it. Nothing is repaired in place. A file
+;; that does not read is reported before anything is touched, as it is the state most edits
+;; pass through.
+
+(defn- check-watched (root paths)
+  (seq/distinct (append (project/source-files root)
+                  (append (test-tree root)
+                    (append (map paths path/absolute)
+                      (cons (path/join root "project.blsp") (project-image/outside-files)))))))
+
+(defn- report-count (gating started)
+  (io/puts (str (cond
+                  (= gating 0) "no gating warnings"
+                  (= gating 1) "1 gating warning"
+                  else (str gating " gating warnings"))
+             " ("
+             (math/quot (- (os/now-ns) started) 1000000)
+             " ms)")
+    :to *err*))
+
+(defn- start-over ()
+  (os/exec (or (os/exe-path) (first (system/argv))) (rest (system/argv))))
+
+(defn- unreadable (files)
+  ;; the first read error of each Brood file that does not read, as `nest check-syntax` words it
+  ;; (a file a module includes may be anything)
+  (seq/keep files
+    (fn (file)
+      (let (text (when (and (string/ends-with? file ".blsp") (file/exists? file)) (file/slurp file))
+            complaint (when (string? text) (form-edit/read-error text)))
+        (when complaint (form-edit/describe-error file complaint))))))
+
+;; `applied` holds the stamps of what the loaded project (`state`) is; `looked`, the stamps last
+;; looked at. They differ after a save that did not read: its next save is judged against the
+;; text the project still holds.
+(defn- check-loop (root paths state applied looked held)
+  (wait held)
+  (let (files (check-watched root paths) held (subscribed held files))
+    (if (= (stamps files) looked)
+      (check-loop root paths state applied looked held)
+      (do
+        (proc/sleep *settle-ms*)
+        (let (files (check-watched root paths)
+              now (stamps files)
+              gone (seq/filter (keys applied)
+                     (fn (f) (and (get applied f) (nil? (get now f)))))
+              moved (append (changed files applied now) gone)
+              problems (unreadable moved)
+              started (os/now-ns))
+          (when (not (empty? moved)) (announce moved))
+          (cond
+            (empty? moved) (check-loop root paths state applied now held)
+            (not (empty? problems))
+              (do
+                (doseq (problem problems) (io/puts problem :to *err*))
+                (banner files "check again")
+                (check-loop root paths state applied now held))
+            else
+              (let (outcome (check-apply root state moved))
+                (if (nil? outcome)
+                  (start-over)
+                  (let ([state gating] outcome)
+                    (report-count gating started)
+                    (banner files "check again")
+                    (check-loop root paths state now now held))))))))))
+
+(defn- check-apply (root state moved)
+  ;; nil when a fresh process has to answer: it is also what words a module's load error
+  (if (or (nil? state) (includes? moved (path/join root "project.blsp")))
+    nil
+    (check-allow :discarded-catch (try (project-check/recheck state moved) (catch _ nil)))))
+
+(defn check (paths)
+  "Check the project (or just `paths`), then stay up and check again on every save, printing
+what a fresh `nest check` would. Never returns; Ctrl-C ends it. Backs `nest check --watch`.
+
+    (project-watch/check [])   ;~> never returns — checks on each save"
+  (let (root (project/require-root "check --watch")
+        files (check-watched root paths)
+        ;; stamped and watched before the first run, so a save during it is not missed
+        held (subscribed {} files)
+        seen (stamps files)
+        started (os/now-ns)
+        state (try
+                (do
+                  (report-count (if (empty? paths)
+                                  (project-check/check)
+                                  (project-check/check-files paths))
+                    started)
+                  (project-check/resident root paths))
+                (catch e (do (io/puts (str "does not load: " (error-message e)) :to *err*) nil))))
+    (banner files "check again")
+    (check-loop root paths state seen seen held)))

@@ -330,7 +330,7 @@ three — it is paid once — but at 300M lines an hour becomes five minutes on 
 7. **What an edit costs at scale** (Finding 4) — **open, 2026-12-12.** Three O(project) passes
    were made cheaper the same day: the fingerprint batch, the closure walk, the listing memo.
    Since done: the preload (ADR-968), the image rewrite's walks, the whole-project lints and the
-   manifest's parse (ADR-977). Beyond those, a resident checker.
+   manifest's parse (ADR-977), and the resident checker, `nest check --watch` (ADR-980).
 8. ~~**An edit reloads the project, not the edit**~~ (Finding 5) — **DONE 2026-12-14,
    ADR-964** (Design A): a bedit body edit reloads 6.4 modules on average (median 1), `codefold`
    30 where it was 305. Was: open, needs a decision, 2026-12-12. ADR-419's dependency rule (every module prefix in a file's text, closed

@@ -101,6 +101,7 @@ const EFFECTFUL: &[&str] = &[
     "%proc-signal",
     "%proc-spawn",
     "%run-process",
+    "%exec",
     "%run-program-file",
     // the network and other nodes
     "%disconnect",

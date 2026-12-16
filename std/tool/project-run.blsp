@@ -320,36 +320,16 @@ alone.
 ;; changed file is one the graph cannot place (a helper beside the tests).
 ;;
 ;; One loop, not `reload/on-change`'s watcher per file: a save that touches several files is one
-;; rerun, and a reload always lands before the run that should see it. The loop waits on the OS
-;; (`file/watch` on each directory that holds a watched file, ADR-782) and compares mtimes when
-;; it is told something changed, or every `*watch-backstop-ms*` regardless; where no directory
-;; can be watched it looks every `*watch-poll-ms*`, as it always did.
-
-(def- *watch-poll-ms* 200)
-(def- *watch-backstop-ms* 5000)
-(def- *watch-settle-ms* 50)
+;; rerun, and a reload always lands before the run that should see it. How it waits and what it
+;; compares is `project-watch`'s, shared with `nest check --watch`.
 
 (defn- watch-absolute (p) (path/absolute p (file/cwd)))
 
-(defn- watch-test-tree (root)
-  ;; every `.blsp` under the test paths — helpers too, not only `*_test.blsp`
-  (apply append
-    (map (map project/*test-paths* (fn (d) (path/join root d)))
-      (fn (dir)
-        (if (file/dir? dir)
-          (seq/filter (file/walk-files dir) (fn (f) (string/ends-with? f ".blsp")))
-          nil)))))
-
 (defn- watch-files (root named)
-  (seq/distinct (append (if root (append (project/source-files root) (watch-test-tree root)) nil)
+  (seq/distinct (append (if root
+                          (append (project/source-files root) (project-watch/test-tree root))
+                          nil)
                   named)))
-
-(defn- watch-stamps (files) (fold files {} (fn (m f) (assoc m f (file/mtime f)))))
-
-(defn- watch-changed (files before after)
-  ;; present now, and not with the stamp it had (a new file counts; a deleted one does not)
-  (seq/filter files
-    (fn (f) (let (now (get after f)) (and (not (nil? now)) (not (= now (get before f))))))))
 
 (defn- watch-affected (root tests changed)
   (let (all (project-check/all-files root)
@@ -371,9 +351,6 @@ alone.
     (catch e
       (when (not (test/suite-failed? e))
         (io/puts (str "nest test --watch: the run raised: " (error-message e)) :to *err*)))))
-
-(defn- watch-banner (files)
-  (io/puts (str "\nwatching " (count files) " files — save to rerun, Ctrl-C to stop") :to *err*))
 
 (defn- watch-reload (sources)
   ;; true when every changed source reloaded; a file that does not load is reported and the
@@ -422,57 +399,30 @@ alone.
         (io/puts "no test file reaches it" :to *err*)
         (watch-run root tests opts)))))
 
-(defn- watch-subscribed (subscribed files)
-  ;; `subscribed` (directory -> watch handle, nil where it could not be watched) with every
-  ;; directory holding one of `files` watched: a directory made since is added
-  (fold (seq/distinct (map files path/dirname))
-    subscribed
-    (fn (acc dir)
-      (if (contains? acc dir)
-        acc
-        (let (handle (file/watch dir)) (assoc acc dir (if (failure? handle) nil handle)))))))
-
-(defn- watch-drain ()
-  ;; the rest of a burst: the stamps say what changed, so one look covers them all
-  (receive ([:file-watch _ _ _] (watch-drain)) (after 0 nil)))
-
-(defn- watch-wait (subscribed)
-  ;; until the OS reports a change in a watched directory, or the backstop look is due
-  (receive
-    ([:file-watch _ _ _] (watch-drain))
-    (after
-      (if (any? (vals subscribed) (fn (handle) (not (nil? handle))))
-        *watch-backstop-ms*
-        *watch-poll-ms*)
-      nil)))
-
 (defn- watch-loop (root named opts stamps &optional (subscribed {}))
-  (watch-wait subscribed)
+  (project-watch/wait subscribed)
   (let (files (watch-files root named)
-        subscribed (watch-subscribed subscribed files)
-        now (watch-stamps files)
-        changed (watch-changed files stamps now))
+        subscribed (project-watch/subscribed subscribed files)
+        now (project-watch/stamps files)
+        changed (project-watch/changed files stamps now))
     (if (empty? changed)
       (watch-loop root named opts now subscribed)
       (do
         ;; an editor's save can be several writes; let them land, then read the stamps again
-        (proc/sleep *watch-settle-ms*)
-        (let (settled (watch-stamps files)
-              changed (watch-changed files stamps settled)
+        (proc/sleep project-watch/*settle-ms*)
+        (let (settled (project-watch/stamps files)
+              changed (project-watch/changed files stamps settled)
               sources (if root
                         (let (src (into #{} (project/source-files root)))
                           (seq/filter changed (fn (f) (contains? src f))))
                         nil))
-          (io/puts (str "\n── "
-                     (string/join (map changed (fn (f) (path/relative-to f (file/cwd)))) ", ")
-                     " changed")
-            :to *err*)
+          (project-watch/announce changed)
           ;; A cycle that raises (a bug here, a broken graph) is reported, and the watch goes on.
           (try
             (watch-cycle root named opts changed sources)
             (catch e
               (io/puts (str "nest test --watch: this cycle raised: " (error-message e)) :to *err*)))
-          (watch-banner files)
+          (project-watch/banner files "rerun")
           (watch-loop root named opts settled subscribed))))))
 
 (defn watch-tests (paths & opts)
@@ -486,15 +436,15 @@ reaches. Never returns; Ctrl-C ends it. Backs `nest test --watch`.
     (when (and root (empty? named)) (project-load-for-tests "test --watch"))
     (let (files (watch-files root named)
           ;; watched before the first run, so a save during it is not missed
-          subscribed (watch-subscribed {} files)
-          stamps (watch-stamps files))
+          subscribed (project-watch/subscribed {} files)
+          stamps (project-watch/stamps files))
       (watch-run root
         (cond
           (not (empty? named)) named
           (nil? root) named
           else (project-test-files root))
         opts)
-      (watch-banner files)
+      (project-watch/banner files "rerun")
       (watch-loop root named opts stamps subscribed))))
 
 (defn run-tests-structured (& opts)

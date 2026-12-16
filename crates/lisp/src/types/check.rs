@@ -785,6 +785,7 @@ fn expand_and_load(
                     Some(location) => (here.map(|(pos, _)| pos), location),
                     None => (err.pos.or_else(|| heap.form_pos_only(form)), String::new()),
                 };
+                deps::obs_unrecorded(heap);
                 out.push(Finding::new(
                     Lint::CompileError,
                     pos,

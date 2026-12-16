@@ -5103,3 +5103,18 @@ curve undone on such a pixel reads dim light too bright and bright light a littl
 opaque black one they mix as light, before the curve: front 0.98, 1.01, 1.02, behind 0.90, 0.89,
 0.78. The bound is 1.35, from 1.7. Only the test changed. **Open:** from behind, the GPU's R gives
 nothing straight on and its TT a little less blue than the traced. Run on the Intel TGL GPU only.
+
+### 2026-12-16 — `nest check --watch`, and six ways a check after an edit was wrong
+
+**`nest check --watch` (ADR-980)** keeps the project loaded and applies each save: bedit's `comment`
+1.29 s to 0.46, one module of 2 000 0.94 to 0.70, a `codefold` edit that reloads 65 modules 2.44 to
+1.86. What it cannot apply it answers by starting itself over (`os/exec`, new).
+
+**KI-425.** The way to test it was to compare every answer with a fresh check of a copy, and the
+one-shot failed the same comparison: a deprecation, a type, a foreign signature or a privacy that moved
+left callers' verdicts standing, and a form that did not compile stayed reported after its repair.
+Random edits on bedit then found a false `circular (:use …)`: loads nested in another module's had filed
+their header's edges under it, 356 of them. The comparison is now the test.
+
+A reload looked at every global of the project once per module it reloaded. Once in all: 1.5 s to 0.5
+for 65 modules, in both commands.

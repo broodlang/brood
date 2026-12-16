@@ -53,18 +53,22 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
    "format" {:about "Format every `.blsp` in the project (`--check`: CI mode, `--changed`: git-narrowed)."
              :flags {"--check" :bool "-c" :bool "--changed" :bool}
              :run (fn (options) (run-format options))}
-   "check" {:about "Advisory type-check the project (every `.blsp` under `src/` + `tests/`), or specific files; exit non-zero on any warning."
+   "check" {:about "Advisory type-check the project (every `.blsp` under `src/` + `tests/`), or specific files; exit non-zero on any warning. `--watch` stays up with the project loaded and checks again on every save."
             :flags {"--fix-renames" :bool
                     "--dry-run" :bool
                     "--suggest-sigs" :bool
                     "--fix-sigs" :bool
-                    "--strict" :bool}
+                    "--strict" :bool
+                    "--watch" :bool}
             :positional ["file" "blsp-file"]
             :many true
             :requires {"--dry-run" "--fix-renames"}
             :conflicts [["--suggest-sigs" "--fix-renames"]
                          ["--fix-sigs" "--fix-renames"]
-                         ["--fix-sigs" "--suggest-sigs"]]
+                         ["--fix-sigs" "--suggest-sigs"]
+                         ["--watch" "--fix-renames"]
+                         ["--watch" "--fix-sigs"]
+                         ["--watch" "--suggest-sigs"]]
             ;; The rewrite is project-wide, so scoping it to a file list would fix one
             ;; caller and leave the rest.
             :no-positional-with ["--fix-renames"]
@@ -748,6 +752,10 @@ Returns the failure count."
         (not (require-project "check" "To check one file outside a project: nest check <file>.blsp")))
         2
       (not (readable-files? "check" files)) 2
+      (get flags "--watch")
+        (if (require-project "check --watch" nil)
+          (do (project/load-config) (require-one 'test) (project-watch/check files))
+          2)
       ;; One checker, one path: both forms go through `project.blsp`, which loads the
       ;; project image first so cross-module names resolve (the single-file path once
       ;; skipped that and false-flagged every `:use`d name as unbound).
