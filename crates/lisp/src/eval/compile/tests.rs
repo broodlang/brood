@@ -3004,6 +3004,7 @@ fn a_suspend_latch_survives_a_relowering_due_in_the_same_exit() {
         crate::eval::compile::deopt_reason::DeoptReason::EntryParamTag.code_with(0) as u32,
     );
     let exit = NativeExit {
+        code: std::ptr::null(),
         outcome: crate::jit::outcome::DEOPT,
         gateway,
         env: heap.global(),
@@ -3023,6 +3024,46 @@ fn a_suspend_latch_survives_a_relowering_due_in_the_same_exit() {
     );
 }
 
+/// A deopt from code the arm no longer runs (a peer's fast link to what a re-lowering
+/// replaced) is not counted against the code it runs now: however many, they neither re-lower
+/// it nor latch it onto the VM. The same sixteen from its own code do latch it.
+#[cfg(feature = "jit")]
+#[test]
+fn deopts_of_replaced_code_do_not_latch_the_code_that_replaced_it() {
+    use std::sync::atomic::Ordering::{Acquire, Relaxed};
+    let mut interp = crate::Interp::new();
+    let heap = &mut interp.heap;
+    let mut arm = published_native_arm(heap, (0x0913_0001, 2));
+    std::sync::Arc::get_mut(&mut arm)
+        .expect("the test holds the only reference")
+        .deopt_watch = true;
+    let now = arm.jit_code.load(Acquire);
+    let replaced = 0x0913_dead_usize as *const u8;
+    assert_ne!(now as *const u8, replaced);
+    heap.note_jit_deopt_reason(
+        crate::eval::compile::deopt_reason::DeoptReason::InlineVectorRefNotVector.code_with(0)
+            as u32,
+    );
+    for _ in 0..20 {
+        deopt_feedback_for(heap, &arm, replaced);
+    }
+    assert_eq!(
+        arm.jit_code.load(Acquire),
+        now,
+        "replaced code's deopts took the arm off its own"
+    );
+    assert_eq!(arm.jit_deopts.load(Relaxed), 0);
+    assert_eq!(
+        arm.jit_deopts_total.load(Relaxed),
+        20,
+        "they are still told"
+    );
+    for _ in 0..16 {
+        deopt_feedback_for(heap, &arm, now);
+    }
+    assert_eq!(arm.jit_code.load(Acquire), crate::jit::BAILED);
+}
+
 /// KI-309: the latch takes back the native code the arm published. Another copy of the same
 /// closure's arm, untried or queued, adopts whatever the shared cache holds, so a latch that
 /// left it there let that copy run the code and block its worker in turn.
@@ -3037,6 +3078,7 @@ fn a_suspend_latch_takes_back_the_code_it_published() {
     let gateway = 9;
     heap.blocked_under_gateway = gateway;
     let exit = NativeExit {
+        code: std::ptr::null(),
         outcome: 0,
         gateway,
         env: heap.global(),
@@ -3074,6 +3116,7 @@ fn a_suspend_latch_reaches_every_copy_of_the_function() {
     let gateway = 13;
     heap.blocked_under_gateway = gateway;
     let exit = NativeExit {
+        code: std::ptr::null(),
         outcome: 0,
         gateway,
         env: heap.global(),
@@ -3147,6 +3190,7 @@ fn a_suspend_latch_reaches_the_native_activation_enclosing_it() {
     heap.cur_native_gateway = walk_gateway;
     let base = heap.roots_len();
     let reducer_exit = NativeExit {
+        code: std::ptr::null(),
         outcome: 0,
         gateway: reducer_gateway,
         env: heap.global(),
@@ -3155,6 +3199,7 @@ fn a_suspend_latch_reaches_the_native_activation_enclosing_it() {
     assert_eq!(reducer.jit_code.load(Acquire), crate::jit::BAILED);
     heap.cur_native_gateway = 0;
     let walk_exit = NativeExit {
+        code: std::ptr::null(),
         outcome: 0,
         gateway: walk_gateway,
         env: heap.global(),
