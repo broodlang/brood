@@ -131,8 +131,10 @@ once by `native/written` and crosses after that as `:bytes`, with no walk (ADR-9
 - **safe** — not sandboxed: a bad kernel can still crash the runtime. The grammar defences
   apply instead (ADR-660): every call is marked, so a crash record names the library and
   quarantines its bytes, and the next `open` refuses it until it is rebuilt or `forget`.
-- **supply chain** — the loader refuses any path under `_deps`, whatever the policy asked:
-  a fetched package ships native code as a WASM component, as above. ADR-037 stays shut.
+- **supply chain** — a fetched package's library (under `_deps`) loads only when the project you
+  run names the package, `:native-from [b3d]` in its `project.blsp` (ADR-991), and it is built
+  here from the fetched source by `nest native build`: no binary is downloaded. A package that
+  should need no such leave ships a WASM component, as above.
 - **schedulable** — not metered; a long kernel goes through `native/call-blocking` on the
   offload pool, so it pins an OS thread, never a scheduler worker.
 

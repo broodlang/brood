@@ -16,8 +16,8 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     use crate::types::Sig;
     primitives.def(
         "%native-open",
-        Arity::exact(1),
-        Sig::new(vec![string], int),
+        Arity::exact(2),
+        Sig::new(vec![string, any], int),
         &[],
         "",
         native_open,
@@ -56,12 +56,17 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     );
 }
 
-/// `(%native-open path)` — load the kernel library at `path`; the token, owned by the calling
-/// process and closed when it exits. Refused under a `_deps` directory, and while the
-/// library's bytes are quarantined.
+/// `(%native-open path allowed)` — load the kernel library at `path`; the token, owned by the
+/// calling process and closed when it exits. Refused under a `_deps` directory unless its package
+/// is one of `allowed` (a list or vector of names), and while the library's bytes are quarantined.
 pub(super) fn native_open(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let path = expect_string(heap, "%native-open", arg(args, 0))?;
-    crate::host::native::open(&path, crate::process::self_pid())
+    let allowed = heap
+        .seq_items(arg(args, 1))?
+        .into_iter()
+        .map(|name| expect_string(heap, "%native-open", name))
+        .collect::<Result<Vec<_>, _>>()?;
+    crate::host::native::open(&path, &allowed, crate::process::self_pid())
         .map(|token| Value::Int(token as i64))
 }
 

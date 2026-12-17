@@ -12,9 +12,10 @@
 //! by writing outside `out` — which is what any native code can do, and why the two defences
 //! below exist. A nonzero return is the kernel's own error code, raised as a Brood error.
 //!
-//! What it is not (docs/interop.md keeps WASM as THE extension ABI): it never loads a library
-//! from a fetched package — a path under a `_deps` directory is refused here, whatever the
-//! policy above asked (ADR-037 stays shut) — and it has no callbacks, handles, strings or
+//! What it is not (docs/interop.md keeps WASM as THE extension ABI): it loads a library from a
+//! fetched package — a path under a `_deps` directory — only when the caller names that package
+//! as allowed, which `native/open` does from the project's own `:native-from` (ADR-991) — and it
+//! has no callbacks, handles, strings or
 //! structs: two arrays of doubles, which is all a kernel needs and all this can get wrong.
 //!
 //! The defences are the grammar libraries' (ADR-660), minus vetting, which has no corpus to run
@@ -94,28 +95,47 @@ fn quarantine_of(hash: &str) -> Option<String> {
     std::fs::read_to_string(verdict_dir()?.join(format!("{hash}.blsp"))).ok()
 }
 
-/// A path the kernel host will not load: one under a `_deps` directory, where fetched
-/// packages live. Policy resolves a kernel inside the project; this holds whatever it asked.
-fn fetched_package_path(path: &Path) -> bool {
-    path.components()
-        .any(|component| component.as_os_str() == "_deps")
+/// The fetched package `path` (canonical) lies in, and the project that fetched it: what follows
+/// the OUTERMOST `_deps` directory, and what holds it. `None` for a path under no `_deps`.
+/// A library lying in `_deps` itself is of no package, named "".
+fn fetched_package(path: &Path) -> Option<(String, PathBuf)> {
+    let mut project = PathBuf::new();
+    let mut components = path.components();
+    while let Some(component) = components.next() {
+        if component.as_os_str() == "_deps" {
+            let package = match (components.next(), components.next()) {
+                (Some(package), Some(_)) => package.as_os_str().to_string_lossy().into_owned(),
+                _ => String::new(),
+            };
+            return Some((package, project));
+        }
+        project.push(component);
+    }
+    None
 }
 
 /// Open the kernel library at `path` (absolute, or relative to the working directory) for
-/// process `owner`; the token.
-pub fn open(path: &str, owner: u64) -> Result<u64, LispError> {
+/// process `owner`; the token. `allowed` names the fetched packages whose libraries may load.
+pub fn open(path: &str, allowed: &[String], owner: u64) -> Result<u64, LispError> {
     let who = "%native-open";
     let canonical =
         std::fs::canonicalize(path).map_err(|e| kernel_err(who, format!("{path}: {e}")))?;
-    if fetched_package_path(&canonical) {
+    if let Some((package, project)) = fetched_package(&canonical)
+        && (package.is_empty() || !allowed.contains(&package))
+    {
+        let cure = if package.is_empty() {
+            "it lies in `_deps` itself, in no package".to_string()
+        } else {
+            format!(
+                "`{package}` is a fetched package this project has not allowed to run native \
+                     code. To allow it, add `:native-from [{package}]` to {} and run `nest \
+                     native build {package}`",
+                project.join("project.blsp").display()
+            )
+        };
         return Err(kernel_err(
             who,
-            format!(
-                "{}: a kernel library is loaded only from the project's own tree, never from a \
-                 fetched package (`_deps`) — a package ships native code as a WASM component \
-                 (docs/interop.md)",
-                canonical.display()
-            ),
+            format!("{}: not loaded: {cure}", canonical.display()),
         ));
     }
     let bytes = std::fs::read(&canonical).map_err(|e| kernel_err(who, format!("{path}: {e}")))?;
@@ -154,7 +174,7 @@ pub fn open(path: &str, owner: u64) -> Result<u64, LispError> {
         let _marked = crate::cli_support::enter_foreign_code(Some(mark));
         // SAFETY: loading runs the library's initialisers, native code this process did not
         // build. That is the risk this module exists to take (ADR-807): the library comes from
-        // the project's own tree, is refused once quarantined, and the load is marked so a
+        // the project's own tree or a package it allows by name (ADR-991), is refused once quarantined, and the load is marked so a
         // crash in an initialiser names and quarantines it like a crash in a call.
         unsafe { libloading::Library::new(&canonical) }
     }

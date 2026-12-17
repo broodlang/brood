@@ -389,7 +389,7 @@ spells, and it is a single path component — no `/`, `\\` or NUL, and not start
 ;; and the `:main` pair — without quoting. Manifests are static data; nothing in
 ;; them is ever evaluated.
 (defmacro project (& opts)
-  "Declare the project manifest (ADR-020/037): `:name` `:version` `:description` `:repository` `:source-paths` `:test-paths` `:format-paths` `:doc-paths` `:main`, `:dependencies` and `:dev-dependencies` (test/dev-only, excluded from a release bundle — ADR-172). `:format-paths` names EXTRA directories `nest format` owns beyond `:source-paths`/`:test-paths` — needed for a tree the project authors but does not build from (`std/`, `examples/`); the formatter walks a whitelist, so a fetched dependency under `_deps/` is never rewritten. `:doc-paths` names the markdown `nest doctest` runs the fenced examples of — files, directories (every `.md` under them) and `!`-prefixed paths to leave out; default `README.md` when there is one. A dep entry may carry `:optional true` (declared but not force-installed). `:brood` names the runtime-version constraint this project needs (`:brood \">= 0.2\"`), checked against `(system/brood-version)` at setup — an unmet requirement stops with a clear error (ADR-209). `:enhances` declares the applications this package plugs into as a map of name → version constraint (`:enhances {bedit \">= 0.3\"}`) — the application checks it when it loads the package; nothing is fetched. `:kind` is the package's kind — `:app` (an application you run) or `:library` (the default, an ordinary reusable package); optional, and the registry lists the two differently. `:check` sets which warning categories `nest check` treats as advisory, gating or silent (`:check {:advisory [:unreachable-clause] :allow [:list-truthiness]}`, ADR-698). Arguments are literal data — write dep names, `:enhances` keys and the `:main` pair as bare symbols."
+  "Declare the project manifest (ADR-020/037): `:name` `:version` `:description` `:repository` `:source-paths` `:test-paths` `:format-paths` `:doc-paths` `:main`, `:dependencies` and `:dev-dependencies` (test/dev-only, excluded from a release bundle — ADR-172). `:format-paths` names EXTRA directories `nest format` owns beyond `:source-paths`/`:test-paths` — needed for a tree the project authors but does not build from (`std/`, `examples/`); the formatter walks a whitelist, so a fetched dependency under `_deps/` is never rewritten. `:doc-paths` names the markdown `nest doctest` runs the fenced examples of — files, directories (every `.md` under them) and `!`-prefixed paths to leave out; default `README.md` when there is one. A dep entry may carry `:optional true` (declared but not force-installed). `:brood` names the runtime-version constraint this project needs (`:brood \">= 0.2\"`), checked against `(system/brood-version)` at setup — an unmet requirement stops with a clear error (ADR-209). `:enhances` declares the applications this package plugs into as a map of name → version constraint (`:enhances {bedit \">= 0.3\"}`) — the application checks it when it loads the package; nothing is fetched. `:kind` is the package's kind — `:app` (an application you run) or `:library` (the default, an ordinary reusable package); optional, and the registry lists the two differently. `:check` sets which warning categories `nest check` treats as advisory, gating or silent (`:check {:advisory [:unreachable-clause] :allow [:list-truthiness]}`, ADR-698). `:native-from` names the dependencies whose NATIVE code this project lets run (`:native-from [b3d]`, ADR-991); only the project you run is asked, never a dependency's manifest. `:native-build` is the command, program then arguments, that builds this package's own native library, run in its directory by `nest native build` (`:native-build [\"cargo\" \"build\" \"--release\"]`). Arguments are literal data — write dep names, `:enhances` keys and the `:main` pair as bare symbols."
   ;; quasiquote (not `(list 'apply …)`) so α qualifies `apply`
   ;; to `project/apply-config` at this macro's definition (ADR-065 §7).
   `(apply-config (quote ~opts)))
@@ -507,13 +507,41 @@ manifest is read, naming the key, not later inside whoever consumes the map."
                 " \">= 0.3\"}"))
             (assoc acc (if (symbol? nm) nm (symbol (str nm))) constraint))))))
 
+(defn parse-native-from (value)
+  "`:native-from` as a vector of package-name strings: the dependencies whose native code this
+project lets run (ADR-991). Absent is `[]`. Names are written as symbols, as dep names are, or
+strings.
+
+    (project/parse-native-from '[b3d])   ;=> [\"b3d\"]
+    (project/parse-native-from nil)      ;=> []"
+  (if (and (or (nil? value) (vector? value) (pair? value))
+        (every? value
+          (fn (name) (and (or (symbol? name) (string? name)) (valid-dep-name? (->string name))))))
+    (vec (map value ->string))
+    (error "project: :native-from must be a vector of dependency names, got "
+      (pr-str value)
+      " — write it as :native-from [b3d]")))
+
+(defn parse-native-build (value)
+  "`:native-build` as a vector of strings, the program and its arguments; nil when absent.
+
+    (project/parse-native-build [\"make\" \"-C\" \"native\"])   ;=> [\"make\" \"-C\" \"native\"]"
+  (cond
+    (nil? value) nil
+    (and (or (vector? value) (pair? value)) (not (empty? value)) (every? value string?)) (vec value)
+    else
+      (error "project: :native-build must be a vector of strings, the program and its arguments, got "
+        (pr-str value)
+        " — write it as :native-build [\"cargo\" \"build\" \"--release\"]")))
+
 ;; Every key a `(project …)` form may hold: the manifest's own, `:templates` (read by `nest
 ;; new --from`, ADR-424), and the build stamps a release bundle adds (`project-release`).
 (def- *manifest-keys*
   #{:name
     :version :description :repository :brood :kind :enhances :check :main :source-paths :test-paths
     :format-paths :doc-paths :dependencies :dev-dependencies :format-headers :format-plugins
-    :format-width :templates :bundled-packages :project-modules :built-at :built-with})
+    :format-width :native-from :native-build :templates :bundled-packages :project-modules
+    :built-at :built-with})
 
 ;; Warn — never fail — on a key this build does not know (road-to-1.0 §B2): a later minor
 ;; may add keys, and a manifest written for it must still load here. A typo
@@ -555,6 +583,10 @@ manifest is read, naming the key, not later inside whoever consumes the map."
   (def project/*enhances* (project-parse-enhances (plist-get opts :enhances)))
   (def project/*kind* (project-parse-kind (plist-get opts :kind)))
   (def project/*check* (project-parse-check (plist-get opts :check)))
+  ;; (checked here so a manifest typo fails when it is read; `native/open` and `nest native
+  ;; build` each read the manifest they ask about themselves)
+  (parse-native-from (plist-get opts :native-from))
+  (parse-native-build (plist-get opts :native-build))
   (let (src (plist-get opts :source-paths)
         tst (plist-get opts :test-paths)
         fmt (plist-get opts :format-paths)
@@ -1036,11 +1068,13 @@ machine: a root holding no project sources has nothing to reload.
 ;; Every dep KIND can be a plugin: a `:path` dep's manifest is read in place, and a
 ;; fetched dep's (`:git`/`:tarball`/`:registry`) from its `_deps/<name>/` checkout.
 
-(defn- project-dep-manifest-path (dep-name root)
-  "Path to dependency `dep-name`'s own manifest, for a `:format-plugins` lookup.
+(defn dep-manifest-path (dep-name root)
+  "Path to dependency `dep-name`'s own manifest, for a `:format-plugins` lookup or a native build.
 A `:path` dep loads in place, so its manifest sits at its `:path`; a `:git` /
 `:tarball` / `:registry` dep is fetched into `_deps/<name>/`. Both carry a
-`project.blsp`. nil if the project declares no such dep."
+`project.blsp`. nil if the project declares no such dep.
+
+    (project/dep-manifest-path 'json \"/path/to/proj\")   ;~> \"/path/to/proj/_deps/json/project.blsp\""
   (fold project/*dependencies*
     nil
     (fn (acc d)
@@ -1128,7 +1162,7 @@ no such dep, or when it isn't fetched yet (so an offline image still formats).
 An entry naming a dep the manifest doesn't declare is a typo that would otherwise
 reformat the project against rules it thinks it pulled in, so it WARNS to stderr.
 A declared-but-unfetched dep stays silent — that's the ordinary offline case."
-  (let (manifest (project-dep-manifest-path plugin-name root))
+  (let (manifest (dep-manifest-path plugin-name root))
     (if (nil? manifest)
       (do
         (io/puts (str "warning: :format-plugins names "

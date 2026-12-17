@@ -1,0 +1,56 @@
+;; `nest native build` (ADR-991): a dependency's own `:native-build` command, run in its
+;; directory, only for a dependency the project's `:native-from` names. The command is `cp`,
+;; so the file needs no compiler; `native_kernel_test.blsp` covers loading what was built.
+
+(defmodule package-native-test (:use test) (:use suite-helpers))
+
+(purge-stale-temp "brood-packagenative-")
+
+(defn- pnt-project (native-from native-build)
+  "A project whose fetched dependency `kernels` states `native-build`; answers its root."
+  (let (root (temp-dir "brood-packagenative-")
+        package (path/join root "_deps/kernels"))
+    (file/mkdir package)
+    (file/spit (path/join package "source.txt") "source")
+    (file/spit (path/join package "project.blsp")
+      (str "(project :name \"kernels\" :native-from [kernels] " native-build ")"))
+    (file/spit (path/join root "project.blsp") (str "(project :name \"game\" " native-from ")"))
+    root))
+
+(defn- pnt-build (root names)
+  "`nest native build` at `root`: `[error-or-nil, what it built there or nil]`."
+  (let (said (check-allow :discarded-catch
+               (try
+                 (do (with-out-str (package-native/build-at root names)) nil)
+                 (catch e (error-message e))))
+        built (path/join root "_deps/kernels/built.txt"))
+    [said (when (file/exists? built) (file/slurp built))]))
+
+(def- pnt-copy ":native-build [\"cp\" \"source.txt\" \"built.txt\"]")
+
+(when (not (= (os/type) :windows))
+  (describe "nest native build"
+    (test "runs a named dependency's command in its own directory, named or by default"
+      (assert= (pnt-build (pnt-project ":native-from [kernels]" pnt-copy) ["kernels"])
+        [nil "source"])
+      (assert= (pnt-build (pnt-project ":native-from [kernels]" pnt-copy) []) [nil "source"]))
+
+    (test "a dependency the project does not name is refused and not built, whatever its own manifest says"
+      (let ([said built] (pnt-build (pnt-project "" pnt-copy) ["kernels"]))
+        (is (includes? said ":native-from [kernels]"))
+        (assert= built nil))
+      (assert= (pnt-build (pnt-project "" pnt-copy) []) [nil nil]))
+
+    (test "what cannot be built says why"
+      (let (said (fn (root names) (first (pnt-build root names))))
+        (is (includes? (said (pnt-project ":native-from [kernels]" "") []) "no :native-build"))
+        (is (includes? (said (pnt-project ":native-from [absent]" "") []) "nest fetch"))
+        (is (includes? (said (pnt-project ":native-from [kernels]"
+                               ":native-build [\"cp\" \"absent.txt\" \"built.txt\"]")
+                         [])
+              "did not build"))))
+
+    (test "a manifest that writes either key wrong fails as it is read"
+      (assert-error (project/parse-native-from "kernels"))
+      (assert-error (project/parse-native-from ["../kernels"]))
+      (assert-error (project/parse-native-build "make")))))

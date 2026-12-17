@@ -1,0 +1,52 @@
+;; std/tool/package-native.blsp — building the native code of dependencies (ADR-991).
+
+(defmodule package-native
+  "`nest native build`: the native libraries of the dependencies a project lets run native code
+(`:native-from`, ADR-991), each built on this machine from the source `nest fetch` brought, by the
+`:native-build` command of its own manifest.")
+
+(defn- manifest-of (root name)
+  ;; the manifest of dependency `name`: a declared one's, else a dependency's dependency in `_deps`
+  (or (project/dep-manifest-path (symbol name) root)
+    (path/join root "_deps" name "project.blsp")))
+
+(defn- build-one (root name)
+  (let (manifest (manifest-of root name))
+    (when (not (file/exists? manifest))
+      (error name " is not here (no " manifest ") — run `nest fetch` first"))
+    (let (command (project/parse-native-build (project/plist-get (project/manifest-options (file/slurp manifest))
+                                                :native-build)))
+      (when (nil? command)
+        (error name " states no :native-build in its project.blsp, so there is nothing to build"))
+      (io/puts (str "Building " name ": " (string/join command " ")))
+      (let (result (os/cmd (first command) (rest command) {:cwd (path/dirname manifest)}))
+        (when (not (os/cmd-ok? result))
+          (error name " did not build:\n" (get result :stdout "") (get result :stderr "")))
+        (io/puts (str "Built " name))))))
+
+(defn build-at (root names)
+  "`build` for the project at `root`.
+
+    (package-native/build-at \"/path/to/proj\" [\"b3d\"])   ;~> nil, built in /path/to/proj/_deps/b3d"
+  (let (allowed (project/parse-native-from (project/plist-get (project/manifest-options (file/slurp (path/join root
+                                                                                                      "project.blsp")))
+                                             :native-from))
+        refused (seq/reject names (fn (name) (includes? allowed name))))
+    (when (not (empty? refused))
+      (error (string/join refused ", ")
+        " may not run native code here: name it in this project's project.blsp, :native-from ["
+        (string/join (append allowed refused) " ")
+        "]"))
+    (when (empty? allowed)
+      (io/puts "This project lets no dependency run native code (no :native-from in project.blsp)."))
+    (doseq (name (if (empty? names) allowed names))
+      (build-one root name))))
+
+(defn build (names)
+  "Build the native code of the dependencies `names`, every one the project's `:native-from` names
+when empty, each by its own `:native-build` command in its own directory. Refuses a name
+`:native-from` does not hold, before anything is built; raises with the command's output when a
+build fails.
+
+    (package-native/build [\"b3d\"])   ;~> nil, b3d's library built in _deps/b3d"
+  (build-at (project/require-root "nest native") names))

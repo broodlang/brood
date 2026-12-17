@@ -5179,3 +5179,8 @@ operands and callback bodies once is still to do.
 (`wgpu`'s own types over it). `[:kernel x y w h …]` shows what a library draws, `gui/kernel` runs it
 outside a frame. For moving the 3D renderer to b3d; `crates/gpu-table/examples/tint.rs` is the smallest
 library.
+
+**2026-12-17 — a fetched package's native code (ADR-991).** `:native-from [b3d]` in a project's
+`project.blsp` lets that package's native library load from `_deps`; `nest native build` runs the
+package's own `:native-build` command there. Without the name, `native/open` refuses as before and says
+the line to add. `%native-open` takes the allowed names as a second argument.
