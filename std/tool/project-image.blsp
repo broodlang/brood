@@ -572,7 +572,7 @@ the record the next partial rebuild reads.
               m
               (%map-assoc m mod reads))))))))
 
-;; Each project module's interface digest (`%module-interfaces`): taken now for the modules
+;; Each project module's interface (`%module-interfaces`): taken now for the modules
 ;; this process loaded from source — all of them on a whole build — and carried from the
 ;; previous record for the rest, whose globals a lazy start may never have materialised.
 (defn- project-module-interfaces (reloaded previous)
@@ -746,8 +746,9 @@ the record the next partial rebuild reads.
 ;; as the build loads). An INTERFACE edge: a module whose text names another (what its file
 ;; requires, every module prefix ANYWHERE in its text, `module-index/mentions-of`, and the
 ;; requires its load performed) resolved names against it, which matters only when that
-;; module's interface digest moved (`%module-interfaces`). An edit reloads the edited modules
-;; closed over value edges, then, wave by wave, the modules naming one whose interface moved.
+;; module's interface moved (`%module-interfaces`). An edit reloads the edited modules closed
+;; over value edges, then, wave by wave, the modules naming one whose interface moved — of
+;; those, when it only gained names, the ones the new names can reach (ADR-996).
 ;; A module with no recorded reads (an unnamed project) is decided by its text, as ADR-419
 ;; did. A module whose load evaluated source text (`%dynamic-loaders`) depends on what no
 ;; scan sees, so it always reloads. Any
@@ -1045,20 +1046,61 @@ the record the next partial rebuild reads.
 ;; every module whose text names it reloads too, with every module whose load read one of them,
 ;; and the check runs again over what that wave reloaded.
 
-;; The modules of `loaded` whose interface digest differs from the one `rec` holds.
-(defn- project-changed-interfaces (loaded rec)
-  (let (now (%module-interfaces (sort (seq loaded)))
-        was (get rec :interfaces))
+;; The names an interface has that `was` had not, when that is all that moved. nil when a name
+;; went or changed, and for a module that had none.
+(defn- project-names-added (was now)
+  (let (before (into #{} (string/split (or was "") "\n"))
+        after (string/split (or now "") "\n")
+        held (into #{} after))
+    (when (and (not (empty? (or was ""))) (every? (seq before) (fn (line) (contains? held line))))
+      (seq/keep after
+        (fn (line) (when (not (contains? before line)) (first (string/split line " "))))))))
+
+;; The modules a name new in the project can mean something else to: those whose file spells
+;; one of `names`, and those whose load ran code of one that does, a macro that writes it out.
+;; A file is searched for the text, so a longer name that holds a new one counts too.
+(defn- project-modules-reached-by (own names value-deps)
+  (let (spelling (fold (seq/distinct (vals own))
+                   #{}
+                   (fn (files file)
+                     (let (text (file/slurp file))
+                       (if (any? names (fn (name) (includes? text name)))
+                         (conj files file)
+                         files)))))
+    (project-reverse-closure (seq/filter (keys own) (fn (m) (contains? spelling (get own m))))
+      value-deps)))
+
+;; The modules that resolved names against `m`, whose interface moved, and may resolve them
+;; otherwise now.
+(defn- project-resolving-otherwise (m own rec now naming value-deps)
+  (let (namers (or (get naming m) nil)
+        added (project-names-added (get (get rec :interfaces) m) (get now m)))
+    (if (empty? added)
+      namers
+      (let (reached (project-modules-reached-by own added value-deps))
+        (seq/filter namers (fn (namer) (contains? reached namer)))))))
+
+;; The modules of `loaded` whose interface differs from the one `rec` holds.
+(defn- project-changed-interfaces (loaded rec now)
+  (let (was (get rec :interfaces))
     (seq/filter (seq loaded) (fn (m) (not (= (get now m) (get was m)))))))
 
 (defn- project-interface-waves (root own rec reloaded loaded chosen)
-  (let (changed (project-changed-interfaces loaded rec))
+  (let (now (%module-interfaces (sort (seq loaded)))
+        changed (project-changed-interfaces loaded rec now))
     (if (empty? changed)
       reloaded
       (let (naming (project-dependents root own)
             seeds (seq/reject (seq/distinct (fold changed
                                               nil
-                                              (fn (acc m) (append (or (get naming m) nil) acc))))
+                                              (fn (acc m)
+                                                (append (project-resolving-otherwise m
+                                                          own
+                                                          rec
+                                                          now
+                                                          naming
+                                                          (table/get chosen :value-deps))
+                                                  acc))))
                     (fn (m) (contains? reloaded m)))
             wave (project-reverse-closure seeds (table/get chosen :value-deps)))
         (when (os/env "BROOD_IMAGE_TRACE")
