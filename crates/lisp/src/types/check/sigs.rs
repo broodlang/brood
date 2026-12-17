@@ -405,6 +405,7 @@ pub(super) fn clear_specializations() {
 pub(super) fn clear_sig_memo() {
     summaries::start_file();
     super::infer::forget_answers_at_top();
+    super::ctx::forget_scope_steps();
     SPECIAL_MEMO.with(|m| m.borrow_mut().clear());
     RETURNS.with(|kept| kept.borrow_mut().clear());
     NO_ARMS.with(|m| m.borrow_mut().clear());

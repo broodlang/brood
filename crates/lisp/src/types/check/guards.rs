@@ -88,7 +88,7 @@ pub(super) fn is_syntactic_keyword(name: &str) -> bool {
 /// else-branch narrows. Negation swaps the two: `(not (empty? xs))` is a `then_only`
 /// guard of `¬nil`, and `(not <then_only>)` is an `else_only` guard of the complement,
 /// sound for the same reason each side is.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Guard {
     pub(super) sym: Symbol,
     pub(super) ty: Ty,

@@ -37,6 +37,7 @@ mod narrowing_arrows;
 mod one_handed_rule;
 mod one_let_rule;
 mod one_results_rule;
+mod one_scope_identity;
 mod order;
 mod precision_gate;
 mod properties;

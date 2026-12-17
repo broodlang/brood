@@ -183,11 +183,14 @@ fn expr_ty_spending(heap: &Heap, form: Value, ctx: &Ctx, spend: bool) -> Option<
     {
         return hit;
     }
-    let owner = !EXPR_MEMO_OWNED.with(|o| o.replace(true));
-    if owner
-        && let Some(k) = key
-        && super::sigs::quiet_for_reuse()
+    let at_rest = key.filter(|_| super::sigs::quiet_for_reuse());
+    if let Some(k) = at_rest
+        && let Some(ty) = kept_answer(heap, k)
     {
+        return ty;
+    }
+    let owner = !EXPR_MEMO_OWNED.with(|o| o.replace(true));
+    if owner && let Some(k) = at_rest {
         return answered_at_top(heap, form, ctx, k);
     }
     // The cap bounds the DEPTH; the frame's SIZE is the compiler's, and a debug frame of
@@ -229,12 +232,26 @@ enum CappedForm {
     Other(u8),
 }
 
-/// An [`expr_ty`] question asked at the top — no typing in progress, nothing specialized or
-/// worked out for the image underneath — answered once while nothing it could rest on has
-/// changed: the scope is one object (`Ctx` ids are never reused, and a scope's bindings never
-/// change), no file fact has been written since (`ctx::fact_writes`), and the image's
-/// bindings are the same. The walk asks such questions again and again: each level types its
-/// operands, and the level below types the same forms in the same scope to check them.
+/// The answer kept for a question ([`answered_at_top`]), while nothing it rests on has changed:
+/// no file fact has been written since (`ctx::fact_writes`), and the image's bindings are the
+/// same. The scope is named by how it was built (`ctx::CtxId`), so whichever pass asks gets it.
+fn kept_answer(heap: &Heap, key: (crate::core::value::PairId, u64)) -> Option<Option<Ty>> {
+    let (ty, reads) = ANSWERED_AT_TOP.with(|kept| {
+        kept.borrow()
+            .get(&key)
+            .filter(|answer| {
+                answer.writes == super::ctx::fact_writes() && answer.epoch == heap.global_epoch()
+            })
+            .map(|answer| (answer.ty.clone(), answer.reads.clone()))
+    })?;
+    super::ctx::note_fact_reads(&reads);
+    Some(ty)
+}
+
+/// Answer an [`expr_ty`] question asked at the top (no typing in progress, nothing specialized
+/// or worked out for the image underneath), and keep the answer with every one worked out on
+/// the way to it. The walk types a call's operands and then descends into them, where each
+/// level asks about the forms the level above has typed.
 fn answered_at_top(
     heap: &Heap,
     form: Value,
@@ -243,40 +260,35 @@ fn answered_at_top(
 ) -> Option<Ty> {
     let writes = super::ctx::fact_writes();
     let epoch = heap.global_epoch();
-    let kept = ANSWERED_AT_TOP.with(|kept| {
-        kept.borrow()
-            .get(&key)
-            .filter(|answer| answer.writes == writes && answer.epoch == epoch)
-            .map(|answer| (answer.ty.clone(), answer.reads.clone()))
-    });
-    if let Some((ty, reads)) = kept {
-        super::ctx::note_fact_reads(&reads);
-        EXPR_MEMO_OWNED.with(|o| o.set(false));
-        return ty;
-    }
     let refusals = super::sigs::refusals();
+    let capped = expr_ty_depth_hits();
     let (out, reads) = super::ctx::with_fact_reads(|| {
         crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || expr_ty_inner(heap, form, ctx))
     });
-    release_memo();
-    // A refusal underneath is a fact about where the question was asked (as `SPECIAL_MEMO`).
+    // A refusal underneath is a fact about where the question was asked (as `SPECIAL_MEMO`),
+    // and so, for a form below the top, is the depth cap.
     if super::sigs::refusals() == refusals {
+        let reads: std::rc::Rc<[(Symbol, super::ctx::Fact)]> = reads.into();
+        let keep = |ty| AnsweredAtTop {
+            ty,
+            reads: reads.clone(),
+            writes,
+            epoch,
+        };
         ANSWERED_AT_TOP.with(|kept| {
             let mut kept = kept.borrow_mut();
             if kept.len() >= MAX_ANSWERED_AT_TOP {
                 kept.clear();
             }
-            kept.insert(
-                key,
-                AnsweredAtTop {
-                    ty: out.clone(),
-                    reads: reads.into(),
-                    writes,
-                    epoch,
-                },
-            );
+            if expr_ty_depth_hits() == capped {
+                EXPR_MEMO.with(|memo| {
+                    kept.extend(memo.borrow_mut().drain().map(|(key, ty)| (key, keep(ty))))
+                });
+            }
+            kept.insert(key, keep(out.clone()));
         });
     }
+    release_memo();
     out
 }
 
