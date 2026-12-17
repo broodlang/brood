@@ -5196,3 +5196,11 @@ floor was one lone-process floor divided among all live processes, so nine long-
 collected every 7K objects: 3.5 minors inside each call of a game's busiest worker. The processes
 now share eight lone floors (`shared_floor`): up to eight keep 64K each, a hundred-way fan-out still
 comes down to about 5K. That game spends 9% less CPU a tick, its peak memory unchanged.
+
+**2026-12-17 — the check types a scope once, and an export edit costs what it touches (ADR-994, ADR-995).**
+The walk and the inferencer built the same scopes under different ids; an id is now the parent's and the
+step taken, so the second finds the first's answers (b3d −4 %, bedit −9 %, brood −6 % instructions). And a
+file depends on the exports it names: a public function added to bedit's `model` re-checks 1 file, not 360
+(19.7 s → 3.7 s). The native ↔ VM item was profiled and left: a tail call's route is 3.8 % of one row.
+Seen and not fixed: inside a project the unused-import lint compares a `:use`'s short name with the rooted
+one, so it never reports a project's own module.

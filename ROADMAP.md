@@ -831,16 +831,21 @@ Moved here from the retired handoff page (2026-12-15):
       (ADR-938) is done, typing each form once is begun (ADR-940, 941), and a form's call sites are
       found again only when a fact read moved (ADR-976: b3d −13%, bedit −17%); the merge
       of the walk and the inferencer is under way, for the design more than the speed: `let`, the
-      branching forms, function bodies and what a callback is handed have one rule (ADR-984 to 986, 988); typing operands once is left. Memos are refuted (ADR-937).
+      branching forms, function bodies and what a callback is handed have one rule (ADR-984 to 986, 988),
+      and what one pass typed in a scope the other finds (ADR-994: b3d −4%, bedit −9%, brood −6%).
+      Left: one typing that reports findings, for the design; most of its saving is had.
 - [ ] **Native ↔ VM crossings** — a refused forwarder between native callers is now compiled after a
       thousand such entries (ADR-978: 5 525 → 2 122 instructions an iteration). Left, none with a
       benchmark row behind it: a cheaper nested VM entry for an arm refused for another reason; a
       tail site's call through the inline blob rather than the callback (`xcall_wanted` asks for a
-      non-tail call); a cheaper native → native link (`docs/call-convention.md`).
+      non-tail call); a cheaper native → native link (`docs/call-convention.md`). Profiled 2026-12-17 over
+      seven benchmark rows: `brood_rt_tail_call` shows in `primes` alone, 3.8%, of which the inline blob
+      would save about a quarter; not worth the code at every hot tail site.
 - [ ] **What an edit costs at scale** — `docs/large-project-scaling.md`, Findings 4 and 5. The
       lints and the manifest are done (ADR-977), and `nest check --watch` pays the rest once
-      (ADR-980: bedit 1.29 → 0.46 s). What a wide edit costs is now the checker itself, the item
-      above. Registry data another module wrote is still not a reload edge (ADR-419, 964).
+      (ADR-980: bedit 1.29 → 0.46 s). A new export re-checks only the files that name it (ADR-995:
+      bedit 19.7 → 3.7 s). What a wide edit costs is now the checker itself, the item above, and the
+      reload: 258 modules of bedit for one line in `model`. Registry data another module wrote is still not a reload edge (ADR-419, 964).
 - [ ] **Coverage gaps downstream** — the GPU painter is tested on no machine but the owner's (CI
       has no adapter, and `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub
       relay no meshes, so a shared session shows no scenes. Before moving `B3D_REF`, run `make

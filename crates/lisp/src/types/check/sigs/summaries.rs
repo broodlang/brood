@@ -100,6 +100,7 @@ struct Observed {
     syms: Vec<Symbol>,
     known_ns: Vec<String>,
     exports: Vec<String>,
+    import_lookups: Vec<Symbol>,
 }
 
 struct Kept {
@@ -546,6 +547,9 @@ fn record(heap: &Heap, observed: &(u32, Observed)) {
     for prefix in &observed.exports {
         heap.rec_check_dep_exports(prefix);
     }
+    for &bare in &observed.import_lookups {
+        heap.rec_check_dep_import_lookup(bare);
+    }
 }
 
 /// Would a question about image function `sym` be worked out here — is it a closure, and
@@ -680,6 +684,7 @@ pub(super) fn answer(
         observed.syms = inner.syms.into_iter().collect();
         observed.known_ns = inner.known_ns.into_iter().collect();
         observed.exports = inner.exports.into_iter().collect();
+        observed.import_lookups = inner.import_lookups.into_iter().collect();
     }
     if let Some(outer) = outer {
         heap.put_check_dep_record(outer);

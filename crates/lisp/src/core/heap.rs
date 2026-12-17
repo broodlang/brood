@@ -321,6 +321,9 @@ pub(crate) struct CheckDepRec {
     pub(crate) known_ns: std::collections::HashSet<String>,
     /// `mod/` prefixes whose export set the check read (`:use` resolution).
     pub(crate) exports: std::collections::HashSet<String>,
+    /// Names looked up in the file's import table, found or not: what of an export set the
+    /// verdict can depend on.
+    pub(crate) import_lookups: std::collections::HashSet<Symbol>,
     /// Globals DEFINED in this file (its own def-names). Excluded from the dep-keys:
     /// a file's dependency on its own globals is already covered by its own mtime, so
     /// storing them would just bloat the manifest (a 1000-def file otherwise records
