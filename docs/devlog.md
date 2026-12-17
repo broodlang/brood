@@ -5161,7 +5161,7 @@ A probe for the last step, written the way anyone would write it, warned twice o
 returns had been read in every sequence except a function's body. The three real projects showed nothing
 at any of these steps, so each is judged by small programs run through the old and the new checker.
 
-### 2026-12-16 — Starting a program no longer stalls a large runtime (ADR-987)
+### 2026-12-16 — Starting a program no longer stalls a large runtime (ADR-989)
 
 A game's spike log showed two 45 ms stalls two ticks apart, once a second, in whichever layer
 happened to be running. Its music listener ran `busctl` and `pw-dump` once a second, and each was a
