@@ -41,7 +41,7 @@ env:
   # PRIVATE: the job reads it with the `B3D_TOKEN` secret (a fine-grained token with read
   # access to broodlang/b3d's contents) and skips with a notice where the secret is absent.
   # To bump: `git -C ../b3d rev-parse HEAD`, paste it here, and run `make smoke-b3d` first.
-  B3D_REF: a8ed0841fc29e0c54574a6c412152bd92cbda8b8
+  B3D_REF: 76a61910795bf80dba041c0cd0d40dfb3e160ca9
 
 jobs:
   # Is the version in Cargo.toml actually released? Not a gate — a NOTICE, because the
