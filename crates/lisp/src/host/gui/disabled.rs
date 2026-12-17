@@ -100,7 +100,7 @@ pub fn latency_histograms(
 ) -> Result<(super::LatencyHistogram, super::LatencyHistogram), String> {
     Err(NOT_COMPILED.into())
 }
-pub fn scene_refusal(_id: u64) -> Result<Option<String>, String> {
+pub fn kernel_refusal(_id: u64) -> Result<Option<String>, String> {
     Err(NOT_COMPILED.into())
 }
 pub fn key_repeat(_id: u64) -> bool {
@@ -180,13 +180,6 @@ pub fn render_frame(_ops: Vec<Op>, _spec: super::RenderSpec) -> Result<super::Fr
 pub fn capture(_id: u64) -> Result<super::FrameImage, String> {
     Err(NOT_COMPILED.into())
 }
-pub fn posed(
-    _id: u64,
-    _scene: super::mesh::Scene,
-    _draws: Vec<usize>,
-) -> Result<super::scene_posed::Posed, String> {
-    Err(NOT_COMPILED.into())
-}
 pub fn kernel(_id: u64, _run: super::KernelRun) -> Result<Vec<u8>, String> {
     Err(NOT_COMPILED.into())
 }
@@ -195,13 +188,3 @@ pub fn window_ids() -> Vec<u64> {
     Vec::new()
 }
 pub fn lose_display(_why: &str) {}
-pub fn mesh(
-    _id: u64,
-    _handle: u32,
-    _mesh: std::sync::Arc<super::mesh::Mesh>,
-) -> Result<(), String> {
-    Err(NOT_COMPILED.into())
-}
-pub fn mesh_free(_id: u64, _handle: u32) -> Result<(), String> {
-    Err(NOT_COMPILED.into())
-}

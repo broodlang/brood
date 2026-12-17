@@ -18,8 +18,6 @@ mod gpu_ink;
 mod gpu_kernels;
 #[cfg(all(test, feature = "gui-gpu"))]
 mod gpu_replay;
-#[cfg(all(test, feature = "gui-gpu"))]
-mod gpu_scene;
 mod headless;
 mod hinted;
 mod ink;
@@ -75,11 +73,11 @@ pub use headless::headless;
 pub use main_thread::host_main_thread;
 pub use primitives::{
     bg, busy, capture, cell_size, close, drag_move, drag_resize, draw, fg, focus, font, font_info,
-    fullscreen, grab, held_key, icon, input_mode, inset, kernel, key_repeat, key_repeats, latency,
-    latency_histograms, ligatures, line_height, maximize, mesh, mesh_free, minimize,
-    next_texture_id, open, posed, refresh_hz, register_family, register_installed_family,
-    render_frame, scene_refusal, settle, size, size_px, sound, sound_free, text_aa, text_contrast,
-    text_hinting, texture, texture_free, title, window_ids,
+    fullscreen, grab, held_key, icon, input_mode, inset, kernel, kernel_refusal, key_repeat,
+    key_repeats, latency, latency_histograms, ligatures, line_height, maximize, minimize,
+    next_texture_id, open, refresh_hz, register_family, register_installed_family, render_frame,
+    settle, size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture,
+    texture_free, title, window_ids,
 };
 
 use super::{
@@ -271,16 +269,6 @@ enum UserEvent {
     /// Release texture `tex` of window `id` (a later `:sprite` naming it draws nothing).
     /// Behind `gui-texture-free`.
     TextureFree { id: u64, tex: u32 },
-    /// Keep mesh `handle` for window `id`'s `[:scene …]` ops (ADR-786): validated already, shared
-    /// with the renderer (the CPU painter rasterises from it, and `gui/capture` too) and, on
-    /// the GPU target, uploaded to the device. Behind `gui-mesh`.
-    Mesh {
-        id: u64,
-        handle: u32,
-        mesh: std::sync::Arc<crate::host::gui::mesh::Mesh>,
-    },
-    /// Forget mesh `handle` of window `id` (a later draw naming it draws nothing).
-    MeshFree { id: u64, handle: u32 },
     /// A window's picture-resample worker finished one (ADR-695): every window takes what
     /// landed for it and repaints. Sent from the worker thread.
     PicturesLanded,
@@ -403,14 +391,6 @@ enum UserEvent {
         id: u64,
         reply: Sender<Result<super::FrameImage, String>>,
     },
-    /// Pose the stated scene with window `id`'s meshes and reply with its draws' posed
-    /// vertices. Behind `gui/posed` (ADR-954).
-    Posed {
-        id: u64,
-        scene: Box<super::mesh::Scene>,
-        draws: Vec<usize>,
-        reply: Sender<Result<super::scene_posed::Posed, String>>,
-    },
     /// Run a package's kernel on window `id`'s GPU and reply with what it answers. Behind
     /// `gui/kernel` (ADR-987).
     Kernel {
@@ -462,7 +442,7 @@ struct WinHandle {
     refresh_millihertz: Arc<AtomicU32>,
     /// Why the window paints with the CPU painter (`BROOD_GUI_HEADLESS=paint`,
     /// `BROOD_GUI_GPU=0`, a build or a machine without the GPU painter), `None` when the GPU
-    /// paints it or nothing does (plain headless): `gui-draw` refuses a `[:scene …]` op for a
+    /// paints it or nothing does (plain headless): `gui-draw` refuses a `[:kernel …]` op for a
     /// CPU-painted window, naming this (ADR-909).
     cpu_painter: Option<String>,
 }

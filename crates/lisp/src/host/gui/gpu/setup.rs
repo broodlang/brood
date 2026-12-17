@@ -118,14 +118,12 @@ impl GpuWindow {
             view_formats: linear_format.into_iter().collect(),
         };
         surface.configure(&device, &config);
-        let samples = scenes::scene_samples(&adapter, &device);
         Ok(GpuWindow::assemble(
             Target::Window { surface, window },
             device,
             queue,
             config,
             linear_format,
-            samples,
         ))
     }
 
@@ -182,14 +180,12 @@ impl GpuWindow {
             view_formats: linear_format.into_iter().collect(),
         };
         let texture = offscreen_texture(&device, &config);
-        let samples = scenes::scene_samples(adapter, &device);
         Ok(GpuWindow::assemble(
             Target::Offscreen { texture },
             device,
             queue,
             config,
             linear_format,
-            samples,
         ))
     }
 
@@ -221,7 +217,6 @@ impl GpuWindow {
         queue: wgpu::Queue,
         config: wgpu::SurfaceConfiguration,
         linear_format: Option<wgpu::TextureFormat>,
-        scene_samples: u32,
     ) -> GpuWindow {
         let format = config.format;
         let (w, h) = (config.width, config.height);
@@ -292,9 +287,8 @@ impl GpuWindow {
         // Linear, for a texture uploaded `{:filter :smooth}` (ADR-783): a painted sprite
         // drawn scaled or turned mixes the four texels around each sample instead of
         // stair-stepping. Its texels are premultiplied at upload (`upload_texture`) so the
-        // mix weighs colour by coverage. A sprite reads the texture at its own size (its mip
-        // chain, kept for a scene's meshes, is held off by `lod_max_clamp`), so it is for
-        // sprites drawn near their own size, not shrunk far below it.
+        // mix weighs colour by coverage. A sprite reads the texture at its own size (it has no
+        // smaller levels), so it is for sprites drawn near their own size, not shrunk far below it.
         let smooth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("smooth"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -303,7 +297,6 @@ impl GpuWindow {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            lod_max_clamp: 0.0,
             ..Default::default()
         });
 
@@ -480,7 +473,6 @@ impl GpuWindow {
         let tex_instances = InstanceBuffer::new(&device, "textured instances", 64 * 1024);
 
         GpuWindow {
-            map_write_bytes: resident_maps::write_bytes(&target),
             target,
             device,
             queue,
@@ -511,10 +503,7 @@ impl GpuWindow {
             viewport_layout,
             effects: None,
             particles: None,
-            scenes: None,
             kernels: Default::default(),
-            posing: None,
-            scene_samples,
             runs: RunCache::default(),
             fragments: FragmentCache::default(),
             texture_generation: 0,
@@ -553,6 +542,12 @@ fn refuse_software(adapter: &wgpu::Adapter) -> Result<(), String> {
     Ok(())
 }
 
+/// The most sampled textures and storage buffers a stage of a kernel's shader may read, asked of the
+/// adapter where it has them: wgpu's baselines are 16 and 8, and b3d's renderer reads 18 and 10. A
+/// device with fewer gives what it has, and the kernel does without (`Limits` say how many).
+const KERNEL_SAMPLED_TEXTURES: u32 = 18;
+const KERNEL_STORAGE_BUFFERS: u32 = 10;
+
 /// The device and queue on `adapter`: dual-source blending where it has it.
 pub(super) fn request_device(
     adapter: &wgpu::Adapter,
@@ -562,16 +557,16 @@ pub(super) fn request_device(
             label: Some("brood gui"),
             // Dual-source blending where the adapter has it: subpixel text in one pass
             // (`LCD_SRC`) rather than three (`LcdText`).
-            // And the adapter's own format features where it has them: what lets a scene be
-            // multisampled 8× beyond the 4× every adapter offers (ADR-799, `scenes::scene_samples`).
+            // The rest is for the kernels that draw on this device (ADR-987), which can ask for
+            // nothing of their own. The adapter's own format features where it has them: what lets
+            // a picture be multisampled 8× beyond the 4× every adapter offers.
             required_features: (adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING)
                 | (adapter.features()
             & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
-            // and timestamp queries where it has them: what times a scene's passes on the card
-            // (ADR-801, `scene_timer`)
+            // and timestamp queries where it has them: what times a kernel's passes on the card
             | (adapter.features() & wgpu::Features::TIMESTAMP_QUERY)
-            // and the depth test before a fragment runs where it has it: the fibres' passes,
-            // whose atomics otherwise ran every hidden strand fragment (ADR-888)
+            // and the depth test before a fragment runs where it has it, for a fragment shader with
+            // atomics
             | (adapter.features() & wgpu::Features::SHADER_EARLY_DEPTH_TEST)
             // and a pipeline cache where it has one (Vulkan): the pipelines' compiled code kept
             // on disk between runs, so a new build's first frame is not every pipeline compiled
@@ -583,27 +578,25 @@ pub(super) fn request_device(
             } else {
                 wgpu::Features::empty()
             }),
-            // the defaults, but buffers as large as the card takes: a whole head of hair is over
-            // three million vertices (wgpu's default 256 MB dropped a mesh of 49 152 strands)
+            // the defaults, but, for kernels, buffers as large as the card takes (a mesh of three
+            // million vertices is over wgpu's default 256 MB)
             required_limits: wgpu::Limits {
                 max_buffer_size: adapter.limits().max_buffer_size,
                 max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
-                // and the one sampled texture more a skin's flush map is, where the card has it
-                // (ADR-876; every desktop card does, wgpu's baseline of 16 does not)
+                // and more sampled textures and storage buffers a stage, where the card has them
                 max_sampled_textures_per_shader_stage: adapter
                     .limits()
                     .max_sampled_textures_per_shader_stage
                     .clamp(
                         wgpu::Limits::default().max_sampled_textures_per_shader_stage,
-                        super::scenes::MESH_SAMPLED_TEXTURES,
+                        KERNEL_SAMPLED_TEXTURES,
                     ),
-                // and the one storage buffer more the shadow maps' ranges are (ADR-929)
                 max_storage_buffers_per_shader_stage: adapter
                     .limits()
                     .max_storage_buffers_per_shader_stage
                     .clamp(
                         wgpu::Limits::default().max_storage_buffers_per_shader_stage,
-                        super::scenes::MESH_STORAGE_BUFFERS,
+                        KERNEL_STORAGE_BUFFERS,
                     ),
                 ..wgpu::Limits::default()
             },

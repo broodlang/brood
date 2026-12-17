@@ -383,9 +383,9 @@ fn text_and_translucent_geometry_share_a_linear_pass_and_opaque_fills_ride_along
         vec![(true, 0..4), (false, 4..5)]
     );
     fb.batches.pop();
-    // a 3D scene's picture is laid over the frame in linear light (ADR-859): it joins the pass
+    // a kernel's picture is laid over the frame in linear light (ADR-859): it joins the pass
     fb.textured(
-        TexKey::Scene(0),
+        TexKey::Kernel(0),
         0.0,
         20.0,
         8.0,

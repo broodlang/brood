@@ -1045,18 +1045,10 @@ pub enum Op {
     AboveSeam {
         ops: Vec<Op>,
     },
-    /// Meshes drawn in 3D into a pixel rect of the frame (`[:scene x y w h spec]`, ADR-786): a
-    /// camera, lights in the scene's surroundings, the skeletons' joint palettes and the draws —
-    /// each a mesh `gui-mesh` uploaded, its model matrix, morph weights and a material of the
-    /// fixed shading model (`mesh::Scene`). Composited where the op stands as a premultiplied
-    /// picture, so the 2D ops before it are behind it and those after in front. Rendered by the
-    /// GPU painter alone (ADR-909): a frame holding one is refused for a window the CPU painter
-    /// paints ([`holds_scene`]). The terminal and the browser tab skip it. Frame-global: a
-    /// memoised fragment never carries one.
-    Scene(std::sync::Arc<mesh::Scene>),
     /// The picture a package's native kernel draws with the window's GPU, over a pixel rect
     /// (`[:kernel x y w h kernel]`, ADR-987), premultiplied and encoded as a sprite's texels are.
-    /// The GPU painter's alone and frame-global, as a scene is.
+    /// The GPU painter's alone (ADR-909): a frame holding one is refused for a window the CPU
+    /// painter paints ([`holds_kernel`]). Frame-global: a memoised fragment never carries one.
     Kernel {
         x: f32,
         y: f32,
@@ -1104,15 +1096,15 @@ impl KernelRun {
     }
 }
 
-/// Whether `ops` hold a `[:scene …]` or `[:kernel …]` op anywhere, regions and fragments included:
+/// Whether `ops` hold a `[:kernel …]` op anywhere, regions and fragments included:
 /// a frame the CPU painter is refused (ADR-909, ADR-987).
-pub fn holds_scene(ops: &[Op]) -> bool {
+pub fn holds_kernel(ops: &[Op]) -> bool {
     ops.iter().any(|op| match op {
-        Op::Scene(_) | Op::Kernel { .. } => true,
+        Op::Kernel { .. } => true,
         Op::ScrollRegion { ops, .. } | Op::CellRegion { ops, .. } | Op::AboveSeam { ops } => {
-            holds_scene(ops)
+            holds_kernel(ops)
         }
-        Op::Fragment(fragment) => holds_scene(&fragment.0),
+        Op::Fragment(fragment) => holds_kernel(&fragment.0),
         _ => false,
     })
 }
@@ -1621,24 +1613,12 @@ pub struct Mouse {
 /// sample point (bilinear), so a painted or photographic sprite drawn scaled or turned has
 /// clean edges instead of stair steps. Both painters honour it: the GPU binds a linear
 /// sampler to the texture and keeps its texels premultiplied, the CPU painter interpolates
-/// by coverage the same way (`paint::paint_sprite`). `Coverage` is `Smooth` whose mip levels
-/// keep the share of texels above half alpha (`mesh::mip_chain`), for alpha-tested or
-/// coverage textures seen small: hair strands that would otherwise thin into sheets.
+/// by coverage the same way (`paint::paint_sprite`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TextureFilter {
     #[default]
     Nearest,
     Smooth,
-    Coverage,
-    /// `Smooth` for a picture's colour (ADR-868): its mip levels averaged in linear light, each
-    /// texel decoded from sRGB, averaged, encoded again, so dark freckles and fine marks seen small
-    /// keep their share of the light instead of darkening it (an average of encoded values is
-    /// darker than the light it stands for).
-    Colour,
-    /// Numbers, not a picture (ADR-817: wrinkle maps and zone masks): sampled bilinear at its own
-    /// size, every channel raw, its alpha a fourth number like the others, never premultiplied
-    /// (a mask's zone in red must survive an alpha of 0).
-    Data,
 }
 
 #[cfg(not(feature = "gui"))]
@@ -1656,27 +1636,6 @@ pub(crate) mod backend;
 #[cfg(feature = "gui")]
 pub(crate) mod effects; // lighting, post-processing and particles, shared by both painters
 
-// 3D meshes and the `[:scene …]` op (ADR-786): the data the GPU painter and the path tracer
-// draw, built always because `Op` carries a scene whether or not a painter is compiled in
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
-pub mod mesh;
-
-// an offline path-traced reference for a `[:scene …]` op (ADR-886): the painters' scene rendered to
-// ground truth, built always as `mesh` is (it needs no window)
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
-pub mod pathtrace;
-
-// the GPU's own time on a frame's scenes, empty where nothing measures it (ADR-801)
-pub mod scene_gpu_times;
-
-// the push-out net's uses, a frame's garment vertices pushed out of her skin (ADR-839)
-pub mod scene_push_outs;
-
-// a pressed draw's vertices as the GPU drew them, read back for one frame (ADR-841)
-pub mod scene_displacements;
-pub mod scene_posed;
-pub mod scene_positions;
-
 #[cfg(feature = "gui-gpu")]
 pub(crate) mod gpu; // the wgpu render target behind `BROOD_GUI_GPU=1`
 
@@ -1684,20 +1643,20 @@ pub(crate) mod gpu; // the wgpu render target behind `BROOD_GUI_GPU=1`
 pub use disabled::{
     TextAa, TextHinting, bg, busy, capture, cell_size, close, drag_move, drag_resize, draw, fg,
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
-    input_mode, inset, kernel, key_repeat, key_repeats, latency, latency_histograms, ligatures,
-    line_height, lose_display, maximize, mesh, mesh_free, minimize, next_texture_id, open, posed,
-    refresh_hz, register_family, register_installed_family, render_frame, scene_refusal, settle,
-    size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
-    title, window_ids,
+    input_mode, inset, kernel, kernel_refusal, key_repeat, key_repeats, latency,
+    latency_histograms, ligatures, line_height, lose_display, maximize, minimize, next_texture_id,
+    open, refresh_hz, register_family, register_installed_family, render_frame, settle, size,
+    size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free, title,
+    window_ids,
 };
 
 #[cfg(feature = "gui")]
 pub use backend::{
     TextAa, TextHinting, bg, busy, capture, cell_size, close, drag_move, drag_resize, draw, fg,
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
-    input_mode, inset, kernel, key_repeat, key_repeats, latency, latency_histograms, ligatures,
-    line_height, lose_display, maximize, mesh, mesh_free, minimize, next_texture_id, open, posed,
-    refresh_hz, register_family, register_installed_family, render_frame, scene_refusal, settle,
-    size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
-    title, window_ids,
+    input_mode, inset, kernel, kernel_refusal, key_repeat, key_repeats, latency,
+    latency_histograms, ligatures, line_height, lose_display, maximize, minimize, next_texture_id,
+    open, refresh_hz, register_family, register_installed_family, render_frame, settle, size,
+    size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free, title,
+    window_ids,
 };

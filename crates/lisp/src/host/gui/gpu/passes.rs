@@ -23,8 +23,8 @@ pub(super) fn decode_clear(colour: wgpu::Color) -> wgpu::Color {
 }
 
 /// The draw order of `batches` as render passes: `(linear, range)` each, where a linear
-/// pass draws through the swapchain's sRGB view (text, ADR-611, translucent solids and a 3D
-/// scene's or a kernel's picture, ADR-859, blended in linear light) and the rest through the encoded view (an app's textures and
+/// pass draws through the swapchain's sRGB view (text, ADR-611, translucent solids and a
+/// kernel's picture, ADR-859, blended in linear light) and the rest through the encoded view (an app's textures and
 /// particles — and an opaque fill, which looks the same in either, joins whichever pass is
 /// open). Consecutive batches of one kind share a pass, so an editor's frame — text and
 /// fills — is one linear pass, and a frame pays a switch only where a sprite or particles
@@ -41,7 +41,7 @@ pub(super) fn segments(
         let wants = match batch {
             Batch::Solid { linear, .. } => (*linear && linear_available).then_some(true),
             Batch::Tex {
-                key: TexKey::Atlas(_) | TexKey::Scene(_) | TexKey::Kernel(_),
+                key: TexKey::Atlas(_) | TexKey::Kernel(_),
                 ..
             } => Some(linear_available),
             Batch::Tex { .. } | Batch::Particles { .. } => Some(false),
@@ -116,11 +116,6 @@ impl GpuWindow {
                             TexKey::Picture(id) => {
                                 self.pictures.textures.get(id).map(|t| &t.bind_group)
                             }
-                            TexKey::Scene(index) => self
-                                .scenes
-                                .as_ref()
-                                .and_then(|scenes| scenes.targets.get(*index as usize))
-                                .map(|target| &target.composite),
                             TexKey::Kernel(index) => self.kernels.shown(*index as usize),
                         };
                         let Some(bind_group) = bind_group else {

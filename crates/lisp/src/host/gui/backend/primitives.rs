@@ -12,21 +12,21 @@ pub fn render_frame(
     ops: Vec<Op>,
     spec: super::super::RenderSpec,
 ) -> Result<super::super::FrameImage, String> {
-    // a 3D scene is the GPU painter's alone (ADR-909)
-    if super::super::holds_scene(&ops) {
-        return Err(scene_refused(
+    // a kernel is the GPU painter's alone (ADR-909, ADR-987)
+    if super::super::holds_kernel(&ops) {
+        return Err(kernel_refused(
             "gui/render-frame paints with the CPU painter",
         ));
     }
     offscreen::ask(|reply| offscreen::Request::Render { ops, spec, reply })
 }
 
-/// The error for a frame with a `[:scene …]` op given to the CPU painter, `why` it paints
-/// there (ADR-909: the CPU painter draws no 3D).
-fn scene_refused(why: &str) -> String {
+/// The error for a frame with a `[:kernel …]` op given to the CPU painter, `why` it paints
+/// there (ADR-987: the CPU painter runs no kernel).
+fn kernel_refused(why: &str) -> String {
     format!(
-        "a [:scene …] or [:kernel …] op needs the GPU painter, and this frame would be painted by \
-         the CPU painter, which draws no 3D (ADR-909) and runs no kernel (ADR-987): {why}"
+        "a [:kernel …] op needs the GPU painter, and this frame would be painted by \
+         the CPU painter, which runs no kernel (ADR-987): {why}"
     )
 }
 
@@ -54,44 +54,6 @@ pub fn capture(id: u64) -> Result<super::super::FrameImage, String> {
     lock(gui()?)
         .send_event(UserEvent::Capture {
             id,
-            reply: reply_tx,
-        })
-        .map_err(|_| "gui thread is gone".to_string())?;
-    reply_rx
-        .recv()
-        .map_err(|_| "gui thread did not reply".to_string())?
-}
-
-/// `(gui/posed id scene draws)` — the stated `scene`'s `draws` posed by window `id`'s GPU with its
-/// meshes, as a frame's posing pass places them, read back before it answers (ADR-954). A window
-/// the GPU does not draw (the CPU painter's, a plain headless one) is an error saying so: never an
-/// answer from another path.
-pub fn posed(
-    id: u64,
-    scene: super::super::mesh::Scene,
-    draws: Vec<usize>,
-) -> Result<super::super::scene_posed::Posed, String> {
-    if !lock(windows()).contains_key(&id) {
-        return Err("gui window not open".into());
-    }
-    let scene = Box::new(scene);
-    if headless_paint() {
-        return offscreen::ask(|reply| offscreen::Request::Posed {
-            id,
-            scene,
-            draws,
-            reply,
-        })?;
-    }
-    if headless() {
-        return Err(offscreen::posed_needs_gpu());
-    }
-    let (reply_tx, reply_rx) = mpsc::channel();
-    lock(gui()?)
-        .send_event(UserEvent::Posed {
-            id,
-            scene,
-            draws,
             reply: reply_tx,
         })
         .map_err(|_| "gui thread is gone".to_string())?;
@@ -392,14 +354,13 @@ pub fn refresh_hz(id: u64) -> Result<Option<f64>, String> {
     Ok((millihertz > 0).then(|| f64::from(millihertz) / 1000.0))
 }
 
-/// `(gui-scene-refusal id)` — what `gui-draw` would refuse a `[:scene …]` op for window `id`
-/// with (ADR-909: the CPU painter draws no 3D, and the error names why it paints the window),
-/// `None` when the window takes one: the GPU paints it, or nothing does (plain headless). What
-/// a viewer says up front in its attach identity (`:can [:scene]`, ADR-967).
-pub fn scene_refusal(id: u64) -> Result<Option<String>, String> {
+/// `(gui-kernel-refusal id)` — what `gui-draw` would refuse a `[:kernel …]` op for window `id`
+/// with (ADR-987: the CPU painter runs none, and the error names why it paints the window),
+/// `None` when the window takes one: the GPU paints it, or nothing does (plain headless).
+pub fn kernel_refusal(id: u64) -> Result<Option<String>, String> {
     let w = lock(windows());
     let h = w.get(&id).ok_or("gui window not open")?;
-    Ok(h.cpu_painter.as_deref().map(scene_refused))
+    Ok(h.cpu_painter.as_deref().map(kernel_refused))
 }
 
 /// `(gui-key-repeat? id)` — whether the last key press window `id`'s app took from its
@@ -419,11 +380,11 @@ pub fn draw(id: u64, ops: Vec<Op>) -> Result<(), String> {
         let Some(handle) = w.get(&id) else {
             return Err("gui window not open".into());
         };
-        // a 3D scene is the GPU painter's alone (ADR-909)
+        // a kernel is the GPU painter's alone (ADR-909, ADR-987)
         if let Some(why) = &handle.cpu_painter
-            && super::super::holds_scene(&ops)
+            && super::super::holds_kernel(&ops)
         {
-            return Err(scene_refused(why));
+            return Err(kernel_refused(why));
         }
     }
     // nothing to paint on once the display is gone: the app is ending (`[:hangup …]`)
@@ -634,33 +595,6 @@ pub fn texture_free(id: u64, tex: u32) -> Result<(), String> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .send_event(UserEvent::TextureFree { id, tex });
-    }
-    Ok(())
-}
-
-/// `(gui-mesh id handle mesh)` — keep `mesh` under `handle` for window `id`'s `[:scene …]` ops
-/// (ADR-786). Fire-and-forget like `texture`: the handle is the caller's.
-pub fn mesh(
-    id: u64,
-    handle: u32,
-    mesh: std::sync::Arc<crate::host::gui::mesh::Mesh>,
-) -> Result<(), String> {
-    if headless() {
-        return headless_send(|| offscreen::Request::Mesh { id, handle, mesh });
-    }
-    if let Ok(g) = gui() {
-        let _ = lock(g).send_event(UserEvent::Mesh { id, handle, mesh });
-    }
-    Ok(())
-}
-
-/// `(gui-mesh-free id handle)` — forget mesh `handle` of window `id`.
-pub fn mesh_free(id: u64, handle: u32) -> Result<(), String> {
-    if headless() {
-        return headless_send(|| offscreen::Request::MeshFree { id, handle });
-    }
-    if let Ok(g) = gui() {
-        let _ = lock(g).send_event(UserEvent::MeshFree { id, handle });
     }
     Ok(())
 }

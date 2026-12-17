@@ -1,0 +1,49 @@
+;; tests/gui_kernel_refusal_test.blsp — a window says up front whether it runs kernels.
+;;
+;; A `[:kernel …]` op needs the GPU painter, and `gui/draw` refuses one for a window the CPU
+;; painter paints (ADR-909, ADR-987). `gui/kernel-refusal` answers that refusal before any frame
+;; is drawn. The offscreen painter (`BROOD_GUI_HEADLESS=paint`) is the CPU painter with no
+;; display, and plain headless paints nothing and refuses nothing, so both run here in a child
+;; runtime of their own.
+(defmodule gui-kernel-refusal-test
+  (:use test)
+  (:use suite-helpers))
+
+(purge-stale-temp "kernel-refusal-")
+
+(def- app-source
+  (str "(if (not (gui/available?))\n"
+    "  (io/puts \"no-gui\")\n" "  (let (id (gui/open \"kernel-refusal\")\n"
+    "        refusal (gui/kernel-refusal id)\n"
+    "        drawn (try (do (gui/draw id [[:kernel 0 0 64 64 {:library 0 :entry \"none\" :data \"\"}]]) \"drew\") (catch e (error-message e))))\n"
+    "    (io/puts (str \"refusal=\" (pr-str refusal)))\n"
+    "    (io/puts (str \"same=\" (= refusal (if (= drawn \"drew\") nil drawn))))\n"
+    "    (gui/close id)\n"
+    "    (io/puts (str \"closed=\" (try (gui/kernel-refusal id) (catch e \"refused\"))))))\n"))
+
+(defn- run-app (headless)
+  ;; the app's output under BROOD_GUI_HEADLESS=`headless`, or nil without a sibling nest
+  (let (nest (sibling-binary "nest"))
+    (when nest
+      (let (dir (temp-dir "kernel-refusal-")
+            script (path/join dir "app.blsp"))
+        (file/mkdir dir)
+        (file/spit script app-source)
+        (let (result (os/cmd nest ["run" script] {:env {"BROOD_GUI_HEADLESS" headless} :dir dir}))
+          (str (os/cmd-out result) (get result :stderr "")))))))
+
+(describe "a window says whether it runs kernels (ADR-987)"
+  (test "a window the CPU painter paints names why"
+    (let (out (run-app "paint"))
+      (when (and out (not (includes? out "no-gui")))
+        (is (includes? out "refusal=\"a [:kernel …] op needs the GPU painter"))
+        (is (includes? out "BROOD_GUI_HEADLESS=paint paints with the CPU painter"))
+        ;; the refusal said up front is the one gui/draw gives
+        (is (includes? out "same=true"))
+        (is (includes? out "closed=refused")))))
+
+  (test "a window that refuses none says nil"
+    (let (out (run-app "1"))
+      (when (and out (not (includes? out "no-gui")))
+        (is (includes? out "refusal=nil"))
+        (is (includes? out "same=true"))))))

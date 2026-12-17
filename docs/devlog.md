@@ -5184,3 +5184,9 @@ library.
 `project.blsp` lets that package's native library load from `_deps`; `nest native build` runs the
 package's own `:native-build` command there. Without the name, `native/open` refuses as before and says
 the line to add. `%native-open` takes the allowed names as a second argument.
+
+**2026-12-17 — brood's 3D renderer is gone (ADR-992).** b3d draws its own scenes through ADR-987's table,
+so brood's copy went: the `[:scene …]` op, `gui/mesh` and the `gui/scene-*` family, `gui/posed`,
+`gui/path-trace`, the probes, `editor/frontend/display-mesh`, a display's `:can`, the `:coverage`,
+`:colour` and `:data` filters and seven debug flags. Breaking, and for b3d's games alone. The join was
+narrow: two op walks, one texture path and the device's limits, which stay for the kernels.

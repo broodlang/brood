@@ -102,15 +102,6 @@ pub(super) enum Request {
         id: u64,
         tex: u32,
     },
-    Mesh {
-        id: u64,
-        handle: u32,
-        mesh: Arc<crate::host::gui::mesh::Mesh>,
-    },
-    MeshFree {
-        id: u64,
-        handle: u32,
-    },
     Metrics {
         id: u64,
         px: Option<f32>,
@@ -123,12 +114,6 @@ pub(super) enum Request {
     Capture {
         id: u64,
         reply: Sender<Result<FrameImage, String>>,
-    },
-    Posed {
-        id: u64,
-        scene: Box<crate::host::gui::mesh::Scene>,
-        draws: Vec<usize>,
-        reply: Sender<Result<crate::host::gui::scene_posed::Posed, String>>,
     },
     Kernel {
         id: u64,
@@ -514,28 +499,6 @@ impl Painter {
                     window.owe_paint();
                 }
             }
-            Request::Mesh { id, handle, mesh } => {
-                if let Some(window) = self.windows.get_mut(&id) {
-                    #[cfg(feature = "gui-gpu")]
-                    if let Some(gpu) = &mut window.gpu {
-                        gpu.upload_mesh(handle, &mesh);
-                    }
-                    #[cfg(not(feature = "gui-gpu"))]
-                    let _ = (handle, mesh);
-                    window.owe_paint();
-                }
-            }
-            Request::MeshFree { id, handle } => {
-                if let Some(window) = self.windows.get_mut(&id) {
-                    #[cfg(feature = "gui-gpu")]
-                    if let Some(gpu) = &mut window.gpu {
-                        gpu.free_mesh(handle);
-                    }
-                    #[cfg(not(feature = "gui-gpu"))]
-                    let _ = handle;
-                    window.owe_paint();
-                }
-            }
             Request::Metrics { id, px, reply } => {
                 let answer = match self.windows.get(&id) {
                     Some(window) => {
@@ -566,26 +529,6 @@ impl Painter {
                          (BROOD_GUI_HEADLESS=paint or =gpu)"
                         .to_string()),
                 };
-                let _ = reply.send(answer);
-            }
-            // (ADR-954: posed by the window's GPU, its meshes uploaded by the requests before)
-            Request::Posed {
-                id,
-                scene,
-                draws,
-                reply,
-            } => {
-                let answer = match self.windows.get_mut(&id) {
-                    #[cfg(feature = "gui-gpu")]
-                    Some(window) if window.gpu.is_some() => window
-                        .gpu
-                        .as_mut()
-                        .map_or_else(|| Err(String::new()), |gpu| gpu.posed(&scene, &draws)),
-                    Some(_) => Err(posed_needs_gpu()),
-                    None => Err("gui window not open".to_string()),
-                };
-                #[cfg(not(feature = "gui-gpu"))]
-                let _ = (&scene, &draws);
                 let _ = reply.send(answer);
             }
             // (ADR-987: run on the window's GPU, the textures uploaded by the requests before)
@@ -721,14 +664,6 @@ fn frame_image(r: &Renderer, rgba: Vec<u8>, w: usize, h: usize) -> FrameImage {
 pub(super) fn kernel_needs_gpu() -> String {
     "gui/kernel: no GPU draws this window (a kernel runs on the window's GPU: run headless with \
      BROOD_GUI_HEADLESS=gpu or in a GPU window)"
-        .to_string()
-}
-
-/// Why `gui/posed` has no answer in a window the GPU does not draw (ADR-954): the posed skin is the
-/// GPU's passes; the CPU's `gui/posed-positions` skins only, and is asked by name.
-pub(super) fn posed_needs_gpu() -> String {
-    "gui/posed: no GPU draws this window (the posed skin needs the GPU's passes: run headless with \
-     BROOD_GUI_HEADLESS=gpu or in a GPU window; gui/posed-positions skins on the CPU, without them)"
         .to_string()
 }
 

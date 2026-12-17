@@ -61,11 +61,9 @@ session pid it replies with, nil if the link drops first (`[:nodedown]`), or err
 timeout. The connect handshake shared by the terminal (`attach`) and GUI
 (`attach-display`) clients — the only difference between them is the frontend, not the
 protocol. The identity always goes, carrying `:can` — what this client can be asked beyond keys
-and frames: its PRIMARY selection (ADR-562), and what `display` draws (`display-can`: `:scene`
-for a window the GPU paints, ADR-967), so a session sends scenes only to a client that can
-draw them. Every daemon since the identity attach reads it."
+and frames: its PRIMARY selection (ADR-562). Every daemon since the identity attach reads it."
   (send {:name serve-name :node peer}
-    [:attach (self) cols rows (client-identity opts (display-can display))])
+    [:attach (self) cols rows (client-identity opts)])
   (receive
     ([:attached session] session)
     ([:nodedown ^peer] nil)
@@ -153,8 +151,6 @@ backlog (`attach-display-backlog`), which paints only the newest."
     ((and m
        (or [:texture _ _ _ _ _]
          [:texture-free _]
-         [:mesh _ _]
-         [:mesh-free _]
          [:window _]
          [:sound-data _ _ _ _]
          [:sound-free _]))
@@ -272,15 +268,13 @@ took are forgotten. Returns nil."
   nil)
 
 (defn- attach-display-apply (display message)
-  "Apply one of the daemon's seam messages — a texture, a mesh or a sound or its release,
+  "Apply one of the daemon's seam messages — a texture or a sound or its release,
 window options — to `display` through its entry for it; a display without the
 entry (a terminal) drops it. Returns nil."
   (match message
     ([:texture tex rgba w h filter]
       (when (get display :texture) ((get display :texture) tex rgba w h filter)))
     ([:texture-free tex] (when (get display :texture-free) ((get display :texture-free) tex)))
-    ([:mesh handle spec] (when (get display :mesh) ((get display :mesh) handle spec)))
-    ([:mesh-free handle] (when (get display :mesh-free) ((get display :mesh-free) handle)))
     ([:window o] (when (get display :configure) ((get display :configure) o)))
     ([:sound-data snd pcm rate channels]
       (when (get display :sound) ((get display :sound) snd pcm rate channels)))
@@ -329,8 +323,6 @@ Window input is not taken here: `attach-display-paint` ships it before the paint
     ((and m
        (or [:texture _ _ _ _ _]
          [:texture-free _]
-         [:mesh _ _]
-         [:mesh-free _]
          [:window _]
          [:sound-data _ _ _ _]
          [:sound-free _]))
@@ -412,9 +404,7 @@ peer — there is no node to go down) until the window closes (`:close`) or the 
 (`[:bye]`). Blocks. Precondition: `(serve …)` or `(serve-shared …)` already ran in this runtime.
 Composes with both: under `serve` the host gets its own session; under `serve-shared` it joins
 the one shared model — its own view of the collaborative doc. `opts` is the optional identity
-map (see `attach`) — the host is a participant too. Its identity says what `display` draws
-(`:can`, `display-can`: `:scene` for a window the GPU paints, ADR-967), so the host's own
-window is sent the scenes it can draw. The display is always torn down (`:leave`) on exit.
+map (see `attach`) — the host is a participant too. The display is always torn down (`:leave`) on exit.
 
     (editor/attach/attach-display-local (editor/frontend/gui-display) {:name \"host\"})   ;~> blocks until the window closes or the app quits"
   ((get display :enter))
@@ -425,14 +415,9 @@ window is sent the scenes it can draw. The display is always torn down (`:leave`
       ;; addressee, and the failure read as a type error in `send`.
       (if (nil? manager)
         (error "attach-display-local: no serve session in this runtime — run `(serve …)` first")
-        (let (can (display-can display)
-              identity (cond
-                         (empty? can) opts
-                         (map? opts) (assoc opts :can can)
-                         else {:can can}))
-          (if (and (map? identity) (not (empty? identity)))
-            (send manager [:attach (self) cols rows identity])
-            (send manager [:attach (self) cols rows]))))
+        (if (and (map? opts) (not (empty? opts)))
+          (send manager [:attach (self) cols rows opts])
+          (send manager [:attach (self) cols rows])))
       (let (session (receive
                       ([:attached s] s)
                       (after 5000

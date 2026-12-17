@@ -113,31 +113,6 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     }
                 }
             }
-            // A mesh lives on the GPU target's device (ADR-786); the CPU painter draws no scene
-            // (ADR-909), so it keeps none.
-            UserEvent::Mesh { id, handle, mesh } => {
-                if let Some(win) = self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
-                    #[cfg(feature = "gui-gpu")]
-                    if let Backend::Gpu(gpu) = &mut win.backend {
-                        gpu.upload_mesh(handle, &mesh);
-                    }
-                    #[cfg(not(feature = "gui-gpu"))]
-                    let _ = (handle, mesh);
-                    // the frame on screen may draw it: paint it again
-                    win.window.request_redraw();
-                }
-            }
-            UserEvent::MeshFree { id, handle } => {
-                if let Some(win) = self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
-                    #[cfg(feature = "gui-gpu")]
-                    if let Backend::Gpu(gpu) = &mut win.backend {
-                        gpu.free_mesh(handle);
-                    }
-                    #[cfg(not(feature = "gui-gpu"))]
-                    let _ = handle;
-                    win.window.request_redraw();
-                }
-            }
             // A window's picture resampled off this thread (ADR-695): every window takes what
             // its worker finished, and one that took something repaints whole.
             UserEvent::PicturesLanded => {
@@ -459,25 +434,6 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     }
                     None => Err("gui window not open".to_string()),
                 };
-                let _ = reply.send(answer);
-            }
-            // ADR-954: a GPU window's meshes posed in the stated scene
-            UserEvent::Posed {
-                id,
-                scene,
-                draws,
-                reply,
-            } => {
-                let answer = match self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
-                    Some(win) => match &mut win.backend {
-                        #[cfg(feature = "gui-gpu")]
-                        Backend::Gpu(gpu) => gpu.posed(&scene, &draws),
-                        _ => Err(super::offscreen::posed_needs_gpu()),
-                    },
-                    None => Err("gui window not open".to_string()),
-                };
-                #[cfg(not(feature = "gui-gpu"))]
-                let _ = (&scene, &draws);
                 let _ = reply.send(answer);
             }
             // ADR-987: a package's kernel run outside a frame

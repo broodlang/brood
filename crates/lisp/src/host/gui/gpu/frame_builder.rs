@@ -58,9 +58,6 @@ pub(super) struct FrameBuilder {
     /// The batch the top-level `Overlay` starts at: no batch merges across it, so the scene
     /// and the unlit layer draw as separate runs.
     pub(super) overlay_at: Option<usize>,
-    /// The frame's `[:scene …]` ops in order: the `n`th one's picture is `TexKey::Scene(n)`
-    /// (ADR-786), rendered before the passes.
-    pub(super) scenes: Vec<std::sync::Arc<crate::host::gui::mesh::Scene>>,
     /// The frame's `[:kernel …]` runs in order, the `n`th one's picture `TexKey::Kernel(n)` (ADR-987).
     pub(super) kernels: Vec<std::sync::Arc<crate::host::gui::KernelRun>>,
     /// How many regions deep the walk is (an `Overlay` counts only at the top).
@@ -77,7 +74,6 @@ impl FrameBuilder {
             fh,
             clip: [0.0, 0.0, fw, fh],
             overlay_at: None,
-            scenes: Vec::new(),
             kernels: Vec::new(),
             nested: 0,
         }
