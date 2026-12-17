@@ -402,29 +402,109 @@ pub(super) enum PathKey {
     Call(Symbol),
 }
 
-/// A `Ctx` object's identity — minted fresh by `Clone` and `Default`, so no two live
-/// `Ctx` values ever share one. The key half of `infer::expr_ty`'s per-walk memo: a
-/// form's type is a function of the form and the bindings in scope, and every method
-/// that changes the bindings goes through `self.clone()`, so "same id" means "same
-/// bindings". (The in-place `add_*` mutators run between passes, never under a walk.)
+/// A scope's identity, for what typing reads of it: two scopes with one id have the same
+/// bindings. A copy keeps its id, and a scope made from another by a [`ScopeStep`] is named by
+/// the two, so the walk and the inferencer, which each build the scope of a `let` or a branch,
+/// build the same one. The key half of `infer::expr_ty`'s memos.
+///
+/// What is written in place (a file fact, a setting) mints an id of its own: two copies of a
+/// scope, one of them written to, are two scopes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct CtxId(u64);
+
+/// One change made to a scope's bindings, with everything the result depends on besides the
+/// scope it was made to. A step typing cannot see (a suppressed lint, a mark only a lint
+/// reads) is none, and keeps the id.
+#[derive(Clone, PartialEq, Eq)]
+enum ScopeStep {
+    Bind(Symbol, Option<Ty>),
+    Narrow(Symbol, Ty),
+    NarrowPath(Symbol, Vec<PathKey>, Ty),
+    WithoutPath(Symbol, Vec<PathKey>),
+    Guard(Symbol, Guard),
+    CondFacts(Symbol, CondFacts),
+    CountAlias(Symbol, Symbol),
+    IndexBound(Symbol, Symbol, i64),
+    Alias(Symbol, Symbol),
+    PathAlias(Symbol, Symbol, Vec<PathKey>),
+    /// The name, the literal's form, its arrow and the scope it stands in.
+    LetLambda(
+        Symbol,
+        Option<crate::core::value::PairId>,
+        Option<Ty>,
+        CtxId,
+    ),
+    Inferring(Option<Symbol>),
+    LiteralsUnderived,
+    SelfDemands(Symbol, Vec<(Symbol, Ty)>),
+    UnderSelfDemands(Symbol),
+}
+
+/// By the kind of step and the name it is about: one scope has few steps about one name, and
+/// hashing every type bound cost more than comparing the few (3 % of a check).
+impl std::hash::Hash for ScopeStep {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            ScopeStep::Bind(name, _)
+            | ScopeStep::Narrow(name, _)
+            | ScopeStep::NarrowPath(name, ..)
+            | ScopeStep::WithoutPath(name, _)
+            | ScopeStep::Guard(name, _)
+            | ScopeStep::CondFacts(name, _)
+            | ScopeStep::CountAlias(name, _)
+            | ScopeStep::IndexBound(name, ..)
+            | ScopeStep::Alias(name, _)
+            | ScopeStep::PathAlias(name, ..)
+            | ScopeStep::LetLambda(name, ..)
+            | ScopeStep::Inferring(Some(name))
+            | ScopeStep::SelfDemands(name, _)
+            | ScopeStep::UnderSelfDemands(name) => name.hash(state),
+            ScopeStep::Inferring(None) | ScopeStep::LiteralsUnderived => {}
+        }
+    }
+}
+
+/// Bound on [`SCOPE_STEPS`]; past it the table starts again, which only loses sharing.
+const MAX_SCOPE_STEPS: usize = 1 << 18;
+
+thread_local! {
+    /// The id of each scope made by a step from another, for the file being checked.
+    static SCOPE_STEPS: std::cell::RefCell<FastMap<(CtxId, ScopeStep), CtxId>> =
+        std::cell::RefCell::new(FastMap::default());
+}
+
+/// Forget which scope each step led to — per file, with the memos keyed by scope. Ids are
+/// never reused, so a scope made before and one made after are only taken for different.
+pub(super) fn forget_scope_steps() {
+    SCOPE_STEPS.with(|steps| *steps.borrow_mut() = FastMap::default());
+}
 
 impl CtxId {
     fn fresh() -> CtxId {
         thread_local! {
             static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
         }
-        CtxId(NEXT.with(|n| {
-            let id = n.get();
-            n.set(id + 1);
+        CtxId(NEXT.with(|next| {
+            let id = next.get();
+            next.set(id + 1);
             id
         }))
     }
-}
 
-impl Clone for CtxId {
-    fn clone(&self) -> CtxId {
-        CtxId::fresh()
+    /// The id of the scope `step` makes of this one. A specialized body is typed in a scope of
+    /// its own ([`Ctx::body_scope`]) that no other pass builds, so nothing under it is recorded.
+    fn after(self, step: ScopeStep) -> CtxId {
+        if !super::sigs::quiet_for_reuse() {
+            return CtxId::fresh();
+        }
+        SCOPE_STEPS.with(|steps| {
+            let mut steps = steps.borrow_mut();
+            if steps.len() >= MAX_SCOPE_STEPS {
+                steps.clear();
+            }
+            *steps.entry((self, step)).or_insert_with(CtxId::fresh)
+        })
     }
 }
 
@@ -723,7 +803,7 @@ struct FileFacts {
 
 /// What a `let`-bound test proves when its name is truthy (`then`) and when it is falsy
 /// (`else_`): each a list of `(variable, type)` narrowings. See [`Ctx::cond_facts`].
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
 pub(super) struct CondFacts {
     pub(super) then: Vec<(Symbol, Ty)>,
     pub(super) else_: Vec<(Symbol, Ty)>,
@@ -1056,6 +1136,7 @@ impl Ctx {
     /// The file-level half for mutation — in place while this scope is its only holder, a
     /// single copy otherwise (`Arc::make_mut`), which keeps the pre-split value semantics.
     fn file_mut(&mut self) -> &mut FileFacts {
+        self.id = CtxId::fresh();
         let facts = Arc::make_mut(&mut self.file);
         facts.shared_version = next_fact_version();
         facts
@@ -1063,6 +1144,7 @@ impl Ctx {
     /// The file-level half for writing one name's fixpoint facts (see
     /// [`FileFacts::versions`]): stamps that name, and nothing else.
     fn file_mut_for(&mut self, sym: Symbol, fact: Fact) -> &mut FileFacts {
+        self.id = CtxId::fresh();
         let facts = Arc::make_mut(&mut self.file);
         facts.versions.insert((sym, fact), next_fact_version());
         facts
@@ -1098,6 +1180,7 @@ impl Ctx {
     /// derived parameters as they stand now.
     pub(super) fn with_file_of(&self, other: &Ctx) -> Ctx {
         Ctx {
+            id: CtxId::fresh(),
             file: other.file.clone(),
             ..self.clone()
         }
@@ -1149,6 +1232,7 @@ impl Ctx {
 
     /// Install the file's ability facts (once, at the top of file checking).
     pub(super) fn set_ability(&mut self, info: std::sync::Arc<super::protocol::AbilityInfo>) {
+        self.id = CtxId::fresh();
         self.ability = Some(info);
     }
 
@@ -1159,6 +1243,7 @@ impl Ctx {
 
     /// Install the file's multimethod facts (once, at the top of file checking).
     pub(super) fn set_multi(&mut self, info: std::sync::Arc<super::protocol::MultiInfo>) {
+        self.id = CtxId::fresh();
         self.multi = Some(info);
     }
 
@@ -1171,12 +1256,15 @@ impl Ctx {
     pub(super) fn with_inferring_self(&self, sym: Symbol) -> Ctx {
         let mut c = self.clone();
         c.inferring_self = Some(sym);
+        c.id = self.id.after(ScopeStep::Inferring(Some(sym)));
         c
     }
     /// This scope, inferring nobody's signature.
     pub(super) fn without_inferring_self(&self) -> Ctx {
         let mut c = self.clone();
-        c.inferring_self = None;
+        if c.inferring_self.take().is_some() {
+            c.id = self.id.after(ScopeStep::Inferring(None));
+        }
         c
     }
     /// The function whose signature is being inferred, if this `Ctx` is a return-inference one.
@@ -1191,6 +1279,7 @@ impl Ctx {
 
     /// Turn strict mode on or off (set once, at the root of a file check).
     pub(super) fn set_strict(&mut self, on: bool) {
+        self.id = CtxId::fresh();
         self.strict_mode = on;
     }
 
@@ -1256,6 +1345,7 @@ impl Ctx {
             };
             c.narrow_chain(xs, base.with_len(r));
         }
+        c.id = self.id.after(ScopeStep::Narrow(sym, ty));
         c
     }
     /// Narrow the compound path `base.keys…` (a field/index access chain) to
@@ -1265,6 +1355,9 @@ impl Ctx {
     /// `path_types`).
     pub(super) fn narrow_path(&self, base: Symbol, keys: Vec<PathKey>, ty: Ty) -> Ctx {
         let mut c = self.clone();
+        c.id = self
+            .id
+            .after(ScopeStep::NarrowPath(base, keys.clone(), ty.clone()));
         let prior = c
             .path_types
             .get(&(base, keys.clone()))
@@ -1369,6 +1462,7 @@ impl Ctx {
     pub(super) fn without_path(&self, base: Symbol, keys: &[PathKey]) -> Ctx {
         let mut c = self.clone();
         Arc::make_mut(&mut c.path_types).remove(&(base, keys.to_vec()));
+        c.id = self.id.after(ScopeStep::WithoutPath(base, keys.to_vec()));
         c
     }
     /// In-place narrow over the equivalence class of `sym` — BFS through the
@@ -1406,6 +1500,7 @@ impl Ctx {
     /// binding from a borrowed scope clones it once first.
     pub(super) fn bind(self, sym: Symbol, ty: Option<Ty>) -> Ctx {
         let mut c = self;
+        c.id = c.id.after(ScopeStep::Bind(sym, ty.clone()));
         match ty {
             Some(t) => {
                 c.types.insert(sym, t);
@@ -1484,6 +1579,7 @@ impl Ctx {
             return self.clone();
         }
         let mut scope = self.clone();
+        scope.id = self.id.after(ScopeStep::Guard(sym, guard.clone()));
         Arc::make_mut(&mut scope.guards).insert(sym, guard);
         scope
     }
@@ -1495,6 +1591,7 @@ impl Ctx {
             return self.clone();
         }
         let mut c = self.clone();
+        c.id = self.id.after(ScopeStep::CondFacts(sym, facts.clone()));
         Arc::make_mut(&mut c.cond_facts).insert(sym, Arc::new(facts));
         c
     }
@@ -1528,6 +1625,7 @@ impl Ctx {
             return self.clone();
         }
         let mut c = self.clone();
+        c.id = self.id.after(ScopeStep::CountAlias(n, xs));
         Arc::make_mut(&mut c.count_aliases).insert(n, xs);
         c
     }
@@ -1549,6 +1647,7 @@ impl Ctx {
             .entry(xs)
             .or_insert(offset);
         *slot = (*slot).max(offset);
+        c.id = self.id.after(ScopeStep::IndexBound(i, xs, offset));
         c
     }
     /// Is `i` bounded above by SOME collection's count on this path — `i < (count xs)` for
@@ -1603,6 +1702,7 @@ impl Ctx {
             .entry(target)
             .or_default()
             .insert(sym);
+        c.id = self.id.after(ScopeStep::Alias(sym, target));
         c
     }
     /// Record that `sym` was let-bound to the access path `base.keys…` — see
@@ -1612,6 +1712,7 @@ impl Ctx {
             return self.clone();
         }
         let mut c = self.clone();
+        c.id = self.id.after(ScopeStep::PathAlias(sym, base, keys.clone()));
         Arc::make_mut(&mut c.path_aliases).insert(sym, (base, keys));
         c
     }
@@ -1822,6 +1923,7 @@ impl Ctx {
     pub(super) fn with_literals_underived(&self) -> Ctx {
         let mut c = self.clone();
         c.literals_underived = true;
+        c.id = self.id.after(ScopeStep::LiteralsUnderived);
         c
     }
     pub(super) fn literals_underived(&self) -> bool {
@@ -1834,6 +1936,16 @@ impl Ctx {
     /// Record the `fn` literal `sym` is `let`-bound to.
     pub(super) fn bind_let_lambda(&self, sym: Symbol, lambda: LetLambda) -> Ctx {
         let mut c = self.clone();
+        let form = match lambda.form {
+            Value::Pair(pair) => Some(pair),
+            _ => None,
+        };
+        c.id = self.id.after(ScopeStep::LetLambda(
+            sym,
+            form,
+            lambda.arrow.clone(),
+            lambda.scope.id,
+        ));
         Arc::make_mut(&mut c.let_lambdas).insert(sym, Arc::new(lambda));
         c
     }
@@ -1846,6 +1958,7 @@ impl Ctx {
     pub(super) fn set_derived_params(&mut self, derived: HashMap<Symbol, Vec<Option<Ty>>>) {
         let derived: FastMap<Symbol, Vec<Option<Ty>>> = derived.into_iter().collect();
         let moved = moved_names(&self.file.derived_params, &derived);
+        self.id = CtxId::fresh();
         let facts = Arc::make_mut(&mut self.file);
         for sym in moved {
             facts
@@ -1871,6 +1984,7 @@ impl Ctx {
     ) {
         let relations: FastMap<Symbol, Vec<(usize, usize)>> = relations.into_iter().collect();
         let moved = moved_names(&self.file.derived_count_aliases, &relations);
+        self.id = CtxId::fresh();
         let facts = Arc::make_mut(&mut self.file);
         for sym in moved {
             facts
@@ -1901,6 +2015,7 @@ impl Ctx {
     /// `self_demands` field).
     pub(super) fn with_self_demands(&self, name: Symbol, params: Vec<(Symbol, Ty)>) -> Ctx {
         let mut c = self.clone();
+        c.id = self.id.after(ScopeStep::SelfDemands(name, params.clone()));
         c.self_demands = Some(Arc::new((name, params)));
         c
     }
@@ -1919,6 +2034,7 @@ impl Ctx {
             };
             c.types.insert(*param, met);
         }
+        c.id = self.id.after(ScopeStep::UnderSelfDemands(callee));
         Some(c)
     }
     /// Was `sym` bound to a caller-derived type (and not rebound since)?

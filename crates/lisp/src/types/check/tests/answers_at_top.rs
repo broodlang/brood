@@ -1,5 +1,5 @@
 //! A typing question asked at the top — no typing in progress — is answered once while
-//! nothing it rests on changes (`infer::answered_at_top`): the scope object, the file's
+//! nothing it rests on changes (`infer::answered_at_top`): the scope, the file's
 //! facts and the image's bindings. These pin the last two: a fact written, or a function
 //! redefined, between two askings of the same question in the same scope.
 
