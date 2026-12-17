@@ -164,8 +164,9 @@ output of brood, b3d and bedit compared after each:
 1. `let` and `letrec`: **built (ADR-984)**. One rule for seven passes; +9 % on b3d, +2 % on bedit and brood.
 2. `if`, `do` and the branching forms: **built (ADR-985)**. One list of results for both typings; about
    1 % cheaper than after the first.
-3. Function bodies: **built (ADR-986)**, with their early returns. Then calls and callbacks: the walk
-   still types an operand, descends, and types it again.
+3. Function bodies: **built (ADR-986)**, with their early returns. What a call hands its
+   callback: **built (ADR-988)**. Not begun: the walk still types an operand or a callback's body,
+   descends, and types it again.
 4. The old inferencer and the memos that exist because forms are typed again and again go.
 
 **What the merge can still save (measured 2026-12-16, after ADR-976).** Every type asked for by the

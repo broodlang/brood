@@ -831,7 +831,7 @@ Moved here from the retired handoff page (2026-12-15):
       (ADR-938) is done, typing each form once is begun (ADR-940, 941), and a form's call sites are
       found again only when a fact read moved (ADR-976: b3d −13%, bedit −17%); the merge
       of the walk and the inferencer is under way, for the design more than the speed: `let`, the
-      branching forms and function bodies have one rule (ADR-984 to 986), then calls. Memos are refuted (ADR-937).
+      branching forms, function bodies and what a callback is handed have one rule (ADR-984 to 986, 988); typing operands once is left. Memos are refuted (ADR-937).
 - [ ] **Native ↔ VM crossings** — a refused forwarder between native callers is now compiled after a
       thousand such entries (ADR-978: 5 525 → 2 122 instructions an iteration). Left, none with a
       benchmark row behind it: a cheaper nested VM entry for an arm refused for another reason; a

@@ -1,0 +1,11 @@
+;; `gui/kernel` answers whatever plain value the library's kernel does (ADR-987), so the checker
+;; must take its answer for any of them: a map read by key, bytes by place, or nothing.
+(defmodule gui-kernel-type-test (:use test))
+
+(defn- findings (src) (reflect/check-string-here src))
+
+(describe "what a library's kernel answers"
+  (test "a map answer is read by key"
+    (is (empty? (findings "(defn read (window kernel) (get (gui/kernel window kernel) :draws))"))))
+  (test "a bytes answer is read by place"
+    (is (empty? (findings "(defn read (window kernel) (bytes/at (gui/kernel window kernel) 0))")))))
