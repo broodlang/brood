@@ -5190,3 +5190,9 @@ so brood's copy went: the `[:scene …]` op, `gui/mesh` and the `gui/scene-*` fa
 `gui/path-trace`, the probes, `editor/frontend/display-mesh`, a display's `:can`, the `:coverage`,
 `:colour` and `:data` filters and seven debug flags. Breaking, and for b3d's games alone. The join was
 narrow: two op walks, one texture path and the device's limits, which stay for the kernels.
+
+**2026-12-17 — a few steady processes collect as a lone one does (ADR-993).** The collector's object
+floor was one lone-process floor divided among all live processes, so nine long-lived workers each
+collected every 7K objects: 3.5 minors inside each call of a game's busiest worker. The processes
+now share eight lone floors (`shared_floor`): up to eight keep 64K each, a hundred-way fan-out still
+comes down to about 5K. That game spends 9% less CPU a tick, its peak memory unchanged.

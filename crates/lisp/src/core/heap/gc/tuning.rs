@@ -39,10 +39,18 @@ pub(in crate::core::heap) fn gc_count_env(key: &str) -> Option<usize> {
 /// **Process-count-aware** (the fix for the `pfib` 1-GB blowup): a fixed object
 /// budget is divided among the live processes, so fanning out N short-lived
 /// churny processes doesn't have each one climb to the single-process ceiling
-/// before collecting. A lone process is unchanged at `FLOOR_MAX`; the
-/// per-process floor scales down toward `FLOOR_MIN` as concurrency rises
-/// (e.g. 100-way `pfib`: ~64K each → ~4K each, ~990 MB → ~90 MB peak, no
-/// throughput cost — the churn GCs were happening regardless, just later).
+/// before collecting. The budget is [`FLOOR_SHARED`] lone-process floors: up to that
+/// many processes each keep `FLOOR_MAX`, and past it the per-process floor scales
+/// down toward `FLOOR_MIN` as concurrency rises (e.g. 100-way `pfib`: ~64K each →
+/// ~5K each, ~990 MB → ~110 MB peak, no throughput cost — the churn GCs were
+/// happening regardless, just later).
+///
+/// One lone-process floor shared by ALL of them (the policy until ADR-993) starved a
+/// small pipeline of long-lived workers: with nine workers each collected every ~7K
+/// objects, four times inside one call of a worker that allocates ~17K a call, and
+/// each of those minors copied the call's half-built results forward. A program of a
+/// few steady processes is not a fan-out, and its workers collect as a lone process
+/// does.
 ///
 /// Read only at process creation and after each GC (never on the allocation hot
 /// path), so the relaxed atomic load is free. `BROOD_GC_FLOOR` / `BROOD_GC_STRESS`
@@ -54,11 +62,21 @@ pub(in crate::core::heap) fn gc_floor() -> usize {
     // ~64K objects for a lone process (well above per-call working sets, trivial
     // vs the GBs a long-running process leaks); ~4K is the floor under heavy
     // fan-out (below this, GC churn starts to cost more than the memory saved).
+    shared_floor(live_process_count())
+}
+
+/// The adaptive object floor of each of `live` processes ([`gc_floor`]): `FLOOR_MAX` for
+/// up to [`FLOOR_SHARED`] of them, the shared budget divided among them past that, never
+/// under `FLOOR_MIN`.
+pub(in crate::core::heap) fn shared_floor(live: usize) -> usize {
     const FLOOR_MAX: usize = 64 * 1024;
     const FLOOR_MIN: usize = 4 * 1024;
-    let live = live_process_count().max(1);
-    (FLOOR_MAX / live).clamp(FLOOR_MIN, FLOOR_MAX)
+    (FLOOR_MAX * FLOOR_SHARED / live.max(1)).clamp(FLOOR_MIN, FLOOR_MAX)
 }
+
+/// How many lone-process object floors the live processes share ([`shared_floor`]): this
+/// many processes collect as a lone one does, and a wider fan-out divides the same budget.
+pub(in crate::core::heap) const FLOOR_SHARED: usize = 8;
 
 /// The object floor an explicit override pins, if one does: `BROOD_GC_STRESS` (0, a
 /// collection at every safepoint) or `BROOD_GC_FLOOR` (object count, K/M ok). Pinning
