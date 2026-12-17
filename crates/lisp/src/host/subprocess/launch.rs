@@ -575,17 +575,17 @@ mod tests {
 
     #[test]
     fn a_child_gets_its_arguments_its_name_its_environment_and_its_directory() {
-        let mut command = shell("echo \"$0|$1|$BROOD_LAUNCH_SET|${BROOD_LAUNCH_GONE-unset}|$PWD\"");
+        let mut command = shell("echo \"$0|$1|$LAUNCH_TEST_SET|${LAUNCH_TEST_GONE-unset}|$PWD\"");
         // SAFETY: this test process is its own (nextest runs each test in a process).
         unsafe {
-            std::env::set_var("BROOD_LAUNCH_GONE", "inherited");
+            std::env::set_var("LAUNCH_TEST_GONE", "inherited");
         }
         command
             .arg0("a-name")
             .args(["an argument"])
-            .env("BROOD_LAUNCH_SET", "first")
-            .env("BROOD_LAUNCH_SET", "set last")
-            .env_remove("BROOD_LAUNCH_GONE")
+            .env("LAUNCH_TEST_SET", "first")
+            .env("LAUNCH_TEST_SET", "set last")
+            .env_remove("LAUNCH_TEST_GONE")
             .current_dir("/");
         let (text, status) = output(&mut command);
         // (`sh -c SCRIPT NAME ARGUMENT`: the shell's `$0` is the first argument after the
