@@ -567,11 +567,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "`=DIR`: keep the GPU's compiled pipelines (a Vulkan pipeline cache, ADR-953) in DIR rather than `$XDG_CACHE_HOME/brood/gpu-pipelines`; `=off`: keep none, every pipeline compiled from nothing (a cold start's measure). Read and written under BROOD_GUI_TRACE's eye",
     ),
     f(
-        "BROOD_BODY_VOLUME",
-        HOST,
-        "`=0`: leave the body out of a haired figure's box (ADR-974, a wide light's shadow), for a timing pair",
-    ),
-    f(
         "BROOD_GUI_DUMP",
         HOST,
         "`=<path.ppm>`: write the painted frame as a PPM after every paint (the CPU canvas, or a readback of the GPU frame under BROOD_GUI_GPU) — look at the raster (text AA, hairlines, sprites) from a script",
