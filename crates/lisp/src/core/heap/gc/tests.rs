@@ -1484,3 +1484,46 @@ fn steady_work_is_still_compacted_once_grown_past_the_measured_load() {
         "the major kept the dropped rounds"
     );
 }
+
+/// A few steady processes each keep a lone process's object floor, and only a wider fan-out
+/// divides the shared budget (ADR-993): nine pipeline workers sharing ONE lone floor collected
+/// four times inside each call. Wide fan-outs still come down to the minimum, which is what
+/// keeps a hundred short-lived processes from buffering a hundred full nurseries.
+#[test]
+fn a_few_steady_processes_keep_the_lone_floor_and_a_wide_fan_out_shares_it() {
+    let lone = shared_floor(1);
+    assert_eq!(shared_floor(0), lone, "no live process is the root alone");
+    assert_eq!(
+        shared_floor(FLOOR_SHARED),
+        lone,
+        "{FLOOR_SHARED} processes share nothing yet"
+    );
+    assert!(
+        shared_floor(10) > lone / 2,
+        "ten workers collect nearly as a lone process does, not at a tenth of its floor"
+    );
+    let hundred = shared_floor(100);
+    assert!(
+        hundred < lone / 8,
+        "a hundred-way fan-out shares the budget ({hundred} each)"
+    );
+    let least = shared_floor(1_000_000);
+    assert!(
+        least > 0 && least <= hundred,
+        "the floor has a minimum, under a hundred's share"
+    );
+    assert_eq!(
+        shared_floor(10_000),
+        least,
+        "and a wider fan-out stays at that minimum"
+    );
+    let mut before = lone;
+    for live in 1..2_000 {
+        let floor = shared_floor(live);
+        assert!(
+            floor <= before,
+            "the floor rose from {before} to {floor} at {live} processes"
+        );
+        before = floor;
+    }
+}

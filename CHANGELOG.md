@@ -11,6 +11,10 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 `gui/scene-*` functions and `editor/frontend/display-mesh`. `gui/scene-refusal` is `gui/kernel-refusal`, and a texture's
 `:filter` is `:nearest` or `:smooth`. Move to `b3d-scene/display` and `b3d-scene/upload-mesh`.
 
+**Faster: a program of a few long-lived processes** (ADR-993). Up to eight processes each collect as a lone
+process does; before, they shared one process's budget, and nine workers each collected every 7K objects.
+A wide fan-out is divided as before.
+
 **Fixed: reading a list by index in a callback** (`(map (range (count xs)) (fn (at) (nth xs at)))`, or a `fold`)
 is no longer reported as maybe `nil` under `--strict`, a `fold`'s accumulator is no longer trusted as
 an index, and a local named `each` or `fold` is not taken for the prelude's (ADR-988, KI-429).
