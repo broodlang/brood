@@ -152,8 +152,6 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
     // what degraded before any window was open (ADR-636): the one GUI's, handed to the next
     // window opened
     ("host/gui/backend/degradation.rs", "D", OneMachine),
-    // the GPU's time on recent frames' scenes (ADR-801): a log a person reads, one GPU per process
-    ("host/gui/scene_gpu_times.rs", "LOG", Diagnostic),
     // Each GPU device's pipeline cache (ADR-953), keyed by its Vulkan device's address, unique
     // across the OS process; it holds compiled pipelines, nothing a runtime decided.
     (
@@ -161,19 +159,6 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
         "CACHES",
         ProcessUniqueKeys,
     ),
-    ("host/gui/scene_push_outs.rs", "LOG", Diagnostic),
-    // a probe's asked draw and its posed vertices read back (ADR-841): one GPU per process
-    ("host/gui/scene_posed.rs", "REQUEST", Diagnostic),
-    ("host/gui/scene_posed.rs", "LATEST", Diagnostic),
-    // a standing watch of a draw's vertices' displacements and the newest read back (ADR-847)
-    ("host/gui/scene_displacements.rs", "WATCH", Diagnostic),
-    ("host/gui/scene_displacements.rs", "LATEST", Diagnostic),
-    ("host/gui/scene_positions.rs", "WATCH", Diagnostic),
-    ("host/gui/scene_positions.rs", "LATEST", Diagnostic),
-    // the last `:environment`'s texels, keyed by its bytes' digest and size (ADR-892)
-    ("builtins/gui/native.rs", "LAST_ENVIRONMENT", PureCache),
-    // (a test's lock: the GPU tests that read the process-wide read-backs above take turns)
-    ("host/gui/backend/gpu_scene.rs", "READBACK_TURN", OneMachine),
     // the offscreen painter's one thread (gui/render-frame, ADR-609): text shaping cannot
     // move between threads, so every runtime in the process sends its frames to this one
     ("host/gui/backend/offscreen.rs", "T", OneMachine),

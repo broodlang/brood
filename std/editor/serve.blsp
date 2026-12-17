@@ -130,10 +130,9 @@ alive past its time to live.
       (table/put state :size [cols rows])
       (table/put state :session (:session supervision))
       (table/put state :ledger (:ledger supervision))
-      ;; what the client said it can do, known from the start: a frame drawn before the
-      ;; loop folds its `[:client-can …]` is already sent as that client can draw it (ADR-967)
+      ;; what the client said it can do, known from the start, before the
+      ;; loop folds its `[:client-can …]`
       (table/put state :client-can (into #{} (or (:client-can supervision) [])))
-      (table/put state :can-known? true)
       (table/put state :awaiting-start (= true (:restarted? supervision)))
       ;; a restarted loop of a parked session: parked from its start, since the session parked
       (when (and (nil? client) resume)
@@ -155,7 +154,7 @@ alive past its time to live.
          :draw (fn (f)
                  (do
                    (when resume (table/put state :frame f))
-                   (serve-to state (fn (to) (serve-send-drawable to state f)))))
+                   (serve-to state (fn (to) (serve-send-frame to f)))))
          ;; The pixel-space seam (ADR-374) over the wire: a texture, its release, and the
          ;; window options an app asks for after attaching (`:input :pixels`, a title) each
          ;; go to the client as a message its loop applies to its own display — so a game
@@ -164,8 +163,6 @@ alive past its time to live.
          :texture (fn (tex rgba w h filter)
                     (serve-seam state resume :textures tex [:texture tex rgba w h filter]))
          :texture-free (fn (tex) (serve-seam state resume :textures tex [:texture-free tex]))
-         :mesh (fn (handle spec) (serve-seam state resume :meshes handle [:mesh handle spec]))
-         :mesh-free (fn (handle) (serve-seam state resume :meshes handle [:mesh-free handle]))
          :sound (fn (snd pcm rate channels)
                   (serve-seam state resume :sounds snd [:sound-data snd pcm rate channels]))
          :sound-free (fn (snd) (serve-seam state resume :sounds snd [:sound-free snd]))
@@ -206,12 +203,12 @@ session is parked, with nobody to send to."
 
 (defn- serve-seam (state resume kind id message)
   "Send a texture or sound `message` about `id` to the client — and, for a resuming session,
-keep what is LIVE under `kind` (`:textures` / `:sounds` / `:meshes`): the data message while it lives,
+keep what is LIVE under `kind` (`:textures` / `:sounds`): the data message while it lives,
 nothing once freed, so an adopting client is given exactly what the old one held."
   (do
     (when resume
       (let (live (table/get state kind {})
-            freed? (contains? #{:texture-free :sound-free :mesh-free} (first message)))
+            freed? (contains? #{:texture-free :sound-free} (first message)))
         (table/put state kind (if freed? (dissoc live id) (assoc live id message)))))
     (serve-to state (fn (to) (send to message)))))
 
@@ -226,66 +223,6 @@ since the one it replaced, which is the order the daemon sent them in relative t
   (if (empty? (editor/display/frame-one-shots frame))
     (proc/send-latest client :editor/serve/frame [:frame frame])
     (send client [:frame frame])))
-
-;; ---- scenes go only to a client that can draw them (ADR-967) ----------------------
-;; A `[:scene …]` op needs the GPU painter: a window the CPU painter paints refuses the whole
-;; frame (ADR-909). A thin client says up front whether its window draws scenes — `:scene` in
-;; its attach identity's `:can` — so a session never sends one where it would be refused: the
-;; scene is left out, a line in its place says why, and the daemon's stderr says it once per
-;; client. Between a hand-over and the new client's `[:client-can …]` what it can do is not
-;; known, so a frame holding a scene waits for it (`:withheld`) and goes as soon as it is.
-
-(def- serve-scene-notice
-  "3D scene not shown: this viewer has no GPU painter (no :scene in its attach :can, ADR-967)")
-
-(defn- serve-holds-scene? (ops)
-  "Whether `ops` (a frame, or an op) holds a `[:scene …]` op at any depth."
-  (and (vector? ops)
-    (or (= (first ops) :scene) (not (nil? (seq/find ops serve-holds-scene?))))))
-
-(defn- serve-without-scenes (ops)
-  "`ops` (a frame, or a region's ops) with every `[:scene …]` op at any depth replaced by a
-line saying why it is not shown (`serve-scene-notice`)."
-  (if (vector? ops)
-    (into []
-      (map ops
-        (fn (op)
-          (cond
-            (not (vector? op)) op
-            (= (first op) :scene) (editor/display/text 0 0 serve-scene-notice)
-            else (serve-without-scenes op)))))
-    ops))
-
-(defn- serve-drawable (state frame)
-  "`frame` as the client the display `state` serves can draw it, or nil to hold it: as it is
-when it holds no scene or the client said `:scene`; held (`:withheld`) while what the client
-can do is not known; else without its scenes ([[serve-without-scenes]]), said once per client
-on stderr ([[serve-tell-no-scene]])."
-  (cond
-    (or (contains? (table/get state :client-can #{}) :scene) (not (serve-holds-scene? frame)))
-      (do (table/put state :withheld nil) frame)
-    (not (table/get state :can-known? true)) (do (table/put state :withheld frame) nil)
-    else
-      (do (table/put state :withheld nil) (serve-tell-no-scene state) (serve-without-scenes frame))))
-
-(defn- serve-tell-no-scene (state)
-  "Say on the daemon's stderr, once per client, that the client the display `state` serves
-is sent no scenes. Returns nil."
-  (let (client (table/get state :client nil))
-    (when (not (= (table/get state :scene-told nil) client))
-      (table/put state :scene-told client)
-      (io/puts (str "editor/serve: client "
-                 client
-                 " has no GPU painter (no :scene in its attach :can): its frames are sent without their [:scene …] ops (ADR-967)")
-        :to *err*)))
-  nil)
-
-(defn- serve-send-drawable (client state frame)
-  "Ship `frame` to `client` as it can draw it ([[serve-drawable]]) — or nothing, while it is
-held. Returns nil."
-  (let (drawable (serve-drawable state frame))
-    (when drawable (serve-send-frame client drawable)))
-  nil)
 
 ;; ---- the busy cursor across the link (ADR-491) ---------------------------------
 ;; A window shows the wait cursor while the loop that takes its input has been in one turn
@@ -532,11 +469,7 @@ counting for nothing. Nil: nothing for the loop to fold."
   (do
     (when (and (= from (table/get state :client nil))
             (or (vector? capabilities) (list? capabilities)))
-      (table/put state :client-can (into #{} capabilities))
-      (table/put state :can-known? true)
-      ;; a frame held for this word goes now, as the client can draw it (ADR-967)
-      (let (held (table/get state :withheld nil))
-        (when held (serve-send-drawable from state held))))
+      (table/put state :client-can (into #{} capabilities)))
     nil))
 
 (defn- remote-client-lost (state resume)
@@ -566,10 +499,8 @@ which the loop reads as a timeout)."
       (do
         (table/put state :monitor (monitor client))
         (table/put state :client client)
-        ;; what the new client can do the manager says next (`[:client-can …]`); a frame
-        ;; holding a scene waits for it (ADR-967)
+        ;; what the new client can do the manager says next (`[:client-can …]`)
         (table/put state :client-can #{})
-        (table/put state :can-known? false)
         (table/put state :size [cols rows])
         (table/put state :parked-at nil)
         ;; the new client numbers its keys from 1 (ADR-605)
@@ -621,7 +552,7 @@ without the manager's token."
 
 (defn- serve-replay (state client)
   "Give a `client` that took this session over the window as it stands: the window options
-asked for so far, the textures, meshes and sound data still live, then the last frame — without
+asked for so far, the textures and sound data still live, then the last frame — without
 its sounds and bursts, which played when it was first drawn. A new grid redraws anyway;
 the same grid would draw nothing until the model changed (ADR-444)."
   (let (options (table/get state :window nil)
@@ -629,16 +560,8 @@ the same grid would draw nothing until the model changed (ADR-444)."
     (do
       (when options (send client [:window options]))
       (doseq (message (vals (table/get state :textures {}))) (send client message))
-      (doseq (message (vals (table/get state :meshes {}))) (send client message))
       (doseq (message (vals (table/get state :sounds {}))) (send client message))
-      (when frame (serve-send-replayed client state (serve-without-one-shots frame))))))
-
-(defn- serve-send-replayed (client state frame)
-  "Send the replayed `frame` to `client` as it can draw it ([[serve-drawable]]) — a plain
-send, as a replay always was — or hold it until what it can do is known. Returns nil."
-  (let (drawable (serve-drawable state frame))
-    (when drawable (send client [:frame drawable])))
-  nil)
+      (when frame (send client [:frame (serve-without-one-shots frame)])))))
 
 (def- serve-one-shot-tags #{:sound :burst})
 

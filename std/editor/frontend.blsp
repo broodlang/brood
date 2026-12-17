@@ -327,14 +327,6 @@ not open needs."
       (when (get display :texture) ((get display :texture) tex rgba w h filter))
       tex)))
 
-(defn display-mesh (display spec)
-  "Upload a mesh through `display` — a `gui-display` or the `remote-display` a served app draws to — and return its handle, for the draws of a `[:scene …]` op (ADR-786). The spec is `gui/mesh`'s (little-endian attribute bytes). The display's `:mesh` entry is called `(f handle spec)`, so the mesh crosses the wire to a thin client's window; a display without one (the terminal, the browser tab) accepts and ignores the upload.
-
-    (< 0 (editor/frontend/display-mesh {} {}))   ;=> true"
-  (let (handle (gui/alloc-mesh))
-    (when (get display :mesh) ((get display :mesh) handle spec))
-    handle))
-
 (defn display-sound (display pcm rate &optional channels)
   "Keep a sound through `display` — a `gui-display` or a served app's `remote-display`
 (the thin client's window, over the wire) — and return its handle, for a `[:sound snd vol pan key]`,
@@ -412,13 +404,6 @@ their input. Both are deferred trade-offs (ADR-059), fine for the observer.
        ;; unchanged in its own window or in a thin client's.
        :texture (fn (tex rgba w h filter) (%gui-texture id tex rgba w h filter))
        :texture-free (fn (tex) (%gui-texture-free id tex))
-       ;; what this window can be sent beyond keys and frames, which a thin client says in
-       ;; its attach identity: `:scene` when it draws `[:scene …]` ops — the GPU paints it
-       ;; (ADR-967; the CPU painter refuses one, ADR-909)
-       :can (fn () (if (nil? (gui/scene-refusal id)) [:scene] []))
-       ;; a mesh for `[:scene …]` ops (ADR-786), crossing the wire as a texture does
-       :mesh (fn (handle spec) (%gui-mesh id handle spec))
-       :mesh-free (fn (handle) (%gui-mesh-free id handle))
        :sound (fn (snd pcm rate channels) (%gui-sound id snd rate channels pcm))
        :sound-free (fn (snd) (%gui-sound-free id snd))
        :configure (fn (o) (display-configure-window id o))
@@ -437,18 +422,6 @@ their input. Both are deferred trade-offs (ADR-059), fine for the observer.
        :focus (fn () (gui/focus id))
        :window id}
       (display-polls ui-receive-tagged))))
-
-(defn display-can (display)
-  "What `display` can be sent beyond keys and frames — its `:can`, a 0-arg fn answering a
-vector: `[:scene]` for a GUI window the GPU paints, which draws `[:scene …]` ops (ADR-967) —
-or `[]` for a display without one (the terminal, a window the CPU painter paints). A thin
-client says it up front in its attach identity, so a session sends scenes only where they
-can be drawn.
-
-    (editor/frontend/display-can {:can (fn () [:scene])})   ;=> [:scene]
-    (editor/frontend/display-can {})   ;=> []"
-  (let (can (get display :can))
-    (if can (vec (can)) [])))
 
 (defn display-key-held? (display)
   "Whether a key is down in `display` — its `:key-held?`, which a GUI window answers from

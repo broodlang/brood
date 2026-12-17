@@ -803,10 +803,10 @@ pub(super) fn render_ops<P: Painter>(
                     paint_sprite(canvas, t, *x, *y, *w, *h, *uv, *tint, *rot);
                 }
             }
-            // A 3D scene is the GPU painter's alone (ADR-909): `gui-draw` and `gui/render-frame`
+            // A kernel is the GPU painter's alone (ADR-987): `gui-draw` and `gui/render-frame`
             // refuse one for the CPU painter, so the walk meets one only in `gui/capture` of a
             // GPU window, which leaves it out as it does that window's sprites.
-            Op::Scene(_) | Op::Kernel { .. } => {}
+            Op::Kernel { .. } => {}
             // Pixel-space text: the `Text` walk with the run's top-left given in
             // pixels (after the alignment's shift by the run's shaped width) rather
             // than derived from a cell; unaffected by grid origin and scroll.
@@ -1228,10 +1228,7 @@ fn paint_sprite(
     let fb_w = canvas.w;
     let sample = match t.filter {
         TextureFilter::Nearest => sample_nearest,
-        TextureFilter::Smooth
-        | TextureFilter::Coverage
-        | TextureFilter::Colour
-        | TextureFilter::Data => sample_bilinear,
+        TextureFilter::Smooth => sample_bilinear,
     };
     let mut hits: Vec<(usize, u32)> = Vec::new();
     each_quad_pixel(canvas, x, y, w, h, rot, |px, py, u, v| {

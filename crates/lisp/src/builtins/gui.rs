@@ -150,12 +150,12 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "The refresh rate of the monitor window id is on, in hertz (59.951, 144.0) as the platform reports it, or nil when it does not say and headless — what a game pacing itself by `[:presented t-ns]` snaps its frame times to.",
         gui_refresh_hz);
     primitives.def(
-        "%gui-scene-refusal",
+        "%gui-kernel-refusal",
         Arity::exact(1),
         Sig::new(vec![int], string.union(nil_ty)),
         &["id"],
-        "Why window id cannot draw a [:scene …] op — the error gui-draw would refuse one with, naming why the CPU painter paints the window (a build without gui-gpu, BROOD_GUI_GPU=0, no GPU render target, BROOD_GUI_HEADLESS=paint) — or nil when it can: the GPU paints it, or nothing does (plain headless). What a viewer advertises in its attach identity as :can [:scene]. Wrapped as gui/scene-refusal. ADR-909, ADR-967.",
-        gui_scene_refusal);
+        "Why window id cannot draw a [:kernel …] op — the error gui-draw would refuse one with, naming why the CPU painter paints the window (a build without gui-gpu, BROOD_GUI_GPU=0, no GPU render target, BROOD_GUI_HEADLESS=paint) — or nil when it can: the GPU paints it, or nothing does (plain headless). Wrapped as gui/kernel-refusal. ADR-909, ADR-987.",
+        gui_kernel_refusal);
     primitives.def(
         "%gui-latency",
         Arity::exact(1),
@@ -171,89 +171,12 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "Window id's input-to-present times since it opened as a distribution, keys apart from the pointer: {:key h :pointer h}, each h a map of :count (inputs answered), :max-us (the slowest, microseconds) and :buckets, a map from a bucket's largest value in microseconds to how many inputs fell in it — exact below 16 us, then 16 buckets per power of two, so a bucket is at most 6.25% wide. A key is a press, an OS repeat or an input method's commit; the pointer a button or a wheel step. Histograms add bucket by bucket (gui/latency-merge, gui/latency-since) and gui/latency-percentiles reads p50 / p99 / p99.9 off one. Both empty headless. ADR-612.",
         gui_latency_histogram);
     primitives.def(
-        "%gui-scene-gpu-times",
-        Arity::exact(0),
-        Sig::new(vec![], vec_ty),
-        &[],
-        "How long the GPU itself took on the 3D scenes of recent frames, oldest first (at most 64), each a map of milliseconds: :shadow (from the start of the first shadow-map pass to the end of the last) and :scene (the colour pass: rasterising, shading, the multisample resolve), summed over the frame's scenes, with :scenes, how many were timed (at most 4). Read from the card's timestamp queries a few frames after the frame they measure, so nothing waits on it. Empty where nothing measures: the CPU painter, an adapter without timestamp queries, BROOD_GUI_GPU_TIMES=0. One log for the process. BROOD_GUI_TRACE=1 prints the newest beside each paint line. ADR-801.",
-        gui_scene_gpu_times);
-    primitives.def(
-        "%gui-scene-gpu-misses",
-        Arity::exact(0),
-        Sig::new(vec![], map_ty),
-        &[],
-        "How many frames of 3D scenes the GPU's timer has seen since the process began, and why those not in gui/scene-gpu-times' log are not: {:frames :timed :no-slot :failed :unstamped}. :no-slot, begun while every read-back buffer was still in flight; :failed, a read-back that failed to map; :unstamped, no colour pass timed. Each frame counts once in :timed or one reason, or neither while still in flight. All 0 where nothing measures. ADR-801.",
-        gui_scene_gpu_misses);
-    primitives.def(
-        "%gui-scene-push-outs",
-        Arity::exact(0),
-        Sig::new(vec![], vec_ty),
-        &[],
-        "How many garment vertices the push-out net moved out of her skin on recent frames, oldest first (at most 256): a :garment draw's vertices found inside a :garment contact, counted on the GPU and read back a frame or two later. A safety net, never the fit: every count above 0 is a fault in the garment, for the clip probe and the gate. Empty where nothing counts: the CPU painter, a scene with no garment. One log for the process. ADR-839.",
-        gui_scene_push_outs);
-    primitives.def(
-        "%gui-scene-request-posed",
-        Arity::exact(1),
-        Sig::new(vec![int], nil_ty),
-        &["draw"],
-        "Ask for draw `draw`'s posed vertices (its index in the first scene's :draws) as the GPU drew them at the next frame that draws it pressed (:deform): skinned with its centres, morphed, its flesh lagging, pressed, a garment pushed out. Read them with gui/scene-posed a frame or two later. ADR-841.",
-        gui_scene_request_posed);
-    primitives.def(
-        "%gui-scene-posed",
-        Arity::exact(0),
-        Sig::new(vec![], any),
-        &[],
-        "The newest posed vertices read back for gui/scene-request-posed: {:draw i :positions bytes :normals bytes}, little-endian f32, three a vertex, world space; nil until one is read. Only a pressed (:deform) draw's vertices are kept on the GPU: a request for any other is never served. ADR-841.",
-        gui_scene_posed);
-    primitives.def(
-        "%gui-posed",
-        Arity::exact(3),
-        Sig::new(vec![int, any, vec_ty], map_ty),
-        &["id", "scene", "draws"],
-        "The stated scene `scene` (a [:scene x y w h spec] op) posed by window id's GPU with its meshes, as a frame's posing pass places them (skinned about its centres, morphed, its flesh lagging, its Delta Mush, relax and rings, pressed by its contacts, a garment pushed out), its `draws` (indices in :draws, each pressed: :deform) read back before it answers: {:draws [{:draw i :positions bytes :normals bytes} …] :palettes [bytes …]}, the draws' vertices little-endian f32, three a vertex, world space, and every palette of the scene as the frame left it (its cords' bones written, ADR-955), 16 f32 a joint. Nothing kept between calls, nothing read from a frame: the same scene gives the same answer every call. A window the GPU does not draw is an error, never an answer from the CPU. ADR-954.",
-        gui_posed);
-    primitives.def(
         "%gui-kernel",
         Arity::exact(2),
         Sig::new(vec![int, map_ty], any),
         &["id", "kernel"],
         "Run the native kernel `kernel` ({:library lib :entry name :data value :pictures [tex …]}, as a [:kernel …] op states it) on window id's GPU now, outside a frame, and answer what it answers (any plain value, nil if none). The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. Errors with what the kernel, or the GPU for it, said went wrong, and for a window the GPU does not draw. ADR-987.",
         gui_kernel);
-    primitives.def(
-        "%gui-mesh-influences",
-        Arity::exact(0),
-        Sig::new(vec![], int),
-        &[],
-        "How many skin influences a vertex gui/mesh takes: 8 (a second four as :joints1 / :weights1, ADR-845). A loader asks it, by whether it is bound at all, to know whether a nest takes eight: one that does not draws only the first four, and the loader should then renormalise them.",
-        gui_mesh_influences);
-    primitives.def(
-        "%gui-scene-watch-displacements",
-        Arity::exact(2),
-        Sig::new(vec![int, any], nil_ty),
-        &["draw", "vertices"],
-        "Watch draw `draw`'s (its index in the first scene's :draws) displacement at `vertices` (u32 little-endian bytes: vertex indices into its mesh) every frame it can be read: what the contact passes moved each by (its drawn place less its skinned place). nil vertices stops the watch. Read with gui/scene-displacements, a frame or two behind. Only a pressed (:deform) draw is served. A reading of what the GPU drew never feeds what the game simulates (her updates and the drawn frames interleave by the machine's timing, so a reading reaches a different update each run): for probes and looks only. ADR-847, ADR-848.",
-        gui_scene_watch_displacements);
-    primitives.def(
-        "%gui-scene-displacements",
-        Arity::exact(0),
-        Sig::new(vec![], any),
-        &[],
-        "The newest displacements read back for gui/scene-watch-displacements: {:draw i :displacements bytes}, little-endian f32, three a watched vertex in the watched order; nil until one is read. ADR-847.",
-        gui_scene_displacements);
-    primitives.def(
-        "%gui-scene-watch-positions",
-        Arity::exact(1),
-        Sig::new(vec![any], nil_ty),
-        &["watch"],
-        "Watch listed vertices of several draws at their drawn places every frame they can be read: `watch` a vector of [draw vertices], draw an index into the first scene's :draws and vertices u32 little-endian bytes (indices into its mesh). Each vertex's world position as drawn: skinned about its centres, its keys, the loose lag, the contacts, a carried garment's carry and the push-out. nil stops the watch. Read with gui/scene-positions, a frame or two behind. Only a pressed (:deform) draw is served. A reading of what the GPU drew never feeds what the game simulates (her updates and the drawn frames interleave by the machine's timing, so a reading reaches a different update each run): for probes and looks only. ADR-848.",
-        gui_scene_watch_positions);
-    primitives.def(
-        "%gui-scene-positions",
-        Arity::exact(0),
-        Sig::new(vec![], any),
-        &[],
-        "The newest drawn places read back for gui/scene-watch-positions: {:positions bytes :posed [bool …]}: little-endian f32, three a watched vertex, the draws in the watched order and each draw's vertices in its order; :posed whether each draw was posed that frame (its vertices 0 where not). nil until one is read. ADR-848.",
-        gui_scene_positions);
     primitives.def(
         "%gui-key-repeat?",
         Arity::exact(1),
@@ -283,7 +206,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
             nil_ty,
         ),
         &["id", "tex", "rgba", "w", "h", "filter"],
-        "Upload rgba — w*h*4 bytes (a bytes value or a vector of 0-255 ints), row-major, straight alpha — as texture tex of window id, for its [:sprite …] ops, sampled per filter: :nearest (each pixel one texel; pixel art stays crisp) , :smooth (bilinear; a painted sprite drawn scaled or turned keeps clean edges, ADR-783) or :coverage (smooth, its mip levels keeping as many texels above half alpha as at full size: hair strands seen small). The handle tex is the caller's (gui/texture allocates it), so a sheet's size can be kept beside it; re-uploading under a live handle replaces the texture and its filter. Errors when the byte count is not w*h*4, tex is negative or filter is none of them. Returns nil.",
+        "Upload rgba — w*h*4 bytes (a bytes value or a vector of 0-255 ints), row-major, straight alpha — as texture tex of window id, for its [:sprite …] ops, sampled per filter: :nearest (each pixel one texel; pixel art stays crisp) or :smooth (bilinear; a painted sprite drawn scaled or turned keeps clean edges, ADR-783). The handle tex is the caller's (gui/texture allocates it), so a sheet's size can be kept beside it; re-uploading under a live handle replaces the texture and its filter. Errors when the byte count is not w*h*4, tex is negative or filter is none of them. Returns nil.",
         gui_texture);
     primitives.def(
         "%gui-texture-free",
@@ -292,27 +215,6 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         &["id", "tex"],
         "Release texture tex of window id; a later [:sprite …] naming it draws nothing. Idempotent. Returns nil.",
         gui_texture_free);
-    primitives.def(
-        "%gui-mesh",
-        Arity::exact(3),
-        Sig::new(vec![int, int, Ty::of_tags(&[Tag::Map])], nil_ty),
-        &["id", "handle", "spec"],
-        "Keep the mesh spec describes under handle for window id, for its [:scene …] ops (ADR-786). The spec is a map of little-endian bytes as a glTF buffer holds them: :positions (3 f32 a vertex, required), :normals (3 f32), :uvs (2 f32), :tangents (4 f32), :joints (4 a vertex, :joint-type :u8 or :u16), :weights (4 f32), :indices (:index-type :u16 or :u32) and :morphs, a vector of {:positions bytes :normals bytes}. Errors when a byte count is not whole entries for every vertex or an index names no vertex. The handle is the caller's (gui/mesh allocates it); re-uploading under a live handle replaces the mesh. Returns nil.",
-        gui_mesh);
-    primitives.def(
-        "%gui-posed-positions",
-        Arity::exact(2),
-        Sig::new(vec![Ty::of_tags(&[Tag::Map]), Ty::ANY], Ty::of_tags(&[Tag::Bytes])),
-        &["spec", "palette"],
-        "The vertices of the mesh spec describes (as %gui-mesh takes it, its :centres if given) posed by palette (16 numbers a joint, a vector or f32 bytes) exactly as the CPU painter skins them (ADR-814), no morphs: little-endian f32 bytes, three a vertex. For probes that measure skinning; nothing is drawn.",
-        gui_posed_positions);
-    primitives.def(
-        "%gui-mesh-free",
-        Arity::exact(2),
-        Sig::new(vec![int, int], nil_ty),
-        &["id", "handle"],
-        "Forget mesh handle of window id; a later draw naming it in a [:scene …] draws nothing. Idempotent. Returns nil.",
-        gui_mesh_free);
     primitives.def(
         "%gui-input!",
         Arity::exact(2),
@@ -372,31 +274,6 @@ A `[:rect row col w h face]` op fills a w×h cell block with the face's backgrou
         &["id"],
         "Window id's current frame painted into memory as the window paints it — the picture map %gui-render-frame returns. Works for a real window and, headless, for a window opened under BROOD_GUI_HEADLESS=paint (the CPU painter's picture) or =gpu (the frame the GPU drew, read back; ADR-798); a plain headless window has no painter, so that errors. Needs --features gui.",
         gui_capture);
-    // The offline path-traced reference (ADR-886): a scene rendered to ground truth, to tune
-    // the painters against and to make stills.
-    primitives.def(
-        "%gui-path-trace",
-        Arity::exact(3),
-        Sig::new(vec![vec_ty, map_ty.union(nil_ty), map_ty.union(nil_ty)], map_ty),
-        &["scene", "assets", "opts"],
-        "Path trace scene — a [:scene x y w h spec] op, as gui/draw takes it — offline to ground truth (ADR-886) and return the toned picture {:width :height :rgba :samples}: the same meshes posed by the same skinning, morphs and contacts, the same camera, lights, ambient and materials as the painters draw, the light carried by a path tracer (GGX and an energy-conserving diffuse, skin under its surface by the painters' diffusion profile, hair as fibres by a Marschner BSDF of the same melanin, eyes through the same cornea) and toned as the GPU painter tones it. assets gives what the scene names by handle, since no window is asked: {:meshes {handle spec} :textures {handle {:width :height :rgba}}}, each mesh spec as gui/mesh takes it and each texture straight-alpha RGBA bytes. opts (every key optional): :samples a pixel (16), :seed (0), :bounces (16), :threads (0: one a core), :hdr a path for the linear light (OpenEXR when it ends .exr, PFM otherwise; premultiplied by coverage, before exposure), :png a path for the toned picture and :normals a path for the normal each pixel's first surface is shaded with (world space, signed, as :hdr's file; ADR-935). The picture's size is the scene op's w and h. Draws on every core until done; a render of n samples is the first n of a longer one with the same seed. Errors on a malformed scene, mesh or texture, or a path that cannot be written.",
-        gui_path_trace);
-    // A probe grid's distance moments (ADR-950): what each probe sees round it, from the rays a
-    // game's bake cast, and how much a probe counts at a point by them.
-    primitives.def(
-        "%gui-probe-moments",
-        Arity::exact(3),
-        Sig::new(vec![vec_ty, vec_ty.union(bytes_ty), num], bytes_ty),
-        &["ways", "distances", "farthest"],
-        "A probe grid's distance moments, as `:probes :moments` takes them (ADR-950): `ways` the unit directions every probe cast its rays along ([x y z] each), `distances` each probe's rays along them in turn (metres to what each met; a vector or f32 bytes), each held to `farthest` (a ray that met nothing too: DDGI's clamp, 1.5 × a cell's diagonal). A probe whose distances are all below 0 stands inside a solid and lights nothing. Returns f32 bytes, 128 a probe: its 8 × 8 octahedral texels (y up), each the mean distance its rays that way travel and the mean square.",
-        gui_probe_moments);
-    primitives.def(
-        "%gui-probe-visibility",
-        Arity::exact(3),
-        Sig::new(vec![vec_ty.union(bytes_ty), int, vec_ty], float),
-        &["moments", "probe", "toward"],
-        "How much probe `probe` of a grid whose `moments` are gui/probe-moments' counts at a point `toward` from it (the point less the probe's place), as the painter weighs it (ADR-950): 1 where the point is no farther than its rays that way travel on the mean, less by Chebyshev's bound past that (cubed, at least 0.05), 0 for a probe inside a solid. A game's own lookup of its probes weighs each by it, so its bake and the painter agree.",
-        gui_probe_visibility);
     primitives.def(
         "%gui-windows",
         Arity::exact(0),

@@ -987,34 +987,14 @@ code paints to a terminal or a GUI window unchanged.
   mouse messages carry pixels. A texture samples nearest by default (pixel art stays
   crisp); upload a painted or photographic one with `{:filter :smooth}` so it stays clean
   drawn scaled or turned (ADR-783). The engine above them is the `b2d` package (ADR-374).
-- **3D (games)** = `[:scene x y w h spec]`: meshes uploaded once with `gui/mesh` (glTF-style
-  attribute bytes) drawn into a pixel rect with a camera matrix, up to 8 lights — directional
-  `{:direction}`, point `{:position :range}` (`:color` is the light 1 m away, inverse-square
-  falloff), spot `{:position :direction :range :cone [inner outer]}` — and `:shadow true` (or
-  `{:resolution :bias :normal-bias :softness …}`, `:softness` a soft edge's radius in metres)
-  on up to 4 of them for PCF shadow maps (ADR-788) — soft, contact-hardening ones for a light
-  with a `:size` (`:angle` when directional) (ADR-793) — an `:environment` HDR map (ADR-892) or
-  nine-coefficient `:ambient-sh` ambient (lit by where a surface stands with a `:probes` grid,
-  ADR-861; darkened in folds with `:ambient-occlusion`; with none of them no ambient, and
-  `:sky`/`:ground` are refused, ADR-909), the
-  skeletons' joint palettes and a fixed material model (`:skin`, `:standard`, `:cutout`,
-  `:blend`, `:hair`; Fresnel specular with F0 = `:specular` × 0.08, `:lobes`, `:occlusion`,
-  `:cast-shadow`; a `:skin` surface scatters light under it by the mesh's curvature, `:scatter`
-  scaling how far, ADR-794; `:detail` a tiled micro-normal with a specular cavity, repeated
-  `:detail-scale` times, ADR-797; every surface but hair reflects the ambient light and the
-  SHAPES of lights — `:shape :disc` or `:sphere` as wide as `:size`, or on a spot `:shape :rect
-  :extent [w h] :up [x y z]` — and of `:emitters [{:shape :position :direction :extent (or
-  :size) :radiance}]`, seen only in reflections, 8 shapes at most; `:coat [strength
-  roughness]` is a clear wet layer; there is no `:rim`, ADR-795; `:surface :eye` draws an
-  eyeball by optics from `:eye {:eyes [{:centre :axis :iris-uv} …] :iris-uv-radius r}`, its
-  eyes in the mesh at rest — the iris read through the cornea's refraction, the pupil drawn
-  (`:pupil`), the highlights the cornea's — and is refused without it, ADR-796), composited in op order — 2D
-  before it is behind, after it in front (ADR-786). A malformed light raises from `gui/draw`. The GPU painter alone draws it:
-  `gui/draw` into a CPU-painted window (`BROOD_GUI_GPU=0`, `BROOD_GUI_HEADLESS=paint`, no GPU)
-  and `gui/render-frame` refuse a frame holding one (ADR-909); `gui/scene-refusal` asks first.
-  Draw it headless under `BROOD_GUI_HEADLESS=gpu`. The browser tab does not draw it. A served
-  session sends a scene only to a thin client whose attach `:can` says `:scene` (a GPU window);
-  any other gets a line in its place (`editor/serve/served-client-can? :scene`, ADR-967).
+- **3D (games)** is the `b3d` package's, not brood's (ADR-992): its renderer is a native library
+  that draws with the window's GPU through `[:kernel x y w h {:library :entry :data :pictures}]`
+  (ADR-987), composited in op order like a sprite. Wrap the window's display in `b3d-scene/display`
+  and a frame's `[:scene x y w h spec]` ops are b3d's; meshes go up with `b3d-scene/upload-mesh`. Any
+  package may draw this way. The GPU painter alone runs a kernel: `gui/draw` into a CPU-painted
+  window (`BROOD_GUI_GPU=0`, `BROOD_GUI_HEADLESS=paint`, no GPU) and `gui/render-frame` refuse a frame
+  holding one; `gui/kernel-refusal` asks first. Draw it headless under `BROOD_GUI_HEADLESS=gpu`. The
+  browser tab and the terminal skip it.
 - **A picture** (a page, a photo) = `(editor/display/image row col w h source opts)`: PNG / JPEG
   bytes in a cell block, painted at full pixel resolution by both window painters and in
   half-block cells by a terminal (pixels through the kitty graphics protocol where the terminal

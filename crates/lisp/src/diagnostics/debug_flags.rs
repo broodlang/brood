@@ -482,31 +482,6 @@ pub const FLAGS: &[DebugFlag] = &[
         "run the GUI/display layer with no real window, and no audio — for a headless CI box; `=paint`: every window is painted in memory by the CPU painter, for `gui/capture` (ADR-609); `=gpu`: by the GPU painter into a texture on the machine's GPU, no display needed, read back by `gui/capture` and BROOD_GUI_DUMP (ADR-798)",
     ),
     f(
-        "BROOD_HAIR_BENCH_OUT",
-        HOST,
-        "the directory the hair bench (`hair_bench_sheet`, an ignored test run by hand) writes each case's GPU and path-traced pictures to; unset, it draws nothing (ADR-913)",
-    ),
-    f(
-        "BROOD_HAIR_BENCH_TRACE",
-        HOST,
-        "`=0`: the hair bench draws the GPU's pictures alone, without the path-traced ones (ADR-913)",
-    ),
-    f(
-        "BROOD_HAIR_BENCH_SAMPLES",
-        HOST,
-        "how many samples the hair bench's path tracer takes for each pixel, 128 unset (ADR-913)",
-    ),
-    f(
-        "BROOD_HAIR_BENCH_DENSITY",
-        HOST,
-        "the `:density` the hair bench draws its strands with, to try another than its own (ADR-913)",
-    ),
-    f(
-        "BROOD_HAIR_BENCH_BACK_SCATTER",
-        HOST,
-        "the `:back-scatter` the hair bench draws its strands with, to try another than its own (ADR-914)",
-    ),
-    f(
         "BROOD_TERM_GRAPHICS",
         HOST,
         "how the terminal display draws an `[:image …]` op: `kitty` (the kitty graphics protocol, pixels) or `cells` (half blocks), without asking the terminal; unset or `auto` asks it at `term-enter` (ADR-695)",
@@ -582,19 +557,9 @@ pub const FLAGS: &[DebugFlag] = &[
         "`=1`: print every `ui-run` turn's Brood-side breakdown (view, draw, update in ms) — the other half of BROOD_GUI_TRACE",
     ),
     f(
-        "BROOD_GUI_SAMPLES",
-        HOST,
-        "`=8`: the GPU painter draws 3D scenes with 8× multisampling where the adapter can (4× by default; ADR-799) — a hair surface's coverage in nine steps rather than five, every edge a little smoother, the scene targets twice the memory.",
-    ),
-    f(
         "BROOD_GUI_GPU_TIMES",
         HOST,
-        "`=0`: no timestamp queries on a scene's passes (on where the adapter has them; ADR-801: `gui/scene-gpu-times`, `[gui-scene-gpu]` under BROOD_GUI_TRACE). `=draws`: also each draw of a colour pass, printed as a `[gui-scene-gpu-draws]` line a frame (`scene:mesh:surface:triangles:us`), where the adapter can stamp inside a pass",
-    ),
-    f(
-        "BROOD_GUI_SHADOW_MASK",
-        HOST,
-        "ADR-957: `=off`: no soft shadows' mask, every fragment runs its own soft shadows (a before/after's measure); `=why`: each fragment painted by why the mask stood for it or not (grey never asked, white no mask for the surface, red too little agrees, magenta a step, blue narrow, green stood, cyan no depth view)",
+        "`=draws`: the GPU device is made with timestamp queries inside a pass, where the adapter has them, so a kernel that draws on it (ADR-987) can time each of its draws",
     ),
     f(
         "BROOD_GUI_PIPELINE_CACHE",

@@ -8,7 +8,7 @@
 (defmodule editor/serve-protocol
   "What `editor/serve` (the daemon) and `editor/attach` (the thin client) share: the
 registered name a session manager listens under, and the `:can` list in a client's attach
-identity (ADR-562, ADR-967).
+identity (ADR-562).
 
     (editor/serve-protocol/identity-capabilities (editor/serve-protocol/client-identity {:name \"alice\"}))   ;=> [:primary]")
 
@@ -19,19 +19,18 @@ identity (ADR-562, ADR-967).
   :ui)
 
 ;; What this runtime's clients say they can do whatever they paint on: their machine's PRIMARY
-;; selection (ADR-562). What their display adds (`:scene`, ADR-967) comes with it.
+;; selection (ADR-562).
 (def- client-capabilities [:primary])
 
-(defn client-identity (opts &optional (display-can []))
+(defn client-identity (opts)
   "The identity map a client attaches with: `opts` (e.g. `{:name \"alice\"}`, or nil) with
-`:can` saying what this client can be asked beyond keys and frames — its PRIMARY selection,
-and what its display can be sent, `display-can` (`editor/frontend/display-can`: `[:scene]`
-for a window the GPU paints, ADR-967). An older daemon's app reads the map's other keys and
+`:can` saying what this client can be asked beyond keys and frames: its PRIMARY selection
+(ADR-562). An older daemon's app reads the map's other keys and
 leaves this one.
 
     (editor/serve-protocol/client-identity nil)   ;=> {:can [:primary]}
-    (editor/serve-protocol/client-identity {:name \"alice\"} [:scene])   ;=> {:name \"alice\" :can [:primary :scene]}"
-  (assoc (if (map? opts) opts {}) :can (into client-capabilities display-can)))
+    (editor/serve-protocol/client-identity {:name \"alice\"})   ;=> {:name \"alice\" :can [:primary]}"
+  (assoc (if (map? opts) opts {}) :can client-capabilities))
 
 (defn identity-capabilities (identity)
   "What a client's `identity` says it can do beyond keys and frames (`:can`, ADR-562): `[]`

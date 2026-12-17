@@ -55,13 +55,8 @@ pub(super) fn op_band(op: &Op, dy: isize, rows: &RowMap) -> Option<(isize, isize
                 .clamp(isize::MIN as f32, isize::MAX as f32) as isize;
             Some((top, bottom.max(top)))
         }
-        // A 3D scene covers its own rect (ADR-786), a kernel's picture its own (ADR-987).
-        Op::Scene(_) | Op::Kernel { .. } => {
-            let (y, h) = match op {
-                Op::Scene(scene) => (scene.y, scene.h),
-                Op::Kernel { y, h, .. } => (*y, *h),
-                _ => unreachable!("one of the two"),
-            };
+        // a kernel's picture covers its own rect (ADR-987)
+        Op::Kernel { y, h, .. } => {
             let (top, bottom) = (y.floor(), (y + h).ceil());
             if !top.is_finite() || !bottom.is_finite() {
                 return Some((isize::MIN, isize::MAX));
@@ -1166,7 +1161,6 @@ pub(super) fn leaf_columns(
             let (_, half) = quad_extent(*y, *w, *h);
             pixels(x + w / 2.0 - half, x + w / 2.0 + half)
         }
-        Op::Scene(scene) => pixels(scene.x, scene.x + scene.w),
         Op::Kernel { x, w, .. } => pixels(*x, x + w),
         Op::TextPx {
             x, s, face, align, ..

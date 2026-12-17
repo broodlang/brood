@@ -6,6 +6,11 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Removed: the 3D renderer** (ADR-992). The `b3d` package draws its own scenes now, through `[:kernel …]`. Gone: the
+`[:scene …]` op, `gui/mesh` and the rest of its family, `gui/posed`, `gui/path-trace`, `gui/probe-*`, the
+`gui/scene-*` functions and `editor/frontend/display-mesh`. `gui/scene-refusal` is `gui/kernel-refusal`, and a texture's
+`:filter` is `:nearest` or `:smooth`. Move to `b3d-scene/display` and `b3d-scene/upload-mesh`.
+
 **Fixed: reading a list by index in a callback** (`(map (range (count xs)) (fn (at) (nth xs at)))`, or a `fold`)
 is no longer reported as maybe `nil` under `--strict`, a `fold`'s accumulator is no longer trusted as
 an index, and a local named `each` or `fold` is not taken for the prelude's (ADR-988, KI-429).

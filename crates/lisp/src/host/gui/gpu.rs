@@ -47,54 +47,25 @@
 //! instance buffers and their diff), `frame_builder` (the frame's quads and batches),
 //! `atlas` (the glyph atlas), `run_cache` and `fragment_cache` (the reuse), `text_runs`
 //! (shaping a text run), `expand` (the op walk), `passes` (the render passes), `effects`
-//! (lights, post-processing and particles), `scenes` (the 3D meshes and the `[:scene …]`
-//! op, ADR-786) and `frame_dump` (the readback).
+//! (lights, post-processing and particles), `kernels` (a package's own drawing,
+//! ADR-987) and `frame_dump` (the readback).
 
-// the fit the shaped lights are lit and reflected by (ADR-896)
-mod area_lights;
 mod atlas;
-mod auto_exposure;
-mod bloom;
-mod cords;
-mod depth_of_field;
 mod effects;
-mod environment;
 mod expand;
-mod fibres;
-mod finish;
-mod fog;
 mod fragment_cache;
 mod frame_builder;
 mod frame_dump;
 mod instances;
-mod local_exposure;
-mod motion_blur;
 mod passes;
 mod pipelines;
 // the pipelines' compiled code kept on disk between runs (ADR-953)
 mod pipeline_cache;
 mod run_cache;
-mod scene_timer;
-// the push-out net's count read back (ADR-839)
-mod push_outs;
-// a pressed draw's posed vertices read back for a probe (ADR-841)
-mod displacement_reader;
-mod gtao;
-// the sky through the hair (ADR-958)
-mod hair_sky;
-mod posed_reader;
 // a package's native kernels drawing on this device (ADR-987)
 mod kernels;
-mod resident_maps;
-mod scenes;
 mod setup;
 mod shaders;
-// the soft shadows from a screen-space mask (ADR-957)
-mod shadow_mask;
-mod ssgi;
-mod ssr;
-mod subsurface;
-mod temporal;
 mod text_runs;
 
 #[cfg(test)]
@@ -115,7 +86,6 @@ use instances::*;
 use passes::*;
 use pipelines::*;
 use run_cache::*;
-use scenes::*;
 use setup::*;
 use shaders::*;
 
@@ -146,8 +116,6 @@ enum TexKey {
     User(u32),
     /// A picture an `[:image …]` op drew, at one size (`PictureTextures`, ADR-686).
     Picture(u32),
-    /// The picture the frame's `n`th `[:scene …]` op rendered (ADR-786).
-    Scene(u32),
     /// What the frame's `n`th `[:kernel …]` op shows (ADR-987).
     Kernel(u32),
 }
@@ -155,13 +123,8 @@ enum TexKey {
 /// A texture the app uploaded, bound for the textured pipeline.
 struct GpuTexture {
     bind_group: wgpu::BindGroup,
-    /// The texture itself, for a mesh material to sample (ADR-786).
-    view: wgpu::TextureView,
-    /// What `view` views, to copy its levels out of.
+    /// The texture itself, lent to a kernel that names it (ADR-987).
     texture: wgpu::Texture,
-    /// A large mipmapped texture's whole chain, whose finest levels the device holds only while a
-    /// draw asks for them (ADR-969).
-    chain: Option<Box<resident_maps::ResidentChain>>,
     /// How its sprites sample it (ADR-783): a smooth texture is bound with the linear
     /// sampler and its texels are premultiplied, so its quads draw in `sprite_mode`'s mode.
     filter: TextureFilter,
@@ -172,8 +135,8 @@ struct GpuTexture {
 /// straight alpha after the filter has mixed it, for a smooth one (ADR-783).
 fn sprite_mode(filter: TextureFilter) -> u32 {
     match filter {
-        TextureFilter::Nearest | TextureFilter::Data => 0,
-        TextureFilter::Smooth | TextureFilter::Coverage | TextureFilter::Colour => 5,
+        TextureFilter::Nearest => 0,
+        TextureFilter::Smooth => 5,
     }
 }
 
@@ -244,7 +207,7 @@ pub struct GpuWindow {
     /// An offscreen target's last frame on the queue (ADR-922): the next waits for it before it
     /// is submitted, as a window's swapchain (`desired_maximum_frame_latency` 1) holds the loop
     /// to the card. Without it a headless loop handed the card a frame a tick however long each
-    /// took, the queue grew, and the scene timer's read-backs came back for one frame in forty.
+    /// took, the queue grew, and a kernel's read-backs came back for one frame in forty.
     in_flight: Option<wgpu::SubmissionIndex>,
     /// The last paint was skipped because the swapchain had no image in time (`Timeout`),
     /// not because the window is hidden: the frame is still owed, so the window asks for
@@ -295,19 +258,9 @@ pub struct GpuWindow {
     effects: Option<EffectsGpu>,
     /// The particle systems, made the first time a frame carries an emitter.
     particles: Option<ParticlesGpu>,
-    /// The 3D meshes and the targets `[:scene …]` ops render into, made the first time a
-    /// mesh is uploaded or a frame carries a scene (ADR-786).
-    scenes: Option<MeshGpu>,
     /// The native kernels run on this device, with all they keep on it, and what the frame's
     /// `[:kernel …]` ops show (ADR-987).
     kernels: kernels::Kernels,
-    /// What `gui/posed` poses a stated scene with (ADR-954): scenes' passes of their own, on this
-    /// device, lent the window's meshes for each call, so nothing a window's frames keep (their
-    /// history, their lights, their reads) is touched. Made at the first call.
-    posing: Option<MeshGpu>,
-    /// The samples a pixel those scenes are drawn with: 8 where the adapter can, else 4
-    /// (`scenes::scene_samples`, ADR-799).
-    scene_samples: u32,
     /// Every text run the last frame drew, as quads — what a frame that repeats a run
     /// reuses instead of re-shaping it (`RunCache`, ADR-440).
     runs: RunCache,
@@ -317,8 +270,6 @@ pub struct GpuWindow {
     /// Bumped by every texture upload and free: a fragment holding a sprite draws
     /// according to which textures exist, so it is part of the fragment key.
     texture_generation: u64,
-    /// The most bytes of returning map levels written a frame (ADR-969).
-    map_write_bytes: usize,
     /// Whether the run cache, the fragment cache and the partial instance upload are on —
     /// always, save in the headless harness, which draws one sequence both ways in one
     /// process.
@@ -468,7 +419,7 @@ impl GpuWindow {
         self.last_fragments
     }
 
-    /// An empty `w`×`h` RGBA8 texture on the device, `mip_levels` levels deep, with the bind
+    /// An empty `w`×`h` RGBA8 texture on the device, with the bind
     /// group the textured pipeline samples it through — by the nearest sampler, or the linear
     /// one for a smooth `filter`.
     fn create_texture(
@@ -476,14 +427,10 @@ impl GpuWindow {
         w: u32,
         h: u32,
         filter: TextureFilter,
-        mip_levels: u32,
     ) -> (wgpu::Texture, wgpu::BindGroup) {
         let sampler = match filter {
             TextureFilter::Nearest => &self.sampler,
-            TextureFilter::Smooth
-            | TextureFilter::Coverage
-            | TextureFilter::Colour
-            | TextureFilter::Data => &self.smooth_sampler,
+            TextureFilter::Smooth => &self.smooth_sampler,
         };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -492,14 +439,11 @@ impl GpuWindow {
                 height: h,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: mip_levels.max(1),
+            mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                // (its levels copied to another of its size, ADR-969)
-                | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -522,23 +466,10 @@ impl GpuWindow {
 
     /// Write a straight-alpha RGBA bitmap into `texture` at `(x, y)` of its own size.
     fn write_rgba(&self, texture: &wgpu::Texture, x: u32, y: u32, rgba: &[u8], w: u32, h: u32) {
-        self.write_level(texture, 0, rgba, w, h, (x, y));
-    }
-
-    /// Write an RGBA bitmap into mip level `level` of `texture`, at `at`.
-    fn write_level(
-        &self,
-        texture: &wgpu::Texture,
-        level: u32,
-        rgba: &[u8],
-        w: u32,
-        h: u32,
-        (x, y): (u32, u32),
-    ) {
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
-                mip_level: level,
+                mip_level: 0,
                 origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
@@ -564,39 +495,14 @@ impl GpuWindow {
         if w == 0 || h == 0 || rgba.len() as u64 != w as u64 * h as u64 * 4 {
             return;
         }
+        let (texture, bind_group) = self.create_texture(w, h, filter);
         match filter {
-            // (data, ADR-817: its numbers as given, one level, read through the linear sampler)
-            TextureFilter::Nearest | TextureFilter::Data => {
-                let (texture, bind_group) = self.create_texture(w, h, filter, 1);
-                self.write_rgba(&texture, 0, 0, rgba, w, h);
-                self.keep_texture(tex, texture, bind_group, filter, None);
-            }
-            // with its mip chain, which a scene's meshes sample (`mesh::mip_chain`, as the CPU
-            // painter keeps it)
-            TextureFilter::Smooth | TextureFilter::Coverage | TextureFilter::Colour => {
-                let coverage = (filter == TextureFilter::Coverage)
-                    .then_some(crate::host::gui::mesh::COVERAGE_CUTOFF);
-                let levels = if filter == TextureFilter::Colour {
-                    crate::host::gui::mesh::colour_mip_chain(rgba, w, h)
-                } else {
-                    crate::host::gui::mesh::mip_chain(rgba, w, h, coverage)
-                };
-                let (texture, bind_group) =
-                    self.create_texture(w, h, filter, levels.len() as u32 + 1);
-                let levels: Vec<(Vec<u8>, u32, u32)> = std::iter::once((premultiplied(rgba), w, h))
-                    .chain(
-                        levels
-                            .iter()
-                            .map(|level| (premultiplied(&level.rgba), level.w, level.h)),
-                    )
-                    .collect();
-                for (index, (rgba, w, h)) in levels.iter().enumerate() {
-                    self.write_level(&texture, index as u32, rgba, *w, *h, (0, 0));
-                }
-                let chain = resident_maps::ResidentChain::of(levels);
-                self.keep_texture(tex, texture, bind_group, filter, chain);
+            TextureFilter::Nearest => self.write_rgba(&texture, 0, 0, rgba, w, h),
+            TextureFilter::Smooth => {
+                self.write_rgba(&texture, 0, 0, &premultiplied(rgba), w, h);
             }
         }
+        self.keep_texture(tex, texture, bind_group, filter);
     }
 
     /// Keep `texture` as the app's texture `tex`.
@@ -606,16 +512,12 @@ impl GpuWindow {
         texture: wgpu::Texture,
         bind_group: wgpu::BindGroup,
         filter: TextureFilter,
-        chain: Option<Box<resident_maps::ResidentChain>>,
     ) {
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.textures.insert(
             tex,
             GpuTexture {
                 bind_group,
-                view,
                 texture,
-                chain,
                 filter,
             },
         );
@@ -658,9 +560,8 @@ impl GpuWindow {
             return Some(*id);
         }
         // resampled to exactly the drawn pixels already, so nearest maps texel to pixel
-        let (texture, bind_group) = self.create_texture(width, height, TextureFilter::Nearest, 1);
+        let (texture, bind_group) = self.create_texture(width, height, TextureFilter::Nearest);
         self.write_rgba(&texture, 0, 0, scaled.as_raw(), width, height);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let pictures = &mut self.pictures;
         let id = pictures.next_id;
         pictures.next_id = pictures.next_id.wrapping_add(1);
@@ -668,9 +569,7 @@ impl GpuWindow {
             id,
             GpuTexture {
                 bind_group,
-                view,
                 texture,
-                chain: None,
                 filter: TextureFilter::Nearest,
             },
         );
@@ -692,200 +591,6 @@ impl GpuWindow {
         }
         self.texture_generation += 1;
         Some(id)
-    }
-
-    /// `gui-mesh`: keep `mesh` on the device under `handle` (ADR-786).
-    pub fn upload_mesh(&mut self, handle: u32, mesh: &crate::host::gui::mesh::Mesh) {
-        let (device, queue, samples) = (&self.device, &self.queue, self.scene_samples);
-        self.scenes
-            .get_or_insert_with(|| MeshGpu::new(device, queue, samples))
-            .upload(device, queue, handle, mesh);
-    }
-
-    /// `gui/posed`: the stated `scene`'s `draws` as its posing pass places them (ADR-954), its
-    /// meshes this window's: posed by scenes' passes of their own, the same pipelines a frame's,
-    /// with nothing of the picture drawn (no light, no effect, a picture of 8 × 8), its posed
-    /// vertices copied and read back before it answers. An error names a draw not posed (not
-    /// pressed, or past the scene's draws) or a window with no mesh.
-    pub fn posed(
-        &mut self,
-        scene: &crate::host::gui::mesh::Scene,
-        draws: &[usize],
-    ) -> Result<crate::host::gui::scene_posed::Posed, String> {
-        let Some(window_scenes) = self.scenes.as_mut() else {
-            return Err("this window has no mesh uploaded".to_string());
-        };
-        let (device, queue, samples) = (&self.device, &self.queue, self.scene_samples);
-        let posing = self
-            .posing
-            .get_or_insert_with(|| MeshGpu::new(device, queue, samples));
-        // (only what the posing reads: the picture's passes, and all they keep, left out)
-        let stated = std::sync::Arc::new(crate::host::gui::mesh::Scene {
-            x: 0.0,
-            y: 0.0,
-            w: 8.0,
-            h: 8.0,
-            lights: Vec::new(),
-            probes: None,
-            environment: None,
-            ambient_occlusion: None,
-            gtao: None,
-            contact_shadows: None,
-            ssr: None,
-            ssgi: None,
-            fog: None,
-            depth_of_field: None,
-            motion_blur: None,
-            emitters: Vec::new(),
-            auto_exposure: None,
-            film_grain: None,
-            chromatic_aberration: None,
-            vignette: None,
-            lens_flare: None,
-            local_exposure: None,
-            bloom: None,
-            accumulate: 1,
-            cut: true,
-            subsurface: false,
-            temporal: false,
-            ..scene.clone()
-        });
-        // (the window's meshes lent for the call, and given back whatever happens)
-        std::mem::swap(&mut posing.meshes, &mut window_scenes.meshes);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("gui/posed"),
-        });
-        posing.render(
-            device,
-            queue,
-            &mut encoder,
-            std::slice::from_ref(&stated),
-            &self.textures,
-            &self.tex_layout,
-            &self.smooth_sampler,
-            0,
-        );
-        queue.submit([encoder.finish()]);
-        posing.after_submit();
-        std::mem::swap(&mut posing.meshes, &mut window_scenes.meshes);
-        // (its target kept for the next call: the ring and buffers made from the meshes, by their
-        // uploads' serials, never a result: the contact depths are cleared every pass)
-        let Some(LastPosed {
-            posed: buffer,
-            ranges,
-            palette,
-            palettes,
-        }) = posing.last_posed.take()
-        else {
-            return Err("the scene posed nothing (no draw of it is pressed)".to_string());
-        };
-        let wanted: Vec<(usize, u32, u32)> = draws
-            .iter()
-            .map(|&draw| match ranges.get(draw).copied().flatten() {
-                Some((start, count)) => Ok((draw, start, count)),
-                None => Err(format!(
-                    "draw {draw} is not posed (its material is not :deform, or the scene has {} draws)",
-                    ranges.len()
-                )),
-            })
-            .collect::<Result<_, _>>()?;
-        // (each part copied into one read-back buffer: the draws' posed vertices, then the palettes)
-        let mut parts: Vec<(&wgpu::Buffer, u64, u64)> = wanted
-            .iter()
-            .map(|&(_, start, count)| {
-                (
-                    &buffer,
-                    u64::from(start) * POSED_BYTES,
-                    u64::from(count) * POSED_BYTES,
-                )
-            })
-            .collect();
-        parts.extend(
-            palettes
-                .iter()
-                .map(|&(start, count)| (&palette, u64::from(start) * 64, u64::from(count) * 64)),
-        );
-        let total: u64 = parts.iter().map(|&(_, _, size)| size).sum();
-        let read = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("gui/posed read-back"),
-            size: total.max(4),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("gui/posed copy"),
-        });
-        let mut at = 0u64;
-        for &(source, offset, size) in &parts {
-            if size > 0 {
-                encoder.copy_buffer_to_buffer(source, offset, &read, at, size);
-            }
-            at += size;
-        }
-        queue.submit([encoder.finish()]);
-        let slice = read.slice(..total.max(4));
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .map_err(|why| format!("the GPU did not finish: {why}"))?;
-        receiver
-            .recv()
-            .map_err(|_| "the read-back was dropped".to_string())?
-            .map_err(|why| format!("the read-back failed: {why}"))?;
-        let view = slice
-            .get_mapped_range()
-            .map_err(|why| format!("the read-back could not be mapped: {why}"))?;
-        let floats: Vec<f32> = view
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|word| f32::from_le_bytes(*word))
-            .collect();
-        drop(view);
-        read.unmap();
-        let mut samples_out = Vec::with_capacity(wanted.len());
-        let mut offset = 0usize;
-        for &(draw, _, count) in &wanted {
-            let words = count as usize * (POSED_BYTES as usize / 4);
-            let mut positions = Vec::with_capacity(count as usize * 3);
-            let mut normals = Vec::with_capacity(count as usize * 3);
-            for vertex in floats[offset..offset + words].as_chunks::<20>().0 {
-                positions.extend_from_slice(&vertex[0..3]);
-                normals.extend_from_slice(&vertex[4..7]);
-            }
-            offset += words;
-            samples_out.push(crate::host::gui::scene_posed::PosedSample {
-                draw,
-                positions,
-                normals,
-            });
-        }
-        let palettes_out = palettes
-            .iter()
-            .map(|&(_, count)| {
-                let words = count as usize * 16;
-                let palette = floats[offset..offset + words].to_vec();
-                offset += words;
-                palette
-            })
-            .collect();
-        Ok(crate::host::gui::scene_posed::Posed {
-            draws: samples_out,
-            palettes: palettes_out,
-        })
-    }
-
-    /// `gui-mesh-free`: drop mesh `handle` (a later draw naming it draws nothing).
-    pub fn free_mesh(&mut self, handle: u32) {
-        if let Some(scenes) = &mut self.scenes {
-            scenes.meshes.remove(&handle);
-        }
     }
 
     /// `gui-texture-free`: drop texture `tex` (a later `:sprite` naming it draws nothing).
@@ -1001,68 +706,6 @@ impl GpuWindow {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
-        // the frame's 3D scenes, each into its own target, before the passes that draw their
-        // pictures (ADR-786); an accumulated still's rounds before the last each drawn and
-        // submitted on their own, so each reads its own round's uniforms (ADR-869)
-        let rounds = fb
-            .scenes
-            .iter()
-            .map(|scene| scene.accumulate)
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        if !fb.scenes.is_empty() {
-            let sprites: Vec<u32> = fb
-                .batches
-                .iter()
-                .filter_map(|batch| match batch {
-                    Batch::Tex {
-                        key: TexKey::User(tex),
-                        ..
-                    } => Some(*tex),
-                    _ => None,
-                })
-                .collect();
-            self.settle_maps(&fb.scenes, &sprites);
-            let (device, queue, samples) = (&self.device, &self.queue, self.scene_samples);
-            let scenes = self
-                .scenes
-                .get_or_insert_with(|| MeshGpu::new(device, queue, samples));
-            // (offscreen, the auto exposure steps by the frame rate, ADR-905)
-            scenes.offscreen = matches!(self.target, Target::Offscreen { .. });
-            for round in 0..rounds - 1 {
-                let mut round_encoder =
-                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("accumulated still's round"),
-                    });
-                scenes.render(
-                    device,
-                    queue,
-                    &mut round_encoder,
-                    &fb.scenes,
-                    &self.textures,
-                    &self.tex_layout,
-                    &self.smooth_sampler,
-                    round,
-                );
-                queue.submit([round_encoder.finish()]);
-                // (each round's reads and timestamps let go as a frame's are)
-                scenes.after_submit();
-            }
-            scenes.render(
-                device,
-                queue,
-                &mut encoder,
-                &fb.scenes,
-                &self.textures,
-                &self.tex_layout,
-                &self.smooth_sampler,
-                rounds - 1,
-            );
-        } else if let Some(scenes) = &mut self.scenes {
-            // no scene this frame: their targets go back
-            scenes.targets.clear();
-        }
         self.draw_kernels(&fb.kernels);
         if let Some(particles) = &self.particles {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1169,10 +812,6 @@ impl GpuWindow {
             self.in_flight = Some(submitted);
         }
         let t_submit = std::time::Instant::now();
-        // the scene timestamps and read-backs this frame wrote: read at a later frame
-        if let Some(scenes) = self.scenes.as_mut() {
-            scenes.after_submit();
-        }
         // (the pipelines this frame made, kept on disk for the next run: `pipeline_cache`)
         pipeline_cache::save(&self.device);
         if let Some(path) = dump_path() {
@@ -1184,7 +823,6 @@ impl GpuWindow {
                 fw,
                 fh,
                 frame_tag(frame),
-                rounds,
                 path,
             );
         }
@@ -1235,24 +873,6 @@ impl GpuWindow {
                 times.submit_us,
                 times.present_us,
             );
-            // the card's own time on the scenes of a frame a few before this one (ADR-801)
-            if !fb.scenes.is_empty()
-                && let Some(sample) = crate::host::gui::scene_gpu_times::scene_gpu_times().last()
-            {
-                eprintln!(
-                    "[gui-scene-gpu] shadow={:.0}us scene={:.0}us contacts={:.0}us fibres={:.0}us environment={:.0}us depth-of-field={:.0}us motion-blur={:.0}us auto-exposure={:.0}us probes={:.0}us scenes={}",
-                    sample.shadow_us,
-                    sample.scene_us,
-                    sample.contacts_us,
-                    sample.fibres_us,
-                    sample.environment_us,
-                    sample.depth_of_field_us,
-                    sample.motion_blur_us,
-                    sample.auto_exposure_us,
-                    sample.probes_us,
-                    sample.scenes
-                );
-            }
         }
         Some(times)
     }

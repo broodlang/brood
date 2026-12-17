@@ -41,7 +41,7 @@ env:
   # PRIVATE: the job reads it with the `B3D_TOKEN` secret (a fine-grained token with read
   # access to broodlang/b3d's contents) and skips with a notice where the secret is absent.
   # To bump: `git -C ../b3d rev-parse HEAD`, paste it here, and run `make smoke-b3d` first.
-  B3D_REF: 2be4877fb4bda38a98d413abfa08579b9f035a89
+  B3D_REF: a8ed0841fc29e0c54574a6c412152bd92cbda8b8
 
 jobs:
   # Is the version in Cargo.toml actually released? Not a gate — a NOTICE, because the
@@ -727,7 +727,7 @@ jobs:
   # other step skipped — an absent credential is not a brood regression.
   #
   # The build is bedit's (`INSTALL_FEATURES` with gui, which carries `native-kernels` and the
-  # `gui/mesh` family b3d calls); the script is the single definition of the four gates:
+  # `[:kernel …]` op b3d's renderer draws through); the script is the single definition of the four gates:
   # b3d's kernels (cargo build --release in native/, uncapped), `nest check`, `nest test` with
   # the library, and `nest test` under `B3D_NATIVE=0` on the Brood versions.
   downstream-b3d:
