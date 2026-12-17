@@ -213,6 +213,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "The stated scene `scene` (a [:scene x y w h spec] op) posed by window id's GPU with its meshes, as a frame's posing pass places them (skinned about its centres, morphed, its flesh lagging, its Delta Mush, relax and rings, pressed by its contacts, a garment pushed out), its `draws` (indices in :draws, each pressed: :deform) read back before it answers: {:draws [{:draw i :positions bytes :normals bytes} …] :palettes [bytes …]}, the draws' vertices little-endian f32, three a vertex, world space, and every palette of the scene as the frame left it (its cords' bones written, ADR-955), 16 f32 a joint. Nothing kept between calls, nothing read from a frame: the same scene gives the same answer every call. A window the GPU does not draw is an error, never an answer from the CPU. ADR-954.",
         gui_posed);
     primitives.def(
+        "%gui-kernel",
+        Arity::exact(2),
+        Sig::new(vec![int, map_ty], any),
+        &["id", "kernel"],
+        "Run the native kernel `kernel` ({:library lib :entry name :data value :pictures [tex …]}, as a [:kernel …] op states it) on window id's GPU now, outside a frame, and answer what it answers (any plain value, nil if none). The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. Errors with what the kernel, or the GPU for it, said went wrong, and for a window the GPU does not draw. ADR-987.",
+        gui_kernel);
+    primitives.def(
         "%gui-mesh-influences",
         Arity::exact(0),
         Sig::new(vec![], int),

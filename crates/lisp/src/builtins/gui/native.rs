@@ -706,6 +706,7 @@ struct GuiOpTags {
     crt_t: value::Symbol,
     emitter_t: value::Symbol,
     scene_t: value::Symbol,
+    kernel_t: value::Symbol,
     burst_t: value::Symbol,
     seam_t: value::Symbol,
     above_seam_t: value::Symbol,
@@ -747,6 +748,7 @@ impl GuiOpTags {
             crt_t: value::intern("crt"),
             emitter_t: value::intern("emitter"),
             scene_t: value::intern("scene"),
+            kernel_t: value::intern("kernel"),
             burst_t: value::intern("burst"),
             seam_t: value::intern("seam"),
             above_seam_t: value::intern("above-seam"),
@@ -1396,6 +1398,19 @@ fn parse_gui_ops(
                 }
                 Ok(None) => {}
                 Err(why) => tags.refuse(format!("a [:scene …] op: {why}")),
+            }
+        } else if tag == tags.kernel_t {
+            // `[:kernel x y w h kernel]` — the picture a native kernel draws over a pixel rect
+            // (ADR-987); one that is malformed refuses the frame, as a malformed light does.
+            match kernel_run(heap, arg(&parts, 5)) {
+                Ok(run) => ops.push(crate::host::gui::Op::Kernel {
+                    x: num(arg(&parts, 1)),
+                    y: num(arg(&parts, 2)),
+                    w: num(arg(&parts, 3)),
+                    h: num(arg(&parts, 4)),
+                    run: std::sync::Arc::new(run),
+                }),
+                Err(why) => tags.refuse(format!("a [:kernel …] op: {why}")),
             }
         } else if tag == tags.burst_t {
             // `[:burst id count]`.
@@ -5973,6 +5988,95 @@ pub(in crate::builtins) fn gui_scene_posed(_: &[Value], _: EnvId, heap: &mut Hea
         (value::kw("positions"), positions),
         (value::kw("normals"), normals),
     ]))
+}
+
+/// A kernel as a `[:kernel …]` op and `gui/kernel` state it (ADR-987): `{:library lib :entry name
+/// :data value :pictures [tex …]}`, the last two optional; bytes cross as they are, any other
+/// value as `kernel_data` writes it.
+fn kernel_run(heap: &Heap, given: Value) -> Result<crate::host::gui::KernelRun, String> {
+    let said = |value| crate::syntax::printer::print(heap, value);
+    let Value::Map(map) = given else {
+        return Err(format!(
+            "a kernel is {{:library lib :entry name :data value :pictures [tex …]}}, not {}",
+            said(given)
+        ));
+    };
+    let get = |key| heap.map_get(map, value::kw(key)).unwrap_or(Value::nil());
+    let library = match get("library") {
+        Value::Int(library) => library as u64,
+        other => {
+            return Err(format!(
+                ":library is native/open's handle, not {}",
+                said(other)
+            ));
+        }
+    };
+    let entry = match get("entry") {
+        Value::Str(entry) => heap.string(entry).to_string(),
+        other => {
+            return Err(format!(
+                ":entry is the name of an entry point, not {}",
+                said(other)
+            ));
+        }
+    };
+    #[cfg(feature = "gui-gpu")]
+    let mut lent = crate::host::kernel_data::LentBytes::default();
+    let data = match get("data") {
+        Value::Nil => crate::core::blob::SharedBlob::new(&[]),
+        Value::Bytes(data) => heap.bytes(data).clone(),
+        #[cfg(feature = "gui-gpu")]
+        other => {
+            let (message, bytes) =
+                crate::host::kernel_data::written(heap, "gui/kernel :data", other)
+                    .map_err(|error| error.to_string())?;
+            lent = bytes;
+            crate::core::blob::SharedBlob::from_owned_bytes(message)
+        }
+        #[cfg(not(feature = "gui-gpu"))]
+        other => return Err(format!(":data is bytes in this build, not {}", said(other))),
+    };
+    let pictures = match get("pictures") {
+        Value::Nil => Some(Vec::new()),
+        Value::Vector(pictures) => heap
+            .vector(pictures)
+            .iter()
+            .map(|picture| match picture {
+                Value::Int(picture) => u32::try_from(*picture).ok(),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        format!(
+            ":pictures is a vector of textures, not {}",
+            said(get("pictures"))
+        )
+    })?;
+    Ok(crate::host::gui::KernelRun {
+        library,
+        entry,
+        data,
+        #[cfg(feature = "gui-gpu")]
+        lent: std::sync::Arc::new(lent),
+        pictures,
+    })
+}
+
+/// `(%gui-kernel id kernel)` — a native kernel run on window `id`'s GPU outside a frame, and what
+/// it answers (ADR-987).
+pub(in crate::builtins) fn gui_kernel(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let who = "%gui-kernel";
+    let window = gui_window_id(heap, who, arg(args, 0))?;
+    let run = kernel_run(heap, arg(args, 1))
+        .map_err(|why| LispError::runtime(format!("{who}: {why}")))?;
+    let answer = crate::host::gui::kernel(window, run).map_err(LispError::runtime)?;
+    #[cfg(feature = "gui-gpu")]
+    return crate::host::kernel_data::answered(heap, &answer);
+    // (no kernel runs in this build: the line above raised)
+    #[cfg(not(feature = "gui-gpu"))]
+    Ok(heap.alloc_bytes(crate::core::blob::SharedBlob::new(&answer)))
 }
 
 /// `(%gui-posed id scene draws)` — the stated `scene` (a `[:scene …]` op) posed by window `id`'s GPU,

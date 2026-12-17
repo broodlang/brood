@@ -5,6 +5,20 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-429 — A callback over indices was read differently by the walk and by inference ✅ fixed 2026-12-16
+
+Found while giving the two one answer for what a call hands its callback. Each was wrong:
+
+- `(map (range (count items)) (fn (at) (nth items at)))` over a `(list int)` was `list<nil | int>` as a
+  result, so a declared `(list int)` was reported under `--strict`. The walk knew `at` for an index.
+- In `(fold (range (count items)) 7 (fn (acc at) …))` the index was taken to be `acc`: `(nth items acc)` read
+  as never `nil`, and `(+ sum (nth items at))` was reported. The same held for any callee
+  given such a range and a callback, whatever it calls it with.
+- A parameter or local named `each`, `fold` or like another combinator was taken for it:
+  `(defn through (each) (each [1 2] (fn (item) (count item))))` warned that `item` is an int.
+
+Guard: `check/tests/one_handed_rule.rs`.
+
 ## KI-428 — A function that calls itself from every branch of an operand was typed as if the call never returned ✅ fixed 2026-12-16
 
 While a function's result was inferred, a call of itself in a result position was left out of the

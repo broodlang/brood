@@ -221,7 +221,7 @@ enum Site {
     /// The arguments, the scope they are typed in, and the candidate whose own body the
     /// call sits in (a self-call), if any.
     Call(Vec<Value>, Box<Ctx>, Option<Symbol>),
-    Handover(Vec<Ty>),
+    Handover(Vec<Option<Ty>>),
 }
 
 impl Site {
@@ -266,7 +266,7 @@ impl Site {
                 let scope = scope.with_file_of(ctx);
                 super::infer::with_fresh_depth(|| expr_ty(heap, args[k], &scope))
             }
-            Site::Handover(params) => Some(params[k].clone()),
+            Site::Handover(params) => params[k].clone(),
         }
     }
 }
@@ -618,7 +618,7 @@ fn collect_form_sites(
         /// literal's promised types (set by `walk_args` from `callback_seed`) — left for
         /// exactly the next form and taken by the `fn` arm, so the literal's body is walked
         /// under what the walk binds it to.
-        pending_fn_params: Option<Vec<Option<Ty>>>,
+        pending_fn_params: Option<super::walk::Handed>,
     }
     /// The walk's part in reading a `let`: a site under a binding's value is recorded in the
     /// scope that value is evaluated in.
@@ -634,7 +634,9 @@ fn collect_form_sites(
             super::infer::with_fresh_depth(|| expr_ty(heap, rhs, scope))
         }
         fn reach(&mut self, _heap: &Heap, binding: &super::walk::Binding, scope: &Ctx) -> bool {
-            self.sites.pending_fn_params = binding.params.map(<[_]>::to_vec);
+            self.sites.pending_fn_params = binding
+                .params
+                .map(|params| super::walk::Handed::of(params.to_vec()));
             self.sites.walk(binding.rhs, scope, None);
             self.sites.pending_fn_params = None;
             true
@@ -859,16 +861,22 @@ fn collect_form_sites(
                 // …or, for a `let`-bound literal, what its callers hand it (the `let` arm
                 // left them for this form alone — taken here so a nested literal never
                 // inherits them).
-                let let_derived = self.pending_fn_params.take();
+                let handed = self
+                    .pending_fn_params
+                    .take()
+                    .filter(|handed| single_arm && handed.types.len() == params.len());
                 let bound: Option<Vec<Option<Ty>>> = declared.or_else(|| {
                     def_of
                         .and_then(|n| self.derived.get(&n).cloned())
-                        .or(let_derived)
+                        .or_else(|| handed.as_ref().map(|handed| handed.types.clone()))
                         .filter(|d| single_arm && d.len() == params.len())
                 });
                 for (i, p) in params.iter().enumerate() {
                     let ty = bound.as_ref().and_then(|d| d.get(i).cloned().flatten());
                     inner = inner.bind(*p, ty);
+                }
+                if let Some(handed) = &handed {
+                    inner = handed.relate(inner, &params);
                 }
                 // …and the count relations its callers establish (ADR-350), so a self-call
                 // under `(< i n)` sees `i` bounded by `xs`, as the walk will.
@@ -970,20 +978,19 @@ fn collect_form_sites(
                     continue;
                 }
                 match &handed {
-                    Some((index, sig)) if *index == i => {
+                    Some((index, handed)) if *index == i => {
                         let Value::Sym(name) = it else { continue };
                         self.out
                             .sites
                             .entry(name)
                             .or_default()
-                            .push(Site::Handover(sig.params.clone()));
+                            .push(Site::Handover(handed.types.clone()));
                     }
                     _ => {
-                        if let Some((index, sig)) = &literal
+                        if let Some((index, handed)) = &literal
                             && *index == i
                         {
-                            self.pending_fn_params =
-                                Some(sig.params.iter().cloned().map(Some).collect());
+                            self.pending_fn_params = Some(handed.clone());
                         }
                         self.walk(it, scope, None);
                         self.pending_fn_params = None;

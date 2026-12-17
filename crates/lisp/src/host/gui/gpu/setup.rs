@@ -512,6 +512,7 @@ impl GpuWindow {
             effects: None,
             particles: None,
             scenes: None,
+            kernels: Default::default(),
             posing: None,
             scene_samples,
             runs: RunCache::default(),

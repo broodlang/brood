@@ -6,6 +6,10 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Fixed: reading a list by index in a callback** (`(map (range (count xs)) (fn (at) (nth xs at)))`, or a `fold`)
+is no longer reported as maybe `nil` under `--strict`, a `fold`'s accumulator is no longer trusted as
+an index, and a local named `each` or `fold` is not taken for the prelude's (ADR-988, KI-429).
+
 **Fixed: an early return at the top of a function** (`(defn f (x) (when (nil? x) (error …)) …)`) narrows the rest
 of the body, and the result callers see, as it did inside a `let` or a `do` (ADR-986).
 

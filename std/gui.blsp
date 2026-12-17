@@ -169,6 +169,12 @@
   "The stated `scene`, a `[:scene x y w h spec]` op, posed by `window`'s GPU with its meshes as a frame's posing pass places them (skinned about its centres, morphed, its flesh lagging, smoothed by its Delta Mush, relaxed, pressed by its contacts, a garment pushed out), and its `draws` (their indices in `:draws`, each pressed) read back before it answers: `{:draws [{:draw i :positions bytes :normals bytes} …] :palettes [bytes …]}`, the draws' vertices little-endian f32, three a vertex, in world space, and every palette of the scene as the frame left it (its cords' bones written, ADR-955), 16 f32 a joint: what a probe skins a draw that is not pressed by. Nothing is kept between calls and nothing is read from a frame, so the same scene gives the same answer every call: what a probe judges her skin by. A window the GPU does not draw is an error, never an answer from the CPU (ADR-954)."
   (%gui-posed window scene draws))
 
+(defn kernel (window kernel)
+  "Run the native kernel `kernel`, `{:library lib :entry name :data value :pictures [tex …]}` as a `[:kernel …]` op states it (see there), on `window`'s GPU now, outside a frame, and answer what it answers, any plain value, nil if none: to hand it what it keeps for its frames, or ask it what they left. The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. An error says what the kernel, or the GPU for it, said went wrong; a window the GPU does not draw is one (ADR-987).
+
+    (gui/kernel id {:library lib :entry \"paint\" :data mesh-bytes})   ;~> what the kernel answers"
+  (%gui-kernel window kernel))
+
 (defn scene-posed ()
   "The newest posed vertices read back for `gui/scene-request-posed`: `{:draw i :positions bytes :normals bytes}`, little-endian f32, three a vertex, in world space; nil until one has been read. Only a pressed (`:deform`) draw's vertices are kept on the GPU, so a request for any other is never served (ADR-841).
 
@@ -865,6 +871,23 @@ carrying its op. Errors on a bad rate, channel count or an odd byte count.
     (try (do (gui/free-texture 0 1) (gui/texture-size 1)) (catch e nil))   ;=> nil   ; forgotten, whether or not a window/backend exists"
   (table/delete *textures* tex)
   (%gui-texture-free id tex))
+
+;; --- A package's own drawing (ADR-987) ---------------------------------------------------------
+;;
+;; `[:kernel x y w h kernel]` draws over the pixel rect (x y w h), where the op stands in the frame,
+;; the picture a native library makes with the window's GPU. `kernel` is
+;;
+;;   {:library (native/open path)   ; built from the project's own tree (ADR-807)
+;;    :entry   "paint"              ; its entry point
+;;    :data    value                ; what it reads this frame: bytes as they are, or any data
+;;    :pictures [tex …]}            ; textures of the window's (`gui/texture`) lent to it
+;;
+;; The library is Rust on brood's crate `gpu-table`: a `Kernel` (made once a window, then a frame of
+;; `data` at a time; a value that is not bytes is read with the crate's `data`) drawing with ordinary `wgpu` types on the window's own device, which shows a
+;; texture (premultiplied, its colour encoded, its edges blended in linear light) and may answer bytes. What it keeps
+;; it keeps from frame to frame. `gui/kernel` runs the same one outside a frame. One that fails draws
+;; nothing, says why once on stderr, and the frame goes on. The GPU painter's alone, as a scene is
+;; (`gui/scene-refusal`); the terminal skips it.
 
 ;; --- 3D: meshes and scenes (ADR-786) ----------------------------------------------------------
 ;;

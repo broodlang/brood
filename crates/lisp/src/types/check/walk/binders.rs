@@ -191,31 +191,15 @@ fn check_param_defaults(
 /// `Ctx::bind_derived`, so the impossible-predicate lint leaves its guards alone — a
 /// defensive `(int? b)` the in-scope callers never exercise is not "never true", it is
 /// there for the callers that are not here yet (the private-`defn` rule, ADR-341).
-pub(super) fn check_fn_bound_with(
+pub(super) fn check_fn_handed(
     heap: &Heap,
     items: &[Value],
     ctx: &Ctx,
     out: &mut Vec<Finding>,
-    tys: &[Option<Ty>],
+    handed: &Handed,
     derived: bool,
 ) {
-    check_fn_bound_indexed(heap, items, ctx, out, tys, derived, None)
-}
-
-/// [`check_fn_bound_with`], with the literal's FIRST parameter recorded as an index of
-/// `indexes` (ADR-350's `i < (count xs)` relation) when the caller established it — a
-/// callback over `(range (count xs))` is handed every index of `xs` and nothing past it,
-/// so `(nth xs i)` inside reads the element, not `nil | element`. `(map (range (count
-/// levels)) (fn (i) … (nth levels i) …))` is the shape; it read `nil | int[1..6]`.
-pub(super) fn check_fn_bound_indexed(
-    heap: &Heap,
-    items: &[Value],
-    ctx: &Ctx,
-    out: &mut Vec<Finding>,
-    tys: &[Option<Ty>],
-    derived: bool,
-    indexes: Option<Symbol>,
-) {
+    let tys = &handed.types;
     // A CLAUSE-style callback — `(fn ((acc n) …) (((x y & r) "+") …))` — gets the seed too,
     // per clause and through `bind_head`, so a destructuring head's binders are typed from
     // the position they destructure. Without this the whole seed was dropped for anything
@@ -259,6 +243,7 @@ pub(super) fn check_fn_bound_indexed(
                     tys.get(i).cloned().flatten(),
                 );
             }
+            let scope = handed.relate_heads(heap, scope, &heads);
             check_fn_forms(heap, Some(plist), &citems[1..], ctx, &scope, out);
         }
         return;
@@ -267,19 +252,16 @@ pub(super) fn check_fn_bound_indexed(
         return;
     };
     let mut scope = ctx.clone();
-    for (i, p) in fn_params(heap, params_form).into_iter().enumerate() {
+    let names = fn_params(heap, params_form);
+    for (i, &p) in names.iter().enumerate() {
         let ty = tys.get(i).cloned().flatten();
         scope = if derived {
             scope.bind_derived(p, ty)
         } else {
             scope.bind(p, ty)
         };
-        if i == 0
-            && let Some(xs) = indexes.filter(|xs| scope.is_lexical_local(*xs))
-        {
-            scope = scope.add_index_bound(p, xs, 0);
-        }
     }
+    let scope = handed.relate(scope, &names);
     let body_start = match (items.get(2), items.get(3)) {
         (Some(Value::Str(_)), Some(_)) => 3,
         _ => 2,
@@ -1326,7 +1308,8 @@ pub(super) fn check_let(
             check_value_leaf(heap, binding.rhs, self.form, scope, self.out);
             match (binding.params, fn_form_items(heap, binding.rhs)) {
                 (Some(params), Some(fn_items)) => {
-                    check_fn_bound_with(heap, &fn_items, scope, self.out, params, true)
+                    let handed = Handed::of(params.to_vec());
+                    check_fn_handed(heap, &fn_items, scope, self.out, &handed, true)
                 }
                 _ => check_into(heap, binding.rhs, scope, self.out),
             }
@@ -1522,7 +1505,8 @@ pub(in crate::types::check) fn derived_let_lambda(
     // result unknown, and every caller of a recursive local helper read `any`.
     let self_arrow = Ty::arrow(Sig::new(vec![Ty::ANY; derived.len()], Ty::NEVER));
     let body_scope = scope.clone().bind(name, Some(self_arrow));
-    let ret = super::super::infer::callback_ret(heap, rhs, &derived, &body_scope);
+    let ret =
+        super::super::infer::callback_ret(heap, rhs, &Handed::of(derived.clone()), &body_scope);
     Some((derived, ret))
 }
 
@@ -1825,7 +1809,7 @@ fn collect_let_lambda_sites(
                 }
             }
             // A handover: `name` where the callee promises what it will call it with.
-            let handed = super::calls::callback_seed(
+            let handed = super::handed::callback_seed(
                 heap,
                 form,
                 &items,
@@ -1835,24 +1819,24 @@ fn collect_let_lambda_sites(
             // …and a callback LITERAL at a promised position is walked with its parameters
             // seeded, so a site inside `(mapcat xs (fn (line) (row-op (- line top) …)))`
             // types `line` from the element — exactly as the walk checks that literal.
-            let seeded_literal = super::calls::callback_seed(
+            let seeded_literal = super::handed::callback_seed(
                 heap,
                 form,
                 &items,
                 scope,
-                &super::calls::literal_fits(heap),
+                &super::handed::literal_fits(heap),
             );
             for (i, &it) in items.iter().enumerate() {
-                if let Some((idx, sig)) = &handed
+                if let Some((idx, handed)) = &handed
                     && *idx == i
                 {
-                    sites.push(sig.params.iter().cloned().map(Some).collect());
+                    sites.push(handed.types.clone());
                     continue;
                 }
                 if i == 0 && matches!(it, Value::Sym(_)) {
                     continue;
                 }
-                if let Some((idx, sig)) = &seeded_literal
+                if let Some((idx, handed)) = &seeded_literal
                     && *idx == i
                 {
                     let Some(lit) = fn_form_items(heap, it) else {
@@ -1866,9 +1850,10 @@ fn collect_let_lambda_sites(
                         return false;
                     }
                     let mut inner = scope.clone();
-                    for (k, param) in params.into_iter().enumerate() {
-                        inner = inner.bind(param, sig.params.get(k).cloned());
+                    for (k, &param) in params.iter().enumerate() {
+                        inner = inner.bind(param, handed.types.get(k).cloned().flatten());
                     }
+                    let inner = handed.relate(inner, &params);
                     if !lit
                         .iter()
                         .skip(2)
