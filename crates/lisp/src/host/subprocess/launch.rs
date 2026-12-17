@@ -575,22 +575,27 @@ mod tests {
 
     #[test]
     fn a_child_gets_its_arguments_its_name_its_environment_and_its_directory() {
-        let mut command = shell("echo \"$0|$1|$LAUNCH_TEST_SET|${LAUNCH_TEST_GONE-unset}|$PWD\"");
-        // SAFETY: this test process is its own (nextest runs each test in a process).
-        unsafe {
-            std::env::set_var("LAUNCH_TEST_GONE", "inherited");
-        }
+        // (cargo gives every test run both of its variables: one is taken away from the child,
+        // the other shows that what is not taken away is inherited)
+        let package = std::env::var("CARGO_PKG_NAME").expect("cargo names the package to a test");
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let mut command = shell(
+            "echo \"$0|$1|$LAUNCH_TEST_SET|${CARGO_MANIFEST_DIR-unset}|$CARGO_PKG_NAME|$PWD\"",
+        );
         command
             .arg0("a-name")
             .args(["an argument"])
             .env("LAUNCH_TEST_SET", "first")
             .env("LAUNCH_TEST_SET", "set last")
-            .env_remove("LAUNCH_TEST_GONE")
+            .env_remove("CARGO_MANIFEST_DIR")
             .current_dir("/");
         let (text, status) = output(&mut command);
         // (`sh -c SCRIPT NAME ARGUMENT`: the shell's `$0` is the first argument after the
         // script, so `arg0` shows in what the kernel says the process runs as instead)
-        assert_eq!(text.trim_end(), "an argument||set last|unset|/");
+        assert_eq!(
+            text.trim_end(),
+            format!("an argument||set last|unset|{package}|/")
+        );
         assert!(status.success());
         let mut named = Command::new("/bin/sh");
         named.arg0("a-name").args(["-c", "cat /proc/$$/cmdline"]);
