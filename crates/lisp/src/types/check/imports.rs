@@ -508,6 +508,7 @@ pub(super) fn setup_check_imports(heap: &mut Heap, header: Value) -> ImportScope
                                 .map(|(bare, _)| bare)
                                 .collect();
                         for bare in names {
+                            heap.rec_check_dep_import_lookup(bare);
                             let bare_name = value::symbol_name(bare);
                             let qual = value::intern(&format!("{}/{}", mod_name, bare_name));
                             if deps::obs_is_private(heap, qual) && !granted {

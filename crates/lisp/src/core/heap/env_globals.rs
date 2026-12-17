@@ -2120,6 +2120,14 @@ impl Heap {
             d.exports.insert(prefix.to_string());
         }
     }
+    /// Record a name looked up in the file's import table, or that could have been.
+    pub(crate) fn rec_check_dep_import_lookup(&self, bare: Symbol) {
+        if let Some(cell) = self.check.get()
+            && let Some(record) = cell.borrow_mut().dep_rec.as_mut()
+        {
+            record.import_lookups.insert(bare);
+        }
+    }
     /// Record a global DEFINED in the file being checked (excluded from dep-keys).
     pub(crate) fn rec_check_dep_own(&self, sym: Symbol) {
         if let Some(cell) = self.check.get()

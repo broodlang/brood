@@ -191,15 +191,27 @@ pub(super) fn lint_unused_imports(
     // Each module's contributed names: the qualified name AND the local alias the file
     // calls, since a `:use` import is normally referenced unqualified.
     let mut module_names: HashMap<String, Vec<Symbol>> = HashMap::new();
-    for (local, qualified) in &heap.imported_pairs() {
-        let qualified_name = value::symbol_name(*qualified);
-        if let Some(slash) = qualified_name.rfind('/') {
-            let names = module_names
-                .entry(qualified_name[..slash].to_string())
-                .or_default();
-            names.push(*local);
-            names.push(*qualified);
+    // A name two modules export counts for both. Left out, whether a module contributed
+    // anything would turn on names this file never mentions, which its verdict is not
+    // checked again for (`deps::ModuleExports`).
+    for (local, entry) in &heap.imports_snapshot() {
+        let candidates = match entry {
+            crate::core::heap::ImportEntry::One(qualified) => std::slice::from_ref(qualified),
+            crate::core::heap::ImportEntry::Ambiguous(candidates) => candidates.as_slice(),
+        };
+        for qualified in candidates {
+            let qualified_name = value::symbol_name(*qualified);
+            if let Some(slash) = qualified_name.rfind('/') {
+                let names = module_names
+                    .entry(qualified_name[..slash].to_string())
+                    .or_default();
+                names.push(*local);
+                names.push(*qualified);
+            }
         }
+    }
+    for &symbol in &all_refs {
+        heap.rec_check_dep_import_lookup(symbol);
     }
     // A module reached by a qualified `mod/name` anywhere (including its private names,
     // which aren't imported at all) counts its `:use` as load-bearing.

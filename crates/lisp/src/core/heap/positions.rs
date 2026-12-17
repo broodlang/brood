@@ -476,14 +476,17 @@ impl Heap {
     /// the checker's import setup agrees with the runtime's. (No shadow warning — that is a
     /// runtime-only concern handled in `refer_add`.)
     pub fn add_import_lazy(&mut self, bare: Symbol, qualified: Symbol) {
-        match self.import_of(bare) {
-            Some(existing) if existing == qualified => {} // idempotent
+        match self.import_entry(bare) {
+            Some(ImportEntry::One(existing)) if *existing == qualified => {} // idempotent
             Some(_) => self.mark_import_ambiguous(bare, qualified),
-            None if self.ambiguous_import_of(bare).is_some() => {
-                self.mark_import_ambiguous(bare, qualified)
-            }
             None => self.add_import(bare, qualified),
         }
+    }
+
+    /// The import table's entry for a name, with no word to a check that is recording what it
+    /// observes: for building the table. Reading it goes through the two below.
+    fn import_entry(&self, bare: Symbol) -> Option<&ImportEntry> {
+        self.cold().and_then(|cold| cold.imports.get(bare))
     }
 
     /// The qualified global a bare name was `(:use …)`-imported to, if it resolves to a
@@ -492,7 +495,8 @@ impl Heap {
     /// (aliases, the resolver's happy path) correctly see nothing; use
     /// [`ambiguous_import_of`](Self::ambiguous_import_of) to detect the ambiguous case.
     pub fn import_of(&self, bare: Symbol) -> Option<Symbol> {
-        match self.cold().and_then(|c| c.imports.get(bare)) {
+        self.rec_check_dep_import_lookup(bare);
+        match self.import_entry(bare) {
             Some(ImportEntry::One(q)) => Some(*q),
             _ => None,
         }
@@ -515,7 +519,8 @@ impl Heap {
     /// than one** module — `Some(sorted candidates)` iff the name is ambiguous, else
     /// `None`. Used by the resolver to raise a use-site clash error (ADR-235).
     pub fn ambiguous_import_of(&self, bare: Symbol) -> Option<Vec<Symbol>> {
-        match self.cold().and_then(|c| c.imports.get(bare)) {
+        self.rec_check_dep_import_lookup(bare);
+        match self.import_entry(bare) {
             Some(ImportEntry::Ambiguous(v)) => Some(v.clone()),
             _ => None,
         }

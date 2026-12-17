@@ -397,6 +397,8 @@ What remains O(project) per edit, largest first at scale. Each needs design, not
   parse 85 ms, print 19 ms), read on every check and rewritten whole when anything is
   re-checked. A table of distinct globals with per-file indices would shrink it about 5×.
   Binary encoding (the image's `to_message`) would cut the parse too.
+- ~~**A new export re-checked every importer**~~ — done 2026-12-17 (ADR-995): one public function added
+  to bedit's `model` had 360 files checked again, now 1; 19.7 s → 3.7 s.
 - **`nest eval`/`nest repl` load everything** by design. A lazy eval (ADR-335's first-use loads)
   would pay for what the expression reaches.
 

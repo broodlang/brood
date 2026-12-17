@@ -167,6 +167,8 @@ output of brood, b3d and bedit compared after each:
 3. Function bodies: **built (ADR-986)**, with their early returns. What a call hands its
    callback: **built (ADR-988)**. Not begun: the walk still types an operand or a callback's body,
    descends, and types it again.
+   **Found instead (ADR-994, 2026-12-17):** a scope is named by how it was built, so the second
+   typing is a lookup: b3d −4 %, bedit −9 %, brood −6 %.
 4. The old inferencer and the memos that exist because forms are typed again and again go.
 
 **What the merge can still save (measured 2026-12-16, after ADR-976).** Every type asked for by the

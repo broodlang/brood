@@ -20,7 +20,8 @@
 //!     is stamped with `(system/build-id)`, so a rebuild drops it),
 //!   - an unbound name → "U" (so it invalidates the day something defines it),
 //!   - a known-ns prefix → whether it is currently known,
-//!   - a `:use`d module → its current export SET,
+//!   - a `:use`d module → which of the names the file looks up it exports, and whether it
+//!     exports any ([`ModuleExports`]): a new export is nothing to a file that never says it,
 //!   - a name's privacy, and the deprecation or beta note a `(meta …)` gives it → part of its
 //!     fact as a global,
 //!   - a type name → the alias it resolved to, under that alias's store key; one that resolved
@@ -170,6 +171,9 @@ pub(super) fn obs_type_search(heap: &Heap, name: &str) {
 /// What an entry of the dep-keys text names, as the first character of its line.
 const K_SYMS: char = 's';
 const K_KNS: char = 'k';
+/// A name looked up among the file's imports that no `s` line has already. Written before the
+/// `e` lines, whose facts are read off these names.
+const K_LOOKUP: char = 'i';
 const K_EXP: char = 'e';
 const K_FILES: char = 'f';
 
@@ -215,6 +219,17 @@ pub(super) fn take_dep_keys(heap: &mut Heap) -> Value {
     known_namespaces.sort_unstable();
     let mut exports: Vec<String> = dep.exports.into_iter().collect();
     exports.sort_unstable();
+    let mut lookups: Vec<String> = if exports.is_empty() {
+        Vec::new()
+    } else {
+        dep.import_lookups
+            .iter()
+            .filter(|&&bare| !value::is_gensym(bare))
+            .map(|&bare| value::symbol_name(bare).to_string())
+            .filter(|bare| is_bare(bare) && syms.binary_search(bare).is_err())
+            .collect()
+    };
+    lookups.sort_unstable();
     let mut files: Vec<String> = dep.files.into_iter().collect();
     files.sort_unstable();
 
@@ -222,6 +237,7 @@ pub(super) fn take_dep_keys(heap: &mut Heap) -> Value {
     for (kind, names) in [
         (K_SYMS, &syms),
         (K_KNS, &known_namespaces),
+        (K_LOOKUP, &lookups),
         (K_EXP, &exports),
         (K_FILES, &files),
     ] {
@@ -630,18 +646,44 @@ impl Digest {
     }
 }
 
-/// Fingerprint of a `:use`d module's current export SET (which bare names it
-/// exports). A change here (an export added/removed) changes how a bare name in the
-/// importing file resolves. The exported globals' *definitions* are captured
-/// separately via each resolved `mod/name` reference's `fact_of_sym`.
-fn exports_fact(heap: &Heap, prefix: &str) -> String {
-    let mut names: Vec<String> = heap
-        .module_public_exports(prefix)
-        .into_iter()
-        .map(|(bare, qual)| format!("{}>{}", value::symbol_name(bare), value::symbol_name(qual)))
-        .collect();
-    names.sort_unstable();
-    names.join(",")
+/// Whether `name` is one an import can be called by: an alias (`short/`) and a grant are kept
+/// in the same table under keys with a slash.
+fn is_bare(name: &str) -> bool {
+    name == "/" || !name.contains('/')
+}
+
+/// What a `:use`d module exports now: each bare name with the global it stands for, sorted.
+///
+/// A file's fact about the module is the part it can tell: those of its looked-up names the
+/// module exports (one gained or lost resolves otherwise, or clashes), and whether there is
+/// any export at all (an unloaded module is not reported on). Its whole export set would have
+/// every importer checked again for a function none of them calls: 360 of bedit's 527 files.
+/// What an exported global IS is the fact of its own `mod/name`.
+struct ModuleExports(Vec<(String, String)>);
+
+impl ModuleExports {
+    fn of(heap: &Heap, prefix: &str) -> ModuleExports {
+        let mut exports: Vec<(String, String)> = heap
+            .module_public_exports(prefix)
+            .into_iter()
+            .map(|(bare, global)| (value::symbol_name(bare), value::symbol_name(global)))
+            .collect();
+        exports.sort_unstable();
+        ModuleExports(exports)
+    }
+
+    /// Feed the fact for a file that looks up `names`.
+    fn feed(&self, names: &std::collections::HashSet<std::borrow::Cow<str>>, hash: &mut FnvStream) {
+        hash.feed(if self.0.is_empty() { "none" } else { "some" });
+        for (bare, global) in &self.0 {
+            if names.contains(bare.as_str()) {
+                hash.feed(",");
+                hash.feed(bare);
+                hash.feed(">");
+                hash.feed(global);
+            }
+        }
+    }
 }
 
 /// Facts already rendered while fingerprinting a batch of files (`%check-deps-fps`).
@@ -654,7 +696,7 @@ fn exports_fact(heap: &Heap, prefix: &str) -> String {
 #[derive(Default)]
 pub(crate) struct FactMemo {
     syms: std::collections::HashMap<String, String>,
-    exports: std::collections::HashMap<String, String>,
+    exports: std::collections::HashMap<String, ModuleExports>,
     mtimes: std::collections::HashMap<String, String>,
 }
 
@@ -723,15 +765,33 @@ pub(crate) fn fingerprint_memo(heap: &Heap, dep_keys: Value, memo: &mut FactMemo
     // `k:`, `e:` and `f:` entries the same way, hashed as they are produced.
     let mut hash = FnvStream::new();
     let known = heap.known_ns_prefixes();
+    // The bare names the file looks up, read before the `e` lines that ask for them.
+    let mut looked_up: std::collections::HashSet<std::borrow::Cow<str>> =
+        std::collections::HashSet::new();
     for (kind, name) in observations(observed) {
+        if kind == K_LOOKUP || (kind == K_SYMS && is_bare(&name)) {
+            looked_up.insert(name.clone());
+        }
         let name = name.as_ref();
         let fact = match kind {
+            K_LOOKUP => continue,
+            K_EXP => {
+                hash.feed("e:");
+                hash.feed(name);
+                hash.feed("=");
+                if !memo.exports.contains_key(name) {
+                    memo.exports
+                        .insert(name.to_string(), ModuleExports::of(heap, name));
+                }
+                memo.exports[name].feed(&looked_up, &mut hash);
+                hash.feed(";");
+                continue;
+            }
             K_SYMS => memoised(&mut memo.syms, name, || {
                 fact_of_sym(heap, value::intern(name))
             }),
             K_KNS if known.contains(name) => "1",
             K_KNS => "0",
-            K_EXP => memoised(&mut memo.exports, name, || exports_fact(heap, name)),
             // A `reflect/load`ed file's definitions were taken as bound: any edit of it may
             // change which names are, so its mtime is its fact.
             _ => memoised(&mut memo.mtimes, name, || mtime_stamp(name)),
@@ -872,6 +932,8 @@ impl Moved {
                 }
             },
             K_KNS | K_EXP => under(&name),
+            // No fact of its own: the `e` lines answer for it.
+            K_LOOKUP => false,
             // A read file's mtime is not the reload's to know: re-stamp.
             _ => true,
         })
