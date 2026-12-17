@@ -194,6 +194,12 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
              :positional ["name" "dep"]
              :many true
              :run (fn (options) (run-update options))}
+   "native" {:about "Native code of dependencies (ADR-991): `nest native build [NAME…]` runs the `:native-build` command of each dependency the project's `:native-from` names (all of them without a NAME), in that dependency's directory, on this machine. A dependency not named there is refused; a newly fetched version needs a new build."
+             :flags {}
+             :positional ["action" ["build"]]
+             :names ["action" "name"]
+             :arity [1 nil]
+             :run (fn (options) (run-native options))}
    "deps" {:about "Print the project's module graph read as contexts (ADR-752): `display/panebody` is a detail of the context `display`, so a reference to it from outside `display` is listed, with the contexts that reach each other and the busiest context edges. `--check` exits 1 when anything reaches into another context's detail; `--all` lists every context edge; `--top N` the N busiest (15)."
            :flags {"--check" :bool "--all" :bool "--top" "N"}
            :run (fn (options) (run-deps options))}
@@ -1219,6 +1225,11 @@ supplies `:registry`, which a `:version` dependency resolves against."
 
 (defn- run-update (options)
   (with-package "update" 'package (fn () (apply package/update (get options :positionals)))))
+
+(defn- run-native (options)
+  (with-package "native"
+    'package-native
+    (fn () (package-native/build (rest (get options :positionals))))))
 
 (defn- run-tree (options)
   (with-package "tree" 'package (fn () (package/tree))))

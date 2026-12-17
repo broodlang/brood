@@ -872,7 +872,7 @@ docstring. `crates/lisp/src/` is the root of every path.
 | `%native-call` | 4 | `(lib name input out)`: call `int32_t name(const double *in, size_t, double *out, size_t)`; `input` in `host::numbers`' shapes, `out` an int or `[count size]` (ADR-807, ADR-810) |
 | `%native-close` | 1 | close a kernel library |
 | `%native-forget` | 1 | clear the quarantine a crash left on a library's bytes |
-| `%native-open` | 1 | open a kernel library from the project's own tree, never `_deps`; refused while quarantined (ADR-807) |
+| `%native-open` | 2 | `(path allowed)`: open a kernel library of the project's own tree, or of a fetched package (`_deps/NAME`) whose name is in `allowed` (ADR-991); refused while quarantined (ADR-807) |
 
 ---
 

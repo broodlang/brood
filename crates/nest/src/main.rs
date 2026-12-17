@@ -246,6 +246,7 @@ const BLSP_SUBCOMMANDS: &[&str] = &[
     "rename-module",
     "move",
     "fetch",
+    "native",
     "update",
     "tree",
     "deps",

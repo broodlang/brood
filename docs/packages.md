@@ -432,6 +432,7 @@ Each is a one-liner from the Rust shell into Brood policy:
 | `nest add <name> :path PATH`             | Path-dep variant of `add`. |
 | `nest add <name> :tarball URL :sha256 HEX` | Tarball-dep variant of `add` (v2). |
 | `nest remove <name>`                     | Strip from `:dependencies`, drop `_deps/<name>/`, re-resolve the lock. |
+| `nest native build [NAME…]`              | Run the `:native-build` command of each dependency the project's `:native-from` names, in its directory (ADR-991). |
 | `nest tree`                              | Print the resolved dep tree (root → direct → transitive). |
 | `nest new NAME --from SOURCE`           | Scaffold from a template the package at SOURCE (path, git URL or registry name) declares in `:templates`; `--template` picks one (ADR-424). |
 | `nest publish [<base-url>]`              | Build a source tarball and POST it (token-authed) to the hosted registry; releases are immutable (ADR-147/211). Signs the checksum when a signing key exists (ADR-212). |

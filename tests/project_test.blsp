@@ -238,23 +238,23 @@
 (describe "project: :format-plugins manifest resolution"
   :isolated (test "a :path dep's manifest is read in place, relative to the root"
     (project :name "demo" :dependencies [[shared :path "../shared"]])
-    (assert= (project/project-dep-manifest-path 'shared "/proj")
+    (assert= (project/dep-manifest-path 'shared "/proj")
       "/proj/../shared/project.blsp"))
   (test "a :git dep's manifest is read from its _deps checkout"
     (project
       :name "demo"
       :dependencies [[hatch :git "https://example.com/hatch.git" :ref "v1"]])
-    (assert= (project/project-dep-manifest-path 'hatch "/proj")
+    (assert= (project/dep-manifest-path 'hatch "/proj")
       "/proj/_deps/hatch/project.blsp"))
   (test "a :tarball dep's manifest is read from its _deps checkout too"
     (project
       :name "demo"
       :dependencies [[grid :tarball "https://example.com/grid.tar.gz" :sha256 "abc"]])
-    (assert= (project/project-dep-manifest-path 'grid "/proj")
+    (assert= (project/dep-manifest-path 'grid "/proj")
       "/proj/_deps/grid/project.blsp"))
   (test "an undeclared dep has no manifest"
     (project :name "demo" :dependencies [[shared :path "../shared"]])
-    (assert= (project/project-dep-manifest-path 'nope "/proj") nil))
+    (assert= (project/dep-manifest-path 'nope "/proj") nil))
   (test "a :git plugin's :format-headers reach the effective header table"
     (let (root (temp-dir "brood-fmt-plugin-")
           hatch (path/join (path/join (or root "") "_deps") "hatch"))

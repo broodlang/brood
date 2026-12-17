@@ -2,7 +2,7 @@
 ;; size_t in_count, double *out, size_t out_count)`. The library is a few lines of C compiled
 ;; here, so the file is skipped without a C compiler, as `grammar_vet_test.blsp` is. Covered:
 ;; a call's doubles in and out, bytes out (`[:bytes n]`), ints taken as doubles, a kernel's nonzero return as an error,
-;; a missing entry point, the refusal of a fetched package's library (`_deps`), the
+;; a missing entry point, a fetched package's library (`_deps`) loaded only by the project's leave, the
 ;; offloaded call, and a crash in a CHILD runtime that names and quarantines the library,
 ;; which the parent then refuses until `forget`.
 
@@ -234,14 +234,34 @@
         (close lib)
         (assert-error (call lib "twice" [1.0] 1))))
 
-    (test "a library under _deps is never loaded"
+    (test "a fetched package's library loads only when the project's :native-from names it (ADR-991)"
       (let (dir (nkt-dir)
-            deps (path/join dir "_deps"))
-        (file/mkdir deps)
-        (let (library (nkt-build deps "fetched")
-              refused (check-allow :discarded-catch
-                        (try (open library) (catch e (error-message e)))))
-          (is (includes? refused "_deps")))))
+            package (path/join dir "_deps/kernels")
+            other (path/join dir "_deps/other")
+            manifest (path/join dir "project.blsp")
+            refusal (fn (library)
+                      (check-allow :discarded-catch
+                        (try (do (close (open library)) nil) (catch e (error-message e))))))
+        (file/mkdir package)
+        (file/mkdir other)
+        (let (library (nkt-build package "fetched")
+              loose (nkt-build (path/join dir "_deps") "loose"))
+          ;; no manifest, then one that says nothing: refused, with the line to add
+          (is (includes? (refusal library) ":native-from [kernels]"))
+          (file/spit manifest "(project :name \"game\")")
+          (is (includes? (refusal library) "nest native build kernels"))
+          ;; the package's own manifest grants nothing
+          (file/spit (path/join package "project.blsp")
+            "(project :name \"kernels\" :native-from [kernels])")
+          (is (refusal library))
+          ;; named by the project, it loads; another package does not
+          (file/spit manifest "(project :name \"game\" :native-from [kernels])")
+          (let (lib (open library))
+            (assert= [4.0] (call lib "twice" [2.0] 1))
+            (close lib))
+          (is (includes? (refusal (nkt-build other "fetched")) "`other`"))
+          ;; a library in _deps itself is of no package, so no name lets it in
+          (is (includes? (refusal loose) "in no package")))))
 
     (test "a crash in a child runtime quarantines the library, and the parent refuses it"
       (let (exe (sibling-binary "brood")

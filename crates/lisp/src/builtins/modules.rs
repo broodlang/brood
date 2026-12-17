@@ -381,6 +381,7 @@ const CORE_MODULES: &[EmbeddedModule] = &[
     // using `package`: `_deps/`, the registry client, the version solver, module ownership,
     // and installing a package at runtime.
     embedded_module!("package-cache", "std/tool/package-cache.blsp"),
+    embedded_module!("package-native", "std/tool/package-native.blsp"),
     embedded_module!("package-registry", "std/tool/package-registry.blsp"),
     embedded_module!("package-solve", "std/tool/package-solve.blsp"),
     embedded_module!("package-roots", "std/tool/package-roots.blsp"),
