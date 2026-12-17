@@ -317,13 +317,23 @@ fn an_interface_that_moved_reloads_the_modules_that_name_it() {
     assert_eq!(loaded, set(&["lib"]), "{out}");
     assert_eq!(answer, "ANSWER 1", "{out}");
 
-    // A new name that resolves nothing differently still moves the interface: under `nest
+    // A new name nothing spells leaves `consumer` as it was resolved (ADR-996).
+    edit(
+        &dir,
+        "src/lib.blsp",
+        &module("lib", "", "(def unused 3)\n(def extra 1)"),
+    );
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["lib"]), "{out}");
+    assert_eq!(answer, "ANSWER 1", "{out}");
+
+    // A name that changes moves the interface for every module naming `lib`: under `nest
     // eval`, which materialises the whole image first, `consumer` is taken out and loaded again
     // over its materialised self, and the next run finds the image current.
     edit(
         &dir,
         "src/lib.blsp",
-        &module("lib", "", "(def unused 3)\n(def extra 1)"),
+        &module("lib", "", "(def- unused 3)\n(def extra 1)"),
     );
     let out = nest_ok(&dir, &["eval", "(consumer/pick)"]);
     assert!(out.contains("SOURCE-LOAD: consumer"), "{out}");
@@ -343,6 +353,56 @@ fn an_interface_that_moved_reloads_the_modules_that_name_it() {
     assert!(out.contains("SOURCE-LOAD: consumer"), "{out}");
     assert!(out.contains("both an import"), "{out}");
     assert!(!out.contains("ANSWER"), "{out}");
+}
+
+/// A name new in `lib` reaches a module that does not spell it through a macro that writes it
+/// out: `consumer` says only `(pick-it)`, whose expansion calls a bare `late`. `macros` does not
+/// name `lib`, so what it spells is the only evidence. Reused, `consumer` would go on finding
+/// no `late`.
+#[test]
+fn a_new_name_reaches_the_modules_that_ran_a_macro_spelling_it() {
+    let dir = scratch("spelled");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name pfs\n  :main main)\n",
+    );
+    write(&dir, "src/lib.blsp", &module("lib", "", "(def kept 0)"));
+    write(
+        &dir,
+        "src/macros.blsp",
+        &module("macros", "", "(defmacro pick-it () (list 'late))"),
+    );
+    write(
+        &dir,
+        "src/consumer.blsp",
+        &module(
+            "consumer",
+            " (:use lib) (:use macros)",
+            "(defn pick () (try (pick-it) (catch _ kept)))",
+        ),
+    );
+    write(
+        &dir,
+        "src/idle.blsp",
+        &module("idle", " (:use lib)", "(defn nothing () kept)"),
+    );
+    write(
+        &dir,
+        "src/main.blsp",
+        "(defmodule main (:use consumer) (:use idle))\n(defn main () (io/puts (str \"ANSWER \" (consumer/pick) (idle/nothing))))\n",
+    );
+    let (out, _, first) = nest_run(&dir);
+    assert_eq!(first, "ANSWER 00", "{out}");
+    edit(
+        &dir,
+        "src/lib.blsp",
+        &module("lib", "", "(def kept 0)\n(defn late () 1)"),
+    );
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(answer, "ANSWER 10", "{out}");
+    assert!(loaded.contains("consumer"), "{out}");
+    assert!(!loaded.contains("idle"), "{out}");
 }
 
 #[test]

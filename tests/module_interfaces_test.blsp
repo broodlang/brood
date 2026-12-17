@@ -1,5 +1,5 @@
-;;; What a module's interface digest covers (ADR-964): a partial reload loads again every module
-;;; that names one whose digest moved, so a part left out is an edit its dependents never see.
+;;; What a module's interface covers (ADR-964): a partial reload loads again every module
+;;; that names one whose interface moved, so a part left out is an edit its dependents never see.
 ;;; Types were left out: they are filed under a key of their own, not their module's (KI-425).
 
 (defmodule module-interfaces-test (:use test))

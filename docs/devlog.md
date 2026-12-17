@@ -5204,3 +5204,7 @@ file depends on the exports it names: a public function added to bedit's `model`
 (19.7 s → 3.7 s). The native ↔ VM item was profiled and left: a tail call's route is 3.8 % of one row.
 Seen and not fixed: inside a project the unused-import lint compares a `:use`'s short name with the rooted
 one, so it never reports a project's own module.
+
+**2026-12-17 — a new name reloads the modules it can reach (ADR-996).** Adding a function to a module
+reloaded every module naming it; now those that spell the name, or ran a macro that does. One added to
+bedit's `model`: 258 modules → 166, 4.5 → 3.2 s.

@@ -845,7 +845,8 @@ Moved here from the retired handoff page (2026-12-15):
       lints and the manifest are done (ADR-977), and `nest check --watch` pays the rest once
       (ADR-980: bedit 1.29 → 0.46 s). A new export re-checks only the files that name it (ADR-995:
       bedit 19.7 → 3.7 s). What a wide edit costs is now the checker itself, the item above, and the
-      reload: 258 modules of bedit for one line in `model`. Registry data another module wrote is still not a reload edge (ADR-419, 964).
+      reload of what read the edited module at load: 166 modules of bedit for one line in `model`
+      (a new name adds only the modules it can reach, ADR-996). Registry data another module wrote is still not a reload edge (ADR-419, 964).
 - [ ] **Coverage gaps downstream** — the GPU painter is tested on no machine but the owner's (CI
       has no adapter, and `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub
       relay no meshes, so a shared session shows no scenes. Before moving `B3D_REF`, run `make

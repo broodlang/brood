@@ -569,10 +569,11 @@ pub(super) fn load_reads(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     Ok(heap.map_from_pairs(pairs))
 }
 
-/// `(%module-interfaces modules)` — for each module named, a digest of what a module that
-/// names it resolves against: each global of exactly that module (not of a module below it)
-/// with its privacy and whether it is a macro, and each declared signature or type with its
-/// form (ADR-964). One pass over the globals for all of them.
+/// `(%module-interfaces modules)` — for each module named, what a module that names it
+/// resolves against: each global of exactly that module (not of a module below it) with its
+/// privacy and whether it is a macro, and each declared signature or type with its form
+/// (ADR-964). One line a name, `name digest`, sorted, so two can be compared name by name
+/// (ADR-996). One pass over the globals for all of them.
 pub(super) fn module_interfaces(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     use std::hash::{Hash, Hasher};
     let wanted: Vec<String> = heap
@@ -580,7 +581,7 @@ pub(super) fn module_interfaces(args: &[Value], _: EnvId, heap: &mut Heap) -> Li
         .into_iter()
         .map(|name| expect_string(heap, "%module-interfaces", name))
         .collect::<Result<_, _>>()?;
-    let mut entries: std::collections::HashMap<&str, Vec<String>> = wanted
+    let mut entries: std::collections::HashMap<&str, Vec<(String, String)>> = wanted
         .iter()
         .map(|module| (module.as_str(), Vec::new()))
         .collect();
@@ -593,15 +594,17 @@ pub(super) fn module_interfaces(args: &[Value], _: EnvId, heap: &mut Heap) -> Li
             continue;
         };
         let macro_flag = matches!(heap.env_get(EnvId::GLOBAL, global), Some(Value::Macro(_)));
-        list.push(format!(
-            "{} {} {}",
-            &name[slash + 1..],
-            if heap.is_private(global) {
-                "private"
-            } else {
-                "public"
-            },
-            if macro_flag { "macro" } else { "value" }
+        list.push((
+            name[slash + 1..].to_string(),
+            format!(
+                "{} {}",
+                if heap.is_private(global) {
+                    "private"
+                } else {
+                    "public"
+                },
+                if macro_flag { "macro" } else { "value" }
+            ),
         ));
     }
     let mut pairs = Vec::with_capacity(wanted.len());
@@ -616,14 +619,22 @@ pub(super) fn module_interfaces(args: &[Value], _: EnvId, heap: &mut Heap) -> Li
                 .declared_sig_value(declared)
                 .map(|value| crate::syntax::printer::print(heap, value))
                 .unwrap_or_default();
-            list.push(format!("sig {} {form}", value::symbol_name_ref(declared)));
+            let name = value::symbol_name_ref(declared);
+            let bare = name.rsplit('/').next().unwrap_or(name);
+            list.push((bare.to_string(), format!("sig {name} {form}")));
         }
         list.sort();
-        let mut hasher = std::hash::DefaultHasher::new();
-        list.hash(&mut hasher);
+        let lines: Vec<String> = list
+            .chunk_by(|left, right| left.0 == right.0)
+            .map(|facts| {
+                let mut hasher = std::hash::DefaultHasher::new();
+                facts.hash(&mut hasher);
+                format!("{} {:016x}", facts[0].0, hasher.finish())
+            })
+            .collect();
         let key = heap.alloc_string(module);
-        let digest = heap.alloc_string(&format!("{:016x}", hasher.finish()));
-        pairs.push((key, digest));
+        let interface = heap.alloc_string(&lines.join("\n"));
+        pairs.push((key, interface));
     }
     Ok(heap.map_from_pairs(pairs))
 }
