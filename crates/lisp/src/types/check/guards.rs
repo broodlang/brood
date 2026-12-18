@@ -207,6 +207,16 @@ pub(in crate::types::check) fn path_of(heap: &Heap, expr: Value) -> Option<(Symb
     }
 }
 
+/// Does `expr` read a caller-derived local, or a field or element of one? Its type is then what
+/// this file's callers pass (ADR-341). A path whose last step is a call is not such a read: a
+/// decoder answers the same type whoever calls.
+pub(in crate::types::check) fn reads_derived_local(heap: &Heap, expr: Value, ctx: &Ctx) -> bool {
+    ctx.has_derived_locals()
+        && path_of(heap, expr).is_some_and(|(base, keys)| {
+            ctx.is_derived_local(base) && !matches!(keys.last(), Some(PathKey::Call(_)))
+        })
+}
+
 /// The longest access path [`path_of`] will describe. Anything deeper is machine-made.
 const MAX_PATH_KEYS: usize = 32;
 

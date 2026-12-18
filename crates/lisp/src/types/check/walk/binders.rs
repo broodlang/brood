@@ -186,8 +186,8 @@ fn check_param_defaults(
 /// unseeded parameter rather than `any`, which reads as a known top type to the relations
 /// that ask. Body forms are checked in that scope; nothing else `check_fn_seeded` does (the
 /// declared-return check, the dead-clause eligibility) applies to an inferred seed.
-/// `derived` marks the seed as CALLER-DERIVED (the
-/// `let`-bound literal's, `derived_let_lambda`): each parameter is then bound through
+/// `derived` marks the seed as CALLER-DERIVED (the `let`-bound literal's,
+/// `derived_let_lambda`, or the elements of a caller-derived collection): each parameter is then bound through
 /// `Ctx::bind_derived`, so the impossible-predicate lint leaves its guards alone — a
 /// defensive `(int? b)` the in-scope callers never exercise is not "never true", it is
 /// there for the callers that are not here yet (the private-`defn` rule, ADR-341).
@@ -242,6 +242,14 @@ pub(super) fn check_fn_handed(
                     h,
                     tys.get(i).cloned().flatten(),
                 );
+            }
+            if derived {
+                for (leaf, _) in heads
+                    .iter()
+                    .flat_map(|&head| pattern_bindings(heap, head, None))
+                {
+                    scope.mark_derived(leaf);
+                }
             }
             let scope = handed.relate_heads(heap, scope, &heads);
             check_fn_forms(heap, Some(plist), &citems[1..], ctx, &scope, out);
@@ -954,6 +962,13 @@ pub(super) fn check_if(
             && !ty.is_never()
             && !ty.is_known_only_by_exclusion()
             && ty.is_subtype(&crate::types::Ty::truthy())
+            // A field this file's callers always pass may be absent for another file's (KI-430).
+            && (!ctx.has_derived_locals()
+                || crate::types::check::infer::expr_ty(heap, test, &ctx.without_derived_types())
+                    .is_some_and(|ty| {
+                        !ty.is_known_only_by_exclusion()
+                            && ty.is_subtype(&crate::types::Ty::truthy())
+                    }))
         {
             let pos = heap
                 .form_pos_only(test)
@@ -1127,8 +1142,15 @@ pub(in crate::types::check) fn let_bind_scope(
     rhs: Value,
     rhs_ty: Option<Ty>,
 ) -> Ctx {
+    let derived = crate::types::check::guards::reads_derived_local(heap, rhs, &scope);
     let Value::Sym(name) = pat else {
-        return bind_pattern(heap, scope, pat, rhs, rhs_ty.as_ref());
+        let mut scope = bind_pattern(heap, scope, pat, rhs, rhs_ty.as_ref());
+        if derived {
+            for (leaf, _) in pattern_bindings(heap, pat, None) {
+                scope.mark_derived(leaf);
+            }
+        }
+        return scope;
     };
     let rhs_guard = guard_assertion(heap, rhs, &scope);
     let rhs_index_bounds = crate::types::check::guards::offset_bounds(heap, rhs, &scope);
@@ -1138,6 +1160,9 @@ pub(in crate::types::check) fn let_bind_scope(
     // was bound to prove reaches `z` only this way.
     let test_facts = crate::types::check::guards::bound_test_facts(heap, rhs, &scope);
     let mut scope = scope.bind(name, rhs_ty.clone());
+    if derived {
+        scope.mark_derived(name);
+    }
     if let Some(facts) = test_facts {
         scope = scope.add_cond_facts(name, facts);
     }
