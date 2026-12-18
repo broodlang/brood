@@ -1306,7 +1306,12 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
             match &handed_literal {
                 Some((index, handed)) if *index == i => {
                     if let Some(fn_items) = list_items(heap, item) {
-                        check_fn_handed(heap, &fn_items, item_ctx, out, handed, false);
+                        // Handed the elements of what this file's callers pass, its
+                        // parameters are as derived as that is.
+                        let derived = items.iter().any(|&argument| {
+                            super::guards::reads_derived_local(heap, argument, item_ctx)
+                        });
+                        check_fn_handed(heap, &fn_items, item_ctx, out, handed, derived);
                     }
                 }
                 _ => check_into(heap, item, item_ctx, out),
@@ -1382,11 +1387,17 @@ fn never_true_verdict(
     if bound.is_never() {
         return PredicateVerdict::Unreachable;
     }
-    // A parameter bound to what its in-file callers pass (the caller-derived parameter pass) is not judged here:
-    // the guard may be there for callers that do not exist yet.
-    let derived = matches!(argument, Value::Sym(a) if ctx.is_derived_local(a));
-    if derived || bound == Ty::ANY || !bound.is_disjoint(tested) {
+    if bound == Ty::ANY || !bound.is_disjoint(tested) {
         return PredicateVerdict::Possible;
+    }
+    // What this file's callers pass (the caller-derived parameter pass) does not make a guard
+    // dead: it may be there for a caller in another file, or one that does not exist yet. So
+    // the verdict must also hold with those parameters unknown.
+    if ctx.has_derived_locals() {
+        let for_any_caller = gradual_of(heap, argument, &ctx.without_derived_types()).bound;
+        if for_any_caller == Ty::ANY || !for_any_caller.is_disjoint(tested) {
+            return PredicateVerdict::Possible;
+        }
     }
     PredicateVerdict::Never(format!(
         "{}: this can never be true — {} is {}, which is never {}",

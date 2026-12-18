@@ -445,6 +445,7 @@ impl GpuWindow {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -809,7 +810,7 @@ impl GpuWindow {
         }
         let submitted = self.queue.submit(std::iter::once(encoder.finish()));
         if matches!(self.target, Target::Offscreen { .. }) {
-            self.in_flight = Some(submitted);
+            self.in_flight = submitted;
         }
         let t_submit = std::time::Instant::now();
         // (the pipelines this frame made, kept on disk for the next run: `pipeline_cache`)

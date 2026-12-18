@@ -5,6 +5,67 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-432 — A function was taken never to return when first read before its argument's type was known ✅ fixed 2026-12-18
+
+**Symptom.** In b2d's `b2d-studio-live/sheet-label`: `*: argument 2 expects number, got nil ((get meta
+:scale))`. Its one caller maps the subject's views to `{:image … :meta {:scale …}}`; the checker
+typed that `seq/mapv` as `(tuple )`, an empty vector.
+
+**Cause.** The joint fixpoint of returns and caller-derived parameters starts every return at ⊥.
+`lighting-of` was read while `subject-of` was still there, so its argument was `never` and so was its
+result, and it was marked typed. With the argument known its result could not be typed (it
+calls an unknown value), which left it "where it is", and the step that lifts a return stuck at ⊥
+passed it over as typed. A map holding a `never` is a value that cannot exist, so the callback
+returned nothing and the collection was empty.
+
+**Why it survived.** It takes a return that types in one round and not in a later one. It depends on names too:
+the same program with the inner `subject` renamed was clean.
+
+**Fix.** "Typed" is what the LAST reading did. A live function whose return is untyped when the rest
+is still goes to its demand-based return, whether it held ⊥ or an earlier round's answer.
+
+**Guard.** `check/tests/closure_inference.rs`,
+`a_return_typed_never_before_its_arguments_were_known_does_not_stay_never`.
+
+## KI-431 — A `defn` with a docstring and no parameter list hung the evaluator ✅ fixed 2026-12-18
+
+**Symptom.** `(defn f "doc" (g (get s :x)))` ran for ever at full CPU under `brood` and `nest check`,
+with no error. Found by a script shrinking KI-432's program.
+
+**Cause.** The evaluator lowers a pattern `fn` and evaluates the result, while `fn_needs_lowering`
+says it needs it. That peeled the string as a docstring and read `(g (get s :x))` as a parameter list
+with a pattern in it; `lower_fn` peels a docstring before clauses only, took the string for the
+parameter list and left the form alone. The same form went round again.
+
+**Why it survived.** The form has to have a list inside the list: `(defn f "doc" (g x))` was refused.
+
+**Fix.** Both peel in the same place. The form is now `parameter list must be a list`, located.
+
+**Guard.** `eval/macros/patterns.rs`, `a_fn_said_to_need_lowering_is_lowered_or_refused`: every `fn` of up
+to three forms over sixteen shapes.
+
+## KI-430 — A guard on an optional field was called dead when every caller in the file passed it ✅ fixed 2026-12-18
+
+**Symptom.** In b2d's `b2d-hair/prepare`, a public function whose lock may lack `:shades`:
+`nil?: this can never be true — (get lock :shades) is vector[1..], which is never nil`. Its own doc
+example passes a lock without one. `(if (get lock :shades) …)` was likewise "always true".
+
+**Cause.** A parameter is typed by the calls in its own file (ADR-341), which is right for "this call
+would fail" and says nothing of callers elsewhere. The never-true lint left such a parameter alone,
+but only when the argument was the parameter itself: a field read off it, a `let` or destructured
+name bound to one, and a callback's parameter over it were judged. The always-true lint had no
+exemption at all.
+
+**Why it survived.** The one test asked about the bare parameter. `std/` and bedit check clean, and
+b2d, where four showed, has no CI.
+
+**Fix.** A name bound to a field or element of a derived local is marked derived with it, and both
+lints ask again with every derived local unknown (`Ctx::without_derived_types`) before they report.
+So `(nil? (count xs))` is still reported: a count is an int whoever calls.
+
+**Guard.** `check/tests/closure_inference.rs`,
+`a_guard_on_what_a_derived_parameter_holds_is_not_never_true`.
+
 ## KI-429 — A callback over indices was read differently by the walk and by inference ✅ fixed 2026-12-16
 
 Found while giving the two one answer for what a call hands its callback. Each was wrong:

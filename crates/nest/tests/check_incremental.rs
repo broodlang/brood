@@ -662,7 +662,8 @@ fn write_decl(dir: &Path, sig: &str) {
     write(
         dir,
         "src/decl.blsp",
-        &format!("(defmodule decl (:use lib))\n{sig}(defn other () 1)\n"),
+        // Loads `lib` and imports nothing, so dropping the sig leaves no unused import.
+        &format!("(defmodule decl (:load lib))\n{sig}(defn other () 1)\n"),
     );
 }
 

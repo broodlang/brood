@@ -736,6 +736,7 @@ unsafe extern "C" fn ask(context: *mut c_void, at: *const u8, count: usize) -> S
                     format: texture.format(),
                     usage: texture.usage(),
                     view_formats: Vec::<wgt::TextureFormat>::new(),
+                    texture_binding_view_dimension: texture.texture_binding_view_dimension(),
                 })
             }
         };
@@ -1079,9 +1080,9 @@ fn drawing(
     });
 }
 
-/// `size` bytes of `buffer` from `offset`, or the rest of it for 0.
+/// `size` bytes of `buffer` from `offset`, or all of it from there ([`THE_REST`]).
 fn part(buffer: &wgpu::Buffer, offset: u64, size: u64) -> wgpu::BufferSlice<'_> {
-    if size == 0 {
+    if size == THE_REST {
         buffer.slice(offset..)
     } else {
         buffer.slice(offset..offset.saturating_add(size))

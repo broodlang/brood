@@ -23,8 +23,8 @@ the five columns into a given form must yield that form's column. Checking only
 `NFC(source)` would miss idempotence, which is where a normaliser usually breaks. The
 runner checks the full closure — 6 assertions × ~19,000 lines.
 
-- **Upstream**: <https://www.unicode.org/Public/16.0.0/ucd/>
-- **Version**: 16.0.0 (recorded in `data/VERSION`)
+- **Upstream**: <https://www.unicode.org/Public/18.0.0/ucd/>
+- **Version**: 18.0.0 (recorded in `data/VERSION`)
 - **Licence**: [Unicode licence](https://www.unicode.org/license.txt) (permissive)
 - **Runner**: `tests/conformance_ucd_test.blsp`
 - **Refresh**: `scripts/fetch-corpus.sh ucd`
@@ -32,8 +32,8 @@ runner checks the full closure — 6 assertions × ~19,000 lines.
 ## Version skew is the failure mode to suspect first
 
 The vendored files must match the Unicode version the `unicode-segmentation` and
-`unicode-normalization` crates were generated from — both are on **16.0.0** as of
-2026-07-25. Testing against a newer UCD than the crates implement produces failures
+`unicode-normalization` crates were generated from — both are on **18.0.0** as of
+2026-12-18 (`unicode-segmentation` 1.14.0, `unicode-normalization` 0.1.26). Testing against a newer UCD than the crates implement produces failures
 that are skew, not bugs. Check `Cargo.lock` before bumping `UCD_VERSION` in
 `scripts/fetch-corpus.sh`, and update the pinned assertion in the runner's first test.
 
@@ -44,12 +44,6 @@ Wiring this up (2026-07-25) required two new primitives — `string->graphemes` 
 which segments internally). Results:
 
 - **NormalizationTest: ~19,000 cases, all pass**, full conformance closure.
-- **GraphemeBreakTest: 602 cases, one failure**, and it is upstream, not ours.
-  `÷ 2701 × 200D × 2701 ÷` — UAX #29 rule GB11 joins a ZWJ sequence when both sides
-  are Extended_Pictographic, and Unicode 16 gives U+2701 UPPER BLADE SCISSORS that
-  property, so it is one cluster. `unicode-segmentation` 1.13.3 (the current release)
-  omits U+2701 from its Extended_Pictographic table and returns two. The rule is
-  correct everywhere else — U+270A, U+2764, U+1F468 and U+1F3F3 ZWJ sequences all
-  join — so it is a table gap around the U+2700 dingbats. Excluded from the sweep and
-  pinned by a test asserting the *current* behaviour, so the exclusion fails loudly
-  when the crate is fixed.
+- **GraphemeBreakTest: every case passes** since the move to Unicode 18 (2026-12-18). On
+  Unicode 16's file one case failed, `÷ 2701 × 200D × 2701 ÷`, which the crate split in two
+  and the runner excluded; Unicode 18's file has it as two clusters, so nothing is excluded.

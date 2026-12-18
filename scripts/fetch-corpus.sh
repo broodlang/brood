@@ -126,10 +126,10 @@ suite_json() {
 # The Unicode Character Database conformance files. Unicode licence.
 #
 # UCD_VERSION must track the Unicode version the `unicode-segmentation` and
-# `unicode-normalization` crates were generated from (both are on 16.0.0 as of
-# 2026-07-25) — testing against a NEWER UCD than the crates implement produces
+# `unicode-normalization` crates were generated from (both are on 18.0.0 as of
+# 2026-12-18) — testing against a NEWER UCD than the crates implement produces
 # failures that are version skew, not bugs. Check `Cargo.lock` before bumping.
-UCD_VERSION=16.0.0
+UCD_VERSION=18.0.0
 UCD_BASE="https://www.unicode.org/Public/$UCD_VERSION/ucd"
 
 suite_ucd() {

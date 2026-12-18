@@ -36,12 +36,12 @@ env:
   # `gh api repos/broodlang/bedit/commits/main -q .sha`), paste it here, and run
   # `make smoke-bedit` against that checkout first — bump it whenever bedit adopts a
   # brood change (a rename wave, a new std name) that its previous commit predates.
-  BEDIT_REF: 0493c0a3f01b086273384717ccc81fcce6860583
+  BEDIT_REF: e4aa0f2f87591469e7a65035f090fcdac7d634da
   # The b3d commit the `downstream-b3d` job checks out, pinned for the same reason. b3d is
   # PRIVATE: the job reads it with the `B3D_TOKEN` secret (a fine-grained token with read
   # access to broodlang/b3d's contents) and skips with a notice where the secret is absent.
   # To bump: `git -C ../b3d rev-parse HEAD`, paste it here, and run `make smoke-b3d` first.
-  B3D_REF: 76a61910795bf80dba041c0cd0d40dfb3e160ca9
+  B3D_REF: ce46004c16192dfc1838abe207cccb4c9b5fc06c
 
 jobs:
   # Is the version in Cargo.toml actually released? Not a gate — a NOTICE, because the

@@ -1033,6 +1033,85 @@ fn a_let_bound_lambda_that_escapes_derives_nothing() {
     assert!(ws.is_empty(), "{ws:?}");
 }
 
+// KI-430: the same rule for what is READ off a derived parameter. Every caller in the file passes
+// `:shades`; a caller in another file need not, so a guard on it is not dead.
+#[test]
+fn a_guard_on_what_a_derived_parameter_holds_is_not_never_true() {
+    let called = |definition: &str, argument: &str| {
+        file_warnings(&format!(
+            "(defmodule t)\n{definition}\n(defn caller () (guarded {argument}))"
+        ))
+    };
+    let lock = "{:shades [1 2]}";
+    for (definition, argument) in [
+        (
+            "(defn guarded (lock) (if (nil? (get lock :shades)) 0 1))",
+            lock,
+        ),
+        (
+            "(defn guarded (lock) (let (shades (get lock :shades)) (if (nil? shades) 0 1)))",
+            lock,
+        ),
+        (
+            "(defn guarded (pair) (let ([a b] pair) (if (nil? a) b a)))",
+            "[1 2]",
+        ),
+        (
+            "(defn guarded (locks) (map locks (fn (lock) (if (nil? (get lock :shades)) 0 1))))",
+            "[{:shades [1 2]}]",
+        ),
+        (
+            "(defn guarded (pairs) (map pairs (fn ([a b]) (if (nil? a) b a))))",
+            "[[1 2]]",
+        ),
+        ("(defn guarded (lock) (if (get lock :shades) 0 1))", lock),
+    ] {
+        let ws = called(definition, argument);
+        assert!(ws.is_empty(), "{definition}: {ws:?}");
+    }
+    // What no caller can change is still reported: a count is never nil and always truthy.
+    for (definition, says) in [
+        (
+            "(defn guarded (lock) (if (nil? (count (get lock :shades))) 0 1))",
+            "can never be true",
+        ),
+        (
+            "(defn guarded (lock) (if (count (get lock :shades)) 0 1))",
+            "always true",
+        ),
+    ] {
+        let ws = called(definition, lock);
+        assert!(
+            ws.iter().any(|warning| warning.contains(says)),
+            "{definition}: {ws:?}"
+        );
+    }
+}
+
+// KI-432: `lighting-of` is first read while `subject-of` is still ⊥, as `never`; once the argument
+// is known its result cannot be typed (`(value)` calls an unknown), and it kept the `never`. The
+// map holding it was then a value that cannot exist, the `mapv` over it empty, and `label` handed
+// `nil` by a program that hands it a map.
+#[test]
+fn a_return_typed_never_before_its_arguments_were_known_does_not_stay_never() {
+    let ws = file_warnings(
+        "\
+         (defmodule t)\n\
+         (defn subject-of (subject) (merge {:workers 4} subject))\n\
+         (defn- answered (value) (if (fn? value) (value) value))\n\
+         (defn lighting-of (subject) (answered (get subject :lighting)))\n\
+         (defn- label (meta) (* 100.0 (get meta :scale)))\n\
+         (defn compose (pictures) (label (get (nth pictures 0) :meta)))\n\
+         (defn sheet (subject)\n\
+           (let (subject (subject-of subject)\n\
+                 lighting (lighting-of subject)\n\
+                 pictures (seq/mapv (get subject :views)\n\
+                            (fn (view) {:image [view lighting] :meta {:scale 2}})))\n\
+             (compose pictures)))",
+    );
+    assert!(ws.is_empty(), "{ws:?}");
+}
+
 // A combinator handed a `let`-bound literal reads the literal's derived result: `(map xs f)`
 // is `list<R>`, not a bare `list`. `callback_ret` declined every lexical local; a local whose
 // TYPE is an arrow — the derived literal, or a parameter declared `(int -> string)` — has a

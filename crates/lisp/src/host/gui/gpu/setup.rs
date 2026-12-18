@@ -555,6 +555,7 @@ pub(super) fn request_device(
     pollster::block_on(
         adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("brood gui"),
+            default_queue: wgpu::QueueDescriptor { label: None },
             // Dual-source blending where the adapter has it: subpixel text in one pass
             // (`LCD_SRC`) rather than three (`LcdText`).
             // The rest is for the kernels that draw on this device (ADR-987), which can ask for
@@ -627,5 +628,6 @@ pub(super) fn offscreen_texture(
         format: config.format,
         usage: config.usage,
         view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
     })
 }
