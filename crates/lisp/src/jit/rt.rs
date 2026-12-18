@@ -81,8 +81,15 @@ pub unsafe extern "C" fn brood_rt_tick_n(
         // The sampling profiler (ADR-791): a native activation reaches no driver boundary
         // until it returns, so it samples here — the full chain of native callers, held for
         // the drivers around it. Off: one relaxed load per poll.
+        // While it runs, every call polls (`jit_call_refill` 1): polled at every 128th call
+        // only, a sample was charged with all the time since the last one, and in a program
+        // that makes the same calls each round the 128th fell on the same small function each
+        // round, which took the whole round's time (a loop of 2 ms told as 237 of 260).
         if crate::diagnostics::profile::armed() {
+            (*heap).jit_call_refill = 1;
             crate::diagnostics::profile::native_sample(&mut (*heap).profile_mark, ctx);
+        } else if (*heap).jit_call_refill != crate::core::heap::JIT_CALL_BATCH {
+            (*heap).jit_call_refill = crate::core::heap::JIT_CALL_BATCH;
         }
         match crate::core::alloc::soft_limit_state() {
             crate::core::alloc::SoftLimit::Clear => {}
@@ -1222,6 +1229,13 @@ pub unsafe extern "C" fn brood_rt_call_native_fl(
         if status == status::DONE {
             *out = h.collect_if_bytes_spent(*out);
         }
+        // The sampling profiler (ADR-791): what the builtin took, and the collection its
+        // allocation made due, are charged to the activation that called it, before anything
+        // after it runs: a long `sort` was charged to whichever call polled next. Off: one
+        // relaxed load per builtin call.
+        if crate::diagnostics::profile::armed() {
+            crate::diagnostics::profile::native_sample(&mut h.profile_mark, ctx);
+        }
         status
     }
 }
@@ -1272,6 +1286,10 @@ pub unsafe extern "C" fn brood_rt_tail_native(
         } else {
             // A tail call replaced this arm's frame: its error exit leaves the trace alone.
             h.jit_tail_native_error = true;
+        }
+        // (charged to the activation it is the tail of, as `brood_rt_call_native_fl` charges)
+        if crate::diagnostics::profile::armed() {
+            crate::diagnostics::profile::native_sample(&mut h.profile_mark, ctx);
         }
         status
     }

@@ -1366,6 +1366,12 @@ pub struct Heap {
     /// one reduction per call, as the interpreter charges it, and can be preempted.
     #[cfg_attr(not(feature = "jit"), allow(dead_code))]
     pub(crate) jit_call_budget: i32,
+    /// What the entry reduction poll refills `jit_call_budget` with, and settles as that many
+    /// reductions: [`JIT_CALL_BATCH`] calls, or 1 while the sampling profiler runs, so a native
+    /// activation polls at every call and a sample is charged to the call it was taken in, not to
+    /// whichever call the 128th fell on (`brood_rt_tick_n` sets it).
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(crate) jit_call_refill: i32,
     /// Suspend-host attribution (see `jit_suspend_feedback`). When THIS process's
     /// `receive` dirty-blocks its worker (the §7.4 carve-out: a native frame between the
     /// body driver and the receive means no state capture, so the worker thread waits on
@@ -1556,6 +1562,9 @@ pub enum EnvRoot {
     Slot(usize),
 }
 
+/// Native activations an entry reduction poll settles at once (ADR-401), while no profile runs.
+pub(crate) const JIT_CALL_BATCH: i32 = 128;
+
 /// Byte offsets of the `Heap` fields the JIT's inline fast-frame path (§7.5) reads and writes directly from emitted code — the call ceremony
 /// `jit_run_fast_link` otherwise performs in Rust. Computed with `offset_of!` at lower
 /// time inside the same binary that runs the emitted code, so they are exact by
@@ -1575,6 +1584,8 @@ pub(crate) struct JitCeremonyOffsets {
     pub blocked_under_gateway: usize,
     /// `Heap::jit_call_budget` — the entry reduction poll's countdown (ADR-401).
     pub jit_call_budget: usize,
+    /// `Heap::jit_call_refill` — what that countdown is refilled with.
+    pub jit_call_refill: usize,
     /// `Heap::jit_tail_local_head` — a local-headed tail call's head, stored before the exit.
     pub jit_tail_local_head: usize,
 }
@@ -1589,6 +1600,7 @@ pub(crate) fn jit_ceremony_offsets() -> JitCeremonyOffsets {
         native_gateway_seq: std::mem::offset_of!(Heap, native_gateway_seq),
         blocked_under_gateway: std::mem::offset_of!(Heap, blocked_under_gateway),
         jit_call_budget: std::mem::offset_of!(Heap, jit_call_budget),
+        jit_call_refill: std::mem::offset_of!(Heap, jit_call_refill),
         jit_tail_local_head: std::mem::offset_of!(Heap, jit_tail_local_head),
     }
 }
@@ -2102,6 +2114,7 @@ impl Heap {
             jit_pending_error: None,
             vm_handlers: Vec::new(),
             jit_call_budget: 0,
+            jit_call_refill: JIT_CALL_BATCH,
             native_gateway_seq: 0,
             jit_tail_local_head: u32::MAX,
             jit_miss_gsite: u32::MAX,
