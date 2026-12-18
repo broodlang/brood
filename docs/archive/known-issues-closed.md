@@ -5,6 +5,49 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-434 — A preempt through an inline native call aborted the process ✅ fixed 2026-12-18
+
+**Symptom.** `a native activation the preempt unwound through could not be named (ADR-401)`, then
+`fatal runtime error: failed to initiate panic` and SIGABRT: the whole program, not the process. Seen in
+CI's bedit smoke on 2026-11-28 and on 136653769.
+
+**Cause.** A preempt unwinding through native code records each activation it passes, by the arm that
+ran. The inline fast-frame path (§7.5) gave its cold callback no code pointer, so the callee was looked
+up in the site's call cache at the epoch the call was made. If the same site ran again further in
+(recursion) after a `def` anywhere had moved the epoch, the cache answered for the new one only. What is
+left then is the callee's name, which an unwind rightly refuses, and the `expect` aborted.
+
+**Why it survived.** The fix was written up on 2026-11-28 (1b56137e2) and its code never committed: that
+commit is the devlog entry alone. It had not been reproduced, so nothing noticed.
+
+**Reproduction.** Mutual recursion (`even-level` / `odd-level`, ten deep, a 60-step loop at the leaves) in
+eight processes while four others `(reflect/eval '(def churned 1))`: 5 of 15 runs aborted, 0 of 80 fixed.
+
+**Fix.** `brood_rt_xcall_cold` takes the code the emitted call entered. The deopt feedback uses it too, in
+place of the code the site's link named afterwards.
+
+**Guard.** `jit_runtime/link.rs`,
+`a_preempt_unwinding_through_an_inline_call_names_the_code_that_was_called`, red with the pointer null.
+
+## KI-433 — `nest check` gave up on a file that calls a local named like a macro ✅ fixed 2026-12-18
+
+**Symptom.** "checker gave up: an unexpanded macro call keeps every caller-derived parameter unknown
+in this file" on b2d's `b2d-spawn` and womanblend's `womanblend_music_test`, neither of which leaves
+a macro unexpanded. `b2d-spawn/due` takes a parameter `spawn` and calls it.
+
+**Cause.** The walk that collects a file's call sites (`caller_derived.rs`) asked whether a call's
+head names a macro and not whether a local has the name. The expander had asked, and rightly left
+the call alone.
+
+**Why it survived.** The note is advisory and reads as a fact about the file. The neighbouring case,
+a parameter LIST walked as a call, had its test; calling the parameter did not.
+
+**Fix.** A lexical local is not a macro there, as `walk` already has it. No project got a new finding.
+
+**Guard.** `check/tests/caps.rs`,
+`a_call_of_a_local_named_like_a_macro_is_not_an_unexpanded_macro_call`, and
+`a_macro_call_outside_the_local_that_has_its_name_still_declines` for the other side.
+
 ## KI-432 — A function was taken never to return when first read before its argument's type was known ✅ fixed 2026-12-18
 
 **Symptom.** In b2d's `b2d-studio-live/sheet-label`: `*: argument 2 expects number, got nil ((get meta

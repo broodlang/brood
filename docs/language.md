@@ -1,6 +1,6 @@
 # Brood language reference
 
-This describes the language **as implemented today** (v0.59.0). Anything not listed here
+This describes the language **as implemented today** (v0.60.0). Anything not listed here
 does not exist yet — see [ROADMAP.md](../ROADMAP.md) for what's still open.
 
 Brood is a dynamically-typed, **immutable** **Lisp-1** (one namespace for

@@ -668,6 +668,7 @@ pub(super) fn emit_call(
                 &[
                     heap,
                     outcome,
+                    code_v,
                     out_addr,
                     site_head_c,
                     an,

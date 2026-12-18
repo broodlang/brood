@@ -59,6 +59,65 @@ fn a_parameter_named_like_a_macro_is_not_an_unexpanded_macro_call() {
 }
 
 #[test]
+fn a_call_of_a_local_named_like_a_macro_is_not_an_unexpanded_macro_call() {
+    // KI-433: `(defn due (model spawn) … (spawn model))` read as the `spawn` macro left
+    // unexpanded, and every derivation in the file declined.
+    for (bound_by, form) in [
+        (
+            "a parameter",
+            "(defn due (model spawn) (spawn (step model)))",
+        ),
+        (
+            "an optional one",
+            "(defn due (model &optional (spawn nil)) (if spawn (spawn (step model)) 1))",
+        ),
+        (
+            "a let",
+            "(defn due (model action) (let (spawn action) (spawn (step model))))",
+        ),
+        (
+            "a let, called by a later binding",
+            "(defn due (model action) (let (spawn action moved (spawn (step model))) moved))",
+        ),
+        (
+            "a let that names no private function",
+            "(defn due (model action) (let (spawn action) (spawn model)))",
+        ),
+        (
+            "a lambda's parameter",
+            "(defn due (model actions) (map actions (fn (spawn) (spawn (step model)))))",
+        ),
+        (
+            "a letrec",
+            "(defn due (model) (letrec (spawn (fn (left) (if (= left 0) model (spawn (- left 1))))) (spawn 3)))",
+        ),
+    ] {
+        let warnings = file_warnings(&format!(
+            "(defmodule caps-local-named-macro)
+             (defn- step (i) (inc i))
+             (defn use-step () (step 1))
+             {form}"
+        ));
+        assert!(
+            gave_up(&warnings).is_empty(),
+            "{bound_by}: no decline: {warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_macro_call_outside_the_local_that_has_its_name_still_declines() {
+    // The local's name is the macro again past its scope.
+    let warnings = file_warnings(
+        "(defmodule caps-local-then-macro)
+         (defmacro my-or (a b) `(let ((v ~a)) (if v v ~b)))
+         (defn- pick (x) x)
+         (defn use-pick (x) (do (let (my-or inc) (my-or 1)) (pick (my-or x 1))))",
+    );
+    assert_eq!(gave_up(&warnings).len(), 1, "one decline: {warnings:?}");
+}
+
+#[test]
 fn a_macro_call_in_a_parameter_default_still_declines() {
     // A default is code: an unexpanded macro there is walked, and still declines.
     let warnings = file_warnings(

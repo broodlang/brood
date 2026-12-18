@@ -51,18 +51,21 @@ const PROGRAM: &str = r#"
 (defn warm (n) (if (>= n 2000) nil (do (walk-carry 0 0 [1 2 3]) (warm (+ n 1)))))
 (warm 0)
 (io/puts (walk-carry 0 0 [1.5 2.5 3.5]))
-(io/puts (frames 0 400 0))
+(io/puts (frames 0 FRAMES 0))
 (io/puts (magnitude -3))
 (io/puts (magnitude -2.5))
 "#;
 
-fn run(no_jit: bool) -> (String, String) {
+/// What says `magnitude` was compiled again with its arithmetic dispatched by tag.
+const RETIERED: &str = "[jit-relower] arm=magnitude reason=polymorphic-arithmetic";
+
+fn run(no_jit: bool, frames: usize) -> (String, String) {
     let path = std::env::temp_dir().join(format!(
         "brood-polymorphic-arithmetic-{}-{}.blsp",
         std::process::id(),
         u8::from(no_jit)
     ));
-    std::fs::write(&path, PROGRAM).expect("write program");
+    std::fs::write(&path, PROGRAM.replace("FRAMES", &frames.to_string())).expect("write program");
     let mut command = Command::new(env!("CARGO_BIN_EXE_brood"));
     command
         .env("BROOD_NO_CHECK", "1")
@@ -87,8 +90,17 @@ fn deopts_of(trace: &str, arm: &str) -> usize {
 
 #[test]
 fn polymorphic_arithmetic_settles_native_and_matches_the_vm() {
-    let (jit_out, jit_err) = run(false);
-    let (vm_out, _) = run(true);
+    // Arms compile on a thread of their own, and 400 frames are over in 0.06 s: on a loaded
+    // machine the program ended before `magnitude` had compiled once (2026-11-25, and CI
+    // 2026-12-18). One that had not got there is given a longer program. An arm that never
+    // re-tiers does not in the longest either.
+    let mut frames = 400;
+    let (mut jit_out, mut jit_err) = run(false, frames);
+    while !jit_err.contains(RETIERED) && frames < 40_000 {
+        frames *= 10;
+        (jit_out, jit_err) = run(false, frames);
+    }
+    let (vm_out, _) = run(true, frames);
     assert!(
         jit_out.lines().count() == 4 && vm_out.lines().count() == 4,
         "expected four output lines from each tier.\njit:\n{jit_out}\nvm:\n{vm_out}"
@@ -115,7 +127,7 @@ fn polymorphic_arithmetic_settles_native_and_matches_the_vm() {
         );
     }
     assert!(
-        jit_err.contains("[jit-relower] arm=magnitude reason=polymorphic-arithmetic"),
-        "`magnitude` was never re-tiered with dispatched arithmetic. Bail trace:\n{jit_err}"
+        jit_err.contains(RETIERED),
+        "`magnitude` was never re-tiered with dispatched arithmetic in {frames} frames. Bail trace:\n{jit_err}"
     );
 }
