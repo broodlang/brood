@@ -1628,7 +1628,17 @@ EOF
 - Outside a project it evaluates in plain Brood.
 
 **Do not write a throwaway test file to ask a question** (`tests/zz_probe_test.blsp` and the
-like). Tests are found by globbing the tree, and other sessions and tools read it while you
+like), nor to try a few assertions: tests given to `nest eval --test -` are run and reported
+as `nest test` does, in memory (exit 1 when one fails):
+
+```bash
+nest eval --test - <<'EOF'
+(defmodule trying (:use test) (:alias my/parser :as parser))
+(test "splits" (assert= (parser/split "a b") ["a" "b"]))
+EOF
+```
+
+Tests are found by globbing the tree, and other sessions and tools read it while you
 work: a file that appears and vanishes breaks their `nest check` and `nest test` runs, and a
 forgotten one gets committed. `nest eval` leaves nothing behind. Write a test only for what
 should stay tested.
