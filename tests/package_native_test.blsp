@@ -2,7 +2,7 @@
 ;; directory, only for a dependency the project's `:native-from` names. The command is `cp`,
 ;; so the file needs no compiler; `native_kernel_test.blsp` covers loading what was built.
 
-(defmodule package-native-test (:use test) (:use suite-helpers))
+(defmodule package-native-test (:use test))
 
 (purge-stale-temp "brood-packagenative-")
 

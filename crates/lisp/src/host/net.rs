@@ -64,9 +64,13 @@ use web_time::Instant;
 use mio::net::{TcpListener as MioListener, TcpStream as MioStream, UdpSocket as MioUdp};
 use mio::{Events, Interest, Poll, Token, Waker};
 
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection};
+use rustls::{
+    ClientConfig, ClientConnection, ConfigBuilder, RootCertStore, ServerConfig, ServerConnection,
+    WantsVerifier,
+};
 
 use crate::core::value;
 use crate::host::dial::dial_tcp;
@@ -2633,6 +2637,22 @@ pub fn udp_send(id: u64, host: &str, port: u16, data: &[u8]) -> std::io::Result<
 
 // ---- TLS configuration + entry points ----
 
+/// The cryptography every TLS config here uses, named rather than left to rustls's process-wide
+/// default, which depends on which of its features the whole build happened to turn on.
+fn tls_provider() -> Arc<CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .clone()
+}
+
+/// A client config's builder: rustls's default protocol versions over [`tls_provider`].
+fn client_config_builder() -> ConfigBuilder<ClientConfig, WantsVerifier> {
+    ClientConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs has suites for rustls's default protocol versions")
+}
+
 /// The shared client TLS config, built once: the PLATFORM's trust store — the system CA
 /// bundle (`SSL_CERT_FILE` / `SSL_CERT_DIR` when set), the macOS keychain, Windows'
 /// certificate store — so a CA the machine trusts (a company's, a distribution's update)
@@ -2643,7 +2663,7 @@ fn tls_config() -> Arc<ClientConfig> {
     static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CFG.get_or_init(|| {
         Arc::new(
-            ClientConfig::builder()
+            client_config_builder()
                 .with_root_certificates(trust_roots(rustls_native_certs::load_native_certs().certs))
                 .with_no_client_auth(),
         )
@@ -2679,7 +2699,7 @@ fn tls_config_with_ca(ca_pem: &str) -> std::io::Result<Arc<ClientConfig>> {
             .map_err(|e| invalid(&format!("tls: bad CA certificate: {e}")))?;
     }
     Ok(Arc::new(
-        ClientConfig::builder()
+        client_config_builder()
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ))
@@ -2871,7 +2891,9 @@ fn build_server_config(cert_pem: &str, key_pem: &str) -> std::io::Result<Arc<Ser
         pem::Error::NoItemsFound => invalid("tls: no private key in key PEM"),
         e => invalid(&format!("tls: bad key PEM: {e}")),
     })?;
-    ServerConfig::builder()
+    ServerConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| invalid(&format!("tls: {e}")))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map(Arc::new)

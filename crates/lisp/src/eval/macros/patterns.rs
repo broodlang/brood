@@ -343,22 +343,23 @@ pub(crate) fn fn_needs_lowering(heap: &Heap, fn_form: Value) -> bool {
         None => return false,
     };
     let forms = &items[1..];
-    // Peel a leading docstring (matches `lower_fn`), so a multi-clause fn with a
-    // docstring is still recognised as needing lowering.
-    let forms = match forms.first().map(|v| v.unpack()) {
-        Some(ValueRef::Str(_)) if forms.len() > 1 => &forms[1..],
-        _ => forms,
-    };
     if forms.is_empty() {
         return false;
     }
-    if forms.iter().all(|&f| is_clause(heap, f)) {
+    // A leading docstring is peeled before CLAUSES only, as `lower_fn` peels it: in front of
+    // anything else the string stands where the parameter list goes. Answering yes to a form
+    // `lower_fn` declines sends the evaluator round for good (KI-431).
+    let clauses = match forms.first().map(|v| v.unpack()) {
+        Some(ValueRef::Str(_)) if forms.len() > 1 => &forms[1..],
+        _ => forms,
+    };
+    if clauses.iter().all(|&f| is_clause(heap, f)) {
         // Multi-clause. Arity-only clauses dispatch natively (`make_closure`
         // builds `ClosureArm`s), so they DON'T need `%match` lowering; only a
         // clause carrying a literal/destructuring pattern — or a `:when` guard,
         // which the native path ignores (ADR-226) — does.
-        return !forms.iter().all(|&f| is_arity_clause(heap, f))
-            || forms.iter().any(|&f| clause_has_when_guard(heap, f));
+        return !clauses.iter().all(|&f| is_arity_clause(heap, f))
+            || clauses.iter().any(|&f| clause_has_when_guard(heap, f));
     }
     // single-clause: a guard, a pattern optional or rest, or a pattern in a required slot?
     let params = match heap.list_or_vector_items(forms[0]) {
@@ -585,4 +586,60 @@ fn lower_fn_named(
     }
     lowered.push(acc);
     Ok(Some(heap.list(lowered)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The evaluator lowers a `fn` while `fn_needs_lowering` says to, so a form it names and
+    /// `lower_fn` leaves alone is evaluated for ever: `(defn f "doc" (g (get s :x)))`, a
+    /// parameter list forgotten, hung `brood` and `nest check` (KI-431). Every `fn` of up to
+    /// three forms drawn from the shapes a head, a docstring and a body can take.
+    #[test]
+    fn a_fn_said_to_need_lowering_is_lowered_or_refused() {
+        let mut heap = Heap::new();
+        let shapes = [
+            "\"doc\"",
+            "x",
+            "1",
+            "()",
+            "(x)",
+            "(x 1)",
+            "([a b])",
+            "(g (h x))",
+            "((x) x)",
+            "(([a b]) a)",
+            "((x) :when x x)",
+            "(x & rest)",
+            "(x &optional [a b])",
+            "([x] x)",
+            "[x]",
+            ":when",
+        ];
+        let mut lowered = 0;
+        let mut check = |forms: &[&str]| {
+            let source = format!("(fn {})", forms.join(" "));
+            let form = crate::syntax::reader::read_all(&mut heap, &source).expect("reads")[0];
+            if !fn_needs_lowering(&heap, form) {
+                return;
+            }
+            lowered += 1;
+            let items = heap.list_items(form).expect("a list");
+            assert!(
+                !matches!(lower_fn(&mut heap, &items), Ok(None)),
+                "{source} needs lowering, and lower_fn leaves it as it is"
+            );
+        };
+        for first in shapes {
+            check(&[first]);
+            for second in shapes {
+                check(&[first, second]);
+                for third in shapes {
+                    check(&[first, second, third]);
+                }
+            }
+        }
+        assert!(lowered > 500, "only {lowered} forms needed lowering");
+    }
 }

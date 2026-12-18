@@ -420,6 +420,15 @@ retries = 1
 filter = 'package(brood) & binary(jit)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
+## Each case of `check_matches_fresh` makes up to 14 edits and runs `nest check` twice or more a
+## step, every process tree-walked from the SOURCE boot. Two of the eight timed out at the 120 s
+## default on their first run here (full.yml 50238091107, 2026-12-18), a third passed at 118 s and
+## the rest took 14-82 s: the work, not a hang. A watcher that stops answering still fails at its
+## own 60 s a step, so the budget hides no hang.
+[[profile.tree-walker.overrides]]
+filter = 'binary(check_matches_fresh)'
+slow-timeout = { period = "60s", terminate-after = 6 }
+
 ## The nightly ASAN job's profile (`make asan`). ASAN roughly doubles every frame and slows
 ## everything several-fold; the JIT cases warm with real iteration counts and run for
 ## minutes instrumented, and `brood_suite_passes` is the whole in-language suite. Longer

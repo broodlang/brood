@@ -5,7 +5,7 @@
 ;;; and it must keep `file/walk-files`' rules: a symlinked directory is not entered, a
 ;;; symlinked file is listed, and the order is the walk's.
 
-(defmodule project-listing-test (:use test) (:use suite-helpers))
+(defmodule project-listing-test (:use test))
 
 (purge-stale-temp "prjlist-")
 (def- *dir* (temp-dir "prjlist-"))

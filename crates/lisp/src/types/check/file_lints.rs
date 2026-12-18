@@ -213,21 +213,26 @@ pub(super) fn lint_unused_imports(
     for &symbol in &all_refs {
         heap.rec_check_dep_import_lookup(symbol);
     }
+    // A project's module is keyed under the project's root (`bedit/model`, ADR-070), and its
+    // file spells it short: in a `:use`, and in a qualified name expansion does not root, as
+    // the one a `sig` declares for another module's function.
+    let rooted = |module: &str| value::symbol_name(heap.root_module_name(value::intern(module)));
     // A module reached by a qualified `mod/name` anywhere (including its private names,
     // which aren't imported at all) counts its `:use` as load-bearing.
     let qualified_modules: HashSet<String> = all_refs
         .iter()
         .filter_map(|&symbol| {
             let name = value::symbol_name(symbol);
-            name.rfind('/').map(|slash| name[..slash].to_string())
+            name.rfind('/').map(|slash| rooted(&name[..slash]))
         })
         .collect();
     for module_name in &use_modules {
+        let module_key = rooted(module_name);
         // Only a module in the import table is actionable — a failed require, a
         // macro-only or an empty module is silent.
-        if let Some(names) = module_names.get(module_name) {
+        if let Some(names) = module_names.get(&module_key) {
             let used = names.iter().any(|symbol| all_refs.contains(symbol))
-                || qualified_modules.contains(module_name);
+                || qualified_modules.contains(&module_key);
             if !used {
                 out.push(Finding::new(
                     Lint::UnusedImport,
