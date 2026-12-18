@@ -60,6 +60,7 @@ fn texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -377,6 +378,12 @@ impl Kernel for Painter {
                 gpu.answer(&Answer::Bytes(counted));
             }
             b"lent" => {
+                // what a library asks of a lent picture is the host's answer
+                let (usage, format) = (lent[0].usage(), lent[0].format());
+                let wanted = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
+                if (usage, format) != (wanted, COLOUR) {
+                    return Err(format!("lent as {usage:?}, {format:?}"));
+                }
                 let mut encoder = device.create_command_encoder(&Default::default());
                 encoder.copy_texture_to_texture(
                     lent[0].as_image_copy(),
@@ -394,6 +401,9 @@ impl Kernel for Painter {
                     mapped_at_creation: false,
                 });
             }
+            b"no vertices" => self.draw_of(device, queue, 0..0, 0..24),
+            b"no indices" => self.draw_of(device, queue, 0..48, 0..0),
+            b"whole" => self.draw_of(device, queue, 0..48, 0..24),
             b"panics" => panic!("the painter slipped"),
             b"outside" => {
                 let _ = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -405,6 +415,45 @@ impl Kernel for Painter {
 }
 
 impl Painter {
+    /// Triangles drawn from these bytes of the vertices and the indices.
+    fn draw_of(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        vertices: std::ops::Range<u64>,
+        indices: std::ops::Range<u64>,
+    ) {
+        let view = self.colour.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.triangles);
+            pass.set_bind_group(0, &self.group, &[0]);
+            pass.set_vertex_buffer(0, self.vertices.slice(vertices));
+            pass.set_index_buffer(self.indices.slice(indices), wgpu::IndexFormat::Uint32);
+            // (an indexed draw's vertices cannot be checked against their range)
+            pass.draw(0..3, 0..1);
+            pass.draw_indexed(0..6, 0, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+    }
+
     fn copied(&self, device: &wgpu::Device) -> wgpu::Texture {
         texture(device, SIDE, COLOUR, wgpu::TextureUsages::COPY_DST)
     }
@@ -570,6 +619,19 @@ fn what_a_library_gets_wrong_fails_its_frame_alone() {
         let why = trial.frame(data, &[]).expect_err("a failed frame");
         assert!(why.contains(said), "{why}");
         trial.frame(b"paint", &[]).expect("the next frame draws");
+    }
+}
+
+/// wgpu takes an empty range since 31; read as "all the rest" it would draw the whole buffer.
+#[test]
+fn a_range_with_nothing_in_it_is_not_the_whole_buffer() {
+    let Some(mut trial) = trial() else { return };
+    trial.frame(b"whole", &[]).expect("the whole buffers draw");
+    for data in [&b"no vertices"[..], b"no indices"] {
+        let why = trial
+            .frame(data, &[])
+            .expect_err("a draw past what is bound");
+        assert!(why.contains("beyond") || why.contains("bound"), "{why}");
     }
 }
 
