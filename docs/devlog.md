@@ -5226,3 +5226,18 @@ And `check_matches_fresh` has a tree-walker budget: its first weekly Full run ti
 known kept `never` as its result, so a correct program's `mapv` was "empty". And a `defn` with a
 docstring and no parameter list hung the evaluator: the two halves of the `fn` lowering disagreed
 about where a docstring may stand.
+
+**2026-12-18 — every dependency brought up to date, wgpu 31 and Unicode 18 among them (dependabot #16).**
+- *wgpu 30 → 31.* Its types are `crates/gpu-table`'s messages, so the table is **version 3**: a package's
+  library built for 2 is refused until rebuilt on this crate (b3d's). wgpu now takes an empty vertex or
+  index range, which the table's 0 ("the rest of the buffer") would have drawn whole, so the rest is
+  `THE_REST`. Guard: `same_picture.rs`, `a_range_with_nothing_in_it_is_not_the_whole_buffer`.
+- *unicode-segmentation 1.14* is Unicode 18, as `unicode-normalization` and `unicode-width` already were;
+  the UCD corpus moved from 16 with it. Its file has U+2701 ZWJ U+2701 as two clusters, so the one case
+  the runner excluded is tested like the rest.
+- *rustls 0.23.49* deprecates the builder that takes the process's provider; `host/net.rs` names
+  aws-lc-rs. A client now offers a post-quantum and a classical key share by default.
+- *wasmtime 51.0.2* (three advisories; Winch, which one is about, is not built here), cranelift 0.138.2,
+  skrifa 0.50 with swash 0.2.11, windows-sys 0.101, aws-lc-rs 1.20, mio, shuttle, tree-sitter, brotli.
+- `num-bigint` stays at 0.4, as `.github/dependabot.yml` says. Windows was type-checked from Linux, not
+  run: its CI jobs are off since 2026-12-05.

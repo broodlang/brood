@@ -26,7 +26,11 @@ pub mod host;
 
 /// What a library and brood must agree on: raised with any change to [`Table`], a message, or the
 /// wgpu version whose types the messages are.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
+
+/// A vertex or index range's size that stands for all that is left of the buffer. (0 is a range
+/// with nothing in it, which wgpu takes since 31.)
+pub const THE_REST: u64 = u64::MAX;
 
 /// One thing the host keeps for the library: never 0, and never used again once freed.
 pub type Handle = u64;
@@ -92,9 +96,9 @@ pub struct Table {
     pub set_pipeline: unsafe extern "C" fn(*mut c_void, Handle, Handle),
     /// A bind group (0: none) and its dynamic offsets.
     pub set_group: unsafe extern "C" fn(*mut c_void, Handle, u32, Handle, *const u32, usize),
-    /// A vertex buffer (0: none) from `offset`, `size` bytes of it (0: the rest).
+    /// A vertex buffer (0: none) from `offset`, `size` bytes of it ([`THE_REST`]: all).
     pub set_vertices: unsafe extern "C" fn(*mut c_void, Handle, u32, Handle, u64, u64),
-    /// An index buffer, of 32-bit indices or 16-bit ones.
+    /// An index buffer, of 32-bit indices or 16-bit ones, its range as for `set_vertices`.
     pub set_indices: unsafe extern "C" fn(*mut c_void, Handle, Handle, bool, u64, u64),
     pub set_viewport: unsafe extern "C" fn(*mut c_void, Handle, *const f32),
     pub set_scissor: unsafe extern "C" fn(*mut c_void, Handle, u32, u32, u32, u32),

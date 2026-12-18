@@ -46,8 +46,8 @@ pub struct Gpu {
 
 impl Gpu {
     /// The picture this frame shows: a texture a shader can read (`TEXTURE_BINDING`).
-    pub fn show(&self, texture: &wgpu::Texture) {
-        call!(self.host, show, handle(texture.as_custom()));
+    pub fn show(&self, shown: &wgpu::Texture) {
+        call!(self.host, show, texture(shown.as_custom()));
     }
 
     /// What `gui/kernel` answers the program that asked for this frame.
@@ -275,8 +275,22 @@ struct Pass {
 #[derive(Debug)]
 struct Buffer {
     kept: Kept,
+    size: u64,
+    usage: wgpu::BufferUsages,
     /// it is mapped, or about to be, for writing
     writing: AtomicBool,
+}
+#[derive(Debug)]
+struct Texture {
+    kept: Kept,
+    /// as it was asked for, or as the host describes one it lent
+    asked: wgt::TextureDescriptor<(), ()>,
+}
+#[derive(Debug)]
+struct QuerySet {
+    kept: Kept,
+    ty: wgpu::QueryType,
+    count: u32,
 }
 #[derive(Debug)]
 struct MappedRange {
@@ -298,18 +312,45 @@ impl BindGroupLayoutInterface for Kept {}
 impl BindGroupInterface for Kept {}
 impl PipelineLayoutInterface for Kept {}
 impl CommandBufferInterface for Commands {}
-impl QuerySetInterface for Kept {
+impl QuerySetInterface for QuerySet {
     fn destroy(&self) {}
+    fn ty(&self) -> wgpu::QueryType {
+        self.ty
+    }
+    fn count(&self) -> u32 {
+        self.count
+    }
 }
-impl TextureInterface for Kept {
+impl TextureInterface for Texture {
     fn create_view(&self, asked: &wgpu::TextureViewDescriptor<'_>) -> DispatchTextureView {
-        DispatchTextureView::custom(self.host.make(&Make::View {
-            texture: self.handle,
+        DispatchTextureView::custom(self.kept.host.make(&Make::View {
+            texture: self.kept.handle,
             view: asked.map_label(|label| label.map(str::to_string)),
         }))
     }
     // (freed with the last of its own; nothing here is destroyed early)
     fn destroy(&self) {}
+    fn size(&self) -> wgt::Extent3d {
+        self.asked.size
+    }
+    fn mip_level_count(&self) -> u32 {
+        self.asked.mip_level_count
+    }
+    fn sample_count(&self) -> u32 {
+        self.asked.sample_count
+    }
+    fn dimension(&self) -> wgt::TextureDimension {
+        self.asked.dimension
+    }
+    fn format(&self) -> wgt::TextureFormat {
+        self.asked.format
+    }
+    fn usage(&self) -> wgt::TextureUsages {
+        self.asked.usage
+    }
+    fn texture_binding_view_dimension(&self) -> Option<wgpu::TextureViewDimension> {
+        self.asked.texture_binding_view_dimension
+    }
 }
 impl ShaderModuleInterface for Kept {
     fn get_compilation_info(&self) -> Pin<Box<dyn ShaderCompilationInfoFuture>> {
@@ -333,6 +374,10 @@ impl RenderPipelineInterface for Kept {
 impl ComputePipelineInterface for Kept {
     fn get_bind_group_layout(&self, index: u32) -> DispatchBindGroupLayout {
         self.group_layout(index)
+    }
+    // (known under a feature the host does not ask for)
+    fn get_subgroup_size(&self) -> Option<u32> {
+        None
     }
 }
 
@@ -386,11 +431,14 @@ impl BufferInterface for Buffer {
         call!(self.kept.host, unmap, self.kept.handle);
     }
     fn destroy(&self) {}
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn usage(&self) -> wgpu::BufferUsages {
+        self.usage
+    }
 }
 impl BufferMappedRangeInterface for MappedRange {
-    fn len(&self) -> usize {
-        self.span.count
-    }
     unsafe fn read_slice(&self) -> &[u8] {
         // SAFETY: the host's span, mapped until `_kept` is freed.
         unsafe { given(self.span.at, self.span.count) }
@@ -431,6 +479,16 @@ fn buffer(buffer: Option<&Buffer>) -> Handle {
     buffer.map_or(0, |buffer| buffer.kept.handle)
 }
 
+/// A texture's handle.
+fn texture(texture: Option<&Texture>) -> Handle {
+    texture.map_or(0, |texture| texture.kept.handle)
+}
+
+/// A query set's handle.
+fn queries(queries: Option<&QuerySet>) -> Handle {
+    queries.map_or(0, |queries| queries.kept.handle)
+}
+
 impl DeviceInterface for OverDevice {
     fn features(&self) -> wgpu::Features {
         self.asked.features
@@ -440,6 +498,21 @@ impl DeviceInterface for OverDevice {
     }
     fn adapter_info(&self) -> wgpu::AdapterInfo {
         self.asked.info.clone()
+    }
+    fn is_surface_supported(&self, _: &DispatchSurface) -> bool {
+        false
+    }
+    fn queue(&self) -> DispatchQueue {
+        DispatchQueue::custom(OverQueue {
+            host: self.host,
+            period: self.asked.timestamp_period,
+        })
+    }
+    fn create_ray_tracing_pipeline(
+        &self,
+        _: &wgpu::RayTracingPipelineDescriptor<'_>,
+    ) -> DispatchRayTracingPipeline {
+        outside("ray tracing")
     }
     // (the host always checks a shader's bounds and loops, whatever is asked here)
     fn create_shader_module(
@@ -580,11 +653,13 @@ impl DeviceInterface for OverDevice {
             kept: self
                 .host
                 .make(&Make::Buffer(asked.map_label(|text| label(*text)))),
+            size: asked.size,
+            usage: asked.usage,
             writing: AtomicBool::new(asked.mapped_at_creation),
         })
     }
     fn create_texture(&self, asked: &wgpu::TextureDescriptor<'_>) -> DispatchTexture {
-        DispatchTexture::custom(match LENT.take() {
+        let kept = match LENT.take() {
             Some(handle) => Kept {
                 host: self.host,
                 handle,
@@ -597,6 +672,10 @@ impl DeviceInterface for OverDevice {
                         |formats| formats.to_vec(),
                     )))
             }
+        };
+        DispatchTexture::custom(Texture {
+            kept,
+            asked: asked.map_label_and_view_formats(|_| (), |_| ()),
         })
     }
     fn create_external_texture(
@@ -623,10 +702,13 @@ impl DeviceInterface for OverDevice {
         )
     }
     fn create_query_set(&self, asked: &wgpu::QuerySetDescriptor<'_>) -> DispatchQuerySet {
-        DispatchQuerySet::custom(
-            self.host
+        DispatchQuerySet::custom(QuerySet {
+            kept: self
+                .host
                 .make(&Make::QuerySet(asked.map_label(|text| label(*text)))),
-        )
+            ty: asked.ty,
+            count: asked.count,
+        })
     }
     fn create_command_encoder(
         &self,
@@ -697,7 +779,7 @@ impl QueueInterface for OverQueue {
     fn validate_write_buffer(&self, _: &DispatchBuffer, _: u64, _: wgpu::BufferSize) -> Option<()> {
         outside("write_buffer_with")
     }
-    fn write_staging_buffer(&self, _: &DispatchBuffer, _: u64, _: &DispatchQueueWriteBuffer) {
+    fn write_staging_buffer(&self, _: &DispatchBuffer, _: u64, _: DispatchQueueWriteBuffer) {
         outside("write_buffer_with")
     }
     fn write_texture(
@@ -723,7 +805,7 @@ impl QueueInterface for OverQueue {
             );
         });
     }
-    fn submit(&self, commands: &mut dyn Iterator<Item = DispatchCommandBuffer>) -> u64 {
+    fn submit(&self, commands: &mut dyn Iterator<Item = DispatchCommandBuffer>) -> Option<u64> {
         let handles: Vec<Handle> = commands
             .filter_map(|commands| {
                 let commands = commands.as_custom::<Commands>()?;
@@ -739,7 +821,8 @@ impl QueueInterface for OverQueue {
             })
             .collect();
         call!(self.host, submit, handles.as_ptr(), handles.len());
-        0
+        // (a wait for one submission waits for them all: see `poll`)
+        Some(0)
     }
     fn get_timestamp_period(&self) -> f32 {
         self.period
@@ -757,7 +840,7 @@ impl QueueInterface for OverQueue {
 
 fn copied_texture(place: &wgpu::TexelCopyTextureInfo<'_>) -> wgt::TexelCopyTextureInfo<Handle> {
     wgt::TexelCopyTextureInfo {
-        texture: handle(place.texture.as_custom()),
+        texture: texture(place.texture.as_custom()),
         mip_level: place.mip_level,
         origin: place.origin,
         aspect: place.aspect,
@@ -842,7 +925,7 @@ impl CommandEncoderInterface for Encoder {
             label: label(asked.label),
             timestamps: asked.timestamp_writes.as_ref().map(|writes| {
                 (
-                    handle(writes.query_set.as_custom()),
+                    queries(writes.query_set.as_custom()),
                     writes.beginning_of_pass_write_index,
                     writes.end_of_pass_write_index,
                 )
@@ -852,6 +935,12 @@ impl CommandEncoderInterface for Encoder {
             call!(host, begin_compute, encoder, at, count)
         });
         DispatchComputePass::custom(Pass { host, handle })
+    }
+    fn begin_ray_tracing_pass(
+        &self,
+        _: &wgpu::RayTracingPassDescriptor<'_>,
+    ) -> DispatchRayTracingPass {
+        outside("ray tracing")
     }
     fn begin_render_pass(&self, asked: &wgpu::RenderPassDescriptor<'_>) -> DispatchRenderPass {
         let Kept {
@@ -886,7 +975,7 @@ impl CommandEncoderInterface for Encoder {
                 }),
             timestamps: asked.timestamp_writes.as_ref().map(|writes| {
                 (
-                    handle(writes.query_set.as_custom()),
+                    queries(writes.query_set.as_custom()),
                     writes.beginning_of_pass_write_index,
                     writes.end_of_pass_write_index,
                 )
@@ -908,9 +997,9 @@ impl CommandEncoderInterface for Encoder {
             lent: false,
         }))))
     }
-    fn clear_texture(&self, texture: &DispatchTexture, range: &wgpu::ImageSubresourceRange) {
+    fn clear_texture(&self, cleared: &DispatchTexture, range: &wgpu::ImageSubresourceRange) {
         self.command(&Command::ClearTexture {
-            texture: handle(texture.as_custom()),
+            texture: texture(cleared.as_custom()),
             range: *range,
         });
     }
@@ -928,22 +1017,22 @@ impl CommandEncoderInterface for Encoder {
     fn pop_debug_group(&self) {
         self.command(&Command::PopGroup);
     }
-    fn write_timestamp(&self, queries: &DispatchQuerySet, index: u32) {
+    fn write_timestamp(&self, set: &DispatchQuerySet, index: u32) {
         self.command(&Command::Timestamp {
-            queries: handle(queries.as_custom()),
+            queries: queries(set.as_custom()),
             index,
         });
     }
     fn resolve_query_set(
         &self,
-        queries: &DispatchQuerySet,
+        set: &DispatchQuerySet,
         first: u32,
         count: u32,
         to: &DispatchBuffer,
         offset: u64,
     ) {
         self.command(&Command::ResolveQueries {
-            queries: handle(queries.as_custom()),
+            queries: queries(set.as_custom()),
             first,
             count,
             to: (buffer(to.as_custom()), offset),
@@ -994,12 +1083,12 @@ impl Pass {
             offsets.len()
         );
     }
-    fn timestamp(&self, queries: &DispatchQuerySet, index: u32) {
+    fn timestamp(&self, set: &DispatchQuerySet, index: u32) {
         call!(
             self.host,
             pass_timestamp,
             self.handle,
-            handle(queries.as_custom()),
+            queries(set.as_custom()),
             index
         );
     }
@@ -1064,10 +1153,10 @@ impl RenderPassInterface for Pass {
         indices: &DispatchBuffer,
         format: wgpu::IndexFormat,
         offset: u64,
-        size: Option<wgpu::BufferSize>,
+        size: Option<wgpu::BufferAddress>,
     ) {
         let wide = matches!(format, wgpu::IndexFormat::Uint32);
-        let size = size.map_or(0, wgpu::BufferSize::get);
+        let size = size.unwrap_or(THE_REST);
         let indices = buffer(indices.as_custom());
         call!(
             self.host,
@@ -1084,9 +1173,9 @@ impl RenderPassInterface for Pass {
         slot: u32,
         vertices: Option<&DispatchBuffer>,
         offset: u64,
-        size: Option<wgpu::BufferSize>,
+        size: Option<wgpu::BufferAddress>,
     ) {
-        let size = size.map_or(0, wgpu::BufferSize::get);
+        let size = size.unwrap_or(THE_REST);
         let vertices = vertices.map_or(0, |vertices| buffer(vertices.as_custom()));
         call!(
             self.host,
