@@ -835,8 +835,13 @@ fn collect_form_sites(
             }
             if super::walk::is_fn_head(head) {
                 let mut inner = scope.clone();
+                // A multi-clause fn's second item is its first CLAUSE, not a parameter list:
+                // read as one, it bound the head of each body form as a local, in every
+                // clause. Each clause's own parameters are bound at its arm, below.
+                let multi_clause = crate::eval::macros::fn_is_arity_multi_clause(heap, &items);
                 let params = items
                     .get(1)
+                    .filter(|_| !multi_clause)
                     .map_or_default(|&params| super::walk::fn_params(heap, params));
                 let single_arm = fixed_arms_of_form(heap, form).is_some_and(|arms| arms.len() == 1);
                 // What the WALK binds this body's parameters to: a DECLARED sig's types,
@@ -889,10 +894,16 @@ fn collect_form_sites(
                 // code is a call of the `match` macro, which made the whole file opaque. A
                 // parameter's default (`&optional (x (f))`) is code, so it is walked.
                 for (params_form, body) in fn_arm_parts(self.heap, &items) {
-                    for default in param_defaults(self.heap, params_form) {
-                        self.walk(default, &inner, None);
+                    let mut arm_scope = inner.clone();
+                    if multi_clause {
+                        for name in super::walk::fn_params(heap, params_form) {
+                            arm_scope = arm_scope.bind(name, None);
+                        }
                     }
-                    super::walk::visit_body(heap, &body, &inner, |it, scope| {
+                    for default in param_defaults(self.heap, params_form) {
+                        self.walk(default, &arm_scope, None);
+                    }
+                    super::walk::visit_body(heap, &body, &arm_scope, |it, scope| {
                         self.walk(it, scope, None);
                         true
                     });

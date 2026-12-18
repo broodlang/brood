@@ -118,6 +118,37 @@ fn a_macro_call_outside_the_local_that_has_its_name_still_declines() {
 }
 
 #[test]
+fn a_macro_call_in_a_multi_clause_fn_still_declines() {
+    // A multi-clause fn's first clause was read as a parameter list, which bound `my-or`
+    // (the head of its body) as a local in every clause: no decline.
+    let warnings = file_warnings(
+        "(defmodule caps-multi-clause-macro)
+         (defmacro my-or (a b) `(let ((v ~a)) (if v v ~b)))
+         (defn- pick (x) x)
+         (defn use-pick ((x) (my-or (pick x) 1)) ((x y) (my-or (pick x) y)))",
+    );
+    assert_eq!(gave_up(&warnings).len(), 1, "one decline: {warnings:?}");
+}
+
+#[test]
+fn a_clause_parameter_named_like_a_macro_is_a_local_in_its_own_clause_alone() {
+    let warnings = file_warnings(
+        "(defmodule caps-clause-local)
+         (defn- step (i) (inc i))
+         (defn use-step () (step 1))
+         (defn due ((spawn) (spawn (step 1))) ((model spawn) (spawn (step model))))",
+    );
+    assert!(gave_up(&warnings).is_empty(), "no decline: {warnings:?}");
+    let warnings = file_warnings(
+        "(defmodule caps-clause-local-leaks)
+         (defmacro my-or (a b) `(let ((v ~a)) (if v v ~b)))
+         (defn- pick (x) x)
+         (defn use-pick ((my-or) (my-or 1)) ((x y) (my-or (pick x) y)))",
+    );
+    assert_eq!(gave_up(&warnings).len(), 1, "one decline: {warnings:?}");
+}
+
+#[test]
 fn a_macro_call_in_a_parameter_default_still_declines() {
     // A default is code: an unexpanded macro there is walked, and still declines.
     let warnings = file_warnings(

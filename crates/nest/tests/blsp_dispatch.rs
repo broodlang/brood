@@ -694,11 +694,22 @@ fn repl_evaluates_piped_forms_outside_and_inside_a_project() {
 // with `--in`, as a test sees the world with `--test`, from stdin with `-`.
 
 fn nest_eval_stdin(dir: &std::path::Path, input: &str) -> (i32, String, String) {
+    nest_eval_stdin_with(dir, &[], input)
+}
+
+/// `nest eval FLAGS… -` in `dir`, `input` on its stdin.
+fn nest_eval_stdin_with(
+    dir: &std::path::Path,
+    flags: &[&str],
+    input: &str,
+) -> (i32, String, String) {
     use std::io::Write;
     let mut child = Command::new(env!("CARGO_BIN_EXE_nest"))
         .current_dir(dir)
         .env("BROOD_NO_STDIMAGE", "1")
-        .args(["eval", "-"])
+        .arg("eval")
+        .args(flags)
+        .arg("-")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -763,16 +774,22 @@ fn eval_answers_one_expression_in_the_project_a_module_or_a_test_run() {
     let (code, _, err) = nest_in(&proj, &["eval"]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("nothing to evaluate"), "{err}");
-    // Tests given as the source are run: reported, and exit 1 when one fails.
+    // Tests given as the source are run under `--test`: reported, and exit 1 when one fails.
     let tests = |expected: &str| {
         format!("(defmodule trying (:use test))\n(test \"sum\" (assert= (+ 1 1) {expected}))\n")
     };
-    let (code, out, err) = nest_eval_stdin(&proj, &tests("2"));
+    let (code, out, err) = nest_eval_stdin_with(&proj, &["--test"], &tests("2"));
     assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("1 passed, 0 failed"), "{out}\n{err}");
-    let (code, out, err) = nest_eval_stdin(&proj, &tests("3"));
+    let (code, out, err) = nest_eval_stdin_with(&proj, &["--test"], &tests("3"));
     assert_eq!(code, 1, "{out}\n{err}");
     assert!(out.contains("test failed: sum"), "{out}\n{err}");
+    // Without `--test` there is no scratch home, so a test would touch the real config:
+    // refused, not run (a failing one would exit 1 and print its failure).
+    let (code, out, err) = nest_eval_stdin(&proj, &tests("3"));
+    assert_eq!(code, 2, "{out}\n{err}");
+    assert!(err.contains("give `--test`"), "{out}\n{err}");
+    assert!(!out.contains("test failed"), "{out}\n{err}");
     // Outside a project it is plain Brood.
     let (code, out, err) = nest_in(&scratch("eval-plain"), &["eval", "(+ 1 1)"]);
     assert_eq!((code, out.as_str()), (0, "2\n"), "{err}");

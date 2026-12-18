@@ -5257,3 +5257,8 @@ up to 40 000; with the re-tier broken it still fails.
 code. Reproduced now (5 runs of 15) and gone (0 of 80). And a Mac build did not compile since the
 pipeline cache of 2026-12-13, which names wgpu's Vulkan type: the release's dry run said so, the Mac CI
 job being off.
+
+**2026-12-19 — a review of the week's changes: two findings, both fixed.** KI-433's test for a local let a
+multi-clause fn's macro calls through, since the walk read the first clause as a parameter list (it had
+always done so, harmlessly until the local test). And `nest eval` ran the tests in its source without
+`--test`, so without a scratch home: refused now.
