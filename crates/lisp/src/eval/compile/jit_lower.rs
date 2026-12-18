@@ -771,9 +771,12 @@ fn jit_lower_arm_inner(
         b.ins().brif(more, body, &[], settle, &[]);
         b.switch_to_block(settle);
         b.set_cold_block(settle);
-        let refill = b.ins().iconst(types::I32, emit::TICK_BATCH);
+        // (refilled with the heap's `jit_call_refill`, and settled as that many: 1 while a
+        // profile runs, so every call polls, `brood_rt_tick_n`)
+        let refill_offset = crate::core::heap::jit_ceremony_offsets().jit_call_refill as i32;
+        let refill = b.ins().load(types::I32, trusted, heap, refill_offset);
         b.ins().store(trusted, refill, heap, budget_offset);
-        let batch = b.ins().iconst(types::I64, emit::TICK_BATCH);
+        let batch = b.ins().sextend(types::I64, refill);
         let tick = b.ins().call(callbacks.tick_n, &[heap, batch, ctx_ptr]);
         let outcome = b.inst_results(tick)[0];
         let leave = b.create_block();
