@@ -5241,3 +5241,14 @@ about where a docstring may stand.
   skrifa 0.50 with swash 0.2.11, windows-sys 0.101, aws-lc-rs 1.20, mio, shuttle, tree-sitter, brotli.
 - `num-bigint` stays at 0.4, as `.github/dependabot.yml` says. Windows was type-checked from Linux, not
   run: its CI jobs are off since 2026-12-05.
+
+**2026-12-18 — what the checker's "gave up" notes hide (KI-433).** 46 files of mur-forge and 8 of bedit
+say a union was widened past four alternatives. Checked with the cap at eight in a throwaway build:
+no new finding in mur-forge (45 of the 46, `mur/checks` did not end in four minutes), bedit, hatch,
+hive or store, so the cap stays. The other note, an unexpanded macro, was wrong in both files that had
+it: each calls a local named like a macro.
+
+**2026-12-18 — `polymorphic_arithmetic` on a loaded machine.** Red once in the Full run, as once on
+2026-11-25: its program is over in 0.06 s, and `magnitude` had not compiled when it ended (cut to ten
+frames or fewer it gives the same trace here). A run that did not get there is given ten times the frames,
+up to 40 000; with the re-tier broken it still fails.
