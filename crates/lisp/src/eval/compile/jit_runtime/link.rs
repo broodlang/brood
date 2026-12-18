@@ -113,7 +113,6 @@ pub(crate) fn jit_run_fast_link(
             native_depth,
             callee_env: exit.env,
             code: code as *const u8,
-            linked: std::ptr::null(),
             unwind,
         },
         out,
@@ -161,9 +160,8 @@ pub(crate) fn jit_latch_dirty_blocked(
 /// The cold-outcome funnel for the **inline** fast-frame path (§7.5): emitted code has
 /// already run the ceremony restores, so this is [`fast_link_cold_outcome`] with the caller
 /// context read back off the heap. The callee env is `GLOBAL` by the inline path's own
-/// guard, and the code pointer does not ride out of the IR, so the callee is resolved
-/// through the IC and then its name. The deopt feedback alone is told the code the site's
-/// link names (`FastLinkSite::linked`).
+/// guard. `code` is what the inline path called: the site's link may name something else by
+/// now, or nothing (KI-434).
 #[cfg(feature = "jit")]
 #[allow(clippy::too_many_arguments)]
 #[cold]
@@ -171,6 +169,7 @@ pub(crate) fn jit_latch_dirty_blocked(
 pub(crate) fn jit_xcall_cold_outcome(
     heap: &mut Heap,
     outcome: i64,
+    code: *const u8,
     argc: usize,
     site: u32,
     head: Symbol,
@@ -181,7 +180,6 @@ pub(crate) fn jit_xcall_cold_outcome(
     unwind: bool,
 ) -> i64 {
     let native_depth = heap.jit_native_depth;
-    let linked = heap.vm_fast_link_code(site);
     match fast_link_cold_outcome(
         heap,
         outcome,
@@ -194,8 +192,7 @@ pub(crate) fn jit_xcall_cold_outcome(
             nslots,
             native_depth,
             callee_env: EnvId::GLOBAL,
-            code: std::ptr::null(),
-            linked,
+            code,
             unwind,
         },
         out,
@@ -217,12 +214,9 @@ pub(crate) struct FastLinkSite {
     nslots: usize,
     native_depth: u32,
     callee_env: EnvId,
-    /// The code that ran, or null when the inline path did not carry it out.
+    /// The code that ran. Never the code the site's link names NOW: a link made again during
+    /// the call names code that did not run, whose arm does not match this frame.
     code: *const u8,
-    /// The code the site's link names now, for the deopt feedback alone: what ran, unless the
-    /// call itself dropped the link (null) or made it again. Never for resolving the callee: a
-    /// link made again names code that did not run, whose arm does not match this frame.
-    linked: *const u8,
     unwind: bool,
 }
 
@@ -262,10 +256,7 @@ fn fast_link_cold_outcome(
             .filter(|(arm, _, _)| jit_frame_shape_matches(arm, call.nslots))
             .map(|(arm, env, _)| (arm, env, true))
             .or_else(|| {
-                (!call.code.is_null())
-                    .then(|| jit_arm_for_code(call.code))
-                    .flatten()
-                    .map(|a| (ArmHandle::new(a), call.callee_env, true))
+                jit_arm_for_code(call.code).map(|a| (ArmHandle::new(a), call.callee_env, true))
             })
             .or_else(|| {
                 let genv = h.read_root_env(h.jit_call_env);
@@ -276,12 +267,7 @@ fn fast_link_cold_outcome(
                 }
             })
     };
-    let ran = if call.code.is_null() {
-        call.linked
-    } else {
-        call.code
-    };
-    match finish_nested(heap, outcome, Value::Nil, &frame, Some(ran), resolve) {
+    match finish_nested(heap, outcome, Value::Nil, &frame, Some(call.code), resolve) {
         Nested::Done(v) => {
             // SAFETY: `out` is the caller's slot, valid for the whole call, written once —
             // after all of the re-entry's allocation, which keeps the un-rooted slot safe.
@@ -644,6 +630,64 @@ mod tests {
             outcome.is_ok(),
             "the cross-check fired on a mirror that was valid when the IR read it — a rebind between \
              the IR's epoch load and the callback is not a desync"
+        );
+    }
+
+    #[test]
+    fn a_preempt_unwinding_through_an_inline_call_names_the_code_that_was_called() {
+        // KI-434: a preempt unwinds through a call the emitted code made, and by then the
+        // site's IC answers for a newer epoch (the same site ran again further in, after a
+        // `def` somewhere). The code pointer alone still names the arm; without it the process
+        // aborted. Sabotage: `code: std::ptr::null()` in `jit_xcall_cold_outcome`.
+        let callee = value::intern("callee");
+        let (mut interp, abs, mirror) = tiered_pair(THE_PAIR, "(caller 20000 0)", callee);
+        let ran = jit_arm_for_code(mirror.code as *const u8).expect("the installed code's arm");
+        interp
+            .eval_str("(def callee (fn (x) (+ x 2)))")
+            .expect("rebind the callee");
+        interp
+            .eval_str("(caller 20000 0)")
+            .expect("the site runs again");
+        let heap = &mut interp.heap;
+        let old_bases = heap.set_ic_bases((abs as u32, heap.ic_bases().1));
+        let argc = mirror.argc as usize;
+        assert!(
+            heap.vm_call_ic_probe(0, callee, mirror.argc, mirror.epoch)
+                .is_none(),
+            "the IC still answers for the old epoch: not the state under test"
+        );
+        // The callee's frame as the emitted code lays it, and the unwind passing through.
+        let stage_base = heap.roots_len();
+        heap.extend_roots_to_nil(stage_base + mirror.nslots as usize);
+        heap.jit_pending_error = Some(LispError::preempt_unwind());
+        let mut out = Value::Nil;
+        let status = jit_xcall_cold_outcome(
+            heap,
+            outcome::ERROR,
+            mirror.code as *const u8,
+            argc,
+            0,
+            callee,
+            mirror.epoch,
+            stage_base,
+            mirror.nslots as usize,
+            &mut out,
+            true,
+        );
+        let unwound = take_unwound();
+        heap.jit_pending_error = None;
+        heap.truncate_roots(stage_base);
+        heap.set_ic_bases(old_bases);
+        assert_eq!(status, 1, "the caller is told of the parked unwind");
+        assert_eq!(unwound.len(), 1, "one activation recorded");
+        let frame = &unwound[0].0;
+        assert!(
+            std::sync::Arc::ptr_eq(&frame.arm, &ran),
+            "the arm recorded is the one whose code was called"
+        );
+        assert_eq!(
+            (frame.base, frame.nslots),
+            (stage_base, mirror.nslots as usize)
         );
     }
 

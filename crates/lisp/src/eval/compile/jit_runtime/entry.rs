@@ -245,9 +245,8 @@ pub(crate) enum Nested {
 /// Finish a nested native call's `outcome` (see the module doc). `ret` is the value outcome 0
 /// wrote; `resolve` names the callee, and is asked at most once, only when an outcome needs
 /// it. `count_deopt`: `Some(code that ran)` when this caller has not given the arm its deopt
-/// feedback yet (the fast link, which carries no arm on its hot path; the code null when the
-/// inline path did not carry it), so a deopt of code the arm no longer runs is told apart
-/// (`deopt_feedback_for`).
+/// feedback yet (the fast link, which carries no arm on its hot path), so a deopt of code the
+/// arm no longer runs is told apart (`deopt_feedback_for`).
 ///
 /// Every re-entry into the evaluator from here runs with the native depth raised (KI-11): the
 /// native frame that made this call is still on the stack, and with the depth rolled back a

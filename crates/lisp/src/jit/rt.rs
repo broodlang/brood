@@ -2093,7 +2093,8 @@ pub unsafe extern "C" fn brood_rt_xcall_latch(
 /// The non-Done outcome funnel for the inline fast-frame path — deopt / preempt /
 /// tail-chain / error, i.e. `jit_run_fast_link`'s cold arms. The inline path has already
 /// restored the caller's ceremony fields, so this reads the caller context back off the
-/// heap. Returns the same 0/1/2 status contract as [`brood_rt_fast_frame`].
+/// heap. `code` is the native code the inline path called. Returns the same 0/1/2 status
+/// contract as [`brood_rt_fast_frame`].
 ///
 /// # Safety
 /// `heap` live; `out` a valid slot for the call's result (written only on status 0).
@@ -2101,6 +2102,7 @@ pub unsafe extern "C" fn brood_rt_xcall_latch(
 pub unsafe extern "C" fn brood_rt_xcall_cold(
     heap: *mut Heap,
     outcome: i64,
+    code: i64,
     out: *mut crate::core::value::Value,
     site_head: i64,
     argc_nslots: i64,
@@ -2127,6 +2129,7 @@ pub unsafe extern "C" fn brood_rt_xcall_cold(
         let r = crate::eval::compile::jit_xcall_cold_outcome(
             &mut *heap,
             outcome,
+            code as *const u8,
             argc,
             site,
             head,

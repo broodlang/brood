@@ -1776,18 +1776,6 @@ impl Heap {
         }
     }
 
-    /// The code ONE call site's [`FastLink`] slot enters (relative `site`, as
-    /// [`Self::vm_fast_link_clear_site`] resolves it), or null when the slot is empty: what the
-    /// inline path, which carries no code pointer out, has just run.
-    #[cfg(feature = "jit")]
-    pub(crate) fn vm_fast_link_code(&self, site: u32) -> *const u8 {
-        let abs = (self.cur_ic_base.get() + site) as usize;
-        self.vm_fast_links
-            .borrow()
-            .get(abs)
-            .map_or(std::ptr::null(), |link| link.code as *const u8)
-    }
-
     /// Clear ONE call site's [`FastLink`] mirror slot (relative `site`, resolved against
     /// the current IC base like every probe). For the suspend-host latch: a latched arm's
     /// `jit_code` goes `BAILED`, but the mirror's hit path — and the raw load emitted into
