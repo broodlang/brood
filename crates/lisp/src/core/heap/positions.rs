@@ -283,7 +283,7 @@ impl Heap {
     /// is applied — used by `%in-ns` (rooting a declared `(defmodule b)`) and the
     /// loader's `%root-module-name` (rooting `(:use b)`/`(:alias b …)`/`require`
     /// targets). An external name (std, another dep, already `foo/…`) is left alone.
-    pub fn root_module_name(&mut self, module: Symbol) -> Symbol {
+    pub fn root_module_name(&self, module: Symbol) -> Symbol {
         let Some(prefix) = self.package_prefix() else {
             return module;
         };
