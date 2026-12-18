@@ -5252,3 +5252,8 @@ it: each calls a local named like a macro.
 2026-11-25: its program is over in 0.06 s, and `magnitude` had not compiled when it ended (cut to ten
 frames or fewer it gives the same trace here). A run that did not get there is given ten times the frames,
 up to 40 000; with the re-tier broken it still fails.
+
+**2026-12-18 — the preempt abort of 2026-11-28, fixed this time (KI-434).** That entry's commit held no
+code. Reproduced now (5 runs of 15) and gone (0 of 80). And a Mac build did not compile since the
+pipeline cache of 2026-12-13, which names wgpu's Vulkan type: the release's dry run said so, the Mac CI
+job being off.

@@ -10,6 +10,10 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 version 3: brood refuses a library built for version 2, and an older brood refuses one built for 3. Build
 it on this release's `brood-gpu-table`; for `b3d`, take its newest commit and run `make -C native`.
 
+**Fixed: an abort in native code** ("a native activation the preempt unwound through could not be named"):
+a program of several busy processes could die whole when one of them was preempted inside recursive
+compiled calls while another defined something (KI-434).
+
 **Changed: Unicode 18**, for grapheme clusters as for normalisation and width. **Updated:** every other
 dependency, among them wasmtime 51.0.2 (three advisories), cranelift and rustls; a TLS client now offers
 a post-quantum key share beside the classical one.
