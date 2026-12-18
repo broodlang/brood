@@ -900,9 +900,11 @@ fn collect_form_sites(
                 self.within = outer_within;
                 return;
             }
-            if super::walk::resolves_to_macro(heap, self.ctx, head) {
+            if !scope.is_lexical_local(head) && super::walk::resolves_to_macro(heap, self.ctx, head)
+            {
                 // Syntax the expander left as written: it may construct a call the walk
-                // cannot see, so the file's closed-caller premise is gone.
+                // cannot see, so the file's closed-caller premise is gone. A local of that
+                // name is a call like any other (KI-433).
                 if crate::diagnostics::debug_flags::derive_debug() {
                     eprintln!(
                         "[derive] OPAQUE: unexpanded macro call ({} …)",

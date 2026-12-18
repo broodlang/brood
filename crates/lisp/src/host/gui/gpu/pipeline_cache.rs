@@ -60,11 +60,17 @@ static CACHES: Mutex<Option<HashMap<usize, Kept>>> = Mutex::new(None);
 /// instance of its own, whose first devices share an id, so a device was handed another's
 /// cache and wgpu panicked on an id it does not hold. An entry's cache holds its device alive,
 /// so no other device can take that address while the entry stands.
+#[cfg(not(target_vendor = "apple"))]
 fn identity(device: &wgpu::Device) -> Option<usize> {
     // SAFETY: only the Vulkan device's address is read; nothing is called on it, and the guard
     // is let go at once.
     let raw = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
     Some(&*raw as *const _ as usize)
+}
+/// (wgpu is built with no Vulkan for Apple's systems, so there is no such type to name)
+#[cfg(target_vendor = "apple")]
+fn identity(_device: &wgpu::Device) -> Option<usize> {
+    None
 }
 
 /// Where the cache file for `info`'s adapter lives, or `None`: switched off, a backend with no

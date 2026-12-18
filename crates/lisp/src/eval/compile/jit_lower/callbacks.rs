@@ -345,14 +345,14 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         "brood_rt_xcall_latch",
         &signature(module, &[pointer, i64, i64, i64, i64, pointer], &[]),
     )?;
-    // brood_rt_xcall_cold(heap, outcome, out, site<<32|head, argc<<32|nslots, epoch,
+    // brood_rt_xcall_cold(heap, outcome, code, out, site<<32|head, argc<<32|nslots, epoch,
     // stage_base, ctx) -> status: the deopt/preempt/tail/error outcomes (everything but 0).
     let xcall_cold = import(
         module,
         "brood_rt_xcall_cold",
         &signature(
             module,
-            &[pointer, i64, pointer, i64, i64, i64, i64, pointer],
+            &[pointer, i64, i64, pointer, i64, i64, i64, i64, pointer],
             &[i64],
         ),
     )?;

@@ -4,7 +4,24 @@ All notable changes to the Brood toolchain (`brood`, `nest`, `brood-lsp`) are
 recorded here. Versions follow [semver](https://semver.org); the full
 engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
-## Unreleased
+## v0.60.0 — b3d draws its own 3D scenes, the package manager split, Unicode 18
+
+**Changed: a package's GPU library must be rebuilt.** wgpu is 31, and the table a kernel draws through is
+version 3: brood refuses a library built for version 2, and an older brood refuses one built for 3. Build
+it on this release's `brood-gpu-table`; for `b3d`, take its newest commit and run `make -C native`.
+
+**Fixed: an abort in native code** ("a native activation the preempt unwound through could not be named"):
+a program of several busy processes could die whole when one of them was preempted inside recursive
+compiled calls while another defined something (KI-434).
+
+**Changed: Unicode 18**, for grapheme clusters as for normalisation and width. **Updated:** every other
+dependency, among them wasmtime 51.0.2 (three advisories), cranelift and rustls; a TLS client now offers
+a post-quantum key share beside the classical one.
+
+**Fixed: `nest check`.** A guard on an optional field is no longer called dead because the file's own
+callers always pass it (KI-430); a function read before its argument's type was known no longer stays
+"never returns" (KI-432); a call of a local named like a macro no longer makes the checker give up on the
+file (KI-433). A `defn` with a docstring and no parameter list is an error, not a hang (KI-431).
 
 **Removed: the 3D renderer** (ADR-992). The `b3d` package draws its own scenes now, through `[:kernel …]`. Gone: the
 `[:scene …]` op, `gui/mesh` and the rest of its family, `gui/posed`, `gui/path-trace`, `gui/probe-*`, the
@@ -69,14 +86,6 @@ remote observer and the program it watches must run the same build: their replie
 `./configure --without-jit` and `--without-stdimage` now reach `nest` and `brood-lsp`, not only
 `brood`.
 
-**Added: `gui/scene-gpu-misses`.** The frames of 3D scenes the GPU's timer has seen, and why
-those missing from `gui/scene-gpu-times`' log are missing: `{:frames :timed :no-slot :failed
-:unstamped}` (no read-back buffer free, a read-back that failed to map, no colour pass timed). A
-run that reads back few frames can now say why; womanblend's runs read 6 to 10 of 100 on one
-morning and 100 of 100 later on the same build, and nothing said which it was. The count showed
-it at once: the timer had seen no frame at all, because a new build's first scene frame compiles
-its shaders and pipelines (81 s with the driver's cache cold) while the program's loop ticks on.
-
 **Added: `file/stat` gives `:ino`, `:dev` and `:mtime-ns`.** The inode and device numbers say
 which file a path names (the same pair before and after a write: it was written into; a new one:
 it was replaced by a rename), and `:mtime-ns` is the last-modified time in epoch nanoseconds, as
@@ -124,42 +133,6 @@ into a G-buffer on every core, off the scheduler (`sdf/bake`). The arithmetic is
 for bit, so a native bake is byte for byte the Brood one and does not depend on the thread count;
 b2d's `gbuffer` uses it when the model lowers and marches in Brood otherwise.
 
-**Added: point and spot lights and shadow maps in a 3D scene (ADR-788).** A `[:scene …]` spec's
-`:lights` now take three kinds, told apart by their keys: directional `{:direction :color}` as
-before, point `{:position :color :range}` and spot `{:position :direction :color :range :cone
-[inner outer]}`, a point or spot light's `:color` being the light 1 m away, falling off with the
-inverse square of the distance and windowed to nothing at `:range`. Up to 8 lights; `:shadow
-true` (or `{:resolution :bias :normal-bias :extent :center :near}`) on up to 4 of them renders
-shadow maps every frame — a perspective map for a spot, an orthographic one fitted to the scene
-(or to `:extent` about `:center`) for a directional light, a cube for a point light — from the
-skinned, morphed meshes, filtered 3×3 with a slope-scaled and normal-offset receiver bias.
-`:cutout` and `:blend` surfaces cast where their alpha reaches `:cutoff`; a material's
-`:cast-shadow false` casts nothing. Both window painters draw them alike. **Breaking:** a
-malformed light (an unknown key, a wrong shape, a `:range` on a directional light) or more than
-8 lights is now an error raised by `gui/draw`, where it used to be ignored.
-
-**Added: soft shadows, a spherical-harmonic ambient, Fresnel and dual-lobe skin in a 3D scene
-(ADR-793).** A light's `:shadow` takes `:softness` (penumbra radius in metres at the receiver, a 32-tap disc
-turned per pixel), and a light's size — `:size` (metres) on a point or spot light, `:angle`
-(radians) on a directional one — makes the penumbra grow with the distance from caster to
-receiver (percentage-closer soft shadows), crisp at contact, up to `:softness` (32 by default). A
-scene's `:ambient-sh`, nine `[r g b]` L2 spherical-harmonic coefficients of the room's light,
-replaces `:sky`/`:ground`. A material's specular gets Schlick's Fresnel with F0 = `:specular` ×
-0.08 (default 0.5, 4 %; skin 0.35, 2.8 %), `:lobes [rough-a rough-b mix]` (a `:skin` surface has
-`[0.75 1.3 0.85]` by default), and an `:occlusion` texture darkening its ambient. **Breaking
-(look):** the specular was π too dim against the diffuse and is no longer; with Fresnel and skin's
-two lobes every scene's highlights change, so re-tune `:specular`. A malformed `:ambient-sh`,
-`:lobes`, `:softness`, `:size` or `:angle` is an error raised by `gui/draw`.
-
-**Changed: skin scatters light by its curvature (ADR-794).** A `:skin` surface's diffuse is
-pre-integrated subsurface scattering: a soft band at the terminator, red reaching furthest, as
-wide as the surface is sharply curved (a nostril, a finger) and absent where it is flat (a
-thigh), where it is exactly Lambert. The curvature is found from the mesh when it is uploaded;
-no texture to author. **Breaking:** a material's `:scatter` is now a number, how far light
-travels under the skin (default 1: human skin on a mesh in metres; 0: none), and a `[r g b]` is
-an error raised by `gui/draw`; `:wrap` is gone and ignored. Skin no longer turns red-brown at
-grazing angles.
-
 **Added: a headless window the GPU draws, `BROOD_GUI_HEADLESS=gpu` (ADR-798).** A program that
 opens a window gets none, as under `=paint`, but its frames are drawn by the GPU painter (the
 pipelines and passes a window's frames go through) into a texture of the window's size on the
@@ -168,46 +141,6 @@ that frame back and `BROOD_GUI_DUMP` writes every painted one, as from a window.
 named once on stderr; with no hardware GPU (or without `gui-gpu`) `gui/open` fails rather than
 hand back the CPU painter's picture (`BROOD_GUI_GPU=1` accepts a software adapter, as a window
 does). Nothing is presented, so nothing waits for a vertical blank, and no input arrives.
-
-**Added: a detail tile for materials (ADR-797).** A material's `:detail` is a small texture of
-fine relief (pores, a weave, a grain) read `:detail-scale` times across the UV square, for what
-a map baked over a whole body is too coarse to hold: red and green a tangent-space normal's x
-and y (the byte 128 is no tilt), blue the cavity (1 open, 0 in a pore), alpha opaque, linear.
-Its normal is laid over the `:normal` map's (or the bare surface) as a second height field,
-its slope times `:detail-strength`; its cavity damps the specular and the rim by
-`:detail-cavity`, never the diffuse. Uploaded `{:filter :smooth}` it fades into its average with
-distance. Any surface but `:hair` and `:strands`; a malformed key is an error raised by
-`gui/draw`. A material without `:detail` draws exactly as before.
-
-**Added: glossy surfaces reflect their surroundings and the shapes of lights (ADR-795).** Every
-surface but `:hair` and `:strands` now reflects the ambient light along the reflection of the
-view (the `:ambient-sh` blurred by roughness, or the sky and ground), scaled by a closed-form
-environment fit: about F0 head on, a bright edge at a grazing angle. A light may carry a
-`:shape` — `:disc` or `:sphere` as wide as its `:size` (a directional light's `:angle`), or on
-a spot `:rect` with `:extent [w h]` and `:up` — which glossy surfaces show in place of its
-Blinn-Phong highlight, at the radiance that brings the light its `:color`: an eye's catchlight
-is the softbox's rectangle. A scene's `:emitters` are shapes seen only in reflections (a window,
-a bounce card). A material's `:coat [strength roughness]` is a clear wet layer over it. Eight
-shapes a scene; malformed ones are errors raised by `gui/draw`. Reflections are occluded with
-the ambient and where a normal map turns them under the surface. **Breaking (look and spec):**
-every non-hair surface gains the ambient reflection; `:rim` is gone (ignored: remove it), the
-grazing reflection is the rim now; a `:roughness` under about 0.149 is no longer the same as
-0.149 (the exponent's ceiling of 4096 is lifted, held to what a pixel resolves on a curved
-surface).
-
-**Added: an eye surface (ADR-796).** `:surface :eye` draws an eyeball's mesh by optics. Its
-material's `:eye {:eyes [{:centre [x y z] :axis [x y z] :iris-uv [u v]} …] :iris-uv-radius r}`
-says where its one or two eyes are in the mesh at rest and where each iris is in the texture;
-the vertices carry the frame through their own skinning, so an eye a bone turns needs nothing
-set each frame. Under the cornea the sight line is bent (`:ior`, 1.376) and followed to the
-iris's plane, where the texture is read: the iris is seen larger and, from the side, deep under
-the cornea instead of flat on a ball. The pupil is drawn there (`:pupil`, its share of the
-iris), and the highlights — the material's and its `:coat`'s — are the cornea's sphere's. The
-iris is lit as a shallow bowl (`:concavity`, 0.35) by light bent toward the eye's axis on its
-way in: a lamp at the side still lights it, and the side away from the lamp is the brighter. The
-white is drawn as a `:cutout` is. `:radius`, `:iris-radius`, `:cornea-radius`, `:iris-depth`
-and `:up` shape it (a grown person's by default). A malformed `:eye`, or an `:eye` surface
-without one, is an error raised by `gui/draw`. Every other surface draws as before.
 
 ## v0.59.0 — shadow like other languages, named fn, smooth textures, 3D meshes
 
