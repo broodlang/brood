@@ -5215,3 +5215,14 @@ own module was never reported: bedit had 69 such imports, brood's tests 4. The `
 module of a qualified name that expansion leaves short (a `sig` for another module's function) are
 rooted first. bedit's became `(:load …)`, which loads as before and imports nothing; brood's went.
 Guard: `crates/nest/tests/check_unused_project_import.rs`, red with either rooting undone.
+
+**2026-12-18 — a guard on an optional field is not dead because this file always passes it (KI-430).**
+The never-true and always-true lints judged a field read off a caller-derived parameter by what the
+file's own callers pass; four false findings in b2d. They now also ask with those parameters unknown.
+And `check_matches_fresh` has a tree-walker budget: its first weekly Full run timed out two cases at
+120 s that were working, not hung.
+
+**2026-12-18 — two more from b2d (KI-431, KI-432).** A function read before its argument's type was
+known kept `never` as its result, so a correct program's `mapv` was "empty". And a `defn` with a
+docstring and no parameter list hung the evaluator: the two halves of the `fn` lowering disagreed
+about where a docstring may stand.

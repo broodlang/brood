@@ -1085,7 +1085,8 @@ pub(super) struct Ctx {
     /// Such a binding is for checking the body's uses, not for judging its guards: a
     /// defensive `(nil? x)` the in-file callers never exercise is not "never true" in the
     /// sense the impossible-predicate lint reports — the author wrote it for the callers
-    /// that are not here yet. Dropped by `bind` (a shadow), like every binding fact.
+    /// that are not here yet. A name bound to a field or element of one is marked with it
+    /// (KI-430). Dropped by `bind` (a shadow), like every binding fact.
     derived_locals: Arc<FastSet<Symbol>>,
     /// The function whose body this scope is in, when its parameters are unknown, with
     /// each parameter's body DEMAND — the induction hypothesis a self-call's arguments are
@@ -2008,8 +2009,20 @@ impl Ctx {
     /// predicate lint leaves the body's guards alone (see `derived_locals`).
     pub(super) fn bind_derived(self, sym: Symbol, ty: Option<Ty>) -> Ctx {
         let mut c = self.bind(sym, ty);
-        Arc::make_mut(&mut c.derived_locals).insert(sym);
+        c.mark_derived(sym);
         c
+    }
+    /// Mark the bound `sym` as holding what a caller-derived local holds: a field or element
+    /// read off one, by a `let` or by a callback handed its elements.
+    pub(super) fn mark_derived(&mut self, sym: Symbol) {
+        Arc::make_mut(&mut self.derived_locals).insert(sym);
+    }
+    /// This scope with nothing known of its caller-derived locals: what is true in it is true
+    /// for a caller in another file too.
+    pub(super) fn without_derived_types(&self) -> Ctx {
+        self.derived_locals
+            .iter()
+            .fold(self.clone(), |scope, &sym| scope.bind(sym, None))
     }
     /// Enter the body of `name`, whose `params` are unknown but demanded (see the
     /// `self_demands` field).
@@ -2040,6 +2053,10 @@ impl Ctx {
     /// Was `sym` bound to a caller-derived type (and not rebound since)?
     pub(super) fn is_derived_local(&self, sym: Symbol) -> bool {
         self.derived_locals.contains(&sym)
+    }
+    /// Is any local in scope bound to a caller-derived type?
+    pub(super) fn has_derived_locals(&self) -> bool {
+        !self.derived_locals.is_empty()
     }
     /// The `(fn …)` form of a same-file function recorded by same-file inference, for call-site
     /// specialization.

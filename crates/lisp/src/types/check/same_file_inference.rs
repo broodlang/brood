@@ -547,15 +547,18 @@ pub(super) fn derive_caller_params(
             ctx.add_inferred_fn_sig(name, floor);
         }
     }
-    // A live function whose return never typed and is still at the ⊥ floor.
-    let at_floor = |ctx: &Ctx, typed: &HashSet<Symbol>, name: Symbol, sig: &Sig| {
-        !typed.contains(&name)
-            && ctx.inferred_fn_sig(name).is_some_and(|s| s.ret.is_never())
-            && !sig.ret.is_never()
+    // A live function whose return its last reading could not type: what it holds is the ⊥
+    // floor, or what an earlier round read under arguments that have risen since.
+    let untyped = |ctx: &Ctx, typed: &HashSet<Symbol>, name: Symbol, sig: &Sig| {
+        live.contains_key(&name)
+            && !typed.contains(&name)
+            && ctx.inferred_fn_sig(name).is_some_and(|s| s.ret != sig.ret)
     };
     let mut previous: HashMap<Symbol, Vec<Option<Ty>>> = HashMap::new();
-    // Which returns a round has TYPED — as opposed to typed as `never`, which is a real
-    // answer (every call raises) and must not be mistaken for a floor that never typed.
+    // Which returns their LAST reading typed — as opposed to typed as `never`, which is a real
+    // answer (every call raises) and must not be mistaken for a floor that never typed. A
+    // return typed in one round and not in a later one leaves the set (KI-432): read as
+    // `never` while a callee's result was still ⊥, it stayed `never` for good.
     let mut typed: HashSet<Symbol> = HashSet::new();
     let mut converged = false;
     // Whether anything the derivation reads moved since it last ran. When nothing did,
@@ -632,10 +635,11 @@ pub(super) fn derive_caller_params(
             if ctx.derived_params(name).is_none() {
                 continue;
             }
-            // A return this round cannot type stays where it is (⊥, or the last round's):
-            // the demand-based return would put a value ABOVE the least fixpoint into a
-            // monotone ascent, and nothing could bring it back down.
+            // A return this round cannot type stays where it is (⊥, or the last round's) until
+            // the rest is still: the demand-based return would put a value ABOVE the least
+            // fixpoint into a monotone ascent, and nothing could bring it back down.
             let Some(ret) = sigs::infer_return_from_form(heap, rhs, Some(name), ctx) else {
+                typed.remove(&name);
                 continue;
             };
             typed.insert(name);
@@ -672,14 +676,14 @@ pub(super) fn derive_caller_params(
             }
         }
         if derived == previous && !returns_moved {
-            // A live function whose return never typed is still at the floor, and the
-            // others have been reading it as ⊥. Lift it to its demand-based answer (sound,
-            // above ⊥, so the ascent stays monotone) and go again; only a round with
-            // nothing left to lift is the fixpoint.
+            // A live function whose return is untyped is still at the floor, or at what an
+            // earlier round read, and the others have been reading that. Lift it to its
+            // demand-based answer (sound, and above both, so the ascent stays monotone) and
+            // go again; only a round with nothing left to lift is the fixpoint.
             let mut lifted = false;
             for (&name, sig) in &original {
                 if let Some(sig) = sig
-                    && at_floor(ctx, &typed, name, sig)
+                    && untyped(ctx, &typed, name, sig)
                 {
                     ctx.add_inferred_fn_sig(name, sig.clone());
                     lifted = true;
@@ -724,11 +728,11 @@ pub(super) fn derive_caller_params(
         ));
         return;
     }
-    // A candidate that was not derived, or whose return never typed (still at the floor):
+    // A candidate that was not derived, or whose return is untyped:
     // give it its demand-based answer back.
     for (&name, sig) in &original {
         if let Some(sig) = sig
-            && (ctx.derived_params(name).is_none() || at_floor(ctx, &typed, name, sig))
+            && (ctx.derived_params(name).is_none() || untyped(ctx, &typed, name, sig))
         {
             ctx.add_inferred_fn_sig(name, sig.clone());
         }
