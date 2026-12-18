@@ -1,6 +1,6 @@
 # Brood language specification
 
-**Tracks:** Brood 0.59.0 · **Status:** draft, tracking the implementation.
+**Tracks:** Brood 0.60.0 · **Status:** draft, tracking the implementation.
 
 This is the normative description of Brood as currently implemented. Where it
 and the code disagree, that is a bug in one of them — please file/fix. The
