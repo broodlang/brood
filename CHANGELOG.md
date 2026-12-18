@@ -6,6 +6,19 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Changed: a package's GPU library must be rebuilt.** wgpu is 31, and the table a kernel draws through is
+version 3: brood refuses a library built for version 2, and an older brood refuses one built for 3. Build
+it on this release's `brood-gpu-table`; for `b3d`, take its newest commit and run `make -C native`.
+
+**Changed: Unicode 18**, for grapheme clusters as for normalisation and width. **Updated:** every other
+dependency, among them wasmtime 51.0.2 (three advisories), cranelift and rustls; a TLS client now offers
+a post-quantum key share beside the classical one.
+
+**Fixed: `nest check`.** A guard on an optional field is no longer called dead because the file's own
+callers always pass it (KI-430); a function read before its argument's type was known no longer stays
+"never returns" (KI-432); a call of a local named like a macro no longer makes the checker give up on the
+file (KI-433). A `defn` with a docstring and no parameter list is an error, not a hang (KI-431).
+
 **Removed: the 3D renderer** (ADR-992). The `b3d` package draws its own scenes now, through `[:kernel …]`. Gone: the
 `[:scene …]` op, `gui/mesh` and the rest of its family, `gui/posed`, `gui/path-trace`, `gui/probe-*`, the
 `gui/scene-*` functions and `editor/frontend/display-mesh`. `gui/scene-refusal` is `gui/kernel-refusal`, and a texture's
