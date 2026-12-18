@@ -4,6 +4,15 @@ All notable changes to the Brood toolchain (`brood`, `nest`, `brood-lsp`) are
 recorded here. Versions follow [semver](https://semver.org); the full
 engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
+## Unreleased
+
+**Fixed: `nest check` on a multi-clause function.** A macro call the expander had left as written inside
+`(defn f ((a) …) ((a b) …))` no longer made the checker decline the file, as it does anywhere else (0.60.0
+alone; KI-433's fix read the first clause as a parameter list).
+
+**Changed: `nest eval` runs the tests it is given only with `--test`.** Without it they have no scratch
+home and would run against your real config, so they are refused (exit 2) with the flag named.
+
 ## v0.60.0 — b3d draws its own 3D scenes, the package manager split, Unicode 18
 
 **Changed: a package's GPU library must be rebuilt.** wgpu is 31, and the table a kernel draws through is
