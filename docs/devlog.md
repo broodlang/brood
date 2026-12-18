@@ -5208,3 +5208,10 @@ one, so it never reports a project's own module.
 **2026-12-17 — a new name reloads the modules it can reach (ADR-996).** Adding a function to a module
 reloaded every module naming it; now those that spell the name, or ran a macro that does. One added to
 bedit's `model`: 258 modules → 166, 4.5 → 3.2 s.
+
+**2026-12-18 — the unused-import lint sees a project's own modules.** It looked a `:use`'s short name
+(`model`) up in an import table keyed by the rooted one (`bedit/model`, ADR-070), so a project's
+own module was never reported: bedit had 69 such imports, brood's tests 4. The `:use` and the
+module of a qualified name that expansion leaves short (a `sig` for another module's function) are
+rooted first. bedit's became `(:load …)`, which loads as before and imports nothing; brood's went.
+Guard: `crates/nest/tests/check_unused_project_import.rs`, red with either rooting undone.

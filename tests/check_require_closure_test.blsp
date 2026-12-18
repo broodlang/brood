@@ -4,7 +4,7 @@
 ;;; copied at every step); this pins the answer the walk must keep giving — a chain, a
 ;;; diamond reached twice, a cycle that must terminate, and a file outside any module.
 
-(defmodule check-require-closure-test (:use test) (:use suite-helpers))
+(defmodule check-require-closure-test (:use test))
 
 (purge-stale-temp "chkclo-")
 (def- *dir* (temp-dir "chkclo-"))

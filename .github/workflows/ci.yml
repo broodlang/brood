@@ -36,7 +36,7 @@ env:
   # `gh api repos/broodlang/bedit/commits/main -q .sha`), paste it here, and run
   # `make smoke-bedit` against that checkout first — bump it whenever bedit adopts a
   # brood change (a rename wave, a new std name) that its previous commit predates.
-  BEDIT_REF: 0493c0a3f01b086273384717ccc81fcce6860583
+  BEDIT_REF: c5ddca0042d0863db2478363dbe1aa137092838b
   # The b3d commit the `downstream-b3d` job checks out, pinned for the same reason. b3d is
   # PRIVATE: the job reads it with the `B3D_TOKEN` secret (a fine-grained token with read
   # access to broodlang/b3d's contents) and skips with a notice where the secret is absent.

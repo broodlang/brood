@@ -91,19 +91,20 @@ fn an_export_edit_moves_the_verdicts_that_name_it_and_no_other() {
         "(defmodule idle\n  (:use second-lib))\n\n(defn rest-of-it () 1)\n",
     );
     let waiting = "src/waiting.blsp:4:21: warning: unbound symbol: later";
-    step("from nothing", &[waiting], None);
+    let idle = "src/idle.blsp: warning: unused :use import: second-lib";
+    step("from nothing", &[waiting, idle], None);
 
     write(
         "src/first-lib.blsp",
         &format!("{first}(defn nobody-says-this (value) value)\n"),
     );
-    step("an export no importer names", &[waiting], Some(1));
+    step("an export no importer names", &[waiting, idle], Some(1));
 
     write(
         "src/first-lib.blsp",
         &format!("{first}(defn later (value) (+ value 3))\n"),
     );
-    step("the export a file was waiting for", &[], None);
+    step("the export a file was waiting for", &[idle], None);
 
     write(
         "src/first-lib.blsp",

@@ -11,7 +11,7 @@
 ;;; functions a run were lost so (womanblend, 2026-12-13). Now such a deopt is not counted,
 ;;; and the peer drops its own stale links (`deopt_feedback_for`).
 
-(defmodule jit-peer-stale-deopt-test (:use test) (:use suite-helpers))
+(defmodule jit-peer-stale-deopt-test (:use test))
 
 (defn- psd-dot (a b) (+ (* (nth a 0) (nth b 0)) (* (nth a 1) (nth b 1))))
 
