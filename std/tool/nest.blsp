@@ -243,7 +243,7 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
    "repl" {:about "Start a REPL. Inside a project every source file is pre-loaded and the prompt starts in the project's main namespace, so its functions are callable bare; outside one, the plain language REPL (`brood` would do the same). Ctrl-D exits."
            :flags {}
            :run (fn (options) (run-repl options))}
-   "eval" {:about "Evaluate EXPRESSION once, with the project loaded as `nest repl` loads it, and print the value: a question about the project answered without a probe file. `--in MODULE` evaluates inside that module, its private names visible as they are to its own code (what a test's `:use-internals` gives). `--test` runs it as a test sees the world: a test run's mark (`test/running?`) and its scratch home, so nothing it does reaches your real config. `-` reads the expression from stdin, so a heredoc needs no shell quoting. Every form is evaluated and the last one's value printed, re-readable (`pr-str`); what the code prints comes first. An error is reported as `nest run` reports one, exit 1."
+   "eval" {:about "Evaluate EXPRESSION once, with the project loaded as `nest repl` loads it, and print the value: a question about the project answered without a probe file. `--in MODULE` evaluates inside that module, its private names visible as they are to its own code (what a test's `:use-internals` gives). `--test` runs it as a test sees the world: a test run's mark (`test/running?`) and its scratch home, so nothing it does reaches your real config. `-` reads the expression from stdin, so a heredoc needs no shell quoting. Every form is evaluated and the last one's value printed, re-readable (`pr-str`); what the code prints comes first. Tests among the forms (`describe`, `test`) are run and reported as `nest test` does, exit 1 when one fails: a throwaway test without a file. An error is reported as `nest run` reports one, exit 1."
            :flags {"--in" "MODULE"
                    "--test" :bool}
            :positional ["expression" nil]
@@ -1338,8 +1338,15 @@ or all of stdin when the one word is `-`.
           (let (name (symbol module))
             (require-one name)
             (%in-ns name)))
-        (io/puts (pr-str (reflect/eval-string source)))
-        0))))
+        (require-one 'test)
+        (test/reset-units)
+        (let (value (reflect/eval-string source))
+          (if (empty? test/*units*)
+            (do
+              (io/puts (pr-str value))
+              0)
+            ;; tests given as the source: run them, or they would register and say nothing
+            (run-suite (fn () (test/run-tests)))))))))
 
 ;; `nest observe` / `nest attach` — the full-screen frontends -------------------------
 

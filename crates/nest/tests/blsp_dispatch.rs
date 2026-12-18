@@ -763,6 +763,16 @@ fn eval_answers_one_expression_in_the_project_a_module_or_a_test_run() {
     let (code, _, err) = nest_in(&proj, &["eval"]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("nothing to evaluate"), "{err}");
+    // Tests given as the source are run: reported, and exit 1 when one fails.
+    let tests = |expected: &str| {
+        format!("(defmodule trying (:use test))\n(test \"sum\" (assert= (+ 1 1) {expected}))\n")
+    };
+    let (code, out, err) = nest_eval_stdin(&proj, &tests("2"));
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("1 passed, 0 failed"), "{out}\n{err}");
+    let (code, out, err) = nest_eval_stdin(&proj, &tests("3"));
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(out.contains("test failed: sum"), "{out}\n{err}");
     // Outside a project it is plain Brood.
     let (code, out, err) = nest_in(&scratch("eval-plain"), &["eval", "(+ 1 1)"]);
     assert_eq!((code, out.as_str()), (0, "2\n"), "{err}");

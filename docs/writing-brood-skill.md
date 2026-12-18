@@ -177,6 +177,8 @@ EOF
   ask a question.** Other sessions and tools read the tree while you work. A file that appears
   and vanishes breaks their `nest check` and `nest test` runs, and it can be committed by
   accident. `nest eval` leaves nothing behind.
+- **A throwaway test goes the same way**: `(defmodule trying (:use test) …)` and its `test` or
+  `describe` forms on stdin to `nest eval --test -` are run and reported as `nest test` does.
 
 ## The MCP server is your coding loop
 
