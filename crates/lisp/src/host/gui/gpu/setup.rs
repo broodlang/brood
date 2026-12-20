@@ -48,7 +48,11 @@ pub(super) fn pick_present_mode(
 }
 
 impl GpuWindow {
-    pub fn new(window: Rc<Window>, vsync: Option<bool>) -> Result<GpuWindow, String> {
+    pub fn new(
+        window: Rc<Window>,
+        vsync: Option<bool>,
+        frames_in_flight: u32,
+    ) -> Result<GpuWindow, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let raw_display_handle = window
             .display_handle()
@@ -112,8 +116,9 @@ impl GpuWindow {
             // One frame in flight: the CPU never runs more than a frame ahead of the
             // display, so a keystroke's frame is the next one shown, not the one after.
             // An editor's frames are cheap; the throughput a deeper queue buys a game is
-            // latency here (ADR-440).
-            desired_maximum_frame_latency: 1,
+            // latency here (ADR-440). A game whose frame fills most of a refresh asks for
+            // two (`:frames-in-flight 2`, ADR-1000).
+            desired_maximum_frame_latency: frames_in_flight,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: linear_format.into_iter().collect(),
         };

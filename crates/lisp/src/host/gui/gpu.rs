@@ -304,6 +304,13 @@ impl Drop for GpuWindow {
 /// Written as a **positive** test on purpose: a frame is ordinary Brood data, so a
 /// coordinate can be NaN, and every comparison against NaN is false. Phrased this way
 /// that culls the quad; phrased as a negation it would buffer it.
+/// Whether a window with `frames_in_flight` holds its next paint to the compositor's frame
+/// callback (ADR-726). The callback answers a frame the card has finished, so a window that
+/// records one frame while the card draws another cannot wait for it (ADR-1000).
+fn paced_by_compositor(frames_in_flight: u32) -> bool {
+    frames_in_flight == 1
+}
+
 fn quad_visible(x: f32, y: f32, w: f32, h: f32, fw: f32, fh: f32) -> bool {
     w > 0.0 && h > 0.0 && x + w > 0.0 && y + h > 0.0 && x < fw && y < fh
 }
@@ -832,7 +839,12 @@ impl GpuWindow {
             // out — a frame callback asked for a paint that presents nothing would never
             // come, and winit would hold every later redraw for it.
             // (an offscreen target presents nothing, and has no surface texture to)
-            if let Target::Window { window, .. } = &self.target {
+            // With two frames in flight the window is not held to it: the callback comes only
+            // once the card has finished the frame and a refresh has passed, so the next frame
+            // could never be recorded while this one is drawn. The swapchain paces it (ADR-1000).
+            if let Target::Window { window, .. } = &self.target
+                && paced_by_compositor(self.config.desired_maximum_frame_latency)
+            {
                 window.pre_present_notify();
             }
             self.queue.present(surface_texture);

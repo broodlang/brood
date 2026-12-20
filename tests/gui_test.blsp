@@ -159,7 +159,16 @@
                 (gui/open nil nil nil {:input :cells :vsync true})
                 ""
                 (catch e (error-message e))))
-      (is (not (includes? msg "expected"))))))
+      (is (not (includes? msg "expected")))))
+  (test ":frames-in-flight is 1 or 2, and anything else is refused before a window exists"
+    (let (said (fn (frames)
+                 (try
+                   (gui/open nil nil nil {:frames-in-flight frames})
+                   ""
+                   (catch e (error-message e)))))
+      (when (includes? (system/features) :gui)
+        (is (includes? (said 3) ":frames-in-flight is 1 or 2"))
+        (is (includes? (said :two) ":frames-in-flight is 1 or 2"))))))
 
 (describe "gui/alloc-texture and gui/alloc-sound — one registry, however many processes allocate first"
   ;; The registries used to be created on first use by `(when (nil? *textures*) (def …))`:

@@ -87,6 +87,7 @@ const ADR_FILES: &[&str] = &[
     "docs/decisions/adr-700-799.md",
     "docs/decisions/adr-800-899.md",
     "docs/decisions/adr-900-999.md",
+    "docs/decisions/adr-1000-1099.md",
     "docs/archive/decisions-superseded.md",
 ];
 

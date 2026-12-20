@@ -123,7 +123,11 @@ pub(super) fn build_window(
     // the CPU painter rather than failing to open.
     #[cfg(feature = "gui-gpu")]
     let backend = if gpu_enabled() {
-        match crate::host::gui::gpu::GpuWindow::new(window.clone(), spec.vsync) {
+        match crate::host::gui::gpu::GpuWindow::new(
+            window.clone(),
+            spec.vsync,
+            spec.frames_in_flight,
+        ) {
             Ok(gpu) => {
                 for (what, reason) in gpu.degradations(spec.vsync) {
                     report_degraded(what, &reason, Some(subscriber));

@@ -189,6 +189,18 @@ fn window_spec(args: &[Value], heap: &Heap) -> Result<crate::host::gui::WindowSp
     let present_events = opts
         .and_then(|id| heap.map_get(id, value::kw("present-events")))
         .is_some_and(crate::eval::truthy);
+    //   :frames-in-flight 2 — a frame may be recorded while the card still draws the one
+    //     before it; 1 (the default) keeps the next frame the newest (ADR-1000).
+    let frames_in_flight = match opts.and_then(|id| heap.map_get(id, value::kw("frames-in-flight")))
+    {
+        None | Some(Value::Nil) | Some(Value::Int(1)) => 1,
+        Some(Value::Int(2)) => 2,
+        Some(_) => {
+            return Err(LispError::runtime(
+                "%gui-open: :frames-in-flight is 1 or 2".to_string(),
+            ));
+        }
+    };
     Ok(crate::host::gui::WindowSpec {
         title,
         size,
@@ -201,6 +213,7 @@ fn window_spec(args: &[Value], heap: &Heap) -> Result<crate::host::gui::WindowSp
         wheel,
         option_meta,
         present_events,
+        frames_in_flight,
     })
 }
 

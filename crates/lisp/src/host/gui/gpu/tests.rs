@@ -409,6 +409,13 @@ fn the_default_is_mailbox_no_vsync_may_tear_and_vsync_is_fifo() {
     assert_eq!(pick_present_mode(&all, Some(true)), Fifo);
 }
 
+#[test]
+fn one_frame_in_flight_waits_for_the_compositor_and_two_do_not() {
+    assert_eq!(crate::host::gui::WindowSpec::default().frames_in_flight, 1);
+    assert!(paced_by_compositor(1));
+    assert!(!paced_by_compositor(2));
+}
+
 // --- a pixel-space quad's radius and outline (ADR-832) ---------------------------------------
 
 /// The solid shader's `solid_coverage` (shaders.rs) for one pixel, mirrored: `local` the pixel

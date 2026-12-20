@@ -253,6 +253,11 @@ pub struct WindowSpec {
     /// Only the GPU render target honours it: the CPU path presents synchronously
     /// whatever this says (ADR-440).
     pub vsync: Option<bool>,
+    /// How many frames may be under way at once (the `{:frames-in-flight …}` open option):
+    /// 1, the default, waits for the card and the compositor before the next frame is
+    /// recorded, so a keystroke's frame is the next one shown; 2 records the next while the
+    /// card draws, for a game whose frame fills most of a refresh. GPU target only (ADR-1000).
+    pub frames_in_flight: u32,
     /// Who repeats a held key (the `{:key-repeat …}` open option, ADR-441).
     pub key_repeat: KeyRepeat,
     /// True to let an input method compose text in this window (the `{:ime …}` open
@@ -348,6 +353,7 @@ impl Default for WindowSpec {
             wheel: WheelMode::Lines,
             option_meta: OptionMeta::Left,
             present_events: false,
+            frames_in_flight: 1,
         }
     }
 }

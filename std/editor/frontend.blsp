@@ -353,7 +353,8 @@ runtime built with `--features gui` (`./configure --with-gui && make install`), 
 
 `opts` is passed through to `gui/open`, so a frontend can ask for a window that
 suits it: `:title` names it, `:width`/`:height` size it (logical pixels), `:input :pixels`
-and `:vsync true` are the game options (ADR-374), `:present-events true` has the window send
+and `:vsync true` are the game options (ADR-374), `:frames-in-flight 2` lets a frame be recorded
+while the card draws the one before (ADR-1000), `:present-events true` has the window send
 `[:presented t-ns]` after each frame it presents, the clock a game paces itself by (ADR-775;
 the map's `:refresh-hz` answers the monitor's rate, or nil), `:key-repeat :os` hands a held key's repeat
 to the OS (the user's delay and rate; at most one undelivered, taken back at the
