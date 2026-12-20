@@ -5262,3 +5262,8 @@ job being off.
 multi-clause fn's macro calls through, since the walk read the first clause as a parameter list (it had
 always done so, harmlessly until the local test). And `nest eval` ran the tests in its source without
 `--test`, so without a scratch home: refused now.
+
+**2026-12-20 — `math/wrap`.** `math/mod` takes integers on purpose (its result is an int, and KI-206 made it
+say so), so each game wrote the float one itself: b2d's `wrap-around`, b3d's `wrap-angle`, wroom's by hand.
+One function beside `mod` instead of a wider `mod`, which would lose its `int` result type. A value a
+rounding below 0 answers 0, not the span, which b2d's gets wrong.

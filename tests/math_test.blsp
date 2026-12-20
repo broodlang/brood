@@ -185,6 +185,23 @@
     (is (odd? -3))
     (refute (odd? 4))))
 
+(describe "wrap"
+  (test "a value inside the span is itself" (assert= (math/wrap 2.5 5.0) 2.5))
+  (test "a value past either end comes round, however many spans away"
+    (assert= (math/wrap 7.5 5.0) 2.5)
+    (assert= (math/wrap -1.0 5.0) 4.0)
+    (assert= (math/wrap -11.0 5.0) 4.0))
+  (test "the span's end is its start" (assert= (math/wrap 5.0 5.0) 0.0))
+  (test "a value a rounding below 0 does not answer the span itself"
+    (assert= (math/wrap -1.0e-20 5.0) 0.0))
+  (test "exact numbers stay exact, as math/mod has them"
+    (assert= (math/wrap -3 10) 7)
+    (assert= (math/wrap 13 10) 3)
+    (assert= (math/wrap 7/2 1) 1/2))
+  (test "a span that is not above 0 is an error"
+    (assert-error (math/wrap 1.0 0.0))
+    (assert-error (math/wrap 1.0 -2.0))))
+
 (describe "variadic min / max"
   (test "max / min over many args keep the extreme"
     (assert= (math/max 3 1 4 1 5 9 2 6) 9)

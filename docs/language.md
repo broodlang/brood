@@ -3295,7 +3295,7 @@ Bare in the prelude: `+`  `-`  `*`  `/`  `inc`  `dec`
 In the `math` module: `math/mod`  `math/rem`  `math/quot`  `math/floor`  `math/min`  `math/max`  `math/zero?`  `math/nan?`  `math/infinite?`
 
 > **The `math` namespace (ADR-227).** The derived math *library* lives in the `math`
-> module: `sqrt`, `pow`, `ceil`, `round`, `round-to`, `clamp`, `abs`, `sum`, `product`,
+> module: `sqrt`, `pow`, `ceil`, `round`, `round-to`, `wrap`, `clamp`, `abs`, `sum`, `product`,
 > the sign/parity predicates (`positive?`, `negative?`, `even?`, `odd?`), and the
 > constants `pi`/`e` — **and the non-operator arithmetic above**: `quot`/`mod`/`rem`,
 > `floor`, `min`/`max` are derived too, so they moved here with the rest. Only the
@@ -3319,7 +3319,8 @@ In the `math` module: `math/mod`  `math/rem`  `math/quot`  `math/floor`  `math/m
   again when it fits.
 - `math/rem` is the truncated remainder (sign of the dividend); `math/quot` is truncated
   integer division; `mod` is the euclidean remainder (always non-negative, in
-  `[0, |b|)` — so `(math/mod 7 -3)` is `1`, not the floored `-2`).
+  `[0, |b|)` — so `(math/mod 7 -3)` is `1`, not the floored `-2`). All three take integers;
+  `(math/wrap value span)` brings any number into `[0, span)`: an angle, a place on a lap.
 - `math/floor`/`math/ceil`/`math/round` return an **int** (an int passes through unchanged);
   `math/round` rounds half away from zero. `math/round-to` keeps a fixed number of
   decimal *places* but stays a **number** (`(math/round-to 3.14159 2)` → `3.14`); for

@@ -1303,7 +1303,7 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   accumulator is threaded by the combinator).
 - **`math` module** (`math/…`, or `(:use math)`; a qualified `math/sqrt` auto-loads
   it — ADR-227): `min` `max` `quot` `rem` `mod` `floor` `abs` `ceil` `round` `round-to`
-  (round to N decimals, stays a number) `->fixed` (to a string)
+  (round to N decimals, stays a number) `wrap` (any number into `[0, span)`) `->fixed` (to a string)
   `pow` `sqrt` `clamp` `sum` `product`, the sign/parity predicates `positive?`
   `negative?` `even?` `odd?`, and the constants `pi` `e`. **No bare-name magic** — a bare
   `sqrt` with neither a `math/` prefix nor `(:use math)` stays unbound.

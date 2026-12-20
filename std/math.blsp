@@ -340,6 +340,19 @@ a float for a float `x` unless the rounded value is an integer, exact for an exa
         r (/ (round (* x scale)) scale))
     (if (and (float? x) (ratio? r)) (->float r) r)))
 
+(defn wrap (value:number span:number -> number)
+  "The number `value` brought into 0 up to (never at) `span` by whole spans: an angle into one
+turn, a distance into a lap, a position that leaves one edge and comes back at the other. `mod`
+is the same for two integers, and only for them.
+
+    (math/wrap 7.5 5.0)    ;=> 2.5
+    (math/wrap -1.0 5.0)   ;=> 4.0"
+  (if (> span 0)
+    ;; (a value a rounding below 0 lands on `span` itself, which is 0 come round)
+    (let (wrapped (- value (* span (floor (/ value span)))))
+      (if (< wrapped span) wrapped (- span span)))
+    (error "math/wrap: expected a span above 0, got " span)))
+
 ;; (sqrt n) — delegates to `%f64-sqrt` (f64::sqrt) for IEEE 754 correctness on all
 ;; inputs including subnormals. Always returns a Float; a negative argument raises.
 (defn sqrt (n:number -> float)

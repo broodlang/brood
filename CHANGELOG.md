@@ -6,6 +6,9 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Added: `math/wrap`**, any number brought into `[0, span)` by whole spans (an angle into a turn, a
+distance into a lap), where `math/mod` takes integers only.
+
 **Fixed: `nest check` on a multi-clause function.** A macro call the expander had left as written inside
 `(defn f ((a) …) ((a b) …))` no longer made the checker decline the file, as it does anywhere else (0.60.0
 alone; KI-433's fix read the first clause as a parameter list).
