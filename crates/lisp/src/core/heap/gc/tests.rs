@@ -1208,6 +1208,79 @@ fn a_blob_held_elsewhere_does_not_size_a_process_budget() {
     );
 }
 
+/// How many 16 MiB blobs (each once, however many slots hold it) the old generation still holds
+/// after `ROUNDS` rounds of: a fresh blob put into `slots` roots (the same `Arc` in each),
+/// tenured while a `sender` outside the heap may hold it too, the sender then letting go and
+/// the next round dropping the roots. Every blob but the last is dead by the end.
+fn old_blobs_after_rounds(slots: usize, sender: bool) -> usize {
+    const BLOB: usize = 16 << 20;
+    const ROUNDS: usize = 12;
+    let mut h = Heap::new();
+    h.gc_enabled = true;
+    h.major_threshold = major_floor();
+    let mut roots = vec![Value::nil(); slots];
+    for round in 0..ROUNDS {
+        let made = crate::core::blob::SharedBlob::from_owned_bytes(vec![round as u8; BLOB]);
+        let outside = sender.then(|| Arc::clone(&made));
+        for root in roots.iter_mut() {
+            *root = h.alloc_bytes(Arc::clone(&made));
+        }
+        drop(made);
+        // Garbage enough that each collection ages its survivors: the first keeps them young,
+        // the second tenures them.
+        for _ in 0..2 {
+            for filler in 0..min_tenure() {
+                h.alloc_pair(Value::int(filler as i64), Value::nil());
+            }
+            h.collect(&mut roots, &mut []);
+        }
+        assert!(
+            roots
+                .iter()
+                .all(|root| root.heap_handle().is_some_and(|handle| handle.is_old())),
+            "round {round}: the blob was not tenured"
+        );
+        drop(outside); // the sender lets go of what it sent
+    }
+    assert!(
+        h.old_live_count() < major_floor(),
+        "the object count alone would have compacted"
+    );
+    for root in &roots {
+        if let ValueRef::Bytes(id) = root.unpack() {
+            assert_eq!(h.bytes(id).len(), BLOB, "the last blob survived whole");
+        }
+    }
+    h.old().bytes.iter().map(|blob| blob.len()).sum::<usize>() / (BLOB * slots)
+}
+
+/// A blob held elsewhere when it was tenured still reaches the major's byte trigger once the
+/// old generation is all that holds it. A process sent a blob in a message shares it with the
+/// sender, so the tenure that measured it counted nothing; when the sender let go and the
+/// process dropped it too, the blob was dead, held by this heap alone, and never measured
+/// again: 86f2b1eda let the old generation keep every such blob until the object count called a
+/// major (some 256 000 objects, gigabytes of blob). The same held for one heap holding a blob
+/// in two slots, which reads as two holders. Driven through `collect`, the entry point the eval
+/// safepoint calls; counted in blobs of 16 MiB, against 12 rounds (192 MiB, three times
+/// `MAJOR_BYTE_FLOOR`).
+#[test]
+fn a_blob_shared_when_tenured_is_counted_once_the_old_generation_alone_holds_it() {
+    let failures: Vec<String> = [
+        (1, true, "a blob the sender let go of"),
+        (2, false, "a blob held in two slots"),
+        (2, true, "a blob held in two slots the sender let go of"),
+    ]
+    .into_iter()
+    .filter_map(|(slots, sender, case)| {
+        let kept = old_blobs_after_rounds(slots, sender);
+        (kept >= 12 / 2).then(|| {
+            format!("{case}: the old generation keeps {kept} 16 MiB blobs, one of them live")
+        })
+    })
+    .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The handle a `Value::Vector` holds, for the append tests.
 fn vector_id(v: Value) -> VecId {
     match v.unpack() {

@@ -760,15 +760,54 @@ pub(super) fn buffer_mark(s: &Slabs) -> BufferMark {
 /// processes reading one model went past the runtime's 2 GB, each needing 55 MB of its own
 /// (womanblend, 2026-12-21). [`owned_bytes`], which names a process to stop, still counts it.
 pub(super) fn buffer_bytes_since(s: &Slabs, mark: BufferMark) -> usize {
+    buffer_bytes_noting(s, mark, |_| {})
+}
+
+/// [`buffer_bytes_since`] over the old generation: each blob held elsewhere too is noted in
+/// `held` (kept sorted by blob address), for [`settle_held_blobs`] to count once this heap is
+/// all that holds it. A blob shared when a tenure measured it can be dropped by its other
+/// holders later — a sender lets go of what it sent — and then die here: counted 0 and never
+/// looked at again, the old generation's dead blobs could grow without bound before the object
+/// count called a major. Costs nothing over `buffer_bytes_since` when no blob is shared.
+pub(super) fn old_buffer_bytes_since(
+    s: &Slabs,
+    mark: BufferMark,
+    held: &mut Vec<HeldBlob>,
+) -> usize {
+    let noted = held.len();
+    let bytes = buffer_bytes_noting(s, mark, |entry| held.push(entry));
+    if held.len() > noted {
+        held.sort_unstable_by_key(|entry| entry.address);
+    }
+    bytes
+}
+
+/// The two measures' one walk: an owned blob counts, a blob held elsewhere too goes to
+/// `note_held` (an empty one is skipped: there is nothing of it to count).
+fn buffer_bytes_noting(s: &Slabs, mark: BufferMark, mut note_held: impl FnMut(HeldBlob)) -> usize {
     let vectors: usize = s.vectors[mark.vectors..]
         .iter()
         .map(VecStore::buffer_bytes)
         .sum();
-    let strings: usize = s.strings[mark.strings..]
-        .iter()
-        .map(LocalString::owned_buffer_bytes)
-        .sum();
-    let bytes: usize = s.bytes[mark.bytes..].iter().map(owned_blob_bytes).sum();
+    let mut strings = 0usize;
+    for (index, string) in s.strings.iter().enumerate().skip(mark.strings) {
+        match string.shared_blob() {
+            None => strings += string.buffer_bytes(),
+            Some(blob) => {
+                strings += owned_blob_bytes(blob);
+                if Arc::strong_count(blob) > 1 && !blob.is_empty() {
+                    note_held(HeldBlob::new(blob, HeldSlot::String(index)));
+                }
+            }
+        }
+    }
+    let mut bytes = 0usize;
+    for (index, blob) in s.bytes.iter().enumerate().skip(mark.bytes) {
+        bytes += owned_blob_bytes(blob);
+        if Arc::strong_count(blob) > 1 && !blob.is_empty() {
+            note_held(HeldBlob::new(blob, HeldSlot::Bytes(index)));
+        }
+    }
     vectors + strings + bytes
 }
 
@@ -780,6 +819,76 @@ pub(super) fn owned_blob_bytes(blob: &Arc<SharedBlob>) -> usize {
     } else {
         0
     }
+}
+
+/// An old-generation slot holding a blob that something outside the old generation held too
+/// when the collector measured it ([`old_buffer_bytes_since`]). The old generation is
+/// append-only between majors, so the slot keeps naming the same blob until the next major,
+/// which measures afresh; `address` is the blob's, so the slots that share one blob sit
+/// together in the sorted list.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeldBlob {
+    address: usize,
+    slot: HeldSlot,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HeldSlot {
+    Bytes(usize),
+    String(usize),
+}
+
+impl HeldBlob {
+    fn new(blob: &Arc<SharedBlob>, slot: HeldSlot) -> Self {
+        HeldBlob {
+            address: Arc::as_ptr(blob) as usize,
+            slot,
+        }
+    }
+
+    fn blob<'slabs>(&self, s: &'slabs Slabs) -> &'slabs Arc<SharedBlob> {
+        let blob = match self.slot {
+            HeldSlot::Bytes(index) => &s.bytes[index],
+            HeldSlot::String(index) => s.strings[index]
+                .shared_blob()
+                .expect("a noted string slot holds a shared blob until the next major"),
+        };
+        debug_assert_eq!(
+            Arc::as_ptr(blob) as usize,
+            self.address,
+            "a noted old-generation slot names another blob: the old generation moved without a major"
+        );
+        blob
+    }
+}
+
+/// The bytes of the noted blobs ([`HeldBlob`]) that the old generation has become the one
+/// holder of, each counted once however many of its slots hold it; those leave `held`, the
+/// rest stay noted. A blob also held by the nursery is not settled: it settles at a later
+/// tenure, when the young slot has died or been tenured into a slot of its own. O(`held`), one
+/// refcount read per blob; the collector skips it when no old blob is noted, which is every
+/// process that reads no blob from a global or a message.
+pub(super) fn settle_held_blobs(s: &Slabs, held: &mut Vec<HeldBlob>) -> usize {
+    let mut settled = 0usize;
+    let mut kept = 0usize;
+    let mut start = 0usize;
+    while start < held.len() {
+        let address = held[start].address;
+        let holders = held[start..]
+            .iter()
+            .take_while(|entry| entry.address == address)
+            .count();
+        let blob = held[start].blob(s);
+        if Arc::strong_count(blob) == holders {
+            settled = settled.saturating_add(blob.len());
+        } else {
+            held.copy_within(start..start + holders, kept);
+            kept += holders;
+        }
+        start += holders;
+    }
+    held.truncate(kept);
+    settled
 }
 
 /// Everything a slab set holds, in bytes: [`slab_capacity_bytes`] plus what the entries

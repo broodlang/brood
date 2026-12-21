@@ -5267,3 +5267,17 @@ always done so, harmlessly until the local test). And `nest eval` ran the tests 
 say so), so each game wrote the float one itself: b2d's `wrap-around`, b3d's `wrap-angle`, wroom's by hand.
 One function beside `mod` instead of a wider `mod`, which would lose its `int` result type. A value a
 rounding below 0 answers 0, not the span, which b2d's gets wrong.
+**2026-12-21 — a blob shared when it was tenured is counted once the old generation alone holds it.**
+86f2b1eda counts a blob in a process's budgets only while the heap is its one holder, and a tenure measures
+only what it appended, so a blob shared when tenured (received in a message while the sender still held
+it) was counted 0 and never looked at again: once the sender let go and the process dropped it too, it was
+dead and this heap's alone, and the old generation kept every such blob until the object count called a
+major. One heap holding a blob in two slots read as two holders the same way. The old slots whose blob was
+held elsewhere are now noted (`slabs::HeldBlob`, in the heap's extras, sorted by blob address), and each
+tenuring minor re-reads their refcounts: a blob whose count is the number of noted slots holding it is the
+old generation's alone and is counted once (`settle_held_blobs`); a major notes afresh. A blob read from a
+global still sizes no reader's budget. Nothing for a process with no shared old blob; a noted blob is one
+refcount read per tenure, so not every minor (1000 noted blobs took a small-nursery flip from 8 to 23 us).
+Guard: `a_blob_shared_when_tenured_is_counted_once_the_old_generation_alone_holds_it` (the message case,
+two slots, both); each case keeps all 12 of its 16 MiB blobs with the noting removed.
+

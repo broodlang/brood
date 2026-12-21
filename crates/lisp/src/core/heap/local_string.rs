@@ -150,12 +150,12 @@ impl LocalString {
         }
     }
 
-    /// [`buffer_bytes`](Self::buffer_bytes), a shared blob counted only when this string is its
-    /// one holder (`slabs::owned_blob_bytes`): what the collector sizes its budgets by.
-    pub(super) fn owned_buffer_bytes(&self) -> usize {
+    /// The shared blob this string's text lives in, if it is not inline: what the collector
+    /// counts only while this heap alone holds it (`slabs::buffer_bytes_since`).
+    pub(super) fn shared_blob(&self) -> Option<&Arc<SharedBlob>> {
         match &self.data {
-            StrData::Inline(text) => text.capacity(),
-            StrData::Shared(blob) => super::slabs::owned_blob_bytes(blob),
+            StrData::Inline(_) => None,
+            StrData::Shared(blob) => Some(blob),
         }
     }
 

@@ -556,6 +556,13 @@ pub(crate) struct HeapExtras {
 
     pub(crate) major_buffer_budget: usize,
 
+    /// The old generation's slots whose blob was held elsewhere too when last measured, and so
+    /// not in `old_buffer_bytes` (`slabs::HeldBlob`). Each tenure re-reads their refcounts and
+    /// counts a blob once the old generation is all that holds it — dead or not — so a blob a
+    /// sender has since let go of reaches the major's byte trigger. Empty, and free, for a
+    /// process that holds no shared blob in its old generation.
+    pub(in crate::core::heap) held_blobs: Vec<HeldBlob>,
+
     /// Per slab, how many of the nursery's objects had survived a collection when the last
     /// minor ended (`gc::AgedMarks`): an aging minor tenures those and keeps the rest
     /// young. Zero after a tenure-everything minor and at start.
@@ -1668,8 +1675,9 @@ mod small_map;
 #[cfg(feature = "jit")]
 pub(crate) use self::slabs::rt_vec_entry_stride;
 use self::slabs::{
-    AppendBuf, BufferMark, CodeSlabs, Slabs, buffer_bytes_since, buffer_mark, owned_bytes,
-    park_trim_due, park_trim_probe, shrink_slabs, slab_bytes, slab_capacity_bytes, slab_live_count,
+    AppendBuf, BufferMark, CodeSlabs, HeldBlob, Slabs, buffer_bytes_since, buffer_mark,
+    old_buffer_bytes_since, owned_bytes, park_trim_due, park_trim_probe, settle_held_blobs,
+    shrink_slabs, slab_bytes, slab_capacity_bytes, slab_live_count,
 };
 pub(crate) use self::slabs::{INLINE_VEC_CAP, VecStore};
 pub(crate) use self::small_map::SmallMap;

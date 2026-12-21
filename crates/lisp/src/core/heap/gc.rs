@@ -214,11 +214,27 @@ impl Heap {
         // The old generation's buffer bytes, kept in the extras: only a collection touches
         // them, and `collect` boxes the extras for its pause timing anyway.
         let mut old_bytes = self.extras().map_or(0, |extras| extras.old_buffer_bytes);
+        // The old slots whose blob was held elsewhere too, uncounted until the old generation
+        // holds it alone (`slabs::settle_held_blobs`). Taken out of the extras for the
+        // measuring and put back at the end; an empty `Vec` costs no allocation.
+        let mut held = self
+            .extras
+            .as_mut()
+            .map(|extras| std::mem::take(&mut extras.held_blobs))
+            .unwrap_or_default();
         // The byte budget refills from nothing spent: survivors are paid for, and keeping
         // them in the count would make a collection due at every safepoint over one large
         // live young vector. They size the budget instead, beside the old generation's bytes.
         if tenure {
-            old_bytes = old_bytes.saturating_add(buffer_bytes_since(self.old(), old_mark));
+            old_bytes =
+                old_bytes.saturating_add(old_buffer_bytes_since(self.old(), old_mark, &mut held));
+            // Re-read the noted blobs' holders at each tenure, not at every minor: one refcount
+            // read per blob is a cache miss apiece, which a flip minor of a small nursery felt
+            // (1000 noted blobs, 8 -> 23 us), and the old generation grows only by tenures,
+            // each of which counts what its dead blobs became since the last.
+            if !held.is_empty() {
+                old_bytes = old_bytes.saturating_add(settle_held_blobs(self.old(), &mut held));
+            }
         }
         let young_bytes = buffer_bytes_since(&self.local, BufferMark::default());
         let retained_bytes = young_bytes.saturating_add(old_bytes);
@@ -259,9 +275,12 @@ impl Heap {
             self.major_threshold = std::cmp::max(major_floor(), grown);
             self.major_measured |= grown > major_floor();
             // A major copies the whole old generation, so measuring it whole costs the same.
-            old_bytes = self
-                .old_opt()
-                .map_or(0, |old| buffer_bytes_since(old, BufferMark::default()));
+            // Its slots are new, so what was noted names nothing now: noted afresh.
+            held.clear();
+            old_bytes = self.old_opt().map_or(0, |old| {
+                old_buffer_bytes_since(old, BufferMark::default(), &mut held)
+                    .saturating_add(settle_held_blobs(old, &mut held))
+            });
             self.extras_mut().major_buffer_budget = old_bytes.saturating_mul(major_growth());
         } else if tenure && !self.major_measured {
             // A fresh process's threshold is the floor, which says nothing of how much it
@@ -287,7 +306,9 @@ impl Heap {
                 extras.major_buffer_budget = std::cmp::max(extras.major_buffer_budget, budget);
             }
         }
-        self.extras_mut().old_buffer_bytes = old_bytes;
+        let extras = self.extras_mut();
+        extras.old_buffer_bytes = old_bytes;
+        extras.held_blobs = held;
     }
 
     /// Live objects in the **old generation** (`Σ old.slab.len()`). Old is
@@ -589,6 +610,11 @@ impl Heap {
         let before_old = self.old_live_count();
         self.old_epoch = self.old_epoch.wrapping_add(1);
         self.capture_shares.get_mut().clear();
+        // The noted old slots (`slabs::HeldBlob`) are about to name nothing; `collect` notes
+        // the new old generation's afresh.
+        if let Some(extras) = self.extras.as_mut() {
+            extras.held_blobs.clear();
+        }
         // Every old-generation handle is about to name something else (ADR-480).
         self.type_verdicts_forget_local();
         let mut old_src = self.old.take().map_or_default(|boxed| *boxed);
