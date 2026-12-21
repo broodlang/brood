@@ -134,6 +134,15 @@ mod imp {
         hof_native_deopt,
         /// JIT fast-path outcome 4 (staged tail): dispatched the staged call.
         jit_fast_tail4,
+        // ---- a function value called from native code (a computed head) ----
+        /// `jit_computed_link` linked the call and it finished: the small path.
+        computed_link,
+        /// A computed head the small path did not take: a builtin or keyword value, a
+        /// closure not memoised as linkable, or not native yet. `jit_dispatch_call` took it.
+        computed_unlinked,
+        /// Of those, a closure whose memo entry was missing: `jit_dispatch_call` resolved
+        /// it again (`compiled_arm_for`, `vm_arm_block`) and put it.
+        computed_resolve,
         // ---- TIMING counters (nanoseconds), armed by `perf_time!` ----------
         // A counting build perturbs timing, so these are for *attribution between
         // regions within one run*, not for absolute latency: read the shares, then

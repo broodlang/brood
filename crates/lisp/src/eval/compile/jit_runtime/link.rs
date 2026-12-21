@@ -775,6 +775,53 @@ mod tests {
         );
     }
 
+    /// A function value a native loop calls is linked by `jit_computed_link` once memoised:
+    /// the memo's entry is linkable and the captured value arrives in the callee's frame. A
+    /// later deopt of the callee (a float where its ints were) still finishes the call.
+    /// Sabotage: `linkable` false at `computed_call_put` and the wait below never ends.
+    #[test]
+    fn a_function_value_called_from_a_native_loop_is_linked_with_its_capture() {
+        set_forced_ceiling(Some(Tier::Native));
+        let mut interp = crate::Interp::new();
+        interp
+            .eval_str(
+                "(do (defn cl-loop (f n acc) (if (= n 0) acc (cl-loop f (- n 1) (f acc)))) \
+                     (defn cl-adder (k) (fn (x) (+ x k))) \
+                     (def cl-add3 (cl-adder 3)))",
+            )
+            .expect("define the loop and the closure");
+        let global = interp.heap.global();
+        let Some(ValueRef::Fn(add3)) = interp
+            .heap
+            .env_get(global, value::intern("cl-add3"))
+            .map(|v| v.unpack())
+        else {
+            panic!("cl-add3 is not a closure");
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            let answer = interp.eval_str("(cl-loop cl-add3 2000 0)").expect("run");
+            assert_eq!(answer.as_int(), Some(6000), "each call adds the captured 3");
+            let epoch = interp.heap.global_epoch();
+            if interp.heap.computed_call_link(add3, 1, epoch).is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cl-add3 was never memoised as linkable in 90 s"
+            );
+        }
+        assert_eq!(
+            interp
+                .eval_str("(cl-loop cl-add3 2000 7)")
+                .expect("run")
+                .as_int(),
+            Some(6007)
+        );
+        let float = interp.eval_str("(cl-loop cl-add3 3 0.5)").expect("run");
+        assert_eq!(float.as_f64(), Some(9.5));
+    }
+
     /// A thin wrapper called BY NAME from native code links like any callee. The interpreter
     /// caches such a callee on the call IC without its arm (it runs the wrapper through the
     /// dispatcher's redirect, ADR-069), and the caller runs interpreted until it tiers, so

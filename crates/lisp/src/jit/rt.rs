@@ -1642,6 +1642,23 @@ pub unsafe extern "C" fn brood_rt_call_slow(
             eprintln!("[jit-cb] brood_rt_call_slow(argc={})", argc);
         }
         let unwind = crate::jit::JitCallCtx::children_may_unwind(ctx);
+        // A function value whose callee this process links: the small path, without the
+        // general dispatch's resolve.
+        if site == crate::eval::compile::NO_SITE {
+            match crate::eval::compile::jit_computed_link(&mut *heap, argc as usize, unwind) {
+                crate::eval::compile::ComputedLink::Done(value) => {
+                    *out = value;
+                    return 0;
+                }
+                crate::eval::compile::ComputedLink::Raised => {
+                    (*heap).jit_error_site = site;
+                    return 1;
+                }
+                crate::eval::compile::ComputedLink::Missed => {
+                    crate::perf_bump!(computed_unlinked);
+                }
+            }
+        }
         match crate::eval::compile::jit_dispatch_call(&mut *heap, argc as usize, site, head, unwind)
         {
             Some(v) => {

@@ -304,10 +304,11 @@ pub(crate) fn jit_dispatch_call(
             // lookup, the closure read and the IC-block lookup.
             heap.computed_call_probe(id, argc as u32, epoch)
                 .or_else(|| {
+                    crate::perf_bump!(computed_resolve);
                     compiled_arm_for(heap, id, argc).map(|a| {
                         let env = heap.closure(id).env.unwrap_or_else(|| heap.global());
                         let cb = heap.vm_arm_block(&a);
-                        heap.computed_call_put(id, argc as u32, epoch, &a, env, cb);
+                        heap.computed_call_put(id, argc as u32, epoch, &a, cb);
                         (a, env, cb)
                     })
                 })
@@ -541,6 +542,139 @@ pub(crate) fn jit_dispatch_call(
             heap.jit_pending_error = Some(e);
             None
         }
+    }
+}
+
+/// What [`jit_computed_link`] did with a call.
+#[cfg(feature = "jit")]
+pub(crate) enum ComputedLink {
+    /// Linked and finished: the call's value.
+    Done(Value),
+    /// Linked, and the callee raised: the error is parked (`jit_pending_error`).
+    Raised,
+    /// Not linkable from here: nothing was touched, and [`jit_dispatch_call`] takes the call.
+    Missed,
+}
+
+/// A **computed-head** call from native code (a function value: the `f` `fold` or
+/// `seq/mapv` calls once an item) linked straight to the callee's native code, when this
+/// process has memoised the closure as linkable ([`Heap::computed_call_link`]). It is the
+/// link [`jit_dispatch_call`] makes for such a call, with its resolve, its contract and
+/// rest-argument handling and its many branches left out: a small function the hot loop of
+/// every higher-order call takes, as [`jit_run_fast_link`] is a named head's. Anything it
+/// cannot link at once is [`ComputedLink::Missed`], before a root is moved.
+#[cfg(feature = "jit")]
+pub(crate) fn jit_computed_link(heap: &mut Heap, argc: usize, unwind: bool) -> ComputedLink {
+    use std::sync::atomic::Ordering::Acquire;
+    // The depth-gated probe, as `jit_dispatch_call`'s link branches take it: the entry below
+    // raises the depth for the call's duration, so a recursion of links is counted.
+    let depth = heap.jit_native_depth;
+    if depth >= JIT_NATIVE_DEPTH_LIMIT || !jit_native_headroom_ok(depth) {
+        return ComputedLink::Missed;
+    }
+    let n = heap.roots_len();
+    let stage_base = n - argc - 1;
+    let ValueRef::Fn(id) = heap.root_at(stage_base).unpack() else {
+        return ComputedLink::Missed;
+    };
+    let epoch = heap.global_epoch();
+    let Some((arm, callee_env, callee_bases)) = heap.computed_call_link(id, argc as u32, epoch)
+    else {
+        return ComputedLink::Missed;
+    };
+    let code = arm.jit_code.load(Acquire);
+    if code.is_null()
+        || code == crate::jit::BAILED
+        || code == crate::jit::QUEUED
+        || arm.compile_epoch.load(Acquire) != epoch
+        // Tier work only an entry does goes the slow way, through the driver.
+        || needs_tier_entry(&arm, code)
+    {
+        return ComputedLink::Missed;
+    }
+    if jit_verify_active() {
+        jit_verify_staged(heap, stage_base, n, u32::MAX, NO_SITE, argc);
+    }
+    // A preempt that unwinds rebuilds the callee as a bytecode frame (ADR-401); there is no
+    // contract here whose result check it could return past.
+    // The callee frame at `stage_base`: the args shifted down over the dead callee slot
+    // (forward-safe: each write is below its read), then nil up to the frame the code runs
+    // against (KI-48: sized on `code`, the pointer called), then the captures.
+    for k in 0..argc {
+        let value = heap.root_at(stage_base + 1 + k);
+        heap.set_root_at(stage_base + k, value);
+    }
+    heap.truncate_roots(stage_base + argc);
+    let frame_nslots = frame_size_for_code(&arm, code);
+    heap.extend_roots_to_nil(stage_base + frame_nslots);
+    fill_captures(heap, &arm, stage_base, callee_env);
+    let native_depth = heap.jit_native_depth;
+    let mut ret = Value::Nil;
+    let exit = enter_native(
+        heap,
+        NativeEntry {
+            code,
+            base: stage_base,
+            env: EntryEnv::Bare(callee_env),
+            dbg_fn: u32::MAX,
+            ic_bases: Some(callee_bases),
+            from: EntryFrom::Native,
+            unwind,
+        },
+        &mut ret,
+    );
+    native_feedback(heap, arm.arc(), stage_base, frame_nslots, &exit);
+    if exit.outcome == outcome::DONE {
+        crate::perf_bump!(jit_link_done);
+        crate::perf_bump!(computed_link);
+        heap.truncate_roots(stage_base);
+        return ComputedLink::Done(ret);
+    }
+    computed_link_cold_outcome(
+        heap,
+        exit,
+        ret,
+        arm,
+        stage_base,
+        frame_nslots,
+        argc,
+        native_depth,
+        unwind,
+    )
+}
+
+/// Every outcome of a [`jit_computed_link`] but a finished value, as `jit_dispatch_call`'s
+/// link finishes them. Out of line, so the hot path keeps none of its live values.
+#[cfg(feature = "jit")]
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn computed_link_cold_outcome(
+    heap: &mut Heap,
+    exit: NativeExit,
+    ret: Value,
+    arm: ArmRef,
+    stage_base: usize,
+    frame_nslots: usize,
+    argc: usize,
+    native_depth: u32,
+    unwind: bool,
+) -> ComputedLink {
+    let frame = NestedFrame {
+        stage_base,
+        base: stage_base,
+        nslots: frame_nslots,
+        argc,
+        rest: None,
+        native_depth,
+        unwind,
+    };
+    let env = exit.env;
+    match finish_nested(heap, exit.outcome, ret, &frame, None, |_| {
+        Some((arm, env, true))
+    }) {
+        Nested::Done(value) => ComputedLink::Done(value),
+        Nested::Raised | Nested::Unresolved => ComputedLink::Raised,
     }
 }
 

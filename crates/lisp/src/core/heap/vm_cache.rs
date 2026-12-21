@@ -80,41 +80,47 @@ impl VmCacheCell {
 #[cfg(feature = "jit")]
 // (32: every function a native arm reaches by a tail call is resolved here too, since
 // d9c8d1d75, and eight slots thrashed between them: a 3D game's tick 2% heavier. The memo is
-// allocated at its first entry, so a process that makes no such call pays nothing.)
-const COMPUTED_CALL_SLOTS: usize = 32;
+// allocated at its first entry, so a process that makes no such call pays nothing. 128 once
+// keyed by template: every function value a game's step hands `seq/mapv` and `fold` is in
+// it, some dozens of them, and 32 slots evicted one another's.)
+const COMPUTED_CALL_SLOTS: usize = 128;
 
 #[cfg(feature = "jit")]
 type ComputedCalls = [Option<ComputedCallEntry>; COMPUTED_CALL_SLOTS];
 
-/// What native code's computed-head call resolved closure `closure` (a handle's raw bits)
-/// to at `argc`: the arm, the instance's env and the arm's IC block — the three lookups
-/// `jit_dispatch_call` otherwise repeats on every call (`compiled_arm_for`, `closure(id)`,
-/// `vm_arm_block`). Keyed on the INSTANCE, not its template, because the instance fixes
-/// the env too, and a higher-order loop passes one instance on every iteration. Held in
-/// [`VmCacheCell`], so any write to the body cache drops it. Beyond that, stamped:
-/// - `epoch`: a `def`, a module load, a compaction or a freed RUNTIME generation (whose
-///   slots are reused with bit-identical handles, so the same `closure` bits can come to
-///   name another closure — the free also clears the body cache, which drops the memo, but
-///   only when this process next syncs). As for the named-head IC (ADR-096).
-/// - `gc_runs`: a collection moves LOCAL closures and their envs. A moved closure's bits
-///   change (the generation stamp), but that stamp is 29 bits and wraps, so nothing derived
-///   from a LOCAL handle outlives a collection. An entry for a closure in a shared region
-///   (a named function: immovable, and so is its env) is not held to it.
+/// What native code's computed-head call to a closure resolved to at `argc`: the arm and
+/// the arm's IC block — two of the lookups `jit_dispatch_call` otherwise repeats on every
+/// call (`compiled_arm_for`, `vm_arm_block`). Keyed on the closure's TEMPLATE — its
+/// [`cache_key`](crate::eval::compile::cache_key), the body form every instance of one `fn`
+/// shares — not on the instance: a function that makes its `(fn (x) …)` afresh each time it
+/// runs hands `seq/mapv` a new instance every time, and an instance's entry was missed on
+/// each one's first call (a two-item `mapv` half the time). The env, the one thing an
+/// instance fixes, is read from the closure at the call. Held in [`VmCacheCell`], so any
+/// write to the body cache drops it. Beyond that, stamped with the `epoch`: a `def`, a
+/// module load, a compaction or a freed RUNTIME generation (whose slots are reused with
+/// bit-identical handles, so a `Runtime` key's bits can come to name another closure — the
+/// free also clears the body cache, which drops the memo, but only when this process next
+/// syncs). As for the named-head IC (ADR-096). A key is never a LOCAL handle, so a
+/// collection moves nothing an entry holds.
 #[cfg(feature = "jit")]
 pub(crate) struct ComputedCallEntry {
-    closure: u64,
+    key: u64,
     argc: u32,
     epoch: u64,
-    gc_runs: u64,
     arm: crate::eval::compile::ArmRef,
-    env: EnvId,
     bases: (u32, u32),
+    /// The arm's frame is exactly the call's arguments, then its captures and nil, and the
+    /// closure is not a contract's: what [`Heap::computed_call_link`] serves. Fixed for the
+    /// entry's life (an arm's shape and a template's module never change), so it is decided
+    /// once, at the put.
+    linkable: bool,
 }
 
 #[cfg(feature = "jit")]
-fn computed_call_slot(closure: u64, argc: u32) -> usize {
-    // Handle bits put the slab index low; argc separates one closure's arities.
-    ((closure ^ (closure >> 32) ^ u64::from(argc)) as usize) & (COMPUTED_CALL_SLOTS - 1)
+fn computed_call_slot(key: u64, argc: u32) -> usize {
+    // A key's bits are a handle's, rotated (`shared_bits`): fold the halves; argc separates
+    // one closure's arities.
+    ((key ^ (key >> 32) ^ (key >> 1) ^ u64::from(argc)) as usize) & (COMPUTED_CALL_SLOTS - 1)
 }
 
 /// What a call site's head resolved to, as far as the call IC caches it: a closure, a
@@ -381,24 +387,52 @@ impl Heap {
         argc: u32,
         epoch: u64,
     ) -> Option<(crate::eval::compile::ArmRef, EnvId, (u32, u32))> {
+        self.computed_call_lookup(callee, argc, epoch, false)
+    }
+
+    /// [`Self::computed_call_probe`] for a call native code may link straight to — the
+    /// memoised entry when it is [`ComputedCallEntry::linkable`], else `None` (and the call
+    /// takes the general dispatch, which resolves and links what it can).
+    #[cfg(feature = "jit")]
+    #[inline]
+    pub fn computed_call_link(
+        &self,
+        callee: crate::core::value::ClosureId,
+        argc: u32,
+        epoch: u64,
+    ) -> Option<(crate::eval::compile::ArmRef, EnvId, (u32, u32))> {
+        self.computed_call_lookup(callee, argc, epoch, true)
+    }
+
+    #[cfg(feature = "jit")]
+    #[inline]
+    fn computed_call_lookup(
+        &self,
+        callee: crate::core::value::ClosureId,
+        argc: u32,
+        epoch: u64,
+        linkable_only: bool,
+    ) -> Option<(crate::eval::compile::ArmRef, EnvId, (u32, u32))> {
+        // ADR-964: while a module load records its reads, `compiled_arm_for` sends the
+        // project's functions to the tree-walker; an entry made before it must not link
+        // them past that.
+        if self.recording_load_reads() {
+            return None;
+        }
+        let key = crate::eval::compile::cache_key(self, callee)?.shared_bits();
         // A peer freeing a generation clears our body cache here, which drops the memo.
         self.sync_free_epoch();
         let slots = self.vm_cache.calls.take()?;
-        let hit = slots[computed_call_slot(callee.0, argc)]
+        let hit = slots[computed_call_slot(key, argc)]
             .as_ref()
             .filter(|e| {
-                e.closure == callee.0
-                    && e.argc == argc
-                    && e.epoch == epoch
-                    // Only a LOCAL closure and its env move at a collection: a named
-                    // function's handle and env are immovable, and its entry is kept across
-                    // one (a tail call out of native code is resolved here, a frame's worth
-                    // of them between two collections).
-                    && (e.gc_runs == self.gc_runs || callee.region() != crate::core::value::LOCAL)
+                e.key == key && e.argc == argc && e.epoch == epoch && (e.linkable || !linkable_only)
             })
-            .map(|e| (e.arm.clone(), e.env, e.bases));
+            .map(|e| (e.arm.clone(), e.bases));
         self.vm_cache.calls.set(Some(slots));
-        hit
+        let (arm, bases) = hit?;
+        let env = self.closure(callee).env.unwrap_or_else(|| self.global());
+        Some((arm, env, bases))
     }
 
     /// Forget every computed-head call this process memoised, so a test can ask whether a
@@ -417,18 +451,28 @@ impl Heap {
         argc: u32,
         epoch: u64,
         arm: &crate::eval::compile::ArmRef,
-        env: EnvId,
         bases: (u32, u32),
     ) {
-        let mut slots = self.vm_cache.calls.take().unwrap_or_default();
-        slots[computed_call_slot(callee.0, argc)] = Some(ComputedCallEntry {
-            closure: callee.0,
+        let Some(key) = crate::eval::compile::cache_key(self, callee) else {
+            return;
+        };
+        let key = key.shared_bits();
+        let linkable = arm.nslots > 0
+            && !arm.receive_at_head
+            && arm.frame_is_exactly_args(argc as usize)
+            && !crate::builtins::contracts::authored_by_contracts(self, callee);
+        let mut slots = self
+            .vm_cache
+            .calls
+            .take()
+            .unwrap_or_else(|| Box::new(std::array::from_fn(|_| None)));
+        slots[computed_call_slot(key, argc)] = Some(ComputedCallEntry {
+            key,
             argc,
             epoch,
-            gc_runs: self.gc_runs,
             arm: arm.clone(),
-            env,
             bases,
+            linkable,
         });
         self.vm_cache.calls.set(Some(slots));
     }
