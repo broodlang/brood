@@ -1355,7 +1355,9 @@ fn seq_aware_call_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> O
         // The keyed-update primitives answer with their receiver's kind: a map stays a map
         // and a record the same record (ADR-542). Their declared result is `map | record`,
         // the union over every receiver.
-        "%map-assoc" | "%map-dissoc" | "%map-int-add" | "%map-into" if len >= 3 => {
+        "%map-assoc" | "%map-dissoc" | "%map-int-add" | "%map-into" | "%map-assoc-pairs"
+            if len >= 3 =>
+        {
             let receiver = expr_ty(heap, items[1], ctx)?;
             receiver
                 .is_subtype(&keyed_kinds())

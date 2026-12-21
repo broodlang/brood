@@ -720,6 +720,7 @@ docstring. `crates/lisp/src/` is the root of every path.
 | `%dispatch` | 3 | — |
 | `%dispatch-proven` | 5–7 | — |
 | `%hash` | 1 | The structural hash of `v` as an integer: equal values hash equal, and a symbol or keyword hashes by its spelling. |
+| `%map-assoc-pairs` | 2 | m with each key of the list kvs (k v k v …) bound to the value after it, built in one pass: (assoc m k v …). |
 | `%map-into` | 2 | — |
 | `%range` | 3 | — |
 | `%range->list` | 1 | — |

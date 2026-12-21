@@ -118,8 +118,9 @@ a wrong-typed one.
 ;; passed-in `set` function value. The computed-head form `(set m k v)` mis-compiles under
 ;; the JIT — a map accumulator held across the loop's safepoints goes stale (use-after-GC);
 ;; the direct call avoids that path (and is faster: no per-step function-value dispatch).
-(defn- %assoc-map-pairs (m kvs)
-  (if (empty? kvs) m (%assoc-map-pairs (%map-assoc m (first kvs) (second kvs)) (rest (rest kvs)))))
+;; (one copy of the map's touched nodes for all the pairs, `%map-assoc-pairs`: a `%map-assoc` a
+;; pair copied the root each time)
+(defn- %assoc-map-pairs (m kvs) (if (empty? kvs) m (%map-assoc-pairs m kvs)))
 ;; (one copy of the vector for all the pairs, `%vector-assoc-pairs`: a `%vector-assoc` a pair
 ;; copied it whole each time)
 (defn- %assoc-vec-pairs (v kvs) (if (empty? kvs) v (%vector-assoc-pairs v kvs)))

@@ -153,7 +153,32 @@
         (assert= base {:a 1})
         ; base still pristine
         (assert= x {:a 1 :b 2})
-        (assert= y {:a 1 :c 3})))))
+        (assert= y {:a 1 :c 3}))))
+  ;; a multi-key assoc and a map poured into a map build their result in one pass
+  ;; (`%map-assoc-pairs`, `%map-into`): a big map's nodes are copied, never written
+  (test "a multi-key assoc on a big map leaves it as it was, and a last key alone is nil"
+    (let (big (mt-build 300)
+          more (assoc big 1 :one 299 :last 1000 :new 7 :seven))
+      (assert= (get big 1) 1)
+      (assert= (count big) 300)
+      (assert= (get more 1) :one)
+      (assert= (get more 299) :last)
+      (assert= (get more 1000) :new)
+      (assert= (count more) 301)
+      (assert= (assoc {:a 1} :b 2 :c) {:a 1 :b 2 :c nil})
+      (assert= (assoc (kw-pt 1 2) :x 5 :y 6) (kw-pt 5 6))))
+  (test "a map poured into a map: the poured one's values win, neither is changed"
+    (let (big (mt-build 300)
+          small {1 :one 2 :two :extra 3}
+          both (into big small))
+      (assert= (get both 1) :one)
+      (assert= (get both 2) :two)
+      (assert= (get both :extra) 3)
+      (assert= (get both 3) 9)
+      (assert= (count both) 301)
+      (assert= (get big 1) 1)
+      (assert= small {1 :one 2 :two :extra 3})
+      (assert= (into {:a 1} {}) {:a 1}))))
 
 (describe "merge / merge-with"
   (test "merge combines maps left to right; rightmost key wins"

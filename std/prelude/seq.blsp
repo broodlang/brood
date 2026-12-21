@@ -307,7 +307,8 @@ Always true for `n` <= 0.
     ;; an implementation detail of *constructing* a fresh immutable map (it writes
     ;; only build-local trie nodes inside one GC-quiet builtin; no `Value` is ever
     ;; mutable), so O(result-nodes) allocation, not O(n) fresh path-copies. A map
-    ;; `from` is read as its entries first (`%map-into` takes a list/vector of `[k v]`).
+    ;; `from` is read as its entries where they lie (`%map-into` takes a map, or a list/vector
+    ;; of `[k v]`).
     ;; a record target conj's each item via `Conjable` (a custom collection defines how);
     ;; a plain map uses the GC-quiet CHAMP builder.
     ;; A plain map poured into an EMPTY map is the answer itself, as with vectors below.
@@ -323,7 +324,7 @@ Always true for `n` <= 0.
         (%record? from) (%map-into to (seq from))
         (not (map? from)) (%map-into to from)
         (empty? to) from
-        else (%map-into to (%map-pairs from)))
+        else (%map-into to from))
     ;; Set target: add each item (duplicates collapse). Without this branch the
     ;; `else` would pour a set into a LIST — `(into #{} [1 1 2])` as `(1 1 2)`.
     (set? to) (fold from to %set-add)

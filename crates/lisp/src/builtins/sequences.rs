@@ -355,6 +355,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "",
         map_into,
     );
+    primitives.def(
+        "%map-assoc-pairs",
+        Arity::exact(2),
+        Sig::new(vec![fields_ty.clone(), any], fields_ty.clone()),
+        &["m", "kvs"],
+        "m with each key of the list kvs (k v k v …) bound to the value after it, built in one pass: (assoc m k v …).",
+        map_assoc_pairs,
+    );
     // Ability dispatch through the per-op inline cache (ADR-172 §7): (impls, op-key, id) →
     // impl fn or nil. Internal; the op `defability` emits calls it, never user code.
     primitives.def(
@@ -1596,11 +1604,31 @@ pub(super) fn pair_kv(heap: &Heap, who: &str, p: Value) -> Result<(Value, Value)
 /// than O(n·depth).
 pub(super) fn map_into(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let (into, record) = expect_fields(heap, "%map-into", arg(args, 0))?;
+    // A plain map poured in is read as its entries where they lie: no `[k v]` vector and no
+    // list cell is made for each (`(into car place)`, a map into a map, is the common case).
+    if let Value::Map(from) = arg(args, 1) {
+        let pairs = heap.map_entries(from);
+        return Ok(rewrap(heap.map_from_pairs_into(into, pairs), record));
+    }
     let items = heap.seq_items(arg(args, 1))?;
     let mut pairs = Vec::with_capacity(items.len());
     for it in items {
         pairs.push(pair_kv(heap, "%map-into", it)?);
     }
+    Ok(rewrap(heap.map_from_pairs_into(into, pairs), record))
+}
+
+/// `(%map-assoc-pairs m kvs)` — `m` with each `k v` of the list `kvs` bound, through the
+/// transient builder, so a node the first pair copies is written in place by the rest
+/// (`(assoc m :a 1 :b 2 :c 3)` copied the map's root once a pair). A last key without its
+/// value binds nil, as `(assoc m k)` always has.
+pub(super) fn map_assoc_pairs(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let (into, record) = expect_fields(heap, "%map-assoc-pairs", arg(args, 0))?;
+    let items = heap.seq_items(arg(args, 1))?;
+    let pairs = items
+        .chunks(2)
+        .map(|pair| (pair[0], pair.get(1).copied().unwrap_or(Value::nil())))
+        .collect();
     Ok(rewrap(heap.map_from_pairs_into(into, pairs), record))
 }
 
