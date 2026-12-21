@@ -752,6 +752,13 @@ pub(super) fn buffer_mark(s: &Slabs) -> BufferMark {
 /// The bytes owned by the buffers of `s`'s entries past `mark`: spilled vectors, string
 /// text and byte blobs, the three kinds whose size one object does not bound. With the
 /// default mark it is the whole slab set's. O(entries past the mark).
+///
+/// A shared blob counts only when this slab set is its one holder ([`owned_blob_bytes`]). The
+/// collector sizes a process's budgets from this figure, and a blob read from a global (a
+/// game's model: 0.7 GB of shape keys every process reads) counted in full let each reader keep
+/// up to 512 MB of dead young buffers and never compact its old generation: nine test
+/// processes reading one model went past the runtime's 2 GB, each needing 55 MB of its own
+/// (womanblend, 2026-12-21). [`owned_bytes`], which names a process to stop, still counts it.
 pub(super) fn buffer_bytes_since(s: &Slabs, mark: BufferMark) -> usize {
     let vectors: usize = s.vectors[mark.vectors..]
         .iter()
@@ -759,10 +766,20 @@ pub(super) fn buffer_bytes_since(s: &Slabs, mark: BufferMark) -> usize {
         .sum();
     let strings: usize = s.strings[mark.strings..]
         .iter()
-        .map(LocalString::buffer_bytes)
+        .map(LocalString::owned_buffer_bytes)
         .sum();
-    let bytes: usize = s.bytes[mark.bytes..].iter().map(|blob| blob.len()).sum();
+    let bytes: usize = s.bytes[mark.bytes..].iter().map(owned_blob_bytes).sum();
     vectors + strings + bytes
+}
+
+/// A blob's length when the one holding it is the only holder, else 0: one held elsewhere too
+/// (a global, another process, a message) is not this heap's to free.
+pub(super) fn owned_blob_bytes(blob: &Arc<SharedBlob>) -> usize {
+    if Arc::strong_count(blob) == 1 {
+        blob.len()
+    } else {
+        0
+    }
 }
 
 /// Everything a slab set holds, in bytes: [`slab_capacity_bytes`] plus what the entries

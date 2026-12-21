@@ -150,6 +150,15 @@ impl LocalString {
         }
     }
 
+    /// [`buffer_bytes`](Self::buffer_bytes), a shared blob counted only when this string is its
+    /// one holder (`slabs::owned_blob_bytes`): what the collector sizes its budgets by.
+    pub(super) fn owned_buffer_bytes(&self) -> usize {
+        match &self.data {
+            StrData::Inline(text) => text.capacity(),
+            StrData::Shared(blob) => super::slabs::owned_blob_bytes(blob),
+        }
+    }
+
     pub(super) fn inline(s: String) -> Self {
         let chars = s.chars().count();
         Self::inline_counted(s, chars)

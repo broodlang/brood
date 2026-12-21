@@ -96,6 +96,13 @@ impl SharedBlob {
         matches!(self.contents, Contents::Text(_))
     }
 
+    /// One empty blob for the whole runtime: what a collection leaves in the source slot it
+    /// moved a blob out of (`gc/flush.rs`), so the slot does not keep a second hold on it.
+    pub(crate) fn empty() -> Arc<Self> {
+        static EMPTY: std::sync::OnceLock<Arc<SharedBlob>> = std::sync::OnceLock::new();
+        Arc::clone(EMPTY.get_or_init(|| SharedBlob::new(&[])))
+    }
+
     pub fn len(&self) -> usize {
         self.as_bytes().len()
     }

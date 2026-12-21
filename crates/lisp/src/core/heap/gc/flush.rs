@@ -589,9 +589,15 @@ fn take_leaf<T: Default>(slot: &mut T) -> T {
     std::mem::take(slot)
 }
 
-/// [`flush_leaf!`]'s `clone`, for a leaf with no default (an `Arc`, so a refcount bump).
-fn clone_leaf<T: Clone>(slot: &mut T) -> T {
-    slot.clone()
+/// [`flush_leaf!`]'s `move`, for a byte blob: the `Arc` itself moved out, the runtime's empty
+/// blob left in the slot. A clone would hold the blob twice until the source space is freed
+/// (by the reclaimer, later), and the collector, measuring right after, would take a blob this
+/// heap alone holds for one held elsewhere (`slabs::buffer_bytes_since` counts only the
+/// former).
+fn move_blob(
+    slot: &mut std::sync::Arc<crate::core::blob::SharedBlob>,
+) -> std::sync::Arc<crate::core::blob::SharedBlob> {
+    std::mem::replace(slot, crate::core::blob::SharedBlob::empty())
 }
 
 /// Flush one LOCAL **leaf** — a value with nothing inside it to forward: move it into the
@@ -601,13 +607,14 @@ fn clone_leaf<T: Clone>(slot: &mut T) -> T {
 /// `take` leaves its default in the source slot (see the module doc: the slot is never
 /// read again), so a string keeps its buffer, its cached char length and — for a Shared
 /// one — its `SharedBlob` identity, and a bigint, decimal or ratio its digits, with no
-/// copy. `clone` is for a leaf with no default: bytes bump their `Arc<SharedBlob>`.
+/// copy. `move` is for a byte blob, which has no default: its `Arc<SharedBlob>` is moved out and
+/// the runtime's empty blob left (`move_blob`).
 macro_rules! flush_leaf {
     ($name:ident, $slab:ident, $id:ty, $mint:ident, $what:literal, take) => {
         flush_leaf!(@body $name, $slab, $id, $mint, $what, take_leaf);
     };
-    ($name:ident, $slab:ident, $id:ty, $mint:ident, $what:literal, clone) => {
-        flush_leaf!(@body $name, $slab, $id, $mint, $what, clone_leaf);
+    ($name:ident, $slab:ident, $id:ty, $mint:ident, $what:literal, move) => {
+        flush_leaf!(@body $name, $slab, $id, $mint, $what, move_blob);
     };
     (@body $name:ident, $slab:ident, $id:ty, $mint:ident, $what:literal, $extract:ident) => {
         pub(super) fn $name(
@@ -644,7 +651,7 @@ flush_leaf!(
     take
 );
 flush_leaf!(flush_ratio, ratios, RatioId, mint_ratio, "ratio", take);
-flush_leaf!(flush_bytes, bytes, BytesId, mint_bytes, "bytes", clone);
+flush_leaf!(flush_bytes, bytes, BytesId, mint_bytes, "bytes", move);
 flush_leaf!(flush_rope, ropes, RopeId, mint_rope, "rope", take);
 
 pub(super) fn flush_map(

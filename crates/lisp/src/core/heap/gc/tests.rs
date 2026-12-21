@@ -1146,6 +1146,68 @@ fn an_old_generation_of_dead_large_vectors_is_compacted_on_its_bytes() {
     }
 }
 
+/// The nursery's byte budget after one collection of a heap whose one root is a 96 MiB byte
+/// blob — held by the heap alone (`Owned`), also held outside it (`Shared`, as a global's
+/// blob is held by the runtime), or no blob at all (`None`).
+fn nursery_budget_after(blob: BlobHeld) -> u32 {
+    const BLOB: usize = 96 << 20;
+    let mut h = Heap::new();
+    h.gc_enabled = true;
+    let mut roots = [Value::nil()];
+    let mut outside = None;
+    if !matches!(blob, BlobHeld::None) {
+        let made = crate::core::blob::SharedBlob::from_owned_bytes(vec![7u8; BLOB]);
+        if matches!(blob, BlobHeld::Shared) {
+            outside = Some(Arc::clone(&made));
+        }
+        roots[0] = h.alloc_bytes(made);
+    }
+    for filler in 0..min_tenure() {
+        h.alloc_pair(Value::int(filler as i64), Value::nil());
+    }
+    h.collect(&mut roots, &mut []);
+    if let ValueRef::Bytes(id) = roots[0].unpack() {
+        assert_eq!(
+            h.bytes(id).len(),
+            BLOB,
+            "the blob survived the collection whole"
+        );
+    }
+    drop(outside);
+    h.nursery_budget_left
+}
+
+enum BlobHeld {
+    None,
+    Owned,
+    Shared,
+}
+
+/// A process's collection budgets count only the blobs it alone holds. A game's model is read
+/// from a global: its shape keys (0.7 GB of byte blobs) are shared with every process that
+/// reads it, and counted in full they sized each reader's nursery at 512 MB and its next major
+/// at four times the model, so nine test processes reading one model kept their garbage past
+/// the runtime's 2 GB (womanblend, 2026-12-21). A shared blob now leaves the budget where no
+/// blob leaves it; a blob the heap alone holds still raises it, which also says a collection
+/// moves a blob's `Arc` rather than leaving a second hold in the space it frees later.
+#[test]
+fn a_blob_held_elsewhere_does_not_size_a_process_budget() {
+    if gc_stress() {
+        return; // (stress pins the budget to one unit, whatever survives)
+    }
+    let none = nursery_budget_after(BlobHeld::None);
+    let shared = nursery_budget_after(BlobHeld::Shared);
+    let owned = nursery_budget_after(BlobHeld::Owned);
+    assert_eq!(
+        shared, none,
+        "a blob held outside the heap sized its nursery ({shared} units against {none} with none)"
+    );
+    assert!(
+        owned > none,
+        "a blob the heap alone holds no longer counts ({owned} units against {none})"
+    );
+}
+
 /// The handle a `Value::Vector` holds, for the append tests.
 fn vector_id(v: Value) -> VecId {
     match v.unpack() {
