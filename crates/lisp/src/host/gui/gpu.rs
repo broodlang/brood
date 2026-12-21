@@ -292,6 +292,13 @@ impl Drop for GpuWindow {
     }
 }
 
+/// Whether a window with `frames_in_flight` holds its next paint to the compositor's frame
+/// callback (ADR-726). The callback answers a frame the card has finished, so a window that
+/// records one frame while the card draws another cannot wait for it (ADR-1000).
+fn paced_by_compositor(frames_in_flight: u32) -> bool {
+    frames_in_flight == 1
+}
+
 /// Whether a quad at `(x, y)` sized `w x h` could put any pixel inside a `fw x fh`
 /// viewport.
 ///
@@ -304,13 +311,6 @@ impl Drop for GpuWindow {
 /// Written as a **positive** test on purpose: a frame is ordinary Brood data, so a
 /// coordinate can be NaN, and every comparison against NaN is false. Phrased this way
 /// that culls the quad; phrased as a negation it would buffer it.
-/// Whether a window with `frames_in_flight` holds its next paint to the compositor's frame
-/// callback (ADR-726). The callback answers a frame the card has finished, so a window that
-/// records one frame while the card draws another cannot wait for it (ADR-1000).
-fn paced_by_compositor(frames_in_flight: u32) -> bool {
-    frames_in_flight == 1
-}
-
 fn quad_visible(x: f32, y: f32, w: f32, h: f32, fw: f32, fh: f32) -> bool {
     w > 0.0 && h > 0.0 && x + w > 0.0 && y + h > 0.0 && x < fw && y < fh
 }
@@ -841,7 +841,8 @@ impl GpuWindow {
             // (an offscreen target presents nothing, and has no surface texture to)
             // With two frames in flight the window is not held to it: the callback comes only
             // once the card has finished the frame and a refresh has passed, so the next frame
-            // could never be recorded while this one is drawn. The swapchain paces it (ADR-1000).
+            // could never be recorded while this one is drawn. The swapchain paces it (ADR-1000):
+            // FIFO unless `:vsync` says otherwise (`pick_present_mode`), as MAILBOX would not.
             if let Target::Window { window, .. } = &self.target
                 && paced_by_compositor(self.config.desired_maximum_frame_latency)
             {

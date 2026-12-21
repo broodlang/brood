@@ -114,15 +114,17 @@ fn unframed(bytes: &[u8]) -> Result<&[u8], &'static str> {
         return Err("not a brood pipeline cache");
     }
     let length = u64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes")) as usize;
+    // (the bound first, from the header alone: a file past it is refused whatever its hash, so
+    // there is no reason to hash it)
+    if length > MOST_BYTES {
+        return Err("grown past its bound");
+    }
     let data = &bytes[FRAME..];
     if data.len() != length {
         return Err("cut short or overlong");
     }
     if blake3::hash(data).as_bytes() != &bytes[16..FRAME] {
         return Err("its hash does not hold");
-    }
-    if length > MOST_BYTES {
-        return Err("grown past its bound");
     }
     Ok(data)
 }
@@ -339,5 +341,17 @@ mod tests {
             Err("not a brood pipeline cache")
         );
         assert_eq!(unframed(b""), Err("not a brood pipeline cache"));
+    }
+
+    /// A file whose header says it is past the bound is refused on that alone, before its
+    /// data is hashed: a header claiming more than `MOST_BYTES`, with nothing behind it and no
+    /// hash that could hold, says so, not that it is cut short or that its hash fails.
+    #[test]
+    fn a_cache_past_its_bound_is_refused_by_its_header_before_it_is_hashed() {
+        let mut header = Vec::with_capacity(FRAME);
+        header.extend_from_slice(MAGIC);
+        header.extend_from_slice(&(MOST_BYTES as u64 + 1).to_le_bytes());
+        header.extend_from_slice(&[0; 32]);
+        assert_eq!(unframed(&header), Err("grown past its bound"));
     }
 }

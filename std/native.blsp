@@ -29,14 +29,38 @@ Long calls go through the offload pool (`call-blocking`).")
 (defn- allowed-for (path)
   "The names of the fetched packages whose native code may load, for a library at `path`: the
 `:native-from` of the project whose `_deps` holds it, read from its `project.blsp` as data each
-time, so no package can grant itself. None for a path under no `_deps`, or with no manifest."
-  (let (absolute (path/absolute path)
-        at (index-of absolute "/_deps/")
-        manifest (when (>= at 0) (str (string/substring absolute 0 at) "/project.blsp")))
+time. None for a path under no `_deps`, or with no manifest. The project is found as the kernel
+finds it — from the real path, symlinks resolved, by its first component named `_deps` — so the
+two agree on whose library it is.
+
+This is a check that the project's author named the package, made by `open` for whoever calls
+it; it is not a boundary against Brood code, which can call `%native-open` with a list of its
+own. What it stops is a dependency's library loading through `native/open` — its own code's, or
+the project's on its behalf — without the project's say."
+  (let (manifest (deps-manifest (or (%canonicalize path) (path/absolute path))
+                   (= (%os-type) :windows)))
     (if (and manifest (file/exists? manifest))
       (project/parse-native-from (project/plist-get (project/manifest-options (file/slurp manifest))
                                    :native-from))
       [])))
+
+(defn- deps-manifest (absolute windows)
+  "The `project.blsp` of the project whose `_deps` holds the file at the absolute path
+`absolute`: the folder before its first component named `_deps`; nil for a path with none.
+`windows` separates components with `\\` as well as `/`. The components are found in the `/`
+form of the path (the same length), but the manifest is named from the path as given, with the
+separator found there, so a Windows `\\\\?\\` path, which takes no `/`, stays one."
+  (let (slashed (if windows (string/replace absolute "\\" "/") absolute))
+    ((fn find
+       (components offset)
+       (cond
+         (nil? components) nil
+         (and (= (first components) "_deps") (> offset 0))
+           (str (string/substring absolute 0 offset)
+             "project.blsp")
+         else (find (rest components) (+ offset (count (first components)) 1))))
+      (seq (string/split slashed "/"))
+      0)))
 
 (defn open (path:string -> int)
   "Load the kernel library at `path` (relative to the working directory — the project's

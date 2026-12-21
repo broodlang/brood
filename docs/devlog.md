@@ -5267,6 +5267,20 @@ always done so, harmlessly until the local test). And `nest eval` ran the tests 
 say so), so each game wrote the float one itself: b2d's `wrap-around`, b3d's `wrap-angle`, wroom's by hand.
 One function beside `mod` instead of a wider `mod`, which would lose its `int` result type. A value a
 rounding below 0 answers 0, not the span, which b2d's gets wrong.
+**2026-12-21 — host-layer review fixes.** A script with no `#!` line runs again: `posix_spawn` (ADR-989)
+answers ENOEXEC where `execvp` ran it through `/bin/sh`, so the spawn now does that itself. `http/request`
+refuses a `:timeout-ms` that is not a whole number of milliseconds before it dials, as it refuses a bad
+URL; the read's `receive` raised it with the request sent and the socket open, and a read that
+raises now closes its socket first. `os/run-process` (`std`'s spawn, also `posix_spawn`) gets the same
+`/bin/sh` retry. `math/wrap` of floats is the
+exact remainder (1e300 against 7.0 had answered 0.0), `-0.0` comes back `0.0`, and NaN, an infinity or a
+negative value against an infinite span answer NaN rather than raising. `native/open` finds the project
+whose `_deps` holds a library by path components, `\` too on Windows, where every package library was
+refused. A kernel's library is let go after its host, whose things may call back into it. Two frames in
+flight default to FIFO (ADR-1000 amended): under MAILBOX nothing paced such a window. And two cheapenings:
+the pipeline cache's size bound is read from the header before the file is hashed, and a child whose
+environment is unchanged gets ours without a map built.
+
 **2026-12-21 — a multi-clause fn is read as clauses by every checker walker.** The 2026-12-19 fix taught
 one walk that `(fn ((a) …) ((a b) …))`'s second item is a clause, not a parameter list; five more read it
 the old way, and each lost or invented a finding: the let-bound helper's derivation (a handover in the

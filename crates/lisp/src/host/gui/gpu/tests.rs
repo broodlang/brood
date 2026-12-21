@@ -399,14 +399,14 @@ fn the_default_is_mailbox_no_vsync_may_tear_and_vsync_is_fifo() {
     use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
     let all = [Fifo, Mailbox, Immediate];
     // the default never tears: mailbox, else fifo — never immediate
-    assert_eq!(pick_present_mode(&all, None), Mailbox);
-    assert_eq!(pick_present_mode(&[Fifo, Immediate], None), Fifo);
+    assert_eq!(pick_present_mode(&all, None, 1), Mailbox);
+    assert_eq!(pick_present_mode(&[Fifo, Immediate], None, 1), Fifo);
     // `:vsync false` asks for the work-bound rate
-    assert_eq!(pick_present_mode(&all, Some(false)), Immediate);
-    assert_eq!(pick_present_mode(&[Fifo, Mailbox], Some(false)), Mailbox);
-    assert_eq!(pick_present_mode(&[Fifo], Some(false)), Fifo);
+    assert_eq!(pick_present_mode(&all, Some(false), 1), Immediate);
+    assert_eq!(pick_present_mode(&[Fifo, Mailbox], Some(false), 1), Mailbox);
+    assert_eq!(pick_present_mode(&[Fifo], Some(false), 1), Fifo);
     // `:vsync true` is fifo
-    assert_eq!(pick_present_mode(&all, Some(true)), Fifo);
+    assert_eq!(pick_present_mode(&all, Some(true), 1), Fifo);
 }
 
 #[test]
@@ -414,6 +414,21 @@ fn one_frame_in_flight_waits_for_the_compositor_and_two_do_not() {
     assert_eq!(crate::host::gui::WindowSpec::default().frames_in_flight, 1);
     assert!(paced_by_compositor(1));
     assert!(!paced_by_compositor(2));
+}
+
+/// A window with two frames in flight is not paced by the compositor's frame callback, so by
+/// default its swapchain must be the one that waits for a refresh: FIFO, never MAILBOX, whose
+/// acquire does not block and which let a game drawing once a `[:presented]` run as fast as
+/// the card could. Asked for, the other modes are still had.
+#[test]
+fn two_frames_in_flight_are_paced_by_the_swapchain_by_default() {
+    use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+    let all = [Fifo, Mailbox, Immediate];
+    assert!(!paced_by_compositor(2));
+    assert_eq!(pick_present_mode(&all, None, 2), Fifo);
+    assert_eq!(pick_present_mode(&[Mailbox, Fifo], None, 2), Fifo);
+    assert_eq!(pick_present_mode(&all, Some(true), 2), Fifo);
+    assert_eq!(pick_present_mode(&all, Some(false), 2), Immediate);
 }
 
 // --- a pixel-space quad's radius and outline (ADR-832) ---------------------------------------

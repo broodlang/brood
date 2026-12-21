@@ -343,15 +343,61 @@ a float for a float `x` unless the rounded value is an integer, exact for an exa
 (defn wrap (value:number span:number -> number)
   "The number `value` brought into 0 up to (never at) `span` by whole spans: an angle into one
 turn, a distance into a lap, a position that leaves one edge and comes back at the other. `mod`
-is the same for two integers, and only for them.
+is the same for two integers, and only for them. Exact numbers stay exact; with a float in
+either place the answer is a float, the true remainder however many spans away `value` is
+(`-0.0` comes back `0.0`). A float that no whole number of spans brings into the span —
+NaN, an infinity, a negative value against an infinite span — answers NaN; a positive one is
+itself against an infinite span.
 
     (math/wrap 7.5 5.0)    ;=> 2.5
-    (math/wrap -1.0 5.0)   ;=> 4.0"
-  (if (> span 0)
-    ;; (a value a rounding below 0 lands on `span` itself, which is 0 come round)
-    (let (wrapped (- value (* span (floor (/ value span)))))
-      (if (< wrapped span) wrapped (- span span)))
-    (error "math/wrap: expected a span above 0, got " span)))
+    (math/wrap -1.0 5.0)   ;=> 4.0
+    (math/wrap 1e300 7.0)  ;=> 1.0"
+  (cond
+    (not (> span 0)) (error "math/wrap: expected a span above 0, got " span)
+    (or (float? value) (float? span)) (float-wrap (->float value) (->float span))
+    else (- value (* span (floor (/ value span))))))
+
+(defn- float-wrap (value span)
+  ;; `wrap` for two floats, `span` above 0. `value - span * floor(value / span)` rounds the
+  ;; quotient, and with it every digit of the answer once `value` is many spans away (1e300
+  ;; against 7.0 answered 0.0); and `floor` of NaN or an infinity raised. The remainder of the
+  ;; magnitude is exact (`float-remainder`), so the answer is the true one, rounded once.
+  (cond
+    (or (nan? value) (infinite? value)) nan
+    (infinite? span) (if (< value 0) nan (+ value 0.0))
+    else
+      (let (remainder (float-remainder (if (< value 0) (- value) value) span))
+        (cond
+          (= remainder 0.0) 0.0
+          (>= value 0) remainder
+          ;; (a remainder a rounding below the span lands on the span itself, which is 0
+          ;; come round)
+          else (let (wrapped (- span remainder)) (if (< wrapped span) wrapped 0.0))))))
+
+(sig float-wrap (float float -> float))
+
+(defn- float-remainder (magnitude span)
+  ;; `magnitude` (finite, not negative) less as many whole `span`s (finite, above 0) as fit,
+  ;; with no rounding at all: binary long division. Each step takes off `span` times a power of
+  ;; two, `step`, from a remainder below twice it, and a float at least `step` and below
+  ;; `2 step` less `step` is exact (Sterbenz); doubling and halving `span` are exact too. As
+  ;; many steps as `magnitude / span` has bits: none for a value already inside the span.
+  ;; (`->float` of the walk's answer, a float already: the checker cannot see through the
+  ;; local loops)
+  (if (< magnitude span)
+    magnitude
+    (->float ((fn subtract
+                (remainder step)
+                (if (< step span)
+                  remainder
+                  (subtract (if (>= remainder step) (- remainder step) remainder) (/ step 2.0))))
+               magnitude
+               ((fn largest
+                  (step)
+                  (let (twice (* step 2.0)) (if (<= twice magnitude) (largest twice) step)))
+                 span)))))
+
+(sig float-remainder (float float -> float))
 
 ;; (sqrt n) — delegates to `%f64-sqrt` (f64::sqrt) for IEEE 754 correctness on all
 ;; inputs including subnormals. Always returns a Float; a negative argument raises.

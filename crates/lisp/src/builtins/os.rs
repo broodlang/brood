@@ -1239,10 +1239,24 @@ pub(super) fn run_process(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
     })?;
     let status =
         crate::host::subprocess::program::command(&prog, None, &[]).and_then(|mut command| {
-            command
+            let status = command
                 .args(&argv)
                 .stdin(std::process::Stdio::null())
-                .status()
+                .status();
+            // An executable file with no `#!` line is a shell script: `std` starts this child
+            // with `posix_spawn`, which answers ENOEXEC where `execvp` ran it as `/bin/sh
+            // FILE ARGUMENTS…`; so that is done here (as `launch` does for a pipe child).
+            #[cfg(unix)]
+            if let Err(error) = &status
+                && error.raw_os_error() == Some(libc::ENOEXEC)
+            {
+                return std::process::Command::new("/bin/sh")
+                    .arg(command.get_program())
+                    .args(&argv)
+                    .stdin(std::process::Stdio::null())
+                    .status();
+            }
+            status
         });
     if let Some(call) = blocking {
         call.report(heap);

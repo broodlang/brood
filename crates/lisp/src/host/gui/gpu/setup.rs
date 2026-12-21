@@ -30,14 +30,22 @@ pub(super) fn pick_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::Textu
 /// - `Some(true)` — FIFO, which is vsync: every frame is shown, in step with the refresh.
 /// - `Some(false)` — the work-bound rate, tearing allowed: IMMEDIATE, then MAILBOX, then
 ///   FIFO (the only mode some compositors offer, so then the choice is theirs).
+///
+/// With two frames in flight (ADR-1000) the default is FIFO. Such a window is not held to the
+/// compositor's frame callback, so only the swapchain can pace it, and MAILBOX does not: a
+/// present replaces the waiting frame instead of waiting for a refresh, so the acquire after it
+/// never blocks, and a game that draws once a `[:presented]` drew as fast as the card could,
+/// every frame but the last of each refresh thrown away.
 pub(super) fn pick_present_mode(
     modes: &[wgpu::PresentMode],
     vsync: Option<bool>,
+    frames_in_flight: u32,
 ) -> wgpu::PresentMode {
     use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
     let preference: &[wgpu::PresentMode] = match vsync {
         Some(true) => &[Fifo],
         Some(false) => &[Immediate, Mailbox],
+        None if !paced_by_compositor(frames_in_flight) => &[Fifo],
         None => &[Mailbox],
     };
     preference
@@ -112,7 +120,7 @@ impl GpuWindow {
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: w,
             height: h,
-            present_mode: pick_present_mode(&caps.present_modes, vsync),
+            present_mode: pick_present_mode(&caps.present_modes, vsync, frames_in_flight),
             // One frame in flight: the CPU never runs more than a frame ahead of the
             // display, so a keystroke's frame is the next one shown, not the one after.
             // An editor's frames are cheap; the throughput a deeper queue buys a game is

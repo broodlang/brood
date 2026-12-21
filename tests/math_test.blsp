@@ -200,7 +200,27 @@
     (assert= (math/wrap 7/2 1) 1/2))
   (test "a span that is not above 0 is an error"
     (assert-error (math/wrap 1.0 0.0))
-    (assert-error (math/wrap 1.0 -2.0))))
+    (assert-error (math/wrap 1.0 -2.0))
+    (assert-error (math/wrap 1.0 nan)))
+  (test "a float many spans away keeps every digit of its remainder"
+    ;; (the quotient's rounding took them all: 1e300 against 7.0 answered 0.0)
+    (assert= (math/wrap 1e300 7.0) 1.0)
+    (assert= (math/wrap -1e300 7.0) 6.0)
+    (assert= (math/wrap 1e300 7) 1.0)
+    (assert= (math/wrap 1e17 0.1) 0.04888487687421761)
+    (is (< (math/wrap 1.7976931348623157e308 1.0e-300) 1.0e-300)))
+  (test "zero comes back 0.0, never -0.0"
+    (assert= (bit/float-> (math/wrap -0.0 5.0)) (bit/float-> 0.0))
+    (assert= (bit/float-> (math/wrap -10.0 5.0)) (bit/float-> 0.0))
+    (assert= (bit/float-> (math/wrap -0.0 inf)) (bit/float-> 0.0)))
+  (test "against an infinite span a value at or above 0 is itself, and a negative one has no place"
+    (assert= (math/wrap 1.0 inf) 1.0)
+    (assert= (math/wrap 3 inf) 3.0)
+    (is (math/nan? (math/wrap -1.0 inf))))
+  (test "a float no whole number of spans brings in answers NaN, not an error"
+    (is (math/nan? (math/wrap nan 5.0)))
+    (is (math/nan? (math/wrap inf 5.0)))
+    (is (math/nan? (math/wrap (- inf) 5.0)))))
 
 (describe "variadic min / max"
   (test "max / min over many args keep the extreme"

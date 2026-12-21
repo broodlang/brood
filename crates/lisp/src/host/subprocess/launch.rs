@@ -176,26 +176,39 @@ impl Command {
         }
         let attributes = Attributes::own_session_default_signals()?;
 
-        let argument_pointers = pointers(&arguments);
         let environment_pointers = pointers(&environment);
-        let mut process: libc::pid_t = 0;
-        // SAFETY: `program` and every string behind the two pointer arrays are live,
-        // NUL-terminated C strings, and both arrays end in a null pointer; the file
-        // actions and the attributes are initialised and live for the call; `process` is
-        // a live out-parameter.
-        let code = unsafe {
-            libc::posix_spawn(
-                &mut process,
-                program.as_ptr(),
-                &actions.actions,
-                &attributes.attributes,
-                argument_pointers.as_ptr(),
-                environment_pointers.as_ptr(),
-            )
+        let start = |program: &CString, arguments: &[CString]| {
+            let argument_pointers = pointers(arguments);
+            let mut process: libc::pid_t = 0;
+            // SAFETY: `program` and every string behind the two pointer arrays are live,
+            // NUL-terminated C strings, and both arrays end in a null pointer; the file
+            // actions and the attributes are initialised and live for the call; `process`
+            // is a live out-parameter.
+            let code = unsafe {
+                libc::posix_spawn(
+                    &mut process,
+                    program.as_ptr(),
+                    &actions.actions,
+                    &attributes.attributes,
+                    argument_pointers.as_ptr(),
+                    environment_pointers.as_ptr(),
+                )
+            };
+            if code == 0 { Ok(process) } else { Err(code) }
         };
-        if code != 0 {
-            return Err(std::io::Error::from_raw_os_error(code));
+        // An executable file the kernel cannot run (no `#!` line, no ELF header) is a shell
+        // script: run it as `/bin/sh FILE ARGUMENTS…`, as `execvp` does and as `Command`
+        // did before this module. `posix_spawn` itself does not (glibc dropped that).
+        let process = match start(&program, &arguments) {
+            Err(libc::ENOEXEC) => {
+                let shell = c_string(OsStr::new("/bin/sh"))?;
+                let mut through_shell = vec![shell.clone(), program.clone()];
+                through_shell.extend(arguments.iter().skip(1).cloned());
+                start(&shell, &through_shell)
+            }
+            started => started,
         }
+        .map_err(std::io::Error::from_raw_os_error)?;
         // The child's ends (`child_stdin`, …) close as this returns: it has its own.
         Ok(Child {
             process,
@@ -207,8 +220,18 @@ impl Command {
     }
 
     /// The child's whole environment, each entry `NAME=value`: this process's, with the
-    /// command's changes applied in the order they were given.
+    /// command's changes applied in the order they were given. With no changes (most
+    /// children) it is this process's as it stands, with no map built to apply none.
     fn child_environment(&self) -> Vec<OsString> {
+        let entry = |(name, value): (OsString, OsString)| {
+            let mut entry = name;
+            entry.push("=");
+            entry.push(value);
+            entry
+        };
+        if self.environment.is_empty() {
+            return std::env::vars_os().map(entry).collect();
+        }
         let mut variables: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
         for (name, value) in &self.environment {
             match value {
@@ -216,15 +239,7 @@ impl Command {
                 None => variables.remove(name),
             };
         }
-        variables
-            .into_iter()
-            .map(|(name, value)| {
-                let mut entry = name;
-                entry.push("=");
-                entry.push(value);
-                entry
-            })
-            .collect()
+        variables.into_iter().map(entry).collect()
     }
 }
 
@@ -694,6 +709,63 @@ mod tests {
             .err()
             .expect("an argument with a NUL");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    /// An executable file with no `#!` line runs as a shell script, as it did under `execvp`
+    /// (and `std`'s `Command`): the kernel refuses it (ENOEXEC) and `posix_spawn` passes that
+    /// on, so it is run again as `/bin/sh FILE ARGUMENTS…`. A file that may not be run at all
+    /// is still an error.
+    #[test]
+    fn an_executable_file_with_no_interpreter_line_runs_as_a_shell_script() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder =
+            std::env::temp_dir().join(format!("brood-launch-script-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        let script = folder.join("no-interpreter-line");
+        std::fs::write(&script, "echo \"$0|$1|$2|$LAUNCH_SCRIPT_SET\"\nexit 3\n")
+            .expect("the script is written");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("it is made executable");
+        let mut command = Command::new(&script);
+        command
+            .args(["one", "two words"])
+            .env("LAUNCH_SCRIPT_SET", "set");
+        let (text, status) = output(&mut command);
+        assert_eq!(
+            text.trim_end(),
+            format!("{}|one|two words|set", script.display())
+        );
+        assert_eq!(status.code(), Some(3), "its exit code is the script's");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644))
+            .expect("it is made not executable");
+        let error = Command::new(&script)
+            .spawn()
+            .err()
+            .expect("a file that may not be run is not run");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        std::fs::remove_dir_all(&folder).expect("the scratch folder goes");
+    }
+
+    /// A command that changes nothing in the environment hands the child this process's
+    /// whole environment.
+    #[test]
+    fn a_child_with_no_changes_inherits_the_whole_environment() {
+        let mut command = shell("env");
+        let (text, status) = output(&mut command);
+        assert!(status.success());
+        let mut heard: Vec<&str> = text.lines().collect();
+        heard.sort_unstable();
+        // (the shell adds a few of its own — PWD, SHLVL, `_` — so ours must all be among them)
+        for (name, value) in std::env::vars() {
+            if ["PWD", "SHLVL", "_", "OLDPWD"].contains(&name.as_str()) || value.contains('\n') {
+                continue;
+            }
+            let line = format!("{name}={value}");
+            assert!(
+                heard.binary_search(&line.as_str()).is_ok(),
+                "the child did not get {line:?}"
+            );
+        }
     }
 
     /// The reason this module exists: starting a child must not cost more as the runtime

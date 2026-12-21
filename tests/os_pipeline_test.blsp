@@ -190,3 +190,28 @@ memory test then proves nothing rather than something false."
             (is (await-dead first-text))
             (is (await-dead last-text))))
         (finally (file/rmdir dir))))))
+
+;; An executable file with no `#!` line is a shell script: `execvp` ran it as `/bin/sh FILE
+;; ARGS…`, and the `posix_spawn` that replaced it (ADR-989) answered "Exec format error"
+;; instead. Every way of starting a program goes through the same spawn.
+
+(defn- no-interpreter-script (path text)
+  "An executable file at `path` holding `text`, written by a child: a file this runtime held
+open for writing could be inherited by another test's forked child, and running it then
+fails with ETXTBSY (Text file busy)."
+  (os/cmd "sh" ["-c" "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"" "sh" text path])
+  path)
+
+(describe "a script with no interpreter line"
+  (test "runs as the shell runs it, through os/cmd, a pipeline and os/run-process"
+    (let (dir (test/temp-dir "brood-no-interpreter-line-"))
+      (file/mkdir dir)
+      (try
+        (let (script (no-interpreter-script (str dir "/greet") "echo \"hello $1\"\nexit 4\n"))
+          (let (ran (os/cmd script ["there"]))
+            (assert= (:stdout ran) "hello there\n")
+            (assert= (:exit ran) 4))
+          (assert= (:stdout (os/pipeline [[script "piped"] ["cat"]])) "hello piped\n")
+          ;; (os/run-process shares this process's stdout: a script that says nothing)
+          (assert= (os/run-process (no-interpreter-script (str dir "/quiet") "exit $1\n") ["5"]) 5))
+        (finally (file/rmdir dir))))))

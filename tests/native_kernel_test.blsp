@@ -6,7 +6,11 @@
 ;; offloaded call, and a crash in a CHILD runtime that names and quarantines the library,
 ;; which the parent then refuses until `forget`.
 
-(defmodule native-kernel-test (:use test) (:use native) (:use suite-helpers))
+(defmodule native-kernel-test
+  (:use test)
+  (:use native)
+  (:use suite-helpers)
+  (:use-internals native))
 
 (purge-stale-temp "brood-nativekernel-")
 
@@ -286,3 +290,22 @@
               (let (lib (open library))
                 (assert= [4.0] (call lib "twice" [2.0] 1))
                 (close lib)))))))))
+
+;; Which project's `project.blsp` gives a library leave is found by path COMPONENTS, on every
+;; platform: on Windows `\` separates them as `/` does, and a `/_deps/` search found none
+;; there, so every package library was refused while the kernel (which walks components) agreed
+;; to look. Pure, so it runs everywhere, a C compiler or not.
+(describe "native: the project whose _deps holds a library"
+  (test "is the folder before the first component named _deps, in the path's own separators"
+    (assert= (native/deps-manifest "/home/me/game/_deps/kernels/lib.so" false)
+      "/home/me/game/project.blsp")
+    (assert= (native/deps-manifest "C:\\game\\_deps\\kernels\\k.dll" true) "C:\\game\\project.blsp")
+    (assert= (native/deps-manifest "C:/game/_deps/kernels/k.dll" true) "C:/game/project.blsp")
+    (assert= (native/deps-manifest "\\\\?\\C:\\game\\_deps\\k\\k.dll" true)
+      "\\\\?\\C:\\game\\project.blsp")
+    (assert= (native/deps-manifest "/outer/_deps/a/_deps/b/lib.so" false) "/outer/project.blsp"))
+  (test "is none for a path with no component named _deps"
+    (assert= (native/deps-manifest "/home/me/my_deps/x/_deps2/lib.so" false) nil)
+    (assert= (native/deps-manifest "/home/me/game/native/lib.so" false) nil)
+    ;; (off Windows a `\` is part of a name)
+    (assert= (native/deps-manifest "/home/me/a\\_deps\\k\\lib.so" false) nil)))

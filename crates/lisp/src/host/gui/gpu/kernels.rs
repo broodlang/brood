@@ -11,15 +11,21 @@ use crate::host::gui::KernelRun;
 use crate::host::native::Drawing;
 
 /// One entry point of a library, with what it keeps.
+///
+/// THE FIELDS' ORDER IS THEIR DROP ORDER, and it matters: `drawing` may hold the last
+/// reference to its library, and letting it go unloads the library's code. The host's things
+/// can call back into that code as they go (a buffer mapped with the library's callback is
+/// answered when it is destroyed), so `host` and `table` go first and `drawing` last.
 struct Running {
     library: u64,
     entry: String,
-    drawing: Drawing,
     /// the kernel's own, freed by it
     kept: *mut c_void,
     // (boxed: the kernel keeps the table's address, and the table the host's)
-    host: Box<Host>,
     table: Box<Table>,
+    host: Box<Host>,
+    /// last: see above
+    drawing: Drawing,
 }
 
 impl Running {

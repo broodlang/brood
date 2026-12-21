@@ -798,7 +798,10 @@ any header carries a CR or LF (request splitting).
 
 (defn- http-collect-response (sock wait)
   ;; `request`'s read: the whole response off a connected `sock`, then the socket closed
-  (let (result (http-collect sock nil 0 wait))
+  (let (result (try
+                 (http-collect sock nil 0 wait)
+                 ;; (whatever the read raises, the socket is closed before it goes on up)
+                 (catch e (do (tcp/close sock) (throw e)))))
     ;; Always close our side. The success path's peer-close already reclaimed
     ;; the fd (`close` is idempotent → a harmless no-op), but the timeout/error
     ;; path did NOT: without this, a server that accepts then stalls leaks one
@@ -821,13 +824,23 @@ each overridable via `:headers`. Over `https://`, `opts` may also carry `:ca` �
 a PEM certificate replacing the system's trust store as the trust anchor (private CAs,
 `tls/self-signed` dev servers). `:timeout-ms` is how long the server may say nothing, before
 its answer or in the middle of it (default `http/*response-timeout-ms*`, 30 s): give a call that
-works long before it answers more. Must run in a process (it `receive`s the
-response); the root process counts."
+works long before it answers more. It is a whole number of milliseconds, 0 or more; anything
+else raises, as a URL that is not absolute does, before the request is made. Must run in a
+process (it `receive`s the response); the root process counts."
   (let (u (parse-url url)
         ;; A relative or empty URL parses to a nil host; say so here rather than let it
         ;; surface as "%tcp-connect: expected string, got nil".
         _ (when (nil? (/get u :host))
             (error "http/request: expected an absolute http or https URL, got " (pr-str url)))
+        ;; A bad option is the caller's bug, raised as the URL's is, and before anything is
+        ;; dialled: found by the read's `receive` instead, it raised with the request sent.
+        wait (let (given (/get opts :timeout-ms))
+               (cond
+                 (nil? given) http/*response-timeout-ms*
+                 (and (int? given) (>= given 0)) given
+                 else
+                   (error "http/request: :timeout-ms must be a whole number of milliseconds, 0 or more, got "
+                     (pr-str given))))
         body (or (/get opts :body) "")
         body-bytes (bytes/append body)
         headers (request-headers u body-bytes (/get opts :headers))
@@ -852,7 +865,7 @@ response); the root process counts."
                (catch e (failure (error-message e)))))
     (if (failure? sock)
       sock
-      (http-collect-response sock (or (/get opts :timeout-ms) http/*response-timeout-ms*)))))
+      (http-collect-response sock wait))))
 
 (defn fetch (url &optional (opts {}))
   "GET `url` (http or https) — `request` with method \"GET\". `opts` may carry a

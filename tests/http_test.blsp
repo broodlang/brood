@@ -600,7 +600,32 @@
             given-up (fetch url {:timeout-ms 20}))
         (is (failure? given-up))
         (assert= (error-message given-up) "http: timed out waiting for a response")
-        (assert= (body-text (answered (fetch url {:timeout-ms test/*wait-ms*}))) "late")))))
+        (assert= (body-text (answered (fetch url {:timeout-ms test/*wait-ms*}))) "late"))))
+
+  (test "a :timeout-ms that is no wait is refused, as a bad URL is, before anything is dialled"
+    ;; It used to reach the read's `receive`, which raised with the request sent and the
+    ;; socket left open: a descriptor lost each time.
+    (let (ls (tcp/listen "127.0.0.1" 0)
+          url (str "http://127.0.0.1:" (tcp/local-port ls) "/"))
+      (map [-1 1.5 "10"]
+        (fn (wait)
+          (let (said (try (do (fetch url {:timeout-ms wait}) nil) (catch e (error-message e))))
+            (assert= (receive ([:tcp-accept ^ls _] :dialled) (after 200 :not-dialled)) :not-dialled)
+            (is (includes? said ":timeout-ms")))))
+      (tcp/close ls)))
+
+  (test "a read that raises still closes the socket it dialled"
+    ;; (a wait too long for `receive` to count is a whole number, so it passes the check and
+    ;; raises in the read, with the request sent)
+    (let (ls (tcp/listen "127.0.0.1" 0)
+          url (str "http://127.0.0.1:" (tcp/local-port ls) "/"))
+      (is (try (do (fetch url {:timeout-ms 100000000000000000000000000}) false) (catch _ true)))
+      (let (client (receive ([:tcp-accept ^ls client] client) (after test/*wait-ms* nil)))
+        (is client)
+        (tcp/controlling-process client (self))
+        (assert= (first (tcp/drain-timeout client test/*wait-ms*)) :closed)
+        (tcp/close client))
+      (tcp/close ls))))
 
 ;; A loopback server for `handler`, answering its port (or :timeout).
 (defn- start-test-server (handler)
