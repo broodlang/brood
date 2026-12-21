@@ -18,6 +18,7 @@ pub(super) struct CallbackIds {
     try_mark: FuncId,
     try_catch: FuncId,
     tick_n: FuncId,
+    upgrade_ready: FuncId,
     car: FuncId,
     cdr: FuncId,
     first: FuncId,
@@ -79,6 +80,7 @@ pub(super) struct CallbackRefs {
     pub(super) try_mark: FuncRef,
     pub(super) try_catch: FuncRef,
     pub(super) tick_n: FuncRef,
+    pub(super) upgrade_ready: FuncRef,
     pub(super) car: FuncRef,
     pub(super) cdr: FuncRef,
     pub(super) first: FuncRef,
@@ -193,6 +195,13 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         module,
         "brood_rt_tick_n",
         &signature(module, &[pointer, i64, pointer], &[i8]),
+    )?;
+    // brood_rt_upgrade_ready(arm, code) -> u8: a loop's first body asks, at its back-edge
+    // poll, whether its arm's next body is ready to be swapped in.
+    let upgrade_ready = import(
+        module,
+        "brood_rt_upgrade_ready",
+        &signature(module, &[pointer, pointer], &[i8]),
     )?;
     // brood_rt_{car,cdr}(heap, out, w0, w1, w2).
     let car_signature = signature(module, &[pointer, pointer, i64, i64, i64], &[]);
@@ -434,6 +443,7 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         try_mark,
         try_catch,
         tick_n,
+        upgrade_ready,
         car,
         cdr,
         first,
@@ -495,6 +505,7 @@ pub(super) fn import_callbacks(
 ) -> CallbackRefs {
     let mut declare = |id: FuncId, func: &mut Function| module.declare_func_in_func(id, func);
     let tick_n = declare(ids.tick_n, b.func);
+    let upgrade_ready = declare(ids.upgrade_ready, b.func);
     let car = declare(ids.car, b.func);
     let first = declare(ids.first, b.func);
     let rest = declare(ids.rest, b.func);
@@ -557,6 +568,7 @@ pub(super) fn import_callbacks(
         try_mark,
         try_catch,
         tick_n,
+        upgrade_ready,
         car,
         cdr,
         first,

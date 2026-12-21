@@ -1115,7 +1115,31 @@ pub(super) fn emit_self_call(
     // and the checkpoint was just reset, so the VM re-runs exactly this fresh iteration
     // and raises at its own safepoint).
     let go_on = b.create_block();
-    b.ins().brif(yld, go_on, &[], loop_top, &[]);
+    // A first body whose arm has a second to come asks, on a poll that would go on, whether
+    // that body is ready: a loop entered once never reaches the entry that swaps it in, so it
+    // leaves at this back edge for the VM, whose back-edge tiering enters `jit_tier` and swaps.
+    // The frame holds the next iteration's arguments and the checkpoint was just reset, as for
+    // a pending limit.
+    let carry_on = match funcs.upgrade_poll {
+        Some(_) => b.create_block(),
+        None => loop_top,
+    };
+    b.ins().brif(yld, go_on, &[], carry_on, &[]);
+    if let Some((upgrade_ready, own_function, arm_address)) = funcs.upgrade_poll {
+        b.switch_to_block(carry_on);
+        let arm_pointer = b.ins().iconst(types::I64, arm_address);
+        let own_code = b.ins().func_addr(types::I64, own_function);
+        let asked = b.ins().call(upgrade_ready, &[arm_pointer, own_code]);
+        let ready = b.inst_results(asked)[0];
+        let deopt_reason = deopt_code(b, DeoptReason::BackEdgeUpgradeReady);
+        b.ins().brif(
+            ready,
+            deopt,
+            &[BlockArg::Value(deopt_reason)],
+            loop_top,
+            &[],
+        );
+    }
     b.switch_to_block(go_on);
     let is_limit = b.ins().icmp_imm_s(IntCC::Equal, yld, 2);
     let deopt_reason = deopt_code(b, DeoptReason::BackEdgeLimitPending);

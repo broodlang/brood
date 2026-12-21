@@ -8,10 +8,11 @@
 ;; default engine only, so run it once with the opt-out by hand when changing the
 ;; inline path (`BROOD_NO_XCALL=1 nest test tests/xcall_relower_test.blsp`).
 ;;
-;; Honest caveat: whether the swap lands during the run depends on the deferred
-;; queue's timing; if it never does, these assertions still hold on the small native
-;; (vacuous for the relowered code, correct for the program). The loop counts are
-;; sized so the swap lands well within a normal run.
+;; Each loop is entered once. Until ADR-1002 such a loop never ran the re-lowered body
+;; (the swap happened only at an entry), so these assertions covered the small native
+;; alone; its back edge now leaves for the swap once the body is ready, which
+;; `jit_loop_upgrade_test.blsp` asserts. When the swap lands still depends on the deferred
+;; queue's timing; the loop counts are sized so it lands well within a normal run.
 (defmodule xcall-relower-test (:use test))
 
 (defn xr-inner-add (a b) (+ a b))

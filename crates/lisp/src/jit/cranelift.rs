@@ -123,6 +123,7 @@ fn callback_table() -> Vec<(&'static str, *const u8)> {
     #[allow(unused_mut)]
     let mut table = callbacks![
         brood_rt_tick_n,
+        brood_rt_upgrade_ready,
         brood_rt_gc_safepoint,
         brood_rt_cons,
         brood_rt_vec2_room,

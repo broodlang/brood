@@ -216,6 +216,11 @@ pub(super) struct Funcs {
     /// `brood_rt_gc_safepoint` / `brood_rt_tick_n` — the self-loop back-edge callbacks.
     pub sp: FuncRef,
     pub tickn: FuncRef,
+    /// A first native body whose arm has a second to come (`has_upgrade_stage`): the
+    /// `brood_rt_upgrade_ready` callback, this function itself (its address is the `code` the
+    /// callback compares) and the arm's address. Its self-tail back edge asks at each poll
+    /// whether to leave for the swap. `None` in every other lowering.
+    pub upgrade_poll: Option<(FuncRef, FuncRef, i64)>,
     /// DEBUG: `brood_rt_dbg_set_staging` — record the staging call site.
     #[cfg(debug_assertions)]
     pub dbg_staging: FuncRef,

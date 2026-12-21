@@ -597,6 +597,12 @@ pub(crate) fn profile_slot_tags(heap: &Heap, arm: &CompiledArm, base: usize) -> 
 /// old code are dropped, so its next call re-probes and finds the new code.
 pub(crate) fn deopt_feedback_for(heap: &Heap, arm: &CompiledArm, ran: *const u8) {
     use std::sync::atomic::Ordering::Relaxed;
+    // A loop that left to have its upgrade swapped in (`brood_rt_upgrade_ready`) says
+    // nothing about its code's guards: counted, a long loop's one exit would be a deopt
+    // toward the thrash latch.
+    if DeoptReason::decode(heap.jit_deopt_reason()).0 == Some(DeoptReason::BackEdgeUpgradeReady) {
+        return;
+    }
     let current = arm_codes(arm);
     let ran = ran as u64;
     if ran != 0 && !current.contains(&ran) {

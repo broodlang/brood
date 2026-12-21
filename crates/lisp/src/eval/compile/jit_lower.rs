@@ -859,6 +859,13 @@ fn jit_lower_arm_inner(
         xcall: call::xcall_emit(hot),
         sp: callbacks.gc_safepoint,
         tickn: callbacks.tick_n,
+        upgrade_poll: (inline.is_none() && !hot && super::has_upgrade_stage(arm)).then(|| {
+            (
+                callbacks.upgrade_ready,
+                m.declare_func_in_func(id, b.func),
+                arm as *const CompiledArm as i64,
+            )
+        }),
         #[cfg(debug_assertions)]
         dbg_staging: callbacks.debug_set_staging,
     };

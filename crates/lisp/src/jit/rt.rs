@@ -115,6 +115,37 @@ pub unsafe extern "C" fn brood_rt_tick_n(
     }
 }
 
+/// Whether a self-tail loop running `code`, the first native body of `arm`, should leave so
+/// its next body is swapped in: 1 when the arm holds a body ready to run that is not `code` —
+/// its upgrade landed and waits in `inline_code`, or an entry elsewhere already swapped one into
+/// `jit_code`. The swap happens only at an entry through `jit_tier`, which a loop entered once
+/// never reaches again: without this, `(defn sweep (k acc) … (sweep …))` called once ran its
+/// whole loop on the body that calls through `brood_rt_fast_frame` while the body with the
+/// inline call path sat compiled beside it.
+///
+/// Asked from the back-edge poll, every `TICK_BATCH` iterations, and only by a first body
+/// whose arm has an upgrade stage (`has_upgrade_stage`).
+///
+/// # Safety
+/// `arm` is the `CompiledArm` the calling code was lowered from, which the JIT keeps alive for
+/// as long as its code exists (`jit_keep_alive`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn brood_rt_upgrade_ready(
+    arm: *const crate::eval::compile::CompiledArm,
+    code: *const u8,
+) -> u8 {
+    use std::sync::atomic::Ordering::Acquire;
+    // SAFETY: `arm` is live for as long as its code runs (the contract above).
+    let arm = unsafe { &*arm };
+    let ready = |body: *mut u8| {
+        !body.is_null()
+            && body != crate::jit::BAILED
+            && body != crate::jit::QUEUED
+            && body.cast_const() != code
+    };
+    u8::from(ready(arm.inline_code.load(Acquire)) || ready(arm.jit_code.load(Acquire)))
+}
+
 /// GC safepoint check. JIT'd code calls this where the interpreter would collect (a
 /// loop top / before an allocation burst): collect if due and not inside the compile
 /// pass (mirrors the eval safepoint, ADR-061).

@@ -146,6 +146,10 @@ pub(crate) enum DeoptReason {
     /// The entry reduction poll found a limit waiting to be raised, which only the VM can
     /// do (ADR-401) — the entry twin of `BackEdgeLimitPending`.
     EntryLimitPending = 107,
+    /// A self-loop back edge found a better body of its own arm ready (the re-lowering with
+    /// the inline call path, or the inlined upgrade): the loop leaves so an entry through
+    /// `jit_tier` swaps it in. Not a type deopt, and not counted as one.
+    BackEdgeUpgradeReady = 108,
 }
 
 impl DeoptReason {
@@ -215,6 +219,7 @@ impl DeoptReason {
         DeoptReason::HoistedScalarGlobalUnbound,
         DeoptReason::EntryParamTag,
         DeoptReason::EntryLimitPending,
+        DeoptReason::BackEdgeUpgradeReady,
     ];
 
     /// The reason code with no payload — what a guard passes to the deopt block.
@@ -306,6 +311,7 @@ impl DeoptReason {
             DeoptReason::HoistedScalarGlobalUnbound => "hoisted-scalar-global-unbound",
             DeoptReason::EntryParamTag => "entry-param-tag",
             DeoptReason::EntryLimitPending => "entry-limit-pending",
+            DeoptReason::BackEdgeUpgradeReady => "back-edge-upgrade-ready",
         }
     }
 
@@ -420,7 +426,8 @@ mod tests {
                 | DeoptReason::HoistedGlobalVectorBaseNull
                 | DeoptReason::HoistedScalarGlobalUnbound
                 | DeoptReason::EntryParamTag
-                | DeoptReason::EntryLimitPending => {}
+                | DeoptReason::EntryLimitPending
+                | DeoptReason::BackEdgeUpgradeReady => {}
             }
         }
     }

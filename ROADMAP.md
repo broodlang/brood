@@ -841,6 +841,10 @@ Moved here from the retired handoff page (2026-12-15):
       non-tail call); a cheaper native → native link (`docs/call-convention.md`). Profiled 2026-12-17 over
       seven benchmark rows: `brood_rt_tail_call` shows in `primes` alone, 3.8%, of which the inline blob
       would save about a quarter; not worth the code at every hot tail site.
+      2026-12-21 (ADR-1002): a self-tail loop entered once now takes its arm's second body (the inline
+      call path) at its back edge, where it had run every call through the callback (`primes` −6.7 %,
+      `collatz` −4.6 % instructions). What still reaches the callback: callers over the re-lowering's
+      8-slot cap (nqueens' `reduce` step, nbody's `advance-body`), the cap a measured loss to lift as is.
 - [ ] **What an edit costs at scale** — `docs/large-project-scaling.md`, Findings 4 and 5. The
       lints and the manifest are done (ADR-977), and `nest check --watch` pays the rest once
       (ADR-980: bedit 1.29 → 0.46 s). A new export re-checks only the files that name it (ADR-995:

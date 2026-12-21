@@ -1,0 +1,40 @@
+;;; A self-tail loop entered once runs its arm's second native body once that body is ready.
+;;;
+;;; An arm with an upgrade stage — the re-lowering with the inline call path (§7.5), or the
+;;; inlined upgrade — has its second body compiled on the deferred queue and swapped in at an
+;;; entry through `jit_tier`. A loop entered once is never entered again: `primes`'
+;;; `count-primes` and `collatz`'s `sweep`, each called once from the top level, ran every
+;;; iteration on the first body and made each of their 146 000 and 246 000 calls through
+;;; `brood_rt_fast_frame`, while the body with the inline call path sat compiled beside them.
+;;; The first body now asks at its back-edge poll (`brood_rt_upgrade_ready`) and leaves for
+;;; the VM when the second is ready; the VM's back-edge tiering enters `jit_tier`, which swaps.
+;;;
+;;; The arm reads `:settled` once the body it runs is the last it will get, so a loop that
+;;; spins until its own arm settles sees the swap or gives up.
+
+(defmodule jit-loop-upgrade-test (:use test))
+
+(defn- lu-step (count) (- count 1))
+
+(defn- lu-settled? () (get (dev/jit-state lu-spin 1) :settled))
+
+(defn- lu-spin (count)
+  ;; entered once; the non-tail named call to `lu-step` gives it the re-lowering
+  (cond
+    (= count 0) :gave-up
+    (and (= 0 (math/rem count 1024)) (lu-settled?)) :swapped
+    else (lu-spin (lu-step count))))
+
+(defn- lu-effect-loop (count total)
+  (if (= count 0) total (lu-effect-loop (lu-step count) (+ total (lu-step 2)))))
+
+(describe "a self-tail loop entered once"
+  (test "swaps in its arm's second body while it runs"
+    ;; The re-lowering is off under BROOD_NO_XCALL, so there is no second body to wait for.
+    (when (and (%native-tier?) (not (os/env "BROOD_NO_XCALL")))
+      (assert= :swapped (lu-spin 20000000))
+      ;; leaving for the swap is no type deopt: counted, it would go toward the thrash latch
+      (assert= 0 (get (dev/jit-state lu-spin 1) :deopts-total))))
+  (test "keeps every iteration's arithmetic across the swap"
+    ;; the leave at the back edge resumes the next iteration on the VM, exactly once
+    (assert= 3000000 (lu-effect-loop 3000000 0))))

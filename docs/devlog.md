@@ -5333,3 +5333,16 @@ to the tier threshold had sent it through another thousand crossings. Also: `not
 string work.
 
 **2026-12-21 — `math/wrap` against an infinite span answers a negative value's limit, `inf`.** No answer lies in `[0, inf)` for `-1.0`; the formula gives NaN, but the answer for a finite span, `span - 1`, grows to `inf`, which is also what Python's floored `%` gives. The one answer outside `[0, span)`, documented as such.
+
+**2026-12-21 — a loop entered once takes its arm's second body at its back edge (ADR-1002).** Profiled
+the benchmark rows for native↔VM crossing costs: the largest is native→native calls through
+`brood_rt_fast_frame` → `jit_run_fast_link` instead of the inline call path (9 % of `nqueens`, 8 % of
+`nbody`, 6 % of `primes`). A probe found every such call past the inline path's guards. Its callers were
+never re-lowered or never swapped: a self-tail loop entered once (`count-primes`, `sweep`) never re-enters
+`jit_tier`, so its compiled second body was never installed. Callers over the 8-slot cap make up the rest.
+The first body now asks at its back-edge poll (`brood_rt_upgrade_ready`) and leaves for the VM when the
+second is ready (`BackEdgeUpgradeReady`, not counted as a deopt). Instructions: `primes` −6.7 %, `collatz`
+−4.6 %, `nbody` −1.7 %, no row up. Admitting anonymous closures to the re-lowering was measured and dropped:
+no gain, `json` +3.1 %. Guard: `tests/jit_loop_upgrade_test.blsp`, sabotage-verified in both contract modes.
+`xcall_relower_test.blsp`'s loops now actually run the re-lowered body (they never did). GC stress + verify
+over the 50 `jit_*`/xcall files, six fuzz generators clean.

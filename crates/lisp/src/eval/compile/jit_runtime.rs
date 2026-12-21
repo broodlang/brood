@@ -276,6 +276,50 @@ pub(crate) fn native_still_valid(heap: &Heap, arm: &CompiledArm, genv: EnvId) ->
     true
 }
 
+/// Whether `arm` re-lowers its own body with the inline call path (§7.5 hot RE-LOWERING): no
+/// inline derivation, a name (the swap re-points this process's fast links by it), a frame
+/// small enough to pay, and a non-tail named call in its chunk.
+#[cfg(feature = "jit")]
+pub(crate) fn xcall_relower_candidate(arm: &CompiledArm) -> bool {
+    arm.inline_name.is_none()
+        && arm.leaf.is_none()
+        && arm.dbg_name.is_some()
+        // Profitability: the inline blob adds ~90 CLIF lines and several blocks PER CALL
+        // SITE, and every value live across a call is pressured through that extra CFG —
+        // so an arm carrying lots of live state pays in its own loop code what the calls
+        // save. `nslots` is that live state's size: the winners sit at 3–5 slots, the
+        // loser (nbody's `advance-body`) at 20, and 8 leaves margin on both sides.
+        && arm.nslots <= XCALL_RELOWER_MAX_NSLOTS
+        // The arm's own answer first: it is cached, and for an arm with no non-tail named
+        // call (a leaf) it ends the test here, where the global switch below is a call —
+        // on every native entry.
+        && *arm.xcall_wanted.get_or_init(|| {
+            arm.chunk.as_ref().is_some_and(|chunk| {
+                chunk.code.iter().any(|inst| {
+                    matches!(
+                        inst,
+                        Inst::Call {
+                            tail: false,
+                            head: Some(_),
+                            ..
+                        }
+                    )
+                })
+            })
+        })
+        && super::xcall_relower_enabled()
+}
+
+/// Whether `arm` has a second native body to come after its first: the inlined upgrade or the
+/// re-lowering with the inline call path. A self-tail loop's first body asks at its back-edge
+/// poll whether that body is ready (`brood_rt_upgrade_ready`), since a loop entered once never
+/// reaches the entry that swaps it in.
+#[cfg(feature = "jit")]
+pub(crate) fn has_upgrade_stage(arm: &CompiledArm) -> bool {
+    (arm.inline_name.is_some() || xcall_relower_candidate(arm))
+        && !ActiveBackend::declines_inline_upgrade(arm)
+}
+
 /// Would [`jit_tier_in_frame`] return `None` for `arm` without touching anything — and so
 /// may the driver skip the tier check (and the frame bookkeeping around it) outright?
 /// True for the two early exits every interpreted activation of a refused arm takes: the
@@ -666,33 +710,7 @@ fn jit_tier_in_frame_slow(
     // inline fast-frame emission, on the same deferred channel. The chunk scan runs once
     // per arm (`xcall_wanted` is a OnceLock); `dbg_name` is required because the swap
     // re-points this process's fast links by callee name.
-    let xcall_relower = arm.inline_name.is_none()
-        && arm.leaf.is_none()
-        && arm.dbg_name.is_some()
-        // Profitability: the inline blob adds ~90 CLIF lines and several blocks PER CALL
-        // SITE, and every value live across a call is pressured through that extra CFG —
-        // so an arm carrying lots of live state pays in its own loop code what the calls
-        // save. `nslots` is that live state's size: the winners sit at 3–5 slots, the
-        // loser (nbody's `advance-body`) at 20, and 8 leaves margin on both sides.
-        && arm.nslots <= XCALL_RELOWER_MAX_NSLOTS
-        // The arm's own answer first: it is cached, and for an arm with no non-tail named
-        // call (a leaf) it ends the test here, where the global switch below is a call —
-        // on every native entry.
-        && *arm.xcall_wanted.get_or_init(|| {
-            arm.chunk.as_ref().is_some_and(|c| {
-                c.code.iter().any(|inst| {
-                    matches!(
-                        inst,
-                        Inst::Call {
-                            tail: false,
-                            head: Some(_),
-                            ..
-                        }
-                    )
-                })
-            })
-        })
-        && super::xcall_relower_enabled();
+    let xcall_relower = xcall_relower_candidate(arm);
     if (arm.inline_name.is_some() || xcall_relower)
         && !arm.inline_installed.load(Acquire)
         && !ActiveBackend::declines_inline_upgrade(arm)
