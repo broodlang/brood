@@ -266,8 +266,7 @@ merged INTO a plain map contributes only its fields."
                      (cond (nil? m) acc (nil? acc) m else (into acc m))))))
     (if (nil? merged) {} merged)))
 
-(defn update
-  "A collection like `coll` with the value at key/index `k` replaced by
+(defn update "A collection like `coll` with the value at key/index `k` replaced by
 `(apply f current args)`, where `current` is the existing value (`nil` if absent).
 Works on maps (by key) and vectors (by integer index, which must be in range).
 
@@ -336,8 +335,7 @@ Works on maps (by key) and vectors (by integer index, which must be in range).
       (assoc m k v)
       (assoc m k (map/assoc-in (get m k) ks v)))))
 
-(defn map/update-in
-  "A nested copy of `m` with the value at the key sequence `path` replaced by `(apply f current args)` (creating intermediate maps as needed; a vector along the path is updated by index, as in `assoc-in`).
+(defn map/update-in "A nested copy of `m` with the value at the key sequence `path` replaced by `(apply f current args)` (creating intermediate maps as needed; a vector along the path is updated by index, as in `assoc-in`).
 
     (map/update-in {:a {:b 1}} [:a :b] inc)   ;=> {:a {:b 2}}
     (map/update-in {:a [1 2]} [:a 0] inc)     ;=> {:a [2 2]}"
