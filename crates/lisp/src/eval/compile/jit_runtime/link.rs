@@ -783,12 +783,23 @@ mod tests {
     /// that carries the arm — at ~2 100 instructions a call where a linked one is ~400.
     /// Sabotage: return `None` for a closure in `jit_dispatch_call`'s arm-less-hit arm and
     /// this never publishes.
+    ///
+    /// A link needs the callee's own native code, and a thin wrapper gets that only from
+    /// calls native code makes to it. `wcaller`'s small native used to make all of them:
+    /// it ran the whole first loop. Since ADR-1002 the loop leaves for its inlined upgrade
+    /// as soon as that is ready, which splices `wrapped` in and calls it no more, so
+    /// `wrapped` mostly never went native and nothing could publish (CI red on
+    /// 06bba708e; 82 of 100 local runs failed). `wdrive` tiers `wrapped` first, through a
+    /// COMPUTED call: that site publishes no link by name and has no named callee to
+    /// inline, so the only link `wrapped` can get is still `wcaller`'s, from the
+    /// arm-less entry this test is about.
     #[test]
     fn a_thin_wrapper_called_by_name_publishes_its_fast_link() {
         let (mut interp, _, mirror) = tiered_pair(
             "(do (defn wrapped (a x) (+ a x)) \
+                 (defn wdrive (call n) (if (= n 0) 0 (do (call n 1) (wdrive call (- n 1))))) \
                  (defn wcaller (n acc) (if (= n 0) acc (wcaller (- n 1) (wrapped acc 1)))))",
-            "(wcaller 20000 0)",
+            "(do (wdrive wrapped 20000) (wcaller 20000 0))",
             value::intern("wrapped"),
         );
         assert_eq!(mirror.argc, 2);
