@@ -1025,6 +1025,27 @@ refuses it (walk `(string/->list s)`)."
     (mapcat [1 2] (fn (n) (list n n)))   ;=> (1 1 2 2)"
   (%append-onto acc (f item)))
 
+(defn seq/mapcatv (coll f)
+  "A VECTOR of the items of `(f x)` for each `x` in `coll`, in order — `mapcat` when the caller
+wants a vector (`(into [] (mapcat coll f))`, named), and each `(f x)` may be any collection
+`into` pours into a vector.
+
+    (seq/mapcatv [1 2] (fn (n) [n n]))   ;=> [1 1 2 2]
+    (seq/mapcatv [] (fn (n) [n]))        ;=> []"
+  ;; Each part is appended to the one result in place (`%vector-concat`, ADR-511): `(into []
+  ;; (mapcat …))` made two list cells an item and then the vector, 547 objects for sixteen parts
+  ;; of sixteen numbers where this makes the parts and a vector that grows (36).
+  (if (%eq (type-of coll) :vector)
+    (%mapcatv-vector coll f 0 (%vector-length coll) [])
+    (%mapcatv-list (%fold-source "seq/mapcatv" (%expect-collection "seq/mapcatv" coll)) f [])))
+
+(defn- %mapcatv-vector (coll f index size acc)
+  (if (%lt index size)
+    (%mapcatv-vector coll f (%add index 1) size (%vector-concat acc (f (%vector-ref coll index))))
+    acc))
+(defn- %mapcatv-list (coll f acc)
+  (if (empty? coll) acc (%mapcatv-list (rest coll) f (%vector-concat acc (f (first coll))))))
+
 (defn seq/mapv (coll f)
   "A VECTOR of `(f x)` for each `x` in `coll` — `map` when the caller needs
 indexed access or a vector literal shape (`(into [] (map coll f))`, named).

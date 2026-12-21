@@ -763,3 +763,16 @@
       ;; sharing: the same six thousand conses either way, so the big one is not an order
       ;; of magnitude slower (a 10x allowance for noise; a copied tail would be 60 000x)
       (is (< ns-big (+ (* 10 ns-small) 50000000))))))
+
+(describe "seq/mapcatv"
+  (test "the parts in order, as a vector, from a vector, a list or a range"
+    (assert= (seq/mapcatv [1 2 3] (fn (n) [n (* 10 n)])) [1 10 2 20 3 30])
+    (assert= (seq/mapcatv '(1 2) (fn (n) (list n n))) [1 1 2 2])
+    (assert= (seq/mapcatv (range 3) (fn (n) (range n))) [0 0 1])
+    (assert= (seq/mapcatv [] (fn (n) [n])) [])
+    (assert= (seq/mapcatv [1 2] (fn (_) nil)) []))
+  (test "is what (into [] (mapcat …)) answers, and leaves the parts as they were"
+    (let (parts [[1 2] [3] [4 5 6]]
+          made (seq/mapcatv parts (fn (part) part)))
+      (assert= made (into [] (mapcat parts (fn (part) part))))
+      (assert= parts [[1 2] [3] [4 5 6]]))))
