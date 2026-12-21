@@ -229,6 +229,14 @@ impl Heap {
     /// the registries, which every load rewrites and every check observes, are compared by
     /// their content instead.
     pub(crate) fn note_global_define(&self, sym: Symbol) {
+        // Off (every `def` outside a load the checker reads): no name to look at.
+        if !self
+            .runtime
+            .global_writes_on
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
         let name = crate::core::value::symbol_name_ref(sym);
         let earmuffed = name
             .rsplit('/')

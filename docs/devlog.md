@@ -5267,6 +5267,7 @@ always done so, harmlessly until the local test). And `nest eval` ran the tests 
 say so), so each game wrote the float one itself: b2d's `wrap-around`, b3d's `wrap-angle`, wroom's by hand.
 One function beside `mod` instead of a wider `mod`, which would lose its `int` result type. A value a
 rounding below 0 answers 0, not the span, which b2d's gets wrong.
+
 **2026-12-21 — host-layer review fixes.** A script with no `#!` line runs again: `posix_spawn` (ADR-989)
 answers ENOEXEC where `execvp` ran it through `/bin/sh`, so the spawn now does that itself. `http/request`
 refuses a `:timeout-ms` that is not a whole number of milliseconds before it dials, as it refuses a bad
@@ -5321,3 +5322,12 @@ refcount read per tenure, so not every minor (1000 noted blobs took a small-nurs
 Guard: `a_blob_shared_when_tenured_is_counted_once_the_old_generation_alone_holds_it` (the message case,
 two slots, both); each case keeps all 12 of its 16 MiB blobs with the noting removed.
 
+**2026-12-21 — a forwarder's admission and a suspend latch (ADR-978 amended).** A refused forwarder is one
+of its function's admitted copies (KI-313), so a suspend latch sweeps it too; the latch kept no reason,
+since a refused forwarder's reason was its crossing count, and the count went on: the thousandth native
+entry put the arm back to untried, the next tier-up latched it again, and `%jit-arm-state` read
+`call-mediated-boxed` until then. The latch now records its reason and ends the count. And an admitted
+forwarder whose native code deopts keeps its admission (`CompiledArm::restart_hotness`), where the reset
+to the tier threshold had sent it through another thousand crossings. Also: `note_global_define` reads
+`global_writes_on` before it spells the symbol's name, so a `def` outside a recorded load costs no
+string work.

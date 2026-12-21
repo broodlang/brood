@@ -953,13 +953,13 @@ fn run_installed(
 #[cfg(feature = "jit")]
 #[cold]
 fn depth_bail_to_boxed(arm: &CompiledArm) {
-    use std::sync::atomic::Ordering::{Relaxed, Release};
+    use std::sync::atomic::Ordering::Relaxed;
     if let Some(sym) = arm.dbg_name {
         ActiveBackend::note_depth_bail(sym);
     }
     if !arm.clear_code_unless_latched() {
         return;
     }
-    arm.jit_calls.store(TIER_THRESHOLD, Release);
+    arm.restart_hotness();
     arm.shared_published.store(false, Relaxed);
 }

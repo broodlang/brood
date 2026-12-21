@@ -3137,6 +3137,146 @@ fn a_suspend_latch_reaches_every_copy_of_the_function() {
     assert_eq!(later.jit_code.load(Acquire), crate::jit::BAILED);
 }
 
+/// ADR-978 meets KI-313: a forwarder the gate refused is one of its function's admitted copies,
+/// so a suspend latch of the function sweeps it too. The latch kept no reason (a refused
+/// forwarder's reason was its crossing count), so `%jit-arm-state` went on naming the gate,
+/// and the count went on: native code's thousandth entry put the arm back to untried, for the
+/// next tier-up to latch it again. The latch is final, and says so.
+#[cfg(feature = "jit")]
+#[test]
+fn a_suspend_latch_of_a_refused_forwarder_is_final_and_named() {
+    use std::sync::atomic::Ordering::Acquire;
+    if crate::eval::compile::tier_ceiling() != crate::eval::compile::Tier::Native {
+        return;
+    }
+    let mut interp = crate::Interp::new();
+    // `vm-drive` stays on the VM (the `binding`), so its calls to `forward` are no crossings:
+    // `forward` is refused and stays refused. `native-drive` is a native loop entering it.
+    interp
+        .eval_str(
+            "(defn step (number) (+ number 1))
+             (defn forward (callee number) (callee (callee number)))
+             (defdyn *depth* 1)
+             (defn vm-drive (index)
+               (if (>= index 40) :ok (do (binding (*depth* 1) (forward step index)) (vm-drive (+ index 1)))))
+             (defn native-drive (index acc)
+               (if (= index 0) acc (native-drive (- index 1) (forward step acc))))",
+        )
+        .expect("define");
+    let id = match interp.eval_str("forward").expect("read").unpack() {
+        ValueRef::Fn(id) => id,
+        _ => panic!("`forward` should be a closure"),
+    };
+    let arm = compiled_arm_for(&interp.heap, id, 2)
+        .expect("forward/2 compiles")
+        .arc()
+        .clone();
+    let reason_is = |interp: &mut crate::Interp, reason: &str| {
+        interp
+            .eval_str(&format!(
+                "(if (= {reason:?} (get (%jit-arm-state forward 2) :reason)) 1 0)"
+            ))
+            .expect("probe")
+            .as_int()
+            == Some(1)
+    };
+    let refused = |interp: &mut crate::Interp| reason_is(interp, "call-mediated-boxed");
+    let warm_interp = |interp: &mut crate::Interp| {
+        interp.eval_str("(vm-drive 0)").expect("warm");
+    };
+    // Refused by the gate, the way any forwarder only the VM calls is.
+    let start = std::time::Instant::now();
+    while !refused(&mut interp) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(120),
+            "`forward` was never refused as a forwarder (state {:?})",
+            arm.jit_code.load(Acquire)
+        );
+        warm_interp(&mut interp);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // Another copy of the function blocked its worker: the latch sweeps this one.
+    interp
+        .heap
+        .jit_suspend_latch_function(arm.share_key.expect("a named function's arm is shared"));
+    assert!(
+        reason_is(&mut interp, "suspend-latched"),
+        "a suspend-latched forwarder still reads as the gate's refusal"
+    );
+    // Native code enters it far past the count that admits a refused forwarder.
+    for _ in 0..5 {
+        assert_eq!(
+            interp
+                .eval_str("(native-drive 3000 0)")
+                .expect("drive")
+                .as_int(),
+            Some(6000)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        reason_is(&mut interp, "suspend-latched"),
+        "native entries moved the latch"
+    );
+    // Not even for a moment: an entry that admitted it put it back to untried, and the
+    // tier-up's suspend check (`jit_suspend_admit`) latched it again under the same name.
+    assert!(
+        !arm.admits_forwarder(),
+        "native entries admitted a suspend-latched forwarder"
+    );
+    // And no entry takes the latch off, even for the moment before a tier-up puts it back.
+    for _ in 0..3000 {
+        arm.note_crossing();
+        assert_eq!(
+            arm.jit_code.load(Acquire),
+            crate::jit::BAILED,
+            "a native entry put a suspend-latched forwarder back to untried"
+        );
+    }
+}
+
+/// ADR-978's admission is the evidence that native code keeps entering a forwarder, and a deopt
+/// of the forwarder's own native code does not change who calls it. A reset (a deopt's
+/// re-lowering, a moved epoch) put the hotness count back to the threshold and the admission
+/// with it, so the re-tier was refused by the gate and the arm earned it again over another
+/// thousand crossings, each a nested VM entry.
+#[cfg(feature = "jit")]
+#[test]
+fn a_forwarders_admission_survives_a_reset_of_its_native_code() {
+    use std::sync::atomic::Ordering::Acquire;
+    let mut interp = crate::Interp::new();
+    let heap = &mut interp.heap;
+    let arm = published_native_arm(heap, (0x0978_0001, 2));
+    let native = arm.jit_code.load(Acquire);
+    // Refused by the gate, then admitted by native code's entries.
+    arm.jit_code
+        .store(std::ptr::null_mut(), std::sync::atomic::Ordering::Release);
+    assert!(!arm.admits_forwarder(), "a fresh forwarder is refused");
+    arm.latch_bailed("call-mediated-boxed");
+    for _ in 0..3000 {
+        if arm.jit_code.load(Acquire).is_null() {
+            break;
+        }
+        arm.note_crossing();
+    }
+    assert!(
+        arm.jit_code.load(Acquire).is_null(),
+        "native code's entries never admitted the forwarder"
+    );
+    assert!(
+        arm.admits_forwarder(),
+        "the gate lets an admitted forwarder by"
+    );
+    assert!(arm.replace_code(std::ptr::null_mut(), native));
+    // Its native code deopts and is thrown away.
+    crate::eval::compile::reset_native_state(&arm);
+    assert!(arm.jit_code.load(Acquire).is_null());
+    assert!(
+        arm.admits_forwarder(),
+        "a reset of its native code made the forwarder earn its admission again"
+    );
+}
+
 /// The admitted-copies map forgets dead functions. Every re-evaluated def (eval-buffer, a
 /// hot reload) admits its arm under a NEW key and never touches the old one again, so the
 /// old entry — whose `Weak` holds the dropped arm's allocation — stayed for the runtime's

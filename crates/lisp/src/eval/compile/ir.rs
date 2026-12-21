@@ -1201,10 +1201,18 @@ impl CompiledArm {
     /// Latch the arm off the native tier for good (`BAILED`), keeping `reason` — the name
     /// its `[jit-bail]` trace line gives — so `%jit-arm-state` can say why an arm is not
     /// native without `BROOD_JIT_BAIL_TRACE` having been armed beforehand. The first reason
-    /// is kept: a latched arm is not tried again, but for a refused forwarder, whose reason is
-    /// its count and not kept here ([`admits_forwarder`](Self::admits_forwarder)).
+    /// is kept: a latched arm is not tried again, but for the gate's refusal of a forwarder,
+    /// whose reason is its count and not kept here ([`admits_forwarder`](Self::admits_forwarder)).
+    ///
+    /// A refused forwarder latched for a reason of its own (a suspend latch sweeping every copy
+    /// of its function) keeps that reason, and the reason ends the count: native entries no
+    /// longer admit it ([`note_crossing`](Self::note_crossing)). Kept unset, the count went on
+    /// and its thousandth entry put the arm back to untried, for the tier-up to latch it again.
     pub(crate) fn latch_bailed(&self, reason: &str) {
-        if !self.refused_as_forwarder() {
+        let forwarder_refusal = reason
+            == super::jit_plan::codegen::BailReason::CallMediatedBoxed.as_str()
+            && self.refused_as_forwarder();
+        if !forwarder_refusal {
             let _ = self.bail_reason.set(reason.into());
         }
         self.jit_code
@@ -1245,11 +1253,18 @@ impl CompiledArm {
     /// of the tier-up (a hosted `receive`, a suspend latch by name), and this time the gate.
     ///
     /// A tier-up that backs its count off (a full queue) forgets the admission, and the arm
-    /// earns it again.
+    /// earns it again; a reset for new native code keeps it ([`restart_hotness`]).
+    ///
+    /// A forwarder latched for another reason since it was refused is not counted: that latch
+    /// is final ([`latch_bailed`](Self::latch_bailed)).
+    ///
+    /// [`restart_hotness`]: Self::restart_hotness
     pub(crate) fn note_crossing(&self) {
-        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
         let count = self.jit_calls.load(Relaxed);
-        if !(FORWARDER_REFUSED..FORWARDER_ADMITTED).contains(&count) {
+        if !(FORWARDER_REFUSED..FORWARDER_ADMITTED).contains(&count)
+            || self.bail_reason.get().is_some()
+        {
             return;
         }
         // Counted loosely: a race between two processes loses a count, never an admission.
@@ -1259,9 +1274,26 @@ impl CompiledArm {
             .jit_calls
             .compare_exchange(count, FORWARDER_ADMITTED, Relaxed, Relaxed)
             .is_ok()
+            && self.replace_code(crate::jit::BAILED, std::ptr::null_mut())
         {
-            self.replace_code(crate::jit::BAILED, std::ptr::null_mut());
+            // A latch that landed since the check above stored the `BAILED` just taken off,
+            // after its reason: put it back.
+            std::sync::atomic::fence(Acquire);
+            if self.bail_reason.get().is_some() {
+                self.replace_code(std::ptr::null_mut(), crate::jit::BAILED);
+            }
         }
+    }
+
+    /// Back to [`TIER_THRESHOLD`](super::jit_runtime::TIER_THRESHOLD) after native code was
+    /// thrown away (a deopt's re-lowering, a moved epoch, the depth bail), so the arm re-tiers
+    /// on its next call. A forwarder's admission is kept: it was admitted because native code
+    /// keeps entering it, and a deopt of its own native code does not change who calls it.
+    pub(crate) fn restart_hotness(&self) {
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+        let admitted = self.jit_calls.load(Relaxed) & FORWARDER_ADMITTED;
+        self.jit_calls
+            .store(super::jit_runtime::TIER_THRESHOLD | admitted, Release);
     }
 
     /// Put `code` in `jit_code` only if it still holds `expected` — what the writer read

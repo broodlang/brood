@@ -549,7 +549,7 @@ pub(crate) fn reset_native_state(arm: &CompiledArm) {
     // Unsettle: the re-tier may adopt this very pointer back from the shared cache, and the
     // upgrade state below is being reset for it.
     arm.settled_code.store(std::ptr::null_mut(), Relaxed);
-    arm.jit_calls.store(super::TIER_THRESHOLD, Release); // re-tier promptly (already proven hot)
+    arm.restart_hotness(); // re-tier promptly (already proven hot)
     arm.jit_deopts.store(0, Relaxed); // a fresh deopt-feedback trial for the recompile
     arm.shared_published.store(false, Relaxed); // recompiled code must re-publish
     arm.inline_installed.store(false, Release); // re-decide the inline swap
