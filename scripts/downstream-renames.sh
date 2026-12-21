@@ -19,9 +19,19 @@ base=${1:-$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev
 ledger=crates/lisp/src/renames.rs
 siblings=${DOWNSTREAM_DIR:-..}
 
-# An entry is `("old", "new", "ADR-n")`, over one line or several: the first string after an ADR.
-renamed=$(git diff "$base" -- "$ledger" | grep -E '^\+[^+]' | grep -vE '^\+[[:space:]]*//' \
-    | grep -oE '"[^"]*"' | tr -d '"' | awk '/^ADR-[0-9]+$/ { first = 1; next } first != 0 { print; first = 0 } BEGIN { first = 1 }')
+# The old names of the ledger's entries, one per line: the `RENAMES` table read whole, its
+# `//` comments dropped, and each `("old", "new", "ADR-n")` tuple matched across the line
+# breaks rustfmt puts inside an entry. Reading entries rather than diff lines is the point: an
+# edit to an entry's `new` line alone adds a line whose first string is the NEW name, and the
+# `rename_hint("…")` test strings below the table are no entry at all.
+ledger_olds() {
+    sed -n '/^pub const RENAMES/,/^];/p' | sed 's|//.*$||' | tr '\n' ' ' \
+        | grep -oE '\([[:space:]]*"[^"]*",[[:space:]]*"[^"]*",[[:space:]]*"ADR-[0-9]+"[[:space:]]*,?[[:space:]]*\)' \
+        | sed -E 's/^\([[:space:]]*"([^"]*)".*/\1/' | sort -u
+}
+# Every old name the working tree's ledger has that BASE's did not.
+before=$(git show "$base:$ledger" 2>/dev/null | ledger_olds)
+renamed=$(ledger_olds < "$ledger" | { [ -n "$before" ] && grep -vxF "$before" || cat; })
 [ -n "$renamed" ] || exit 0
 
 left=0

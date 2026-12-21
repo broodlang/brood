@@ -547,7 +547,7 @@ docstring. `crates/lisp/src/` is the root of every path.
 
 | Primitive | Arity | Purpose |
 |---|---|---|
-| `%dynamic-loaders` | 0 | The modules whose load evaluated source text (`reflect/eval-string`, `%load-string`, `%eval-in` with the module's namespace open), sorted — what the project image never reuses … |
+| `%dynamic-loaders` | 0 | The modules whose load evaluated source text (`reflect/eval-string`, `%load-string`, `%eval-in` with the module's namespace open) or spawned a process, sorted — what the project image never reuses … |
 | `%eval-in` | 2 | — |
 | `%isolate-discard-loads` | 1 | — |
 | `%load-journal-close` | 1 | — |

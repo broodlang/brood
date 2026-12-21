@@ -48,7 +48,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(0),
         Sig::nullary(Ty::of(Tag::Pair).union(Ty::of(Tag::Nil))),
         &[],
-        "The modules whose load evaluated source text (`reflect/eval-string`, `%load-string`, `%eval-in` with the module's namespace open), sorted — what the project image never reuses across an edit (ADR-419).",
+        "The modules whose load evaluated source text (`reflect/eval-string`, `%load-string`, `%eval-in` with the module's namespace open) or spawned a process, sorted — what the project image never reuses across an edit (ADR-419, ADR-964).",
         dynamic_loaders,
     );
     primitives.def(
@@ -639,7 +639,7 @@ pub(super) fn module_interfaces(args: &[Value], _: EnvId, heap: &mut Heap) -> Li
     Ok(heap.map_from_pairs(pairs))
 }
 
-/// `(%dynamic-loaders)` — see [`Heap::note_dynamic_load_eval`] (ADR-419).
+/// `(%dynamic-loaders)` — see [`Heap::pin_loading_module`] (ADR-419, ADR-964).
 pub(super) fn dynamic_loaders(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let names: Vec<Value> = heap
         .dynamic_loaders()
@@ -651,7 +651,7 @@ pub(super) fn dynamic_loaders(_: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
 
 pub(super) fn eval_string(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
     let src = expect_string(heap, "reflect/eval-string", arg(args, 0))?;
-    heap.note_dynamic_load_eval();
+    heap.pin_loading_module();
     // The string's forms are in no file. Left as they were, they took the name of whatever
     // file was loading — so an error in the string reported `caller.blsp:1:25`, the string's
     // line and column under the caller's name, a place in the caller where nothing failed.
@@ -679,7 +679,7 @@ pub(super) fn eval_string(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
 /// the `include_str!` it was baked in from.
 pub(super) fn load_string(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
     let src = expect_string(heap, "%load-string", arg(args, 0))?;
-    heap.note_dynamic_load_eval();
+    heap.pin_loading_module();
     let name = match arg(args, 1) {
         Value::Nil => None,
         v => Some(expect_string(heap, "%load-string", v)?),
@@ -852,7 +852,7 @@ pub(super) fn locals(_: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
 #[cfg(feature = "dev-tools")]
 pub(super) fn eval_in(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let src = expect_string(heap, "%eval-in", arg(args, 0))?;
-    heap.note_dynamic_load_eval();
+    heap.pin_loading_module();
     let entries: Vec<(value::Symbol, Value)> = match arg(args, 1) {
         Value::Map(mid) => heap
             .map_entries(mid)

@@ -404,10 +404,11 @@ pub struct RuntimeCode {
     /// own value rather than replaying it.
     pub(super) registry_writers: Mutex<RegistryWriters>,
     /// ADR-419: the modules whose LOAD evaluated source text — `reflect/eval-string`,
-    /// `%load-string`, `%eval-in` with a namespace open. What such a load defines depends on
-    /// a string the module computed, which no scan of its file can see, so the project image
-    /// never reuses its section across an edit: it always reloads. Grows only; read when the
-    /// image is written.
+    /// `%load-string`, `%eval-in` with a namespace open — or spawned a process (ADR-964). What
+    /// such a load defines depends on a string the module computed, which no scan of its file
+    /// can see, or on code another process ran, whose reads no frame of the load records; so
+    /// the project image never reuses its section across an edit: it always reloads. Grows
+    /// only; read when the image is written.
     pub(super) dynamic_loaders: Mutex<HashSet<Symbol>>,
     /// ADR-964: the project root (`app/`) whose module loads record what they read, while a
     /// project build has armed it (`%load-reads-watch!`); nil otherwise.

@@ -361,6 +361,9 @@ fn spawn_impl_timed(
     if !matches!(f, Value::Fn(_)) {
         return Err(LispError::type_err("spawn: argument must be a function"));
     }
+    // A module whose load spawns runs code on a heap its load-read frame does not watch
+    // (`seq/pmap` at top level): the project image pins it, so it always reloads (ADR-964).
+    heap.pin_loading_module();
     let prelude = heap.prelude_arc();
     let runtime = heap.runtime_arc();
     let mut child = Heap::with_regions(prelude, runtime);

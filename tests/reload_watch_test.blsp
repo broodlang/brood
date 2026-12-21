@@ -100,7 +100,26 @@
       (file/mkdir sub)
       (file/spit (path/join sub "deep.blsp") "")
       (%os-cmd "/bin/ln" ["-s" d (path/join sub "up")])
-      (assert= (reload/reload-collect-blsp d) (list (path/join sub "deep.blsp"))))))
+      (assert= (reload/reload-collect-blsp d) (list (path/join sub "deep.blsp")))))
+
+  ;; The directory watcher keeps the files it knows in a set; a file that appears after the
+  ;; start is loaded on the tick that finds it and is known on every tick after, so it is
+  ;; announced and loaded once, however many ticks pass.
+  (test "a file added after the start is loaded once, on the tick that finds it"
+    (let (dir (temp-dir "brood-reload-")
+          watcher (self))
+      (file/mkdir dir)
+      (file/spit (path/join dir "first.blsp") "(def rwt-first 1)\n")
+      (let (output (with-out-str
+                     (do
+                       (on-change dir (fn (path) (send watcher [:rwt-added path])))
+                       (file/spit (path/join dir "late.blsp") "(def rwt-late 1)\n")
+                       (receive ([:rwt-added _] nil) (after 5000 nil))
+                       ;; three more ticks, each of which walks the tree again
+                       (proc/sleep (* 3 reload/*scan-ms*)))))
+        (assert= 2 (count (string/split output "[reload] +")))
+        (assert= 1 (reflect/eval 'rwt-late))
+        (assert= :once (receive ([:rwt-added _] :again) (after 0 :once)))))))
 
 ;; A top-level `impl` is a definition: a module contract is an ability `impl` (ADR-761), and
 ;; `system/reload-defs` re-ran only `def…` forms, so an edited contract method kept running its

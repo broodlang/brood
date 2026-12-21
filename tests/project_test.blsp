@@ -1248,6 +1248,32 @@
     (assert= ["parse" 4] (project-fix/sig-site-for [["parse" 4]] "parse"))
     (assert= nil (project-fix/sig-site-for [["parse" 4]] "a/b/other"))))
 
+;; The fixes rewrite a person's source, so they write it as an editor saves it: the whole new
+;; file renamed over the old (`file/replace`), never truncated in place, where a crash or a full
+;; disk mid-write leaves a torn file. The new inode is what says a rename happened; the mode is
+;; what a rename alone would have lost.
+(describe "project-fix: a rewritten file is replaced whole, its mode kept"
+  :isolated (test "fix-renames' rewrite"
+    (let (dir (pt-sig-dir)
+          path (pt-sig-file dir "ren.blsp" "(defmodule pt-ren)\n(def x (old-thing 1))\n"))
+      (file/chmod path 0o640)
+      (let (before (file/stat path))
+        (with-out-str (project-fix/apply-fix-sites {path [[2 9 "old-thing" "new-thing"]]} #{}))
+        (assert= "(defmodule pt-ren)\n(def x (new-thing 1))\n" (file/slurp path))
+        (is (not (= (:ino before) (:ino (file/stat path)))))
+        (assert= 0o640 (:mode (file/stat path))))))
+
+  :isolated (test "fix-sigs' rewrite"
+    (let (dir (pt-sig-dir)
+          path (pt-sig-file dir
+                 "sigs.blsp" "(defmodule pt-sigs)\n(defn- one (s)\n  (%string-length s))\n"))
+      (file/chmod path 0o640)
+      (let (before (file/stat path))
+        (with-out-str (project-fix/fix-sigs (list path) true))
+        (is (includes? (file/slurp path) "(sig one "))
+        (is (not (= (:ino before) (:ino (file/stat path)))))
+        (assert= 0o640 (:mode (file/stat path)))))))
+
 (describe "project: settings do not outlive their project"
   ;; the LSP and `nest mcp` set up a second project in the same image
   :isolated (test "a manifest that names no :main or paths gets the defaults"

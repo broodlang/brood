@@ -66,7 +66,7 @@ references); print each changed file and each place left. Answers the left place
       (let (before (file/slurp file)
             [after left] (codemod/cst-rename-at-text before (get sites file) opaque))
         (when (not (= before after))
-          (file/spit file after)
+          (file/replace file after)
           (io/puts (str "  changed: " file)))
         (for (r left)
           (io/puts (str "  by hand: "
@@ -350,7 +350,7 @@ be located."
             (io/puts (str "  " path ": REFUSED — the result would not parse; nothing written"))
             [0 wanted])
           (do
-            (when write? (file/spit path updated))
+            (when write? (file/replace path updated))
             (io/puts (str "  "
                        path
                        ": "

@@ -162,7 +162,7 @@ caller that keeps running (a watcher) catches and reports it.
             else acc))))
     found))
 
-;; The directory watcher loop. Holds the set of files we've already noticed.
+;; The directory watcher loop. Holds the set of files we've already noticed (a set).
 ;; Each scan tick:
 ;;   - re-walk the tree for the current .blsp set;
 ;;   - for every path we didn't know about, `reflect/load` it (so its defs become
@@ -175,9 +175,11 @@ caller that keeps running (a watcher) catches and reports it.
 ;; up itself when it returns. Forgetting it here started a second watcher for the same path,
 ;; and every later save reloaded twice.
 (defn- reload-dir-loop (dir known &optional on-reload)
+  ;; `known` is a SET: each tick asks it once per file in the tree, so a list made the tick
+  ;; quadratic in the file count.
   (let (current (reload-collect-blsp dir))
     (doseq (p current)
-      (when (not (includes? known p))
+      (when (not (contains? known p))
         (io/puts "[reload] +" p)
         (try
           (do
@@ -189,9 +191,7 @@ caller that keeps running (a watcher) catches and reports it.
           (catch e (io/puts "[reload] +load failed:" p "—" (error-message e))))
         (let (seen (file/mtime p)) (spawn (reload-loop p seen on-reload)))))
     (proc/sleep *scan-ms*)
-    (reload-dir-loop dir
-      (append known (seq/reject current (fn (path) (includes? known path))))
-      on-reload)))
+    (reload-dir-loop dir (into known current) on-reload)))
 
 (defn on-change (path &optional on-reload)
   "Watch `path` for changes and `reflect/load` it on every modification. Dispatches:
@@ -227,7 +227,7 @@ use yet).
       (let (initial (reload-collect-blsp path))
         (doseq (p initial)
           (let (seen (file/mtime p)) (spawn (reload-loop p seen on-reload))))
-        (spawn (reload-dir-loop path initial on-reload))
+        (spawn (reload-dir-loop path (into #{} initial) on-reload))
         nil)
     ;; The baseline mtime is read HERE, before the spawn: `spawn` runs its expression in the
     ;; new process, whenever that process first gets a worker, so reading it there made an

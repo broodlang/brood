@@ -633,3 +633,68 @@ fn concurrent_runs_after_an_edit_agree_and_leave_a_current_image() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Project code a load runs in ANOTHER process (`seq/pmap` spawns a worker per item) is read
+/// on that process, whose reads no frame of the loading module records. So a module whose load
+/// spawned a process is pinned, as a computed string evaluation is: it always reloads. Without
+/// that, `top`, built from `mid/get-it` → `deep/val` in pmap's workers, kept `[10 20]` after
+/// `deep/val` moved to 100. `copy` runs the same function in its own process (`map`), the
+/// recorded edge, and is the control: it reloads by what it read, not by a pin.
+#[test]
+fn a_load_that_spawned_a_process_always_reloads() {
+    let dir = scratch("spawn");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name pfs\n  :main main)\n",
+    );
+    write(&dir, "src/deep.blsp", &module("deep", "", "(def val 10)"));
+    write(
+        &dir,
+        "src/mid.blsp",
+        &module("mid", "", "(defn get-it (n) (* n deep/val))"),
+    );
+    write(
+        &dir,
+        "src/top.blsp",
+        &module("top", "", "(def table (seq/pmap [1 2] mid/get-it))"),
+    );
+    write(
+        &dir,
+        "src/copy.blsp",
+        &module("copy", "", "(def table (map [1 2] mid/get-it))"),
+    );
+    write(&dir, "src/other.blsp", &module("other", "", "(def v 1)"));
+    write(
+        &dir,
+        "src/main.blsp",
+        "(defmodule main (:use top) (:use copy) (:use other))\n\
+         (io/puts \"SOURCE-LOAD: main\")\n\
+         (defn main ()\n\
+           (io/puts (str \"ANSWER top=\" top/table \" copy=\" copy/table \" v=\" other/v)))\n",
+    );
+    let (cold, _, first) = nest_run(&dir);
+    assert!(
+        cold.contains("Building pfs"),
+        "the first run builds:\n{cold}"
+    );
+    assert!(first.contains("top=(10 20) copy=(10 20)"), "{first}");
+    let (warm, loaded, _) = nest_run(&dir);
+    assert!(
+        loaded.is_empty(),
+        "an unchanged project loads nothing from source:\n{warm}"
+    );
+
+    edit(&dir, "src/deep.blsp", &module("deep", "", "(def val 100)"));
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["copy", "deep", "top"]), "{out}");
+    assert!(answer.contains("top=(100 200) copy=(100 200)"), "{answer}");
+    assert_eq!(answer, answer_from_scratch(&dir, "spawn-oracle-1"));
+
+    // The pin holds across rebuilds: an edit `top` never read still reloads it.
+    edit(&dir, "src/other.blsp", &module("other", "", "(def v 2)"));
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["other", "top"]), "{out}");
+    assert_eq!(answer, answer_from_scratch(&dir, "spawn-oracle-2"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

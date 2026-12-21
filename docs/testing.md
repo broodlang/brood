@@ -331,7 +331,7 @@ window keeps its fixed nominal grid and no font engine, so it cannot be captured
 `BROOD_GUI_HEADLESS=gpu` (ADR-798) is the same with the GPU as the painter: each frame is drawn
 by the GPU painter's own pipelines into a texture on the machine's GPU, and `gui/capture` reads
 it back (`BROOD_GUI_DUMP=out.ppm` writes every painted frame). It is for LOOKING at what the GPU
-draws — a game's 3D scene, its shadows and hair — with no window on anyone's screen, not for a
+draws — a package kernel's picture, b3d's 3D scene among them (ADR-987) — with no window on anyone's screen, not for a
 test's assertions: it needs a hardware GPU (`gui/open` fails without one), so CI cannot run it,
 and its stderr names the adapter that drew.
 
@@ -691,19 +691,16 @@ When you add a language feature, add an in-language case to the relevant
 `tests/*_test.blsp` file (or a new one) and/or a Rust case in `basic.rs` (see the
 checklist in `CLAUDE.md`).
 
-### The GPU's tests (`host::gui::backend::gpu_scene`)
+### The GPU's tests (`host::gui::backend::gpu_ink`, `gpu_kernels`, `gpu_replay`)
 
 They draw on every hardware adapter the machine has (NVIDIA and an Intel iGPU on a laptop: each
 test runs on both) and skip without one, so CI, which has none, never runs them. A filter of
-`gpu_scene::` runs about 110 of them:
+`host::gui::backend::gpu_` runs the eight of them. The 3D renderer's own tests, with their
+read-backs, left with it for b3d (ADR-992).
 
-- **Memory:** in parallel they peak at about 7 GB resident (2026-12-13, an RTX 5060 and an Intel
-  RPL-S). Do not cap them with `ulimit -v`: the drivers reserve far more address space than they
-  use, and under a 16 GB cap the run dies of SIGSEGV. Cap real memory with a cgroup
+- **Memory:** do not cap them with `ulimit -v`: the drivers reserve far more address space than
+  they use, and under a 16 GB cap the run dies of SIGSEGV. Cap real memory with a cgroup
   (`systemd-run --user --scope -p MemoryMax=24G …`) or run fewer at once (`--test-threads=2`).
-- **One read-back at a time:** the posed, displacement and position read-backs (ADR-841, ADR-847,
-  ADR-848) are one per process and served by whichever window next draws the draw asked for
-  pressed, so a test that asks for one, or that draws pressed skin, takes `READBACK_TURN` first.
 
 ## The kernel's sanitizers and model checkers
 

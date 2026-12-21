@@ -42,7 +42,7 @@
 #       (`sig_adoption_test`, `checker_pass_agreement_test`): a spelling change in a warning
 #       (ADR-341's tuple merge) sat red in the suite for a day.
 #     - a change under crates/lisp/src/types/ or std/ runs CI's two checker gates over the
-#       tree — `nest check` on std/tests/examples and `nest check --strict` on std + tests, both at
+#       tree — `nest check` and `nest check --strict`, each on std/tests/examples, both at
 #       zero — because a checker change is judged by what it says about std/: ADR-341's
 #       second cut landed with `math/clamp` red in strict (2026-09-13). A push touching only
 #       tests/ or examples/ runs the same two gates over just the changed files.

@@ -5293,6 +5293,20 @@ it finds written plainly. And a file's stamp of a `:use`d module searches the so
 name the file looks up when it looks up fewer than the module exports, rather than scanning the list for
 every file; the stamp is the same.
 
+**2026-12-21 — toolchain review fixes.** The partial rebuild missed a load's reads made in another
+process: `(def table (seq/pmap [1 2] mid/get-it))` kept its old table after an edit to what `get-it`
+read, because pmap's workers read on heaps no load frame watches. A load that spawns is now pinned and
+always reloads, as a computed string evaluation was (ADR-964 amended; `pin_loading_module`, was
+`note_dynamic_load_eval`). `scripts/fuzz/stress.sh` passed a timeout, a missing binary and a plain error,
+and exited 0 with no binary at all: only exit 0 with no tripwire or self-check failure passes now, and the
+time-boxed programs get boxes inside the timeout. `scripts/downstream-renames.sh` reads whole ledger
+entries, so an edit to an entry's `new` line no longer checks the new name as old, and the
+`rename_hint("…")` test strings are no entries. `fix-renames` and `fix-sigs` write with `file/replace`
+(atomic, mode kept). CI hands `B3D_TOKEN` only to the steps that need it, and the b3d checkout no longer
+persists it. `docs/testing.md` lost the removed renderer's read-back tests (ADR-992). Two cheapenings:
+the directory watcher's known files are a set (a tick was quadratic in the file count), and an interface
+wave reads each project file once for all the modules that only gained names (ADR-996), not once each.
+
 **2026-12-21 — a blob shared when it was tenured is counted once the old generation alone holds it.**
 86f2b1eda counts a blob in a process's budgets only while the heap is its one holder, and a tenure measures
 only what it appended, so a blob shared when tenured (received in a message while the sender still held

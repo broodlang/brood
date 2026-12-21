@@ -730,15 +730,21 @@ jobs:
   # `[:kernel …]` op b3d's renderer draws through); the script is the single definition of the four gates:
   # b3d's kernels (cargo build --release in native/, uncapped), `nest check`, `nest test` with
   # the library, and `nest test` under `B3D_NATIVE=0` on the Brood versions.
+  #
+  # The token is handed to two steps only — the one asking whether it is set and the b3d
+  # checkout — never to a step that runs b3d's or brood's code, and the checkout does not
+  # persist it into b3d/.git/config (`persist-credentials: false`). Nothing after the checkout
+  # fetches with it: b3d's one git dependency (`brood-gpu-table`, in native/Cargo.toml) is in
+  # brood, which is public, and cargo fetches it with no credential.
   downstream-b3d:
     name: downstream smoke (b3d @ B3D_REF)
     runs-on: ubuntu-latest
-    env:
-      B3D_TOKEN: ${{ secrets.B3D_TOKEN }}
     steps:
       - name: Is the B3D_TOKEN secret set?
         id: token
         shell: bash
+        env:
+          B3D_TOKEN: ${{ secrets.B3D_TOKEN }}
         run: |
           if [ -n "$B3D_TOKEN" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
@@ -757,6 +763,7 @@ jobs:
           repository: broodlang/b3d
           ref: ${{ env.B3D_REF }}
           token: ${{ secrets.B3D_TOKEN }}
+          persist-credentials: false
           path: b3d
 
       - name: Install system dependencies

@@ -1511,11 +1511,13 @@ impl Heap {
             .collect()
     }
 
-    /// Record that the module whose load is open evaluated source text (ADR-419): called by
-    /// `reflect/eval-string`, `%load-string` and `%eval-in`. A no-op outside a module load,
-    /// or inside one with no namespace (a headerless file, which the image never reuses
-    /// across an edit anyway).
-    pub fn note_dynamic_load_eval(&self) {
+    /// Pin the module whose load is open: the project image always reloads it, because what
+    /// its load did depends on what no record of it sees. Called when the load evaluates
+    /// source text (ADR-419: `reflect/eval-string`, `%load-string`, `%eval-in`) and when it
+    /// spawns a process, whose reads happen on a heap no frame of this load watches (ADR-964,
+    /// amended 2026-12-21). A no-op outside a module load, or inside one with no namespace (a
+    /// headerless file, which the image never reuses across an edit anyway).
+    pub fn pin_loading_module(&self) {
         if !self.in_journalled_load() {
             return;
         }
@@ -1528,7 +1530,7 @@ impl Heap {
         }
     }
 
-    /// The modules [`Self::note_dynamic_load_eval`] recorded, sorted by name.
+    /// The modules [`Self::pin_loading_module`] recorded, sorted by name.
     pub fn dynamic_loaders(&self) -> Vec<Symbol> {
         let mut out: Vec<Symbol> = self
             .runtime
