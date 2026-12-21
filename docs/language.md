@@ -3322,8 +3322,9 @@ In the `math` module: `math/mod`  `math/rem`  `math/quot`  `math/floor`  `math/m
   `[0, |b|)` — so `(math/mod 7 -3)` is `1`, not the floored `-2`). All three take integers;
   `(math/wrap value span)` brings any number into `[0, span)`: an angle, a place on a lap.
   Exact for exact numbers; with a float, the true remainder however far away `value` is
-  (`-0.0` answers `0.0`), and NaN where no whole number of spans brings it in (NaN, an
-  infinity, a negative value against an infinite span).
+  (`-0.0` answers `0.0`), and NaN for a NaN or infinite value. Against an infinite span a
+  value at or above 0 is itself and a negative one answers the limit, `inf` — the one answer
+  outside `[0, span)`.
 - `math/floor`/`math/ceil`/`math/round` return an **int** (an int passes through unchanged);
   `math/round` rounds half away from zero. `math/round-to` keeps a fixed number of
   decimal *places* but stays a **number** (`(math/round-to 3.14159 2)` → `3.14`); for

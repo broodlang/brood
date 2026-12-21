@@ -5331,3 +5331,5 @@ forwarder whose native code deopts keeps its admission (`CompiledArm::restart_ho
 to the tier threshold had sent it through another thousand crossings. Also: `note_global_define` reads
 `global_writes_on` before it spells the symbol's name, so a `def` outside a recorded load costs no
 string work.
+
+**2026-12-21 — `math/wrap` against an infinite span answers a negative value's limit, `inf`.** No answer lies in `[0, inf)` for `-1.0`; the formula gives NaN, but the answer for a finite span, `span - 1`, grows to `inf`, which is also what Python's floored `%` gives. The one answer outside `[0, span)`, documented as such.

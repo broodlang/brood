@@ -213,10 +213,12 @@
     (assert= (bit/float-> (math/wrap -0.0 5.0)) (bit/float-> 0.0))
     (assert= (bit/float-> (math/wrap -10.0 5.0)) (bit/float-> 0.0))
     (assert= (bit/float-> (math/wrap -0.0 inf)) (bit/float-> 0.0)))
-  (test "against an infinite span a value at or above 0 is itself, and a negative one has no place"
+  (test "against an infinite span a value at or above 0 is itself, and a negative one its limit, inf"
     (assert= (math/wrap 1.0 inf) 1.0)
     (assert= (math/wrap 3 inf) 3.0)
-    (is (math/nan? (math/wrap -1.0 inf))))
+    (assert= (math/wrap -1.0 inf) inf)
+    (assert= (math/wrap -1e300 inf) inf)
+    (assert= (math/wrap -3 inf) inf))
   (test "a float no whole number of spans brings in answers NaN, not an error"
     (is (math/nan? (math/wrap nan 5.0)))
     (is (math/nan? (math/wrap inf 5.0)))

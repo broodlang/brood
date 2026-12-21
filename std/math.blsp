@@ -345,9 +345,9 @@ a float for a float `x` unless the rounded value is an integer, exact for an exa
 turn, a distance into a lap, a position that leaves one edge and comes back at the other. `mod`
 is the same for two integers, and only for them. Exact numbers stay exact; with a float in
 either place the answer is a float, the true remainder however many spans away `value` is
-(`-0.0` comes back `0.0`). A float that no whole number of spans brings into the span —
-NaN, an infinity, a negative value against an infinite span — answers NaN; a positive one is
-itself against an infinite span.
+(`-0.0` comes back `0.0`). NaN or an infinite `value` answers NaN. Against an infinite span
+there is no answer in the span for a negative value, and it answers the limit, `inf` (the
+span less 1 for `-1.0` grows with the span); a value at or above 0 is itself.
 
     (math/wrap 7.5 5.0)    ;=> 2.5
     (math/wrap -1.0 5.0)   ;=> 4.0
@@ -364,7 +364,8 @@ itself against an infinite span.
   ;; magnitude is exact (`float-remainder`), so the answer is the true one, rounded once.
   (cond
     (or (nan? value) (infinite? value)) nan
-    (infinite? span) (if (< value 0) nan (+ value 0.0))
+    ;; Against an infinite span, a negative value's limit (`span - |value|` as the span grows).
+    (infinite? span) (if (< value 0) inf (+ value 0.0))
     else
       (let (remainder (float-remainder (if (< value 0) (- value) value) span))
         (cond
