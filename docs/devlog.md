@@ -5267,6 +5267,18 @@ always done so, harmlessly until the local test). And `nest eval` ran the tests 
 say so), so each game wrote the float one itself: b2d's `wrap-around`, b3d's `wrap-angle`, wroom's by hand.
 One function beside `mod` instead of a wider `mod`, which would lose its `int` result type. A value a
 rounding below 0 answers 0, not the span, which b2d's gets wrong.
+**2026-12-21 — a multi-clause fn is read as clauses by every checker walker.** The 2026-12-19 fix taught
+one walk that `(fn ((a) …) ((a b) …))`'s second item is a clause, not a parameter list; five more read it
+the old way, and each lost or invented a finding: the let-bound helper's derivation (a handover in the
+first clause unseen, so `(count n)` was flagged for a `:none` its guard filters; a call there not a site,
+so `--strict` lost `+` of a string), `:pure` (an effect in a clause callback went unreported), sealed-match
+exhaustiveness (the first clause never walked), the self-call walk, and the un-expanded `defn` walk. A fn's
+arms now have one reading, `walk::fn_arms`, which every walker that binds a fn's parameters takes them
+from; `tests/fn_clauses.rs` holds the rule over all of them, that a callback written as clauses finds what
+it finds written plainly. And a file's stamp of a `:use`d module searches the sorted export list for each
+name the file looks up when it looks up fewer than the module exports, rather than scanning the list for
+every file; the stamp is the same.
+
 **2026-12-21 — a blob shared when it was tenured is counted once the old generation alone holds it.**
 86f2b1eda counts a blob in a process's budgets only while the heap is its one holder, and a tenure measures
 only what it appended, so a blob shared when tenured (received in a message while the sender still held

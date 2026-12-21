@@ -772,29 +772,21 @@ fn demand_domains(heap: &Heap, name: Symbol, value_form: Value, ctx: &Ctx) -> Op
 /// `def`, the `name` is a binder, not a reference; file-global accumulation
 /// happens in [`check_file`].
 pub(super) fn check_defn(heap: &Heap, items: &[Value], ctx: &Ctx, out: &mut Vec<Finding>) {
-    let Some(&params_form) = items.get(2) else {
-        return;
-    };
     // Un-expanded `defn` path (e.g. `(check 'form)` without expansion). Whole-file
     // checking expands `defn` to `(def name (fn …))` first, so a sig'd function's
     // params are actually seeded in `check_def`; here there's no declared sig to
-    // consult, so just bind the params.
-    let mut scope = ctx.clone();
-    for p in fn_params(heap, params_form) {
-        scope = scope.bind(p, None);
-    }
-    let body_start = match (items.get(3), items.get(4)) {
-        (Some(Value::Str(_)), Some(_)) => 4,
-        _ => 3,
+    // consult, so just bind each arm's params. Past the name, a `defn` reads as the
+    // `fn` it expands to.
+    let Some(fn_shaped) = items.get(1..) else {
+        return;
     };
-    check_fn_forms(
-        heap,
-        Some(params_form),
-        &items[body_start..],
-        ctx,
-        &scope,
-        out,
-    );
+    for arm in fn_arms(heap, fn_shaped) {
+        let mut scope = ctx.clone();
+        for p in arm_binders(heap, &arm) {
+            scope = scope.bind(p, None);
+        }
+        check_fn_forms(heap, Some(arm.params), &arm.body, ctx, &scope, out);
+    }
 }
 
 /// Is `then_form` a guard — `(if g body fallthrough)` — whose fallthrough is the same code
@@ -1693,27 +1685,22 @@ fn collect_let_lambda_sites(
                 // A nested binder that rebinds `name` shadows it: the references beneath
                 // are someone else's. Decline rather than sort them out.
                 if is_fn_head(h) {
-                    if items
-                        .get(1)
-                        .is_some_and(|&p| fn_params(heap, p).contains(&name))
-                    {
-                        return false;
-                    }
-                    // An unseeded literal (one no callee promised anything to): its
-                    // parameters are unknown inside, and shadow whatever they are named.
-                    let mut inner = scope.clone();
-                    if let Some(&p) = items.get(1) {
-                        for param in fn_params(heap, p) {
+                    // An unseeded literal (one no callee promised anything to): each arm's
+                    // parameters are unknown inside it, and shadow whatever they are named.
+                    return fn_arms(heap, &items).iter().all(|arm| {
+                        let params = arm_binders(heap, arm);
+                        if params.contains(&name) {
+                            return false;
+                        }
+                        let mut inner = scope.clone();
+                        for &param in &params {
                             inner = inner.bind(param, None);
                         }
-                    }
-                    return visit_body(
-                        heap,
-                        items.get(2..).unwrap_or_default(),
-                        &inner,
-                        |it, scope| collect_let_lambda_sites(heap, name, arity, it, scope, sites),
-                    )
-                    .is_some();
+                        visit_body(heap, &arm.body, &inner, |it, scope| {
+                            collect_let_lambda_sites(heap, name, arity, it, scope, sites)
+                        })
+                        .is_some()
+                    });
                 }
                 if crate::symbol_is!(h, kw::LET)
                     || crate::symbol_is!(h, kw::LETREC)
@@ -1867,24 +1854,44 @@ fn collect_let_lambda_sites(
                     let Some(lit) = fn_form_items(heap, it) else {
                         return false;
                     };
-                    let Some(&plist) = lit.get(1) else {
-                        return false;
-                    };
-                    let params = fn_params(heap, plist);
-                    if params.contains(&name) {
+                    let arms = fn_arms(heap, &lit);
+                    if arms.is_empty() {
                         return false;
                     }
-                    let mut inner = scope.clone();
-                    for (k, &param) in params.iter().enumerate() {
-                        inner = inner.bind(param, handed.types.get(k).cloned().flatten());
-                    }
-                    let inner = handed.relate(inner, &params);
-                    if !lit
-                        .iter()
-                        .skip(2)
-                        .all(|&b| collect_let_lambda_sites(heap, name, arity, b, &inner, sites))
-                    {
-                        return false;
+                    for arm in &arms {
+                        if arm_binders(heap, arm).contains(&name) {
+                            return false;
+                        }
+                        // Each arm under its own parameters, seeded as the walk seeds them
+                        // (`check_fn_handed`): a plain list positionally, a clause's
+                        // heads through `bind_head`, so a destructuring head types its leaves.
+                        let inner = if arm.clause {
+                            let heads = list_items(heap, arm.params).unwrap_or_default();
+                            let mut inner = scope.clone();
+                            for (k, &head) in heads.iter().enumerate() {
+                                inner = crate::types::check::sigs::bind_head(
+                                    heap,
+                                    inner,
+                                    head,
+                                    handed.types.get(k).cloned().flatten(),
+                                );
+                            }
+                            handed.relate_heads(heap, inner, &heads)
+                        } else {
+                            let params = fn_params(heap, arm.params);
+                            let mut inner = scope.clone();
+                            for (k, &param) in params.iter().enumerate() {
+                                inner = inner.bind(param, handed.types.get(k).cloned().flatten());
+                            }
+                            handed.relate(inner, &params)
+                        };
+                        if !arm
+                            .body
+                            .iter()
+                            .all(|&b| collect_let_lambda_sites(heap, name, arity, b, &inner, sites))
+                        {
+                            return false;
+                        }
                     }
                     continue;
                 }

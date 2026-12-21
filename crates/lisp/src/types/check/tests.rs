@@ -24,6 +24,7 @@ mod early_returns;
 mod effective_signatures;
 mod element_types;
 mod export_facts;
+mod fn_clauses;
 mod gradual_checks;
 mod if_t_benchmark;
 mod image_answers;

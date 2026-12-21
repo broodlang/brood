@@ -418,6 +418,89 @@ pub(in crate::types::check) fn fn_param_defaults(heap: &Heap, form: Value) -> Ve
     out
 }
 
+/// One arm of a `fn`/`lambda` form: the parameter list it binds and the body that runs
+/// under it. See [`fn_arms`].
+pub(in crate::types::check) struct FnArm {
+    /// The parameter list as written — a CLAUSE head for a multi-clause fn, which may be
+    /// a pattern list (`((x y) acc)`); `Nil` for a clause that is not a list at all.
+    pub(in crate::types::check) params: Value,
+    /// The body forms, past a single-arm fn's docstring.
+    pub(in crate::types::check) body: Vec<Value>,
+    /// Is this one clause of a multi-clause fn (so its head may be patterns, and its
+    /// parameters are in scope in its own body alone)?
+    pub(in crate::types::check) clause: bool,
+}
+
+/// THE reading of a `fn`/`lambda` form's arms, `items` being the form's items (its head
+/// first): one arm for `(fn (params) [doc] body…)`, one per clause for the multi-clause
+/// `(fn [doc] ((a) …) ((a b) …))`.
+///
+/// Every walker that binds a fn's parameters goes through this rather than reading
+/// `items[1]`: a multi-clause fn's second item is its first CLAUSE, and read as a
+/// parameter list it bound the head of that clause's body as a local, left that body
+/// unwalked and walked the other clauses as calls. That was repeated walker by walker
+/// (the caller-derived sites, the let-lambda derivation, `:pure`, the self-call
+/// specializer, exhaustiveness) before the reading had one home.
+///
+/// A clause that is not a list comes back as a body with no parameters, so it is still
+/// walked. A fn with no parameter list at all has no arms.
+pub(in crate::types::check) fn fn_arms(heap: &Heap, items: &[Value]) -> Vec<FnArm> {
+    if items.len() > 1 && crate::eval::macros::fn_is_arity_multi_clause(heap, items) {
+        let clauses = match &items[1..] {
+            [Value::Str(_), rest @ ..] if !rest.is_empty() => rest,
+            rest => rest,
+        };
+        return clauses
+            .iter()
+            .map(|&clause| match list_items(heap, clause) {
+                Some(parts) if !parts.is_empty() => FnArm {
+                    params: parts[0],
+                    body: parts[1..].to_vec(),
+                    clause: true,
+                },
+                _ => FnArm {
+                    params: Value::Nil,
+                    body: vec![clause],
+                    clause: true,
+                },
+            })
+            .collect();
+    }
+    let Some(&params) = items.get(1) else {
+        return Vec::new();
+    };
+    let body_start = match (items.get(2), items.get(3)) {
+        (Some(Value::Str(_)), Some(_)) => 3,
+        _ => 2,
+    };
+    vec![FnArm {
+        params,
+        body: items
+            .get(body_start..)
+            .map_or_else(Vec::new, <[Value]>::to_vec),
+        clause: false,
+    }]
+}
+
+/// The names an arm's parameter list binds: [`fn_params`] for a plain list, every
+/// pattern binder for a clause head (`((x y) acc)` binds `x`, `y` and `acc`).
+pub(in crate::types::check) fn arm_binders(heap: &Heap, arm: &FnArm) -> Vec<Symbol> {
+    if !arm.clause {
+        return fn_params(heap, arm.params);
+    }
+    let mut names = fn_params(heap, arm.params);
+    for head in heap.list_or_vector_items(arm.params).unwrap_or_default() {
+        if matches!(head, Value::Pair(_) | Value::Vector(_)) {
+            for name in Pattern::parse(heap, head).binders() {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
 pub(in crate::types::check) fn fn_params(heap: &Heap, form: Value) -> Vec<Symbol> {
     use crate::syntax::typed::{self as typed, TypedName};
     let items = heap.list_or_vector_items(form).unwrap_or_default();

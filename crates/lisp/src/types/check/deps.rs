@@ -672,17 +672,38 @@ impl ModuleExports {
         ModuleExports(exports)
     }
 
-    /// Feed the fact for a file that looks up `names`.
+    /// Feed the fact for a file that looks up `names`: the exports it names, in the export
+    /// list's sorted order whichever side is walked.
     fn feed(&self, names: &std::collections::HashSet<std::borrow::Cow<str>>, hash: &mut FnvStream) {
         hash.feed(if self.0.is_empty() { "none" } else { "some" });
-        for (bare, global) in &self.0 {
-            if names.contains(bare.as_str()) {
-                hash.feed(",");
-                hash.feed(bare);
-                hash.feed(">");
-                hash.feed(global);
-            }
+        for index in self.named(names) {
+            let (bare, global) = &self.0[index];
+            hash.feed(",");
+            hash.feed(bare);
+            hash.feed(">");
+            hash.feed(global);
         }
+    }
+
+    /// The positions in the export list of the exports `names` holds, ascending. The
+    /// smaller side is walked: a file looks up a few hundred names and a prelude-sized
+    /// module exports more, so each name is searched for in the sorted list; a module of a
+    /// handful of exports is scanned, each looked up in `names`.
+    fn named(&self, names: &std::collections::HashSet<std::borrow::Cow<str>>) -> Vec<usize> {
+        if names.len() >= self.0.len() {
+            return (0..self.0.len())
+                .filter(|&index| names.contains(self.0[index].0.as_str()))
+                .collect();
+        }
+        let mut found = Vec::new();
+        for name in names {
+            let name = name.as_ref();
+            let start = self.0.partition_point(|(bare, _)| bare.as_str() < name);
+            found.extend((start..self.0.len()).take_while(|&index| self.0[index].0 == name));
+        }
+        // `names` holds each name once, so no position is found twice.
+        found.sort_unstable();
+        found
     }
 }
 
@@ -1266,5 +1287,55 @@ mod observation_text_tests {
         let read: Vec<_> = observations(&text).collect();
         let read: Vec<(char, &str)> = read.iter().map(|(kind, name)| (*kind, &**name)).collect();
         assert_eq!(read, expected);
+    }
+}
+
+#[cfg(test)]
+mod module_exports_tests {
+    use super::ModuleExports;
+    use std::borrow::Cow;
+    use std::collections::HashSet;
+
+    #[test]
+    fn the_named_exports_are_the_same_whichever_side_is_walked() {
+        // `named` searches the sorted list per name when the file names fewer than the
+        // module exports, and scans the list otherwise; the stamp feeds what it answers, so
+        // both must give the positions a scan gives, in its order. A bare name exported
+        // under two globals is found at both.
+        let mut exports: Vec<(String, String)> = [
+            ("alpha", "lib/alpha"),
+            ("beta", "lib/beta"),
+            ("beta", "other/beta"),
+            ("delta", "lib/delta"),
+            ("gamma", "lib/gamma"),
+            ("zeta", "lib/zeta"),
+        ]
+        .iter()
+        .map(|(bare, global)| (bare.to_string(), global.to_string()))
+        .collect();
+        exports.sort_unstable();
+        let module = ModuleExports(exports);
+        let scan = |names: &HashSet<Cow<str>>| -> Vec<usize> {
+            (0..module.0.len())
+                .filter(|&index| names.contains(module.0[index].0.as_str()))
+                .collect()
+        };
+        let lookups: [&[&str]; 5] = [
+            &["zeta", "beta", "missing"],
+            &["alpha"],
+            &[],
+            &[
+                "a", "zz", "beta", "gamma", "delta", "alpha", "zeta", "omega",
+            ],
+            &[
+                "beta", "gamma", "delta", "alpha", "zeta", "omega", "epsilon",
+            ],
+        ];
+        for names in lookups {
+            let names: HashSet<Cow<str>> = names.iter().map(|&name| Cow::Borrowed(name)).collect();
+            assert_eq!(module.named(&names), scan(&names), "{names:?}");
+        }
+        let few: HashSet<Cow<str>> = [Cow::Borrowed("zeta"), Cow::Borrowed("beta")].into();
+        assert_eq!(module.named(&few), vec![1, 2, 5]);
     }
 }

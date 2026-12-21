@@ -1076,28 +1076,11 @@ fn return_from_form(
     }
     // (params, tail) per arm — a multi-arity fn's clauses, or the single arm.
     let mut arms: Vec<(Vec<Symbol>, Vec<Value>)> = Vec::new();
-    if crate::eval::macros::fn_is_arity_multi_clause(heap, &items) {
-        let clauses = match items.get(1..) {
-            // skip a leading docstring
-            Some([Value::Str(_), rest @ ..]) if !rest.is_empty() => rest,
-            Some(rest) => rest,
-            None => return None,
-        };
-        for &clause in clauses {
-            let citems = super::walk::list_items(heap, clause)?;
-            if citems.len() < 2 {
-                return None; // a clause with no body — can't type
-            }
-            let plist = *citems.first()?;
-            arms.push((super::walk::fn_params(heap, plist), citems[1..].to_vec()));
+    for arm in super::walk::fn_arms(heap, &items) {
+        if arm.body.is_empty() {
+            return None; // an arm with no body — can't type
         }
-    } else {
-        let plist = *items.get(1)?;
-        let body = single_clause_body(&items);
-        if body.is_empty() {
-            return None;
-        }
-        arms.push((super::walk::fn_params(heap, plist), body.to_vec()));
+        arms.push((super::walk::fn_params(heap, arm.params), arm.body));
     }
     if arms.is_empty() {
         return None;

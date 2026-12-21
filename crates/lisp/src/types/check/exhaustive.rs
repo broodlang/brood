@@ -30,7 +30,7 @@ use crate::types::check::{Finding, Lint};
 use super::ctx::Ctx;
 use super::infer::expr_ty;
 use super::sigs::declared_heap_sig;
-use super::walk::{fn_form_items, fn_params, list_items, resolves_to_macro};
+use super::walk::{fn_arms, fn_form_items, fn_params, list_items, resolves_to_macro};
 
 /// Entry: walk every top-level form for sealed-`match` exhaustiveness, from the file's
 /// accumulated `ctx` (globals + sigs + abilities). `(defmodule M …)` is a directive that sets
@@ -162,8 +162,9 @@ fn walk(heap: &Heap, form: Value, ctx: &Ctx, namespace: Option<&str>, out: &mut 
 
 /// `(defn name (params…) body…)` — seed each param from `name`'s declared `sig` (so a
 /// sealed-ability-typed param resolves to its record-id set), then walk the body. Only the
-/// single-arity shape is seeded; a multi-clause `defn` falls through to a plain recurse
-/// (unseeded → scrutinees stay unknown → silent, still sound).
+/// single-arity shape is seeded; a multi-clause `defn`'s clauses are walked unseeded
+/// (scrutinees stay unknown → silent, still sound). Past the name it reads as the `fn` it
+/// expands to.
 fn walk_defn(
     heap: &Heap,
     items: &[Value],
@@ -171,26 +172,12 @@ fn walk_defn(
     namespace: Option<&str>,
     out: &mut Vec<Finding>,
 ) {
-    let (Some(&Value::Sym(name)), Some(&params_form)) = (items.get(1), items.get(2)) else {
+    let Some(&Value::Sym(name)) = items.get(1) else {
         recurse_rest(heap, items, ctx, namespace, out);
         return;
     };
-    // Only a bare parameter *list* is the seedable single-arity shape; a clause head
-    // `((a) …)` (multi-arity) or a docstring is not.
-    if !matches!(params_form, Value::Pair(_) | Value::Nil) {
-        recurse_rest(heap, items, ctx, namespace, out);
-        return;
-    }
     let sig = sig_of(heap, ctx, name, namespace);
-    let params = fn_params(heap, params_form);
-    // A destructuring parameter (`(fn ([s]) …)`) binds names `fn_params` does not list.
-    let mut scope = forget_symbols_in(heap, ctx, &[params_form]);
-    for (i, &p) in params.iter().enumerate() {
-        scope = scope.bind(p, sig.as_ref().and_then(|s| s.param(i)));
-    }
-    for &b in items.get(3..).unwrap_or(&[]) {
-        walk(heap, b, &scope, namespace, out);
-    }
+    walk_fn_seeded(heap, &items[1..], ctx, namespace, out, sig.as_ref());
 }
 
 /// `(def name (fn …))` — the shape `defn` expands to; seed the fn from `name`'s sig.
@@ -230,23 +217,31 @@ fn walk_fn_seeded(
     out: &mut Vec<Finding>,
     sig: Option<&crate::types::Sig>,
 ) {
-    let Some(&params_form) = items.get(1) else {
-        return;
-    };
-    if !matches!(params_form, Value::Pair(_) | Value::Nil) {
+    let arms = fn_arms(heap, items);
+    // Only a bare parameter *list* (or clauses of one) binds; a docstring or a symbol
+    // where the list belongs is walked as it stands.
+    if let [arm] = arms.as_slice()
+        && !arm.clause
+        && !matches!(arm.params, Value::Pair(_) | Value::Nil)
+    {
         for &b in items.get(1..).unwrap_or(&[]) {
             walk(heap, b, ctx, namespace, out);
         }
         return;
     }
-    let params = fn_params(heap, params_form);
-    // A destructuring parameter (`(fn ([s]) …)`) binds names `fn_params` does not list.
-    let mut scope = forget_symbols_in(heap, ctx, &[params_form]);
-    for (i, &p) in params.iter().enumerate() {
-        scope = scope.bind(p, sig.and_then(|s| s.param(i)));
-    }
-    for &b in items.get(2..).unwrap_or(&[]) {
-        walk(heap, b, &scope, namespace, out);
+    for arm in arms {
+        // A destructuring parameter (`(fn ([s]) …)`, a clause's pattern head) binds names
+        // `fn_params` does not list.
+        let mut scope = forget_symbols_in(heap, ctx, &[arm.params]);
+        // The sig seeds a single arm positionally; a clause's heads are its own.
+        if !arm.clause {
+            for (i, p) in fn_params(heap, arm.params).into_iter().enumerate() {
+                scope = scope.bind(p, sig.and_then(|s| s.param(i)));
+            }
+        }
+        for &b in &arm.body {
+            walk(heap, b, &scope, namespace, out);
+        }
     }
 }
 

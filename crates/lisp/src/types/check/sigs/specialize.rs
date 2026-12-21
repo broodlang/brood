@@ -250,36 +250,19 @@ pub(super) fn fixed_arms_of_form(heap: &Heap, fn_form: Value) -> Option<Vec<Fixe
         Some(raw.into_vec())
     };
     let mut arms = Vec::new();
-    if crate::eval::macros::fn_is_arity_multi_clause(heap, &items) {
-        let clauses = match items.get(1..) {
-            Some([Value::Str(_), rest @ ..]) if !rest.is_empty() => rest,
-            Some(rest) => rest,
-            None => return None,
-        };
-        for &clause in clauses {
-            let citems = list_items(heap, clause)?;
-            if citems.len() < 2 {
+    items.get(1)?;
+    for arm in super::walk::fn_arms(heap, &items) {
+        if arm.body.is_empty() {
+            // A clause with no body is skipped; a single-clause fn with none has no arms.
+            if arm.clause {
                 continue;
             }
-            let Some(params) = plain_params(*citems.first()?) else {
-                continue;
-            };
-            arms.push(FixedArm {
-                heads: params,
-                body: citems[1..].to_vec(),
-            });
+            return None;
         }
-    } else {
-        let plist = *items.get(1)?;
-        let body_start = match (items.get(2), items.get(3)) {
-            (Some(Value::Str(_)), Some(_)) => 3,
-            _ => 2,
-        };
-        let body = items.get(body_start..).filter(|body| !body.is_empty())?;
-        if let Some(params) = plain_params(plist) {
+        if let Some(params) = plain_params(arm.params) {
             arms.push(FixedArm {
                 heads: params,
-                body: body.to_vec(),
+                body: arm.body,
             });
         }
     }
@@ -662,14 +645,17 @@ pub(in crate::types::check) fn self_call_sites(
             return;
         }
         if super::walk::is_fn_head(head) {
-            let mut inner = scope.clone();
-            if let Some(&plist) = items.get(1) {
-                for p in super::walk::fn_params(heap, plist) {
+            for arm in super::walk::fn_arms(heap, &items) {
+                let mut inner = scope.clone();
+                for p in super::walk::arm_binders(heap, &arm) {
                     inner = inner.bind(p, None);
                 }
-            }
-            for &it in &items[1..] {
-                walk(heap, it, sym, arity, &inner, out);
+                // The parameter list too: a default (`&optional (n (self 1))`) can hold a
+                // self-call, and a site the walk misses would narrow the parameters.
+                walk(heap, arm.params, sym, arity, &inner, out);
+                for &it in &arm.body {
+                    walk(heap, it, sym, arity, &inner, out);
+                }
             }
             return;
         }

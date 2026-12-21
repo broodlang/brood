@@ -1402,14 +1402,8 @@ impl DispatchFacts<'_> {
 /// Every name a `(fn …)` form binds — each clause's parameters, for a multi-clause one.
 fn fn_binders(heap: &Heap, items: &[Value]) -> HashSet<value::Symbol> {
     let mut binders = HashSet::new();
-    if crate::eval::macros::fn_is_arity_multi_clause(heap, items) {
-        for &clause in items.get(1..).unwrap_or(&[]) {
-            if let Some(&params) = list_items(heap, clause).as_deref().and_then(|c| c.first()) {
-                super::properties::collect_pattern_names(heap, params, &mut binders);
-            }
-        }
-    } else if let Some(&params) = items.get(1) {
-        super::properties::collect_pattern_names(heap, params, &mut binders);
+    for arm in super::walk::fn_arms(heap, items) {
+        super::properties::collect_pattern_names(heap, arm.params, &mut binders);
     }
     binders
 }

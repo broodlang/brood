@@ -36,7 +36,7 @@ use crate::types::check::{Finding, Lint};
 
 use super::ctx::Ctx;
 use super::sigs::{declared_heap_sig, self_call_sites};
-use super::walk::{fn_params, is_fn_head, list_items};
+use super::walk::{arm_binders, fn_arms, fn_params, is_fn_head, list_items};
 
 /// The effect a call to the loaded global `name` reaches, described — or `None` when the
 /// walk finds none (C15).
@@ -413,13 +413,12 @@ impl Purity<'_> {
         }
         for &arg in &items[1..] {
             let found = match list_items(heap, arg).as_deref() {
-                Some([Value::Sym(h), rest @ ..]) if is_fn_head(*h) => {
-                    let mut inner = locals.clone();
-                    if let Some(&params) = rest.first() {
-                        inner.extend(fn_params(heap, params));
-                    }
-                    let bodies = fn_bodies(heap, arg);
-                    bodies.iter().find_map(|&b| self.effect_in(b, &inner))
+                Some(fn_items @ [Value::Sym(h), ..]) if is_fn_head(*h) => {
+                    fn_arms(heap, fn_items).iter().find_map(|arm| {
+                        let mut inner = locals.clone();
+                        inner.extend(arm_binders(heap, arm));
+                        arm.body.iter().find_map(|&b| self.effect_in(b, &inner))
+                    })
                 }
                 _ => self.effect_in(arg, locals),
             };
@@ -436,23 +435,10 @@ fn fn_bodies(heap: &Heap, fn_form: Value) -> Vec<Value> {
     let Some(items) = list_items(heap, fn_form) else {
         return Vec::new();
     };
-    if crate::eval::macros::fn_is_arity_multi_clause(heap, &items) {
-        let clauses = match items.get(1..) {
-            Some([Value::Str(_), rest @ ..]) if !rest.is_empty() => rest,
-            Some(rest) => rest,
-            None => return Vec::new(),
-        };
-        return clauses
-            .iter()
-            .filter_map(|&c| list_items(heap, c))
-            .flat_map(|citems| citems.into_iter().skip(1))
-            .collect();
-    }
-    let body_start = match (items.get(2), items.get(3)) {
-        (Some(Value::Str(_)), Some(_)) => 3,
-        _ => 2,
-    };
-    items.get(body_start..).map_or_default(<[Value]>::to_vec)
+    fn_arms(heap, &items)
+        .into_iter()
+        .flat_map(|arm| arm.body)
+        .collect()
 }
 
 /// Every name a binding pattern binds ([`Pattern::binders`]). A parameter list reads as the
@@ -523,25 +509,10 @@ fn non_decreasing_self_call(
     fn_form: Value,
 ) -> Option<String> {
     let items = list_items(heap, fn_form)?;
-    let multi = crate::eval::macros::fn_is_arity_multi_clause(heap, &items);
-    let arms: Vec<(Vec<Symbol>, Vec<Value>)> = if multi {
-        let clauses = match items.get(1..) {
-            Some([Value::Str(_), rest @ ..]) if !rest.is_empty() => rest,
-            Some(rest) => rest,
-            None => return None,
-        };
-        clauses
-            .iter()
-            .filter_map(|&c| {
-                let citems = list_items(heap, c)?;
-                let params = fn_params(heap, *citems.first()?);
-                Some((params, citems[1..].to_vec()))
-            })
-            .collect()
-    } else {
-        let params = fn_params(heap, *items.get(1)?);
-        vec![(params, fn_bodies(heap, fn_form))]
-    };
+    let arms: Vec<(Vec<Symbol>, Vec<Value>)> = fn_arms(heap, &items)
+        .into_iter()
+        .map(|arm| (fn_params(heap, arm.params), arm.body))
+        .collect();
     // This file's own declaration first (the file is not loaded while it is checked), else
     // a loaded one — DECLARED only: an inferred loaded sig is the demand-based one, wider
     // than what the callers here hand it.
