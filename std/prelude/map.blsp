@@ -266,7 +266,7 @@ merged INTO a plain map contributes only its fields."
                      (cond (nil? m) acc (nil? acc) m else (into acc m))))))
     (if (nil? merged) {} merged)))
 
-(defn update (coll k f & args)
+(defn update
   "A collection like `coll` with the value at key/index `k` replaced by
 `(apply f current args)`, where `current` is the existing value (`nil` if absent).
 Works on maps (by key) and vectors (by integer index, which must be in range).
@@ -275,7 +275,11 @@ Works on maps (by key) and vectors (by integer index, which must be in range).
     (update {:n 1} :n + 10)      ;=> {:n 11}
     (update {} :n (fn (v) 1))    ;=> {:n 1}   ; absent value arrives as nil
     (update [1 2 3] 0 inc)       ;=> [2 2 3]"
-  (assoc coll k (apply f (get coll k) args)))
+  ;; The three-argument arm is the hot case, as `assoc`'s single pair is: an exact arity is
+  ;; linked from native code, where a rest arm takes the slow call every time, and it calls
+  ;; `f` directly instead of making the argument list `apply` spreads.
+  ((coll k f) (assoc coll k (f (get coll k))))
+  ((coll k f & args) (assoc coll k (apply f (get coll k) args))))
 
 ;; Nested access along a `path` (a sequence of keys). `get-in` walks; missing
 ;; key → default. `assoc-in` rebuilds, coercing a node it cannot store into to `{}`
@@ -332,12 +336,13 @@ Works on maps (by key) and vectors (by integer index, which must be in range).
       (assoc m k v)
       (assoc m k (map/assoc-in (get m k) ks v)))))
 
-(defn map/update-in (m path f & args)
+(defn map/update-in
   "A nested copy of `m` with the value at the key sequence `path` replaced by `(apply f current args)` (creating intermediate maps as needed; a vector along the path is updated by index, as in `assoc-in`).
 
     (map/update-in {:a {:b 1}} [:a :b] inc)   ;=> {:a {:b 2}}
     (map/update-in {:a [1 2]} [:a 0] inc)     ;=> {:a [2 2]}"
-  (map/assoc-in m path (apply f (map/get-in m path) args)))
+  ((m path f) (map/assoc-in m path (f (map/get-in m path))))
+  ((m path f & args) (map/assoc-in m path (apply f (map/get-in m path) args))))
 
 ;; The removal member of the nested-access family, so deleting a nested key is not a
 ;; hand-written `(update-in m parent dissoc k)` at every caller.
