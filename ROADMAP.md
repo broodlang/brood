@@ -834,6 +834,20 @@ Moved here from the retired handoff page (2026-12-15):
       branching forms, function bodies and what a callback is handed have one rule (ADR-984 to 986, 988),
       and what one pass typed in a scope the other finds (ADR-994: b3d −4%, bedit −9%, brood −6%).
       Left: one typing that reports findings, for the design; most of its saving is had.
+- [ ] **A callback inlined into its walk** — measured, not built (2026-12-22). A `seq/mapv` or `fold`
+      over a small collection spends about a quarter of its time calling the callback and a sixth growing
+      the result. The ceiling, taken with the parked vector/list fold loops switched on
+      (`FOLD_LOOP_SMALL_ATOMS`, `eval/macros/pipeline.rs`) plus the same rewrite for `seq/mapv`: an
+      8-element `seq/mapv` with a capturing closure −38 % instructions (14 516 → 8 979 a round), but a
+      wroom step only −1.3 % (5.856 G → 5.776 G over 600 steps, 309 `seq/mapv` and 120 `fold` sites
+      rewritten). A JIT-time version (inline a site's callback once the site is hot and its callback
+      constant, with a guard) would avoid the boot cost that parked the source loops, and is
+      theoretically better in steady state; at that ceiling it is several sessions of JIT work and new
+      deopt paths for about 1 %. Worth doing when a program spends a real share in small walks: re-run
+      the ceiling on it first. Map reads (`map_get`), the other large share of a wroom step, measured
+      the same day: a looped trie walk, an inlined node lookup and a table popcount (the x86-64 baseline
+      has no POPCNT) took a `get`-only loop −6 % and moved `persistent-map`, `json`, `wordcount` within
+      noise.
 - [ ] **Native ↔ VM crossings** — a refused forwarder between native callers is now compiled after a
       thousand such entries (ADR-978: 5 525 → 2 122 instructions an iteration). Left, none with a
       benchmark row behind it: a cheaper nested VM entry for an arm refused for another reason; a
