@@ -520,9 +520,18 @@ impl Drop for Trial {
     }
 }
 
+/// A trial on this machine's GPU, or `None` where there is none (CI's runners have no
+/// adapter), so the test passes without drawing. Where a GPU is meant to be present,
+/// `BROOD_REQUIRE_GPU=1` (`make test-gpu`) turns that skip into a failure: a skip there would
+/// read as coverage of a picture nobody drew.
 fn trial() -> Option<Trial> {
     let trial = Trial::new();
     if trial.is_none() {
+        assert!(
+            std::env::var_os("BROOD_REQUIRE_GPU")
+                .is_none_or(|value| value.is_empty() || value == "0"),
+            "BROOD_REQUIRE_GPU is set and this machine has no GPU adapter wgpu can open"
+        );
         eprintln!("skipped: no GPU here");
     }
     trial

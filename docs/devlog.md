@@ -5369,3 +5369,9 @@ released; the drop's one sweep of the slots found that one's empty. The teardown
 its runtime first (`RuntimeCode::close_parking`), and a park reads it under the mailbox lock and retires
 instead. The original test 400/400 under load, and a new guard (64 processes that allocate before their
 `receive`, the Interp dropped at the first park) is red 48 of 48 with the check removed. `make test` green.
+
+**2026-12-22 — `make test-gpu`: the GPU tests fail where they would skip.** CI's runners have no adapter, so
+`same_picture` (the kernel table) and `gpu_ink` skip there with a line nextest does not show.
+`BROOD_REQUIRE_GPU=1` turns the skip into a failure; `make test-gpu` sets it: 8 of 8 drew on whklat's Intel
+UHD, and with Vulkan hidden (`VK_ICD_FILENAMES` at nothing) it fails naming the flag. ROADMAP's coverage item
+is closed: its scene painter and mesh relay went to b3d with ADR-992.

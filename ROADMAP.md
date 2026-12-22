@@ -851,10 +851,13 @@ Moved here from the retired handoff page (2026-12-15):
       bedit 19.7 → 3.7 s). What a wide edit costs is now the checker itself, the item above, and the
       reload of what read the edited module at load: 166 modules of bedit for one line in `model`
       (a new name adds only the modules it can reach, ADR-996). Registry data another module wrote is still not a reload edge (ADR-419, 964).
-- [ ] **Coverage gaps downstream** — the GPU painter is tested on no machine but the owner's (CI
-      has no adapter, and `gpu_scene.rs` skips its GPU half silently); `serve-shared` and b2d's hub
-      relay no meshes, so a shared session shows no scenes. Before moving `B3D_REF`, run `make
-      smoke-b3d` on the new commit and read its exit status.
+- [x] **Coverage gaps downstream** — DONE 2026-12-22. The scene painter and the mesh relay left brood
+      with ADR-992 (b3d draws its own scenes; `gpu_scene.rs` is gone). What GPU code stays, the
+      kernel table (`gpu-table`'s `same_picture`) and the GPU's text ink (`gpu_ink`), still skips
+      where there is no adapter, which is every CI runner; `make test-gpu` runs those tests with
+      `BROOD_REQUIRE_GPU=1`, which turns that skip into a failure, so a machine with a GPU can say it
+      drew them (8 of 8 on whklat's Intel UHD). Before moving `B3D_REF`, run `make smoke-b3d` on the
+      new commit and read its exit status.
 - [ ] **Language features waiting for a trigger** — view patterns (the candidates list below),
       function modifiers (`docs/deferred.md` §11), parametric abilities.
 

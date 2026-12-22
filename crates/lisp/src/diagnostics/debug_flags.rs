@@ -472,6 +472,11 @@ pub const FLAGS: &[DebugFlag] = &[
     ),
     // ---- host environment ----
     f(
+        "BROOD_REQUIRE_GPU",
+        HOST,
+        "a GPU test with no adapter fails instead of skipping: set it on a machine with a GPU, where a skip would mean the picture was never drawn (`make test-gpu`)",
+    ),
+    f(
         "BROOD_DIST_VERSION",
         HOST,
         "the `major.minor` this node says in the distribution handshake instead of its own (ADR-699) — the node of another minor a test of the refusal needs",

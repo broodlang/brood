@@ -97,6 +97,13 @@ fn the_contrast_setting_adds_ink_to_light_text() {
 fn gpu_text_carries_the_cpu_painters_ink_on_every_hardware_adapter() {
     let adapters = hardware_adapters();
     if adapters.is_empty() {
+        // `BROOD_REQUIRE_GPU=1` (`make test-gpu`), on a machine meant to have a GPU: a skip
+        // there would read as coverage of ink nobody drew.
+        assert!(
+            std::env::var_os("BROOD_REQUIRE_GPU")
+                .is_none_or(|value| value.is_empty() || value == "0"),
+            "BROOD_REQUIRE_GPU is set and this machine has no hardware GPU adapter"
+        );
         eprintln!("skipped: no hardware GPU adapter here (a software one does not count)");
         return;
     }

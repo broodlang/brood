@@ -123,7 +123,7 @@ SYMBOLS_DIR := target/$(TARGET_SUBDIR)release-symbols
 	ci-wait enable-perf-check ensure-nextest fmt fuzz gcstress gcstress-all green green-all help hooks install \
 	install-features \
 	latency-gate loom miri mutants perf-brood perf-symbols prepush quickbench release release-brood repl \
-	rr-hunt runtime-soak shuttle smoke-b3d smoke-bedit stress suite test test-both test-contracts test-eager test-file test-light tier-audit tsan \
+	rr-hunt runtime-soak shuttle smoke-b3d smoke-bedit stress suite test test-both test-contracts test-eager test-file test-gpu test-light tier-audit tsan \
 	uninstall wasm-test
 
 help: ## Show this help
@@ -373,6 +373,10 @@ wasm-test: ## Run the wasm32 cooperative scheduler BEHAVIOURALLY (build + wasm-b
 	# Needs: rustup target add wasm32-unknown-unknown; cargo install wasm-bindgen-cli
 	# --version <the pin in crates/playground/Cargo.toml>; node.
 	@./scripts/wasm-suite.sh
+
+test-gpu: ## The GPU tests on THIS machine's GPU, failing where they would skip (BROOD_REQUIRE_GPU=1): CI's runners have no adapter, so only a machine with one draws these pictures
+	cargo nextest run --no-run -p brood-gpu-table -p brood --all-features
+	$(RUN_CAP) env BROOD_REQUIRE_GPU=1 cargo nextest run -j1 -p brood-gpu-table -p brood --all-features -E 'binary(same_picture) | test(gpu_text_carries_the_cpu_painters_ink_on_every_hardware_adapter)'
 
 smoke-b3d: ## Run b3d's gates (its kernels built, nest check, nest test with the library and under B3D_NATIVE=0) against THIS tree's nest
 	# b3d holds the 3D kernels moved out of the runtime, called through native/call; it has no CI.
