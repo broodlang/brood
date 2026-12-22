@@ -100,6 +100,12 @@ waiter, no blocked thread, in no queue (a lost process). `BROOD_FAULT_DROP_TIMER
 fires (`crates/cli/tests/overdue_receive_watchdog.rs`). Next sighting: read the `[timer]
 OVERDUE RECEIVE` line, keep the binary and the log, and attach before restarting.
 
+**Not deployed until 2026-12-22.** The forge pinned v0.59.0 (d91b7c43, 2026-11-23), which was
+cut before the watchdog, so no sighting could have shown before then and the empty logs say
+nothing. mur-forge 8f6beb6 pins v0.60.0 (b94f0605), the first release with the watchdog; that
+image's Brood was checked to report a timer dropped by `BROOD_FAULT_DROP_TIMER` as "a lost
+timer". The watch counts from that deploy.
+
 ## Index — status per issue
 
 Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](archive/known-issues-closed.md).
