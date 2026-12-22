@@ -631,14 +631,17 @@ socket is registered *passive* (no reader until the worker calls
   ;; would leave a window where a first chunk is decoded as lossy text. An accepted socket is passive until the handoff, so
   ;; nothing is read before this; and outbound writes are mode-independent
   ;; (ADR-141), so binary-for-life costs the response path nothing.
+  ;;
+  ;; A connection is the accept loop's until this claim, and dies with it: one the loop
+  ;; held when it was stopped is gone already, and there is nothing to serve.
   (tcp/set-binary c true)
-  (tcp/controlling-process c (self))
-  (let (raw (read-request c))
-    (cond
-      (nil? raw) (tcp/close c)
-      ;; a request the server will not read: answer the refusal `read-request` built
-      (not (bytes? raw)) (send-response raw c)
-      else (http-answer c handler raw))))
+  (when (tcp/controlling-process c (self))
+    (let (raw (read-request c))
+      (cond
+        (nil? raw) (tcp/close c)
+        ;; a request the server will not read: answer the refusal `read-request` built
+        (not (bytes? raw)) (send-response raw c)
+        else (http-answer c handler raw)))))
 
 ;; Whether nothing of `resp` can have reached the wire when its `send-response` raised:
 ;; a plain `response` renders the whole exchange before its one `tcp/send`, and a value

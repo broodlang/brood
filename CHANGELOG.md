@@ -13,6 +13,11 @@ distance into a lap), where `math/mod` takes integers only.
 `(defn f ((a) …) ((a b) …))` no longer made the checker decline the file, as it does anywhere else (0.60.0
 alone; KI-433's fix read the first clause as a parameter list).
 
+**Changed: `tcp/controlling-process` answers whether the claim took**, `false` for a socket already
+gone (closed, or closed with the process that owned it), and `tcp/set-binary` leaves a gone socket alone
+instead of raising. The http server's worker for a connection its stopped accept loop still held now
+exits quietly instead of dying at `tcp/set-binary`.
+
 **Changed: `nest eval` runs the tests it is given only with `--test`.** Without it they have no scratch
 home and would run against your real config, so they are refused (exit 2) with the flag named.
 

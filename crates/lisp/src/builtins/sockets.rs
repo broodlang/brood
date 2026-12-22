@@ -102,7 +102,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(2),
         Sig::new(vec![socket_ty, bool_ty], nil_ty),
         &["sock", "on"],
-        "Switch sock's INBOUND decode between text mode (default) and binary mode; outbound tcp-send is unaffected (ADR-141). In binary mode inbound [:tcp sock data] delivers data as a byte-faithful `bytes` value (not a string) — for length-prefixed / control-byte protocols like WebSocket framing or a database wire protocol. Text mode delivers a UTF-8 string. Returns nil; throws if sock is gone or a listener.",
+        "Switch sock's INBOUND decode between text mode (default) and binary mode; outbound tcp-send is unaffected (ADR-141). In binary mode inbound [:tcp sock data] delivers data as a byte-faithful `bytes` value (not a string) — for length-prefixed / control-byte protocols like WebSocket framing or a database wire protocol. Text mode delivers a UTF-8 string. Returns nil; a socket already gone is left alone.",
         tcp_set_binary);
     primitives.def(
         "%tcp-set-idle-timeout",
@@ -121,9 +121,9 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     primitives.def(
         "%tcp-controlling-process",
         Arity::exact(2),
-        Sig::new(vec![socket_ty, pid_ty], nil_ty),
+        Sig::new(vec![socket_ty, pid_ty], bool_ty),
         &["sock", "pid"],
-        "Make pid the owner of sock's inbound data: starts reading a just-accepted (passive) socket, or retargets an active one. Returns nil.",
+        "Make pid the owner of sock's inbound data: starts reading a just-accepted (passive) socket, or retargets an active one. Returns true, or false when sock is already gone (closed, or closed with the process that owned it).",
         tcp_controlling_process);
     primitives.def(
         "%tcp-close",
@@ -319,8 +319,7 @@ pub(super) fn tcp_send(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
 pub(super) fn tcp_set_binary(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let id = expect_socket(heap, "%tcp-set-binary", arg(args, 0))?;
     let on = !matches!(arg(args, 1), Value::Nil | Value::Bool(false));
-    crate::host::net::set_binary(id, on)
-        .map_err(|e| LispError::runtime(format!("%tcp-set-binary: {}", e)))?;
+    crate::host::net::set_binary(id, on);
     Ok(Value::nil())
 }
 
@@ -355,9 +354,9 @@ pub(super) fn tcp_controlling_process(args: &[Value], _: EnvId, heap: &mut Heap)
     let pid = expect!(heap, "%tcp-controlling-process", arg(args, 1), "pid",
         Value::Pid { id, .. } => id,
     )?;
-    crate::host::net::controlling_process(id, pid)
+    let claimed = crate::host::net::controlling_process(id, pid)
         .map_err(|e| LispError::runtime(format!("%tcp-controlling-process: {}", e)))?;
-    Ok(Value::nil())
+    Ok(Value::Bool(claimed))
 }
 
 pub(super) fn tcp_close(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {

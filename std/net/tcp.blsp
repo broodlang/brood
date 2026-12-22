@@ -86,10 +86,10 @@ The bytes are queued and written as the peer takes them, so a write failure show
     (tcp/close sock)   ;~> nil"
   (%tcp-close sock))
 
-(defn controlling-process (sock:socket pid:pid -> nil)
-  "Make pid the owner of sock's inbound data: starts reading a just-accepted (passive) socket, or retargets an active one. Returns nil.
+(defn controlling-process (sock:socket pid:pid -> bool)
+  "Make pid the owner of sock's inbound data: starts reading a just-accepted (passive) socket, or retargets an active one. Returns true, or false when sock is already gone: closed, or closed with the process that owned it (a socket dies with its owner, so a connection an accept loop held when it stopped is gone before its worker claims it).
 
-    (tcp/controlling-process client worker-pid)   ;~> nil; `[:tcp …]` messages now go to worker-pid"
+    (tcp/controlling-process client worker-pid)   ;~> true; `[:tcp …]` messages now go to worker-pid"
   (%tcp-controlling-process sock pid))
 
 (defn local-port (sock:socket -> (or int nil))
@@ -99,7 +99,7 @@ The bytes are queued and written as the peer takes them, so a write failure show
   (%tcp-local-port sock))
 
 (defn set-binary (sock:socket on:bool -> nil)
-  "Switch sock's INBOUND decode between text mode (default) and binary mode; outbound `tcp/send` is unaffected (ADR-141). In binary mode inbound `[:tcp sock data]` delivers data as a byte-faithful `bytes` value (not a string) — for length-prefixed / control-byte protocols like WebSocket framing or a database wire protocol. Text mode delivers a UTF-8 string. Returns nil; throws if sock is gone.
+  "Switch sock's INBOUND decode between text mode (default) and binary mode; outbound `tcp/send` is unaffected (ADR-141). In binary mode inbound `[:tcp sock data]` delivers data as a byte-faithful `bytes` value (not a string) — for length-prefixed / control-byte protocols like WebSocket framing or a database wire protocol. Text mode delivers a UTF-8 string. Returns nil; a socket already gone is left alone (it has no inbound left to decode).
 
 **On a SERVER, set this on the LISTENER, not on the accepted socket.** A listener's mode is what every socket it accepts starts in, and it is fixed before any connection exists. Setting it on an accepted stream is racy: that socket is already reading by the time `[:tcp-accept …]` reaches its owner, so a client that sends immediately can have its first chunk decoded as text before the call lands — and raw bytes then arrive mangled (KI-102: 256 bytes came back as 512, the UTF-8 re-encoding of 128 ASCII plus 128 U+FFFD). A stream may still switch mode afterwards; inheritance only decides where it starts.
 

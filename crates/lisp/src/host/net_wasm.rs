@@ -21,13 +21,12 @@ pub fn listen(_host: &str, _port: u16, _subscriber: u64) -> std::io::Result<u64>
     unsupported()
 }
 
-pub fn controlling_process(_id: u64, _pid: u64) -> std::io::Result<()> {
+pub fn controlling_process(_id: u64, _pid: u64) -> std::io::Result<bool> {
     unsupported()
 }
 
-pub fn set_binary(_id: u64, _on: bool) -> std::io::Result<()> {
-    unsupported()
-}
+// No socket exists here, and a socket that is gone is left alone (`net::set_binary`).
+pub fn set_binary(_id: u64, _on: bool) {}
 
 pub fn set_idle_timeout(_id: u64, _ms: u64) -> std::io::Result<()> {
     unsupported()

@@ -63,6 +63,38 @@
           (tcp/close ls)
           (assert= ev :closed))))))
 
+(describe "tcp: a socket that went with its owner"
+  ;; A socket dies with the process that owns it. An accept loop stopped while a
+  ;; connection waited for its worker leaves that worker a socket that is already gone:
+  ;; it sets the mode and claims it as the http server's worker does, and is told so
+  ;; rather than raising (the http worker then has nothing to serve, and exits normally).
+  :isolated (test "a claim of a connection whose accept loop died answers false, and the mode is left alone"
+    (let (parent (self)
+          [_owner _ref] (spawn-monitor (let (ls (tcp/listen "127.0.0.1" 0))
+                                         (send parent [:port (listen-port ls)])
+                                         (receive
+                                           ([:tcp-accept ^ls accepted]
+                                             (send parent [:accepted accepted]))
+                                           (after test/*wait-ms* nil))))
+          port (receive ([:port port] port) (after test/*wait-ms* (error "no port")))
+          client (tcp/connect "127.0.0.1" port)
+          accepted (receive ([:accepted sock] sock) (after test/*wait-ms* (error "no accept")))
+          reason (receive ([:down _ _ reason] reason) (after test/*wait-ms* :timeout)))
+      (assert= reason :normal)
+      (assert= (tcp/set-binary accepted true) nil)
+      (assert= (tcp/controlling-process accepted (self)) false)
+      (tcp/close client)))
+  :isolated (test "a claim answers true while the socket lives, and false once it is closed"
+    (let (ls (tcp/listen "127.0.0.1" 0)
+          port (listen-port ls))
+      (let (client (tcp/connect "127.0.0.1" port)
+            accepted (receive ([:tcp-accept ^ls cs] cs) (after test/*wait-ms* :timeout)))
+        (assert= (tcp/controlling-process accepted (self)) true)
+        (tcp/close accepted)
+        (assert= (tcp/controlling-process accepted (self)) false)
+        (tcp/close client)
+        (tcp/close ls)))))
+
 (describe "tcp: drain collects a request/response"
   :isolated (test "drain concatenates chunks until the peer closes; returns bytes"
     (let (ls (tcp/listen "127.0.0.1" 0)

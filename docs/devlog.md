@@ -5346,3 +5346,11 @@ second is ready (`BackEdgeUpgradeReady`, not counted as a deopt). Instructions: 
 no gain, `json` +3.1 %. Guard: `tests/jit_loop_upgrade_test.blsp`, sabotage-verified in both contract modes.
 `xcall_relower_test.blsp`'s loops now actually run the re-lowered body (they never did). GC stress + verify
 over the 50 `jit_*`/xcall files, six fuzz generators clean.
+
+**2026-12-22 — an http worker whose accept loop was stopped exits quietly.** The crash dump held five
+deaths at `http.blsp`'s `tcp/set-binary`, "no such socket", over a month of suite runs: a socket dies with
+its owner, so a connection the accept loop still held when a test stopped its server was gone before its
+worker claimed it. `tcp/controlling-process` now answers `true`, or `false` for a socket already gone,
+and `tcp/set-binary` leaves a gone socket alone (it has no inbound to decode, like
+`tcp/set-idle-timeout`); the server's worker serves only a claim that took. Guards: `tcp_test.blsp` §
+"a socket that went with its owner", red with the old error back.

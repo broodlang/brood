@@ -2369,7 +2369,7 @@ pub fn listen(host: &str, port: u16, subscriber: u64) -> std::io::Result<u64> {
 /// `(tcp-controlling-process sock pid)` — make `pid` the owner of `sock`'s
 /// inbound data. For a passive (just-accepted) socket this **starts** reads;
 /// for an already-active socket it retargets delivery.
-pub fn controlling_process(id: u64, pid: u64) -> std::io::Result<()> {
+pub fn controlling_process(id: u64, pid: u64) -> std::io::Result<bool> {
     let claim = {
         let mut registry = reg();
         match registry.get_mut(&id) {
@@ -2385,7 +2385,9 @@ pub fn controlling_process(id: u64, pid: u64) -> std::io::Result<()> {
                     "tcp-controlling-process: socket is a listener, not a stream",
                 ));
             }
-            None => return Err(bad_socket()),
+            // Gone: closed, or closed with the process that owned it before this claim
+            // (an accept loop stopped while its connection waited for its worker).
+            None => return Ok(false),
         }
     };
     // A first claim starts reads; a later one moves an already-reading stream to a new
@@ -2395,7 +2397,7 @@ pub fn controlling_process(id: u64, pid: u64) -> std::io::Result<()> {
     } else {
         Cmd::Retarget { id }
     });
-    Ok(())
+    Ok(true)
 }
 
 /// `(tcp-set-binary sock on)` — switch `sock`'s **inbound decode** between text
@@ -2412,16 +2414,15 @@ pub fn controlling_process(id: u64, pid: u64) -> std::io::Result<()> {
 /// has no such window — the listener's mode is fixed before any connection exists. This is
 /// the reliable way to run a binary server.
 /// A stream may still switch mode afterwards; inheritance only decides where it starts.
-pub fn set_binary(id: u64, on: bool) -> std::io::Result<()> {
-    let registry = reg();
-    match registry.get(&id) {
-        // Every kind: a stream switches its own mode, a listener sets what its accepted
-        // sockets start in. `TlsListener` inherits the same way `Listener` does.
-        Some(ctl) => {
-            ctl.binary.store(on, Ordering::Release);
-            Ok(())
-        }
-        None => Err(bad_socket()),
+/// A socket that is already gone is left alone.
+pub fn set_binary(id: u64, on: bool) {
+    // Every kind: a stream switches its own mode, a listener sets what its accepted sockets
+    // start in. `TlsListener` inherits the same way `Listener` does. A socket already gone
+    // has no inbound left to decode: it went with its owner or a close the caller may not
+    // have seen yet (an accepted connection's worker sets the mode while the accept loop
+    // that owned it is being stopped).
+    if let Some(ctl) = reg().get(&id) {
+        ctl.binary.store(on, Ordering::Release);
     }
 }
 
