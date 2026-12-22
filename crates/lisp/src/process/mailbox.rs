@@ -150,6 +150,12 @@ pub(super) struct Mailbox {
     /// process. Read from another worker during the dying peer's `deregister`
     /// (link teardown), so it lives on the registry-reachable mailbox too.
     pub(super) trap_exit: AtomicBool,
+    /// `(proc/flag :apart true)`: this process, when a running process wakes it, goes to
+    /// the least-loaded worker and that worker is told, instead of onto the waker's own
+    /// queue (`wake_enqueue`'s direct handoff). For a helper that is to work BESIDE whoever
+    /// sent to it, a sender that goes on working after its `send`. Read by the waker's
+    /// worker at the wake, so it lives on the registry-reachable mailbox.
+    pub(super) apart: AtomicBool,
     /// `(proc/flag :max-mailbox n)` (ADR-307): this process's queue-length bound,
     /// `0` = unlimited (the default). Lives on the registry-reachable mailbox — like
     /// `trap_exit` — because it is the *senders* who observe it: every enqueue site
@@ -708,6 +714,7 @@ impl Mailbox {
             thread_clock: AtomicI64::new(-1),
             kill_pending: AtomicBool::new(false),
             trap_exit: AtomicBool::new(false),
+            apart: AtomicBool::new(false),
             max_mailbox: AtomicUsize::new(0),
             overflow_hit: AtomicUsize::new(0),
             took_priority: AtomicBool::new(false),
@@ -2622,6 +2629,18 @@ pub fn set_max_mailbox(pid: u64, limit: Option<usize>) -> Option<usize> {
         (prev != 0).then_some(prev)
     })
     .flatten()
+}
+
+/// Set whether `pid` runs apart from whoever wakes it (`(proc/flag :apart on)`): woken,
+/// it goes to the least-loaded worker instead of the waker's own queue. Returns the
+/// previous setting; false for a dead/unknown pid.
+pub fn set_apart(pid: u64, on: bool) -> bool {
+    with_mailbox(pid, |mb| mb.apart.swap(on, Ordering::Relaxed)).unwrap_or(false)
+}
+
+/// Whether `pid` runs apart from whoever wakes it — backs the `(proc/flag :apart)` read.
+pub fn apart(pid: u64) -> bool {
+    with_mailbox(pid, |mb| mb.apart.load(Ordering::Relaxed)).unwrap_or(false)
 }
 
 /// `pid`'s mailbox bound, if set — backs the `(proc/flag :max-mailbox)` read.

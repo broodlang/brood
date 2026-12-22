@@ -3191,6 +3191,24 @@ restart it. This is the guard against a slow receiver quietly eating the machine
 Backpressure proper stays a library concern: `gen/call` with a timeout is
 already a bounded round-trip.
 
+**`:apart`** marks a helper that is to work *beside* whoever sends to it (ADR-1003). A
+process that a running process wakes is otherwise queued behind that process, on its
+worker: right when the sender waits for the answer next, as most do, and wrong when the
+sender goes on working, because then the helper does not start until the sender waits or
+an idle worker happens to take it. One that runs apart goes to the least-loaded worker
+instead, which is woken for it:
+
+```clojure
+(spawn (do (proc/flag :apart true) (serve)))  ; woken, it runs on another core at once
+(proc/flag :apart)                            ; read it: true or false
+(proc/flag :apart nil)                        ; ordinary again
+```
+
+Set it for a process that is asked for something its asker does not wait for: work for
+the next step of a loop, a frame made while the next is worked out. Leave it off for an
+ordinary server, whose callers wait: there the hand-over on one worker is quicker, with no
+other core to wake.
+
 **`:responsive`** marks a process whose job is to keep answering — an editor's loop, a
 REPL's reader (ADR-517). A native call that waits on the outside world (`os/cmd`, `os/pipeline`,
 `os/run-process`, a clipboard read — ADR-536) is then reported to it or refused, instead of

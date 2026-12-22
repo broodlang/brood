@@ -290,6 +290,21 @@ pub(crate) fn wake_enqueue(mut proc: Box<Process>) {
     // userspace switch. Stealing still rebalances a genuine fan-out, and preemption bounds
     // the wait if we don't block. Root/timer threads (no `CURRENT_WORKER`) fall through.
     if let Some(current) = CURRENT_WORKER.with(|c| c.get()) {
+        // Unless the woken process asked to run APART (`(proc/flag :apart true)`): a helper
+        // whose sender goes on working after its `send` would sit behind that sender on
+        // this queue until the sender blocks or a thief happens by (measured: a reply still
+        // missing after 4 ms of the sender's work, in 178 of 400 sends). It goes to the
+        // least-loaded worker instead, which `push_runnable` tells, so it runs beside its
+        // sender. With every other worker loaded that is this one again, and nothing changes.
+        if proc.mailbox.apart.load(Ordering::Relaxed) {
+            let new_wid = assign_worker();
+            if new_wid != current {
+                MIGRATED.fetch_add(1, Ordering::Relaxed);
+            }
+            proc.worker_id = new_wid;
+            push_runnable(proc);
+            return;
+        }
         proc.worker_id = current;
         push_runnable(proc);
         return;

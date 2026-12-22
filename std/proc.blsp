@@ -46,7 +46,11 @@ way) — so a sender can queue-and-retry across a net-split; pairs with the reco
 reconnector. :no-break — when truthy, a breakpoint (`debug/break`) passes this
 process through instead of parking it: for infrastructure other processes wait on (a
 buffer process, a registry), where a parked process freezes whoever asked it something
-and nothing could resume it.
+and nothing could resume it. :apart — when truthy, this process, woken by a running
+process's send, goes to the least-loaded worker (which is woken for it) instead of
+behind its sender on the sender's worker: for a helper whose sender works on after the
+send and does not wait for the answer; an ordinary server, whose callers wait, is
+quicker without it.
 
     (proc/flag :max-heap 8000000)   ;~> the previous limit, e.g. nil"
   (if (empty? more) (%process-flag flag) (%process-flag flag (first more))))

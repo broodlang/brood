@@ -265,3 +265,51 @@
       (flood victim 16)
       (send echo [:ping me])
       (assert= :pong (receive (:pong :pong) (after 30000 :timeout))))))
+
+;; ── proc/flag :apart (ADR-1003) ──────────────────────────────────────────────
+;; A process that says it runs apart is put on the least-loaded worker when a running
+;; process wakes it, not behind that process on its own queue. What can be said of it
+;; on any computer, one core or many: the flag reads back, and such a process is woken
+;; and answers as any other, however often.
+
+(describe "proc/flag :apart"
+  (test "read/set/clear returns the previous value"
+    (assert= false (proc/flag :apart))
+    (assert= false (proc/flag :apart true))
+    (assert= true (proc/flag :apart))
+    (assert= true (proc/flag :apart nil))
+    (assert= false (proc/flag :apart)))
+
+  (test "a process that runs apart is woken by every send and answers each, in order"
+    (let (me (self)
+          helper (spawn (do
+                          (proc/flag :apart true)
+                          ((fn serve ()
+                             (receive
+                               ([:double from number] (send from [:doubled (* 2 number)]) (serve))
+                               (:stop (send me :stopped)))))))
+          answers (seq/mapv (range 200)
+                    (fn (number)
+                      (send helper [:double me number])
+                      (receive ([:doubled answer] answer) (after 30000 :timeout)))))
+      (send helper :stop)
+      (assert= (seq/mapv (range 200) (fn (number) (* 2 number))) answers)
+      (assert= :stopped (receive (:stopped :stopped) (after 30000 :timeout)))))
+
+  (test "its sender may work on after the send: every answer is there in the end"
+    (let (me (self)
+          helper (spawn (do
+                          (proc/flag :apart true)
+                          ((fn serve (count)
+                             (receive
+                               ([:work from] (send from [:done count]) (serve (+ count 1)))
+                               (:stop nil)))
+                            0)))
+          ;; (sent without waiting, the sender at work between them)
+          _ (doseq (number (range 100))
+              (send helper [:work me])
+              (fold (range 200) 0 +))
+          answers (seq/mapv (range 100)
+                    (fn (_) (receive ([:done count] count) (after 30000 :timeout)))))
+      (send helper :stop)
+      (assert= (seq/mapv (range 100) (fn (number) number)) answers))))

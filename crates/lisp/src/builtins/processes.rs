@@ -240,7 +240,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::range(1, 2),
         Sig::new(vec![any, any], any),
         &["flag", "&optional", "value"],
-        "Read or set a per-process runtime flag on the current process; returns the previous (or, with no value, current) setting. Flags: :max-heap — this process's heap limit in bytes (positive int sets, nil clears, absent reads). Checked after each GC against the live footprint; exceeding it raises a catchable E0045 error in this process only — uncaught, it kills just the offender (the global BROOD_MEM_LIMIT hard cap aborts the whole runtime). Set it first thing in a spawned fn to cap that process: (spawn (fn () (proc/flag :max-heap 8000000) (work))). :max-mailbox — this process's mailbox bound in MESSAGES (ADR-307; positive int sets, nil clears — clearing also cancels a pending trip — absent reads). Checked by every sender at enqueue; a breach raises a catchable E0046 in THIS process at its next safepoint or receive. The sender is never blocked and no message is dropped: this is the guard against a receiver that cannot keep up eating the machine, not a backpressure channel (that stays a library concern - gen/call with a timeout). :send-errors — when truthy, a (send …) whose target NODE is unknown/disconnected raises a catchable E0060 noconnection error instead of silently dropping the message (process liveness stays silent either way) — so a sender can queue-and-retry across a net-split; pairs with the reconnect reconnector. :no-break — when truthy, a breakpoint (std/debug break) passes this process through instead of parking it: for infrastructure other processes wait on (a buffer process, a registry), where a parked process freezes whoever asked it something and nothing could resume it. :responsive — for a process whose job is to keep answering (an editor loop, a REPL): a native call that waits on the outside world (os/cmd, run-process, a clipboard read) is reported to it after the wait as the message [:blocking-call {:native :detail :ms}] when truthy, or refused with a catchable E0048 before the wait when :refuse (ADR-517); a file call (file/slurp, file/spit, file/ls, file/stat …) is reported only when it held the process 20 ms or more, and never refused; nil or false is ordinary. The read answers nil, :report or :refuse.",
+        "Read or set a per-process runtime flag on the current process; returns the previous (or, with no value, current) setting. Flags: :max-heap — this process's heap limit in bytes (positive int sets, nil clears, absent reads). Checked after each GC against the live footprint; exceeding it raises a catchable E0045 error in this process only — uncaught, it kills just the offender (the global BROOD_MEM_LIMIT hard cap aborts the whole runtime). Set it first thing in a spawned fn to cap that process: (spawn (fn () (proc/flag :max-heap 8000000) (work))). :max-mailbox — this process's mailbox bound in MESSAGES (ADR-307; positive int sets, nil clears — clearing also cancels a pending trip — absent reads). Checked by every sender at enqueue; a breach raises a catchable E0046 in THIS process at its next safepoint or receive. The sender is never blocked and no message is dropped: this is the guard against a receiver that cannot keep up eating the machine, not a backpressure channel (that stays a library concern - gen/call with a timeout). :send-errors — when truthy, a (send …) whose target NODE is unknown/disconnected raises a catchable E0060 noconnection error instead of silently dropping the message (process liveness stays silent either way) — so a sender can queue-and-retry across a net-split; pairs with the reconnect reconnector. :no-break — when truthy, a breakpoint (std/debug break) passes this process through instead of parking it: for infrastructure other processes wait on (a buffer process, a registry), where a parked process freezes whoever asked it something and nothing could resume it. :apart — when truthy, this process, woken by a running process's send, goes to the least-loaded worker (which is woken for it) instead of behind its sender on the sender's worker: for a helper whose sender works on after the send (ADR-1003); an ordinary server, whose callers wait, is quicker without it. :responsive — for a process whose job is to keep answering (an editor loop, a REPL): a native call that waits on the outside world (os/cmd, run-process, a clipboard read) is reported to it after the wait as the message [:blocking-call {:native :detail :ms}] when truthy, or refused with a catchable E0048 before the wait when :refuse (ADR-517); a file call (file/slurp, file/spit, file/ls, file/stat …) is reported only when it held the process 20 ms or more, and never refused; nil or false is ordinary. The read answers nil, :report or :refuse.",
         process_flag);
     primitives.def(
         "%hibernate",
@@ -753,6 +753,17 @@ pub(super) fn process_flag(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
             };
             Ok(prev.map(|n| Value::int(n as i64)).unwrap_or(Value::nil()))
         }
+        "apart" => {
+            let pid = crate::process::current_pid()
+                .ok_or_else(|| LispError::runtime("proc/flag :apart: no calling process"))?;
+            let prev = if args.len() < 2 {
+                crate::process::apart(pid)
+            } else {
+                let on = !matches!(arg(args, 1), Value::Nil | Value::Bool(false));
+                crate::process::set_apart(pid, on)
+            };
+            Ok(Value::boolean(prev))
+        }
         "send-errors" => {
             let prev = if args.len() < 2 {
                 heap.proc_send_errors()
@@ -795,7 +806,7 @@ pub(super) fn process_flag(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
             })
         }
         other => Err(LispError::runtime(format!(
-            "proc/flag: unknown flag :{other} (known: :max-heap, :max-mailbox, :send-errors, :no-break, :responsive)"
+            "proc/flag: unknown flag :{other} (known: :max-heap, :max-mailbox, :apart, :send-errors, :no-break, :responsive)"
         ))),
     }
 }

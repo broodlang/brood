@@ -5380,3 +5380,9 @@ is closed: its scene painter and mesh relay went to b3d with ADR-992.
 not fired since its read-order change (2cc607717): 266 CI runs and 120 local runs of the debug-build
 `nest check --strict` step, three at a time. KI-413 (the mur forge's pool processes stopped, alive) stays
 watched: it was seen only in production, and its diagnostic's output is in the deploy's logs.
+
+**2026-12-22 — a process may run apart from whoever wakes it (ADR-1003).** `(proc/flag :apart true)`: woken by a
+running process's send, it goes to the least-loaded worker, which is told, instead of behind its sender on the
+sender's own queue. Found from wroom, whose rivals were handed to a helper process that did not run until the
+step that asked it was over: a reply to a sender that works on was missing after 4 ms in 178 of 400 sends, and
+is there after 0.15 ms in all 400 with the flag. Off for every other process: the direct handoff stays.
