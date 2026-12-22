@@ -199,6 +199,15 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     // equal, and a symbol or keyword hashes by its spelling, so the number does not depend
     // on interning order. `std/sorted` takes its treap priorities from it, which makes a
     // sorted collection's shape a function of its keys alone (so `=` compares contents).
+    // ADR-964 (amended 2026-12-22): what a partial rebuild compares a registry row by.
+    primitives.def(
+        "%registry-row-digest",
+        Arity::exact(1),
+        Sig::new(vec![any], any),
+        &["v"],
+        "A digest two loads of `v` can be compared by, as an integer: plain data by its structural hash, a closure by its parameters, body forms and the values it captured (so one made again from the same source digests alike, and an edited one does not — every closure hashes alike under `%hash`). Nil for what no digest describes: a table, a process, a socket. A partial rebuild compares the rows a reloaded module wrote by this, and takes nil for changed.",
+        registry_row_digest,
+    );
     primitives.def(
         "%hash",
         Arity::exact(1),
@@ -1379,6 +1388,136 @@ pub(super) fn compare(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
         Ordering::Greater => 1,
     };
     Ok(Value::int(ord))
+}
+
+/// `(%registry-row-digest v)` — see its registration (ADR-964).
+pub(super) fn registry_row_digest(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let mut budget = ROW_DIGEST_BUDGET;
+    Ok(match row_digest(heap, arg(args, 0), &mut budget) {
+        Some(digest) => Value::int(digest as i64),
+        None => Value::Nil,
+    })
+}
+
+/// How many values one row's digest may visit before the row is taken as moved: a row is a
+/// table entry, and one that holds a whole program is not worth describing.
+const ROW_DIGEST_BUDGET: usize = 100_000;
+
+/// What two loads of a registry row can be compared by: plain data by its structural hash, and a
+/// closure by what makes it — each arm's parameters, defaults and body forms, and the values it
+/// captured — so a closure the reload made again from the same source digests alike, and an
+/// edited one does not (its forms differ; their positions are kept apart and do not count). `None`
+/// for what no digest describes (a table, a process, a socket: state, not a value) and past the
+/// budget. Every closure hashes alike under `%hash`, so this is not that.
+fn row_digest(heap: &Heap, v: Value, budget: &mut usize) -> Option<u64> {
+    *budget = budget.checked_sub(1)?;
+    let mix = |acc: u64, part: u64| {
+        (acc ^ part)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(23)
+    };
+    Some(match v {
+        Value::Nil
+        | Value::Bool(_)
+        | Value::Int(_)
+        | Value::BigInt(_)
+        | Value::Float(_)
+        | Value::Sym(_)
+        | Value::Keyword(_)
+        | Value::Str(_)
+        | Value::Rope(_)
+        | Value::Bytes(_)
+        | Value::Decimal(_)
+        | Value::Ratio(_)
+        | Value::Native(_) => heap.hash_value(v),
+        Value::Pair(_) => {
+            // A list, walked without recursion along its spine.
+            let mut acc = 0x5041_4952;
+            let mut cur = v;
+            while let Value::Pair(id) = cur {
+                *budget = budget.checked_sub(1)?;
+                let (head, tail) = heap.pair(id);
+                acc = mix(acc, row_digest(heap, head, budget)?);
+                cur = tail;
+            }
+            mix(acc, row_digest(heap, cur, budget)?)
+        }
+        Value::Vector(id) => {
+            let mut acc = 0x5645_4354;
+            for item in heap.vector(id).to_vec() {
+                acc = mix(acc, row_digest(heap, item, budget)?);
+            }
+            acc
+        }
+        // Order-free: two equal maps may hold their entries in different orders.
+        Value::Map(id) => {
+            let mut acc: u64 = 0x4D41_5000;
+            for (key, value) in heap.map_entries(id) {
+                acc = acc.wrapping_add(mix(
+                    row_digest(heap, key, budget)?,
+                    row_digest(heap, value, budget)?,
+                ));
+            }
+            mix(acc, 1)
+        }
+        // A record is its type and its fields; a failure, its fields.
+        Value::Record { id, fields } => mix(
+            heap.hash_value(Value::symbol(id)),
+            row_digest(heap, Value::Map(fields), budget)?,
+        ),
+        Value::Failure(fields) => mix(0x4641_494C, row_digest(heap, Value::Map(fields), budget)?),
+        Value::Set(id) => {
+            let mut acc: u64 = 0x5345_5400;
+            for item in heap.set_elems(id) {
+                acc = acc.wrapping_add(row_digest(heap, item, budget)?);
+            }
+            mix(acc, 2)
+        }
+        Value::Fn(id) | Value::Macro(id) => {
+            let closure = heap.closure(id);
+            let arms = closure.arms.clone();
+            let env = closure.env;
+            let mut acc = mix(
+                0x464E_0000,
+                closure
+                    .name
+                    .map_or(0, |name| heap.hash_value(Value::symbol(name))),
+            );
+            for arm in arms.iter() {
+                for &param in &arm.params {
+                    acc = mix(acc, heap.hash_value(Value::symbol(param)));
+                }
+                for &(param, default) in &arm.optionals {
+                    acc = mix(acc, heap.hash_value(Value::symbol(param)));
+                    acc = mix(acc, row_digest(heap, default, budget)?);
+                }
+                acc = mix(
+                    acc,
+                    arm.rest
+                        .map_or(1, |rest| heap.hash_value(Value::symbol(rest))),
+                );
+                for &form in &arm.body {
+                    acc = mix(acc, row_digest(heap, form, budget)?);
+                }
+            }
+            // What it closed over: each local frame up to the global scope, which a closure
+            // reads at call time and so does not carry.
+            let mut frame = env;
+            while let Some(at) = frame {
+                if at == EnvId::GLOBAL {
+                    break;
+                }
+                let (parent, vars) = heap.env_frame_ref(at);
+                for &(name, value) in vars.to_vec().iter() {
+                    acc = mix(acc, heap.hash_value(Value::symbol(name)));
+                    acc = mix(acc, row_digest(heap, value, budget)?);
+                }
+                frame = parent;
+            }
+            acc
+        }
+        _ => return None,
+    })
 }
 
 pub(super) fn hash(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {

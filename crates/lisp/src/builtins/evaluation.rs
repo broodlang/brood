@@ -68,6 +68,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         load_reads,
     );
     primitives.def(
+        "%load-registry-reads",
+        Arity::exact(0),
+        Sig::nullary(Ty::of(Tag::Map)),
+        &[],
+        "Each module a recorded load completed for, mapped to the registry parts it read while it loaded (ADR-964, amended 2026-12-22): `[registry key]` vectors, the key printed, nil for the whole registry — `{\"app/menu\" ([registry/*registries* \":app/menu\"])}`.",
+        load_registry_reads,
+    );
+    primitives.def(
         "%module-interfaces",
         Arity::exact(1),
         Sig::new(vec![any], Ty::of(Tag::Map)),
@@ -564,6 +572,28 @@ pub(super) fn load_reads(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
             .map(|read| heap.alloc_string(&value::symbol_name(read)))
             .collect();
         let list = heap.list(names);
+        pairs.push((key, list));
+    }
+    Ok(heap.map_from_pairs(pairs))
+}
+
+/// `(%load-registry-reads)` — the registry parts each recorded module load read (ADR-964).
+pub(super) fn load_registry_reads(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let recorded = heap.recorded_load_registry_reads();
+    let mut pairs = Vec::with_capacity(recorded.len());
+    for (module, parts) in recorded {
+        let key = heap.alloc_string(&value::symbol_name(module));
+        let rows: Vec<Value> = parts
+            .into_iter()
+            .map(|(registry, part)| {
+                let part = match part {
+                    Some(printed) => heap.alloc_string(&printed),
+                    None => Value::Nil,
+                };
+                heap.alloc_vector(vec![Value::symbol(registry), part])
+            })
+            .collect();
+        let list = heap.list(rows);
         pairs.push((key, list));
     }
     Ok(heap.map_from_pairs(pairs))

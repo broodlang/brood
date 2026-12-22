@@ -500,6 +500,27 @@ pub(crate) const TW_REENTRY_BUDGET: u32 = 32;
 /// - **Suspend/IC**: `vm_apply` is the same nested-run chokepoint `dispatch` uses
 ///   (IC-base save/restore, §8.1 suspend re-raise).
 fn tw_vm_route(heap: &mut Heap, id: ClosureId, argv: &[Value]) -> Option<LispResult> {
+    tw_vm_route_by(heap, id, argv, compile::compiled_arm_for)
+}
+
+/// [`tw_vm_route`] for a registry reader a recorded load has just entered (ADR-964, amended
+/// 2026-12-22): its entry was the read, so its body runs compiled again rather than walked —
+/// bedit's cold build calls the readers 43 533 times, and walking them cost it 4 % of its
+/// instructions. `None` where the router would decline, and the body walks.
+pub(crate) fn tw_vm_route_reader(
+    heap: &mut Heap,
+    id: ClosureId,
+    argv: &[Value],
+) -> Option<LispResult> {
+    tw_vm_route_by(heap, id, argv, compile::compiled_arm_ungated)
+}
+
+fn tw_vm_route_by(
+    heap: &mut Heap,
+    id: ClosureId,
+    argv: &[Value],
+    arm_for: fn(&Heap, ClosureId, usize) -> Option<compile::ArmRef>,
+) -> Option<LispResult> {
     if compile::tier_ceiling() < compile::Tier::Bytecode
         || heap.tw_reentry_depth.get() >= TW_REENTRY_BUDGET
     {
@@ -511,7 +532,7 @@ fn tw_vm_route(heap: &mut Heap, id: ClosureId, argv: &[Value]) -> Option<LispRes
     if passthrough_arm(heap, id, argv.len()).is_some() {
         return None;
     }
-    let arm = compile::compiled_arm_for(heap, id, argv.len())?;
+    let arm = arm_for(heap, id, argv.len())?;
     // The %receive fence, router edition — see `arm_calls_receive`. A receive-bearing
     // callee stays on the tree-walker, whose blocking-receive path is the one these
     // shapes have always run (routing it made the receive a NESTED vm run: KI-88's

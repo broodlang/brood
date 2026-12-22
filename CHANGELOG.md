@@ -10,6 +10,19 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 it goes to the least-loaded worker, which is woken for it, instead of waiting behind its sender on the
 sender's worker (ADR-1003). `%sched-stats` counts such wakes as `:apart-wakes`.
 
+**Fixed: a partial rebuild now reloads a module that read another module's registry rows.** A load
+like `(def labels (vals (registry/entries :app/menu)))` reads no global of the module that registered
+the rows, so editing that module used to leave the reader holding the old rows from the image. The rows
+a load reads through `registry/entries`, `lookup`, `ranked`, `remove` or the face readers are now
+recorded, and a reload that changes them (a row's value, a row added or gone) reloads their readers. The
+first build after upgrading rebuilds the whole project once.
+
+**Added: `registry/previous id key`**, the entry a reload took out from under `key`, while the module
+that wrote it loads again (nil otherwise): a module that places what it registers by the order it came
+in can keep a row's place across its reload. `settings/define` uses it, so **a setting declared without
+a `:rank` keeps its place when its module reloads** instead of moving to the end of the default config
+file.
+
 **Added: `math/wrap`**, any number brought into `[0, span)` by whole spans (an angle into a turn, a
 distance into a lap), where `math/mod` takes integers only.
 

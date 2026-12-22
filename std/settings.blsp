@@ -40,14 +40,15 @@ already there, and return the stored spec. `spec` keys:
 - `:doc` — what it does, one or more lines; the default file's comment above the key.
 - `:commented?` — write the key commented out in the default file (`:example` shows there
   instead of the default when given).
-- `:rank` — order in the default file; declaration order when absent.
+- `:rank` — order in the default file; declaration order when absent, kept when the
+  declaring module reloads ([[registry/previous]]).
 - `:retired` — the setting is gone, and this says what to use instead. A config that still
   sets it is warned with this text ([[warnings]]) and its value is never applied
   ([[value-of]] answers nil); [[specs]] and the default file leave it out. Retire a key
   rather than undefine it, so an old config file is told what happened to it.
 
     (:default (settings/define :doc/settings :tabs {:default 4 :type '(int 1 16) :doc \"Tab width.\"}))   ;=> 4"
-  (let (existing (registry/lookup id name)
+  (let (existing (or (registry/lookup id name) (registry/previous id name))
         rank (cond
                (number? (:rank spec)) (:rank spec)
                (map? existing) (:rank existing)

@@ -14,7 +14,8 @@
 //! module, a closure another module registered and this load runs, a load that evaluates a
 //! COMPUTED string (pinned: always reloads), an ability impl and a registry entry the edited
 //! module stops making, and modules that only NAME another (a header `(:use …)`, a quoted
-//! template), which an edit that keeps its interface leaves alone.
+//! template), which an edit that keeps its interface leaves alone. The registry tests below
+//! cover a load that reads rows another module wrote (ADR-964, amended 2026-12-22).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -696,5 +697,372 @@ fn a_load_that_spawned_a_process_always_reloads() {
     let (out, loaded, answer) = nest_run(&dir);
     assert_eq!(loaded, set(&["other", "top"]), "{out}");
     assert_eq!(answer, answer_from_scratch(&dir, "spawn-oracle-2"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Registry rows another module wrote are read at load (ADR-964, amended 2026-12-22). `menu`
+/// computes a global from the rows `items` put in a registry, through the registry API, and
+/// `raw` from the registry's global itself, with no call into `items` and no name of it: no
+/// global read and no function entry links them, so before the amendment an edit to `items`
+/// reloaded `items` alone and both kept the old rows from the image. A reload that moves a row
+/// reloads the modules that read it; one that leaves the rows as they were reloads none of
+/// them. `unrelated` reads a row `items` never writes, and stays imaged; `raw`, which read the
+/// whole global, also reads `others`'s rows.
+#[test]
+fn registry_rows_a_load_read_reload_it_when_their_writer_is_edited() {
+    let dir = scratch("registry-read");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name pfr\n  :main main)\n",
+    );
+    let items = |rows: &str| module("items", "", rows);
+    write(
+        &dir,
+        "src/items.blsp",
+        &items("(registry/put :pfr/menu :open \"Open\")\n(registry/put :pfr/menu :save \"Save\")"),
+    );
+    write(
+        &dir,
+        "src/others.blsp",
+        &module("others", "", "(registry/put :pfr/other :x 1)"),
+    );
+    write(
+        &dir,
+        "src/menu.blsp",
+        &module(
+            "menu",
+            " (:use items)",
+            "(def labels (sort (vals (registry/entries :pfr/menu))))",
+        ),
+    );
+    write(
+        &dir,
+        "src/raw.blsp",
+        &module(
+            "raw",
+            " (:use items)",
+            "(def size (count (get registry/*registries* :pfr/menu)))",
+        ),
+    );
+    write(
+        &dir,
+        "src/unrelated.blsp",
+        &module(
+            "unrelated",
+            " (:use items) (:use others)",
+            "(def other (registry/lookup :pfr/other :x))",
+        ),
+    );
+    // One row: `lookup` reads the key under the registry, so rows beside it can move freely.
+    write(
+        &dir,
+        "src/opener.blsp",
+        &module(
+            "opener",
+            " (:use items)",
+            "(def open (registry/lookup :pfr/menu :open))",
+        ),
+    );
+    // Two parts in one load: a second part is recorded too, not only the first.
+    write(
+        &dir,
+        "src/both.blsp",
+        &module(
+            "both",
+            " (:use items) (:use others)",
+            "(def pair [(registry/lookup :pfr/other :x) (count (registry/entries :pfr/menu))])",
+        ),
+    );
+    write(
+        &dir,
+        "src/main.blsp",
+        "(defmodule main (:use menu) (:use raw) (:use unrelated) (:use both) (:use opener))\n\
+         (io/puts \"SOURCE-LOAD: main\")\n\
+         (defn main ()\n\
+           (io/puts (str \"ANSWER labels=\" menu/labels \" size=\" raw/size \" other=\" unrelated/other \" pair=\" both/pair \" open=\" opener/open)))\n",
+    );
+    let (cold, _, first) = nest_run(&dir);
+    assert!(
+        cold.contains("Building pfr"),
+        "the first run builds:\n{cold}"
+    );
+    assert!(
+        first.contains("labels=(Open Save) size=2 other=1"),
+        "{first}"
+    );
+    let (warm, loaded, _) = nest_run(&dir);
+    assert!(
+        loaded.is_empty(),
+        "an unchanged project loads nothing from source:\n{warm}"
+    );
+
+    edit(
+        &dir,
+        "src/items.blsp",
+        &items(
+            "(registry/put :pfr/menu :open \"Open\")\n(registry/put :pfr/menu :save \"Save\")\n\
+             (registry/put :pfr/menu :quit \"Quit\")",
+        ),
+    );
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["both", "items", "menu", "raw"]), "{out}");
+    assert!(
+        answer.contains("labels=(Open Quit Save) size=3 other=1"),
+        "{answer}"
+    );
+    assert_eq!(answer, answer_from_scratch(&dir, "registry-read-oracle-1"));
+
+    // The edge survives a rebuild in which `menu` was materialised: an edit elsewhere, then
+    // `items` again.
+    edit(
+        &dir,
+        "src/others.blsp",
+        &module("others", "", "(registry/put :pfr/other :x 2)"),
+    );
+    // `raw` read the registry's whole global, `others`'s rows with it, so it reloads too;
+    // `menu` read only `:pfr/menu`, which `others` never wrote.
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(
+        loaded,
+        set(&["both", "others", "raw", "unrelated"]),
+        "{out}"
+    );
+    assert_eq!(answer, answer_from_scratch(&dir, "registry-read-oracle-2"));
+    edit(
+        &dir,
+        "src/items.blsp",
+        &items("(registry/put :pfr/menu :open \"Open\")"),
+    );
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["both", "items", "menu", "raw"]), "{out}");
+    assert!(answer.contains("labels=(Open) size=1"), "{answer}");
+    assert_eq!(answer, answer_from_scratch(&dir, "registry-read-oracle-3"));
+
+    // `menu` loads from source while `items` is materialised: the rows it reads must still
+    // be credited to `items`, whose entries the image restored rather than its load wrote.
+    edit(
+        &dir,
+        "src/menu.blsp",
+        &module(
+            "menu",
+            " (:use items)",
+            "(def labels (reverse (sort (vals (registry/entries :pfr/menu)))))",
+        ),
+    );
+    let (out, loaded, _) = nest_run(&dir);
+    assert_eq!(loaded, set(&["menu"]), "{out}");
+    edit(
+        &dir,
+        "src/items.blsp",
+        &items("(registry/put :pfr/menu :open \"Open\")\n(registry/put :pfr/menu :new \"New\")"),
+    );
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["both", "items", "menu", "raw"]), "{out}");
+    assert!(answer.contains("labels=(Open New) size=2"), "{answer}");
+    assert_eq!(answer, answer_from_scratch(&dir, "registry-read-oracle-4"));
+
+    // A module that STARTS writing under a part `menu` read: the rebuild compares the rows
+    // `others` writes now with the record's, and reloads the modules that read one that moved.
+    // `unrelated` read only `:pfr/other :x`, which `others` rewrote with the same value.
+    edit(
+        &dir,
+        "src/others.blsp",
+        &module(
+            "others",
+            "",
+            "(registry/put :pfr/other :x 2)\n(registry/put :pfr/menu :help \"Help\")",
+        ),
+    );
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["both", "menu", "others", "raw"]), "{out}");
+    assert!(answer.contains("labels=(Open New Help) size=3"), "{answer}");
+    assert_eq!(answer, answer_from_scratch(&dir, "registry-read-oracle-5"));
+
+    // An edit that leaves a writer's rows as they were reloads none of their readers: a
+    // comment, here. bedit's ownership ledger is written and read by nearly every module, and
+    // reloading each reader on any edit to a writer reloaded 224 of its 312 for a comment.
+    edit(
+        &dir,
+        "src/items.blsp",
+        &items(
+            "(registry/put :pfr/menu :open \"Open\")\n(registry/put :pfr/menu :new \"New\")\n;; a comment",
+        ),
+    );
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["items"]), "{out}");
+    assert_eq!(answer, answer_from_scratch(&dir, "registry-read-oracle-6"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A registry row holding a closure moved when the closure's source did: a reader that kept the
+/// old hook answered with it (ADR-964, amended 2026-12-22). `%hash` hashes every closure alike,
+/// so the row's digest takes the closure's parameters, body and captured values instead.
+#[test]
+fn a_registry_row_holding_an_edited_closure_reloads_its_readers() {
+    let dir = scratch("registry-closure");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name pfc\n  :main main)\n",
+    );
+    let hooks = |text: &str| {
+        module(
+            "hooks",
+            "",
+            &format!("(registry/put :pfc/hooks :greet (fn () {text:?}))"),
+        )
+    };
+    write(&dir, "src/hooks.blsp", &hooks("hi"));
+    write(
+        &dir,
+        "src/greeter.blsp",
+        &module(
+            "greeter",
+            " (:use hooks)",
+            "(def greet (registry/lookup :pfc/hooks :greet))",
+        ),
+    );
+    write(
+        &dir,
+        "src/main.blsp",
+        "(defmodule main (:use greeter))\n\
+         (io/puts \"SOURCE-LOAD: main\")\n\
+         (defn main ()\n\
+           (io/puts (str \"ANSWER greet=\" (greeter/greet))))\n",
+    );
+    let (_, _, first) = nest_run(&dir);
+    assert!(first.contains("greet=hi"), "{first}");
+    let (warm, loaded, _) = nest_run(&dir);
+    assert!(loaded.is_empty(), "{warm}");
+
+    edit(&dir, "src/hooks.blsp", &hooks("hello"));
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["greeter", "hooks"]), "{out}");
+    assert!(answer.contains("greet=hello"), "{answer}");
+    assert_eq!(answer, answer_from_scratch(&dir, "registry-closure-oracle"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A setting declared without a `:rank` takes its declaration count, and a reload of its module
+/// keeps it (`registry/previous`), as a load from scratch would give it: before, the reload took
+/// the row out and declared it again at the end, so a comment edit moved it in the default file
+/// and reloaded every module that read the settings (ADR-964, amended 2026-12-22). The rows kept
+/// for the reload are gone once it is done (`stash=0`).
+#[test]
+fn a_reload_keeps_the_rank_of_a_setting_declared_in_order() {
+    let dir = scratch("registry-settings-rank");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name pfs\n  :main main)\n",
+    );
+    let early = |comment: &str| {
+        module(
+            "early",
+            "",
+            &format!(
+                "{comment}(settings/define :pfs/settings :tabs {{:default 4}})\n\
+                 (settings/define :pfs/settings :wrap {{:default true}})"
+            ),
+        )
+    };
+    write(&dir, "src/early.blsp", &early(""));
+    write(
+        &dir,
+        "src/late.blsp",
+        &module(
+            "late",
+            " (:use early)",
+            "(settings/define :pfs/settings :font {:default \"mono\"})",
+        ),
+    );
+    write(
+        &dir,
+        "src/lister.blsp",
+        &module(
+            "lister",
+            " (:use late)",
+            "(def order (map (registry/ranked :pfs/settings) first))",
+        ),
+    );
+    write(
+        &dir,
+        "src/main.blsp",
+        "(defmodule main (:use lister))\n\
+         (io/puts \"SOURCE-LOAD: main\")\n\
+         (defn main ()\n\
+           (io/puts (str \"ANSWER order=\" (pr-str lister/order)\n\
+                         \" live=\" (pr-str (map (registry/ranked :pfs/settings) first))\n\
+                         \" stash=\" (count registry/*reloading*))))\n",
+    );
+    let (_, _, first) = nest_run(&dir);
+    assert!(first.contains("order=(:tabs :wrap :font)"), "{first}");
+    let (warm, loaded, _) = nest_run(&dir);
+    assert!(loaded.is_empty(), "{warm}");
+
+    edit(&dir, "src/early.blsp", &early(";; a comment\n"));
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["early"]), "{out}");
+    assert!(
+        answer.contains("live=(:tabs :wrap :font) stash=0"),
+        "{answer}"
+    );
+    assert_eq!(
+        answer,
+        answer_from_scratch(&dir, "registry-settings-rank-oracle")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A row a reload takes over from the module that wrote it last, with the value it had, has not
+/// moved: its old value is read from the registry as it was before the pass took any rows out,
+/// whoever held it, not only from the rows the reloaded module held (ADR-964, amended
+/// 2026-12-22). Sabotage: read the old rows of only the module's own, red.
+#[test]
+fn a_row_a_reload_takes_over_unchanged_has_not_moved() {
+    let dir = scratch("registry-takeover");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name pft\n  :main main)\n",
+    );
+    let first =
+        |comment: &str| module("first", "", &format!("{comment}(registry/put :pft/r :k 1)"));
+    write(&dir, "src/first.blsp", &first(""));
+    write(
+        &dir,
+        "src/second.blsp",
+        &module("second", " (:use first)", "(registry/put :pft/r :k 1)"),
+    );
+    write(
+        &dir,
+        "src/reader.blsp",
+        &module(
+            "reader",
+            " (:use second)",
+            "(def k (registry/lookup :pft/r :k))",
+        ),
+    );
+    write(
+        &dir,
+        "src/main.blsp",
+        "(defmodule main (:use reader))\n\
+         (io/puts \"SOURCE-LOAD: main\")\n\
+         (defn main ()\n\
+           (io/puts (str \"ANSWER k=\" reader/k)))\n",
+    );
+    let (_, _, answer) = nest_run(&dir);
+    assert!(answer.contains("k=1"), "{answer}");
+    let (warm, loaded, _) = nest_run(&dir);
+    assert!(loaded.is_empty(), "{warm}");
+
+    edit(&dir, "src/first.blsp", &first(";; a comment\n"));
+    let (out, loaded, answer) = nest_run(&dir);
+    assert_eq!(loaded, set(&["first"]), "{out}");
+    assert_eq!(
+        answer,
+        answer_from_scratch(&dir, "registry-takeover-oracle")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -423,6 +423,9 @@ pub struct RuntimeCode {
     /// ADR-964: each module a recorded load completed for, with the modules under the root it
     /// read or ran. Replaced at each load of the module; read when the image is written.
     pub(super) load_reads: Mutex<HashMap<Symbol, Vec<Symbol>>>,
+    /// ADR-964 (amended 2026-12-22): each module a recorded load completed for, with the
+    /// registry parts it read — `(registry, printed key)`, `None` for the whole registry.
+    pub(super) load_registry_reads: Mutex<HashMap<Symbol, Vec<(Symbol, Option<String>)>>>,
     /// ADR-968: the globals and declared signatures written while a check's partial rebuild
     /// watches (`%global-writes-watch!`), so the check knows which recorded facts the rebuild
     /// can have moved; `None` when nothing watches.
@@ -929,6 +932,7 @@ impl Default for RuntimeCode {
             dynamic_loaders: Mutex::new(HashSet::new()),
             load_read_root: Mutex::new(None),
             load_reads: Mutex::new(HashMap::new()),
+            load_registry_reads: Mutex::new(HashMap::new()),
             global_writes: Mutex::new(None),
             global_writes_on: AtomicBool::new(false),
             load_journal: Mutex::new(LoadJournal::default()),
@@ -1112,6 +1116,7 @@ impl RuntimeCode {
             dynamic_loaders: Mutex::new(HashSet::new()),
             load_read_root: Mutex::new(None),
             load_reads: Mutex::new(HashMap::new()),
+            load_registry_reads: Mutex::new(HashMap::new()),
             global_writes: Mutex::new(None),
             global_writes_on: AtomicBool::new(false),
             load_journal: Mutex::new(LoadJournal::default()),

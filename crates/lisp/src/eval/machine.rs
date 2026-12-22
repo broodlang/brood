@@ -2011,8 +2011,17 @@ impl Machine<'_> {
             (cl.name, cl.module)
         };
         // ADR-964: a project build's module load notes whose functions it runs.
-        if heap.recording_load_reads() {
-            heap.note_closure_entry(module);
+        if heap.recording_load_reads()
+            && let Some(registry) = heap.note_closure_entry(name, module, argv)
+        {
+            // A registry reader: its entry was the read. Its body runs compiled, as it would
+            // outside the build, unless the router declines and it walks.
+            let routed =
+                heap.with_load_reads_paused(|heap| crate::eval::tw_vm_route_reader(heap, id, argv));
+            if let Some(result) = routed {
+                return result.map(Step::Value);
+            }
+            heap.expect_reader_read(registry);
         }
         if site.is_none() {
             *self.entered = Some(TwFrame::boundary(name));

@@ -572,6 +572,86 @@ the record the next partial rebuild reads.
               m
               (%map-assoc m mod reads))))))))
 
+;; The registry parts each project module's load read (ADR-964, amended 2026-12-22):
+;; `[registry key]`, the key printed, nil for the whole registry — this process's recorded loads,
+;; and for a module it materialised, the previous record's. Matched against the rows a reload
+;; moved (`project-readers-of-moved-rows`).
+(defn- project-module-registry-reads (reloaded previous)
+  (let (live (fold (%map-pairs (%load-registry-reads))
+               {}
+               (fn (m entry)
+                 (if (contains? *module-files* (first entry))
+                   (%map-assoc m (first entry) (vec (second entry)))
+                   m))))
+    (if (nil? reloaded)
+      live
+      (fold (%map-pairs (or (get previous :registry-reads) {}))
+        live
+        (fn (m entry)
+          (let ([mod parts] entry)
+            (if (or (contains? m mod) (contains? reloaded mod) (not (contains? *module-files* mod)))
+              m
+              (%map-assoc m mod parts))))))))
+
+;; A registry row as a load's read names it: the registry, and its path printed key by key
+;; (ADR-964, amended 2026-12-22).
+(defn- project-row-key (registry path)
+  [registry (string/join (map path pr-str) " ")])
+
+;; `[registry path] -> digest` for the map rows `entries` names (`[registry path]` pairs, as the
+;; record's owners hold them), read from `tables` (registry symbol -> its value then) or else the
+;; live registries; a row not there is left out. The digest is `%registry-row-digest`'s, nil
+;; for a row two loads cannot be compared by.
+(defn- project-row-digests (entries tables)
+  (fold (or entries nil)
+    {}
+    (fn (rows entry)
+      (let (registry (get entry 0)
+            path (get entry 1)
+            table (if (contains? tables registry)
+                    (get tables registry)
+                    (reflect/bound-value registry)))
+        (if (and (vector? path) (not (empty? path)) (map? table))
+          (let (row (fold path table (fn (at key) (if (map? at) (get at key) nil))))
+            (if (nil? row)
+              rows
+              (%map-assoc rows (project-row-key registry path) (%registry-row-digest row))))
+          rows)))))
+
+;; Note the registries as they are before `m`'s reload takes its rows (`entries`) out: their
+;; values, which no write changes, are what `project-readers-of-moved-rows` reads a row's old
+;; value from, whichever module wrote it last; and the `registry` rows themselves are what
+;; `registry/previous` answers while `m` loads again.
+(defn- project-note-rows-before! (chosen m entries)
+  (let (tables (fold (cons ['registry/*registries*] (or entries nil))
+                 (or (table/get chosen :pass-tables) {})
+                 (fn (acc entry)
+                   (let (registry (get entry 0))
+                     (if (contains? acc registry)
+                       acc
+                       (%map-assoc acc registry (reflect/bound-value registry)))))))
+    (table/put chosen
+      :tables-before (%map-assoc (or (table/get chosen :tables-before) {}) m tables))
+    (table/put chosen
+      :row-entries-before (%map-assoc (or (table/get chosen :row-entries-before) {}) m entries)))
+  (doseq (entry (or entries nil))
+    (let (path (get entry 1))
+      (when (and (= (get entry 0) 'registry/*registries*) (vector? path) (= (count path) 2))
+        (let (row (get (get registry/*registries* (get path 0)) (get path 1)))
+          (when (not (nil? row))
+            (%registry-update! 'registry/*reloading* :assoc [path] row)))))))
+
+;; Take the registries as they stand before a pass's reloads take any module's rows out, so
+;; each module's old rows are read from before every forget of the pass, not only its own.
+(defn- project-begin-forget-pass! (chosen)
+  (table/put chosen :pass-tables {'registry/*registries* registry/*registries*}))
+
+;; Empty `registry/*reloading*` once the reloads it served are done, so neither the image nor a
+;; later load sees a row from this rebuild.
+(defn- project-forget-previous-rows! ()
+  (doseq (path (keys registry/*reloading*))
+    (%registry-update! 'registry/*reloading* :dissoc [path] nil)))
+
 ;; Each project module's interface (`%module-interfaces`): taken now for the modules
 ;; this process loaded from source — all of them on a whole build — and carried from the
 ;; previous record for the rest, whose globals a lazy start may never have materialised.
@@ -639,6 +719,9 @@ the record the next partial rebuild reads.
    ;; what each module's load read, and what each module offers a module naming it
    ;; (ADR-964) — the two the next partial rebuild decides by
    :reads (project-module-reads reloaded previous)
+   ;; the registry parts each module's load read: a reload that moves a row reloads the
+   ;; modules that read it (`project-readers-of-moved-rows`)
+   :registry-reads (project-module-registry-reads reloaded previous)
    :interfaces (project-module-interfaces reloaded previous)
    ;; the signatures each module declared for another module's names (KI-424)
    :foreign-sigs (project-module-foreign-sigs reloaded previous)})
@@ -749,6 +832,9 @@ the record the next partial rebuild reads.
 ;; module's interface moved (`%module-interfaces`). An edit reloads the edited modules closed
 ;; over value edges, then, wave by wave, the modules naming one whose interface moved — of
 ;; those, when it only gained names, the ones the new names can reach (ADR-996).
+;; A ROW: a registry row another module wrote, which a load read through the std readers or
+;; the registry's global (`:registry-reads`); when a reload moves a row — its digest changed, or
+;; it appeared or went — the modules that read it reload in a wave (ADR-964, amended 2026-12-22).
 ;; A module with no recorded reads (an unnamed project) is decided by its text, as ADR-419
 ;; did. A module whose load evaluated source text, or spawned a process whose reads no frame of
 ;; its load records (`seq/pmap` at top level), depends on what no scan sees (`%dynamic-loaders`),
@@ -808,8 +894,9 @@ the record the next partial rebuild reads.
 
 ;; `module -> (modules whose load read it)`: the value edges (ADR-964). A module whose load was
 ;; recorded depends on what it read or ran; one with no record, on everything its text names.
-(defn- project-value-dependents (root own reads)
-  (let (unrecorded (seq/reject (keys own) (fn (m) (contains? reads m))))
+(defn- project-value-dependents (root own rec)
+  (let (reads (get rec :reads)
+        unrecorded (seq/reject (keys own) (fn (m) (contains? reads m))))
     (project-invert-deps (merge reads (project-named-modules root own unrecorded)) own)))
 
 ;; `value-deps` with the modules a signature ties (KI-425): `foreign-sigs` maps a module to the
@@ -949,7 +1036,11 @@ the record the next partial rebuild reads.
     (cond
       (nil? rec) nil
       ;; a record from before ADR-964 has no reads to decide by: rebuild whole once
-      (not (and (map? (get rec :reads)) (map? (get rec :interfaces)))) nil
+      ;; nor, from before its amendment, the registry parts read (2026-12-22)
+      (not (and (map? (get rec :reads))
+             (map? (get rec :interfaces))
+             (map? (get rec :registry-reads))))
+        nil
       (not (= (get rec :global) (image-global-key))) nil
       (empty? changed) nil
       ;; a deleted file, or one with no `defmodule`: its globals are root-level or gone
@@ -963,9 +1054,7 @@ the record the next partial rebuild reads.
                   (get rec :fingerprint)
                   (fn (sections)
                     (when check? (table/put chosen :registries (%check-registry-facts)))
-                    (let (value-deps (project-with-sig-ties (project-value-dependents root
-                                                              own
-                                                              (get rec :reads))
+                    (let (value-deps (project-with-sig-ties (project-value-dependents root own rec)
                                        (get rec :foreign-sigs)
                                        own)
                           invalid (project-reverse-closure (append edited pinned) value-deps)
@@ -985,7 +1074,9 @@ the record the next partial rebuild reads.
                           :to *err*))
                       (project-redeclare-registries! (get rec :registries))
                       (table/put chosen :edges *require-edges*)
+                      (project-begin-forget-pass! chosen)
                       (doseq (m invalid)
+                        (project-note-rows-before! chosen m (get (or (get rec :owners) {}) m))
                         (project-forget-module! m (or (get rec :owners) {}) impls members))
                       (let (kept (fold invalid sections (fn (secs m) (dissoc secs m))))
                         (when check?
@@ -1095,35 +1186,92 @@ the record the next partial rebuild reads.
   (let (was (get rec :interfaces))
     (seq/filter (seq loaded) (fn (m) (not (= (get now m) (get was m)))))))
 
+;; The modules whose load read a registry row one of `loaded` moved (ADR-964, amended
+;; 2026-12-22): a row it wrote with another value, a row it writes and did not, one it no longer
+;; writes. Compared by digest, as an interface is by its names, so an edit that leaves a module's
+;; rows as they were reloads none of their readers: bedit's ownership ledger is written and read
+;; by nearly every module, and an edge from each reader to each writer reloaded 224 of its 312
+;; modules for a comment. A row whose digest is nil (a table or a process in it) has always
+;; moved; a closure is digested by its source and what it captured.
+(defn- project-readers-of-moved-rows (rec reloaded loaded chosen)
+  (let (live (project-module-owners (stdimage/registrations-by-module) nil nil)
+        tables-before (or (table/get chosen :tables-before) {})
+        entries-before (or (table/get chosen :row-entries-before) {})
+        moved (fold (seq loaded)
+                nil
+                (fn (acc m)
+                  ;; every row the module held before or holds now, old and new: a row its
+                  ;; reload took over from the module that wrote it last, and wrote back as it
+                  ;; was, is unchanged
+                  (let (rows (append (get live m) (get entries-before m))
+                        after (project-row-digests rows {})
+                        before (project-row-digests rows (or (get tables-before m) {})))
+                    (fold (seq/distinct (append (keys after) (keys before)))
+                      acc
+                      (fn (acc2 row)
+                        (let (a (get after row) b (get before row))
+                          (if (and (not (nil? a)) (= a b)) acc2 (cons row acc2))))))))
+        reads (project-module-registry-reads reloaded rec))
+    (when (and (os/env "BROOD_IMAGE_TRACE") (not (empty? moved)))
+      (io/puts (str "[image] registry rows moved: " (count moved) ", e.g. " (pr-str (take moved 4)))
+        :to *err*))
+    (if (empty? moved)
+      nil
+      (seq/keep (%map-pairs reads)
+        (fn ([reader parts])
+          (when (any? parts
+                  (fn (part)
+                    (any? moved
+                      (fn (row)
+                        (and (= (first row) (first part))
+                          (or (nil? (second part))
+                            (= (second row) (second part))
+                            (string/starts-with? (second row) (str (second part) " "))))))))
+            reader))))))
+
 (defn- project-interface-waves (root own rec reloaded loaded chosen)
   (let (now (%module-interfaces (sort (seq loaded)))
-        changed (project-changed-interfaces loaded rec now))
-    (if (empty? changed)
-      reloaded
-      (let (naming (project-dependents root own)
-            value-deps (table/get chosen :value-deps)
-            was (get rec :interfaces)
-            additions (fold changed
-                        {}
-                        (fn (acc m) (assoc acc m (project-names-added (get was m) (get now m)))))
-            spelled (project-files-spelling own
-                      (seq/distinct (fold (vals additions) nil (fn (acc names) (append names acc)))))
-            seeds (seq/reject (seq/distinct (fold changed
-                                              nil
-                                              (fn (acc m)
-                                                (append (project-resolving-otherwise m
-                                                          naming additions own spelled value-deps)
-                                                  acc))))
-                    (fn (m) (contains? reloaded m)))
-            wave (project-reverse-closure seeds value-deps))
-        (when (os/env "BROOD_IMAGE_TRACE")
-          (io/puts (str "[image] interface moved: " (pr-str (sort changed)) ", wave " (count wave))
-            :to *err*))
-        (if (empty? wave)
-          reloaded
-          (do
-            (project-reload-modules! own rec wave chosen)
-            (project-interface-waves root own rec (into reloaded wave) wave chosen)))))))
+        changed (project-changed-interfaces loaded rec now)
+        part-readers (seq/reject (project-readers-of-moved-rows rec reloaded loaded chosen)
+                       (fn (m) (contains? reloaded m))))
+    (cond
+      (and (empty? changed) (empty? part-readers)) reloaded
+      (empty? changed)
+        (let (wave (project-reverse-closure part-readers (table/get chosen :value-deps)))
+          (when (os/env "BROOD_IMAGE_TRACE")
+            (io/puts (str "[image] registry rows moved, wave " (count wave)) :to *err*))
+          (project-reload-modules! own rec wave chosen)
+          (project-interface-waves root own rec (into reloaded wave) wave chosen))
+      else
+        (let (naming (project-dependents root own)
+              value-deps (table/get chosen :value-deps)
+              was (get rec :interfaces)
+              additions (fold changed
+                          {}
+                          (fn (acc m) (assoc acc m (project-names-added (get was m) (get now m)))))
+              spelled (project-files-spelling own
+                        (seq/distinct (fold (vals additions)
+                                        nil
+                                        (fn (acc names) (append names acc)))))
+              seeds (seq/reject (seq/distinct (fold changed
+                                                part-readers
+                                                (fn (acc m)
+                                                  (append (project-resolving-otherwise m
+                                                            naming additions own spelled value-deps)
+                                                    acc))))
+                      (fn (m) (contains? reloaded m)))
+              wave (project-reverse-closure seeds value-deps))
+          (when (os/env "BROOD_IMAGE_TRACE")
+            (io/puts (str "[image] interface moved: "
+                       (pr-str (sort changed))
+                       ", wave "
+                       (count wave))
+              :to *err*))
+          (if (empty? wave)
+            reloaded
+            (do
+              (project-reload-modules! own rec wave chosen)
+              (project-interface-waves root own rec (into reloaded wave) wave chosen)))))))
 
 ;; Load `wave` from source again, whether each module was materialised from the image or loaded
 ;; from source earlier in this rebuild: its registrations taken out (the record's and the ones
@@ -1138,11 +1286,11 @@ the record the next partial rebuild reads.
     ;; one pass over the project's names, not one a module
     (doseq (g (reflect/global-names))
       (when (contains? reloading (project-image-section-of g)) (reflect/undef g)))
+    (project-begin-forget-pass! chosen)
     (doseq (m wave)
-      (project-forget-module! m
-        {m (append (or (get recorded m) nil) (or (get live m) nil))}
-        impls
-        members)
+      (let (entries (append (or (get recorded m) nil) (or (get live m) nil)))
+        (project-note-rows-before! chosen m entries)
+        (project-forget-module! m {m entries} impls members))
       (%registry-update! '*features* :dissoc [m] nil))
     (%forget-declarations! (into [] wave))
     (%set-image-source! *image-path* (fold wave *image-sections* (fn (secs m) (dissoc secs m))))
@@ -1346,6 +1494,7 @@ to go by (a project that cannot be imaged, or files that moved since).
     (when (and rec
             (map? (get rec :reads))
             (map? (get rec :interfaces))
+            (map? (get rec :registry-reads))
             (= (get rec :fingerprint) (project-image-fingerprint root)))
       (assoc rec :registry-facts (%check-registry-facts)))))
 
@@ -1380,9 +1529,7 @@ the process holding part of the edit.
       else
         (let (edited (mapcat changed (fn (f) (get declared f)))
               pinned (seq/filter (or (get state :pinned) nil) (fn (m) (contains? own m)))
-              value-deps (project-with-sig-ties (project-value-dependents root
-                                                  own
-                                                  (get state :reads))
+              value-deps (project-with-sig-ties (project-value-dependents root own state)
                            (get state :foreign-sigs)
                            own)
               invalid (project-reverse-closure (append edited pinned) value-deps)
@@ -1414,15 +1561,17 @@ the process holding part of the edit.
                           (fn (m) (map (or (get (or (get state :foreign-sigs) {}) m) nil) ->string)))))})))))
 
 ;; Run `thunk` — a build's loads — with each module load recording what it reads of the
-;; project's other modules (ADR-964), under the root a named project's modules share (ADR-070).
+;; project's other modules (ADR-964), under the root a named project's modules share (ADR-070),
+;; and the rows its reloads took out (`registry/previous`) forgotten once it is done.
 ;; An unnamed project records nothing: its modules are decided by their text.
 (defn- with-load-reads (thunk)
   (%load-reads-watch! (when project/*name* (str (->string project/*name*) "/")))
   (let (result (try
                  (thunk)
                  (catch e
-                   (do (%load-reads-watch! nil) (throw e)))))
+                   (do (%load-reads-watch! nil) (project-forget-previous-rows!) (throw e)))))
     (%load-reads-watch! nil)
+    (project-forget-previous-rows!)
     result))
 
 ;; The partial rebuild's tail: write the image again and say what was reloaded.

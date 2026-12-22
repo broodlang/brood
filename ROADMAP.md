@@ -850,7 +850,7 @@ Moved here from the retired handoff page (2026-12-15):
       (ADR-980: bedit 1.29 → 0.46 s). A new export re-checks only the files that name it (ADR-995:
       bedit 19.7 → 3.7 s). What a wide edit costs is now the checker itself, the item above, and the
       reload of what read the edited module at load: 166 modules of bedit for one line in `model`
-      (a new name adds only the modules it can reach, ADR-996). Registry data another module wrote is still not a reload edge (ADR-419, 964).
+      (a new name adds only the modules it can reach, ADR-996). Registry rows another module wrote reload a module whose load read them, when they moved (ADR-964, amended 2026-12-22).
 - [x] **Coverage gaps downstream** — DONE 2026-12-22. The scene painter and the mesh relay left brood
       with ADR-992 (b3d draws its own scenes; `gpu_scene.rs` is gone). What GPU code stays, the
       kernel table (`gpu-table`'s `same_picture`) and the GPU's text ink (`gpu_ink`), still skips

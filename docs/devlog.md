@@ -5386,3 +5386,14 @@ running process's send, it goes to the least-loaded worker, which is told, inste
 sender's own queue. Found from wroom, whose rivals were handed to a helper process that did not run until the
 step that asked it was over: a reply to a sender that works on was missing after 4 ms in 178 of 400 sends, and
 is there after 0.15 ms in all 400 with the flag. Off for every other process: the direct handoff stays.
+
+**2026-12-22 — registry rows a load read are a reload edge (ADR-964, amended).** A load that read rows
+another module registered (`(registry/entries :app/menu)`) kept the old rows from the image when that
+module was edited. The std readers' entries are now noted while a load records, with the part they read,
+and a reload compares the rows it rewrote, old against new, reloading their readers when one moved. The
+first design, an edge from each reader to every writer under its part, reloaded 224 of bedit's 312
+modules for a comment; comparing rows brought it back, after three things the comparison found were wrong
+already: a closure has no structural hash (now digested by its source), `settings/define` gave a reloaded
+setting the registry's size for a rank (now `registry/previous` keeps it), and bedit's claims and deferred
+commands came back in another order or not at all (fixed in bedit, keeping a claim's place). Over every
+bedit module, one comment edit each: 2 098 modules reloaded before, 2 100 after. A cold build: +0.5 %.

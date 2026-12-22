@@ -841,6 +841,12 @@ pub(crate) fn compiled_arm_for(heap: &Heap, id: ClosureId, argc: usize) -> Optio
     if heap.defers_for_load_reads(id) {
         return None;
     }
+    compiled_arm_ungated(heap, id, argc)
+}
+
+/// [`compiled_arm_for`] without the ADR-964 gate: for a registry reader whose entry the
+/// tree-walker has just recorded, and whose body need not be walked to be seen.
+pub(crate) fn compiled_arm_ungated(heap: &Heap, id: ClosureId, argc: usize) -> Option<ArmRef> {
     let key = cache_key(heap, id)?;
     // (ADR-366: a body marked stale by a module load was dropped by the lookup's own sync,
     // so a hit here is never stale, and a miss recompiles with the bindings present.)

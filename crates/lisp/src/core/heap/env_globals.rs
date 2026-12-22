@@ -1174,10 +1174,11 @@ impl Heap {
         let root = self.env_root(env);
         // This process's open load's staged result for `sym` first (a second op on a live
         // registry within one load builds on the first's), then the table — the order
-        // `global_lookup_cached` reads in, so the loader's own view is consistent.
+        // `global_lookup_cached` reads in, so the loader's own view is consistent. Unrecorded:
+        // a write's own read of the table is not the load reading its rows (ADR-964).
         let cur = self
             .staged_lookup(sym)
-            .unwrap_or_else(|| self.env_get(env, sym))
+            .unwrap_or_else(|| self.env_get_unrecorded(env, sym))
             .unwrap_or(Value::nil());
         let staged = self.in_journalled_load() && !self.is_live_coordination_registry(sym);
         if guard.is_some() {
@@ -1413,7 +1414,7 @@ impl Heap {
     /// the same rendering `registry_writer` asks with, so a Brood caller never has to
     /// reproduce it. (A list registry's members are not keyed by print: see
     /// [`RegistryWriters`].)
-    fn registry_path_key(&self, path: &[Value]) -> String {
+    pub(crate) fn registry_path_key(&self, path: &[Value]) -> String {
         path.iter()
             .map(|&k| crate::syntax::printer::print(self, k))
             .collect::<Vec<_>>()

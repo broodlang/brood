@@ -33,6 +33,20 @@ processes, survives an `%isolate` restore and is carried by the startup image."
 ;; module `:use`s it on an imaged start, and a plain `def` would wipe what the image restored.
 (defonce *registries* {})
 
+;; The rows a partial rebuild took out of the modules it reloads, `[id key] -> entry`, while those
+;; modules load again: what [[previous]] answers. Empty outside a rebuild, and emptied before the
+;; image is written.
+(def *reloading* {})
+
+(defn previous (id:any key:any -> any)
+  "The entry a reload took out from under `key` in the registry `id`, while the module that
+wrote it loads again; nil outside a reload, and for a row no reload took out. A module that
+places what it registers by the order it came in (a rank from a count, a place in a stack) reads
+it to keep a row's place across its reload, as a load from scratch would have placed it.
+
+    (registry/previous :doc/none :k)   ;=> nil"
+  (get *reloading* [id key]))
+
 (defn put (id:any key:any entry:any -> any)
   "Register `entry` under `key` in the registry `id`, replacing any entry already there —
 so a module that registers at load is safe to reload. Returns `entry`.

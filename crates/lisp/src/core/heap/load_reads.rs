@@ -24,6 +24,78 @@ use super::*;
 pub(crate) struct LoadReadFrame {
     root: std::sync::Arc<str>,
     reads: HashSet<Symbol>,
+    /// The registry a [`REGISTRY_READERS`] function entered on this frame is about to read:
+    /// its body's read of the registry's global is the read its entry already credited, by
+    /// key, so it is not taken for a read of every row.
+    reader_pending: Option<Symbol>,
+    /// The registry parts the load read: `(registry, printed key)`, `None` for all of it.
+    registries_read: HashSet<(Symbol, Option<String>)>,
+    /// The parts already in [`Self::registries_read`], by the registry and the keys' structural
+    /// hash: a load reads one part over and over (bedit's ownership ledger, once a definition),
+    /// so a repeat is answered before its keys are printed. Two distinct parts whose keys hash
+    /// alike would record only the first; at 64 bits that is a chance of about 1 in 10^19.
+    parts_read_by_hash: HashSet<(Symbol, u64)>,
+}
+
+/// The std functions that read a registry's rows, each with the registry's global and which
+/// arguments name the path under it that it reads (none: the function reads all of it). While a load
+/// records its reads, a call to one runs on the tree-walker and its entry credits the load
+/// with the modules that wrote those rows ([`Heap::note_registry_read`]). In the entry hook, not
+/// in the readers themselves: a note in `registry/entries` cost every read 50 % outside any
+/// build (64 → 98 ns, 2026-12-22), where this costs the check `enter` already makes.
+/// `registry_readers_are_bound` holds every name here to a function std defines.
+pub(crate) const REGISTRY_READERS: &[(&str, &str, &[usize])] = &[
+    ("registry/entries", "registry/*registries*", &[0]),
+    // `lookup` reads one row: the registry and the key under it. bedit's ownership ledger has
+    // every definition look its own claim up, and a part of the registry alone tied each
+    // module to every other.
+    ("registry/lookup", "registry/*registries*", &[0, 1]),
+    ("registry/ranked", "registry/*registries*", &[0]),
+    ("registry/remove", "registry/*registries*", &[0, 1]),
+    // A face resolves through its `:inherit` chain, so a read of one is a read of any.
+    ("editor/face/face", "editor/face/*faces*", &[]),
+    ("editor/face/faces", "editor/face/*faces*", &[]),
+    (
+        "editor/layers/layers-for-type",
+        "editor/layers/*type-layers*",
+        &[0],
+    ),
+];
+
+/// [`REGISTRY_READERS`] interned: `(reader, its module, registry, key argument)`.
+static REGISTRY_READER_TABLE: std::sync::LazyLock<Vec<(Symbol, Symbol, Symbol, &'static [usize])>> =
+    std::sync::LazyLock::new(|| {
+        REGISTRY_READERS
+            .iter()
+            .map(|&(reader, registry, key)| {
+                let module = module_part(reader).expect("a reader is a qualified name");
+                (
+                    crate::core::value::intern(reader),
+                    crate::core::value::intern(module),
+                    crate::core::value::intern(registry),
+                    key,
+                )
+            })
+            .collect()
+    });
+
+/// The registry function `name` of `module` reads and the argument naming its part, when it is
+/// a reader. Asked on every closure call while a load records, so the module is compared first:
+/// three symbols, where a hash of the name cost a cold build of bedit visibly.
+fn registry_reader(
+    name: Option<Symbol>,
+    module: Option<Symbol>,
+) -> Option<(Symbol, &'static [usize])> {
+    let module = module?;
+    let table = &*REGISTRY_READER_TABLE;
+    if !table.iter().any(|&(_, owner, _, _)| owner == module) {
+        return None;
+    }
+    let name = name?;
+    table
+        .iter()
+        .find(|&&(reader, _, _, _)| reader == name)
+        .map(|&(_, _, registry, key)| (registry, key))
 }
 
 /// The module part of a qualified name: `app/geom` for `app/geom/k`, nil for a bare name.
@@ -63,6 +135,9 @@ impl Heap {
             .push(LoadReadFrame {
                 root,
                 reads: HashSet::new(),
+                reader_pending: None,
+                registries_read: HashSet::new(),
+                parts_read_by_hash: HashSet::new(),
             });
         self.recording_load_reads.set(true);
         true
@@ -90,6 +165,12 @@ impl Heap {
             .collect();
         reads.sort_by_key(|read| crate::core::value::symbol_name(*read));
         self.runtime.record_load_reads(module, reads);
+        let mut parts: Vec<(Symbol, Option<String>)> = frame.registries_read.into_iter().collect();
+        parts.sort_by(|a, b| {
+            (crate::core::value::symbol_name_ref(a.0), &a.1)
+                .cmp(&(crate::core::value::symbol_name_ref(b.0), &b.1))
+        });
+        self.runtime.record_load_registry_reads(module, parts);
     }
 
     /// Credit the innermost frame with `module`, if it is under the watched root.
@@ -111,6 +192,14 @@ impl Heap {
     /// resolves to.
     pub(crate) fn note_global_read(&self, sym: Symbol) {
         let name = crate::core::value::symbol_name_ref(sym);
+        // Every data registry is earmuffed: the last byte rules out nearly every read before the
+        // table is looked at, on the path every global read of a recorded load takes.
+        if name.as_bytes().last() == Some(&b'*')
+            && Self::is_data_registry(sym)
+            && !self.take_reader_pending(sym)
+        {
+            self.note_registry_read(sym, &[]);
+        }
         let Some(module) = module_part(name) else {
             return;
         };
@@ -133,11 +222,101 @@ impl Heap {
         }
     }
 
-    /// The hook in the machine's closure entry: a function of `module` ran while a frame is
-    /// open.
-    pub(crate) fn note_closure_entry(&self, module: Option<Symbol>) {
+    /// A load read registry `sym`'s rows (ADR-964, amended 2026-12-22): the rows under `key`
+    /// when one is given (`registry/entries :id` reads one registry of `registry/*registries*`),
+    /// else all of them. Kept as the PART read, not as who wrote it: the record's owners say
+    /// which modules wrote each entry, and the partial rebuild joins the two once (`std/tool/
+    /// project-image.blsp`), where a scan of the writer journal on every read cost a cold
+    /// build of bedit 4 % of its instructions. A row another module wrote is read without
+    /// running that module's code or naming its globals, so neither of the other two hooks
+    /// sees it, and an edit to the writer left the reader's section holding the old rows.
+    pub(crate) fn note_registry_read(&self, sym: Symbol, keys: &[Value]) {
+        if !self.recording_load_reads() {
+            return;
+        }
+        let Some(cold) = self.cold() else {
+            return;
+        };
+        let mut frames = cold.load_read_frames.borrow_mut();
+        let Some(frame) = frames.last_mut() else {
+            return;
+        };
+        let digest = keys.iter().fold(keys.len() as u64, |acc, &key| {
+            acc.rotate_left(29) ^ self.hash_value(key)
+        });
+        if !frame.parts_read_by_hash.insert((sym, digest)) {
+            return;
+        }
+        let part = (!keys.is_empty()).then(|| self.registry_path_key(keys));
+        frame.registries_read.insert((sym, part));
+    }
+
+    /// Whether `sym` is one of the data registries [`REGISTRY_READERS`] reads: a direct read
+    /// of its global (`(get registry/*registries* :id)`) is a read of all its rows. The
+    /// kernel's own registries are not among them: the loader reads `*features*` and its
+    /// siblings for every module, which would make each load depend on every module loaded
+    /// before it; an impl or a method is code, whose entry is the edge.
+    fn is_data_registry(sym: Symbol) -> bool {
+        REGISTRY_READER_TABLE
+            .iter()
+            .any(|&(_, _, registry, _)| registry == sym)
+    }
+
+    /// The hook in the machine's closure entry: a function `name` of `module` ran on `argv`
+    /// while a frame is open. A registry reader also records the part it reads, and answers
+    /// the registry: its body has nothing left to show ([`Self::with_load_reads_paused`]).
+    pub(crate) fn note_closure_entry(
+        &self,
+        name: Option<Symbol>,
+        module: Option<Symbol>,
+        argv: &[Value],
+    ) -> Option<Symbol> {
         if let Some(module) = module {
             self.note_module_read(crate::core::value::symbol_name_ref(module));
+        }
+        let (registry, path) = registry_reader(name, module)?;
+        // Up to the arguments the call passed: `(registry/lookup :id)` with no key reads nothing
+        // a key names, so it is read as the registry under `:id`.
+        let keys: Vec<Value> = path
+            .iter()
+            .map_while(|&index| argv.get(index).copied())
+            .collect();
+        self.note_registry_read(registry, &keys);
+        Some(registry)
+    }
+
+    /// A reader's body is about to be walked: its read of `registry`'s global is the one its
+    /// entry recorded ([`LoadReadFrame::reader_pending`]).
+    pub(crate) fn expect_reader_read(&self, registry: Symbol) {
+        if let Some(cold) = self.cold()
+            && let Some(frame) = cold.load_read_frames.borrow_mut().last_mut()
+        {
+            frame.reader_pending = Some(registry);
+        }
+    }
+
+    /// `run` with this process's load-read record paused: a registry reader's compiled body,
+    /// whose entry already recorded what it reads, and which runs no project code.
+    pub(crate) fn with_load_reads_paused<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.recording_load_reads.replace(false);
+        let out = run(self);
+        self.recording_load_reads.set(was);
+        out
+    }
+
+    /// Whether this read of registry `sym`'s global is the one a reader just entered makes,
+    /// clearing it: see [`LoadReadFrame::reader_pending`].
+    fn take_reader_pending(&self, sym: Symbol) -> bool {
+        let Some(cold) = self.cold() else {
+            return false;
+        };
+        let mut frames = cold.load_read_frames.borrow_mut();
+        match frames.last_mut() {
+            Some(frame) if frame.reader_pending == Some(sym) => {
+                frame.reader_pending = None;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -151,6 +330,22 @@ impl Heap {
         self.runtime.load_reads()
     }
 
+    /// Every module a recorded load completed for, with the registry parts it read.
+    pub(crate) fn recorded_load_registry_reads(
+        &self,
+    ) -> Vec<(Symbol, Vec<(Symbol, Option<String>)>)> {
+        let mut out: Vec<(Symbol, Vec<(Symbol, Option<String>)>)> = self
+            .runtime
+            .load_registry_reads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(module, parts)| (*module, parts.clone()))
+            .collect();
+        out.sort_by_key(|(module, _)| crate::core::value::symbol_name(*module));
+        out
+    }
+
     /// Whether closure `id` must run on the tree-walker so a read frame sees what it reads:
     /// a frame is open and the function is not the prelude's and not of a module outside the
     /// watched root. A function of no known module is taken as the project's — it can only be
@@ -158,6 +353,10 @@ impl Heap {
     pub(crate) fn defers_for_load_reads(&self, id: ClosureId) -> bool {
         if !self.recording_load_reads() || id.region() == crate::core::value::PRELUDE {
             return false;
+        }
+        let closure = self.closure(id);
+        if registry_reader(closure.name, closure.module).is_some() {
+            return true;
         }
         let Some(module) = self.closure(id).module else {
             return true;
@@ -300,6 +499,13 @@ impl RuntimeCode {
             .unwrap_or_else(|e| e.into_inner()) = root.map(Into::into);
     }
 
+    fn record_load_registry_reads(&self, module: Symbol, parts: Vec<(Symbol, Option<String>)>) {
+        self.load_registry_reads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(module, parts);
+    }
+
     fn record_load_reads(&self, module: Symbol, reads: Vec<Symbol>) {
         self.load_reads
             .lock()
@@ -317,5 +523,65 @@ impl RuntimeCode {
             .collect();
         out.sort_by_key(|(module, _)| crate::core::value::symbol_name(*module));
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::REGISTRY_READERS;
+    use crate::Interp;
+
+    /// A row is compared by a digest two loads agree on: plain data by its structural hash, a
+    /// closure by its parameters, body forms and captured values, so one made again from the
+    /// same source digests alike and an edited one does not (every closure hashes alike under
+    /// `%hash`, so an edited hook would compare equal to the old one). What no digest describes
+    /// (a table) is nil, taken for changed. Sabotage: hash a closure by `hash_value`, red.
+    #[test]
+    fn a_row_digest_tells_closures_apart_by_their_source() {
+        let mut interp = Interp::new();
+        let probe = "(let (make (fn (n) (fn () n))) \
+                      [(= (%registry-row-digest {:hook (fn (x) (+ x 1))}) (%registry-row-digest {:hook (fn (x) (+ x 1))})) \
+                       (= (%registry-row-digest {:hook (fn (x) (+ x 1))}) (%registry-row-digest {:hook (fn (x) (+ x 2))})) \
+                       (= (%registry-row-digest (make 1)) (%registry-row-digest (make 1))) \
+                       (= (%registry-row-digest (make 1)) (%registry-row-digest (make 2))) \
+                       (%registry-row-digest [(table/new)]) \
+                       (int? (%registry-row-digest (failure/with {:status 1} \"x\"))) \
+                       (= (%registry-row-digest {:a [1 2] :b #{:k}}) (%registry-row-digest {:b #{:k} :a [1 2]})) \
+                       (= (%registry-row-digest {:a [1 2]}) (%registry-row-digest {:a [1 3]}))])";
+        let answer = interp.eval_str(probe).expect("the probe runs");
+        assert_eq!(
+            crate::syntax::printer::print(&interp.heap, answer),
+            "[true false true false nil true true false]"
+        );
+    }
+
+    /// Every reader the table names is a function std defines, taking the argument the table
+    /// reads the registry's part from, and every registry is a global std binds to a table:
+    /// a rename on either side would otherwise leave the edge silently unrecorded.
+    /// Sabotage: misspell an entry and this goes red.
+    #[test]
+    fn registry_readers_are_bound() {
+        let mut interp = Interp::new();
+        for &(reader, registry, path) in REGISTRY_READERS {
+            let probe = format!(
+                "[(fn? {reader}) (or (map? (reflect/bound-value '{registry})) (list? (reflect/bound-value '{registry})))]"
+            );
+            let answer = interp
+                .eval_str(&probe)
+                .unwrap_or_else(|e| panic!("{reader}: {e:?}"));
+            let printed = crate::syntax::printer::print(&interp.heap, answer);
+            assert_eq!(printed, "[true true]", "{reader} reading {registry}");
+            if let Some(&index) = path.iter().max() {
+                let arity = interp
+                    .eval_str(&format!("(count (first (reflect/arglists {reader})))"))
+                    .unwrap_or_else(|e| panic!("{reader} arglists: {e:?}"));
+                let printed = crate::syntax::printer::print(&interp.heap, arity);
+                let params: usize = printed.parse().unwrap_or(0);
+                assert!(
+                    index < params,
+                    "{reader} has no argument {index}: {printed}"
+                );
+            }
+        }
     }
 }
