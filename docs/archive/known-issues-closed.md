@@ -294,6 +294,31 @@ armed.
 
 ---
 
+## KI-422 — `process_floor` read a parked process at 2 652 B against its 2 640 B floor, once ✅ fixed 2026-12-22
+
+**Symptom.** `make test` on 345f3b19b plus an uncommitted checker change, whklat, a full suite while
+another session's tests kept the box loaded: `process_floor a_parked_process_costs_no_more_than_the_floor`
+failed with `parked process: 2652 B/proc counted (floor 2640)`. Every other run that day read 2 616 B.
+
+**Cause.** A one-time allocation of about 400 KB inside the measured window, not a per-process cost. The
+probe warmed up on 5 000 processes and then measured 20 000: whatever the runtime grows with the number of
+processes in flight (a queue or table sized by how far the spawner ran ahead of the workers) could still
+grow during the measured fleet, and how far depended on scheduling. On f1ed2a964 the readings were
+two-valued on one binary, ~2 626 or ~2 645 B, and the higher one failed one run in three (2026-12-22).
+
+**Why it survived.** The diagnostic added on 2026-12-12 compared a second fleet with "a steady 2 730 B",
+but a second fleet shares the first one's history, so it could not show the window's own one-time growth.
+Replacing the fixed `proc/sleep 200` with a wait until every process had parked did not move the readings,
+which ruled out the first guess (a fleet read before all of it had run).
+
+**Fix.** The warm-up fleet is the measured fleet's size (20 000), so it grows everything the measured fleet
+would, and each reading waits until every process of its fleet has parked
+(`brood::process::parked_process_count`) instead of sleeping. Readings: 2 502–2 507 B over eight runs,
+2 471–2 487 over eight beside twelve busy loops. The floor is lowered to 2 530 B.
+
+**Guard.** The test itself, with the floor at 2 530. Sabotage: `BROOD_JIT_VERIFY=1`, which fills a debug
+table per process (+129 B), reads 2 631 B and reds it.
+
 ## KI-421 — `nest check` replayed a script's verdict after a project function it calls had changed ✅ fixed 2026-12-12
 
 **Symptom.** womanblend's `tools/clip-read.blsp`, checked with `nest check tools/clip-read.blsp`,

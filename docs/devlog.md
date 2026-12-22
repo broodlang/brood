@@ -5354,3 +5354,10 @@ worker claimed it. `tcp/controlling-process` now answers `true`, or `false` for 
 and `tcp/set-binary` leaves a gone socket alone (it has no inbound to decode, like
 `tcp/set-idle-timeout`); the server's worker serves only a claim that took. Guards: `tcp_test.blsp` §
 "a socket that went with its owner", red with the old error back.
+
+**2026-12-22 — KI-422 closed: the per-process floor's window caught a one-time allocation.** On main the
+`process_floor` probe read two values on one binary, ~2 626 or ~2 645 B, the higher failing one run in three.
+Waiting for every process to park instead of sleeping 200 ms changed nothing; a warm-up fleet the measured
+fleet's size (20 000, not 5 000) did: 2 502–2 507 B over eight runs, 2 471–2 487 beside twelve busy loops.
+About 400 KB that the runtime grows with the processes in flight had been landing in the window. Floor
+2 640 → 2 530; `BROOD_JIT_VERIFY=1` (+129 B) reds it.

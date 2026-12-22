@@ -77,14 +77,33 @@
 
 use brood::Interp;
 
+/// Poll until `cond` or ~30 s: the scheduler parks a spawned process asynchronously.
+fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..6000 {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    cond()
+}
+
 //
 // Raised 2 620 → 2 640 (2026-11-27, later): 2 620 came from ONE reading of 2 586, and the
 // reading moves by about ±15 B from run to run on one binary (three runs of main read 2 601,
 // 2 610 and 2 609 that evening, other changes having landed since). The nursery's small-vector
 // arena adds one pointer to every process's slabs (`VecArena`, boxed so an unused one is that
 // pointer alone): three runs read 2 630, 2 608 and 2 617. Read three times before moving this.
+//
+// Lowered 2 640 → 2 530 (2026-12-22, KI-422): the readings were two-valued, ~2 626 or ~2 645 on
+// one binary, and the higher one failed one run in three. About 400 KB of the measured window
+// was a one-time allocation: the 5 000-process warm-up did not grow what a 20 000-process fleet
+// grows, and how far that went depended on how the spawns were scheduled. The warm-up fleet is
+// the measured fleet's size now, and each reading waits for every process to park rather than
+// sleeping: 2 502–2 507 over eight runs, 2 471–2 487 over eight beside twelve busy loops.
+// Sabotage: `BROOD_JIT_VERIFY=1` (+129 B, above) reads 2 631 and reds it.
 
-const FLOOR_BYTES: i64 = 2640;
+const FLOOR_BYTES: i64 = 2530;
 
 #[test]
 fn a_parked_process_costs_no_more_than_the_floor() {
@@ -103,7 +122,25 @@ fn a_parked_process_costs_no_more_than_the_floor() {
     // from build to build — 3 587 B/proc at n = 5 000 against 3 131 at 40 000 on one binary,
     // and ~200 B between two builds of the same tree at 20 000 (2026-10-18). The warm-up
     // fleet takes the one-time costs; the measured fleet pays only for itself.
-    let prog = r#"
+    //
+    // Each reading waits until every process of its fleet has PARKED, not a fixed time
+    // (KI-422): a process spawned but not yet run costs a different number of bytes from
+    // one parked in its `receive`, so a window read while some of the 20 000 had not run
+    // yet read 2 643–2 652 B against a steady 2 616, one run in three on a loaded box, and
+    // reading with no wait at all did the same.
+    const WARM: usize = 20000;
+    const FLEET: usize = 20000;
+    let parked_before = brood::process::parked_process_count();
+    let parked_at_least = |count: usize, what: &str| {
+        assert!(
+            wait_until(|| brood::process::parked_process_count() >= count),
+            "{what} never parked: {} parked, waiting for {count}",
+            brood::process::parked_process_count()
+        );
+    };
+    interp
+        .eval_str(
+            r#"
         (defn parked () (receive ([:go] nil)))
         ;; NOT `(spawn-hold (+ i 1) (cons (spawn (parked)) acc))`: under the tree-walker
         ;; (`BROOD_TIER=0`, CI's differential job) a spawn copies the spawner's whole env
@@ -112,60 +149,57 @@ fn a_parked_process_costs_no_more_than_the_floor() {
         ;; shut down rather than failed, three pushes running (2026-09-21). A `mapv`
         ;; frame holds one index and nothing that grows.
         (defn spawn-all (n) (seq/mapv (range n) (fn (_) (spawn (parked)))))
-        (def warm (spawn-all 5000))
-        (proc/sleep 200)
-        ;; The spawner's own garbage is collected before each reading: what `spawn-all`
-        ;; leaves behind until its heap's next collection is the spawner's, not a parked
-        ;; process's. `seq/mapv` over a range appends item by item, and each append is a
-        ;; vector value of its own (48 B, dead at the next one): once it walked the range
-        ;; with a native loop (2026-11-27) no collection fell inside the window and 20 000
-        ;; of them read as 48 B a process, with every table of a parked process unchanged
-        ;; (`%ic-stats`) and two other spellings of the spawner under the floor.
-        (%gc-collect)
-        (def b0 (%mem-bytes))
-        (def n 20000)
-        (def kids (spawn-all n))
-        (proc/sleep 200)
-        (%gc-collect)
-        (def per (math/quot (- (%mem-bytes) b0) n))
-        ;; Release them so the runtime tears down cleanly.
-        (fold (into warm kids) nil (fn (_ p) (send p [:go])))
-        per
-    "#;
-    let v = interp.eval_str(prog).expect("the probe ran");
+        (def warm (spawn-all 20000))
+    "#,
+        )
+        .expect("the warm-up fleet spawned");
+    parked_at_least(parked_before + WARM, "the warm-up fleet");
+    // The spawner's own garbage is collected before each reading: what `spawn-all` leaves
+    // behind until its heap's next collection is the spawner's, not a parked process's.
+    // `seq/mapv` over a range appends item by item, and each append is a vector value of its
+    // own (48 B, dead at the next one): once it walked the range with a native loop
+    // (2026-11-27) no collection fell inside the window and 20 000 of them read as 48 B a
+    // process, with every table of a parked process unchanged (`%ic-stats`) and two other
+    // spellings of the spawner under the floor.
+    interp
+        .eval_str("(%gc-collect) (def b0 (%mem-bytes)) (def n 20000) (def kids (spawn-all n))")
+        .expect("the measured fleet spawned");
+    parked_at_least(parked_before + WARM + FLEET, "the measured fleet");
+    let v = interp
+        .eval_str("(%gc-collect) (math/quot (- (%mem-bytes) b0) n)")
+        .expect("the probe ran");
     let per: i64 = interp.print(v).parse().expect("an integer byte count");
     eprintln!("parked process: {per} B/proc counted (floor {FLOOR_BYTES})");
-    // KI-422's diagnostic: one reading of 2 652 B against a steady 2 616 B, in a full suite on a
-    // loaded box, never reproduced alone. Over the floor, measure a second fleet in the same
-    // runtime before failing, and compare it with what a second fleet steadily reads when the
-    // first is under the floor: 2 730 B (2026-12-12, never the floor itself — it has no warm-up
-    // of its own and the runtime has seen 25 000 processes). A second reading at its usual
-    // value says the first window caught a one-time allocation (a queue grown by how the
-    // spawns were scheduled); one above it says every parked process really costs more.
+    // Over the floor, measure a second fleet in the same runtime before failing, and compare
+    // it with what a second fleet steadily reads when the first is under the floor: 2 711 B
+    // (2026-12-22, never the floor itself — it has no warm-up of its own and the runtime has
+    // seen 25 000 processes). A second reading at its usual value says the first window caught
+    // a one-time allocation; one above it says every parked process really costs more.
     let second: Option<i64> = (per > FLOOR_BYTES).then(|| {
-        // The first fleets were released at the end of the probe: let them exit before the
-        // window opens, or their teardown is read as the second fleet's cost.
-        let again = r#"
-            (proc/sleep 500)
-            (%gc-collect)
-            (def b1 (%mem-bytes))
-            (def more (spawn-all n))
-            (proc/sleep 200)
-            (%gc-collect)
-            (def per-again (math/quot (- (%mem-bytes) b1) n))
-            (fold more nil (fn (_ p) (send p [:go])))
-            per-again
-        "#;
-        let v = interp.eval_str(again).expect("the second probe ran");
-        interp.print(v).parse().expect("an integer byte count")
+        interp
+            .eval_str("(%gc-collect) (def b1 (%mem-bytes)) (def more (spawn-all n))")
+            .expect("the second fleet spawned");
+        parked_at_least(parked_before + WARM + 2 * FLEET, "the second fleet");
+        let v = interp
+            .eval_str("(%gc-collect) (math/quot (- (%mem-bytes) b1) n)")
+            .expect("the second probe ran");
+        let second = interp.print(v).parse().expect("an integer byte count");
+        interp
+            .eval_str("(fold more nil (fn (_ p) (send p [:go])))")
+            .ok();
+        second
     });
     if let Some(second) = second {
-        eprintln!("parked process, second fleet: {second} B/proc counted (KI-422)");
+        eprintln!("parked process, second fleet: {second} B/proc counted");
     }
+    // Release them all so the runtime tears down cleanly.
+    interp
+        .eval_str("(fold (into warm kids) nil (fn (_ p) (send p [:go])))")
+        .ok();
     assert!(
         per <= FLOOR_BYTES,
         "a parked process costs {per} B of counted allocation, over the {FLOOR_BYTES} B floor \
-         (a second fleet in the same runtime: {second:?} B, usually 2 730 — KI-422) — something new is allocated \
+         (a second fleet in the same runtime: {second:?} B, usually 2 711) — something new is allocated \
          per spawn; run the allocation histogram (docs/runtime-frontier.md §B) before raising \
          this number"
     );
