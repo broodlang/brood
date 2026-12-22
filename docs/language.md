@@ -4084,8 +4084,11 @@ iolist in memory.
     drivers around a builtin that called back into Brood. It is charged the ticks since
     its last sample, so a long builtin is charged to its caller in full. Time a process
     spends waiting — in `receive`, or queued behind others — is not charged. An anonymous
-    `fn` names nothing; its time goes to the nearest named function around it. The
-    legacy tree-walker (`BROOD_TIER=0`) is not sampled.
+    `fn` is a frame named by where it is written, `fn@MODULE:LINE` (`fn@wroom/wroom-race:576`),
+    so what a callback does is not charged to the combinator that called it (ADR-1004); one
+    with no position or module (REPL code) names nothing, and its time goes to the nearest
+    named function around it. A call in tail position leaves no frame of its caller, as
+    everywhere. The legacy tree-walker (`BROOD_TIER=0`) is not sampled.
   - **Cost.** Off: one relaxed load per frame boundary and per native reduction poll, a
     thread-local link per driver entry, three cell stores around each interpreter or native
     run, one store per native call. On: a stack walk and a

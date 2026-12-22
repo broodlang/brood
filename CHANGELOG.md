@@ -6,6 +6,11 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Changed: the profiler names an anonymous `fn`**, as `fn@MODULE:LINE` where it is written, so a
+callback's time is its own and not the combinator's that called it (ADR-1004). Profiles of code that
+hands closures to `seq/mapv`, `fold` or `into` read differently: less in the combinators, the rest in
+the callbacks.
+
 **Added: `(proc/flag :apart true)`**, for a helper process whose sender works on after its `send`: woken,
 it goes to the least-loaded worker, which is woken for it, instead of waiting behind its sender on the
 sender's worker (ADR-1003). `%sched-stats` counts such wakes as `:apart-wakes`.

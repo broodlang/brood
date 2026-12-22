@@ -925,7 +925,12 @@ fn rebuild_unwound_frames(heap: &mut Heap, frames: &mut Vec<BcFrame>) -> BcFrame
 unsafe fn profile_frame_names(frames: *const (), stack: &mut Vec<value::Symbol>) {
     // SAFETY: as this fn's contract — a live `Vec<BcFrame>` nobody is changing.
     let frames = unsafe { &*frames.cast::<Vec<BcFrame>>() };
-    stack.extend(frames.iter().rev().filter_map(|frame| frame.arm.fn_name));
+    stack.extend(
+        frames
+            .iter()
+            .rev()
+            .filter_map(|frame| frame.arm.profile_name),
+    );
 }
 
 pub(crate) fn vm_run_bc(
@@ -1348,7 +1353,7 @@ pub(crate) fn vm_run_bc(
         // ADR-791: while the arm runs, what it calls may sample, and reads this driver's pending
         // frames through the published pointer; nothing below changes `frames` before the
         // `unpublish` after it.
-        profile_level.publish(&raw const frames as *const (), cur_arm.fn_name);
+        profile_level.publish(&raw const frames as *const (), cur_arm.profile_name);
         let exit = if std::mem::take(&mut return_top) {
             let n = heap.roots_len();
             Ok(ChunkExit::Done(heap.root_at(n - 1)))
@@ -1515,7 +1520,7 @@ pub(crate) fn vm_run_bc(
                                 // leaf-spliced native the derivation's resume arm, whose
                                 // chunk and frame layout are the spliced ones.
                                 cur_arm = ArmHandle::new(ra);
-                                profile_level.set_current(cur_arm.fn_name);
+                                profile_level.set_current(cur_arm.profile_name);
                             }
                             if jit_outcome == Some(outcome::PREEMPT) && capture {
                                 // A native PREEMPT: the reduction budget is spent, so yield
@@ -1579,8 +1584,8 @@ pub(crate) fn vm_run_bc(
             crate::diagnostics::profile::driver_sample(
                 &profile_level,
                 &mut heap.profile_mark,
-                cur_arm.fn_name,
-                frames.iter().rev().map(|frame| frame.arm.fn_name),
+                cur_arm.profile_name,
+                frames.iter().rev().map(|frame| frame.arm.profile_name),
             );
         }
         match exit {

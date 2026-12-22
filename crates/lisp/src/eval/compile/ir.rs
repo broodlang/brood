@@ -840,6 +840,12 @@ pub struct CompiledArm {
     /// `i64_mark_too_deep`), this is purely diagnostic and set for *any* named
     /// closure.
     pub fn_name: Option<Symbol>,
+    /// What the sampling profiler calls this arm's frames: `fn_name`, else, for an anonymous
+    /// `fn`, `fn@MODULE:LINE` from its body's first form. A combinator's callback is nearly
+    /// always one, and with no name its frame left the stack, so what its body did was charged
+    /// to the combinator that called it (`%mapv-vector`, `fold`). Diagnostic only; `None` for an
+    /// anonymous arm with no position (REPL code) or no module.
+    pub profile_name: Option<Symbol>,
     /// `fn_name`'s spelling, resolved when the arm is built: an error records it on every
     /// frame it unwinds through, where looking the symbol up cost a table read per frame.
     pub fn_name_text: Option<&'static str>,
@@ -986,6 +992,7 @@ impl Default for CompiledArm {
             settled_code: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             capture_names: Box::new([]),
             fn_name: None,
+            profile_name: None,
             fn_name_text: None,
             src_file: None,
             module: None,

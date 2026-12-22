@@ -87,6 +87,9 @@
 (defn obs-middle (n) (+ 1 (obs-inner-loop n 0)))
 (defn obs-top (rounds acc) (if (= rounds 0) acc (obs-top (- rounds 1) (+ acc (obs-middle 20000)))))
 
+(defn obs-mapped-work (items)
+  (seq/mapv items (fn (item) (+ 1 (obs-inner-loop 2000 item)))))
+
 (defn obs-stacks-with (profile name)
   (seq/filter (map (:stacks profile) :stack) (fn (stack) (includes? stack name))))
 
@@ -110,6 +113,22 @@
         (is (not (empty? inner)))
         (is (every? inner (fn (stack) (includes? stack "observability-test/obs-middle"))))
         (is (every? inner (fn (stack) (includes? stack "observability-test/obs-top")))))))
+  :isolated (test "an anonymous callback is a frame, named by its module and line"
+    ;; a combinator's callback is nearly always an anonymous `fn`: with no name its frame left
+    ;; the stack, and what its body did was charged to the combinator (`%mapv-vector` here).
+    ;; Warmed first, so the walk calls it natively, through a computed head, as a game's does.
+    (let (items (into [] (range 8))
+          _ (doseq (_ (range 3000)) (obs-mapped-work items))
+          profile (profile/run (fn () (doseq (_ (range 3000)) (obs-mapped-work items))) {:hz 999})
+          inner (obs-stacks-with profile "observability-test/obs-inner-loop")
+          ;; the frame under the inner loop is the callback that called it, between it and the
+          ;; walk (the profiled thunk is an `fn@` frame of this file too, further out)
+          called-by-callback? (fn (stack)
+                                (and (string/starts-with? (nth stack 1) "fn@observability-test:")
+                                  (= "%mapv-vector" (nth stack 2)))))
+      (when (not (%tree-walker?))
+        (is (not (empty? inner)))
+        (is (every? inner called-by-callback?)))))
   :isolated (test "one process is never charged more ticks than passed"
     ;; a sample is worth the ticks since the process's last one, so a process's ticks cannot
     ;; outrun the clock — however many nested drivers it enters (each once took a sample at

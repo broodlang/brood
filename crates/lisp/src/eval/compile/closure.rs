@@ -224,9 +224,17 @@ pub(crate) fn compile_arm(
     let receive_at_head = chunk
         .as_ref()
         .is_some_and(|c| super::jit_plan::receive_at_head(&c.code));
-    let src_file = body_first_form
-        .and_then(|f| heap.form_pos(f))
-        .and_then(|(_, file)| file);
+    let body_pos = body_first_form.and_then(|f| heap.form_pos(f));
+    let src_file = body_pos.and_then(|(_, file)| file);
+    let profile_name = trace_name.or_else(|| {
+        let (pos, _) = body_pos?;
+        let module = scope.module?;
+        Some(value::intern(&format!(
+            "fn@{}:{}",
+            value::symbol_name_ref(module),
+            pos.line
+        )))
+    });
     // Recursive self-inlining (Phase B, §6b — two-stage tiering):
     // PROBE depth-1 inlining of a top-level no-capture recursive `defn`'s body WITHOUT
     // mutating the original. The VM keeps the original small `body`/`chunk`/`nslots`;
@@ -320,6 +328,7 @@ pub(crate) fn compile_arm(
                                     // to the cross-process cache, as this arm is reachable
                                     // only through its caller's derivation.
                                     fn_name: trace_name,
+                                    profile_name,
                                     fn_name_text: trace_name.map(value::symbol_name_ref),
                                     src_file,
                                     module: scope.module,
@@ -388,6 +397,7 @@ pub(crate) fn compile_arm(
         deopt_watch,
         ckpt_slot,
         fn_name: trace_name,
+        profile_name,
         fn_name_text: trace_name.map(value::symbol_name_ref),
         // The file the body was read from — trace entries name it as the call
         // site's file (a fn's calls are in its own source). Cold: once per arm

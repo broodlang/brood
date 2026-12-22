@@ -382,7 +382,12 @@ pub(crate) fn jit_dispatch_call(
                         code,
                         base: stage_base,
                         env: EntryEnv::Bare(callee_env),
-                        dbg_fn: head,
+                        // an elided head names the frame; a computed one, the arm it runs
+                        dbg_fn: if head != u32::MAX {
+                            head
+                        } else {
+                            arm.profile_name.unwrap_or(u32::MAX)
+                        },
                         ic_bases: Some(callee_bases),
                         from: EntryFrom::Native,
                         unwind,
@@ -616,7 +621,9 @@ pub(crate) fn jit_computed_link(heap: &mut Heap, argc: usize, unwind: bool) -> C
             code,
             base: stage_base,
             env: EntryEnv::Bare(callee_env),
-            dbg_fn: u32::MAX,
+            // a computed head has no symbol (a callback a combinator was handed, nearly
+            // always an anonymous `fn`): the profiler names the frame by the arm it runs
+            dbg_fn: arm.profile_name.unwrap_or(u32::MAX),
             ic_bases: Some(callee_bases),
             from: EntryFrom::Native,
             unwind,
