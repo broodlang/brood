@@ -100,58 +100,6 @@ waiter, no blocked thread, in no queue (a lost process). `BROOD_FAULT_DROP_TIMER
 fires (`crates/cli/tests/overdue_receive_watchdog.rs`). Next sighting: read the `[timer]
 OVERDUE RECEIVE` line, keep the binary and the log, and attach before restarting.
 
-## KI-395 — the JIT fast-frame's debug cross-check fired with every epoch agreeing ⚠️ watching 2026-11-16
-
-**Symptom.** `make check-desktop` aborted in its `nest check --strict $(find std tests examples
--name '*.blsp' | sort)` step (debug build, 7f9f87a51 plus an unrelated checker change):
-
-    panicked at crates/lisp/src/eval/compile/jit_runtime/link.rs:341:17:
-    fast-link mirror at epoch 2411 (site 0, head 1445) has an entry at the same epoch that does
-    not fast-link: mirror=(code=0x7fc956875000, nslots=26) — a mirror published for an entry the
-    authoritative rules refuse
-
-out of `brood_rt_fast_frame` (`jit/rt.rs:1598`, which cannot unwind, so SIGABRT). Crash record
-`~/.local/state/brood/crashes/crash-2470810.blsp` on whklat. Then 58 identical runs passed (3, a loop
-of 15, then 40 run four at a time for contention): one in 59.
-
-**Cause.** Not known. This is the `None` arm of `debug_check_fast_link_mirror`: no authoritative
-link at the mirror's epoch, while the entry's epoch, the global epoch and the mirror's epoch are
-all the same and the entry has native code installed — the three ways that arm tolerates (a moved
-entry, a demoted arm, a moved stamp, KI-174/KI-303/ADR-372) all ruled out. Either a fourth
-legitimate state the check does not know, or a real desync the release build's re-validation
-hides.
-
-**Why it survived.** Debug builds only, and rare: the release path re-validates and falls through.
-
-**Fix.** None yet.
-
-**Second sighting (2026-11-18).** CI's type-checker job on 235613044, the same step:
-`epoch 2427 (site 0, head 1460) … mirror=(code=0x7a8499c57000, nslots=26)`. Against the first
-(`epoch 2411, head 1445, nslots=26`) the epoch and head moved by about the same amount and the
-frame size is the same — most likely the same function, reached at the same point of the walk.
-
-**Third sighting (2026-12-12), and what the diagnostic said.** CI run 48992104974 on c60f34046,
-`test (1/2)`: `brood::suite brood_suite_passes` aborted on its first try (passed on the retry,
-which CI's no-flakes rule counts as red): `epoch 68279 (site 0, head 5437 math/odd?) …
-mirror=(code=0x7b8fb14bc000, nslots=3) … refused because no rule refuses it now (it changed after
-the check read it)`. So the entry links when read again, and the check had raced a peer. The
-arm is shared, and a peer publishes it field by field (`compile_epoch`, then the code over
-`QUEUED`, `jit_runtime.rs` / `compiler.rs`). The authoritative read caught the arm demoted, a
-peer re-installed its code, and the tolerance clause, read after that, saw the code installed
-at the mirror's epoch. **Change:** `debug_check_fast_link_mirror` reads once, judges a refusal
-by the tolerance clause, and only then reads again. It asserts only if both reads refuse. A
-re-install that lands before the clause sees it is seen by the second read, which links and is
-held to the same rules as a first read. Forcing that assertion false reds six `jit` tests, so
-the path is exercised. Still watching: the race cannot be driven on demand, and the argument is
-the read order, not a reproduction.
-
-**Diagnostic armed.** The assertion itself, in every debug build. Since the second sighting it
-also names the head symbol and the rule `fast_link_from_entry` refused it by
-(`Heap::vm_fast_link_refusal`: the entry not matching, the arm's code null/`BAILED`/`QUEUED`, the
-frame shape, captures, a `compile_epoch` other than the mirror's, or a pending tier entry) — the
-`compile_epoch` rule is the one the tolerated cases do not cover. Next step when it fires: read
-the rule off the message.
-
 ## Index — status per issue
 
 Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](archive/known-issues-closed.md).
@@ -197,7 +145,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 | KI-398 | **A resize there and back did not repaint a terminal app, under load** — `term_display_test`'s SIGCONT/bounce case read < 281 bytes | ✅ **FIXED 2026-11-18** — the test: its wait for the SIGCONT repaint matched the screen from before it, so a correct single whole repaint after both was counted as missing; it now waits for each whole repaint itself, 48/48 under 6× load. And a real hole on the way: a resize taken while a draw held the screen dropped its invalidation (`try_lock`); it is now said on an atomic the draw takes. Guards: `invalidate_tests` (sabotage-verified), `term_display_test` (red with a resize not invalidating). Was: 🔴 open 2026-11-17 — 1 in 18 under 6× load, 0 in 50 alone; the A→B→A path `RESIZE_GENERATION` covers |
 | KI-397 | **An Interp's three parked waiters outlived its drop past the 30 s deadline** — `interp_teardown` failed once under a full `make test` | ✅ **FIXED 2026-12-22** — a process between marking itself waiting and taking its waiter slot (collecting on park with the lock released) was passed over by the drop's one sweep and parked after it; the teardown now closes parking first and a late park retires. Reproduced 2 in 320 under load; guard `a_process_still_parking_when_the_interp_drops_is_reaped_too`, red 48/48 with the check removed. Was: ⚠️ watching 2026-11-17 — not reproducible on demand (40/40 alone, 80/80 contended); the assertion now reports the counts |
 | KI-396 | **`editor/face`'s face registry reset to `{}` when the module loaded after other modules' faces were restored** — with std loaded from source (`BROOD_NO_STDIMAGE=1`) an imaged bedit lost `:org/level-1` and `:syntax/variable` 5 runs in 6, its Org headings uncoloured | ✅ **FIXED 2026-11-16** — the registry is declared `defonce`, not `defdyn`, so the module's first load after the project image's root section restored the faces keeps them, as `editor/layers` was fixed (ADR-218). Guards: `tests/face_test.blsp` "a face another module registered outlives a re-run of editor/face", and `tests/registry_declare_test.blsp`, which checks every registry a std module declares is `defonce` |
-| KI-395 | **The JIT fast-frame's debug cross-check fired with every epoch agreeing** — `fast-link mirror … has an entry at the same epoch that does not fast-link`, aborting a debug `nest check --strict` over the corpus once in 59 runs, and once on CI (2026-11-18) | ⚠️ watching 2026-12-12 — third sighting named the rule "none now": the check raced a peer re-installing a shared arm; it now judges a refusal before reading again (not reproducible on demand) |
+| KI-395 | **The JIT fast-frame's debug cross-check fired with every epoch agreeing** — `fast-link mirror … has an entry at the same epoch that does not fast-link`, aborting a debug `nest check --strict` over the corpus once in 59 runs, and once on CI (2026-11-18) | ✅ **FIXED 2026-12-12** (closed 2026-12-22) — the check raced a peer re-publishing the arm; it now judges a refusal by the tolerance clause before reading again (2cc607717). No sighting in 266 CI runs since, or in 120 local runs of the debug `nest check --strict` step; the assertion stays armed. Was: ⚠️ watching 2026-12-12 — third sighting named the rule "none now": the check raced a peer re-installing a shared arm; it now judges a refusal before reading again (not reproducible on demand) |
 | KI-394 | **`bound?` answered `false` for a name in a project module the startup image had not materialised yet** — it read the global table alone, so under a lazy install (`nest run`, `nest test FILE`) a late-bound hook kept as a symbol was skipped by `reflect/call-if-bound`: bedit's context-menu and Ctrl+wheel zoom tests failed on every warm `nest test FILE` and passed on the run after an edit | ✅ **FIXED 2026-11-14** — `bound?` roots a short project spelling and materialises the image section of the module it names when the installed project image carries one (`derive::bound_or_imaged`); a module the image does not carry is still not loaded. Guard: `startup_image::bound_answers_for_an_imaged_module_not_yet_materialised` (red on the warm run with the old `bound?`) |
 | KI-393 | **Root code in a project could not `binding` a project module's dynamic variable by its short qualifier** — `binding` resolves its names at expansion time (`%resolve-name`, ADR-722), and at root that resolution skipped the package rooting every other reference there gets, so `(binding (vcsproc/*vcs-entry-output-max-lines* 2) …)` in a docstring example, `nest eval` or the REPL raised "not a dynamic variable" while `(vcsproc/vcs-entry-tail …)` beside it worked. bedit's doctest gate went red on it | ✅ **FIXED 2026-11-13** — `%resolve-name` applies `root_qualified_ref` at root. Guard: `package_rooted_namespaces::root_code_binds_a_project_modules_dynamic_variable_by_its_short_qualifier` (red with the rooting removed, with bedit's own error) |
 | KI-392 | **`file/unlock` could leave the lock held, and `file/locked?`'s probe could refuse the next `file/lock`** — a `flock` lock belongs to the open file description, which a child mid-spawn shares from its fork until its exec; closing the file in that window left the lock in place. In a full suite run, where other tests spawn constantly, `file_lock_test` read the file still locked after `file/unlock` (CI, three jobs) | ✅ **FIXED 2026-11-13** — both release with `File::unlock` (`LOCK_UN`) instead of the drop. Guard: `file_lock_test` "an unlock is seen at once while other processes start programs", 0 of 1500 cycles, red 3/3 with either release removed (~10% of cycles failed) |

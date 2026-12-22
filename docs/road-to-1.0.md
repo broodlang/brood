@@ -124,10 +124,10 @@ General-purpose gap 2, the release half.
 
 ## E. Evidence, not features
 
-- 🟡 **`known-issues.md` with no open bug.** KI-370 closed (2026-11-12): its one warning was
-  strict mode's and true, and the example no longer has the `nil | pid` it reported. KI-383
-  opened the same day: a downstream root `defdyn` takes over a std setting of the same name;
-  the live collisions are fixed, and the module-scoped `defdyn` fix waits on a decision.
+- 🟡 **`known-issues.md` with no open bug.** KI-370 closed (2026-11-12), KI-383 (2026-11-13,
+  module-scoped `defdyn`, ADR-722). On 2026-12-22 two of the four watched entries were reproduced
+  and fixed (KI-397, KI-422) and KI-395 closed on its record; KI-413, seen only in production,
+  is watched with its diagnostic armed.
 - ⬜ **`full.yml` green on the release candidate's commit**, together with the weekly soak
   (`soak.yml`) and the two-hour node soak.
 - ⬜ **A release-candidate period.** Tag `1.0.0-rc.0`, then `rc.1` and onward. Everything

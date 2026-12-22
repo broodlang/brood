@@ -1073,6 +1073,64 @@ that each allocate before `receive`, the Interp dropped as soon as one reads as 
 with the check in `park_on_receive` removed (`exits 12 (was 0)`); with it, 400 of 400 under load, and the
 original test 400 of 400 where it had failed 2 in 320.
 
+## KI-395 — the JIT fast-frame's debug cross-check fired with every epoch agreeing ✅ fixed 2026-12-12
+
+**Symptom.** `make check-desktop` aborted in its `nest check --strict $(find std tests examples
+-name '*.blsp' | sort)` step (debug build, 7f9f87a51 plus an unrelated checker change):
+
+    panicked at crates/lisp/src/eval/compile/jit_runtime/link.rs:341:17:
+    fast-link mirror at epoch 2411 (site 0, head 1445) has an entry at the same epoch that does
+    not fast-link: mirror=(code=0x7fc956875000, nslots=26) — a mirror published for an entry the
+    authoritative rules refuse
+
+out of `brood_rt_fast_frame` (`jit/rt.rs:1598`, which cannot unwind, so SIGABRT). Crash record
+`~/.local/state/brood/crashes/crash-2470810.blsp` on whklat. Then 58 identical runs passed (3, a loop
+of 15, then 40 run four at a time for contention): one in 59.
+
+**Cause.** Not known. This is the `None` arm of `debug_check_fast_link_mirror`: no authoritative
+link at the mirror's epoch, while the entry's epoch, the global epoch and the mirror's epoch are
+all the same and the entry has native code installed — the three ways that arm tolerates (a moved
+entry, a demoted arm, a moved stamp, KI-174/KI-303/ADR-372) all ruled out. Either a fourth
+legitimate state the check does not know, or a real desync the release build's re-validation
+hides.
+
+**Why it survived.** Debug builds only, and rare: the release path re-validates and falls through.
+
+**Fix.** None yet.
+
+**Second sighting (2026-11-18).** CI's type-checker job on 235613044, the same step:
+`epoch 2427 (site 0, head 1460) … mirror=(code=0x7a8499c57000, nslots=26)`. Against the first
+(`epoch 2411, head 1445, nslots=26`) the epoch and head moved by about the same amount and the
+frame size is the same — most likely the same function, reached at the same point of the walk.
+
+**Third sighting (2026-12-12), and what the diagnostic said.** CI run 48992104974 on c60f34046,
+`test (1/2)`: `brood::suite brood_suite_passes` aborted on its first try (passed on the retry,
+which CI's no-flakes rule counts as red): `epoch 68279 (site 0, head 5437 math/odd?) …
+mirror=(code=0x7b8fb14bc000, nslots=3) … refused because no rule refuses it now (it changed after
+the check read it)`. So the entry links when read again, and the check had raced a peer. The
+arm is shared, and a peer publishes it field by field (`compile_epoch`, then the code over
+`QUEUED`, `jit_runtime.rs` / `compiler.rs`). The authoritative read caught the arm demoted, a
+peer re-installed its code, and the tolerance clause, read after that, saw the code installed
+at the mirror's epoch. **Change:** `debug_check_fast_link_mirror` reads once, judges a refusal
+by the tolerance clause, and only then reads again. It asserts only if both reads refuse. A
+re-install that lands before the clause sees it is seen by the second read, which links and is
+held to the same rules as a first read. Forcing that assertion false reds six `jit` tests, so
+the path is exercised. Still watching: the race cannot be driven on demand, and the argument is
+the read order, not a reproduction.
+
+**Diagnostic armed.** The assertion itself, in every debug build. Since the second sighting it
+also names the head symbol and the rule `fast_link_from_entry` refused it by
+(`Heap::vm_fast_link_refusal`: the entry not matching, the arm's code null/`BAILED`/`QUEUED`, the
+frame shape, captures, a `compile_epoch` other than the mirror's, or a pending tier entry) — the
+`compile_epoch` rule is the one the tolerated cases do not cover. Next step when it fires: read
+the rule off the message.
+
+**Closed (2026-12-22).** No sighting since the read-order change (2cc607717): 266 CI runs, each with the
+debug-build `nest check --strict` step and the suite, where the three sightings before it came in under four
+weeks; and 120 runs of that step here, three at a time, against 1 in 59 before. The fix stands on the
+argument above rather than a reproduction, and the assertion stays armed in every debug build, so a
+recurrence names its rule.
+
 ## KI-390 — A project image dropped every dependency module the app names by its short name ✅ closed 2026-11-13
 
 **Seen** 2026-11-13, timing a one-file `nest test` on hatch (220 ms): after the image was read,

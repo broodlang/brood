@@ -58,9 +58,9 @@ and **observability**. See "What's next — by area".
 
 **Refreshed 2026-11-06:** the language design pass is finished (ADR-500..620, section below). The
 seq protocol is on abilities, observability shipped, and `std/markdown` exists as a small
-subset; `std/url` is still RFC 3986, not WHATWG. `docs/known-issues.md` holds one open entry,
-KI-370, a `nest check` warning seen once. What comes next is the
-"Still open" list below.
+subset; `std/url` is still RFC 3986, not WHATWG. What comes next is the "Still open" list below;
+`docs/known-issues.md` is the record of what is open or watched (KI-370, open at this refresh, closed
+2026-11-12).
 
 ## Active work — dated findings & backlogs
 
