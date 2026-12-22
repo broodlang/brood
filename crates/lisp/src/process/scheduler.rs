@@ -433,6 +433,10 @@ static STOLEN: AtomicU64 = AtomicU64::new(0);
 /// across worker threads (ADR-100 §7). Read by the live-migration regression test as
 /// direct evidence that captured continuations actually crossed threads.
 static MIGRATED: AtomicU64 = AtomicU64::new(0);
+/// Wakes of a process that runs apart (`(proc/flag :apart true)`, ADR-1003) that put it on
+/// another worker than its waker's. Not a migration (ADR-100 §7 counts those of a RUNNING
+/// process): this one was parked, and is placed. Read as `:apart-wakes` in `%sched-stats`.
+pub(super) static APART_WAKES: AtomicU64 = AtomicU64::new(0);
 
 /// The pid that spawned `pid`, or `None` for the root process (or a dead pid). Backs
 /// `process-info`'s `:parent`.
@@ -750,6 +754,12 @@ pub fn steal_count() -> u64 {
 /// program start (ADR-100 §7). See [`MIGRATED`].
 pub fn migrate_count() -> u64 {
     MIGRATED.load(Ordering::SeqCst)
+}
+
+/// Wakes that put a process running apart on another worker than its waker's (ADR-1003).
+/// See [`APART_WAKES`].
+pub fn apart_wake_count() -> u64 {
+    APART_WAKES.load(Ordering::SeqCst)
 }
 
 /// Cumulative green-process `receive`s that DIRTY-BLOCKED their worker thread (the §7.4

@@ -6,6 +6,10 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Added: `(proc/flag :apart true)`**, for a helper process whose sender works on after its `send`: woken,
+it goes to the least-loaded worker, which is woken for it, instead of waiting behind its sender on the
+sender's worker (ADR-1003). `%sched-stats` counts such wakes as `:apart-wakes`.
+
 **Added: `math/wrap`**, any number brought into `[0, span)` by whole spans (an angle into a turn, a
 distance into a lap), where `math/mod` takes integers only.
 

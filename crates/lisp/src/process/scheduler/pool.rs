@@ -299,7 +299,7 @@ pub(crate) fn wake_enqueue(mut proc: Box<Process>) {
         if proc.mailbox.apart.load(Ordering::Relaxed) {
             let new_wid = assign_worker();
             if new_wid != current {
-                MIGRATED.fetch_add(1, Ordering::Relaxed);
+                APART_WAKES.fetch_add(1, Ordering::Relaxed);
             }
             proc.worker_id = new_wid;
             push_runnable(proc);

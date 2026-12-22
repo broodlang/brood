@@ -297,6 +297,27 @@
       (assert= (seq/mapv (range 200) (fn (number) (* 2 number))) answers)
       (assert= :stopped (receive (:stopped :stopped) (after 30000 :timeout)))))
 
+  (test "woken by a sender at work, it is put on another worker, where there is one"
+    ;; the placement, not its timing: with a second worker idle, the least-loaded worker is
+    ;; never the sender's own, which is running the sender. Red with the flag ignored.
+    (when (>= (:workers (%sched-stats)) 2)
+      (let (me (self)
+            before (:apart-wakes (%sched-stats))
+            helper (spawn (do
+                            (proc/flag :apart true)
+                            ((fn serve
+                               ()
+                               (receive
+                                 ([:work from] (send from :done) (serve))
+                                 (:stop nil))))))
+            _ (doseq (_ (range 50))
+                (send helper [:work me])
+                (fold (range 2000) 0 +)
+                (receive (:done nil) (after 30000 :timeout)))
+            moved (- (:apart-wakes (%sched-stats)) before))
+        (send helper :stop)
+        (is (> moved 0)))))
+
   (test "its sender may work on after the send: every answer is there in the end"
     (let (me (self)
           helper (spawn (do

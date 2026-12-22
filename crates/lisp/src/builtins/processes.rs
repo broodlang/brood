@@ -254,7 +254,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(0),
         Sig::nullary(map_ty),
         &[],
-        "A snapshot map of the scheduler's cumulative counters: {:spawned :exited :preempts :steals :migrations :workers :peak-threads}. :spawned - :exited is the live-process figure; :preempts counts reduction-budget quantum exhaustions; :steals/:migrations count work-stealing activity. The scheduler half of the observability timing tier (pairs with gc-stats' :pause-* keys).",
+        "A snapshot map of the scheduler's cumulative counters: {:spawned :exited :preempts :steals :migrations :apart-wakes :workers :peak-threads}. :spawned - :exited is the live-process figure; :preempts counts reduction-budget quantum exhaustions; :steals/:migrations count work-stealing activity; :apart-wakes the wakes that put a process running apart ((proc/flag :apart true), ADR-1003) on another worker than its waker's. The scheduler half of the observability timing tier (pairs with gc-stats' :pause-* keys).",
         sched_stats);
     primitives.def(
         "proc/system-monitor",
@@ -1051,6 +1051,10 @@ pub(super) fn sched_stats(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
         (
             value::kw("migrations"),
             Value::int(crate::process::migrate_count() as i64),
+        ),
+        (
+            value::kw("apart-wakes"),
+            Value::int(crate::process::apart_wake_count() as i64),
         ),
         (
             value::kw("workers"),
