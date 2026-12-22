@@ -1043,6 +1043,36 @@ it too.
 away"); `term_display_test` 48/48 as six parallel copies for eight rounds, and red with a
 resize no longer invalidating.
 
+## KI-397 — an Interp's parked waiters outlived its drop past the 30 s deadline ✅ fixed 2026-12-22
+
+**Symptom.** `interp_teardown::dropping_an_interp_reaps_permanently_parked_waiters` failed once in a full
+`make test` (2026-11-17): `parked waiters survived the Interp drop` after its 31.4 s wait. Reproduced
+2026-12-22 on f1ed2a964, 2 runs in 320 with 24 copies at once beside ten busy loops, and the diagnostic
+said how far the reap got: `parked 1 (was 0 before the Interp), exits 2 (was 0)`. Two of the three were
+reaped, and one parked after the reap.
+
+**Cause.** `receive` marks its process waiting (`ST_WAITING`, which `parked_process_count` counts)
+before `park_on_receive` puts the process in its mailbox's waiter slot, and on the way a process due a
+trim or a collection (`trim_on_park`, `collect_on_park`, ADR-727) runs it with the lock released.
+`shutdown_runtime_parked` sweeps the waiter slots once. A process in that window had no waiter to take,
+so the sweep passed over it; it then took its slot, and nothing was left that would ever wake or kill it.
+Load lengthens the collection, so it widens the window.
+
+**Why it survived.** The window is a collection long, and the test's processes allocate almost nothing
+before their `receive`: alone or under artificial load it was 40/40 and 80/80. The test's first wait
+counts processes marked waiting, which is not the same as being in a slot.
+
+**Fix.** The teardown closes parking for its runtime before the sweep (`RuntimeCode::close_parking`), and
+`park_on_receive` reads that under the mailbox lock before it takes the slot: a process of a closed
+runtime retires with `:killed` instead of parking. The store precedes the sweep's lock of each mailbox,
+so a park either takes its slot before the sweep reads it (and is reaped) or sees the close. A process of a
+dropped runtime that is still running parks later and dies then, as the reap would have killed it.
+
+**Guard.** `interp_teardown::a_process_still_parking_when_the_interp_drops_is_reaped_too`: 64 processes
+that each allocate before `receive`, the Interp dropped as soon as one reads as waiting. Red 48 of 48
+with the check in `park_on_receive` removed (`exits 12 (was 0)`); with it, 400 of 400 under load, and the
+original test 400 of 400 where it had failed 2 in 320.
+
 ## KI-390 — A project image dropped every dependency module the app names by its short name ✅ closed 2026-11-13
 
 **Seen** 2026-11-13, timing a one-file `nest test` on hatch (220 ms): after the image was read,

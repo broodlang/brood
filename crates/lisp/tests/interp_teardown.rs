@@ -51,6 +51,51 @@ fn dropping_an_interp_reaps_permanently_parked_waiters() {
     );
 }
 
+/// KI-397: `receive` marks a process waiting before it takes its waiter slot, and on the way
+/// a process that grew its heap collects with the mailbox's lock released. A drop whose one
+/// sweep of the slots fell in that window missed the process, which then parked for good (one
+/// run in ~160 under load, `parked 1 (was 0) … exits 2`). Here every process allocates before
+/// its `receive`, so each has a collection to run as it parks, and the drop comes as soon as
+/// the first of them reads as waiting, with the rest still running or in that window: a
+/// process of a dropped runtime that comes to park later is retired instead
+/// (`RuntimeCode::close_parking`). Red 48 of 48 with that check removed.
+#[test]
+fn a_process_still_parking_when_the_interp_drops_is_reaped_too() {
+    const FLEET: usize = 64;
+    let parked_before = brood::process::parked_process_count();
+    let exited_before = brood::process::exit_count();
+    let fleet = {
+        let mut interp = Interp::new();
+        interp
+            .eval_str(
+                "(defn grow-then-park () (count (seq/mapv (range 20000) (fn (index) [index]))) (receive))
+                 (seq/mapv (range 64) (fn (_) (spawn (grow-then-park))))
+                 :ok",
+            )
+            .unwrap();
+        assert!(
+            wait_until(|| brood::process::parked_process_count() > parked_before),
+            "none of the spawned processes parked"
+        );
+        FLEET
+    };
+    assert!(
+        wait_until(|| brood::process::parked_process_count() <= parked_before),
+        "a process parking as the Interp dropped outlived it: parked {} (was {} before the \
+         Interp), exits {} (was {})",
+        brood::process::parked_process_count(),
+        parked_before,
+        brood::process::exit_count(),
+        exited_before
+    );
+    assert!(
+        wait_until(|| brood::process::exit_count() >= exited_before + fleet as u64),
+        "every process of the dropped Interp dies through the normal death path: exits {} (was {})",
+        brood::process::exit_count(),
+        exited_before
+    );
+}
+
 #[test]
 fn a_woken_process_is_not_reaped_by_another_interps_drop() {
     // Interp A parks a process; Interp B (a different runtime) drops. A's

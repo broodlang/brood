@@ -1268,6 +1268,13 @@ fn park_on_receive(proc: Box<Process>, mailbox: &Arc<Mailbox>) {
         // It blocked, so whatever it spawned before now was a spawn-then-block: forget the
         // history that would have marked it CPU-bound (see `SPAWNS_SINCE_PARK`).
         proc.spawns_since_park = 0;
+        // Its runtime's host has torn it down and reaped what was parked: nothing will
+        // reach this process again, so it dies as the reap would have killed it (KI-397).
+        if proc.heap.runtime_parking_closed() {
+            drop(st);
+            proc.retire(Message::Keyword(*pk::KILLED_SYMBOL));
+            return;
+        }
         st.waiter = Some(proc);
         return;
     }

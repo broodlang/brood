@@ -1106,6 +1106,11 @@ pub fn live_pids() -> Vec<u64> {
 /// lock, so a concurrent deliver either woke it first (we skip) or queues into a mailbox
 /// removed right after. Returns how many processes were reaped.
 pub fn shutdown_runtime_parked(runtime: &Arc<crate::core::heap::RuntimeCode>) -> usize {
+    // Close parking before the sweep, so a process that is not in its waiter slot yet
+    // retires itself when it gets there (`park_on_receive` reads this under its mailbox's
+    // lock, which the sweep takes after this store): one sweep then sees every process
+    // parked before the close, and no process parks after it (KI-397).
+    runtime.close_parking();
     let pids: Vec<u64> = REGISTRY.pids();
     let mut reaped = 0;
     for pid in pids {

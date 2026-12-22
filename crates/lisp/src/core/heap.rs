@@ -2210,6 +2210,12 @@ impl Heap {
         Arc::clone(&self.runtime)
     }
 
+    /// Whether this heap's runtime has been torn down by its host, so a process of it must
+    /// not park (`RuntimeCode::close_parking`, KI-397).
+    pub(crate) fn runtime_parking_closed(&self) -> bool {
+        self.runtime.parking_closed()
+    }
+
     /// Whether `other` is a heap of the **same runtime** — i.e. the two processes
     /// read one shared RUNTIME code region through the same `Arc`, so a handle into
     /// it is meaningful in both. Pointer comparison, no `Arc` clone.

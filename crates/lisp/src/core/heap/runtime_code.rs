@@ -331,6 +331,13 @@ pub struct RuntimeCode {
     /// so the struct layout and construction don't fork on the feature.)
     #[cfg_attr(not(feature = "jit"), allow(dead_code))]
     pub(super) runtime_tag: u64,
+    /// Set once by the embedded host's teardown (`Interp`'s drop, through
+    /// `process::shutdown_runtime_parked`), before it reaps this runtime's parked processes.
+    /// A process of this runtime that comes to park after it is set is retired instead: the
+    /// reap sweeps the waiter slots once, and a process between marking itself waiting and
+    /// taking its slot (it drops the lock to collect its garbage on the way) would otherwise
+    /// park after the sweep, for good (KI-397).
+    pub(super) parking_closed: std::sync::atomic::AtomicBool,
     /// Per-generation count of **in-flight shared-closure messages** — a queued
     /// `Message::FnShared` holding a RUNTIME handle into that generation.
     ///
@@ -911,6 +918,7 @@ impl Default for RuntimeCode {
             ],
             current_gen: AtomicUsize::new(0),
             runtime_tag: next_runtime_tag(),
+            parking_closed: std::sync::atomic::AtomicBool::new(false),
             gen_inflight: [AtomicUsize::new(0), AtomicUsize::new(0)],
             gen_version: AtomicU64::new(0),
             globals: RwLock::new(SymbolMap::default()),
@@ -971,6 +979,19 @@ impl Default for RuntimeCode {
 }
 
 impl RuntimeCode {
+    /// Close parking for this runtime: from now on a process of it that would park is
+    /// retired instead (see [`parking_closed`](Self::parking_closed)). Never reopened.
+    pub(crate) fn close_parking(&self) {
+        self.parking_closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether [`close_parking`](Self::close_parking) has run.
+    pub(crate) fn parking_closed(&self) -> bool {
+        self.parking_closed
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The current code generation's index (0 or 1). Where new code lands.
     #[inline]
     pub(super) fn cur_gen(&self) -> usize {
@@ -1043,6 +1064,7 @@ impl RuntimeCode {
             ],
             current_gen: AtomicUsize::new(0),
             runtime_tag: next_runtime_tag(),
+            parking_closed: std::sync::atomic::AtomicBool::new(false),
             gen_inflight: [AtomicUsize::new(0), AtomicUsize::new(0)],
             gen_version: AtomicU64::new(0),
             // The prelude's stability metadata, threaded in for exactly the reason its

@@ -5361,3 +5361,11 @@ Waiting for every process to park instead of sleeping 200 ms changed nothing; a 
 fleet's size (20 000, not 5 000) did: 2 502–2 507 B over eight runs, 2 471–2 487 beside twelve busy loops.
 About 400 KB that the runtime grows with the processes in flight had been landing in the window. Floor
 2 640 → 2 530; `BROOD_JIT_VERIFY=1` (+129 B) reds it.
+
+**2026-12-22 — KI-397 closed: an Interp's drop missed a process still on its way to parking.** Reproduced
+2 in 320 (24 copies beside ten busy loops), `parked 1 … exits 2`. `receive` marks a process waiting before
+`park_on_receive` takes the waiter slot, and a process due a trim or a collection runs it with the lock
+released; the drop's one sweep of the slots found that one's empty. The teardown now closes parking for
+its runtime first (`RuntimeCode::close_parking`), and a park reads it under the mailbox lock and retires
+instead. The original test 400/400 under load, and a new guard (64 processes that allocate before their
+`receive`, the Interp dropped at the first park) is red 48 of 48 with the check removed. `make test` green.
