@@ -284,7 +284,8 @@
     (let (me (self)
           helper (spawn (do
                           (proc/flag :apart true)
-                          ((fn serve ()
+                          ((fn serve
+                             ()
                              (receive
                                ([:double from number] (send from [:doubled (* 2 number)]) (serve))
                                (:stop (send me :stopped)))))))
@@ -300,7 +301,8 @@
     (let (me (self)
           helper (spawn (do
                           (proc/flag :apart true)
-                          ((fn serve (count)
+                          ((fn serve
+                             (count)
                              (receive
                                ([:work from] (send from [:done count]) (serve (+ count 1)))
                                (:stop nil)))
