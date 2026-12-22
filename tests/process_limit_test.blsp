@@ -308,7 +308,7 @@
                                (:stop nil)))
                             0)))
           ;; (sent without waiting, the sender at work between them)
-          _ (doseq (number (range 100))
+          _ (doseq (_ (range 100))
               (send helper [:work me])
               (fold (range 200) 0 +))
           answers (seq/mapv (range 100)
