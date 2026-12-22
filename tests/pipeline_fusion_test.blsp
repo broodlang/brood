@@ -158,3 +158,26 @@
         (fn (r)
           (is (vector? r))
           (let ([k s] r) (assert= (/ (* (* k 1000) (- (* k 1000) 1)) 2) s)))))))
+
+;; Each rewrite counts what it rewrites (`%levers`), so a measurement can show that the side
+;; it calls "rewritten" was (KI-435). Under `BROOD_LINMAP=0` nothing is rewritten and nothing
+;; is counted. `reflect/eval` expands its form as a load does, rewrites and all.
+(defn pf-lever-delta (lever form)
+  (let (before (get (%levers) lever))
+    (reflect/eval form)
+    (- (get (%levers) lever) before)))
+
+(describe "the rewrites count what they rewrite"
+  (test "a fold over a range with a literal fn counts one counted loop"
+    (let (delta (pf-lever-delta :rewrite/range-loop '(fold (range 5) 0 (fn (acc x) (+ acc x)))))
+      (if (empty? (%expansion-modes)) (assert= 1 delta) (assert= 0 delta))))
+
+  (test "a stage chain under a reduce counts one fusion"
+    (let (delta (pf-lever-delta :rewrite/pipeline-fuse
+                  '(-> (range 10) (seq/lmap (fn (i) (* i i))) (reduce 0 +))))
+      (if (empty? (%expansion-modes)) (assert= 1 delta) (assert= 0 delta))))
+
+  (test "a tally through a fold literal counts one in-place tally"
+    (let (delta (pf-lever-delta :rewrite/tally
+                  '(fold [:a :b :a] {} (fn (acc x) (assoc acc x (+ (get acc x 0) 1))))))
+      (if (empty? (%expansion-modes)) (assert= 1 delta) (assert= 0 delta)))))

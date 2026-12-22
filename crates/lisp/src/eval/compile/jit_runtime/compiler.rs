@@ -642,6 +642,11 @@ pub(crate) static JIT_COMPILER: std::sync::LazyLock<JitCompiler> = std::sync::La
                         // Remember it for the queued copies still behind this one — under the
                         // epoch it was lowered at, and only if it was still valid to install.
                         let installed = install(ptr as *mut u8);
+                        if installed {
+                            crate::diagnostics::levers::fired(
+                                crate::diagnostics::levers::Lever::JitCompiled,
+                            );
+                        }
                         if let Some(key) = arm.share_key.filter(|_| installed) {
                             let map = if inlined {
                                 &mut published_inline
@@ -674,6 +679,9 @@ pub(crate) static JIT_COMPILER: std::sync::LazyLock<JitCompiler> = std::sync::La
                             );
                         }
                         codegen_poisoned = true;
+                        crate::diagnostics::levers::fired(
+                            crate::diagnostics::levers::Lever::JitCodegenPanicked,
+                        );
                         latch_slot(arm, inlined, "codegen-panicked");
                     }
                 }

@@ -651,6 +651,106 @@ fn the_image_is_keyed_by_contract_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A switch that changes what expansion makes (`BROOD_LINMAP=0`, the source rewrites off) keys
+/// every cache of expanded code — the expanded prelude, the stdlib image, the project image —
+/// as KI-276 keyed the project image by contract mode. Keyed by the build alone, an image one
+/// mode wrote served the other, silently: an A/B of the switch measured one side twice, and a
+/// diagnostic run could leave every later default run on code expanded without the rewrites.
+#[test]
+fn every_cache_of_expanded_code_is_keyed_by_expansion_mode() {
+    let dir = scratch("expansion-mode");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name demo\n  :main app)\n",
+    );
+    write(
+        &dir,
+        "src/app.blsp",
+        "(defmodule app)\n\
+         (defn main () (io/puts (str \"RESULT: \" (fold (range 4) 0 (fn (acc x) (+ acc x))) \" \" (%expansion-modes))))\n",
+    );
+    let cache = dir.join("cache");
+    let run = |linmap: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nest"))
+            .arg("run")
+            .current_dir(&dir)
+            .env("BROOD_LINMAP", linmap)
+            .env("XDG_CACHE_HOME", &cache)
+            .output()
+            .expect("spawn nest");
+        String::from_utf8_lossy_owned(out.stdout)
+    };
+    // Every file the three caches hold, with its bytes (a run touches the project image's
+    // stamp as it serves it, so the time is no witness of a write).
+    let files = || {
+        let mut found = std::collections::BTreeMap::new();
+        for sub in [cache.join("brood"), dir.join(".brood")] {
+            for entry in std::fs::read_dir(&sub).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with("prelude-expanded-")
+                    || name.starts_with("std-image-")
+                    || name.starts_with("image-")
+                {
+                    found.insert(name, std::fs::read(entry.path()).ok());
+                }
+            }
+        }
+        found
+    };
+    assert!(run("1").contains("RESULT: 6 []"), "default, cold");
+    let default_files = files();
+    for prefix in ["prelude-expanded-", "std-image-", "image-"] {
+        assert!(
+            default_files.keys().any(|name| name.starts_with(prefix)),
+            "the default run wrote no {prefix} cache: {default_files:?}"
+        );
+    }
+    let off = run("0");
+    assert!(
+        off.contains("RESULT: 6 [no-linmap]"),
+        "rewrites off:\n{off}"
+    );
+    let both = files();
+    let added: Vec<&String> = both
+        .keys()
+        .filter(|name| !default_files.contains_key(*name))
+        .collect();
+    // A cache of its own for each: the prelude's is a hash, the other two carry the mode by name.
+    assert!(
+        added
+            .iter()
+            .any(|name| name.starts_with("prelude-expanded-")),
+        "the rewrites-off run used the default expanded prelude: {added:?}"
+    );
+    for prefix in ["std-image-", "image-"] {
+        assert!(
+            added
+                .iter()
+                .any(|name| name.starts_with(prefix) && name.contains("-no-linmap.")),
+            "the rewrites-off run wrote no {prefix} cache of its own: {added:?}"
+        );
+    }
+    for (name, bytes) in &default_files {
+        assert!(
+            both.get(name) == Some(bytes),
+            "the rewrites-off run wrote over the default {name}"
+        );
+    }
+    // And the default run after it is served its own caches again: nothing new, nothing changed.
+    assert!(run("1").contains("RESULT: 6 []"), "default, warm");
+    let after = files();
+    let changed: Vec<&String> = after
+        .keys()
+        .filter(|name| both.get(*name) != after.get(*name))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "a default run after the rewrites-off one changed {changed:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `nest test FILE` installs the image LAZILY, as `nest run` does: the named file's header and
 /// its first use of a name materialise what it reaches, and nothing else. It used to take the
 /// tooling path, which materialises every section — on hatch 90 ms of a 220 ms one-file run,

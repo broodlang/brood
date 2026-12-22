@@ -70,6 +70,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "dump the VM work-attribution counters at exit; needs `make perf-brood`. In-image: `(perf/summary)`",
     ),
     f(
+        "BROOD_LEVERS",
+        ATTRIBUTION,
+        "print what each optimisation lever did at exit — rewrites applied, native arms installed, a JIT panic — a measurement's positive control (KI-435). In-image: `(%levers)`",
+    ),
+    f(
         "BROOD_BOOT_TRACE",
         ATTRIBUTION,
         "cold-start phase breakdown (builtins/read/expand/eval/freeze) + any form expanding >300us",
@@ -773,6 +778,33 @@ pub fn devirt_debug() -> bool {
 pub fn linmap() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     !*OFF.get_or_init(|| std::env::var_os("BROOD_LINMAP").is_some_and(|v| v == "0"))
+}
+
+/// The switches set in this process that change what EXPANSION makes, by name (`no-linmap`).
+/// Every cache of expanded code is keyed on them — the expanded prelude (`boot.rs`), the stdlib
+/// image (`%std-image-path`) and a project image (`project-image`) — so a run under one setting
+/// never loads code another setting expanded, and never writes over it. Empty by default, which
+/// leaves every default key as it was.
+///
+/// A switch that changes expansion's output belongs HERE: otherwise an image written with it set
+/// serves runs without it, silently (an A/B of the switch measures one side twice).
+pub fn expansion_modes() -> &'static [&'static str] {
+    static MODES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    MODES.get_or_init(|| {
+        let mut modes = Vec::new();
+        if !linmap() {
+            modes.push("no-linmap");
+        }
+        modes
+    })
+}
+
+/// [`expansion_modes`] as a file-name suffix: `-no-linmap`, or empty.
+pub fn expansion_suffix() -> String {
+    expansion_modes()
+        .iter()
+        .map(|mode| format!("-{mode}"))
+        .collect()
 }
 
 /// The in-IR call-site fast link; `BROOD_NO_JIT_ICALL` opts out.

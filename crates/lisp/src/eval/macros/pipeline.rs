@@ -299,7 +299,11 @@ pub(super) fn pipeline_fuse_rewrite(heap: &mut Heap, form: Value) -> Value {
         return form;
     }
     pipeline_walk(heap, form, 0, &|heap, form, items| {
-        pipeline_fuse_call(heap, form, items)
+        let fused = pipeline_fuse_call(heap, form, items);
+        if fused.is_some() {
+            crate::diagnostics::levers::fired(crate::diagnostics::levers::Lever::PipelineFuse);
+        }
+        fused
     })
 }
 
@@ -480,7 +484,11 @@ pub(super) fn range_fold_rewrite(heap: &mut Heap, form: Value) -> Value {
         return form;
     }
     pipeline_walk(heap, form, 0, &|heap, form, items| {
-        range_fold_call(heap, form, items)
+        let looped = range_fold_call(heap, form, items);
+        if looped.is_some() {
+            crate::diagnostics::levers::fired(crate::diagnostics::levers::Lever::RangeLoop);
+        }
+        looped
     })
 }
 

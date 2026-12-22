@@ -857,7 +857,10 @@ Deliberately NOT `system/build-id`, which embeds the running binary's mtime: tha
   (if (%image-exists? "mem:std-image")
     "mem:std-image"
     (let (dir (when (%build-stdimage?) (%cache-dir)))
-      (when dir (str dir "/std-image-" (system/stdlib-id) ".bin")))))
+      ;; an expansion mode (`BROOD_LINMAP=0`) expands std differently: its own file, so a run in
+      ;; it never installs the default image nor writes over it (`%expansion-modes`)
+      (when dir
+        (str dir "/std-image-" (system/stdlib-id) (%expansion-suffix) ".bin")))))
 
 (defn- %std-image-install ()
   "Install this binary's stdlib image as an additional feature source, if one exists and is

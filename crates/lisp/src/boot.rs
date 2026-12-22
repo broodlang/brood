@@ -144,6 +144,12 @@ fn prelude_image_path() -> Option<std::path::PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     builtins::build_id_string().hash(&mut h);
+    // An expansion mode expands the prelude differently: its own image, and none in the
+    // default mode is touched (an empty suffix hashes nothing, so the default key is as it was).
+    let modes = crate::diagnostics::debug_flags::expansion_suffix();
+    if !modes.is_empty() {
+        modes.hash(&mut h);
+    }
     Some(cache_dir()?.join(format!("prelude-expanded-{:016x}.img", h.finish())))
 }
 

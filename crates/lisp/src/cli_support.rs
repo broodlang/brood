@@ -464,6 +464,7 @@ fn end_without_exit_handlers(code: i32) -> ! {
 /// do not run at all ([`forgo_exit_handlers`], ADR-911); the gate still keeps a painter from
 /// starting a frame the exit would cut in half.
 pub fn before_exit() {
+    crate::diagnostics::levers::report_if_requested();
     #[cfg(feature = "gui-gpu")]
     crate::host::gui::backend::shut_for_exit();
 }

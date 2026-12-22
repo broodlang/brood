@@ -2374,9 +2374,13 @@ lead of their own: an arm deopting on every activation without latching (only
 ### The measurement discipline (each of these burned someone this week)
 
 Image `:live` on **both** arms, verified per run (`(stdimage/status)` — any commit
-invalidates every image). JIT warm and engaged on both (`BROOD_JIT_DUMP_IR` arm counts).
-Stderr grepped for `CODEGEN-PANICKED` — the JIT can switch itself off and every answer stays
-right. **Interleave every arm in one command, three-way when there is a chain** — §2k exists
+invalidates every image). JIT warm and engaged on both, and the lever under test seen to act on
+the side that claims it: `BROOD_LEVERS=1` prints what every lever did (rewrites applied, native
+arms installed, a code-generator panic that switches the JIT off and leaves every answer right),
+and `ab-bench` reads it on both sides, aborting on a panic and printing the rewrite levers that
+differ (KI-435). A switch that changes expansion keys every cache of
+expanded code, so neither side is served the other's (`%expansion-modes`); A/B one with
+`ab-bench --switch VAR=VAL`. **Interleave every arm in one command, three-way when there is a chain** — §2k exists
 because a saved baseline binary drifted 10% between sessions. Floors measured; a delta under
 ~2× floor is noise. **And a same-binary floor cannot see cross-binary noise**: on a
 concurrency row (unpinned, all cores), scheduler wake-latency variance plus per-binary code

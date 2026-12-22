@@ -28,9 +28,19 @@ takes; everything else is the mechanism behind it.")
 ;;   misses.
 (def- *slot-suffixes* [".bin" ".includes" ".modules"])
 
+;; What a load binds depends on beyond the build: the contract mode (KI-276) and any switch that
+;; changes what expansion makes (`%expansion-modes`). Each is part of the slot and of the keys, so a
+;; run in one mode never serves another's image — an A/B of the switch would measure one side twice.
+(defn- image-modes ()
+  (into (if (%contracts-armed?) ["contracts"] []) (%expansion-modes)))
+
 ;; This run's slot. The build id is already a file name (`0.57.0+<sha>+<binary stamp>`).
 (defn- image-slot ()
-  (str (system/build-id) (if (%contracts-armed?) "-contracts" "")))
+  (str (system/build-id) (string/join (map (image-modes) (fn (mode) (str "-" mode))) "")))
+
+;; The modes as the keys spell them: ` contracts`, ` no-linmap`.
+(defn- image-mode-key ()
+  (string/join (map (image-modes) (fn (mode) (str " " mode))) ""))
 
 (defn- slot-file (root suffix)
   (path/join root ".brood" (str "image-" (image-slot) suffix)))
@@ -142,7 +152,7 @@ come from `*module-files*`).
   ;; unarmed served an armed run without its contracts. `nest test` arms by default and a
   ;; smoke or `nest run` may not, so the two met in one checkout and read wrong answers.
   (str (system/build-id)
-    (if (%contracts-armed?) " contracts" "")
+    (image-mode-key)
     "\n"
     (string/join (map (append files (project-dep-module-files) (project-included-files)) stamp-of)
       "\n")))
@@ -157,7 +167,7 @@ come from `*module-files*`).
 ;; rebuilt whole. Only the project's own source files are allowed to differ.
 (defn- image-global-key ()
   (str (system/build-id)
-    (if (%contracts-armed?) " contracts" "")
+    (image-mode-key)
     "\n"
     (string/join (map (append (project-dep-module-files) (project-included-files)) stamp-of) "\n")))
 

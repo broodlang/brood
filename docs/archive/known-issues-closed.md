@@ -5,6 +5,42 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-435 — A run with the source rewrites off shared cached code with default runs ✅ fixed 2026-12-22
+
+**Symptom.** None that a run reports. `BROOD_LINMAP=0` turns the source rewrites off (the counted
+loops, the pipeline fusion, the in-place tally), and every cache of expanded code was keyed as if it
+had not: the expanded prelude by the build id, the stdlib image by the stdlib's content, a project
+image by the build and the contract mode. A run under the switch was served code a default run had
+expanded, with the rewrites in, and wrote its own over the default run's. An A/B of the switch could
+measure one side twice and read as "no difference"; a diagnostic run that wrote the stdlib image left
+every later default run on std expanded without the rewrites, slower, with nothing saying why.
+
+**Cause.** KI-276 found the same shape for the contract mode and keyed the project image by it; the
+other caches, and any other switch that changes expansion, were never put in a key.
+
+**Why it survived.** It cannot be seen from inside a run: each side computes every answer right.
+It surfaced while measuring a rewrite experiment on wroom (2026-12-22): the question "did both sides
+really expand differently?" had no tool that answered it.
+
+**Fix.** `debug_flags::expansion_modes` lists every switch set that changes what expansion makes
+(today `no-linmap`), and the three caches key on it: the expanded prelude's hash, the stdlib image's
+file name (`%expansion-suffix`) and a project image's slot and fingerprint (`%expansion-modes`, joined
+with the contract mode). Empty by default, so every default key is as it was. A switch that changes
+expansion's output belongs in that list.
+
+The measurement side, so the next such gap shows: `%levers` and `BROOD_LEVERS=1` count what each lever
+did (the rewrites applied, the native arms installed, a code-generator panic that turns the JIT off),
+and `ab-bench` reads them on both sides — it aborts if a side's JIT panicked and prints the rewrite
+levers whose counts differ, the positive control that a change reached the code. `ab-bench --switch
+VAR=VAL` A/Bs a variable on one binary. Measured no slower: the eleven default rows and `startup` all
+noise, instructions within the ±1.5% the same rows move between runs.
+
+**Guard.** `crates/nest/tests/startup_image.rs`,
+`every_cache_of_expanded_code_is_keyed_by_expansion_mode`, red with each of the three keys removed.
+The lever counts: `tests/pipeline_fusion_test.blsp` (each rewrite's count, red with it uncounted),
+`tests/levers_test.blsp` (a native compile counted, red with it uncounted) and
+`crates/cli/tests/levers_report.rs` (the exit line).
+
 ## KI-434 — A preempt through an inline native call aborted the process ✅ fixed 2026-12-18
 
 **Symptom.** `a native activation the preempt unwound through could not be named (ADR-401)`, then

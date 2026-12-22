@@ -21,6 +21,7 @@
 #   scripts/ab-bench.sh --json /tmp/ab.json    # + machine-readable rows
 #   scripts/ab-bench.sh --tier 1 pfib          # measure on the VM (see `ab_tier` below)
 #   scripts/ab-bench.sh --contracts fib        # with every `sig` armed, as `nest run` runs
+#   scripts/ab-bench.sh --switch BROOD_LINMAP=0 # one binary, the variable set on the new side only
 #
 # Env: BROOD_BENCH_DIR (default: scripts/bench-dir.sh — ../brood-benchmarks or
 #      ../brood-benchmark, whichever is checked out), AB_PIN_CPU (default 2),
@@ -47,6 +48,15 @@
 #     10-20% between runs. Single-core rows are pinned to one CPU; the process
 #     rows (which are supposed to use the pool) get all of them. Best-of-N, never
 #     a mean: the minimum is the least noise-contaminated sample.
+#
+#  6. **Prove each side ran what it claims** (KI-435). Each side's warmup runs with
+#     `BROOD_LEVERS=1`, which prints what every optimisation lever did. A side whose JIT
+#     code generator panicked has switched its JIT off and computes every answer right,
+#     only slower: that aborts. The rewrite levers whose counts differ are printed under
+#     the row — the positive control: a change or a switch whose lever reads the same on
+#     both sides measured nothing (a cache served both the same code, a shape it never
+#     matched, a misspelt variable). A side built before the counts existed prints none
+#     and is not checked.
 #
 # A caveat it CANNOT encode: interleaving A and B in one sweep can still show a
 # few percent of thermal/cache drift on a row (2026-07-27: persistent-map read
@@ -83,6 +93,9 @@ ab_tier="${AB_TIER:-}"
 # is the mode programs actually run in, and a shim's cost shows only there — `math/clamp` was
 # 34 ns unarmed and 980 armed (ADR-808), and no unarmed row could see it.
 ab_contracts="${AB_CONTRACTS:-}"
+# `--switch VAR=VAL`: A/B a variable on ONE binary, the working tree's — the base side runs
+# without it, the new side with it — so a switch gets the same discipline as a commit.
+switch_env=""
 base_ref="HEAD"
 reps=7
 prebuilt_base=""
@@ -121,6 +134,8 @@ while [ $# -gt 0 ]; do
     --counters)   measure_counters=1; shift ;;
     --tier)       ab_tier="$2"; shift 2 ;;
     --contracts)  ab_contracts=1; shift ;;
+    --switch)     switch_env="${2:?--switch needs VAR=VALUE}"; shift 2
+                  case "$switch_env" in *=*) ;; *) die "--switch needs VAR=VALUE, got: $switch_env" ;; esac ;;
     --all)        rows=(ALL); shift ;;
     --list)       ls "$bench_dir/bench/brood/" | sed 's/\.blsp$//' | tr '\n' ' '; echo; exit 0 ;;
     -h|--help)    sed -n '2,30p' "$0"; exit 0 ;;
@@ -190,7 +205,12 @@ if [ "$measure_counters" -eq 1 ]; then
 fi
 
 # ---- build side A (baseline) ----------------------------------------------
-if [ -n "$prebuilt_base" ]; then
+if [ -n "$switch_env" ]; then
+  # One binary on both sides: the base side is the working tree's, built below.
+  [ -z "$prebuilt_base" ] || die "--switch compares one binary with itself; it takes no -a"
+  allow_same=1
+  base_desc="working tree without $switch_env"
+elif [ -n "$prebuilt_base" ]; then
   [ -x "$prebuilt_base" ] || die "not an executable: $prebuilt_base"
   base_bin="$prebuilt_base"
   base_desc="$prebuilt_base"
@@ -236,6 +256,7 @@ fi
 echo "ab-bench: building working tree ..." >&2
 make -C "$root" release-brood >/dev/null || die "working-tree build failed"
 new_bin="$root/target/release-fast/brood"
+[ -z "$switch_env" ] || base_bin="$new_bin"
 
 [ -x "$base_bin" ] || die "baseline binary missing: $base_bin"
 [ -x "$new_bin" ]  || die "working-tree binary missing: $new_bin"
@@ -286,7 +307,7 @@ ensure_stdimage() { # $1 tree root, $2 its brood binary
       && ./target/release-fast/nest stdimage ) >/dev/null 2>&1 \
     || echo "ab-bench: WARNING could not write the stdlib image for $1" >&2
 }
-[ -n "$prebuilt_base" ] || ensure_stdimage "$wt" "$base_bin"
+[ -n "$prebuilt_base" ] || [ -n "$switch_env" ] || ensure_stdimage "$wt" "$base_bin"
 ensure_stdimage "$root" "$new_bin"
 base_img="$(stdimage_state "$base_bin")"
 new_img="$(stdimage_state "$new_bin")"
@@ -312,7 +333,10 @@ fi
 # ---- measure ---------------------------------------------------------------
 all_cpus="0-$(( $(nproc) - 1 ))"
 
-best_of() { # $1 binary  $2 program  $3 cpu spec -> best wall ms
+# The variable `--switch` sets, on the new side only ($1 = base|new).
+side_env() { [ "$1" = new ] && [ -n "$switch_env" ] && printf '%s' "$switch_env"; true; }
+
+best_of() { # $1 binary  $2 program  $3 cpu spec  $4 base|new -> best wall ms
   local best=99999999 i t0 t1 ms
   for i in $(seq "$reps"); do
     t0=$(date +%s%N)
@@ -320,7 +344,7 @@ best_of() { # $1 binary  $2 program  $3 cpu spec -> best wall ms
     # 205 ms (measured 2026-07-28), so putting it inside the timed region silently
     # destroys fidelity — every row read the same value and every delta read +0.0%.
     # The hang guard lives on the warmup below, outside the measurement.
-    env ${ab_tier:+BROOD_TIER=$ab_tier} ${ab_contracts:+BROOD_CONTRACTS=1} taskset -c "$3" "$1" "$2" >/dev/null 2>&1 || true
+    env ${ab_tier:+BROOD_TIER=$ab_tier} ${ab_contracts:+BROOD_CONTRACTS=1} $(side_env "$4") taskset -c "$3" "$1" "$2" >/dev/null 2>&1 || true
     t1=$(date +%s%N)
     ms=$(( (t1 - t0) / 1000000 ))
     [ "$ms" -lt "$best" ] && best=$ms
@@ -328,8 +352,8 @@ best_of() { # $1 binary  $2 program  $3 cpu spec -> best wall ms
   echo "$best"
 }
 
-counts_of() { # $1 binary  $2 program  $3 cpu spec -> "instructions cycles store_forward" (min of 3)
-  env ${ab_tier:+BROOD_TIER=$ab_tier} ${ab_contracts:+BROOD_CONTRACTS=1} \
+counts_of() { # $1 binary  $2 program  $3 cpu spec  $4 base|new -> "instructions cycles store_forward" (min of 3)
+  env ${ab_tier:+BROOD_TIER=$ab_tier} ${ab_contracts:+BROOD_CONTRACTS=1} $(side_env "$4") \
     perf stat -e "$counter_events" -x, -r 3 taskset -c "$3" "$1" "$2" 2>&1 >/dev/null \
     | awk -F, '$3 ~ /^instructions/ {i=$1} $3 ~ /^cycles/ {c=$1} $3 ~ /store_forward/ {f=$1}
                END {printf "%s %s %s", (i==""?"nan":i), (c==""?"nan":c), (f==""?"nan":f)}'
@@ -359,11 +383,13 @@ for r in "${rows[@]}"; do
   # wedges its collector and reads exactly like a scheduler hang — the crash report
   # was going to /dev/null and a 2026-08-31 session debugged the "timeout" for an
   # hour before finding `empty?: expected collection, got fn` behind it.
-  warmup() { # $1=binary $2=label
+  warmup() { # $1=binary $2=label $3=base|new -> sets levers_<side> to the side's `[levers]` counts
     local err rc=0
     err="$(mktemp)"
     # `|| rc=$?` keeps a failure out of errexit's reach so we can name it below.
-    timeout "$timeout_s" env ${ab_tier:+BROOD_TIER=$ab_tier} ${ab_contracts:+BROOD_CONTRACTS=1} taskset -c "$cpus" "$1" "$prog" >/dev/null 2>"$err" || rc=$?
+    timeout "$timeout_s" env ${ab_tier:+BROOD_TIER=$ab_tier} ${ab_contracts:+BROOD_CONTRACTS=1} $(side_env "$3") BROOD_LEVERS=1 taskset -c "$cpus" "$1" "$prog" >/dev/null 2>"$err" || rc=$?
+    # Footgun 6: what the side's levers did (empty for a side built before they were counted).
+    printf -v "levers_$3" '%s' "$(sed -n 's/^\[levers\] //p' "$err" | tail -n 1)"
     if [ $rc -ne 0 ]; then
       if [ -s "$err" ]; then
         echo "ab-bench: row '$r' failed on $2 (exit $rc$([ $rc -eq 124 ] && echo ", timeout ${timeout_s}s")) — its stderr:" >&2
@@ -377,18 +403,34 @@ for r in "${rows[@]}"; do
     fi
     rm -f "$err"
   }
-  warmup "$base_bin" "the baseline"
-  warmup "$new_bin" "the working tree"
-  b=$(best_of "$base_bin" "$prog" "$cpus")
+  warmup "$base_bin" "the baseline" base
+  warmup "$new_bin" "the working tree" new
+  lever_report=""
+  if [ -n "$levers_base" ] && [ -n "$levers_new" ]; then
+    lever_of() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s|^$2=||p"; }
+    for side in base new; do
+      [ "$side" = base ] && l="$levers_base" || l="$levers_new"
+      [ "$(lever_of "$l" jit/codegen-panicked)" = 0 ] \
+        || die "row '$r': the $side side's JIT code generator panicked, so its JIT is off and the row measures the interpreter — see its stderr (BROOD_LEVERS=1)"
+    done
+    # The deterministic levers only: how many arms the JIT installed before exit is a race
+    # with the compiler thread on a short row (`reduce` read 1->0 and 0->1 on one binary).
+    for pair in $levers_new; do
+      name="${pair%%=*}"; nv="${pair#*=}"; bv="$(lever_of "$levers_base" "$name")"
+      case "$name" in jit/*) continue ;; esac
+      [ "$bv" = "$nv" ] || lever_report+=" $name $bv->$nv"
+    done
+  fi
+  b=$(best_of "$base_bin" "$prog" "$cpus" base)
   # The floor pass runs the SAME binary again, between the two sides, so it samples the
   # same thermal/cache window the comparison does.
   if [ "$measure_floor" -eq 1 ]; then
-    b2=$(best_of "$base_bin" "$prog" "$cpus")
+    b2=$(best_of "$base_bin" "$prog" "$cpus" base)
     floor=$(awk -v a="$b" -v c="$b2" 'BEGIN{ if (a==0) print 0; else { d=(c-a)*100.0/a; if (d<0) d=-d; printf "%.1f", d } }')
   else
     floor=""
   fi
-  n=$(best_of "$new_bin"  "$prog" "$cpus")
+  n=$(best_of "$new_bin"  "$prog" "$cpus" new)
   d_num=$(awk -v a="$b" -v c="$n" 'BEGIN{ if (a==0) print "nan"; else printf "%.1f", (c-a)*100.0/a }')
   d=$(awk -v x="$d_num" 'BEGIN{ if (x=="nan") print "n/a"; else printf "%+.1f%%", x }')
   # Verdict: a regression must clear 5% AND — when a floor was measured — twice that row's
@@ -405,10 +447,11 @@ for r in "${rows[@]}"; do
   else
     printf '%-16s %7sms %7sms %9s\n' "$r" "$b" "$n" "$d"
   fi
+  [ -z "$lever_report" ] || printf '%-16s levers differ:%s\n' "" "$lever_report"
   counters_json=""
   if [ "$measure_counters" -eq 1 ]; then
-    read -r bi bc bf <<<"$(counts_of "$base_bin" "$prog" "$cpus")"
-    read -r ni nc nf <<<"$(counts_of "$new_bin" "$prog" "$cpus")"
+    read -r bi bc bf <<<"$(counts_of "$base_bin" "$prog" "$cpus" base)"
+    read -r ni nc nf <<<"$(counts_of "$new_bin" "$prog" "$cpus" new)"
     di=$(pct "$bi" "$ni"); dc=$(pct "$bc" "$nc"); df=$(pct "$bf" "$nf")
     # The KI-417 signature: cycles up by 5% or more with instructions within 1.5%.
     stall=$(awk -v i="$di" -v c="$dc" 'BEGIN{ if (i=="nan"||c=="nan") print ""; else if (c>=5 && i<1.5 && i>-1.5) print "  stall? cycles rose, instructions did not"; else print "" }')

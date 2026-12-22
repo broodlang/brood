@@ -83,6 +83,7 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
 - `diagnostics.rs` — **Diagnostics**: the observability instruments — counters, a sampling profiler, line coverage, and the catalogue of `BROOD_*` flags that arm them.
   - `diagnostics/coverage.rs` — Line-coverage recording — the second tier of ADR-148.
   - `diagnostics/debug_flags.rs` — The `BROOD_*` diagnostic-flag catalogue — what `brood --debug-flags` prints.
+  - `diagnostics/levers.rs` — What this process's optimisation levers DID: how many times each one acted.
   - `diagnostics/perf.rs` — VM work-attribution counters — the `perf-stats` feature (see `docs/benchmarking.md`).
   - `diagnostics/profile.rs` — Sampling CPU profiler over the reified call stacks of the VM and the native tier: the mechanism under `std/tool/profile.blsp` (ADR-791; first shipped in the observability timing tier, ROADMAP survey gap #4).
 - `dist.rs` — Distributed nodes: connect two Brood runtimes and route messages between them.

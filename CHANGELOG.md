@@ -6,6 +6,18 @@ engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
 ## Unreleased
 
+**Fixed: a run with `BROOD_LINMAP=0` no longer shares cached code with default runs** (KI-435). The
+expanded prelude, the stdlib image and the project image are keyed by the switches that change what
+expansion makes, as the project image already was by the contract mode, so each mode has caches of its
+own. `%expansion-modes` names the switches set. Default runs keep the caches they had.
+
+**Added: `%levers` and `BROOD_LEVERS=1`**, what each optimisation lever did in a process: the
+source rewrites it applied, the native arms the JIT installed, and whether the JIT's code
+generator panicked (which turns the JIT off). `BROOD_LEVERS=1` prints them at exit. `ab-bench`
+reads them on both sides: it aborts if either side's JIT panicked, and prints `levers differ:` under
+a row whose rewrite counts changed, the check that a change reached the code it was meant for.
+`ab-bench --switch VAR=VAL` A/Bs an environment variable on one binary.
+
 **Changed: the profiler names an anonymous `fn`**, as `fn@MODULE:LINE` where it is written, so a
 callback's time is its own and not the combinator's that called it (ADR-1004). Profiles of code that
 hands closures to `seq/mapv`, `fold` or `into` read differently: less in the combinators, the rest in

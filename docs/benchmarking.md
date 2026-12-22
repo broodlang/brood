@@ -308,6 +308,19 @@ regression sweep, `--list` for the row names, `--json <path>` for machine-readab
 `make ab-clean` to drop the worktrees. It measures brood against brood; the published
 cross-language numbers come from `bench/harness.py` in `brood-benchmarks`.
 
+**Each side proves what it ran** (KI-435). Every side's warmup runs with `BROOD_LEVERS=1`, which
+prints what each optimisation lever did: the source rewrites it applied, the native arms the JIT
+installed, and whether the JIT's code generator panicked (which turns the JIT off for the rest of
+the process and leaves every answer right). `ab-bench` aborts on a panic; under each row it prints
+`levers differ:` with the source rewrites whose counts changed. (The count of native arms is
+left out of the comparison: a short row can exit before its queued compiles land, so it differs
+run to run on one binary.) That line is the positive control. A change to a lever that
+reads the same on both sides measured nothing: a cache served both sides the same code, the lever
+never matched the program's shape, or the variable was misspelt. `--switch VAR=VAL` A/Bs a
+variable on one binary, the working tree's, set on the new side only. A switch that changes
+expansion (`BROOD_LINMAP=0`) has caches of its own (`%expansion-modes`), so neither side is
+served code the other expanded.
+
 **`--floor` for any row that moves a few percent.** It runs the baseline twice and reports the
 row's own base-vs-base spread; the verdict calls a regression only past `max(5%, 2 × floor)`.
 

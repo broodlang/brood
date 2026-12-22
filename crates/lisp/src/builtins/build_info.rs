@@ -25,6 +25,27 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "This brood build's identity as \"<version>+<git-sha>+<binary-stamp>\" (e.g. \"0.1.0+dcab7ca+18f2e1a9b3c4d5e6\") — the correct staleness stamp for an on-disk cache of anything the kernel computes. Changes on any rebuild, committed or not: the binary-stamp half is this executable's own mtime, read at runtime, so it can't go stale the way a git-sha-only stamp would across an uncommitted local rebuild.\n\n    (system/build-id)   ;~> \"0.1.0+dcab7ca+18f2e1a9b3c4d5e6\"",
         build_id);
     primitives.def(
+        "%expansion-modes",
+        Arity::exact(0),
+        Sig::nullary(vec_ty),
+        &[],
+        "The switches set in this process that change what macro expansion makes, as a vector of names (`[\"no-linmap\"]` under `BROOD_LINMAP=0`) — empty by default. Every cache of expanded code is keyed on them: the stdlib image's file name and a project image's slot and fingerprint, as the expanded prelude's is in the kernel.\n\n    (%expansion-modes)   ;=> []",
+        expansion_modes);
+    primitives.def(
+        "%levers",
+        Arity::exact(0),
+        Sig::nullary(map_ty),
+        &[],
+        "How many times each optimisation lever has acted in this process, as a map of name to count: the source rewrites when they rewrite a form (`:rewrite/range-loop`, …), the JIT when it installs native code (`:jit/compiled`) and if its code generator panicked (`:jit/codegen-panicked`, which turns the JIT off). A measurement's positive control: an A/B of a lever measured something only if its count differs between the sides. `BROOD_LEVERS=1` prints the same counts at exit, for a program that does not read them itself.\n\n    (get (%levers) :jit/compiled)   ;~> 12",
+        levers);
+    primitives.def(
+        "%expansion-suffix",
+        Arity::exact(0),
+        Sig::nullary(string),
+        &[],
+        "`%expansion-modes` as a file-name suffix — `\"-no-linmap\"`, or `\"\"` by default — for the prelude, which names the stdlib image before `string/join` exists.\n\n    (%expansion-suffix)   ;=> \"\"",
+        expansion_suffix);
+    primitives.def(
         "%build-stdimage?",
         Arity::exact(0),
         Sig::new(vec![], bool_ty),
@@ -290,4 +311,29 @@ pub(super) fn crash_record_dir(_: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
         Some(dir) => heap.alloc_string(&dir),
         None => Value::Nil,
     })
+}
+
+fn expansion_modes(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let modes = crate::diagnostics::debug_flags::expansion_modes()
+        .iter()
+        .map(|mode| heap.alloc_string(mode))
+        .collect();
+    Ok(heap.alloc_vector(modes))
+}
+
+fn expansion_suffix(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    Ok(heap.alloc_string(&crate::diagnostics::debug_flags::expansion_suffix()))
+}
+
+fn levers(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let pairs = crate::diagnostics::levers::snapshot()
+        .into_iter()
+        .map(|(name, count)| {
+            (
+                value::kw(name),
+                Value::int(count.min(i64::MAX as u64) as i64),
+            )
+        })
+        .collect();
+    Ok(heap.map_from_pairs(pairs))
 }

@@ -239,7 +239,13 @@ pub(super) fn linmap_fold_rewrite(heap: &mut Heap, form: Value) -> Value {
     if !form_has_fold_literal(heap, form) || form_binds_any(heap, form, &LINMAP_FOLD_NAMES, 0) {
         return form;
     }
-    pipeline_walk(heap, form, 0, &linmap_fold_call)
+    pipeline_walk(heap, form, 0, &|heap, form, items| {
+        let tallied = linmap_fold_call(heap, form, items);
+        if tallied.is_some() {
+            crate::diagnostics::levers::fired(crate::diagnostics::levers::Lever::TallyRewrite);
+        }
+        tallied
+    })
 }
 
 /// Is there a `(fold … (fn …))` / `reduce` anywhere in `form`? The cheap pre-check that
