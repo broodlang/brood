@@ -5397,3 +5397,13 @@ already: a closure has no structural hash (now digested by its source), `setting
 setting the registry's size for a rank (now `registry/previous` keeps it), and bedit's claims and deferred
 commands came back in another order or not at all (fixed in bedit, keeping a claim's place). Over every
 bedit module, one comment edit each: 2 098 modules reloaded before, 2 100 after. A cold build: +0.5 %.
+
+**2026-12-23 — a native loop keeps its values in registers (ADR-1008).** Three rows rewritten in C under
+Brood's own rules put tier-1's code, not the 24-byte `Value`, at 4 to 10 times of the gap to .NET; the
+2026-07-01 "near the JIT floor" reading had tested the frame stores alone. Nine changes to the lowering:
+a back-edge poll and a vector read's fallback that change no register (x86-64 only), deopt reasons built
+where a guard fails, slab bases loaded from the heap in place of four callbacks, a global's number kind
+checked once at entry, and a slot's or a carried parameter's words taken from where the run already has
+them. Instructions: `loop` −46 %, `collatz` −25.5 %, `sieve` −18.3 %, `mandelbrot` −14.5 %, `matmul`
+−14.4 %, `primes` −12.8 %, `nbody` −12.4 %. Not explained: `collatz` takes the same time. `make test`
+removes `target/ab/`, so an A/B across a suite run wants `scripts/ab-pin.sh`.

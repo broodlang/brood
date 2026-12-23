@@ -409,6 +409,12 @@ fn jit_lower_arm_inner(
         .get()
         .map(|b| &**b)
         .unwrap_or(&[] as &[Symbol]);
+    // Those observed holding a `Value::Int`, likewise.
+    let int_globals: &[Symbol] = arm
+        .int_globals
+        .get()
+        .map(|b| &**b)
+        .unwrap_or(&[] as &[Symbol]);
     // Per-slot "holds a `Value::Bool`" flag — the boolean analogue of `slot_float`, but
     // seeded all-false: a bool is rarely a loop *param*, and the case that matters is a
     // let-binder, e.g. `(and X Y)` → `(let (g X) (if g Y g))` storing a comparison result
@@ -438,6 +444,8 @@ fn jit_lower_arm_inner(
     let slot_num_cache: std::cell::RefCell<Vec<Option<emit::NumberRead>>> =
         std::cell::RefCell::new(vec![None; nslots]);
     let slot_vec_cache: std::cell::RefCell<Vec<Option<emit::VectorStorage>>> =
+        std::cell::RefCell::new(vec![None; nslots]);
+    let slot_words_cache: std::cell::RefCell<Vec<Option<[cranelift_codegen::ir::Value; 3]>>> =
         std::cell::RefCell::new(vec![None; nslots]);
     // Handle-spill scratch: `[spill_base, spill_base + reserve)` are the frame slots
     // reserved (above the compiler's slot ceiling) for spilling call-result handles
@@ -577,6 +585,10 @@ fn jit_lower_arm_inner(
     // `JIT_PENDING_ERROR`). `vm_run_bc` takes it and propagates — unlike `deopt`, it does
     // **not** re-run the arm on the VM (which would repeat the call).
     let error = b.create_block();
+    // The three leave the arm for good: cold, so they are laid out after its body.
+    b.set_cold_block(deopt);
+    b.set_cold_block(preempt);
+    b.set_cold_block(error);
     // The tail-call exit (outcome 4): a JIT'd arm ending in a **tail** call stages the
     // callee + args on `roots` (above the frame top) and returns here. `vm_run_bc` reads
     // the staged operands, dispatches the callee with `tail = true`, and reuses this
@@ -634,6 +646,7 @@ fn jit_lower_arm_inner(
         slot_i64_cache: &slot_i64_cache,
         slot_num_cache: &slot_num_cache,
         slot_vec_cache: &slot_vec_cache,
+        slot_words_cache: &slot_words_cache,
     };
     // A scratch `Value`-sized stack slot the handle / call / global ops write their result
     // into (the out-pointer ABI). One per arm, reused: each result is read straight back
@@ -647,7 +660,7 @@ fn jit_lower_arm_inner(
     entry::emit_stack_guard(&mut b, ptr_ty, heap, deopt, callbacks.stack_recheck);
 
     let epoch_ptr = entry::emit_epoch_pointer(&mut b, code, &hoist_plan, &callbacks, heap);
-    let pair_bases = entry::emit_pair_bases(&mut b, code, &callbacks, heap, ptr_ty);
+    let pair_bases = entry::emit_pair_bases(&mut b, code, heap, ptr_ty);
     let hoisted = entry::emit_entry_hoists(
         &mut b,
         code,
@@ -661,6 +674,8 @@ fn jit_lower_arm_inner(
             out_slot,
             pointer_type: ptr_ty,
             deopt,
+            float_globals,
+            int_globals,
         },
         epoch_ptr,
     );
@@ -815,16 +830,13 @@ fn jit_lower_arm_inner(
         heap,
         out_slot,
         error,
-        vnbase: callbacks.vector_nursery_base,
-        vobase: callbacks.vector_old_base,
+        slab_bases: crate::core::heap::slab_base_offsets(),
         vref: callbacks.vector_ref,
         vbase: callbacks.vector_base,
         car: callbacks.car,
         first: callbacks.first,
         rest: callbacks.rest,
         is_empty: callbacks.is_empty,
-        pnbase: callbacks.pair_nursery_base,
-        pobase: callbacks.pair_old_base,
         cdr: callbacks.cdr,
         cons: callbacks.cons,
         vec2room: callbacks.vector2_room,
@@ -859,6 +871,7 @@ fn jit_lower_arm_inner(
         xcall: call::xcall_emit(hot),
         sp: callbacks.gc_safepoint,
         tickn: callbacks.tick_n,
+        tickn_quiet: callbacks.tick_n_quiet,
         upgrade_poll: (inline.is_none() && !hot && super::has_upgrade_stage(arm)).then(|| {
             (
                 callbacks.upgrade_ready,
@@ -955,6 +968,7 @@ fn jit_lower_arm_inner(
         }
         frame.slot_num_cache.borrow_mut().fill(None);
         frame.slot_vec_cache.borrow_mut().fill(None);
+        frame.slot_words_cache.borrow_mut().fill(None);
         let mut stack = control::leader_entry_stack(&mut b, blk, reprs.as_deref());
         let mut j = ip;
         loop {
@@ -969,8 +983,27 @@ fn jit_lower_arm_inner(
             };
             // A decoded vector storage pointer survives only instructions that provably
             // neither allocate nor call: anything else may move a small vector's slab slot.
+            let follows_a_safepoint = j > ip && !prepass::keeps_vector_storage(&code[j - 1]);
             if !prepass::keeps_vector_storage(&code[j]) {
                 frame.slot_vec_cache.borrow_mut().fill(None);
+            }
+            if follows_a_safepoint || !prepass::keeps_vector_storage(&code[j]) {
+                frame.slot_words_cache.borrow_mut().fill(None);
+            }
+            // A fused element read takes its vector's words here, so the next read of the
+            // slot in this run has them (`Frame::slot_words_cache`).
+            if let Inst::Prim2SlotInt {
+                op: PrimOp::VectorRef,
+                slot_a,
+                ..
+            }
+            | Inst::Prim2SlotSlot {
+                op: PrimOp::VectorRef,
+                slot_a,
+                ..
+            } = &code[j]
+            {
+                emit::prime_slot_words(&mut b, *slot_a, frame);
             }
             match &code[j] {
                 Inst::Const(constant) => load::emit_const(
@@ -1343,6 +1376,8 @@ fn jit_lower_arm_inner(
     );
     b.seal_all_blocks();
     b.finalize(m.target_config());
+    finish::move_deopt_reasons_off_the_passing_path(&mut ctx.func, exits.deopt);
+    finish::quiet_cold_callbacks(&mut ctx.func, m, &callback_ids.quiet_twins);
 
     finish::dump_ir(&ctx, code, arm, ckpt_slot);
     finish::define_and_finalize(m, id, &mut ctx, arm, code, inline.is_some())
@@ -1404,6 +1439,7 @@ fn emit_try_catch(
     }
     frame.slot_num_cache.borrow_mut().fill(None);
     frame.slot_vec_cache.borrow_mut().fill(None);
+    frame.slot_words_cache.borrow_mut().fill(None);
     let caught = b.create_block();
     b.ins().brif(status, outer, &[], caught, &[]);
     b.switch_to_block(caught);

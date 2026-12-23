@@ -236,7 +236,7 @@ pub(super) fn preload_arm_globals(arm: &CompiledArm, heap: &mut Heap, env: EnvId
 
 /// Snapshot which free globals this arm reads currently hold a `Value::Float` into
 /// [`CompiledArm::float_globals`] (see that field for why the param profile alone is not
-/// enough). Runs on the thread that wins the tiering election — the only place that has
+/// enough), and which hold a `Value::Int` into [`CompiledArm::int_globals`]. Runs on the thread that wins the tiering election — the only place that has
 /// both the arm and a `Heap`; the lowering thread has no heap. Once per arm: the
 /// `OnceLock` makes a later observation a no-op, which is what keeps a shared arm's
 /// lowering deterministic across the processes of a runtime.
@@ -248,16 +248,20 @@ pub(super) fn record_float_globals(arm: &CompiledArm, heap: &Heap, env: EnvId) {
     let Some(chunk) = arm.chunk.as_ref() else {
         return;
     };
-    let mut syms: Vec<crate::core::value::Symbol> = Vec::new();
+    let mut floats: Vec<crate::core::value::Symbol> = Vec::new();
+    let mut ints: Vec<crate::core::value::Symbol> = Vec::new();
     for inst in &chunk.code {
-        let (Inst::Global(s) | Inst::GlobalIc { sym: s, .. }) = inst else {
+        let (Inst::Global(symbol) | Inst::GlobalIc { sym: symbol, .. }) = inst else {
             continue;
         };
-        if !syms.contains(s) && matches!(heap.env_get(env, *s), Some(Value::Float(_))) {
-            syms.push(*s);
+        match heap.env_get(env, *symbol) {
+            Some(Value::Float(_)) if !floats.contains(symbol) => floats.push(*symbol),
+            Some(Value::Int(_)) if !ints.contains(symbol) => ints.push(*symbol),
+            _ => {}
         }
     }
-    let _ = arm.float_globals.set(syms.into_boxed_slice());
+    let _ = arm.float_globals.set(floats.into_boxed_slice());
+    let _ = arm.int_globals.set(ints.into_boxed_slice());
 }
 
 /// Re-observe whether `dbg_name` still resolves to **this very arm**, into

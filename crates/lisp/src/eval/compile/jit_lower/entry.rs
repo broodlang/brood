@@ -255,7 +255,6 @@ pub(super) fn emit_epoch_pointer(
 pub(super) fn emit_pair_bases(
     b: &mut FunctionBuilder,
     code: &[Inst],
-    callbacks: &CallbackRefs,
     heap: SsaValue,
     pointer_type: Type,
 ) -> Option<(Variable, Variable)> {
@@ -275,10 +274,7 @@ pub(super) fn emit_pair_bases(
     if !has_first_or_rest || has_allocation_safepoint || has_call_safepoint {
         return None;
     }
-    let nursery_call = b.ins().call(callbacks.pair_nursery_base, &[heap]);
-    let nursery = b.inst_results(nursery_call)[0];
-    let old_call = b.ins().call(callbacks.pair_old_base, &[heap]);
-    let old = b.inst_results(old_call)[0];
+    let (nursery, old) = super::emit::pair_slab_bases(b, heap, pointer_type);
     let nursery_variable = b.declare_var(pointer_type);
     b.def_var(nursery_variable, nursery);
     let old_variable = b.declare_var(pointer_type);
@@ -298,6 +294,10 @@ pub(super) struct Hoisted {
     pub(super) globals: HashMap<Symbol, HoistedGlobal>,
     /// Scalar global → its entry-resolved `Value` words.
     pub(super) scalars: HashMap<Symbol, (SsaValue, SsaValue, SsaValue)>,
+    /// Scalar global observed holding an int → its payload, tag-checked at entry.
+    pub(super) ints: HashMap<Symbol, SsaValue>,
+    /// Scalar global observed holding a float → its value, tag-checked at entry.
+    pub(super) floats: HashMap<Symbol, SsaValue>,
     /// Dense-table global → `(slot region — possibly null at run time, checked per op —,
     /// dense-flag address, w0, w1, w2)`.
     pub(super) tables: HashMap<Symbol, (SsaValue, SsaValue, SsaValue, SsaValue, SsaValue)>,
@@ -315,6 +315,9 @@ pub(super) struct EntryContext<'a> {
     pub(super) out_slot: StackSlot,
     pub(super) pointer_type: Type,
     pub(super) deopt: cranelift_codegen::ir::Block,
+    /// The arm's globals observed holding a float, and those holding an int, at tier time.
+    pub(super) float_globals: &'a [Symbol],
+    pub(super) int_globals: &'a [Symbol],
 }
 
 /// Resolve every planned hoist once, here in the entry block (which dominates every loop
@@ -342,6 +345,8 @@ pub(super) fn emit_entry_hoists(
         out_slot,
         pointer_type,
         deopt,
+        float_globals,
+        int_globals,
     } = *entry;
     // Only pay the entry-time dense-base resolution when the body has table ops a hoisted
     // table could serve.
@@ -444,10 +449,39 @@ pub(super) fn emit_entry_hoists(
         b.switch_to_block(bound);
         let (w0, w1, w2) = read_out_slot(b, out_slot);
         hoisted.scalars.insert(symbol, (w0, w1, w2));
+        // A number is checked for its kind here, once, and read unboxed by every use: the
+        // uses sit in the loop this entry dominates, where each checked the tag again.
+        let observed = if float_globals.contains(&symbol) {
+            Some((TAG_FLOAT, DeoptReason::HoistedScalarGlobalNotFloat))
+        } else if int_globals.contains(&symbol) {
+            Some((TAG_INT, DeoptReason::HoistedScalarGlobalNotInt))
+        } else {
+            None
+        };
+        if let Some((expected_tag, reason)) = observed {
+            let tag = b.ins().band_imm_s(w0, 0xff);
+            let is_kind = b.ins().icmp_imm_s(IntCC::Equal, tag, expected_tag as i64);
+            let of_kind = b.create_block();
+            let deopt_reason = deopt_code(b, reason);
+            b.ins().brif(
+                is_kind,
+                of_kind,
+                &[],
+                deopt,
+                &[BlockArg::Value(deopt_reason)],
+            );
+            b.switch_to_block(of_kind);
+            if expected_tag == TAG_FLOAT {
+                let float = b.ins().bitcast(types::F64, MemFlagsData::new(), w1);
+                hoisted.floats.insert(symbol, float);
+            } else {
+                hoisted.ints.insert(symbol, w1);
+            }
+        }
         // Dense-table hoist (the sieve lever): resolve this global's dense slot region once.
         // NO branch — a null base (non-table / hashed / dropped) is carried and checked per
         // op, so such an arm never deopts, it just uses the per-op callback.
-        if chunk_has_table_ops {
+        if chunk_has_table_ops && observed.is_none() {
             let c = b.ins().call(
                 callbacks.table_dense_base,
                 &[heap, w0, w1, w2, length_address],

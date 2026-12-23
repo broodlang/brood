@@ -942,9 +942,30 @@ pub(super) fn emit_self_call(
     // payload at PAYLOAD_OFFSET — the third word is left alone, irrelevant to an Int). A
     // `Slot` copies **every** word of the `Value` (tag/payload/…) so a handle — including
     // a `Pid` whose `id` is the third word at offset 16 — moves intact.
+    //
+    // A register-carried slot already holds its kind's tag: the entry checked it
+    // (`emit_carry_init`) and every back edge since has stored that kind and no other (the
+    // check above). So an unboxed arg of the carried kind stores its payload alone, where
+    // it stored the tag again on every pass.
+    let carried_kind = |slot: usize| {
+        carry_vars
+            .get(slot)
+            .copied()
+            .flatten()
+            .map(|(_, float)| float)
+    };
     let mut vals: Vec<Vec<(i32, Value)>> = Vec::with_capacity(argc);
-    for &op in &ops {
+    for (slot, &op) in ops.iter().enumerate() {
         match op {
+            Op::Int(v)
+                if carried_kind(slot) == Some(false) && b.func.dfg.value_type(v) == types::I64 =>
+            {
+                vals.push(vec![(PAYLOAD_OFFSET as i32, v)]);
+            }
+            Op::Float(v) if carried_kind(slot) == Some(true) => {
+                let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), v);
+                vals.push(vec![(PAYLOAD_OFFSET as i32, bits)]);
+            }
             Op::Int(v) => {
                 // Box as `Int`, or (a comparison `i8`) `Bool` — a loop can carry a
                 // boolean arg.
@@ -1091,6 +1112,8 @@ pub(super) fn emit_self_call(
     let nv = b.ins().iadd_imm_s(bv, -1);
     b.def_var(tick_budget, nv);
     let poll = b.create_block();
+    // One pass in `TICK_BATCH` reaches the poll: cold, so it is laid out after the loop.
+    b.set_cold_block(poll);
     b.ins().brif(nv, loop_top, &[], poll, &[]);
     b.switch_to_block(poll);
     {
@@ -1102,26 +1125,45 @@ pub(super) fn emit_self_call(
         let now_ep = b.ins().load(types::I64, MemFlagsData::trusted(), ep_ptr, 0);
         let changed = b.ins().icmp(IntCC::NotEqual, now_ep, entry_ep);
         let ck = b.create_block();
+        b.set_cold_block(ck);
         let deopt_reason = deopt_code(b, DeoptReason::BackEdgeEpochChanged);
         b.ins()
             .brif(changed, deopt, &[BlockArg::Value(deopt_reason)], ck, &[]);
         b.switch_to_block(ck);
     }
     let batch = b.ins().iconst(types::I64, TICK_BATCH);
-    let tc = b.ins().call(funcs.tickn, &[heap, batch, funcs.ctx]);
-    let yld = b.inst_results(tc)[0];
+    let yld = match funcs.tickn_quiet {
+        // The poll that changes no register hands its outcome back through memory.
+        Some(tick_quiet) => {
+            let outcome_slot =
+                b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+            let outcome_address = b.ins().stack_addr(funcs.ptr_ty, outcome_slot, 0);
+            b.ins()
+                .call(tick_quiet, &[heap, batch, funcs.ctx, outcome_address]);
+            b.ins().stack_load(types::I64, types::I64, outcome_slot, 0)
+        }
+        None => {
+            let tc = b.ins().call(funcs.tickn, &[heap, batch, funcs.ctx]);
+            b.inst_results(tc)[0]
+        }
+    };
     // 0 → next iteration; 1 → preempt; 2 → a limit is waiting to be raised, which only
     // the VM can do: deopt at the back-edge (the frame holds the next iteration's args
     // and the checkpoint was just reset, so the VM re-runs exactly this fresh iteration
     // and raises at its own safepoint).
     let go_on = b.create_block();
+    b.set_cold_block(go_on);
     // A first body whose arm has a second to come asks, on a poll that would go on, whether
     // that body is ready: a loop entered once never reaches the entry that swaps it in, so it
     // leaves at this back edge for the VM, whose back-edge tiering enters `jit_tier` and swaps.
     // The frame holds the next iteration's arguments and the checkpoint was just reset, as for
     // a pending limit.
     let carry_on = match funcs.upgrade_poll {
-        Some(_) => b.create_block(),
+        Some(_) => {
+            let asks = b.create_block();
+            b.set_cold_block(asks);
+            asks
+        }
         None => loop_top,
     };
     b.ins().brif(yld, go_on, &[], carry_on, &[]);

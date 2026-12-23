@@ -77,6 +77,105 @@ pub(super) fn load_roots_base(
     b.ins().load(types::I64, MemFlagsData::trusted(), heap, off)
 }
 
+/// The element base of the LOCAL nursery vector slab, read off the heap. Read where it is
+/// used, as the call it replaces was: a collection or a grown slab moves it.
+pub(super) fn nursery_vector_base(
+    b: &mut FunctionBuilder,
+    funcs: Funcs,
+) -> cranelift_codegen::ir::Value {
+    b.ins().load(
+        funcs.ptr_ty,
+        MemFlagsData::trusted(),
+        funcs.heap,
+        funcs.slab_bases.nursery_vectors,
+    )
+}
+
+/// The element base of the LOCAL old-generation vector slab. Reached only for a handle
+/// with the old bit, which only a heap that has an old generation hands out.
+pub(super) fn old_vector_base(
+    b: &mut FunctionBuilder,
+    funcs: Funcs,
+) -> cranelift_codegen::ir::Value {
+    let old = b.ins().load(
+        funcs.ptr_ty,
+        MemFlagsData::trusted(),
+        funcs.heap,
+        funcs.slab_bases.old_slabs,
+    );
+    b.ins().load(
+        funcs.ptr_ty,
+        MemFlagsData::trusted(),
+        old,
+        funcs.slab_bases.old_vectors,
+    )
+}
+
+/// The element bases of the LOCAL pair slabs, nursery then old generation, read off the
+/// heap. The old one is null in a heap that has no old generation yet (no handle names it).
+pub(super) fn pair_slab_bases(
+    b: &mut FunctionBuilder,
+    heap: cranelift_codegen::ir::Value,
+    pointer_type: cranelift_codegen::ir::Type,
+) -> (cranelift_codegen::ir::Value, cranelift_codegen::ir::Value) {
+    let offsets = crate::core::heap::slab_base_offsets();
+    let trusted = MemFlagsData::trusted();
+    let nursery = b
+        .ins()
+        .load(pointer_type, trusted, heap, offsets.nursery_pairs);
+    let old_slabs = b.ins().load(pointer_type, trusted, heap, offsets.old_slabs);
+    let has_old = b.create_block();
+    let based = b.create_block();
+    b.append_block_param(based, pointer_type);
+    b.ins().brif(
+        old_slabs,
+        has_old,
+        &[],
+        based,
+        &[BlockArg::Value(old_slabs)],
+    );
+    b.switch_to_block(has_old);
+    let old = b
+        .ins()
+        .load(pointer_type, trusted, old_slabs, offsets.old_pairs);
+    b.ins().jump(based, &[BlockArg::Value(old)]);
+    b.switch_to_block(based);
+    (nursery, b.block_params(based)[0])
+}
+
+/// Load frame slot `slot`'s three words.
+fn load_slot_words(
+    b: &mut FunctionBuilder,
+    slot: usize,
+    f: Frame,
+) -> [cranelift_codegen::ir::Value; 3] {
+    let roots_base = b.use_var(f.rb_var);
+    let index = b.ins().iadd_imm_s(f.base, slot as i64);
+    let offset = b.ins().imul_imm_s(index, STRIDE);
+    let address = b.ins().iadd(roots_base, offset);
+    let trusted = MemFlagsData::trusted();
+    let word0 = b.ins().load(types::I64, trusted, address, 0);
+    let word1 = b
+        .ins()
+        .load(types::I64, trusted, address, PAYLOAD_OFFSET as i32);
+    let word2 = b
+        .ins()
+        .load(types::I64, trusted, address, PAYLOAD_OFFSET as i32 + 8);
+    [word0, word1, word2]
+}
+
+/// Have slot `slot`'s words in hand for the rest of the run ([`Frame::slot_words_cache`]).
+/// Called only between instructions, where the current block is one every later
+/// instruction of the run passes through: a load made inside an instruction's own branch
+/// would not reach the reads after it.
+pub(super) fn prime_slot_words(b: &mut FunctionBuilder, slot: usize, f: Frame) {
+    if slot >= f.nslots || f.slot_words_cache.borrow()[slot].is_some() {
+        return;
+    }
+    let words = load_slot_words(b, slot, f);
+    f.slot_words_cache.borrow_mut()[slot] = Some(words);
+}
+
 /// Read back the three words a callback wrote into `out_slot` (the out-pointer ABI).
 pub(super) fn read_out_slot(
     b: &mut FunctionBuilder,
@@ -114,9 +213,8 @@ pub(super) struct Funcs {
     pub out_slot: StackSlot,
     /// The arm's error-exit block (outcome 3 — a parked `jit_pending_error`).
     pub error: Block,
-    /// `brood_rt_vec_nursery_base` / `_old_base` — the vector-slab base fetchers.
-    pub vnbase: FuncRef,
-    pub vobase: FuncRef,
+    /// Where a LOCAL slab's element base is read from the heap.
+    pub slab_bases: crate::core::heap::SlabBaseOffsets,
     /// `brood_rt_vector_ref` — the bounds-checked FFI fallback read.
     pub vref: FuncRef,
     /// `brood_rt_vector_base(heap, 3w, out_len) -> *const Value` — a vector's element
@@ -131,10 +229,6 @@ pub(super) struct Funcs {
     /// `brood_rt_is_empty` — `empty?` of a non-nil, non-pair (the inline tag check's
     /// miss), same status protocol.
     pub is_empty: FuncRef,
-    /// `brood_rt_pair_nursery_base` / `_old_base` — re-fetched after a `rest` fallback
-    /// that may have grown the pair slab (see `pair_bases` in `jit_lower_arm_inner`).
-    pub pnbase: FuncRef,
-    pub pobase: FuncRef,
     pub cdr: FuncRef,
     /// `brood_rt_cons` — pair allocation.
     pub cons: FuncRef,
@@ -216,6 +310,9 @@ pub(super) struct Funcs {
     /// `brood_rt_gc_safepoint` / `brood_rt_tick_n` — the self-loop back-edge callbacks.
     pub sp: FuncRef,
     pub tickn: FuncRef,
+    /// The back-edge poll that changes no register (`brood_rt_tick_n_quiet`), where the
+    /// host has one.
+    pub tickn_quiet: Option<FuncRef>,
     /// A first native body whose arm has a second to come (`has_upgrade_stage`): the
     /// `brood_rt_upgrade_ready` callback, this function itself (its address is the `code` the
     /// callback compares) and the arm's address. Its self-tail back edge asks at each poll
@@ -321,6 +418,14 @@ pub(super) struct Frame<'a> {
     /// `keeps_vector_storage` does not vouch for, as well as at leaders and on a store to
     /// the slot.
     pub slot_vec_cache: &'a std::cell::RefCell<Vec<Option<VectorStorage>>>,
+    /// The three words a slot holds, when this run already has them in hand: it stored them
+    /// (a `let` binding a vector or a pair), or read them at the top of a fused element read
+    /// (`prime_slot_words`). A read of the slot then loads nothing, where `(nth bi 0)` after
+    /// `(let (bi (nth b i)) …)` loaded back the three words just stored and checked their tag
+    /// again. A handle's words name where its object is, which a collection changes and
+    /// rewrites in the frame, so this is cleared wherever `slot_vec_cache` is, and after such
+    /// an instruction as well as before it (its own reads would otherwise outlive its call).
+    pub slot_words_cache: &'a std::cell::RefCell<Vec<Option<[cranelift_codegen::ir::Value; 3]>>>,
 }
 
 /// A slot or operand read as a number on the float path: `value` is the `f64` it reads as
@@ -779,23 +884,25 @@ pub(super) fn read_words(
                 "[jit-slot] read_words Op::Slot({k}) >= nslots {} — slot count undercounted",
                 f.nslots
             );
-            let roots_base = b.use_var(f.rb_var);
-            let i = b.ins().iadd_imm_s(f.base, k as i64);
-            let o = b.ins().imul_imm_s(i, STRIDE);
-            let addr = b.ins().iadd(roots_base, o);
-            let w0 = b.ins().load(types::I64, MemFlagsData::trusted(), addr, 0);
-            let w1 = b.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                addr,
-                PAYLOAD_OFFSET as i32,
-            );
-            let w2 = b.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                addr,
-                PAYLOAD_OFFSET as i32 + 8,
-            );
+            // A register-carried param is its kind's tag and the register: the entry checked
+            // the tag and every back edge keeps the two in step, so `(= j i)` and the index
+            // of `(nth b i)` compare and check constants, where each loaded three words.
+            if let Some((variable, is_float)) = f.carry_vars.get(k).copied().flatten() {
+                let carried = b.use_var(variable);
+                let (tag_byte, payload) = if is_float {
+                    let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), carried);
+                    (TAG_FLOAT, bits)
+                } else {
+                    (TAG_INT, carried)
+                };
+                let tag = b.ins().iconst(types::I64, tag_byte as i64);
+                let zero = b.ins().iconst(types::I64, 0);
+                return [tag, payload, zero];
+            }
+            if let Some(words) = f.slot_words_cache.borrow().get(k).copied().flatten() {
+                return words;
+            }
+            let [w0, w1, w2] = load_slot_words(b, k, f);
             // NOTE: an in-IR validation call here (dbg_check_slot_ref) PERTURBS codegen —
             // it forces register spills around the call that mask the very register-liveness
             // bug we're hunting (#2). Validation lives on the Rust side, at the callee's
@@ -1425,6 +1532,14 @@ pub(super) fn set_slot_flags(b: &FunctionBuilder, dst: i64, op: Op, f: Frame) {
     if let Some(s) = f.slot_vec_cache.borrow_mut().get_mut(dst as usize) {
         *s = storage;
     }
+    let words = match op {
+        Op::Slot(k) => f.slot_words_cache.borrow().get(k).copied().flatten(),
+        Op::Handle(w0, w1, w2) => Some([w0, w1, w2]),
+        _ => None,
+    };
+    if let Some(entry) = f.slot_words_cache.borrow_mut().get_mut(dst as usize) {
+        *entry = words;
+    }
     set_slot_float(dst, is_float, f);
     set_slot_bool(dst, is_bool, f);
     if let Some(s) = f.slot_f64_cache.borrow_mut().get_mut(dst as usize) {
@@ -1593,6 +1708,9 @@ pub(super) fn vector_ref(
     b.append_block_param(vr_done, types::I64);
     b.append_block_param(vr_done, types::I64);
     let ffi_blk = b.create_block();
+    // The fallback rejoins the read; cold, so its call is made through a twin that
+    // preserves the registers (`finish::quiet_cold_callbacks`).
+    b.set_cold_block(ffi_blk);
     // tag byte must be Vector.
     let tagb = b.ins().band_imm_s(vec[0], 0xff);
     let is_vec = b.ins().icmp_imm_s(IntCC::Equal, tagb, TAG_VECTOR as i64);
@@ -1626,7 +1744,7 @@ pub(super) fn vector_ref(
         }
     }
     b.switch_to_block(c2);
-    // age bit 61 selects the slab base (fetched per read, like the const-index
+    // age bit 61 selects the slab base (read per read, like the const-index
     // inline — safe across any prior safepoint).
     let age = b.ins().ushr_imm_s(vec[1], 61);
     let is_old = b.ins().icmp_imm_s(IntCC::NotEqual, age, 0);
@@ -1636,12 +1754,10 @@ pub(super) fn vector_ref(
     b.append_block_param(based, fu.ptr_ty);
     b.ins().brif(is_old, ob2, &[], nb2, &[]);
     b.switch_to_block(nb2);
-    let cn2 = b.ins().call(fu.vnbase, &[fu.heap]);
-    let bn2 = b.inst_results(cn2)[0];
+    let bn2 = nursery_vector_base(b, fu);
     b.ins().jump(based, &[BlockArg::Value(bn2)]);
     b.switch_to_block(ob2);
-    let co2 = b.ins().call(fu.vobase, &[fu.heap]);
-    let bo2 = b.inst_results(co2)[0];
+    let bo2 = old_vector_base(b, fu);
     b.ins().jump(based, &[BlockArg::Value(bo2)]);
     b.switch_to_block(based);
     let sbase = b.block_params(based)[0];
@@ -2280,6 +2396,9 @@ pub(super) fn inline_vec_ref(
     let is_local = b.ins().icmp_imm_s(IntCC::Equal, high2, 0);
     let c2 = b.create_block();
     let ffi_blk = b.create_block();
+    // The fallback rejoins the read; cold, so its call is made through a twin that
+    // preserves the registers (`finish::quiet_cold_callbacks`).
+    b.set_cold_block(ffi_blk);
     // A RUNTIME vector's slot is computed inline too (`shared_vec_slot`); both slot
     // pointers converge on the one storage decode.
     let decode = b.create_block();
@@ -2306,12 +2425,10 @@ pub(super) fn inline_vec_ref(
     b.append_block_param(merge, ptr_ty);
     b.ins().brif(is_old, ob, &[], nb, &[]);
     b.switch_to_block(nb);
-    let cn = b.ins().call(funcs.vnbase, &[heap]);
-    let bn = b.inst_results(cn)[0];
+    let bn = nursery_vector_base(b, funcs);
     b.ins().jump(merge, &[BlockArg::Value(bn)]);
     b.switch_to_block(ob);
-    let co = b.ins().call(funcs.vobase, &[heap]);
-    let bo = b.inst_results(co)[0];
+    let bo = old_vector_base(b, funcs);
     b.ins().jump(merge, &[BlockArg::Value(bo)]);
     b.switch_to_block(merge);
     let base = b.block_params(merge)[0];
@@ -2476,10 +2593,9 @@ pub(super) fn inline_vec_ref(
 }
 
 /// Decode a vector's element storage once, for a run of reads (`Frame::slot_vec_cache`):
-/// the tag must be `Vector` (else deopt, as [`inline_vec_ref`] does), and
-/// `brood_rt_vector_base` answers the address of element 0 and the length for a vector in
-/// any region. One callback per vector instead of a tag, region, storage-kind check and a
-/// slab-base callback per element.
+/// the tag must be `Vector` (else deopt, as [`inline_vec_ref`] does), and the address of
+/// element 0 and the length are read out of the vector's slab slot. Once per vector instead
+/// of a tag, region and storage-kind check per element.
 ///
 /// The address is valid only until something allocates or calls — the caller keeps it no
 /// longer than `prepass::keeps_vector_storage` allows.
@@ -2501,6 +2617,86 @@ pub(super) fn vector_storage(
         &[BlockArg::Value(deopt_reason)],
     );
     b.switch_to_block(decode);
+    // A LOCAL or RUNTIME vector is decoded here, with loads: its slab slot, then the
+    // elements in the slot (`Inline`) or behind the slot's pointer (the other three kinds,
+    // which keep it at one offset). A PRELUDE vector, or a RUNTIME one whose bucket is not
+    // placed yet, asks `brood_rt_vector_base`, as every vector did before: a call that
+    // clobbered every register the run was using, twice a pass in `nbody`'s `newvel`.
+    let asks = b.create_block();
+    b.set_cold_block(asks);
+    let slotted = b.create_block();
+    b.append_block_param(slotted, funcs.ptr_ty);
+    let decoded = b.create_block();
+    b.append_block_param(decoded, funcs.ptr_ty);
+    b.append_block_param(decoded, types::I64);
+    let region = b.ins().ushr_imm_s(vec[1], 62);
+    let is_local = b.ins().icmp_imm_s(IntCC::Equal, region, 0);
+    let local = b.create_block();
+    let shared = b.create_block();
+    b.ins().brif(is_local, local, &[], shared, &[]);
+    b.switch_to_block(shared);
+    match shared_vec_slot(b, vec[1], funcs, asks) {
+        Some(slot) => b.ins().jump(slotted, &[BlockArg::Value(slot)]),
+        None => b.ins().jump(asks, &[]),
+    };
+    b.switch_to_block(local);
+    let age = b.ins().ushr_imm_s(vec[1], 61);
+    let young = b.create_block();
+    let old = b.create_block();
+    let based = b.create_block();
+    b.append_block_param(based, funcs.ptr_ty);
+    b.ins().brif(age, old, &[], young, &[]);
+    b.switch_to_block(young);
+    let young_base = nursery_vector_base(b, funcs);
+    b.ins().jump(based, &[BlockArg::Value(young_base)]);
+    b.switch_to_block(old);
+    let old_base = old_vector_base(b, funcs);
+    b.ins().jump(based, &[BlockArg::Value(old_base)]);
+    b.switch_to_block(based);
+    let slab_base = b.block_params(based)[0];
+    let slab_index = b.ins().band_imm_s(vec[1], 0xFFFF_FFFFi64);
+    let slot_offset = b.ins().imul_imm_s(slab_index, VS::JIT_STRIDE);
+    let local_slot = b.ins().iadd(slab_base, slot_offset);
+    b.ins().jump(slotted, &[BlockArg::Value(local_slot)]);
+    b.switch_to_block(slotted);
+    let slot = b.block_params(slotted)[0];
+    let kind = b
+        .ins()
+        .load(types::I8, MemFlagsData::trusted(), slot, VS::JIT_TAG_OFF);
+    let in_slot = b.create_block();
+    let behind_pointer = b.create_block();
+    b.ins().brif(kind, behind_pointer, &[], in_slot, &[]);
+    b.switch_to_block(in_slot);
+    let short_length = b
+        .ins()
+        .load(types::I8, MemFlagsData::trusted(), slot, VS::JIT_LEN_OFF);
+    let slot_length = b.ins().uextend(types::I64, short_length);
+    let slot_elements = b.ins().iadd_imm_s(slot, VS::JIT_ITEMS_OFF as i64);
+    b.ins().jump(
+        decoded,
+        &[BlockArg::Value(slot_elements), BlockArg::Value(slot_length)],
+    );
+    b.switch_to_block(behind_pointer);
+    let pointed_elements = b.ins().load(
+        funcs.ptr_ty,
+        MemFlagsData::trusted(),
+        slot,
+        VS::JIT_SPILL_PTR_OFF,
+    );
+    let pointed_length = b.ins().load(
+        types::I64,
+        MemFlagsData::trusted(),
+        slot,
+        VS::JIT_SPILL_LEN_OFF,
+    );
+    b.ins().jump(
+        decoded,
+        &[
+            BlockArg::Value(pointed_elements),
+            BlockArg::Value(pointed_length),
+        ],
+    );
+    b.switch_to_block(asks);
     let length_slot = b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
         cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
         8,
@@ -2511,8 +2707,18 @@ pub(super) fn vector_storage(
         funcs.vbase,
         &[funcs.heap, vec[0], vec[1], vec[2], length_address],
     );
-    let elements = b.inst_results(call)[0];
-    let length = b.ins().stack_load(types::I64, types::I64, length_slot, 0);
+    let asked_elements = b.inst_results(call)[0];
+    let asked_length = b.ins().stack_load(types::I64, types::I64, length_slot, 0);
+    b.ins().jump(
+        decoded,
+        &[
+            BlockArg::Value(asked_elements),
+            BlockArg::Value(asked_length),
+        ],
+    );
+    b.switch_to_block(decoded);
+    let elements = b.block_params(decoded)[0];
+    let length = b.block_params(decoded)[1];
     VectorStorage { elements, length }
 }
 

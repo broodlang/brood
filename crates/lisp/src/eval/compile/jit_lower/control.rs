@@ -235,6 +235,9 @@ pub(super) fn resolve_edges(
         if let Some(x) = frame.slot_vec_cache.borrow_mut().get_mut(s) {
             *x = None;
         }
+        if let Some(x) = frame.slot_words_cache.borrow_mut().get_mut(s) {
+            *x = None;
+        }
     }
     Some(unified)
 }

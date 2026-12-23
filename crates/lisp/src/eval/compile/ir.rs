@@ -737,6 +737,12 @@ pub struct CompiledArm {
     /// soundness argument the `has_float_slot` optimism already rests on. Set once,
     /// by whichever process wins the tiering CAS.
     pub float_globals: std::sync::OnceLock<Box<[Symbol]>>,
+    /// The free globals this arm reads that held a `Value::Int` at the same observation.
+    /// A hoisted one is tag-checked once at the arm's entry and read unboxed from then on,
+    /// where each use in a loop checked its tag again (`loop`'s bound `n`, every pass). As
+    /// with `float_globals`, a stale observation costs a deopt at that guard, never a wrong
+    /// answer.
+    pub int_globals: std::sync::OnceLock<Box<[Symbol]>>,
     /// Does the global named by `dbg_name` still resolve to **this very arm**? Observed at
     /// each tiering election (where a `Heap` is in hand) and read by the unboxed register
     /// worker, which lowers a *non-tail* `(f …)` whose head is `dbg_name` to a direct call
@@ -980,6 +986,7 @@ impl Default for CompiledArm {
             jit_count_calls: AtomicBool::new(false),
             jit_count_deopts: AtomicU32::new(0),
             float_globals: OnceLock::new(),
+            int_globals: OnceLock::new(),
             self_global_ok: AtomicBool::new(false),
             // Sentinel: no binding validated yet.
             self_bound_stamp: AtomicU64::new(u64::MAX),

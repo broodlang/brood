@@ -83,12 +83,10 @@ pub(super) fn emit_prim1(
                 // pair slab and move its base: re-fetch the hoisted bases here so the
                 // arm's later inline reads go through the new pointers.
                 if let (PrimOp1::Rest, Some((nursery_var, old_var))) = (op, pair_bases) {
-                    let cn = b.ins().call(funcs.pnbase, &[funcs.heap]);
-                    let nb = b.inst_results(cn)[0];
-                    b.def_var(nursery_var, nb);
-                    let co = b.ins().call(funcs.pobase, &[funcs.heap]);
-                    let ob = b.inst_results(co)[0];
-                    b.def_var(old_var, ob);
+                    let (nursery_base, old_base) =
+                        super::emit::pair_slab_bases(b, funcs.heap, funcs.ptr_ty);
+                    b.def_var(nursery_var, nursery_base);
+                    b.def_var(old_var, old_base);
                 }
                 let ok = b.create_block();
                 let not_ok = b.create_block();

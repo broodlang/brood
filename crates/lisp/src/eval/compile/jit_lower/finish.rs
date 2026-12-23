@@ -59,6 +59,54 @@ pub(super) fn emit_exit_blocks(
     b.ins().return_(&[tail]);
 }
 
+/// Give every conditional branch into `deopt` a cold block of its own that carries the
+/// reason there, so nothing a guard needs only when it fails is computed where it passes.
+///
+/// A guard is written `brif failed, deopt(reason), next`, and the reason is a value of the
+/// guard's own block: a constant, or a tag shifted over one. An argument on a conditional
+/// edge is computed before the branch, so each guard on a loop's path paid for its reason on
+/// every pass (`loop`'s six-instruction body carried five such instructions). With the edge
+/// retargeted at a block that holds only `jump deopt(reason)`, the reason's one use is in
+/// that block and the mid-end computes it there.
+pub(super) fn move_deopt_reasons_off_the_passing_path(
+    function: &mut cranelift_codegen::ir::Function,
+    deopt: Block,
+) {
+    let mut guard_edges = Vec::new();
+    for block in function.layout.blocks() {
+        let Some(branch) = function.layout.last_inst(block) else {
+            continue;
+        };
+        let destinations = function.dfg.insts[branch]
+            .branch_destination(&function.dfg.jump_tables, &function.dfg.exception_tables);
+        // A lone `jump deopt(reason)` already ends a block of its own.
+        if destinations.len() < 2 {
+            continue;
+        }
+        for (position, destination) in destinations.iter().enumerate() {
+            if destination.block(&function.dfg.value_lists) == deopt {
+                guard_edges.push((branch, position));
+            }
+        }
+    }
+    for (branch, position) in guard_edges {
+        let failed = function.dfg.make_block();
+        function.layout.append_block(failed);
+        function.layout.set_cold(failed);
+        let data_flow = &mut function.dfg;
+        let destination = &mut data_flow.insts[branch]
+            .branch_destination_mut(&mut data_flow.jump_tables, &mut data_flow.exception_tables)
+            [position];
+        let reason: Vec<cranelift_codegen::ir::BlockArg> =
+            destination.args(&data_flow.value_lists).collect();
+        destination.clear(&mut data_flow.value_lists);
+        destination.set_block(failed, &mut data_flow.value_lists);
+        use cranelift_codegen::cursor::Cursor;
+        let mut cursor = cranelift_codegen::cursor::FuncCursor::new(function).at_bottom(failed);
+        cursor.ins().jump(deopt, &reason);
+    }
+}
+
 /// `BROOD_JIT_DUMP_IR=1`: each fully-lowered arm's bytecode fingerprint (opcode names —
 /// `Inst` has no `Debug`) and call sites, then its Cranelift CLIF, to stderr — the tool for
 /// reading a JIT miscompile against the intended semantics.
@@ -195,4 +243,71 @@ fn code_dump_request(
     context
         .compiled_code()
         .map(|compiled| (name, compiled.code_buffer().len()))
+}
+
+/// Call the fallbacks in cold blocks through their register-preserving twins
+/// (`jit::rt::quiet_callback!`), reading each answer back from `Heap::jit_quiet_result`.
+///
+/// A fallback is a block a guard branches to and that rejoins the hot path: `(nth v i)`
+/// for a vector the inline read does not cover, `rest` of something that is not a pair. An
+/// ordinary call there clobbers every caller-saved register, floats included, and the
+/// register allocator kept what the hot path has live across the branch on the stack for
+/// the whole path (`nbody`'s `newvel` spilled and reloaded 86 times a pass). Only calls
+/// in blocks the lowering marked cold change, and only to callbacks that have a twin.
+pub(super) fn quiet_cold_callbacks(
+    function: &mut cranelift_codegen::ir::Function,
+    module: &mut JITModule,
+    twins: &[(FuncId, FuncId)],
+) {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use cranelift_codegen::ir::{ExternalName, InstructionData, MemFlagsData};
+    if twins.is_empty() {
+        return;
+    }
+    let mut calls = Vec::new();
+    for block in function.layout.blocks() {
+        if !function.layout.is_cold(block) {
+            continue;
+        }
+        for instruction in function.layout.block_insts(block) {
+            let InstructionData::Call { func_ref, .. } = function.dfg.insts[instruction] else {
+                continue;
+            };
+            let ExternalName::User(name) = function.dfg.ext_funcs[func_ref].name else {
+                continue;
+            };
+            let callee = function.params.user_named_funcs()[name].index;
+            if let Some(&(_, twin)) = twins
+                .iter()
+                .find(|(callback, _)| callback.as_u32() == callee)
+            {
+                calls.push((instruction, twin));
+            }
+        }
+    }
+    let answer_offset = std::mem::offset_of!(crate::core::heap::Heap, jit_quiet_result) as i32;
+    for (instruction, twin) in calls {
+        let twin_reference = module.declare_func_in_func(twin, function);
+        let arguments = function.dfg.inst_args(instruction).to_vec();
+        let answers = function.dfg.inst_results(instruction).to_vec();
+        function.dfg.detach_inst_results(instruction);
+        // The twin's call and the read of its answer go in ahead of the call they replace.
+        let mut cursor = FuncCursor::new(function).at_inst(instruction);
+        cursor.ins().call(twin_reference, &arguments);
+        if let [answer] = answers[..] {
+            // Every callback with a twin takes the heap first.
+            let heap = arguments[0];
+            let answer_type = cursor.func.dfg.value_type(answer);
+            let word = cursor
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), heap, answer_offset);
+            let typed = if answer_type == types::I64 {
+                word
+            } else {
+                cursor.ins().ireduce(answer_type, word)
+            };
+            cursor.func.dfg.change_to_alias(answer, typed);
+        }
+        cursor.remove_inst();
+    }
 }

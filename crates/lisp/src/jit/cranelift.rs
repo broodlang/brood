@@ -170,13 +170,16 @@ fn callback_table() -> Vec<(&'static str, *const u8)> {
         brood_rt_i64_overflow_ptr,
         brood_rt_global_epoch_ptr,
         brood_rt_i64_throw,
-        brood_rt_pair_nursery_base,
         brood_rt_stack_recheck,
-        brood_rt_pair_old_base,
-        brood_rt_vec_nursery_base,
-        brood_rt_vec_old_base,
         brood_rt_const_load,
     ];
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    table.push(("brood_rt_tick_n_quiet", brood_rt_tick_n_quiet as *const u8));
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    table.extend(callbacks![
+        brood_rt_vector_ref_quiet,
+        brood_rt_vector_base_quiet
+    ]);
     #[cfg(debug_assertions)]
     table.extend(callbacks![
         brood_rt_dbg_set_staging,

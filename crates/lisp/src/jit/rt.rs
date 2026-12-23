@@ -115,6 +115,199 @@ pub unsafe extern "C" fn brood_rt_tick_n(
     }
 }
 
+/// A callback's register-preserving twin: `$quiet` calls `$callback` with the arguments it
+/// was given and changes no register, so native code calls it as Cranelift's `preserve_all`.
+/// That convention returns nothing, so the answer goes to `Heap::jit_quiet_result`, through
+/// the heap every such callback takes first.
+///
+/// For a fallback a hot path rarely takes. An ordinary call there clobbers the caller-saved
+/// registers, and the register allocator answers by keeping what the hot path has live on
+/// the stack for all of it; behind a twin the fallback costs the hot path nothing and pays
+/// about sixty moves when it runs.
+///
+/// Saved: the nine caller-saved general registers and `xmm0`-`xmm15`, the registers
+/// Cranelift allocates (the System V callee keeps the rest). Six words of stack arguments
+/// are copied whether or not the callback takes that many: one that takes fewer ignores
+/// the rest, which are words of the caller's own frame.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+macro_rules! quiet_callback {
+    ($quiet:ident, $callback:ident) => {
+        /// The register-preserving twin of the callback it names (`quiet_callback!`).
+        ///
+        /// # Safety
+        /// As that callback, whose first argument is the live heap.
+        #[unsafe(no_mangle)]
+        #[unsafe(naked)]
+        pub unsafe extern "C" fn $quiet() {
+            core::arch::naked_asm!(
+                "push rbp",
+                "mov rbp, rsp",
+                "push rax",
+                "push rcx",
+                "push rdx",
+                "push rsi",
+                "push rdi",
+                "push r8",
+                "push r9",
+                "push r10",
+                "push r11",
+                // Nine pushes after the frame pointer leave the stack 8 off a 16-byte
+                // boundary; the six argument words below keep it on one.
+                "sub rsp, 264",
+                "movups [rsp + 0], xmm0",
+                "movups [rsp + 16], xmm1",
+                "movups [rsp + 32], xmm2",
+                "movups [rsp + 48], xmm3",
+                "movups [rsp + 64], xmm4",
+                "movups [rsp + 80], xmm5",
+                "movups [rsp + 96], xmm6",
+                "movups [rsp + 112], xmm7",
+                "movups [rsp + 128], xmm8",
+                "movups [rsp + 144], xmm9",
+                "movups [rsp + 160], xmm10",
+                "movups [rsp + 176], xmm11",
+                "movups [rsp + 192], xmm12",
+                "movups [rsp + 208], xmm13",
+                "movups [rsp + 224], xmm14",
+                "movups [rsp + 240], xmm15",
+                "push qword ptr [rbp + 56]",
+                "push qword ptr [rbp + 48]",
+                "push qword ptr [rbp + 40]",
+                "push qword ptr [rbp + 32]",
+                "push qword ptr [rbp + 24]",
+                "push qword ptr [rbp + 16]",
+                "call {callback}",
+                "add rsp, 48",
+                // The heap arrived in rdi, the fifth register pushed.
+                "mov rcx, [rbp - 40]",
+                "mov [rcx + {result}], rax",
+                "movups xmm0, [rsp + 0]",
+                "movups xmm1, [rsp + 16]",
+                "movups xmm2, [rsp + 32]",
+                "movups xmm3, [rsp + 48]",
+                "movups xmm4, [rsp + 64]",
+                "movups xmm5, [rsp + 80]",
+                "movups xmm6, [rsp + 96]",
+                "movups xmm7, [rsp + 112]",
+                "movups xmm8, [rsp + 128]",
+                "movups xmm9, [rsp + 144]",
+                "movups xmm10, [rsp + 160]",
+                "movups xmm11, [rsp + 176]",
+                "movups xmm12, [rsp + 192]",
+                "movups xmm13, [rsp + 208]",
+                "movups xmm14, [rsp + 224]",
+                "movups xmm15, [rsp + 240]",
+                "add rsp, 264",
+                "pop r11",
+                "pop r10",
+                "pop r9",
+                "pop r8",
+                "pop rdi",
+                "pop rsi",
+                "pop rdx",
+                "pop rcx",
+                "pop rax",
+                "pop rbp",
+                "ret",
+                callback = sym $callback,
+                result = const core::mem::offset_of!(Heap, jit_quiet_result),
+            )
+        }
+    };
+}
+
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+quiet_callback!(brood_rt_vector_ref_quiet, brood_rt_vector_ref);
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+quiet_callback!(brood_rt_vector_base_quiet, brood_rt_vector_base);
+
+/// [`brood_rt_tick_n`] for a loop's back edge, called as Cranelift's `preserve_all`: it
+/// changes no register, and writes the outcome through `outcome` in place of returning it
+/// (that convention has no return value). A call that clobbers the caller-saved registers
+/// makes the register allocator keep every value a loop carries on the stack, though one
+/// pass in 128 reaches the poll; behind this, the loop keeps them in registers.
+///
+/// Saved here: the nine caller-saved general registers and `xmm0`-`xmm15`, the registers
+/// Cranelift allocates. The System V callee keeps the rest.
+///
+/// # Safety
+/// As [`brood_rt_tick_n`]; `outcome` is writable for eight bytes (the outcome, widened).
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn brood_rt_tick_n_quiet(
+    heap: *mut Heap,
+    n: i64,
+    ctx: *const crate::jit::JitCallCtx,
+    outcome: *mut u64,
+) {
+    core::arch::naked_asm!(
+        "push rbp",
+        "mov rbp, rsp",
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        // Nine pushes after the frame pointer leave the stack 8 off a 16-byte boundary.
+        "sub rsp, 264",
+        "movups [rsp], xmm0",
+        "movups [rsp + 16], xmm1",
+        "movups [rsp + 32], xmm2",
+        "movups [rsp + 48], xmm3",
+        "movups [rsp + 64], xmm4",
+        "movups [rsp + 80], xmm5",
+        "movups [rsp + 96], xmm6",
+        "movups [rsp + 112], xmm7",
+        "movups [rsp + 128], xmm8",
+        "movups [rsp + 144], xmm9",
+        "movups [rsp + 160], xmm10",
+        "movups [rsp + 176], xmm11",
+        "movups [rsp + 192], xmm12",
+        "movups [rsp + 208], xmm13",
+        "movups [rsp + 224], xmm14",
+        "movups [rsp + 240], xmm15",
+        "call {tick}",
+        // `outcome` arrived in rcx, the second register pushed.
+        "mov rcx, [rbp - 16]",
+        "movzx eax, al",
+        "mov [rcx], rax",
+        "movups xmm0, [rsp]",
+        "movups xmm1, [rsp + 16]",
+        "movups xmm2, [rsp + 32]",
+        "movups xmm3, [rsp + 48]",
+        "movups xmm4, [rsp + 64]",
+        "movups xmm5, [rsp + 80]",
+        "movups xmm6, [rsp + 96]",
+        "movups xmm7, [rsp + 112]",
+        "movups xmm8, [rsp + 128]",
+        "movups xmm9, [rsp + 144]",
+        "movups xmm10, [rsp + 160]",
+        "movups xmm11, [rsp + 176]",
+        "movups xmm12, [rsp + 192]",
+        "movups xmm13, [rsp + 208]",
+        "movups xmm14, [rsp + 224]",
+        "movups xmm15, [rsp + 240]",
+        "add rsp, 264",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "pop rbp",
+        "ret",
+        tick = sym brood_rt_tick_n,
+    )
+}
+
 /// Whether a self-tail loop running `code`, the first native body of `arm`, should leave so
 /// its next body is swapped in: 1 when the arm holds a body ready to run that is not `code` —
 /// its upgrade landed and waits in `inline_code`, or an entry elsewhere already swapped one into
@@ -541,53 +734,6 @@ pub unsafe extern "C" fn brood_rt_stack_recheck(heap: *mut Heap) -> i8 {
     // SAFETY: `heap` is the live process heap (contract: heap), borrowed for this call only.
     let heap = unsafe { &mut *heap };
     crate::eval::compile::recheck_stack_limit(heap) as i8
-}
-
-/// Byte pointer to the LOCAL nursery pair slab (`Vec<(Value, Value)>`). Called once at JIT
-/// function entry so inline `first`/`rest` can compute `base + idx * 48 + {0,24}` directly
-/// instead of calling `brood_rt_car`/`cdr` per element. Valid only while no `cons` can grow
-/// the slab (arms that allocate must not use the stashed pointer — see `jit_lower_arm`).
-///
-/// # Safety
-/// `heap` must be the live context pointer.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn brood_rt_pair_nursery_base(heap: *mut Heap) -> *const u8 {
-    // SAFETY: `heap` is the live process heap (contract: heap); the read only takes an address.
-    unsafe { (*heap).local_pair_nursery_base() }
-}
-
-/// Byte pointer to the LOCAL old-generation pair slab. Companion to
-/// [`brood_rt_pair_nursery_base`] — for pairs promoted out of the nursery.
-///
-/// # Safety
-/// `heap` must be the live context pointer.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn brood_rt_pair_old_base(heap: *mut Heap) -> *const u8 {
-    // SAFETY: `heap` is the live process heap (contract: heap); the read only takes an address.
-    unsafe { (*heap).local_pair_old_base() }
-}
-
-/// Byte pointer to the LOCAL nursery **vector** slab, so a JIT arm can inline a
-/// small-vector element read instead of calling [`brood_rt_vector_ref`]. The
-/// vector analog of [`brood_rt_pair_nursery_base`].
-///
-/// # Safety
-/// `heap` must be the live context pointer.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn brood_rt_vec_nursery_base(heap: *mut Heap) -> *const u8 {
-    // SAFETY: `heap` is the live process heap (contract: heap); the read only takes an address.
-    unsafe { (*heap).local_vec_nursery_base() }
-}
-
-/// Byte pointer to the LOCAL old-generation vector slab. Companion to
-/// [`brood_rt_vec_nursery_base`].
-///
-/// # Safety
-/// `heap` must be the live context pointer.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn brood_rt_vec_old_base(heap: *mut Heap) -> *const u8 {
-    // SAFETY: `heap` is the live process heap (contract: heap); the read only takes an address.
-    unsafe { (*heap).local_vec_old_base() }
 }
 
 /// `rest` counterpart of [`brood_rt_car`] — writes the pair's cdr to `*out`.
@@ -2192,5 +2338,189 @@ pub unsafe extern "C" fn brood_rt_xcall_cold(
             (*heap).jit_error_site = site;
         }
         r
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64", not(windows)))]
+mod quiet_twin_tests {
+    use super::Heap;
+
+    /// A callback that leaves nothing where it found it: every register its caller may
+    /// not rely on is overwritten before it answers a sum only its eight arguments, the
+    /// last two from the stack, add up to.
+    extern "C" fn clobbering_probe(
+        _heap: *mut Heap,
+        second: i64,
+        third: i64,
+        fourth: i64,
+        fifth: i64,
+        sixth: i64,
+        seventh: i64,
+        eighth: i64,
+    ) -> i64 {
+        let answer =
+            second + 2 * third + 3 * fourth + 4 * fifth + 5 * sixth + 6 * seventh + 7 * eighth;
+        // SAFETY: only registers are written, each named as clobbered.
+        unsafe {
+            core::arch::asm!(
+                "mov rcx, -1",
+                "mov rdx, -1",
+                "mov rsi, -1",
+                "mov rdi, -1",
+                "mov r8, -1",
+                "mov r9, -1",
+                "mov r10, -1",
+                "mov r11, -1",
+                "pcmpeqd xmm0, xmm0",
+                "pcmpeqd xmm1, xmm1",
+                "pcmpeqd xmm2, xmm2",
+                "pcmpeqd xmm3, xmm3",
+                "pcmpeqd xmm4, xmm4",
+                "pcmpeqd xmm5, xmm5",
+                "pcmpeqd xmm6, xmm6",
+                "pcmpeqd xmm7, xmm7",
+                "pcmpeqd xmm8, xmm8",
+                "pcmpeqd xmm9, xmm9",
+                "pcmpeqd xmm10, xmm10",
+                "pcmpeqd xmm11, xmm11",
+                "pcmpeqd xmm12, xmm12",
+                "pcmpeqd xmm13, xmm13",
+                "pcmpeqd xmm14, xmm14",
+                "pcmpeqd xmm15, xmm15",
+                out("rcx") _,
+                out("rdx") _,
+                out("rsi") _,
+                out("rdi") _,
+                out("r8") _,
+                out("r9") _,
+                out("r10") _,
+                out("r11") _,
+                out("xmm0") _,
+                out("xmm1") _,
+                out("xmm2") _,
+                out("xmm3") _,
+                out("xmm4") _,
+                out("xmm5") _,
+                out("xmm6") _,
+                out("xmm7") _,
+                out("xmm8") _,
+                out("xmm9") _,
+                out("xmm10") _,
+                out("xmm11") _,
+                out("xmm12") _,
+                out("xmm13") _,
+                out("xmm14") _,
+                out("xmm15") _,
+                options(nomem, nostack),
+            );
+        }
+        answer
+    }
+
+    quiet_callback!(clobbering_probe_quiet, clobbering_probe);
+
+    /// The twin gives back every register native code may hold a value in, passes all
+    /// eight arguments on, and leaves the callback's answer in the heap. Red with any one
+    /// `pop` or `movups` of the twin's restore removed, and with fewer stack words copied.
+    #[test]
+    fn a_twin_changes_no_register_and_leaves_the_answer_in_the_heap() {
+        // Stands in for a heap: the twin writes one field of it and the probe reads none.
+        let mut heap_words = vec![0u64; std::mem::size_of::<Heap>() / 8 + 1];
+        let heap = heap_words.as_mut_ptr() as u64;
+        let mut accumulator = 0xA1u64;
+        let mut heap_argument = heap;
+        let mut second = 11u64;
+        let mut third = 22u64;
+        let mut fourth = 33u64;
+        let mut fifth = 44u64;
+        let mut sixth = 55u64;
+        let mut scratch_low = 0xB1u64;
+        let mut scratch_high = 0xB2u64;
+        let mut float_0 = 0.5f64;
+        let mut float_1 = 1.5f64;
+        let mut float_2 = 2.5f64;
+        let mut float_3 = 3.5f64;
+        let mut float_4 = 4.5f64;
+        let mut float_5 = 5.5f64;
+        let mut float_6 = 6.5f64;
+        let mut float_7 = 7.5f64;
+        let mut float_8 = 8.5f64;
+        let mut float_9 = 9.5f64;
+        let mut float_10 = 10.5f64;
+        let mut float_11 = 11.5f64;
+        let mut float_12 = 12.5f64;
+        let mut float_13 = 13.5f64;
+        let mut float_14 = 14.5f64;
+        let mut float_15 = 15.5f64;
+        // SAFETY: the twin is called as native code calls it, with six register arguments
+        // and two on a stack realigned for the call (and moved clear of the red zone);
+        // r12 holds the stack pointer across it and is named as clobbered.
+        unsafe {
+            core::arch::asm!(
+                "mov r12, rsp",
+                "sub rsp, 128",
+                "and rsp, -16",
+                "push 77",
+                "push 66",
+                "call {twin}",
+                "mov rsp, r12",
+                twin = sym clobbering_probe_quiet,
+                inout("rax") accumulator,
+                inout("rdi") heap_argument,
+                inout("rsi") second,
+                inout("rdx") third,
+                inout("rcx") fourth,
+                inout("r8") fifth,
+                inout("r9") sixth,
+                inout("r10") scratch_low,
+                inout("r11") scratch_high,
+                out("r12") _,
+                inout("xmm0") float_0,
+                inout("xmm1") float_1,
+                inout("xmm2") float_2,
+                inout("xmm3") float_3,
+                inout("xmm4") float_4,
+                inout("xmm5") float_5,
+                inout("xmm6") float_6,
+                inout("xmm7") float_7,
+                inout("xmm8") float_8,
+                inout("xmm9") float_9,
+                inout("xmm10") float_10,
+                inout("xmm11") float_11,
+                inout("xmm12") float_12,
+                inout("xmm13") float_13,
+                inout("xmm14") float_14,
+                inout("xmm15") float_15,
+            );
+        }
+        assert_eq!(accumulator, 0xA1, "rax");
+        assert_eq!(heap_argument, heap, "rdi");
+        assert_eq!(
+            [second, third, fourth, fifth, sixth],
+            [11, 22, 33, 44, 55],
+            "rsi, rdx, rcx, r8, r9"
+        );
+        assert_eq!([scratch_low, scratch_high], [0xB1, 0xB2], "r10, r11");
+        assert_eq!(float_0, 0.5, "xmm0");
+        assert_eq!(float_1, 1.5, "xmm1");
+        assert_eq!(float_2, 2.5, "xmm2");
+        assert_eq!(float_3, 3.5, "xmm3");
+        assert_eq!(float_4, 4.5, "xmm4");
+        assert_eq!(float_5, 5.5, "xmm5");
+        assert_eq!(float_6, 6.5, "xmm6");
+        assert_eq!(float_7, 7.5, "xmm7");
+        assert_eq!(float_8, 8.5, "xmm8");
+        assert_eq!(float_9, 9.5, "xmm9");
+        assert_eq!(float_10, 10.5, "xmm10");
+        assert_eq!(float_11, 11.5, "xmm11");
+        assert_eq!(float_12, 12.5, "xmm12");
+        assert_eq!(float_13, 13.5, "xmm13");
+        assert_eq!(float_14, 14.5, "xmm14");
+        assert_eq!(float_15, 15.5, "xmm15");
+        let answer_word = std::mem::offset_of!(Heap, jit_quiet_result) / 8;
+        assert_eq!(
+            heap_words[answer_word],
+            11 + 2 * 22 + 3 * 33 + 4 * 44 + 5 * 55 + 6 * 66 + 7 * 77
+        );
     }
 }

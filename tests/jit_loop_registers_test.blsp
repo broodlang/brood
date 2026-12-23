@@ -1,0 +1,193 @@
+;;; What a native loop keeps in registers, and what it reads once (ADR-1008).
+;;;
+;;; A self-tail loop's native body used to keep little in registers: the reduction poll
+;;; at its back edge was an ordinary call, so everything the loop carried lived on the
+;;; stack; a global it read was tag-checked on every pass; a vector bound by a `let` was
+;;; loaded back from the frame, three words, by each read of it; and each read of a
+;;; vector's element asked a callback where the vector slab was. The lowering now reads
+;;; these once, or from a register, and each such shortcut rests on a guard. These tests
+;;; pin what a guard must still catch. Each ran red with its guard removed:
+;;;
+;;;   - a global typed at the arm's entry, rebound to the other kind of number
+;;;     (red with the entry tag check removed);
+;;;   - a carried parameter read as its register where the generic path wants a whole
+;;;     value: `=` on two of them, and the index of `nth` (red with the register's
+;;;     payload replaced by 0);
+;;;   - a vector's elements found through its slab slot, for every way a vector is stored
+;;;     (red with the old generation's slab read as the nursery's);
+;;;   - floats carried across reads of rows in the shared region, the first of which takes
+;;;     the read's fallback. That call goes through a twin that must give every register
+;;;     back; the twin itself is pinned register by register in `jit/rt.rs`
+;;;     (`a_twin_changes_no_register_and_leaves_the_answer_in_the_heap`), since which read
+;;;     falls back first is not this file's to arrange.
+;;;
+;;; The suite runs each test on the VM as well (ADR-076), and `make gcstress-all` runs
+;;; this file collecting at every safepoint, which is what holds the `let`-bound vector's
+;;; words to the collector's account of them.
+
+(defmodule jit-loop-registers-test (:use test))
+
+;; ---- a global typed at the arm's entry ---------------------------------------------
+
+;; Each test rebinds a global of its own: tests run at once and share the runtime's globals.
+(def lr-step 2)
+
+(defn- lr-stepped (index total)
+  (if (>= index 100) total (lr-stepped (+ index 1) (+ total lr-step))))
+
+(defn- lr-warm-stepped (rounds last)
+  (if (= rounds 0) last (lr-warm-stepped (- rounds 1) (lr-stepped 0 0))))
+
+(def lr-scale 0.5)
+
+(defn- lr-scaled (index total)
+  (if (>= index 100) total (lr-scaled (+ index 1) (+ total lr-scale))))
+
+(defn- lr-warm-scaled (rounds last)
+  (if (= rounds 0) last (lr-warm-scaled (- rounds 1) (lr-scaled 0 0.0))))
+
+(def lr-bound 100)
+
+(defn- lr-bounded (index total)
+  (if (>= index lr-bound) total (lr-bounded (+ index 1) (+ total 1))))
+
+(defn- lr-warm-bounded (rounds last)
+  (if (= rounds 0) last (lr-warm-bounded (- rounds 1) (lr-bounded 0 0))))
+
+;; ---- carried parameters where a whole value is wanted --------------------------------
+
+(defn- lr-diagonal (row column total)
+  (cond
+    (>= column 50) total
+    (= column row) (lr-diagonal row (+ column 1) (+ total 100))
+    else (lr-diagonal row (+ column 1) (+ total 1))))
+
+(defn- lr-warm-diagonal (rounds last)
+  (if (= rounds 0) last (lr-warm-diagonal (- rounds 1) (lr-diagonal 7 0 0))))
+
+(defn- lr-pick-sum (items index total)
+  (if (>= index 5) total (lr-pick-sum items (+ index 1) (+ total (nth items index)))))
+
+(defn- lr-warm-pick (items rounds last)
+  (if (= rounds 0) last (lr-warm-pick items (- rounds 1) (lr-pick-sum items 0 0))))
+
+;; ---- a vector's elements, however it is stored ---------------------------------------
+
+;; Three fused reads of one `let`-bound vector in a row: the storage is decoded once.
+;; check-allow: one caller's vector is made from a range, whose length the checker does
+;; not follow, so it reads each `nth` as possibly nil.
+(check-allow :type-mismatch
+  (defn- lr-sum3 (items)
+    (let (first-item (nth items 0) second-item (nth items 1) third-item (nth items 2))
+      (+ first-item second-item third-item))))
+
+(defn- lr-sum2 (items)
+  (let (first-item (nth items 0) second-item (nth items 1)) (+ first-item second-item)))
+
+(defn- lr-warm-sum3 (items rounds total)
+  (if (= rounds 0) total (lr-warm-sum3 items (- rounds 1) (+ total (lr-sum3 items)))))
+
+(defn- lr-warm-sum2 (items rounds total)
+  (if (= rounds 0) total (lr-warm-sum2 items (- rounds 1) (+ total (lr-sum2 items)))))
+
+;; Each pass makes a vector, so the one held in `items` outlives collections and is
+;; promoted: its reads go through the old generation's slab.
+(defn- lr-held (items rounds total)
+  (if (= rounds 0)
+    total
+    (lr-held items (- rounds 1) (+ total (lr-sum3 items) (count (vector rounds rounds rounds))))))
+
+(defn- lr-ballast (length items)
+  (if (= length 0) items (lr-ballast (- length 1) (cons length items))))
+
+;; A row picked out of a vector of rows, bound, and read: the `let`-bound vector's words
+;; are the ones the read of `rows` produced.
+(defn- lr-row-sum (rows row)
+  (let (items (nth rows row)) (+ (nth items 0) (nth items 1) (nth items 2))))
+
+(defn- lr-warm-rows (rows rounds total)
+  (if (= rounds 0)
+    total
+    (lr-warm-rows rows (- rounds 1) (+ total (lr-row-sum rows 0) (lr-row-sum rows 1)))))
+
+(def lr-global-items [5 6 7])
+
+(def lr-long-items (into [] (range 1 41)))
+
+;; ---- floats carried across a read that takes its fallback ------------------------------
+
+;; Rows in the shared region: the first native read of one asks the callback (its bucket is
+;; not placed yet), with `total` and the loop's other floats live in registers.
+(def lr-rows [[1.5 2.5 3.5] [4.5 5.5 6.5] [7.5 8.5 9.5]])
+
+(defn- lr-weighted (items index total)
+  (if (>= index 3)
+    total
+    (lr-weighted items (+ index 1) (+ total (* 2.0 (nth items index))))))
+
+(defn- lr-warm-weighted (rounds total)
+  (if (= rounds 0)
+    total
+    (lr-warm-weighted (- rounds 1)
+      (+ total
+        (lr-weighted (nth lr-rows 0) 0 0.25)
+        (lr-weighted (nth lr-rows 1) 0 0.25)
+        (lr-weighted (nth lr-rows 2) 0 0.25)))))
+
+(describe "a global a native loop reads"
+  (test "an int global rebound to a float is read as a float"
+    (assert= 200 (lr-warm-stepped 3000 0))
+    (def lr-step 0.5)
+    (assert= 50.0 (lr-stepped 0 0))
+    (def lr-step 2)
+    (assert= 200 (lr-stepped 0 0)))
+  (test "a float global rebound to an int is read as an int"
+    (assert= 50.0 (lr-warm-scaled 3000 0.0))
+    (def lr-scale 3)
+    (assert= 300.0 (lr-scaled 0 0.0))
+    (def lr-scale 0.5)
+    (assert= 50.0 (lr-scaled 0 0.0)))
+  (test "a global rebound to no number at all raises what the VM raises"
+    (assert= 100 (lr-warm-bounded 3000 0))
+    (def lr-bound :not-a-number)
+    (assert-error (lr-bounded 0 0))
+    (def lr-bound 100)
+    (assert= 100 (lr-bounded 0 0))))
+
+(describe "a carried parameter where a whole value is wanted"
+  (test "= on two carried ints"
+    (assert= 149 (lr-warm-diagonal 3000 0))
+    ;; a row no column reaches
+    (assert= 50 (lr-diagonal 99 0 0)))
+  (test "a carried int as the index of nth"
+    (assert= 150 (lr-warm-pick [10 20 30 40 50] 3000 0))
+    (assert= 15 (lr-pick-sum [1 2 3 4 5] 0 0))))
+
+(describe "a vector's elements, read through its slab slot"
+  (test "two items, held in the slot"
+    (assert= 9000 (lr-warm-sum2 [1 2] 3000 0)))
+  (test "three items, in the nursery's arena"
+    (assert= 18000 (lr-warm-sum3 (vector 1 2 3) 3000 0)))
+  (test "forty items, in a buffer of their own"
+    (assert= 18000 (lr-warm-sum3 lr-long-items 3000 0)))
+  (test "a vector appended to, sharing its buffer"
+    (assert= 18000 (lr-warm-sum3 (conj (conj (conj [1 2] 3) 4) 5) 3000 0)))
+  (test "a global's vector, in the shared region"
+    (assert= 54000 (lr-warm-sum3 lr-global-items 3000 0)))
+  (test "a vector that outlives collections"
+    ;; Survivors are tenured only when enough is live (`min_tenure`, 16 384 objects), so the
+    ;; vector is held beside a list of 20 000 through two collections: it is in the old
+    ;; generation when the loops read it.
+    (let (ballast (lr-ballast 20000 nil) items (vector 1 2 3))
+      (dev/gc-collect)
+      (dev/gc-collect)
+      (assert= 18000 (lr-warm-sum3 items 3000 0))
+      (assert= 180000 (lr-held items 20000 0))
+      (assert= 20000 (count ballast))))
+  (test "a row bound by a let and read"
+    (assert= 63000 (lr-warm-rows [[1 2 3] [4 5 6]] 3000 0))))
+
+(describe "floats carried across a vector read's fallback"
+  (test "are what they were when the read comes back"
+    ;; 0.25 + 2·(1.5+2.5+3.5) = 15.25, 33.25 and 51.25: 99.75 a round, exact in binary
+    (assert= 299250.0 (lr-warm-weighted 3000 0.0))))

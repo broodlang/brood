@@ -120,6 +120,10 @@ pub(super) fn emit_global_read(
             w1,
             w2,
         });
+    } else if let Some(&payload) = reads.hoisted.ints.get(&symbol) {
+        stack.push(Op::Int(payload));
+    } else if let Some(&float) = reads.hoisted.floats.get(&symbol) {
+        stack.push(Op::Float(float));
     } else if let Some(&(w0, w1, w2)) = reads.hoisted.scalars.get(&symbol) {
         stack.push(unbox_float_global(
             b,

@@ -1367,6 +1367,11 @@ pub struct Heap {
     /// handler without crossing the native frame between them. Plain indices into `roots`
     /// / `env_roots` / `live_vm_arms`, never handles, so the collector ignores it.
     pub(crate) vm_handlers: Vec<VmHandler>,
+    /// What a callback called through its register-preserving twin answered
+    /// (`jit::rt::quiet_callback!`): that call returns nothing, so the twin leaves the
+    /// answer here and the native code reads it back.
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(crate) jit_quiet_result: u64,
     /// Native activations left before the entry reduction poll settles a batch with the
     /// scheduler (ADR-401): decremented by every unwindable native activation of an arm that
     /// makes calls, so a native recursion — which has no back edge to poll at — is charged
@@ -1609,6 +1614,60 @@ pub(crate) fn jit_ceremony_offsets() -> JitCeremonyOffsets {
         jit_call_budget: std::mem::offset_of!(Heap, jit_call_budget),
         jit_call_refill: std::mem::offset_of!(Heap, jit_call_refill),
         jit_tail_local_head: std::mem::offset_of!(Heap, jit_tail_local_head),
+    }
+}
+
+/// Where native code reads the element base of a LOCAL slab: a load from the heap in place
+/// of a call per read (a callback answered the vector bases before, and one such call sat on
+/// the path of every inline vector read: `nbody`'s `newvel` made five a pass).
+///
+/// A slab is a `Vec`, whose field order the language does not fix, so the offset of its
+/// buffer pointer is found by looking at one ([`vec_buffer_pointer_offset`]). The old
+/// generation is an `Option<Box<Slabs>>`, a pointer that is null while there is none.
+#[cfg(feature = "jit")]
+#[derive(Clone, Copy)]
+pub(crate) struct SlabBaseOffsets {
+    /// From the heap: the nursery vector slab's buffer pointer.
+    pub nursery_vectors: i32,
+    /// From the heap: the nursery pair slab's buffer pointer.
+    pub nursery_pairs: i32,
+    /// From the heap: the pointer to the old generation's slabs.
+    pub old_slabs: i32,
+    /// From the old generation's slabs: its vector slab's buffer pointer.
+    pub old_vectors: i32,
+    /// From the old generation's slabs: its pair slab's buffer pointer.
+    pub old_pairs: i32,
+}
+
+/// The byte offset, inside a `Vec<Element>`, of the pointer to its buffer.
+#[cfg(feature = "jit")]
+fn vec_buffer_pointer_offset<Element>() -> usize {
+    const { assert!(std::mem::size_of::<Vec<u8>>() == 3 * std::mem::size_of::<usize>()) };
+    const { assert!(std::mem::size_of::<Option<Box<Slabs>>>() == std::mem::size_of::<usize>()) };
+    // A capacity no length or pointer equals, so exactly one word is the pointer.
+    let probe: Vec<Element> = Vec::with_capacity(3);
+    // SAFETY: a `Vec` is three initialised words (asserted above), read here as words and
+    // not used as a `Vec`; `probe` itself is dropped normally.
+    let words: [usize; 3] = unsafe { std::mem::transmute_copy(&probe) };
+    let pointer = probe.as_ptr() as usize;
+    let position = words
+        .iter()
+        .position(|&word| word == pointer)
+        .expect("a Vec holds its buffer pointer in one of its three words");
+    position * std::mem::size_of::<usize>()
+}
+
+#[cfg(feature = "jit")]
+pub(crate) fn slab_base_offsets() -> SlabBaseOffsets {
+    let vectors = std::mem::offset_of!(Slabs, vectors) + vec_buffer_pointer_offset::<VecStore>();
+    let pairs = std::mem::offset_of!(Slabs, pairs) + vec_buffer_pointer_offset::<(Value, Value)>();
+    let local = std::mem::offset_of!(Heap, local);
+    SlabBaseOffsets {
+        nursery_vectors: (local + vectors) as i32,
+        nursery_pairs: (local + pairs) as i32,
+        old_slabs: std::mem::offset_of!(Heap, old) as i32,
+        old_vectors: vectors as i32,
+        old_pairs: pairs as i32,
     }
 }
 
@@ -2121,6 +2180,7 @@ impl Heap {
             profile_mark: crate::diagnostics::profile::Mark::default(),
             jit_pending_error: None,
             vm_handlers: Vec::new(),
+            jit_quiet_result: 0,
             jit_call_budget: 0,
             jit_call_refill: JIT_CALL_BATCH,
             native_gateway_seq: 0,

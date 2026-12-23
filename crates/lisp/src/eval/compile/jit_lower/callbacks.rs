@@ -18,17 +18,17 @@ pub(super) struct CallbackIds {
     try_mark: FuncId,
     try_catch: FuncId,
     tick_n: FuncId,
+    tick_n_quiet: Option<FuncId>,
+    /// A callback and its register-preserving twin (`jit::rt::quiet_callback!`), for
+    /// `finish::quiet_cold_callbacks`. Empty where the host has none.
+    pub(super) quiet_twins: Vec<(FuncId, FuncId)>,
     upgrade_ready: FuncId,
     car: FuncId,
     cdr: FuncId,
     first: FuncId,
     rest: FuncId,
     is_empty: FuncId,
-    pair_nursery_base: FuncId,
     stack_recheck: FuncId,
-    pair_old_base: FuncId,
-    vector_nursery_base: FuncId,
-    vector_old_base: FuncId,
     cons: FuncId,
     vector2_room: FuncId,
     make_vector_n: FuncId,
@@ -80,17 +80,15 @@ pub(super) struct CallbackRefs {
     pub(super) try_mark: FuncRef,
     pub(super) try_catch: FuncRef,
     pub(super) tick_n: FuncRef,
+    /// The back-edge poll that changes no register, where the host has one.
+    pub(super) tick_n_quiet: Option<FuncRef>,
     pub(super) upgrade_ready: FuncRef,
     pub(super) car: FuncRef,
     pub(super) cdr: FuncRef,
     pub(super) first: FuncRef,
     pub(super) rest: FuncRef,
     pub(super) is_empty: FuncRef,
-    pub(super) pair_nursery_base: FuncRef,
     pub(super) stack_recheck: FuncRef,
-    pub(super) pair_old_base: FuncRef,
-    pub(super) vector_nursery_base: FuncRef,
-    pub(super) vector_old_base: FuncRef,
     pub(super) cons: FuncRef,
     pub(super) vector2_room: FuncRef,
     pub(super) make_vector_n: FuncRef,
@@ -196,6 +194,15 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         "brood_rt_tick_n",
         &signature(module, &[pointer, i64, pointer], &[i8]),
     )?;
+    // brood_rt_tick_n_quiet(heap, n, ctx, outcome): the same poll for a loop's back edge,
+    // called as `preserve_all`, so the loop's values are not spilled around it.
+    let tick_n_quiet = if cfg!(all(target_arch = "x86_64", not(windows))) {
+        let mut quiet = signature(module, &[pointer, i64, pointer, pointer], &[]);
+        quiet.call_conv = cranelift_codegen::isa::CallConv::PreserveAll;
+        Some(import(module, "brood_rt_tick_n_quiet", &quiet)?)
+    } else {
+        None
+    };
     // brood_rt_upgrade_ready(arm, code) -> u8: a loop's first body asks, at its back-edge
     // poll, whether its arm's next body is ready to be swapped in.
     let upgrade_ready = import(
@@ -213,19 +220,12 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
     let first = import(module, "brood_rt_first", &sequence_signature)?;
     let rest = import(module, "brood_rt_rest", &sequence_signature)?;
     let is_empty = import(module, "brood_rt_is_empty", &sequence_signature)?;
-    // LOCAL pair- and vector-slab base pointers (heap -> *const u8), fetched once per entry
-    // so the inline `first`/`rest`/`nth` reads are plain loads.
-    let base_signature = signature(module, &[pointer], &[pointer]);
-    let pair_nursery_base = import(module, "brood_rt_pair_nursery_base", &base_signature)?;
     // brood_rt_stack_recheck(heap) -> i8: the stack guard's slow path (1 = room, go on).
     let stack_recheck = import(
         module,
         "brood_rt_stack_recheck",
         &signature(module, &[pointer], &[i8]),
     )?;
-    let pair_old_base = import(module, "brood_rt_pair_old_base", &base_signature)?;
-    let vector_nursery_base = import(module, "brood_rt_vec_nursery_base", &base_signature)?;
-    let vector_old_base = import(module, "brood_rt_vec_old_base", &base_signature)?;
     // brood_rt_cons(heap, out, car 3 words, cdr 3 words).
     let cons = import(
         module,
@@ -436,6 +436,23 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         "brood_rt_const_load",
         &signature(module, &[pointer, pointer], &[]),
     )?;
+    // The fallbacks a hot path keeps behind a branch it rarely takes.
+    let mut quiet_twins = Vec::new();
+    if cfg!(all(target_arch = "x86_64", not(windows))) {
+        for (callback, twin_name) in [
+            (vector_ref, "brood_rt_vector_ref_quiet"),
+            (vector_base, "brood_rt_vector_base_quiet"),
+        ] {
+            let mut twin = module
+                .declarations()
+                .get_function_decl(callback)
+                .signature
+                .clone();
+            twin.returns.clear();
+            twin.call_conv = cranelift_codegen::isa::CallConv::PreserveAll;
+            quiet_twins.push((callback, import(module, twin_name, &twin)?));
+        }
+    }
     Some(CallbackIds {
         note_deopt,
         note_error_site,
@@ -443,17 +460,15 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         try_mark,
         try_catch,
         tick_n,
+        tick_n_quiet,
+        quiet_twins,
         upgrade_ready,
         car,
         cdr,
         first,
         rest,
         is_empty,
-        pair_nursery_base,
         stack_recheck,
-        pair_old_base,
-        vector_nursery_base,
-        vector_old_base,
         cons,
         vector2_room,
         make_vector_n,
@@ -505,17 +520,14 @@ pub(super) fn import_callbacks(
 ) -> CallbackRefs {
     let mut declare = |id: FuncId, func: &mut Function| module.declare_func_in_func(id, func);
     let tick_n = declare(ids.tick_n, b.func);
+    let tick_n_quiet = ids.tick_n_quiet.map(|id| declare(id, b.func));
     let upgrade_ready = declare(ids.upgrade_ready, b.func);
     let car = declare(ids.car, b.func);
     let first = declare(ids.first, b.func);
     let rest = declare(ids.rest, b.func);
     let is_empty = declare(ids.is_empty, b.func);
     let cdr = declare(ids.cdr, b.func);
-    let pair_nursery_base = declare(ids.pair_nursery_base, b.func);
     let stack_recheck = declare(ids.stack_recheck, b.func);
-    let pair_old_base = declare(ids.pair_old_base, b.func);
-    let vector_nursery_base = declare(ids.vector_nursery_base, b.func);
-    let vector_old_base = declare(ids.vector_old_base, b.func);
     let cons = declare(ids.cons, b.func);
     let vector2_room = declare(ids.vector2_room, b.func);
     let make_vector_n = declare(ids.make_vector_n, b.func);
@@ -568,17 +580,14 @@ pub(super) fn import_callbacks(
         try_mark,
         try_catch,
         tick_n,
+        tick_n_quiet,
         upgrade_ready,
         car,
         cdr,
         first,
         rest,
         is_empty,
-        pair_nursery_base,
         stack_recheck,
-        pair_old_base,
-        vector_nursery_base,
-        vector_old_base,
         cons,
         vector2_room,
         make_vector_n,

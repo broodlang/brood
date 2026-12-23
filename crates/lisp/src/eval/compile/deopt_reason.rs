@@ -150,6 +150,10 @@ pub(crate) enum DeoptReason {
     /// the inline call path, or the inlined upgrade): the loop leaves so an entry through
     /// `jit_tier` swaps it in. Not a type deopt, and not counted as one.
     BackEdgeUpgradeReady = 108,
+    /// Entry hoist: a scalar global observed holding an int at tier time holds something else.
+    HoistedScalarGlobalNotInt = 109,
+    /// Entry hoist: a scalar global observed holding a float at tier time holds something else.
+    HoistedScalarGlobalNotFloat = 110,
 }
 
 impl DeoptReason {
@@ -220,6 +224,8 @@ impl DeoptReason {
         DeoptReason::EntryParamTag,
         DeoptReason::EntryLimitPending,
         DeoptReason::BackEdgeUpgradeReady,
+        DeoptReason::HoistedScalarGlobalNotInt,
+        DeoptReason::HoistedScalarGlobalNotFloat,
     ];
 
     /// The reason code with no payload — what a guard passes to the deopt block.
@@ -312,6 +318,8 @@ impl DeoptReason {
             DeoptReason::EntryParamTag => "entry-param-tag",
             DeoptReason::EntryLimitPending => "entry-limit-pending",
             DeoptReason::BackEdgeUpgradeReady => "back-edge-upgrade-ready",
+            DeoptReason::HoistedScalarGlobalNotInt => "hoisted-scalar-global-not-int",
+            DeoptReason::HoistedScalarGlobalNotFloat => "hoisted-scalar-global-not-float",
         }
     }
 
@@ -427,7 +435,9 @@ mod tests {
                 | DeoptReason::HoistedScalarGlobalUnbound
                 | DeoptReason::EntryParamTag
                 | DeoptReason::EntryLimitPending
-                | DeoptReason::BackEdgeUpgradeReady => {}
+                | DeoptReason::BackEdgeUpgradeReady
+                | DeoptReason::HoistedScalarGlobalNotInt
+                | DeoptReason::HoistedScalarGlobalNotFloat => {}
             }
         }
     }
