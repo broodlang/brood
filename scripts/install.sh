@@ -40,6 +40,20 @@ case "$os" in
       [ "$arch_part" = x86_64 ] || die "the static musl build is x86_64 only; on $arch, use a glibc Linux or build from source"
     else
       os_part="unknown-linux-gnu"
+      # The glibc build starts on the glibc it was built on and newer ones: glibc_floor is
+      # the release runner's (.github/workflows/release.yml, ubuntu-24.04). An older system
+      # gets the static build, which runs on any Linux and has no window.
+      glibc_floor="2.39"
+      glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | cut -d' ' -f2)"
+      case "$glibc" in
+        [0-9]*.[0-9]*)
+          if [ "${glibc%%.*}" -lt "${glibc_floor%%.*}" ] || {
+               [ "${glibc%%.*}" -eq "${glibc_floor%%.*}" ] && [ "${glibc#*.}" -lt "${glibc_floor#*.}" ]; }; then
+            [ "$arch_part" = x86_64 ] || die "this system's glibc is $glibc and the $arch build needs $glibc_floor or newer; build from source"
+            say "this system's glibc is $glibc and the glibc build needs $glibc_floor: installing the static build (no window)"
+            os_part="unknown-linux-musl"
+          fi ;;
+      esac
     fi ;;
   Darwin) os_part="apple-darwin" ;;
   MINGW*|MSYS*|CYGWIN*)
@@ -57,7 +71,13 @@ else die "need curl or wget"; fi
 version="${BROOD_VERSION:-}"
 if [ -z "$version" ]; then
   say "resolving latest release…"
-  version="$(dl "https://api.github.com/repos/${REPO}/releases/latest" \
+  # Where github.com's own /releases/latest redirects to. Not the API first: it answers 60
+  # unauthenticated requests an hour for an address, which an office or a CI runner shares.
+  if have curl; then
+    version="$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+      "https://github.com/${REPO}/releases/latest" 2>/dev/null | sed -n 's|.*/releases/tag/||p')"
+  fi
+  [ -n "$version" ] || version="$(dl "https://api.github.com/repos/${REPO}/releases/latest" \
     | grep '"tag_name"' | head -1 | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/')"
   [ -n "$version" ] || die "could not determine the latest release (set BROOD_VERSION)"
 fi
@@ -95,5 +115,7 @@ case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *) say "add it to your PATH:  export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
 esac
-"$INSTALL_DIR/brood" --version 2>/dev/null || true
+# A brood that does not start is not an install: say so here, with what the system said.
+"$INSTALL_DIR/brood" --version \
+  || die "brood is installed but does not start on this system (the line above says why); on Linux x86_64, BROOD_TARGET=x86_64-unknown-linux-musl installs the static build"
 say "done — try:  nest new hello && cd hello && nest run"

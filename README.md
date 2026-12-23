@@ -22,8 +22,9 @@ set-theoretic type checker: advisory in the live image, a gate in CI.
 ## Install
 
 Prebuilt `brood`, `nest` and `brood-lsp` from the [latest release](https://github.com/broodlang/brood/releases/latest),
-checked against its SHA-256. Linux (x86_64 and aarch64, and a static x86_64 build where there
-is no glibc) and macOS (arm64 and x86_64), into `~/.local/bin`:
+checked against its SHA-256. Linux (x86_64 and aarch64 with glibc 2.39 or newer, which is Ubuntu
+24.04 and Debian 13; a static x86_64 build anywhere else) and macOS (arm64 and x86_64), into
+`~/.local/bin`:
 
 ```bash
 curl -fsSL https://brood.fly.dev/install.sh | sh

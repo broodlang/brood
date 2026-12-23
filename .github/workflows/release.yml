@@ -95,7 +95,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # ubuntu-24.04, never ubuntu-latest: a glibc binary runs on the glibc it was linked
+          # against and newer ones, so the runner's glibc is the oldest Linux the release
+          # starts on. Built on ubuntu-latest (26.04), v0.60.0 needed glibc 2.43 and did not
+          # start on Ubuntu 24.04 or Debian 13. 24.04 has 2.39, which scripts/install.sh
+          # checks for (its glibc_floor): move the two together.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             window: gui
           - os: ubuntu-24.04-arm
@@ -103,7 +108,7 @@ jobs:
             window: gui
           # A static binary for any Linux, Alpine included. Headless: a static musl binary
           # cannot load the display libraries a window opens at run time.
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             window: headless
           - os: macos-15
@@ -202,3 +207,72 @@ jobs:
           tag="${{ github.event.inputs.tag || github.ref_name }}"
           scripts/ci/release-notes.sh "$tag" > notes.md
           gh release edit "$tag" --repo "${{ github.repository }}" --notes-file notes.md
+
+  # The README's install line, on machines that have never had Brood: the script from
+  # brood.fly.dev, this release, then the README's first steps (a project made, run, tested
+  # and checked). A bare container has nothing but its image and curl, so a release that
+  # needs a library, a compiler or a package nobody listed fails here, not on the machine of
+  # whoever reads the announcement. Ubuntu 24.04 has the oldest glibc the build supports.
+  install-check:
+    needs: notes
+    if: ${{ !inputs.dry_run }}
+    name: install on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Ubuntu 24.04 x86_64", os: ubuntu-24.04 }
+          - { name: "Ubuntu latest x86_64", os: ubuntu-latest }
+          - { name: "Ubuntu 24.04 arm64", os: ubuntu-24.04-arm }
+          - { name: "macOS arm64", os: macos-15 }
+          - { name: "macOS x86_64", os: macos-15-intel }
+          - { name: "Debian 13, bare", os: ubuntu-latest, container: "debian:13" }
+          - { name: "Fedora, bare", os: ubuntu-latest, container: "fedora:latest" }
+          - { name: "Alpine (musl), bare", os: ubuntu-latest, container: "alpine:latest" }
+    steps:
+      - name: The README's install line, then its first steps
+        shell: sh
+        run: |
+          set -eu
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          # what the script itself asks for, where the image does not have it
+          if [ -n "${{ matrix.container }}" ]; then
+            if command -v apt-get >/dev/null; then
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates
+            elif command -v apk >/dev/null; then
+              apk add -q curl
+            elif command -v dnf >/dev/null; then
+              dnf install -y -q curl tar gzip
+            fi
+          fi
+          if command -v brood >/dev/null || command -v nest >/dev/null; then
+            echo "::error::this machine already has Brood: the check proves nothing here"
+            exit 1
+          fi
+          curl -fsSL https://brood.fly.dev/install.sh | BROOD_VERSION="$tag" sh
+          export PATH="$HOME/.local/bin:$PATH"
+          brood --version
+          nest --version
+          brood --version | grep -q "^brood ${tag#v} " || {
+            echo "::error::the installed brood is not $tag"
+            exit 1
+          }
+          cd "$(mktemp -d)"
+          nest new hello
+          cd hello
+          nest run
+          nest test
+          nest check
+      # The line as the README has it, with no version: the newest release is this one.
+      - name: The same line with no version installs this release
+        shell: sh
+        run: |
+          set -eu
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          curl -fsSL https://brood.fly.dev/install.sh | BROOD_INSTALL_DIR="$HOME/latest" sh
+          "$HOME/latest/brood" --version | grep -q "^brood ${tag#v} " || {
+            echo "::error::the newest release is not $tag"
+            exit 1
+          }
