@@ -5,6 +5,32 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-437 — A module that took over 30 s to load was loaded a second time by a process waiting for it ✅ fixed 2026-12-24
+
+**Symptom.** Two processes require one module whose load takes 33 s. The second prints `[require]
+BUG: waited 30s for an in-flight load of 'slow' with no completion and no loader death` and loads it
+again beside the first. In wroom, a game of 61 modules, builds on slow or busy machines printed the
+line and the program's modules did not find each other: `unbound symbol` at run time.
+
+**Cause.** `%require-await-loop` counts its looks for a cycle, and after 120 of them, 30 s, took the
+load for lost and called `%require-force`. By then the loader is watched (`monitor`), so its
+completion and its death both reach the waiter; that it was still loading was no evidence of a fault.
+
+**Why it survived.** The line says "should be unreachable", and no suite here has a load of 30 s. The
+fix was made on 2026-12-23 on a branch for the game's own build (710ea93c0) and not merged, so 0.61.0
+went out without it.
+
+**Fix.** With the backstop reached, a waiter whose loader is watched and still holds the claim begins
+the wait again. A module provided meanwhile is taken; a claim that is vacant is retried through the
+claim. Forcing is left for a claim nobody can be watched for.
+
+**Guard.** `tests/require_slow_load_test.blsp` enters the wait with its checks spent: loaded once, and
+taken over when the loader dies.
+
+**Not proven.** One wroom run under 0.61.0 (2026-12-24 04:37, eight view tests `unbound symbol:
+furthest`) is put down to this by its symptom; its log does not hold the `[require]` line, and four
+builds from nothing since have passed.
+
 ## KI-436 — A loop whose global went from an int to a float deopted at every entry for good ✅ fixed 2026-12-23
 
 **Symptom.** `(def step 2)`, a self-tail loop that adds `step` run until native, then

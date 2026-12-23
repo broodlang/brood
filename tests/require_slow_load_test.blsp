@@ -1,0 +1,65 @@
+;;; A module that takes longer to load than a waiter's backstop is loaded once (KI-437).
+;;;
+;;; A process that needs a module another is loading waits for it. After 30 s of waiting it took the
+;;; load for lost and loaded the module itself, beside a loader that was alive and merely slow: a big
+;;; module, a busy machine. The two loads interleave, and code compiled between them met `unbound
+;;; symbol` on names the module defines. The wait is entered here with its 30 s already spent (no
+;;; checks left), so the file takes a second and not half a minute.
+;;;
+;;; On the binary before the fix the module below is loaded twice.
+
+(defmodule require-slow-load-test (:use test))
+
+(purge-stale-temp "brood-slow-load-")
+
+(defn- slow-module (key body)
+  ;; a load path with a module `key` that writes a line to the file answered each time it is loaded,
+  ;; then takes a second over it and ends with `body`
+  (let (folder (temp-dir "brood-slow-load-") loads (path/join folder "loads.txt"))
+    (file/mkdir folder)
+    (file/spit loads "")
+    (file/spit (path/join folder (str key ".blsp"))
+      (string/join [(str "(defmodule " key ")")
+                     (str "(file/spit-append " (pr-str loads) " \"load\\n\")")
+                     "(proc/sleep 1000)"
+                     body]
+        "\n"))
+    (reflect/add-load-path folder)
+    loads))
+
+(defn- wait-until-loading (key tries)
+  (cond
+    (contains? *features-loading* key) true
+    (= tries 0) false
+    else (do (proc/sleep 10) (wait-until-loading key (- tries 1)))))
+
+(defn- waited-out (key)
+  ;; the wait for `key`'s load as it stands once every check before the backstop is spent
+  (let (me (self) rref (ref))
+    (%require-enqueue-waiter! key me rref)
+    (let (loader (get *features-loading* key))
+      (%require-await-loop key me rref (monitor loader) loader 0))))
+
+(describe "a load that outlasts a waiter's backstop"
+  :isolated (test "is waited for, not begun a second time"
+    (let (loads (slow-module "slowload-whole" "(defn answer () 42)") me (self))
+      (spawn (do (require-one 'slowload-whole) (send me :loaded)))
+      (is (wait-until-loading "slowload-whole" 500))
+      (assert= "slowload-whole" (waited-out "slowload-whole"))
+      (assert= :loaded (receive (:loaded :loaded) (after 20000 :timeout)))
+      (assert= "load\n" (file/slurp loads))
+      (assert (contains? *features* "slowload-whole"))))
+
+  :isolated (test "is taken over when its loader dies"
+    (let (loads (slow-module "slowload-killed" "(defn answer () 42)")
+          loader (spawn (require-one 'slowload-killed))
+          me (self))
+      (is (wait-until-loading "slowload-killed" 500))
+      (spawn (send me [:waited (waited-out "slowload-killed")]))
+      ;; (past the first look, so that it is the wait begun over that hears of the death)
+      (proc/sleep 400)
+      (exit loader :kill)
+      (assert= [:waited "slowload-killed"]
+        (receive ([:waited key] [:waited key]) (after 20000 :timeout)))
+      (assert= "load\nload\n" (file/slurp loads))
+      (assert (contains? *features* "slowload-killed")))))

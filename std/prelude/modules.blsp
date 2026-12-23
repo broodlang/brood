@@ -1617,20 +1617,26 @@ of this process's never asks for this one."
               (error *require-cycle*
                 ": '" key "' is being loaded by a process that is waiting on a load this one holds"))
           (> checks 0) (%require-await-loop key me rref mref loader (- checks 1))
-          ;; Backstop. The protocol is ordinary Brood, so keep a last resort, but make it LOUD: reaching it
-          ;; means the protocol above dropped a waiter, and KI-72's whole lesson is that a
-          ;; silent stall is unattributable.
+          ;; The claim is still held and its holder is watched and alive: a load that is merely LONG
+          ;; (a big module on a slow or busy machine takes more than 30 s) is not a dropped waiter.
+          ;; Its completion or its death both reach us, so wait on. Forcing here loaded the module a
+          ;; second time beside the first, and left a program whose modules did not find each other.
+          (and mref (%registry-member? '*features-loading* key))
+            (%require-await-loop key me rref mref loader *require-cycle-checks*)
+          ;; Provided meanwhile, and the notification never came: take it.
+          (%registry-member? '*features* key) (do (%require-unwatch! key me rref mref) key)
+          ;; Vacant and unprovided: the claimant's load ended without us hearing. Retry through the
+          ;; claim, as `%require-await` does, so that waiters arriving together make one loader.
+          (not (%registry-member? '*features-loading* key))
+            (do (%require-unwatch! key me rref mref) (%require-one key true nil))
+          ;; Backstop: a claim nobody can be watched for. Keep the last resort, and keep it LOUD:
+          ;; reaching it means the protocol above dropped a waiter.
           else
             (do
               (%require-unwatch! key me rref mref)
               (%eprint (str "[require] BUG: waited 30s for an in-flight load of '"
-                         key "' with no completion and no loader death; force-loading. "
+                         key "' with no completion and no loader to watch; force-loading. "
                          "This should be unreachable — please report it.\n"))
-              ;; `%require-force`, not `require-one`: reaching here means the claimant is
-              ;; alive and has been mid-load for 30 s, so its marker is still set and
-              ;; `require-one` would simply wait another 30 s, forever. Forcing risks a
-              ;; duplicate load, which is the lesser evil against never making progress —
-              ;; and the message above says the protocol is broken either way.
               (%require-force key)))))))
 
 (defn- %require-release-dead-claim! (key loader)
