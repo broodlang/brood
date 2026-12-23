@@ -4,7 +4,15 @@ All notable changes to the Brood toolchain (`brood`, `nest`, `brood-lsp`) are
 recorded here. Versions follow [semver](https://semver.org); the full
 engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
-## Unreleased
+## v0.61.0 — Linux binaries for glibc 2.39, registry rows that reload their readers, named fn frames
+
+**Fixed: the Linux x86_64 release starts on Ubuntu 24.04 and Debian 13 again.** v0.60.0's was built on
+a runner with glibc 2.43 and needed it; a system with an older one printed `GLIBC_2.43 not found`. The
+release is built on glibc 2.39 now (as the aarch64 one already was). `install.sh` reads the system's
+glibc and installs the static build where it is older, fails if the `brood` it installed does not start
+(it said `done` before), and finds the newest release without GitHub's rate-limited API. Each release
+now ends by running the README's install line on clean machines: Ubuntu 24.04 and latest, Ubuntu arm64,
+macOS arm64 and x86_64, and bare Debian, Fedora and Alpine containers.
 
 **Fixed: a run with `BROOD_LINMAP=0` no longer shares cached code with default runs** (KI-435). The
 expanded prelude, the stdlib image and the project image are keyed by the switches that change what
