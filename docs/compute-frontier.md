@@ -35,6 +35,48 @@
 >   ADR-400).
 > - **Unboxed arrays.** Set aside, measured: see the design note below.
 
+> ## Standing at 2026-12-23 — the gap to .NET is tier-1's code before it is the `Value` (ADR-1008)
+>
+> Three rows written in C under Brood's own rules (24-byte tagged values, slab handles, every
+> check, a fresh vector per body per step, the reduction poll) and compiled with gcc, in
+> instructions per unit of work:
+>
+> | | Brood then | Brood now | Brood's rules, gcc | .NET | C |
+> |---|---|---|---|---|---|
+> | `loop`, per pass | 29.2 | 15.6 | 7.1 | 5.0 | 2.0 |
+> | `matmul`, per inner step | 140.9 | about 118 | 33.3 | 10.1 | 8.1 |
+> | `nbody`, per pair | 1265 | about 1070 | 130 | 66 | 36 |
+>
+> So the representation is 1.4 to 3.3 times of the gap and the code tier-1 emits was 4 to 10
+> times. This corrects the 2026-07-01 "near the JIT floor" reading below, which had tested the
+> frame stores alone. ADR-1008 lists the nine changes that took the first step and their
+> measurements.
+>
+> **What is left, in the arm that holds half of `nbody` (`newvel`),** by share of the
+> instructions it runs: guards 19 % (each float read out of a vector checks its tag, each
+> arithmetic operator both operands), spills 17 %, frame stores 14 % (a `let`-bound number is
+> written to the frame, three words, so a deopt can see it), heap loads 12 %. No one of them
+> is the cost.
+>
+> **Next, in order of what they are worth:**
+>
+> 1. *Prove a kind once a run, not once a read*: a vector the run has seen hold floats, an
+>    operand already checked. Every float row.
+> 2. *Write `let`-bound numbers to the frame on the deopt path*, not the passing one. The
+>    riskiest: it changes what the frame holds mid-run.
+> 3. *Twins for the other fallbacks* (`first`, `rest`, `empty?`, the table reads), once it is
+>    known per arm whether the fallback is rare. Where it runs every pass a twin costs more
+>    than it saves, which is why ADR-1008 left them.
+> 4. *The same two assembly shims for aarch64.* Until then only x86-64 keeps a loop's values
+>    in registers across its poll.
+>
+> **Open:** `collatz` runs a quarter fewer instructions in the same time (a division each
+> pass may be the whole row; not measured). A global rebound from an int to a float costs one
+> re-lower, and the loop then runs 1.6 times what it did before ADR-1008, its accumulator
+> boxed by the re-profile (KI-436, whose twenty-fold half is fixed). The C programs are in
+> brood-benchmarks, `docs/brood-rules-c/`. Reaching .NET on `nbody` still wants one of the two parked bets: packed float
+> vectors with reuse in place, or an optimizing tier.
+
 > ## 📐 DESIGN NOTE (2026-10-25) — `matmul`'s gap is shared-region reads, not boxing
 >
 > The queue item **"Unboxed arrays (`matmul` — boxed 24-byte `Value` array reads)"** below assumed
@@ -64,7 +106,7 @@
 >    0.2.14 (`SKIPPED_BUCKETS = 5`, `buckets.rs`) it is `⌊log2(i + 32)⌋ − 5`, at offset
 >    `i + 32 − 2^⌊log2(i + 32)⌋`, one `lzcnt` and a shift. So native code can
 >    index a RUNTIME vector given a per-generation bucket-base table. Publish that table the way
->    `brood_rt_vec_nursery_base` publishes the LOCAL base, re-read after a safepoint, and guard it
+>    `brood_rt_vec_nursery_base` published the LOCAL base (a load from the heap since ADR-1008), re-read after a safepoint, and guard it
 >    with the generation version `code_gen_ref` already keeps. Expected: most of the 31%.
 >    Measure on `matmul`, `nqueens` and `sieve` (all read `def`'d vectors in hot loops).
 > 2. ⏸ **SET ASIDE 2026-10-26, measured — the premise does not hold.** A `Float` is immediate in

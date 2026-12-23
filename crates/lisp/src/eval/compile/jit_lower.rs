@@ -415,6 +415,21 @@ fn jit_lower_arm_inner(
         .get()
         .map(|b| &**b)
         .unwrap_or(&[] as &[Symbol]);
+    // An arm whose entry check on a global's kind has failed once checks none: what was
+    // recorded is stale (`CompiledArm::jit_untyped_globals`).
+    let globals_typed_at_entry = !arm
+        .jit_untyped_globals
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let entry_float_globals: &[Symbol] = if globals_typed_at_entry {
+        float_globals
+    } else {
+        &[]
+    };
+    let entry_int_globals: &[Symbol] = if globals_typed_at_entry {
+        int_globals
+    } else {
+        &[]
+    };
     // Per-slot "holds a `Value::Bool`" flag — the boolean analogue of `slot_float`, but
     // seeded all-false: a bool is rarely a loop *param*, and the case that matters is a
     // let-binder, e.g. `(and X Y)` → `(let (g X) (if g Y g))` storing a comparison result
@@ -674,8 +689,8 @@ fn jit_lower_arm_inner(
             out_slot,
             pointer_type: ptr_ty,
             deopt,
-            float_globals,
-            int_globals,
+            float_globals: entry_float_globals,
+            int_globals: entry_int_globals,
         },
         epoch_ptr,
     );

@@ -5407,3 +5407,10 @@ checked once at entry, and a slot's or a carried parameter's words taken from wh
 them. Instructions: `loop` −46 %, `collatz` −25.5 %, `sieve` −18.3 %, `mandelbrot` −14.5 %, `matmul`
 −14.4 %, `primes` −12.8 %, `nbody` −12.4 %. Not explained: `collatz` takes the same time. `make test`
 removes `target/ab/`, so an A/B across a suite run wants `scripts/ab-pin.sh`.
+
+**2026-12-23 — KI-436: a loop whose global changed kind deopted at every entry.** ADR-1008's entry
+check on a hoisted global raised a deopt reason that nothing read, and the kind it checks is
+recorded once: `(def step 0.5)` over a loop compiled with `step` an int ran 85.5 G instructions
+where it had run 4.2 G. Found an hour after the push, by asking the question the ADR had left open.
+The first such deopt now re-lowers the arm with no global's kind assumed. An open question about
+a new guard's failure path is a test to write before the push.

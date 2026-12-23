@@ -378,6 +378,14 @@ pub(crate) fn jit_any_deopt_feedback(heap: &Heap, arm: &CompiledArm) {
             count_calls_feedback(heap, arm);
             return;
         }
+        // A global's kind, checked once at entry, is not the kind recorded for the arm.
+        (
+            Some(DeoptReason::HoistedScalarGlobalNotInt | DeoptReason::HoistedScalarGlobalNotFloat),
+            _,
+        ) => {
+            untyped_globals_feedback(heap, arm);
+            return;
+        }
         // A register-carried param met another type: at entry, or passed by the loop's own
         // back edge (`SelfCallCarryTag`, KI-410) — either way the slot is polymorphic.
         (Some(DeoptReason::EntryParamTag | DeoptReason::SelfCallCarryTag), slot) => slot,
@@ -433,6 +441,24 @@ fn float_deopt_feedback(heap: &Heap, arm: &CompiledArm) {
         }
         reset_arm_untried(heap, arm);
     }
+}
+
+/// A hoisted global held another kind of number at entry than the one recorded when the arm
+/// was first lowered. The record is made once, so the guess cannot be corrected: flag the arm
+/// and reset it to untried, and its next lowering checks no global's kind at entry. On the
+/// first such deopt, not the fourth: a global is rebound by a `def`, which is not noise.
+fn untyped_globals_feedback(heap: &Heap, arm: &CompiledArm) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if arm.jit_untyped_globals.swap(true, Relaxed) {
+        return;
+    }
+    if crate::diagnostics::debug_flags::jit_bail_trace() {
+        eprintln!(
+            "[jit-relower] arm={} reason=global-changed-kind: a global read at entry is no longer the int or float it was; re-tiering with no kind assumed",
+            arm.dbg_label()
+        );
+    }
+    reset_arm_untried(heap, arm);
 }
 
 /// Polymorphic-arithmetic deopts an arm may take before it is re-lowered with its guessed

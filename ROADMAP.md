@@ -823,6 +823,10 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
       benchmark's default size: `pipeline` is dominated by fixed costs (macroexpansion, JIT
       compilation, position lookups), not the computed-head branch — the lever pays only at
       large N, so it stays parked.
+      **2026-12-23 (ADR-1008):** tier-1's own code, not the 24-byte `Value`, was most of the gap
+      to .NET on the loop rows; nine lowering changes took `loop` −46 % and the float rows −12 to
+      −15 % in instructions. What is left and in what order is the 2026-12-23 block at the top
+      of `docs/compute-frontier.md`.
 
 Moved here from the retired handoff page (2026-12-15):
 

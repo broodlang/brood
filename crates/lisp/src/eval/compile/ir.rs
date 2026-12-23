@@ -713,6 +713,14 @@ pub struct CompiledArm {
     /// kind. The next lowering dispatches such arithmetic by tag at runtime
     /// (`arith_dispatch`/`cmp_dispatch`) instead of guessing, and the arm settles.
     pub jit_arith_dispatch: std::sync::atomic::AtomicBool,
+    /// Set once a hoisted global's entry check ([`DeoptReason::HoistedScalarGlobalNotInt`],
+    /// `…NotFloat`) has deopted: the global no longer holds the kind of number it held when
+    /// [`Self::int_globals`] and [`Self::float_globals`] were recorded, and those are
+    /// recorded once. The next lowering checks no global's kind at entry, so each read
+    /// guards for itself and the float-context and dispatch feedback above can settle the
+    /// arm. Without it an arm whose global went from an int to a float deopted at every
+    /// entry for good: counted, never latched, twenty times the instructions.
+    pub jit_untyped_globals: std::sync::atomic::AtomicBool,
     /// Polymorphic-arithmetic guard deopts (toward `ARITH_DISPATCH_RELOWER`), cumulative.
     pub jit_arith_deopts: std::sync::atomic::AtomicU32,
     /// Set once the inline `count` declined often enough (`count-declined`: a record, a lazy
@@ -982,6 +990,7 @@ impl Default for CompiledArm {
             jit_float_context: AtomicBool::new(false),
             jit_float_deopts: AtomicU32::new(0),
             jit_arith_dispatch: AtomicBool::new(false),
+            jit_untyped_globals: AtomicBool::new(false),
             jit_arith_deopts: AtomicU32::new(0),
             jit_count_calls: AtomicBool::new(false),
             jit_count_deopts: AtomicU32::new(0),

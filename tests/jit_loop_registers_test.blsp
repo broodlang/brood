@@ -38,6 +38,15 @@
 (defn- lr-warm-stepped (rounds last)
   (if (= rounds 0) last (lr-warm-stepped (- rounds 1) (lr-stepped 0 0))))
 
+;; A global that changes kind for good: the arm must settle again, not deopt at every entry.
+(def lr-drift 2)
+
+(defn- lr-drifted (index total)
+  (if (>= index 100) total (lr-drifted (+ index 1) (+ total lr-drift))))
+
+(defn- lr-warm-drifted (rounds last)
+  (if (= rounds 0) last (lr-warm-drifted (- rounds 1) (lr-drifted 0 0))))
+
 (def lr-scale 0.5)
 
 (defn- lr-scaled (index total)
@@ -141,6 +150,11 @@
     (assert= 50.0 (lr-stepped 0 0))
     (def lr-step 2)
     (assert= 200 (lr-stepped 0 0)))
+  (test "a global that stays the other kind costs a handful of deopts, not one a call"
+    (assert= 200 (lr-warm-drifted 3000 0))
+    (def lr-drift 0.5)
+    (assert= 50.0 (lr-warm-drifted 3000 0))
+    (assert (< (get (dev/jit-state lr-drifted 2) :deopts-total 0) 100)))
   (test "a float global rebound to an int is read as an int"
     (assert= 50.0 (lr-warm-scaled 3000 0.0))
     (def lr-scale 3)

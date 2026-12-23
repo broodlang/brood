@@ -588,7 +588,11 @@ pub(crate) static JIT_COMPILER: std::sync::LazyLock<JitCompiler> = std::sync::La
                     | (u64::from(
                         arm.jit_count_calls
                             .load(std::sync::atomic::Ordering::Relaxed),
-                    ) << 34);
+                    ) << 34)
+                    | (u64::from(
+                        arm.jit_untyped_globals
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                    ) << 35);
                 if let Some(key) = arm.share_key {
                     let map = if inlined {
                         &published_inline

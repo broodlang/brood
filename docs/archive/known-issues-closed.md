@@ -5,6 +5,32 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-436 — A loop whose global went from an int to a float deopted at every entry for good ✅ fixed 2026-12-23
+
+**Symptom.** `(def step 2)`, a self-tail loop that adds `step` run until native, then
+`(def step 0.5)` and 100 000 more calls of a 1000-pass loop: 85.5 G instructions against 4.2 G
+on the commit before. `dev/jit-state` read `:state :native, :deopts-total 5232` after 3000 calls,
+and `:reason nil`: every call entered native code, deopted, and ran on the VM. Answers were right.
+
+**Cause.** ADR-1008 (6769ae3a0, an hour old) checks a hoisted global's number kind once at the
+arm's entry, against `CompiledArm::int_globals`, which is recorded once. The deopt reason it
+raises, `hoisted-scalar-global-not-int`, was in no feedback path of `jit_any_deopt_feedback`:
+counted and nothing else. A loop arm is not deopt-watched, so the thrash latch never saw it.
+
+**Why it survived.** The ADR's own test rebinds the global and reads the answer, which the VM
+gets right. The benchmark rows rebind nothing. The ADR listed this as an open question and it was
+pushed before being asked.
+
+**Fix.** `untyped_globals_feedback` (`jit_runtime/deopt.rs`): on the first such deopt the arm is
+flagged `jit_untyped_globals` and reset to untried; its next lowering checks no global's kind at
+entry, and the float-context feedback settles it as before. The flag is in the shared code's key.
+After the fix the program above runs 6.5 G instructions. Not fixed: that is 1.6 times the
+commit before, because the reset re-profiles the loop's accumulator mid-run as a float and it
+ends boxed. That path is the one every re-lower takes.
+
+**Guard.** `tests/jit_loop_registers_test.blsp`, "a global that stays the other kind costs a
+handful of deopts, not one a call". Red with the feedback call removed, in both contract modes.
+
 ## KI-435 — A run with the source rewrites off shared cached code with default runs ✅ fixed 2026-12-22
 
 **Symptom.** None that a run reports. `BROOD_LINMAP=0` turns the source rewrites off (the counted
