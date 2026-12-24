@@ -405,7 +405,7 @@ jobs:
       # ran). Bump deliberately, after it installs cleanly.
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.150
+          tool: cargo-nextest@0.9.154
 
       # The no-default-features build (no JIT, no dev-tools): keeps every
       # `#[cfg(feature = …)]` seam honest without a second full test run.

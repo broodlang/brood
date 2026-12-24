@@ -56,7 +56,7 @@ jobs:
       # Pinned like ci.yml's, never the floating `@nextest` tag.
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.150
+          tool: cargo-nextest@0.9.154
 
       # Identical to CI's `test` step on purpose. A nightly that runs a DIFFERENT command
       # from the per-push gate cannot tell a flake from a configuration difference.
@@ -245,7 +245,7 @@ jobs:
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.150
+          tool: cargo-nextest@0.9.154
 
       - name: Test (nextest, --features brood/perf-stats, targeted)
         run: >-
@@ -304,7 +304,7 @@ jobs:
       # Pinned like ci.yml's: `make asan` runs through nextest (process per test).
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.150
+          tool: cargo-nextest@0.9.154
 
       # A sanitizer report is only actionable with names in its stacks: the build carries
       # line tables (`make asan`), and this puts a symbolizer where ASAN looks for one.
@@ -391,7 +391,7 @@ jobs:
       # Pinned for the same reason as build-test's.
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.150
+          tool: cargo-nextest@0.9.154
 
       # No --all-features here: this job only needs the default surface (the
       # engine under test), so it skips the gui/audio system-dep install above.

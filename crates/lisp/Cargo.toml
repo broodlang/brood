@@ -394,15 +394,15 @@ unicode-linebreak = "0.1"
 # belongs to, what a mixed-script (homoglyph) check reads. Already in the tree (cosmic-text
 # itemizes runs with it); tables only, no dependencies, so always linked.
 unicode-script = "0.5"
-cranelift-jit = { version = "0.138", optional = true }
-cranelift-module = { version = "0.138", optional = true }
-cranelift-codegen = { version = "0.138", optional = true }
-cranelift-frontend = { version = "0.138", optional = true }
-wasmtime = { version = "51",default-features = false, features = ["runtime", "component-model", "cranelift", "wat"], optional = true }
+cranelift-jit = { version = "0.139", optional = true }
+cranelift-module = { version = "0.139", optional = true }
+cranelift-codegen = { version = "0.139", optional = true }
+cranelift-frontend = { version = "0.139", optional = true }
+wasmtime = { version = "52",default-features = false, features = ["runtime", "component-model", "cranelift", "wat"], optional = true }
 # WASI preview 2 for a component its loader GRANTS it to (ADR-453): files under declared
 # directories, env, args, stdio, clocks and randomness — never the network. Same major as
 # `wasmtime`, which it is built against.
-wasmtime-wasi = { version = "51", default-features = false, features = ["p2"], optional = true }
+wasmtime-wasi = { version = "52", default-features = false, features = ["p2"], optional = true }
 
 # uid/gid → owner/group name resolution for `file-stat`'s `ls -l`-style listing
 # (getpwuid/getgrgid) and the rest of the Unix system calls; on Windows, the C runtime's
@@ -426,7 +426,7 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 # mimalloc's un-instrumented arena would hide. A cfg rather than a feature: features only add,
 # so `--all-features` built mimalloc and left it unused (Cargo's `unused_dependencies` lint).
 [target.'cfg(all(not(target_arch = "wasm32"), not(brood_system_alloc)))'.dependencies]
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 
 # Non-wasm substrate: mio (its epoll/kqueue socket reactor has no wasm backend; the wasm net
 # stub needs none).

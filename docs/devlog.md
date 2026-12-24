@@ -5435,3 +5435,11 @@ call (ADR-811): a collection in it moved vectors the code still held. Looking th
 an edge into a join was filled in with what another branch had loaded, which Cranelift refuses with a
 panic that turns the JIT off for the process. When one instruction can be two things, the question
 belongs in one predicate.
+
+**2026-12-24 — dependencies: cranelift 0.139, wasmtime 52, mimalloc 3.7.** Every compatible update as
+well, in the workspace and the fuzz crate, and cargo-nextest 0.9.154. No source change was needed.
+mimalloc's crate is published from Microsoft's own repository now; its files are the tag's, byte for
+byte. It takes 25 to 50 % off peak memory on most benchmark rows (`json` 165 to 83 MB) at the same
+speed, and adds 4 % on `spawn-live`. Cranelift takes 5 to 7 % of the instructions off `loop` and
+`collatz`. Left where they are: num-bigint 0.5, until bigdecimal and num-rational move to it, and the
+wasm test guest's lockfile, which describes the `.wasm` committed beside it.
