@@ -138,6 +138,12 @@ pub(super) fn emit_call(
     for &op in &ops {
         worded.push(read_words(b, op, frame));
     }
+    // From here on a slot is read from the frame. The spills above left the registers they
+    // stored in hand (`set_slot_flags`), and the in-call journal below reads a spill back after
+    // the call but within this same instruction, before the emit loop lets go of them. A
+    // collection in the callee has rewritten the slot by then, and the registers name where the
+    // value was (KI-442).
+    frame.slot_words_cache.borrow_mut().fill(None);
     // ---- Batch staging (argument-register style) ----
     // Operands are written **straight into `roots`**: one `brood_rt_push_room` reserves the
     // block and hands back its address, and the stores land in place. Layout:

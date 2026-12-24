@@ -5,6 +5,37 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-442 — A value held under a native call was handed to the interpreter where it had been before the call ✅ fixed 2026-12-24
+
+**Symptom.** A game's test aborted in about half its runs, with KI-439 fixed: `heap.rs:2997: index out
+of bounds`, or with debug assertions `use-after-GC: map_node handle (nursery slot 1710) is from epoch
+454, but that generation is now epoch 455`, each time in a function the value had been passed to. In
+small, with many processes at once:
+
+```
+(defn row-under-call (n left) (nth [(row n) (litter left nil n)] 0))
+```
+
+answers another row, panics in `heap.rs`, or aborts in `heap/gc/flush.rs`. Right with `BROOD_NO_JIT=1`.
+
+**Cause.** `row`'s answer waits on the operand stack while `litter` runs, so `emit_call` spills it to a
+frame slot, which a collection rewrites. Storing it also left its three registers in hand for later
+reads of the slot (`slot_words_cache`, ADR-1008). The emit loop lets go of those at the next
+instruction, but a call's error exit belongs to the call itself: when a preempt unwinds through the
+activation (ADR-401) that exit copies the waiting operands into the in-call journal, and read them
+from the registers. The interpreter then went on with the handles from before the call.
+
+**Why it survived.** It takes a collection and then a preempt inside one call, so it came and went with
+timing. ADR-1008's tests, and KI-439's, look at what the next instruction reads. `BROOD_JIT_VERIFY`
+names the function that passes the stale value on, which here was one after the one at fault. A
+callee small enough to be spliced in hides it: the value is then a binding, stored and read back.
+
+**Fix.** `emit_call` empties the cache once it has read the call's operands, so what the call emits
+after that reads the frame. The checkpoint written after a call copies slot to slot and was right.
+
+**Guard.** `tests/jit_slot_values_test.blsp` "a value held under a call": the process died in 5 runs of
+5 on `259744972`.
+
 ## KI-441 — A registry row holding a function that calls itself had no digest ✅ fixed 2026-12-24
 
 **Symptom.** Under `BROOD_TIER=0`, `a_row_digest_tells_closures_apart_by_their_source` overflowed its
