@@ -35,9 +35,15 @@ fn write(dir: &Path, rel: &str, src: &str) {
 
 /// `nest run` in `dir`: (stdout+stderr, the modules that loaded from source, the answer line).
 fn nest_run(dir: &Path) -> (String, BTreeSet<String>, String) {
+    nest_run_with(dir, &[])
+}
+
+/// [`nest_run`] with `vars` set in its environment.
+fn nest_run_with(dir: &Path, vars: &[(&str, &str)]) -> (String, BTreeSet<String>, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_nest"))
         .args(["run", "--no-check"])
         .current_dir(dir)
+        .envs(vars.iter().copied())
         .env("BROOD_NO_CRASH_REPORT", "1")
         .output()
         .expect("spawn nest");
@@ -698,6 +704,69 @@ fn a_load_that_spawned_a_process_always_reloads() {
     assert_eq!(loaded, set(&["other", "top"]), "{out}");
     assert_eq!(answer, answer_from_scratch(&dir, "spawn-oracle-2"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `registry/lookup` reads through `registry/entries`. Where a load walks its readers' bodies
+/// (KI-443: the tree-walker), the inner entry named the whole registry as read beside the one
+/// row, so a row beside it reloaded the reader.
+/// Sabotage: drop the `reader_is_pending` check and `opener` reloads.
+#[test]
+fn a_walked_lookup_reads_its_own_row_and_no_other() {
+    let walked = [("BROOD_TIER", "0")];
+    let dir = scratch("registry-walked");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name pfw\n  :main main)\n",
+    );
+    let items = |rows: &str| module("items", "", rows);
+    let open_row = "(registry/put :pfw/menu :open \"Open\")";
+    write(&dir, "src/items.blsp", &items(open_row));
+    write(
+        &dir,
+        "src/opener.blsp",
+        &module(
+            "opener",
+            " (:use items)",
+            "(def open (registry/lookup :pfw/menu :open))",
+        ),
+    );
+    write(
+        &dir,
+        "src/lister.blsp",
+        &module(
+            "lister",
+            " (:use items)",
+            "(def size [(registry/lookup :pfw/menu :open) (count (registry/entries :pfw/menu))])",
+        ),
+    );
+    write(
+        &dir,
+        "src/main.blsp",
+        "(defmodule main (:use opener) (:use lister))\n\
+         (io/puts \"SOURCE-LOAD: main\")\n\
+         (defn main () (io/puts (str \"ANSWER open=\" opener/open \" size=\" lister/size)))\n",
+    );
+    nest_run_with(&dir, &walked);
+    edit(
+        &dir,
+        "src/items.blsp",
+        &items(&format!(
+            "{open_row}\n(registry/put :pfw/menu :save \"Save\")"
+        )),
+    );
+    let (out, loaded, answer) = nest_run_with(&dir, &walked);
+    // `lister` reads the whole registry after it has read a row: that read still counts.
+    assert_eq!(loaded, set(&["items", "lister"]), "{out}");
+    assert!(answer.contains("open=Open size=[Open 2]"), "{answer}");
+    edit(
+        &dir,
+        "src/items.blsp",
+        &items("(registry/put :pfw/menu :open \"Opened\")"),
+    );
+    let (out, loaded, answer) = nest_run_with(&dir, &walked);
+    assert_eq!(loaded, set(&["items", "lister", "opener"]), "{out}");
+    assert!(answer.contains("open=Opened size=[Opened 1]"), "{answer}");
 }
 
 /// Registry rows another module wrote are read at load (ADR-964, amended 2026-12-22). `menu`

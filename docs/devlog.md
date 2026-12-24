@@ -5457,3 +5457,10 @@ the next call was handed, showed the slot right and the argument old. A call's e
 with the call, before the lowering lets go of what it has in hand, and it is where a preempt records
 the caller's operands. Clearing a cache between instructions does not cover an instruction that
 itself has a before and an after.
+
+**2026-12-24 — KI-443, KI-444: two bugs behind a slow test.** A JIT test kept hitting its 120 s limit on a
+busy machine. It drove `fib 30` 4000 times so that an inlined body would be swapped in under it, and
+the trace showed no swap at all: `fib` over ints has been a register worker for some time. Looking for
+a function that still swaps found one that never ended (KI-444). A test that waits for a state should
+ask for the state; the new one takes 30 ms. KI-443 is the tree-walker recording a registry read twice,
+which KI-441's entry had wrongly claimed as its own symptom without rerunning the test.

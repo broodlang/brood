@@ -5,6 +5,42 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-444 — A pure recursion over integers past `i64` ran exponentially longer as native code ✅ fixed 2026-12-24
+
+**Symptom.** With `(defn fib (n seeds) (if (< n 2) (nth seeds n) (+ (fib (- n 1) seeds) (fib (- n 2) seeds))))`
+once hot, `(fib 14 [0 4611686018427387904])` took 6.3 s against 0.1 s on the VM, with 568 500 deopts, and
+`(fib 20 …)` had not ended after 5 minutes. Answers were right.
+
+**Cause.** An arm whose every call is to itself keeps no journal, since running it again repeats no
+effect (`pure_self_recursive`). A sum that leaves `i64` deopts, the activation restarts at ip 0, and it
+makes both recursive calls again, each of which does the same: the work doubles with every level. The
+thrash latch counts deopts in a row, and the calls that complete in between clear it.
+
+**Why it survived.** It is slow and not wrong. The bignum tests recurse once per level or go through
+the register worker, which has no frame to restart. The test meant for this path,
+`inlined_two_stage_swap_then_deopt_stays_correct`, had stopped reaching it: `fib` over ints became a
+register worker, which never swaps, and the test went on making 5 billion calls.
+
+**Fix.** `deopt_redoes_calls`: such an arm is latched onto the VM at its 256th deopt over its life, when
+the deopt is an integer past `i64` and the restart throws calls away. `fib 22` takes 1.7 s against the
+VM's 1.1. An arm latched so stays on the VM for small integers too, until its next reset.
+
+**Guard.** `tests/jit_restart_test.blsp`, which also replaces the hollow test: it waits until
+`%jit-arm-state` says `:inlined`, a key added for it.
+
+## KI-443 — A tree-walked `registry/lookup` was recorded as a read of the whole registry ✅ fixed 2026-12-24
+
+**Symptom.** Under `BROOD_TIER=0`, `registry_rows_a_load_read_reload_it_when_their_writer_is_edited`
+reloaded `opener`, which reads one row, when a row beside it was added. A reload too many; no stale row.
+
+**Cause.** `registry/lookup` reads through `registry/entries`, and both are in `REGISTRY_READERS`
+(ADR-964). A compiled reader's body runs with the record paused. A walked one does not, so the inner
+entry recorded `:pfr/menu` whole beside the row the outer one had recorded.
+
+**Fix.** A reader entered while another of the same registry is still to read it records nothing
+(`reader_is_pending`). Guard: `a_walked_lookup_reads_its_own_row_and_no_other`, on the tree-walker in
+every run of the suite.
+
 ## KI-442 — A value held under a native call was handed to the interpreter where it had been before the call ✅ fixed 2026-12-24
 
 **Symptom.** A game's test aborted in about half its runs, with KI-439 fixed: `heap.rs:2997: index out
@@ -40,8 +76,8 @@ after that reads the frame. The checkpoint written after a call copies slot to s
 
 **Symptom.** Under `BROOD_TIER=0`, `a_row_digest_tells_closures_apart_by_their_source` overflowed its
 2 MiB stack and aborted. With an 8 MiB stack it failed instead: the digests of `(fn (x) (+ x 1))` and
-`(fn (x) (+ x 2))` compared equal. `registry_rows_a_load_read_reload_it_when_their_writer_is_edited`
-reloaded one module too many.
+`(fn (x) (+ x 2))` compared equal. (This entry first blamed the digest for a second red test beside
+it, `registry_rows_a_load_read_reload_it_when_their_writer_is_edited`. That was KI-443.)
 
 **Cause.** `%registry-row-digest` (ADR-964) digests what a closure captured, and a function that calls
 itself captured itself. The walk went round until its budget of 100 000 values ran out, or the stack

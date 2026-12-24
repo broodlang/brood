@@ -275,6 +275,11 @@ impl Heap {
             self.note_module_read(crate::core::value::symbol_name_ref(module));
         }
         let (registry, path) = registry_reader(name, module)?;
+        // A reader that reads through another (`registry/lookup` through `registry/entries`):
+        // the outer one's entry named the part, and the inner one names a wider one.
+        if self.reader_is_pending(registry) {
+            return None;
+        }
         // Up to the arguments the call passed: `(registry/lookup :id)` with no key reads nothing
         // a key names, so it is read as the registry under `:id`.
         let keys: Vec<Value> = path
@@ -302,6 +307,16 @@ impl Heap {
         let out = run(self);
         self.recording_load_reads.set(was);
         out
+    }
+
+    /// Whether a reader of `registry` is being walked and has not read its global yet.
+    fn reader_is_pending(&self, registry: Symbol) -> bool {
+        self.cold().is_some_and(|cold| {
+            cold.load_read_frames
+                .borrow()
+                .last()
+                .is_some_and(|frame| frame.reader_pending == Some(registry))
+        })
     }
 
     /// Whether this read of registry `sym`'s global is the one a reader just entered makes,
