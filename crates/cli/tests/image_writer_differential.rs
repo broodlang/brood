@@ -71,8 +71,8 @@ fn an_image_written_after_a_check_reads_the_same_as_one_written_without() {
          \x20   (io/puts (str (get s :name) \" \" (get s :sig)))))\n",
     )
     .expect("write the probe program");
-    let mut arms: Vec<(&str, String)> = Vec::new();
-    for (tag, skip_check) in [("checked", false), ("unchecked", true)] {
+    // One arm: write an image in a cache of its own, then probe it from a fresh process.
+    let arm = |tag: &str, skip_check: bool| {
         let cache = arm_cache(tag);
         let mut write = brood(&cache);
         if skip_check {
@@ -90,11 +90,17 @@ fn an_image_written_after_a_check_reads_the_same_as_one_written_without() {
             read.contains("hits "),
             "{tag}: the probe did not reach `debug/hits`:\n{read}"
         );
-        arms.push((tag, read));
         let _ = std::fs::remove_dir_all(&cache);
-    }
+        read
+    };
+    // Side by side: they share only the two programs, and one after the other they came to
+    // 56 s against a 120 s limit.
+    let (checked, unchecked) = std::thread::scope(|scope| {
+        let checked = scope.spawn(|| arm("checked", false));
+        let unchecked = arm("unchecked", true);
+        (checked.join().expect("the checked arm"), unchecked)
+    });
     let _ = std::fs::remove_dir_all(&scratch);
-    let (checked, unchecked) = (&arms[0].1, &arms[1].1);
     if checked != unchecked {
         let first = checked
             .lines()
@@ -113,8 +119,8 @@ fn an_image_written_after_a_check_reads_the_same_as_one_written_without() {
              --- image written by a process that had checked first:\n{}\n\
              --- image written without a check:\n{}",
             first + 1,
-            show(checked),
-            show(unchecked)
+            show(&checked),
+            show(&unchecked)
         );
     }
 }
