@@ -5,6 +5,27 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-441 — A registry row holding a function that calls itself had no digest ✅ fixed 2026-12-24
+
+**Symptom.** Under `BROOD_TIER=0`, `a_row_digest_tells_closures_apart_by_their_source` overflowed its
+2 MiB stack and aborted. With an 8 MiB stack it failed instead: the digests of `(fn (x) (+ x 1))` and
+`(fn (x) (+ x 2))` compared equal. `registry_rows_a_load_read_reload_it_when_their_writer_is_edited`
+reloaded one module too many.
+
+**Cause.** `%registry-row-digest` (ADR-964) digests what a closure captured, and a function that calls
+itself captured itself. The walk went round until its budget of 100 000 values ran out, or the stack
+did. Out of budget it answers nil, which a partial rebuild takes for changed, and two nils are equal.
+Under the tree-walker a closure keeps the whole frame of the `let` around it, so any `let`-bound
+function holds itself.
+
+**Why it survived.** On the VM only a self-calling function was affected, and there the cost was a
+reload too many. The tree-walked suite runs weekly, and had last run two days before the digest was
+written.
+
+**Fix.** The walk keeps the closures it is inside, and one met again is a reference back to its place
+among them. Nesting past 1000 is nil, which bounds the stack. Guard:
+`a_row_digest_ends_on_a_closure_that_holds_itself`, red on both engines without either half.
+
 ## KI-440 — Native code for a slot one branch passes on and the other reads was refused with a panic, and the JIT went off for the process ✅ fixed 2026-12-24
 
 **Symptom.** With `kept` any function that is called,
