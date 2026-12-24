@@ -370,7 +370,6 @@ fn jit_lower_arm_inner(
     let nrequired = arm.nrequired;
     let code = &chunk.code;
     let len = code.len();
-    let hoist_plan = entry::plan_hoists(code, lower_body, nrequired);
     // Per-slot "holds an f64" flag, for picking float vs integer arith on each op.
     // Seeded from the tier-time profile (params; `slot_tags[k] == TAG_FLOAT`) and
     // updated during lowering when a float result is stored to a slot (let-binders,
@@ -430,6 +429,12 @@ fn jit_lower_arm_inner(
     } else {
         &[]
     };
+    let hoist_plan = entry::plan_hoists(
+        code,
+        lower_body,
+        nrequired,
+        &[entry_int_globals, entry_float_globals].concat(),
+    );
     // Per-slot "holds a `Value::Bool`" flag — the boolean analogue of `slot_float`, but
     // seeded all-false: a bool is rarely a loop *param*, and the case that matters is a
     // let-binder, e.g. `(and X Y)` → `(let (g X) (if g Y g))` storing a comparison result
@@ -462,6 +467,10 @@ fn jit_lower_arm_inner(
         std::cell::RefCell::new(vec![None; nslots]);
     let slot_words_cache: std::cell::RefCell<Vec<Option<[cranelift_codegen::ir::Value; 3]>>> =
         std::cell::RefCell::new(vec![None; nslots]);
+    // Bindings the frame does not hold (`Frame::slot_unstored`), and the alarm for a read of one.
+    let slot_unstored: std::cell::RefCell<Vec<Option<emit::Unstored>>> =
+        std::cell::RefCell::new(vec![None; nslots]);
+    let read_unstored = std::cell::Cell::new(false);
     // Handle-spill scratch: `[spill_base, spill_base + reserve)` are the frame slots
     // reserved (above the compiler's slot ceiling) for spilling call-result handles
     // that must survive a later call's safepoint. `reserve` matches what arm
@@ -662,6 +671,8 @@ fn jit_lower_arm_inner(
         slot_num_cache: &slot_num_cache,
         slot_vec_cache: &slot_vec_cache,
         slot_words_cache: &slot_words_cache,
+        slot_unstored: &slot_unstored,
+        read_unstored: &read_unstored,
     };
     // A scratch `Value`-sized stack slot the handle / call / global ops write their result
     // into (the out-pointer ABI). One per arm, reused: each result is read straight back
@@ -730,6 +741,15 @@ fn jit_lower_arm_inner(
     // and its gate admits only pure-arith bodies, so re-running is effect-free.
     let ckpt_active = ckpt_slot != u32::MAX;
     let slot_rewrites = crate::eval::compile::jit_plan::slot_rewrites(code);
+    // An instruction that leaves every register holding a movable value good: one that neither
+    // allocates nor calls, or the read of a global hoisted at entry, which emits nothing.
+    let keeps_registers = |inst: &Inst| match inst {
+        Inst::Global(symbol) | Inst::GlobalIc { sym: symbol, .. } => {
+            hoisted.scalars.contains_key(symbol) || hoisted.globals.contains_key(symbol)
+        }
+        _ => prepass::keeps_vector_storage(inst),
+    };
+    let binding_stores = prepass::binding_stores(code, &is_leader, &slot_rewrites, keeps_registers);
     // The self-inlined upgrade (an inlined body with no leaf derivation — the rule
     // `jit_frame_layout` reads back): its ips match no chunk the VM holds, so it cannot be
     // rebuilt mid-call, and the small layout's journal index is a live slot of one of its
@@ -984,6 +1004,7 @@ fn jit_lower_arm_inner(
         frame.slot_num_cache.borrow_mut().fill(None);
         frame.slot_vec_cache.borrow_mut().fill(None);
         frame.slot_words_cache.borrow_mut().fill(None);
+        frame.slot_unstored.borrow_mut().fill(None);
         let mut stack = control::leader_entry_stack(&mut b, blk, reprs.as_deref());
         let mut j = ip;
         loop {
@@ -998,11 +1019,11 @@ fn jit_lower_arm_inner(
             };
             // A decoded vector storage pointer survives only instructions that provably
             // neither allocate nor call: anything else may move a small vector's slab slot.
-            let follows_a_safepoint = j > ip && !prepass::keeps_vector_storage(&code[j - 1]);
-            if !prepass::keeps_vector_storage(&code[j]) {
+            let follows_a_safepoint = j > ip && !keeps_registers(&code[j - 1]);
+            if !keeps_registers(&code[j]) {
                 frame.slot_vec_cache.borrow_mut().fill(None);
             }
-            if follows_a_safepoint || !prepass::keeps_vector_storage(&code[j]) {
+            if follows_a_safepoint || !keeps_registers(&code[j]) {
                 frame.slot_words_cache.borrow_mut().fill(None);
             }
             // A fused element read takes its vector's words here, so the next read of the
@@ -1032,7 +1053,8 @@ fn jit_lower_arm_inner(
                 // Lazy: push a reference to the frame slot. Consumers tag-check it to an int
                 // (arithmetic / a branch) or copy it whole (a binder / arg / return), so a
                 // handle in the slot rides along untouched.
-                Inst::Local(i) => stack.push(Op::Slot(*i)),
+                // A number the frame does not hold is pushed as itself.
+                Inst::Local(i) => stack.push(emit::resolve_unstored(Op::Slot(*i), frame)),
                 Inst::Global(symbol) => {
                     load::emit_global_read(&mut b, &mut stack, *symbol, None, &global_reads, frame)
                 }
@@ -1098,7 +1120,9 @@ fn jit_lower_arm_inner(
                     // A non-final `do` form, evaluated for effect: drop its value.
                     stack.pop().or_bail("operand-stack-underflow")?;
                 }
-                Inst::SetLocal(slot) => load::emit_set_local(&mut b, &mut stack, *slot, frame)?,
+                Inst::SetLocal(slot) => {
+                    load::emit_set_local(&mut b, &mut stack, *slot, binding_stores[j], frame)?
+                }
                 // `count` re-tiered as a call (ADR-811): the callee — the head's current binding,
                 // read uncached — goes beneath the operand, and an ordinary computed call runs
                 // it. Computed, not by name, because a name call keys an inline-cache site this
@@ -1374,6 +1398,11 @@ fn jit_lower_arm_inner(
                 break;
             }
         }
+    }
+
+    if read_unstored.get() {
+        debug_assert!(false, "a frame read of a binding that was not stored");
+        return bail("read-of-an-unstored-binding");
     }
 
     // Edges into Done that were deferred (a `JumpIfFalse` whose else is the end of the

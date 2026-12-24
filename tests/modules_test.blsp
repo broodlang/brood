@@ -172,8 +172,18 @@
   ;; and the waits doubled per level — `hcyc-c2`'s body ran four times before the break got
   ;; out, and a deeper chain outlasted Q's 30 s backstop. Broken once, it runs twice: the
   ;; load the break abandoned and the retry.
+  ;;
+  ;; Each side waits for the other to be where the cycle needs it, not for a time: `hcyc-b`
+  ;; until `hcyc-a` is claimed, `hcyc-c2` until Q waits on it. With a 300 ms pause in each, a Q
+  ;; that started late met no cycle, and the body ran once (`make test-eager`, 2026-12-24).
   (test "a require cycle met under header clauses backs out once, not once per level"
     (let (dir "/tmp"
+          ;; source that polls one of the loader's registries for `module`, up to 20 s
+          await-key (fn (registry module)
+                      (str "(letrec (await (fn (tries)\n"
+                        "  (when (and (> tries 0) (not (contains? " registry " \"" module "\")))\n"
+                        "    (receive (after 5 nil))\n" "    (await (- tries 1)))))\n"
+                        "  (await 4000))"))
           saved-path *load-path*
           me (self)
           spit (fn (name src) (file/spit (str dir "/" name ".blsp") src)))
@@ -182,9 +192,15 @@
       (spit "hcyc-c1" "(defmodule hcyc-c1 (:use hcyc-c2))\n(defn c1 () :c1)\n")
       (spit "hcyc-c2"
         (str "(defmodule hcyc-c2)\n(send (proc/whereis :hcyc-runs) :hcyc-c2-ran)\n"
-          "(receive (after 300 nil))\n(require-one 'hcyc-b)\n(defn c2 () :c2)\n"))
+          ;; the first run alone: after the break nothing waits on `hcyc-a` any more
+          "(when (nil? (proc/whereis :hcyc-staged))\n"
+          "  (proc/register :hcyc-staged (spawn (receive (:done nil))))\n"
+          (await-key "*features-waiting*" "hcyc-a")
+          ")\n(require-one 'hcyc-b)\n(defn c2 () :c2)\n"))
       (spit "hcyc-b"
-        "(defmodule hcyc-b)\n(receive (after 300 nil))\n(require-one 'hcyc-a)\n(defn b () :b)\n")
+        (str "(defmodule hcyc-b)\n"
+          (await-key "*features-loading*" "hcyc-a")
+          "\n(require-one 'hcyc-a)\n(defn b () :b)\n"))
       (reflect/set-load-path (cons dir *load-path*))
       (map ['hcyc-a 'hcyc-b]
         (fn (first-module)
@@ -198,6 +214,7 @@
                                        (receive (:hcyc-c2-ran (count-runs (inc n))) (after 0 n))))
                    (count-runs 0)))
         (proc/unregister :hcyc-runs)
+        (send :hcyc-staged :done)
         (reflect/set-load-path saved-path)
         (doseq (m ["hcyc-a" "hcyc-c1" "hcyc-c2" "hcyc-b"]) (file/rm (str dir "/" m ".blsp")))
         (assert= [results runs] [[[:a :b :c2] [:a :b :c2]] 2]))))

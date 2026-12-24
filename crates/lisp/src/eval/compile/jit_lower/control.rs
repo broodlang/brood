@@ -368,6 +368,7 @@ pub(super) fn emit_jump_if_false(
         Op::Slot(_) | Op::Handle(..) => {
             let (tagv, payload) = match cond {
                 Op::Slot(k) => {
+                    super::emit::note_frame_read(k, frame);
                     let roots_base = b.use_var(frame.rb_var);
                     let i = b.ins().iadd_imm_s(frame.base, k as i64);
                     let o = b.ins().imul_imm_s(i, STRIDE);

@@ -5420,3 +5420,11 @@ names unbound that its modules `:use`. A module that took over 30 s to load on a
 loaded a second time by a process waiting for it; the waiter now waits while the loader lives. The
 game had shipped for days on a branch with that fix, which had never been merged. Looking into it
 showed that `nest eval --in` never saw a module's imports either, whatever its help said.
+
+**2026-12-24 — a `let` binding the frame need not hold is not written to it (ADR-1010).** The plan was
+to move those stores to the deopt path; most were read by nobody, because a deopt resumes where the
+binding is made again. With one test for two boxed floats, number globals hoisted in loops that
+allocate, and unchanged parameters no longer copied onto themselves: `mandelbrot` −31 %, `nbody`
+−18 %, `primes` −9 % in instructions. `matmul` is bound by cache misses down a column, not by code.
+A JIT test warmed for 3000 calls can assert before the native code of a short function is ready:
+one of these passed with its fix removed until it was warmed for longer.

@@ -913,6 +913,7 @@ pub(super) fn emit_self_call(
             }
             Op::Handle(w0, ..) => Some(b.ins().band_imm_s(w0, 0xff)),
             Op::Slot(source) => {
+                super::emit::note_frame_read(source, frame);
                 let roots_base = b.use_var(rb_var);
                 let index = b.ins().iadd_imm_s(base, source as i64);
                 let offset = b.ins().imul_imm_s(index, STRIDE);
@@ -957,6 +958,8 @@ pub(super) fn emit_self_call(
     let mut vals: Vec<Vec<(i32, Value)>> = Vec::with_capacity(argc);
     for (slot, &op) in ops.iter().enumerate() {
         match op {
+            // Passed on unchanged: the slot, and its register if it has one, hold it already.
+            Op::Slot(source) if source == slot => vals.push(Vec::new()),
             Op::Int(v)
                 if carried_kind(slot) == Some(false) && b.func.dfg.value_type(v) == types::I64 =>
             {
@@ -973,21 +976,13 @@ pub(super) fn emit_self_call(
                 let tag = b.ins().iconst(types::I64, tag_byte as i64);
                 vals.push(vec![(0, tag), (PAYLOAD_OFFSET as i32, payload)]);
             }
-            Op::Slot(k) => {
-                let roots_base = b.use_var(rb_var);
-                let i = b.ins().iadd_imm_s(base, k as i64);
-                let o = b.ins().imul_imm_s(i, STRIDE);
-                let addr = b.ins().iadd(roots_base, o);
-                let mut words = Vec::new();
-                let mut off = 0i32;
-                while (off as i64) < STRIDE {
-                    words.push((
-                        off,
-                        b.ins().load(types::I64, MemFlagsData::trusted(), addr, off),
-                    ));
-                    off += 8;
-                }
-                vals.push(words);
+            Op::Slot(_) => {
+                let [w0, w1, w2] = read_words(b, op, frame);
+                vals.push(vec![
+                    (0, w0),
+                    (PAYLOAD_OFFSET as i32, w1),
+                    (PAYLOAD_OFFSET as i32 + 8, w2),
+                ]);
             }
             // A freshly-produced handle (cons/car/cdr result): its three words are already
             // in registers — store all three.
@@ -1043,6 +1038,9 @@ pub(super) fn emit_self_call(
                 Some(x) => x,
                 None => continue, // handle slot: only the frame store above applies
             };
+            if matches!(op, Op::Slot(source) if source == k) {
+                continue; // unchanged
+            }
             if is_float {
                 let f = match op {
                     Op::Float(v) => v,

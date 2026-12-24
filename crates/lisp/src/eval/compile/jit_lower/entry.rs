@@ -40,7 +40,18 @@ pub(super) struct HoistPlan {
 /// to relocate the storage, and a preempt/deopt re-enters from the entry block (re-hoist).
 /// The LOCAL element-base hoist takes the STRICTER [`vector_base_hoist_safe`] gate, because
 /// nothing refreshes the raw pointer it hoists.
-pub(super) fn plan_hoists(code: &[Inst], lower_body: &Node, nrequired: usize) -> HoistPlan {
+///
+/// A loop that allocates still hoists the globals in `number_globals` (those recorded holding
+/// an int or a float, whose kind the entry checks): no collection moves a number. `nbody`'s
+/// inner loop builds a vector only on its way out, and read its time step through the inline
+/// cache, a call, on every pass for it. A call that comes back may rebind one, so an arm with
+/// a call that is not a tail call hoists none.
+pub(super) fn plan_hoists(
+    code: &[Inst],
+    lower_body: &Node,
+    nrequired: usize,
+    number_globals: &[Symbol],
+) -> HoistPlan {
     let invariant = invariant_param_slots(lower_body, nrequired);
     let hoist_safe = !code.iter().any(|i| {
         matches!(
@@ -93,6 +104,19 @@ pub(super) fn plan_hoists(code: &[Inst], lower_body: &Node, nrequired: usize) ->
                 && !globals.contains(s)
             {
                 scalar_globals.insert(*s);
+            }
+        }
+    }
+    let calls_and_returns = |inst: &Inst| matches!(inst, Inst::Call { tail: false, .. });
+    let loops = code
+        .iter()
+        .any(|inst| matches!(inst, Inst::SelfCall { .. }));
+    if !hoist_safe && loops && !code.iter().any(calls_and_returns) {
+        for inst in code.iter() {
+            if let Inst::Global(symbol) | Inst::GlobalIc { sym: symbol, .. } = inst
+                && number_globals.contains(symbol)
+            {
+                scalar_globals.insert(*symbol);
             }
         }
     }

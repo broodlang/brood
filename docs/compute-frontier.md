@@ -52,23 +52,21 @@
 > frame stores alone. ADR-1008 lists the nine changes that took the first step and their
 > measurements.
 >
-> **What is left, in the arm that holds half of `nbody` (`newvel`),** by share of the
-> instructions it runs: guards 19 % (each float read out of a vector checks its tag, each
-> arithmetic operator both operands), spills 17 %, frame stores 14 % (a `let`-bound number is
-> written to the frame, three words, so a deopt can see it), heap loads 12 %. No one of them
-> is the cost.
+> **ADR-1010 (2026-12-24) took the first two steps this block listed**: one test for two boxed
+> floats, and `let` bindings kept off the frame (most of those stores were read by nobody).
+> `mandelbrot` −31 %, `nbody` −18 %. `loop` is now 14 instructions a pass, with nothing large left.
 >
 > **Next, in order of what they are worth:**
 >
-> 1. *Prove a kind once a run, not once a read*: a vector the run has seen hold floats, an
->    operand already checked. Every float row.
-> 2. *Write `let`-bound numbers to the frame on the deopt path*, not the passing one. The
->    riskiest: it changes what the frame holds mid-run.
+> 1. *Packed numeric vectors*, for `matmul` first: at n = 350 it waits on cache misses down a
+>    column of 24-byte cells (37 % of its samples on one load), so better code cannot move it.
+> 2. *A global read that is not hoisted* is a call to the inline cache (`nbody`'s `advance-body`
+>    makes three a pass). The epoch compare could be made inline.
 > 3. *Twins for the other fallbacks* (`first`, `rest`, `empty?`, the table reads), once it is
 >    known per arm whether the fallback is rare. Where it runs every pass a twin costs more
 >    than it saves, which is why ADR-1008 left them.
-> 4. *The same two assembly shims for aarch64.* Until then only x86-64 keeps a loop's values
->    in registers across its poll.
+> 4. *The two assembly shims for aarch64.* Until then only x86-64 keeps a loop's values in
+>    registers across its poll.
 >
 > **Open:** `collatz` runs a quarter fewer instructions in the same time (a division each
 > pass may be the whole row; not measured). A global rebound from an int to a float costs one

@@ -1,0 +1,190 @@
+;; A `let` binding whose every read is answered from registers is not written to the frame
+;; (`prepass::binding_stores`, ADR-1010). The frame is what the VM reads after a deopt and what
+;; the collector scans, so each test here puts something between the binding and its last read
+;; that would notice: a call and then a deopt, a branch, a collection. Beside them, the two
+;; lowerings that came with it: one test for two boxed floats, and a number global read once
+;; by a loop that allocates.
+;;
+;; Every function is run hot first, so the asserted call is native. Each test that rebinds a
+;; global has its own: the tests of a file share globals across processes.
+(defmodule jit-unstored-bindings-test
+  (:use test))
+
+(defn- ub-repeat (rounds thunk last)
+  (if (= rounds 0) last (ub-repeat (- rounds 1) thunk (thunk))))
+
+(defn- ub-warm (thunk) (ub-repeat 3000 thunk nil))
+
+;; For a function too short for `ub-warm`: compiling is done beside the program, and 3000 calls
+;; of it are over before its native code is there to be tested.
+(defn- ub-warm-long (thunk) (ub-repeat 300000 thunk nil))
+
+(def ub-max 9223372036854775807)
+
+;; --- a deopt after a call resumes past the binding, so the frame must hold it
+
+(defn- ub-helper (value) (if (> value 1000000) (ub-helper (- value 1)) (+ value 1)))
+
+(defn- ub-across-call (value addend)
+  (let (doubled (* value 2)
+        helped (ub-helper value))
+    (+ (+ helped addend) doubled)))
+
+;; --- a deopt with no call before it makes the bindings again
+
+(defn- ub-chain (value addend)
+  (let (first-step (* value 3)
+        second-step (+ first-step 1)
+        third-step (* second-step second-step))
+    (+ (+ third-step addend) (- second-step first-step))))
+
+;; --- a binding read on both sides of a branch, and after the join
+
+(defn- ub-branches (value)
+  (let (scaled (* value 5)
+        chosen (if (> value 10) (- scaled 1) (+ scaled 1)))
+    (+ chosen scaled)))
+
+;; --- a binding pushed as an operand: into a vector, and beneath a call
+
+(defn- ub-in-vector (value)
+  (let (half (* value 0.5) twice (* value 2.0)) [half twice (+ half twice)]))
+
+(defn- ub-beneath-call (value)
+  (let (squared (* value value)) (- squared (ub-helper value))))
+
+;; --- a vector bound, then read after an allocation
+
+;; check-allow: `rows` comes from its caller, and the checker reads each `nth` as possibly nil.
+(check-allow :type-mismatch
+  (defn- ub-row-after-build (rows index)
+    (let (row (nth rows index)
+          built [(nth row 0) (nth row 1)])
+      (+ (nth row 2) (nth built 0) (nth built 1)))))
+
+(defn- ub-rows-loop (rows rounds total)
+  (if (= rounds 0)
+    total
+    (ub-rows-loop rows
+      (- rounds 1)
+      (+ total (ub-row-after-build rows (math/rem rounds 3))))))
+
+;; --- the shape it was written for: nbody's inner loop
+
+(def ub-step 0.5)
+
+(defn- ub-pull (bodies index other pull-x pull-y)
+  (cond
+    (>= other 3) [pull-x pull-y]
+    (= other index) (ub-pull bodies index (+ other 1) pull-x pull-y)
+    else
+      (let (here (nth bodies index)
+            there (nth bodies other)
+            delta-x (- (nth here 0) (nth there 0))
+            delta-y (- (nth here 1) (nth there 1))
+            distance (math/sqrt (+ (* delta-x delta-x) (* delta-y delta-y)))
+            scale (/ ub-step distance)
+            mass (nth there 2))
+        (ub-pull bodies
+          index
+          (+ other 1)
+          (- pull-x (* delta-x mass scale))
+          (- pull-y (* delta-y mass scale))))))
+
+(def ub-rebound 2)
+
+(defn- ub-allocating-loop (index total)
+  (if (>= index 10) [total] (ub-allocating-loop (+ index 1) (+ total ub-rebound))))
+
+(def ub-counted 1)
+
+(defn- ub-count (value rebind?) (when rebind? (def ub-counted value)) value)
+
+(defn- ub-rebinding-loop (index total rebind?)
+  (if (>= index 10)
+    [total]
+    (do (ub-count index rebind?) (ub-rebinding-loop (+ index 1) (+ total ub-counted) rebind?))))
+
+;; --- arithmetic on two elements, each an int or a float
+
+;; check-allow: one caller passes a keyword on purpose, for the error
+(check-allow :type-mismatch
+  (defn- ub-difference (left right)
+    (let (first-difference (- (nth left 0) (nth right 0))) (* first-difference 1))))
+
+(defn- ub-float-context (left right weight)
+  (+ weight (- (nth left 0) (nth right 0))))
+
+;; --- parameters passed on unchanged, and exchanged
+
+(defn- ub-exchange (rounds left right kept)
+  (if (= rounds 0) [left right kept] (ub-exchange (- rounds 1) right left kept)))
+
+(describe "a binding the frame does not hold"
+  (test "is there for a deopt that resumes after a call"
+    (assert= 16 (ub-warm (fn () (ub-across-call 5 0))))
+    (assert= (+ ub-max 16) (ub-across-call 5 ub-max)))
+  (test "is made again by a deopt that resumes at the start"
+    (assert= 257 (ub-warm (fn () (ub-chain 5 0))))
+    (assert= (+ ub-max 257) (ub-chain 5 ub-max)))
+  (test "is read on both sides of a branch and after it"
+    (assert= 199 (ub-warm (fn () (ub-branches 20))))
+    (assert= 51 (ub-warm (fn () (ub-branches 5)))))
+  (test "is an element of a vector"
+    (assert= [1.5 6.0 7.5] (ub-warm (fn () (ub-in-vector 3.0)))))
+  (test "waits beneath a call"
+    (assert= 41 (ub-warm (fn () (ub-beneath-call 7)))))
+  (test "is a vector read after an allocation"
+    (let (rows (vector (vector 1 2 3) (vector 4 5 6) (vector 7 8 9)))
+      (assert= 45000 (ub-rows-loop rows 3000 0))
+      (assert= 450000 (ub-rows-loop rows 30000 0))))
+  (test "is a number or a row of a loop over vectors"
+    (let (bodies [[0.0 0.0 1.0] [3.0 4.0 2.0] [6.0 8.0 4.0]])
+      (assert= (ub-pull bodies 0 0 0.0 0.0) (ub-warm (fn () (ub-pull bodies 0 0 0.0 0.0))))
+      (let ([pull-x pull-y] (ub-pull bodies 0 0 0.0 0.0))
+        (assert (< (math/abs (- pull-x 1.8)) 1e-12))
+        (assert (< (math/abs (- pull-y 2.4)) 1e-12))))))
+
+(describe "two elements as numbers"
+  (test "are ints, floats, or one of each, and the answer is the VM's"
+    (ub-warm-long (fn () (ub-float-context [2.5] [1.5] 0.5)))
+    (assert= 1.5 (ub-float-context [2.5] [1.5] 0.5))
+    (assert= 1.0 (ub-float-context [2.5] [2] 0.5))
+    (assert= 0.0 (ub-float-context [2] [2.5] 0.5))
+    (assert= 1.5 (ub-float-context [3] [2] 0.5))
+    (ub-warm-long (fn () (ub-difference [2.5] [1.5])))
+    (assert= 1.0 (ub-difference [2.5] [1.5]))
+    (assert= 1 (ub-difference [3] [2]))
+    (assert (int? (ub-difference [3] [2])))
+    ;; check-allow: the type error is the subject
+    (check-allow :type-mismatch (assert-error (ub-difference [3.0] [:two])))))
+
+(describe "a loop's parameters and globals"
+  (test "exchanged and kept parameters arrive as they were passed"
+    (assert= [1 2 :kept] (ub-warm (fn () (ub-exchange 10 1 2 :kept))))
+    (assert= [2 1 :kept] (ub-exchange 11 1 2 :kept))
+    (assert= [0.5 1 [3]] (ub-warm (fn () (ub-exchange 11 1 0.5 [3]))))
+    (assert= [[1] "two" 0.5] (ub-exchange 10 [1] "two" 0.5)))
+  (test "a number global is read afresh by a loop that builds a vector"
+    (assert= [20] (ub-warm (fn () (ub-allocating-loop 0 0))))
+    (def ub-rebound 3)
+    (assert= [30] (ub-warm (fn () (ub-allocating-loop 0 0))))
+    (def ub-rebound 0.5)
+    (assert= [5.0] (ub-warm (fn () (ub-allocating-loop 0 0))))
+    (def ub-rebound :none)
+    (assert-error (ub-allocating-loop 0 0)))
+  (test "a number global rebound by the loop's own callee is read as rebound"
+    (assert= [10] (ub-warm (fn () (ub-rebinding-loop 0 0 false))))
+    (assert= [45] (ub-rebinding-loop 0 0 true))))
+
+(describe "across processes"
+  :isolated (test "workers running the same native loop agree"
+    (let (bodies [[0.0 0.0 1.0] [3.0 4.0 2.0] [6.0 8.0 4.0]]
+          expected (ub-pull bodies 1 0 0.0 0.0)
+          parent (self))
+      (each (range 8)
+        (fn (worker)
+          (spawn (send parent [worker (ub-warm (fn () (ub-pull bodies 1 0 0.0 0.0)))]))))
+      (each (range 8)
+        (fn (worker)
+          (receive ([^worker pull] (assert= expected pull)) (after 60000 (assert false))))))))

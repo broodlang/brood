@@ -827,6 +827,8 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
       to .NET on the loop rows; nine lowering changes took `loop` −46 % and the float rows −12 to
       −15 % in instructions. What is left and in what order is the 2026-12-23 block at the top
       of `docs/compute-frontier.md`.
+      **2026-12-24 (ADR-1010):** a `let` binding nothing reads from the frame is not written to it,
+      and two boxed floats take one test: `mandelbrot` −31 %, `nbody` −18 % in instructions.
 
 Moved here from the retired handoff page (2026-12-15):
 

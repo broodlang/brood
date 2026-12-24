@@ -149,6 +149,7 @@ fn load_slot_words(
     slot: usize,
     f: Frame,
 ) -> [cranelift_codegen::ir::Value; 3] {
+    note_frame_read(slot, f);
     let roots_base = b.use_var(f.rb_var);
     let index = b.ins().iadd_imm_s(f.base, slot as i64);
     let offset = b.ins().imul_imm_s(index, STRIDE);
@@ -426,6 +427,62 @@ pub(super) struct Frame<'a> {
     /// rewrites in the frame, so this is cleared wherever `slot_vec_cache` is, and after such
     /// an instruction as well as before it (its own reads would otherwise outlive its call).
     pub slot_words_cache: &'a std::cell::RefCell<Vec<Option<[cranelift_codegen::ir::Value; 3]>>>,
+    /// A binding the frame does NOT hold ([`prepass::binding_stores`]): its value is in the
+    /// registers named here, or for a boxed value in `slot_words_cache`. Every read of the
+    /// slot must be answered from them; one that would load the frame would load an older
+    /// value, so it sets `read_unstored` and the arm is refused.
+    pub slot_unstored: &'a std::cell::RefCell<Vec<Option<Unstored>>>,
+    /// Set by a read of the frame for a slot in `slot_unstored`: a lowering bug, caught.
+    pub read_unstored: &'a std::cell::Cell<bool>,
+}
+
+/// What stands in for a frame slot whose store was left out ([`Frame::slot_unstored`]).
+#[derive(Clone, Copy)]
+pub(super) enum Unstored {
+    /// An unboxed number: a read of the slot is this operand.
+    Number(Op),
+    /// A boxed value, whose words are in [`Frame::slot_words_cache`] until its last read.
+    Boxed,
+}
+
+/// `op`, with a slot the frame does not hold replaced by the number bound to it.
+pub(super) fn resolve_unstored(op: Op, f: Frame) -> Op {
+    match op {
+        Op::Slot(k) => match f.slot_unstored.borrow().get(k).copied().flatten() {
+            Some(Unstored::Number(number)) => number,
+            _ => op,
+        },
+        _ => op,
+    }
+}
+
+/// Note that code about to be emitted loads slot `k` from the frame.
+pub(super) fn note_frame_read(k: usize, f: Frame) {
+    if f.slot_unstored.borrow().get(k).copied().flatten().is_some() {
+        f.read_unstored.set(true);
+    }
+}
+
+/// Slot `k`'s tag byte (an `I8`) and payload: from the words this run has in hand, or loaded.
+fn slot_tag_and_payload(
+    b: &mut FunctionBuilder,
+    k: usize,
+    f: Frame,
+) -> (cranelift_codegen::ir::Value, cranelift_codegen::ir::Value) {
+    if let Some(words) = f.slot_words_cache.borrow().get(k).copied().flatten() {
+        return (b.ins().ireduce(types::I8, words[0]), words[1]);
+    }
+    note_frame_read(k, f);
+    let roots_base = b.use_var(f.rb_var);
+    let index = b.ins().iadd_imm_s(f.base, k as i64);
+    let offset = b.ins().imul_imm_s(index, STRIDE);
+    let address = b.ins().iadd(roots_base, offset);
+    let trusted = MemFlagsData::trusted();
+    let tag = b.ins().load(types::I8, trusted, address, 0);
+    let payload = b
+        .ins()
+        .load(types::I64, trusted, address, PAYLOAD_OFFSET as i32);
+    (tag, payload)
 }
 
 /// A slot or operand read as a number on the float path: `value` is the `f64` it reads as
@@ -778,11 +835,11 @@ pub(super) fn load_slot_int(
     if let Some(v) = f.slot_i64_cache.borrow().get(k as usize).copied().flatten() {
         return v;
     }
-    let roots_base = b.use_var(f.rb_var);
-    let idx = b.ins().iadd_imm_s(f.base, k);
-    let off = b.ins().imul_imm_s(idx, STRIDE);
-    let addr = b.ins().iadd(roots_base, off);
-    let tag = b.ins().load(types::I8, MemFlagsData::trusted(), addr, 0);
+    let bound = resolve_unstored(Op::Slot(k as usize), f);
+    if !matches!(bound, Op::Slot(_)) {
+        return as_int(b, bound, f);
+    }
+    let (tag, payload) = slot_tag_and_payload(b, k as usize, f);
     let is_int = b.ins().icmp_imm_s(IntCC::Equal, tag, TAG_INT as i64);
     let cont = b.create_block();
     // The observed tag rides as the payload (as `as_int`'s does, KI-49): a deopt on a
@@ -792,12 +849,7 @@ pub(super) fn load_slot_int(
     b.ins()
         .brif(is_int, cont, &[], f.deopt, &[BlockArg::Value(deopt_reason)]);
     b.switch_to_block(cont);
-    b.ins().load(
-        types::I64,
-        MemFlagsData::trusted(),
-        addr,
-        PAYLOAD_OFFSET as i32,
-    )
+    payload
 }
 
 /// Store an unboxed scalar into frame slot `k`, boxing via [`box_scalar`].
@@ -837,6 +889,7 @@ pub(super) fn copy_value(b: &mut FunctionBuilder, src: i64, dst: i64, f: Frame) 
         dst,
         f.nslots
     );
+    note_frame_read(src as usize, f);
     let roots_base = b.use_var(f.rb_var);
     let saddr = {
         let i = b.ins().iadd_imm_s(f.base, src);
@@ -867,7 +920,7 @@ pub(super) fn read_words(
     op: Op,
     f: Frame,
 ) -> [cranelift_codegen::ir::Value; 3] {
-    match op {
+    match resolve_unstored(op, f) {
         Op::Int(v) => {
             // Box as `Int` or (a comparison `i8`) `Bool`; both payloads are `i64`, so
             // the triple is a valid `[i64; 3]` whole `Value`.
@@ -1071,17 +1124,8 @@ pub(super) fn as_block_arg_for(
             // (0/1) as the i64 arg. `as_int` would instead tag-check `Int` and deopt on
             // the `Bool`.
             Op::Slot(k) => {
-                let roots_base = b.use_var(f.rb_var);
-                let i = b.ins().iadd_imm_s(f.base, k as i64);
-                let o = b.ins().imul_imm_s(i, STRIDE);
-                let addr = b.ins().iadd(roots_base, o);
-                let pl = b.ins().load(
-                    types::I64,
-                    MemFlagsData::trusted(),
-                    addr,
-                    PAYLOAD_OFFSET as i32,
-                );
-                b.ins().band_imm_s(pl, 0xff)
+                let (_, payload) = slot_tag_and_payload(b, k, f);
+                b.ins().band_imm_s(payload, 0xff)
             }
             _ => {
                 let v = as_int(b, op, f);
@@ -1153,6 +1197,8 @@ fn float_or_promoted_int(
     let as_int = b.create_block();
     let merge = b.create_block();
     b.append_block_param(merge, types::F64);
+    b.set_cold_block(not_float);
+    b.set_cold_block(as_int);
     b.ins().brif(is_f, as_float, &[], not_float, &[]);
     b.switch_to_block(as_float);
     let bits = b.ins().bitcast(types::F64, MemFlagsData::new(), payload);
@@ -1196,7 +1242,8 @@ enum FOperand {
     /// A number already read this run: a slot in [`Frame::slot_num_cache`].
     Number(NumberRead),
     /// A tagged value whose type is only known at runtime. `slot` names the frame slot it
-    /// was loaded from, so its number read can be kept for the rest of the run.
+    /// was loaded from, so its number read can be kept for the rest of the run. `tag` is
+    /// the tag byte, an `I8`.
     Tagged {
         tag: cranelift_codegen::ir::Value,
         payload: cranelift_codegen::ir::Value,
@@ -1211,7 +1258,7 @@ enum FOperand {
 /// Classify one operand, mirroring `as_f64_guarded`'s own fast paths so a slot it would
 /// answer without a tag check is `Float` here too.
 fn classify_float_operand(b: &mut FunctionBuilder, op: Op, f: Frame) -> FOperand {
-    match op {
+    match resolve_unstored(op, f) {
         Op::Float(v) => FOperand::Float(v),
         Op::Slot(k) => {
             if let Some((var, true)) = f.carry_vars.get(k).copied().flatten() {
@@ -1223,17 +1270,7 @@ fn classify_float_operand(b: &mut FunctionBuilder, op: Op, f: Frame) -> FOperand
             if let Some(number) = f.slot_num_cache.borrow().get(k).copied().flatten() {
                 return FOperand::Number(number);
             }
-            let roots_base = b.use_var(f.rb_var);
-            let i = b.ins().iadd_imm_s(f.base, k as i64);
-            let o = b.ins().imul_imm_s(i, STRIDE);
-            let addr = b.ins().iadd(roots_base, o);
-            let tag = b.ins().load(types::I8, MemFlagsData::trusted(), addr, 0);
-            let payload = b.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                addr,
-                PAYLOAD_OFFSET as i32,
-            );
+            let (tag, payload) = slot_tag_and_payload(b, k, f);
             FOperand::Tagged {
                 tag,
                 payload,
@@ -1241,7 +1278,7 @@ fn classify_float_operand(b: &mut FunctionBuilder, op: Op, f: Frame) -> FOperand
             }
         }
         Op::Handle(w0, w1, _) => FOperand::Tagged {
-            tag: b.ins().band_imm_s(w0, 0xff),
+            tag: b.ins().ireduce(types::I8, w0),
             payload: w1,
             slot: None,
         },
@@ -1288,6 +1325,8 @@ fn number_of(
     let as_int = b.create_block();
     let merge = b.create_block();
     b.append_block_param(merge, types::F64);
+    b.set_cold_block(not_float);
+    b.set_cold_block(as_int);
     b.ins().brif(is_float, as_float, &[], not_float, &[]);
     b.switch_to_block(as_float);
     let bits = b.ins().bitcast(types::F64, MemFlagsData::new(), payload);
@@ -1386,6 +1425,69 @@ pub(super) fn as_f64_pair(
             let number = operand_number(b, left, f, reason);
             (number.map_or(y, |read| read.value), y)
         }
+        // Two boxed values: one test of both tags, since float code reads floats. Anything
+        // else takes the reads below, off the passing path, and rejoins.
+        (
+            FOperand::Tagged {
+                tag: left_tag,
+                payload: left_payload,
+                slot: left_slot,
+            },
+            FOperand::Tagged {
+                tag: right_tag,
+                payload: right_payload,
+                slot: right_slot,
+            },
+        ) => {
+            let left_differs = b.ins().bxor_imm_s(left_tag, TAG_FLOAT as i64);
+            let right_differs = b.ins().bxor_imm_s(right_tag, TAG_FLOAT as i64);
+            let some_differs = b.ins().bor(left_differs, right_differs);
+            let both_floats = b.create_block();
+            let mixed = b.create_block();
+            b.set_cold_block(mixed);
+            let merge = b.create_block();
+            for kind in [types::F64, types::F64, types::I8, types::I8] {
+                b.append_block_param(merge, kind);
+            }
+            b.ins().brif(some_differs, mixed, &[], both_floats, &[]);
+            b.switch_to_block(both_floats);
+            let bits = MemFlagsData::new();
+            let left_value = b.ins().bitcast(types::F64, bits, left_payload);
+            let right_value = b.ins().bitcast(types::F64, bits, right_payload);
+            let yes = b.ins().iconst(types::I8, 1);
+            b.ins().jump(
+                merge,
+                &[left_value, right_value, yes, yes].map(BlockArg::Value),
+            );
+            b.switch_to_block(mixed);
+            let reason = DeoptReason::FloatPairLeftNotNumber;
+            let first = number_of(b, left_tag, left_payload, f, reason);
+            let reason = DeoptReason::FloatPairRightNotNumber;
+            let second = number_of(b, right_tag, right_payload, f, reason);
+            let some_float = b.ins().bor(first.is_float, second.is_float);
+            let deopt_reason = deopt_code(b, DeoptReason::FloatPairBothInt);
+            b.ins().brif(
+                some_float,
+                merge,
+                &[first.value, second.value, first.is_float, second.is_float].map(BlockArg::Value),
+                f.deopt,
+                &[BlockArg::Value(deopt_reason)],
+            );
+            b.switch_to_block(merge);
+            let read = |b: &FunctionBuilder, side: usize| NumberRead {
+                value: b.block_params(merge)[side],
+                is_float: b.block_params(merge)[side + 2],
+            };
+            let (first, second) = (read(b, 0), read(b, 1));
+            for (slot, number) in [(left_slot, first), (right_slot, second)] {
+                if let Some(k) = slot
+                    && let Some(entry) = f.slot_num_cache.borrow_mut().get_mut(k)
+                {
+                    *entry = Some(number);
+                }
+            }
+            (first.value, second.value)
+        }
         // Neither is certainly a float: whichever proves to be one licenses the other's
         // promotion, and two ints deopt — the VM computes in ints and answers an int.
         (left, right) => {
@@ -1424,7 +1526,7 @@ pub(super) fn as_f64_guarded(
     f: Frame,
     promote: bool,
 ) -> cranelift_codegen::ir::Value {
-    match op {
+    match resolve_unstored(op, f) {
         Op::Float(v) => v,
         Op::Slot(k) => {
             if let Some((var, true)) = f.carry_vars.get(k).copied().flatten() {
@@ -1451,17 +1553,7 @@ pub(super) fn as_f64_guarded(
                 b.switch_to_block(float);
                 return number.value;
             }
-            let roots_base = b.use_var(f.rb_var);
-            let i = b.ins().iadd_imm_s(f.base, k as i64);
-            let o = b.ins().imul_imm_s(i, STRIDE);
-            let addr = b.ins().iadd(roots_base, o);
-            let tag = b.ins().load(types::I8, MemFlagsData::trusted(), addr, 0);
-            let payload = b.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                addr,
-                PAYLOAD_OFFSET as i32,
-            );
+            let (tag, payload) = slot_tag_and_payload(b, k, f);
             float_or_promoted_int(b, tag, payload, f, DeoptReason::SlotFloatGuard, promote)
         }
         Op::Handle(w0, w1, _) => {

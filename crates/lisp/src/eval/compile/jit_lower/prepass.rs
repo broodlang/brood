@@ -289,8 +289,8 @@ pub(crate) fn handles_below_safepoints(code: &[Inst]) -> Option<usize> {
 /// `local.vectors` slab slot, which a push grows, and a collection relocates. So only
 /// instructions that provably neither allocate nor call keep it: frame traffic, an inline
 /// atom, the fused element read itself (whose fallback, `brood_rt_vector_ref`, only reads),
-/// `count` (`Heap::count_inline`, a read), and the arithmetic and comparison operators,
-/// which the lowering computes inline and deopts on anything they cannot (an overflow, a
+/// `count` (`Heap::count_inline`, a read), a square root (one instruction, or a deopt), and
+/// the arithmetic and comparison operators, which the lowering computes inline and deopts on anything they cannot (an overflow, a
 /// ratio, a bignum) rather than allocate. Everything else — a call, a literal that builds,
 /// a global read (which may load a module), `cons`, the table and map ops — clears it.
 pub(crate) fn keeps_vector_storage(inst: &Inst) -> bool {
@@ -316,9 +316,18 @@ pub(crate) fn keeps_vector_storage(inst: &Inst) -> bool {
         Inst::Local(_) | Inst::SetLocal(_) | Inst::Pop => true,
         Inst::Const(ConstVal::Atom(_)) => true,
         Inst::Prim1 {
-            op: PrimOp1::Count, ..
+            op: PrimOp1::Count | PrimOp1::Sqrt,
+            ..
         } => true,
-        Inst::Prim2SlotInt {
+        Inst::Prim2 {
+            op: PrimOp::VectorRef,
+            ..
+        }
+        | Inst::Prim2SlotSlot {
+            op: PrimOp::VectorRef,
+            ..
+        }
+        | Inst::Prim2SlotInt {
             op: PrimOp::VectorRef,
             ..
         } => true,
@@ -327,6 +336,138 @@ pub(crate) fn keeps_vector_storage(inst: &Inst) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a `SetLocal`'s store into the frame can be left out, because every read of the
+/// binding is answered from registers and nothing else will look. See [`binding_stores`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BindingStore {
+    /// The frame must hold the value.
+    Needed,
+    /// Not needed for an unboxed number. Some read pushes the slot as an operand, which for a
+    /// number is its register, but for a boxed value would be a reference to the frame.
+    NotForNumbers,
+    /// Not needed whatever the value: every read is a fused one, made where it stands.
+    NotNeeded,
+}
+
+/// For each `SetLocal`, whether the frame has to hold what it binds. (`Needed` at every other
+/// instruction.)
+///
+/// The frame is read by native code, by the VM after a deopt or a preempt, and by the
+/// collector. A deopt resumes at ip 0 or just after the last instruction that checkpointed (a
+/// call, a `table-put`, a store over an earlier binding: `slot_rewrites`), so the VM makes a
+/// binding again before it reads it unless a checkpoint falls between the store and a read.
+/// The store is left out when, going forward from it,
+///
+///   * every read comes in the same straight-line run, before the first instruction that may
+///     checkpoint, call or collect (`keeps_registers` is false of it, or it rewrites a slot);
+///   * and nothing after the run reads the slot before it is bound again.
+///
+/// The collector then finds in the slot what was there before: nil, or an older value, which
+/// it has kept up to date. A chunk with a `try` stores every binding: its handler is entered
+/// from anywhere in the body.
+pub(crate) fn binding_stores(
+    code: &[Inst],
+    is_leader: &[bool],
+    slot_rewrites: &[bool],
+    keeps_registers: impl Fn(&Inst) -> bool,
+) -> Vec<BindingStore> {
+    let mut stores = vec![BindingStore::Needed; code.len()];
+    if code
+        .iter()
+        .any(|inst| matches!(inst, Inst::TryEnter { .. }))
+    {
+        return stores;
+    }
+    for (start, inst) in code.iter().enumerate() {
+        let Inst::SetLocal(slot) = inst else {
+            continue;
+        };
+        if slot_rewrites[start] {
+            continue; // the store is itself a checkpoint: a resume there reads the slot
+        }
+        let mut found = BindingStore::NotNeeded;
+        let mut checkpointed = false;
+        let mut ip = start + 1;
+        stores[start] = loop {
+            if ip == code.len() {
+                break found;
+            }
+            // The end of the run, or an instruction that leaves it: what follows must not
+            // read the binding.
+            let leaves = matches!(
+                code[ip],
+                Inst::Jump(_)
+                    | Inst::JumpIfFalse(_)
+                    | Inst::SelfCall { .. }
+                    | Inst::Call { tail: true, .. }
+            );
+            if is_leader[ip] || leaves {
+                break if reads_before_binding(code, ip, *slot) {
+                    BindingStore::Needed
+                } else {
+                    found
+                };
+            }
+            if matches!(&code[ip], Inst::SetLocal(bound) if bound == slot) {
+                break found;
+            }
+            let checkpoints_here = !keeps_registers(&code[ip]) || slot_rewrites[ip];
+            if reads_slot(&code[ip], *slot) {
+                if checkpointed || checkpoints_here {
+                    break BindingStore::Needed;
+                }
+                if matches!(code[ip], Inst::Local(_)) {
+                    found = BindingStore::NotForNumbers;
+                }
+            }
+            checkpointed |= checkpoints_here;
+            ip += 1;
+        };
+    }
+    stores
+}
+
+/// Does `inst` read frame slot `slot`?
+fn reads_slot(inst: &Inst, slot: usize) -> bool {
+    match inst {
+        Inst::Local(read) => *read == slot,
+        Inst::Prim2SlotSlot { slot_a, slot_b, .. } => *slot_a == slot || *slot_b == slot,
+        Inst::Prim2SlotInt { slot_a, .. } => *slot_a == slot,
+        _ => false,
+    }
+}
+
+/// Can control starting at `from` read `slot` before a `SetLocal` binds it again?
+fn reads_before_binding(code: &[Inst], from: usize, slot: usize) -> bool {
+    let mut seen = vec![false; code.len()];
+    let mut work = vec![from];
+    while let Some(start) = work.pop() {
+        let mut ip = start;
+        while ip < code.len() && !seen[ip] {
+            seen[ip] = true;
+            if reads_slot(&code[ip], slot) {
+                return true;
+            }
+            match &code[ip] {
+                Inst::SetLocal(bound) if *bound == slot => break,
+                Inst::Jump(target) => {
+                    ip = *target;
+                    continue;
+                }
+                Inst::JumpIfFalse(target) => work.push(*target),
+                Inst::SelfCall { .. } => {
+                    ip = 0;
+                    continue;
+                }
+                Inst::Call { tail: true, .. } => break,
+                _ => {}
+            }
+            ip += 1;
+        }
+    }
+    false
 }
 
 /// For each instruction, whether it is a fused `(nth slot k)` that opens a run reading the

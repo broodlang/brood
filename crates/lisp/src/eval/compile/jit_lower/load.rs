@@ -178,7 +178,8 @@ pub(super) fn emit_global_read(
 
 /// `Inst::SetLocal`: a `let`/`letrec` binder → frame slot `slot`. A `Slot` operand
 /// (possibly a handle) is copied verbatim; an `Int` is boxed as `Int`, a comparison `i8`
-/// as `Bool` (`store_op`). Let-slots are scratch, dominated by this store, so a deopt's VM
+/// as `Bool` (`store_op`). Where `store` says the frame need not hold the binding
+/// ([`prepass::binding_stores`]), it stays in registers alone. Let-slots are scratch, dominated by this store, so a deopt's VM
 /// re-run recomputes the binding before any read sees a stale slot.
 ///
 /// BUT `Inst::Local` pushes a *lazy* `Op::Slot(i)` that re-reads the slot at its consumer,
@@ -191,6 +192,7 @@ pub(super) fn emit_set_local(
     b: &mut FunctionBuilder,
     stack: &mut Vec<Op>,
     slot: usize,
+    store: prepass::BindingStore,
     frame: Frame,
 ) -> Option<()> {
     for op in stack.iter_mut() {
@@ -213,7 +215,28 @@ pub(super) fn emit_set_local(
         };
     }
     let op = stack.pop().or_bail("operand-stack-underflow")?;
-    emit::store_op(b, slot as i64, op, frame);
+    let is_number = match op {
+        Op::Float(_) => true,
+        Op::Int(value) => b.func.dfg.value_type(value) == types::I64,
+        _ => false,
+    };
+    let unstored = match store {
+        prepass::BindingStore::NotNeeded if matches!(op, Op::Handle(..)) => {
+            Some(emit::Unstored::Boxed)
+        }
+        prepass::BindingStore::NotNeeded | prepass::BindingStore::NotForNumbers if is_number => {
+            Some(emit::Unstored::Number(op))
+        }
+        _ => None,
+    };
+    if unstored.is_some() {
+        emit::set_slot_flags(b, slot as i64, op, frame);
+    } else {
+        emit::store_op(b, slot as i64, op, frame);
+    }
+    if let Some(entry) = frame.slot_unstored.borrow_mut().get_mut(slot) {
+        *entry = unstored;
+    }
     Some(())
 }
 
