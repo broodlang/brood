@@ -290,10 +290,14 @@ pub(crate) fn handles_below_safepoints(code: &[Inst]) -> Option<usize> {
 /// instructions that provably neither allocate nor call keep it: frame traffic, an inline
 /// atom, the fused element read itself (whose fallback, `brood_rt_vector_ref`, only reads),
 /// `count` (`Heap::count_inline`, a read), a square root (one instruction, or a deopt), and
-/// the arithmetic and comparison operators, which the lowering computes inline and deopts on anything they cannot (an overflow, a
-/// ratio, a bignum) rather than allocate. Everything else — a call, a literal that builds,
+/// the arithmetic and comparison operators, which the lowering computes inline and deopts on
+/// anything they cannot (an overflow, a ratio, a bignum) rather than allocate. Everything else — a call, a literal that builds,
 /// a global read (which may load a module), `cons`, the table and map ops — clears it.
-pub(crate) fn keeps_vector_storage(inst: &Inst) -> bool {
+///
+/// `count_calls` is the lowering's own (`Frame::count_calls`, ADR-811): an arm that re-tiered
+/// with `count` a call runs Brood there, a safepoint like any call, and keeps nothing across it
+/// (KI-439).
+pub(crate) fn keeps_vector_storage(inst: &Inst, count_calls: bool) -> bool {
     let inline_operator = |op: &PrimOp| {
         matches!(
             op,
@@ -316,8 +320,10 @@ pub(crate) fn keeps_vector_storage(inst: &Inst) -> bool {
         Inst::Local(_) | Inst::SetLocal(_) | Inst::Pop => true,
         Inst::Const(ConstVal::Atom(_)) => true,
         Inst::Prim1 {
-            op: PrimOp1::Count | PrimOp1::Sqrt,
-            ..
+            op: PrimOp1::Count, ..
+        } => !count_calls,
+        Inst::Prim1 {
+            op: PrimOp1::Sqrt, ..
         } => true,
         Inst::Prim2 {
             op: PrimOp::VectorRef,
@@ -476,7 +482,11 @@ fn reads_before_binding(code: &[Inst], from: usize, slot: usize) -> bool {
 /// vouch for, or a store to the slot). Those reads decode the storage once and the rest of
 /// the run reuses it; a lone read keeps its own inline path, so a single `(nth v 0)` costs
 /// what it did. Indexed by ip, length `code.len()`.
-pub(crate) fn vector_reads_reused(code: &[Inst], is_leader: &[bool]) -> Vec<bool> {
+pub(crate) fn vector_reads_reused(
+    code: &[Inst],
+    is_leader: &[bool],
+    count_calls: bool,
+) -> Vec<bool> {
     let read_slot = |inst: &Inst| match inst {
         Inst::Prim2SlotInt {
             op: PrimOp::VectorRef,
@@ -491,7 +501,7 @@ pub(crate) fn vector_reads_reused(code: &[Inst], is_leader: &[bool]) -> Vec<bool
             continue;
         };
         for (ip, next) in code.iter().enumerate().skip(start + 1) {
-            if is_leader[ip] || !keeps_vector_storage(next) {
+            if is_leader[ip] || !keeps_vector_storage(next, count_calls) {
                 break;
             }
             if matches!(next, Inst::SetLocal(target) if *target == slot) {

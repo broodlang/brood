@@ -1019,6 +1019,22 @@ pub(super) mod codegen {
         }
     }
 
+    /// Does `inst` run Brood code in an arm lowered with this `count_calls`
+    /// (`CompiledArm::jit_count_calls`)? A call does, and so does the `count` of an arm that
+    /// re-tiered with `count` a call (ADR-811), though its bytecode is still a `Prim1`. Either
+    /// is a GC safepoint, and may `def`: no raw storage address and no handle held in a
+    /// register survives it. Every rule that asks "is there a call here?" to decide what may
+    /// be kept asks this; five of them matched `Inst::Call` alone (KI-439).
+    pub fn runs_brood(inst: &Inst, count_calls: bool) -> bool {
+        match inst {
+            Inst::Call { .. } => true,
+            Inst::Prim1 {
+                op: PrimOp1::Count, ..
+            } => count_calls,
+            _ => false,
+        }
+    }
+
     /// May this chunk hoist a **LOCAL vector's element base** into the entry block (the matmul
     /// LICM lever — `brood_rt_vector_base`, then inline `ptr + idx*STRIDE` reads)?
     ///
@@ -1045,7 +1061,7 @@ pub(super) mod codegen {
     /// allocation cannot move what they point at (only a compaction can — which needs a safepoint
     /// and is caught by the back-edge `entry_epoch` guard). Widening their gate would cost the
     /// sieve lever, whose dense-table hoist rides on the scalar-global hoist beside a `table-put`.
-    pub fn vector_base_hoist_safe(code: &[Inst]) -> bool {
+    pub fn vector_base_hoist_safe(code: &[Inst], count_calls: bool) -> bool {
         !code.iter().any(|i| {
             if matches!(
                 i,
@@ -1062,7 +1078,7 @@ pub(super) mod codegen {
             ) {
                 return false;
             }
-            matches!(i, Inst::Call { .. }) || inst_may_allocate(i)
+            runs_brood(i, count_calls) || inst_may_allocate(i)
         })
     }
 
@@ -1087,7 +1103,11 @@ pub(super) mod codegen {
     /// any branch (the read is certain, so a non-vector there would have failed `nth` anyway —
     /// the entry deopt is not spurious), and it is read at least
     /// [`STRAIGHT_LINE_HOIST_MIN_READS`] times.
-    pub fn straight_line_vector_hoist_slots(code: &[Inst], nrequired: usize) -> Vec<usize> {
+    pub fn straight_line_vector_hoist_slots(
+        code: &[Inst],
+        nrequired: usize,
+        count_calls: bool,
+    ) -> Vec<usize> {
         let forward_only = code.iter().enumerate().all(|(ip, inst)| match inst {
             Inst::Jump(target) | Inst::JumpIfFalse(target) => *target > ip,
             Inst::SelfCall { .. } | Inst::TryEnter { .. } | Inst::BindEnter { .. } => false,
@@ -1127,8 +1147,7 @@ pub(super) mod codegen {
         let first_unsafe = code
             .iter()
             .position(|inst| {
-                !is_vector_read(inst)
-                    && (matches!(inst, Inst::Call { .. }) || inst_may_allocate(inst))
+                !is_vector_read(inst) && (runs_brood(inst, count_calls) || inst_may_allocate(inst))
             })
             .unwrap_or(code.len());
         let first_branch = code

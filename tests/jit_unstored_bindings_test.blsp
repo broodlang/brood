@@ -8,7 +8,8 @@
 ;; Every function is run hot first, so the asserted call is native. Each test that rebinds a
 ;; global has its own: the tests of a file share globals across processes.
 (defmodule jit-unstored-bindings-test
-  (:use test))
+  (:use test)
+  (:use suite-helpers))
 
 (defn- ub-repeat (rounds thunk last)
   (if (= rounds 0) last (ub-repeat (- rounds 1) thunk (thunk))))
@@ -105,6 +106,35 @@
     [total]
     (do (ub-count index rebind?) (ub-rebinding-loop (+ index 1) (+ total ub-counted) rebind?))))
 
+;; A `count` of a lazy view is a call once native code has met enough of them (ADR-811), and what
+;; the view runs may rebind the global between the top of the pass and the read.
+(def ub-weight 1)
+
+(defn ub-counting-loop (views index total)
+  (if (>= index 10)
+    [total]
+    (ub-counting-loop views (+ index 1) (+ total (* (count (nth views index)) ub-weight)))))
+
+(defn- ub-plain-views () (seq/mapv (range 10) (fn (_) (seq/lmap [1] (fn (item) item)))))
+
+(defn- ub-rebinding-views ()
+  (seq/mapv (range 10)
+    (fn (index) (seq/lmap [index] (fn (item) (do (def ub-weight item) item))))))
+
+;; --- one frame slot, bound by two branches: a vector the join is given, a number it is not
+
+(defn- ub-kept (value) value)
+
+(defn ub-row-or-sum (rows numbers row?)
+  (ub-kept (if row?
+             (let (row (nth rows 0)) row)
+             (let (doubled (* (nth numbers 0) 2)) (+ doubled (nth numbers 1))))))
+
+(defn- ub-drive-row-or-sum (rounds)
+  (when (> rounds 0)
+    (ub-row-or-sum [[1 2]] [3 4] (= (math/rem rounds 2) 0))
+    (ub-drive-row-or-sum (- rounds 1))))
+
 ;; --- arithmetic on two elements, each an int or a float
 
 ;; check-allow: one caller passes a keyword on purpose, for the error
@@ -145,6 +175,12 @@
         (assert (< (math/abs (- pull-x 1.8)) 1e-12))
         (assert (< (math/abs (- pull-y 2.4)) 1e-12))))))
 
+(describe "a slot two branches bind"
+  (test "crosses into the join as the branch taken bound it"
+    (assert-settles-native ub-row-or-sum 3 (fn () (ub-drive-row-or-sum 300)))
+    (assert= [1 2] (ub-row-or-sum [[1 2]] [3 4] true))
+    (assert= 10 (ub-row-or-sum [[1 2]] [3 4] false))))
+
 (describe "two elements as numbers"
   (test "are ints, floats, or one of each, and the answer is the VM's"
     (ub-warm-long (fn () (ub-float-context [2.5] [1.5] 0.5)))
@@ -173,6 +209,13 @@
     (assert= [5.0] (ub-warm (fn () (ub-allocating-loop 0 0))))
     (def ub-rebound :none)
     (assert-error (ub-allocating-loop 0 0)))
+  (test "a number global rebound by what a count runs is read as rebound"
+    (let (views (ub-plain-views))
+      (assert-settles-native ub-counting-loop
+        3
+        (fn () (ub-repeat 300 (fn () (ub-counting-loop (ub-plain-views) 0 0)) nil)))
+      (assert= [10] (ub-counting-loop views 0 0))
+      (assert= [45] (ub-counting-loop (ub-rebinding-views) 0 0))))
   (test "a number global rebound by the loop's own callee is read as rebound"
     (assert= [10] (ub-warm (fn () (ub-rebinding-loop 0 0 false))))
     (assert= [45] (ub-rebinding-loop 0 0 true))))

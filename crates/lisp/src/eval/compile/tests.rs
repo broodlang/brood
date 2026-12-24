@@ -2145,59 +2145,80 @@ fn the_vector_base_hoist_is_off_for_any_allocating_arm() {
 
     // The lever itself: a fused vector read (plus arithmetic) still hoists.
     assert!(
-        vector_base_hoist_safe(&[vref(), prim2(PrimOp::Add, "+")]),
+        vector_base_hoist_safe(&[vref(), prim2(PrimOp::Add, "+")], false),
         "a pure indexed read loop is exactly what the hoist exists for"
     );
 
     // `table-get` reconstructs a compound stored value into the caller's heap — it allocates.
     assert!(
-        !vector_base_hoist_safe(&[vref(), prim2(PrimOp::TableGet, "table-get")]),
+        !vector_base_hoist_safe(&[vref(), prim2(PrimOp::TableGet, "table-get")], false),
         "a table-get can reallocate the vector slab under the hoisted base"
     );
     assert!(
-        !vector_base_hoist_safe(&[vref(), prim2(PrimOp::TableHas, "table-has?")]),
+        !vector_base_hoist_safe(&[vref(), prim2(PrimOp::TableHas, "table-has?")], false),
         "table-has? takes the same hashed reconstruction path"
     );
     // `table-put` (a `Prim3`), and the two builders `hoist_safe` never covered either.
     assert!(
-        !vector_base_hoist_safe(&[
-            vref(),
-            Inst::Prim3 {
-                op: super::ir::PrimOp3::TablePut,
-                head: value::intern("table-put"),
-                guard: AtomicU64::new(0),
-                pos: None,
-            }
-        ]),
+        !vector_base_hoist_safe(
+            &[
+                vref(),
+                Inst::Prim3 {
+                    op: super::ir::PrimOp3::TablePut,
+                    head: value::intern("table-put"),
+                    guard: AtomicU64::new(0),
+                    pos: None,
+                }
+            ],
+            false
+        ),
         "a table-put allocates (it deep-copies key and value)"
     );
     assert!(
-        !vector_base_hoist_safe(&[vref(), Inst::MakeMap(2)]),
+        !vector_base_hoist_safe(&[vref(), Inst::MakeMap(2)], false),
         "building a map allocates"
     );
 
     // The pre-existing exclusions must still hold.
     assert!(
-        !vector_base_hoist_safe(&[vref(), Inst::MakeVector(2)]),
+        !vector_base_hoist_safe(&[vref(), Inst::MakeVector(2)], false),
         "building a vector allocates"
     );
     assert!(
-        !vector_base_hoist_safe(&[vref(), prim2(PrimOp::Cons, "cons")]),
+        !vector_base_hoist_safe(&[vref(), prim2(PrimOp::Cons, "cons")], false),
         "cons allocates"
     );
     assert!(
-        !vector_base_hoist_safe(&[
-            vref(),
-            Inst::Call {
-                argc: 1,
-                tail: false,
-                pos: None,
-                site: NO_SITE,
-                head: None,
-                staged: false,
-            }
-        ]),
+        !vector_base_hoist_safe(
+            &[
+                vref(),
+                Inst::Call {
+                    argc: 1,
+                    tail: false,
+                    pos: None,
+                    site: NO_SITE,
+                    head: None,
+                    staged: false,
+                }
+            ],
+            false
+        ),
         "a non-tail call is a GC safepoint (and can `def` → RUNTIME compaction)"
+    );
+    // `count` answers inline, until the arm re-tiers with it a call to Brood (KI-439).
+    let count = || Inst::Prim1 {
+        op: PrimOp1::Count,
+        head: value::intern("count"),
+        guard: AtomicU64::new(0),
+        pos: None,
+    };
+    assert!(
+        vector_base_hoist_safe(&[vref(), count()], false),
+        "an inline count neither allocates nor calls"
+    );
+    assert!(
+        !vector_base_hoist_safe(&[vref(), count()], true),
+        "a count that is a call is a GC safepoint like any other"
     );
 }
 
@@ -2246,7 +2267,8 @@ fn the_straight_line_vector_hoist_takes_only_reads_before_the_first_allocation()
     assert_eq!(
         straight_line_vector_hoist_slots(
             &arm(vec![reads(0), reads(1), vec![Inst::MakeVector(2)]]),
-            2
+            2,
+            false
         ),
         vec![0, 1],
         "reads before the arm's only allocation hoist both parameters"
@@ -2255,13 +2277,14 @@ fn the_straight_line_vector_hoist_takes_only_reads_before_the_first_allocation()
     assert_eq!(
         straight_line_vector_hoist_slots(
             &arm(vec![reads(0), vec![Inst::MakeVector(1), read(0, 0)]]),
-            1
+            1,
+            false
         ),
         none,
         "a read after a MakeVector must not use a base resolved before it"
     );
     assert_eq!(
-        straight_line_vector_hoist_slots(&arm(vec![reads(0), vec![call(), read(0, 0)]]), 1),
+        straight_line_vector_hoist_slots(&arm(vec![reads(0), vec![call(), read(0, 0)]]), 1, false),
         none,
         "a call is a safepoint: no hoisted read after it"
     );
@@ -2269,13 +2292,18 @@ fn the_straight_line_vector_hoist_takes_only_reads_before_the_first_allocation()
     assert_eq!(
         straight_line_vector_hoist_slots(
             &arm(vec![reads(0), vec![Inst::MakeVector(1), Inst::Jump(0)]]),
-            1
+            1,
+            false
         ),
         none,
         "a loop can reach the reads again after its allocation"
     );
     assert_eq!(
-        straight_line_vector_hoist_slots(&arm(vec![reads(0), vec![Inst::SelfCall { argc: 1 }]]), 1),
+        straight_line_vector_hoist_slots(
+            &arm(vec![reads(0), vec![Inst::SelfCall { argc: 1 }]]),
+            1,
+            false
+        ),
         none,
         "a self-call is a back edge"
     );
@@ -2283,14 +2311,15 @@ fn the_straight_line_vector_hoist_takes_only_reads_before_the_first_allocation()
     assert_eq!(
         straight_line_vector_hoist_slots(
             &arm(vec![vec![read(0, 0), Inst::SetLocal(0)], reads(0)]),
-            1
+            1,
+            false
         ),
         none,
         "a rebound parameter is not invariant"
     );
     // Too few reads: the entry call would cost more than the inline reads it replaces.
     assert_eq!(
-        straight_line_vector_hoist_slots(&[read(0, 0), read(0, 1), Inst::MakeVector(1)], 1),
+        straight_line_vector_hoist_slots(&[read(0, 0), read(0, 1), Inst::MakeVector(1)], 1, false),
         none,
         "a pair read does not pay for the entry resolution"
     );
@@ -2303,14 +2332,15 @@ fn the_straight_line_vector_hoist_takes_only_reads_before_the_first_allocation()
                 reads(0),
                 vec![Inst::Const(ConstVal::new(Value::Nil))],
             ]),
-            1
+            1,
+            false
         ),
         none,
         "a read that is not certain to run is not hoisted"
     );
     // Only required parameters have their value at entry.
     assert_eq!(
-        straight_line_vector_hoist_slots(&reads(2), 1),
+        straight_line_vector_hoist_slots(&reads(2), 1, false),
         none,
         "a let-bound slot has no value at entry"
     );

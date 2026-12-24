@@ -5428,3 +5428,10 @@ allocate, and unchanged parameters no longer copied onto themselves: `mandelbrot
 −18 %, `primes` −9 % in instructions. `matmul` is bound by cache misses down a column, not by code.
 A JIT test warmed for 3000 calls can assert before the native code of a short function is ready:
 one of these passed with its fix removed until it was warmed for longer.
+
+**2026-12-24 — KI-439, KI-440: values native code kept too long.** An abort in the game's gate led to a
+rule asked in five places, "is there a call here?", which none of them asked of a `count` lowered as a
+call (ADR-811): a collection in it moved vectors the code still held. Looking there showed the second:
+an edge into a join was filled in with what another branch had loaded, which Cranelift refuses with a
+panic that turns the JIT off for the process. When one instruction can be two things, the question
+belongs in one predicate.
