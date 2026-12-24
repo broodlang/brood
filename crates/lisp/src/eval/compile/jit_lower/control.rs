@@ -99,6 +99,7 @@ pub(super) fn resolve_edges(
     if done {
         for e in edges {
             b.switch_to_block(e.from);
+            frame.forget_slot_values();
             if e.stack.len() == 1 {
                 store_result(b, e.stack[0], frame.out_ptr, frame);
                 b.ins().jump(target, &[]);
@@ -178,6 +179,10 @@ pub(super) fn resolve_edges(
     }
     for e in edges {
         b.switch_to_block(e.from);
+        // What the lowering holds for a slot was computed in the block emitted last (or on the
+        // edge before this one), which this edge does not come through: `(f (if p row (nth row
+        // 0)))` read `row` on the first edge as the words the second branch had loaded (KI-440).
+        frame.forget_slot_values();
         let mut args: Vec<BlockArg> = Vec::with_capacity(depth + 2 * words_extra);
         let mut extra: Vec<BlockArg> = Vec::with_capacity(2 * words_extra);
         for (i, &op) in e.stack.iter().enumerate() {
@@ -223,22 +228,8 @@ pub(super) fn resolve_edges(
         if let Some(x) = frame.slot_bool.borrow_mut().get_mut(s) {
             *x = false;
         }
-        if let Some(x) = frame.slot_f64_cache.borrow_mut().get_mut(s) {
-            *x = None;
-        }
-        if let Some(x) = frame.slot_i64_cache.borrow_mut().get_mut(s) {
-            *x = None;
-        }
-        if let Some(x) = frame.slot_num_cache.borrow_mut().get_mut(s) {
-            *x = None;
-        }
-        if let Some(x) = frame.slot_vec_cache.borrow_mut().get_mut(s) {
-            *x = None;
-        }
-        if let Some(x) = frame.slot_words_cache.borrow_mut().get_mut(s) {
-            *x = None;
-        }
     }
+    frame.forget_slot_values();
     Some(unified)
 }
 

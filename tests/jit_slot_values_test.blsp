@@ -1,0 +1,112 @@
+;;; What native code has in hand for a frame slot, and when it must let go (KI-439, KI-440).
+;;;
+;;; The lowering keeps a slot's words, its number and its vector's storage for the rest of a
+;;; straight-line run. Two places used one that was no longer good:
+;;;
+;;;   - `count` re-tiered as a call (ADR-811) runs Brood, which may collect, and a collection
+;;;     moves what a handle names. The rule for what a run keeps still read the `Prim1` as the
+;;;     inline `count`, which never allocates: the read after it indexed a slab by where the
+;;;     vector had been (`heap.rs: index out of bounds: the len is 192 but the index is
+;;;     63824`), or read freed storage. The bases hoisted at an arm's entry asked the same
+;;;     question the same way (red before `runs_brood` answered for `count`: a wrong vector,
+;;;     or the process dies).
+;;;   - an edge into a join was filled in after the last branch was emitted, with what THAT
+;;;     branch had loaded still in hand. A value no path to the edge computes is one Cranelift
+;;;     refuses with a panic, after which nothing more compiles in the process (red
+;;;     while `resolve_edges` kept the values: the arm never settles native).
+
+(defmodule jit-slot-values-test (:use test) (:use suite-helpers))
+
+;; ---- a `count` that is a call ---------------------------------------------------------
+
+(defn- sv-busy (left made) (if (= left 0) made (sv-busy (- left 1) [left made])))
+
+;; A lazy view: only Brood can count it, and realising it allocates enough to collect.
+(defn- sv-view (n) (seq/lmap [n n n] (fn (x) (sv-busy 60 [x x]))))
+
+(defn- sv-row (n) (sv-busy 0 [[n] [(+ n 1)]]))
+
+(defn sv-row-after-count (n view)
+  (let (row (sv-row n)
+        before (nth row 0)
+        many (count view)
+        after (nth row 1))
+    [before many after]))
+
+(defn sv-list-after-count (items view)
+  (let (before (first items)
+        many (count view)
+        after (first items))
+    (= before after)))
+
+(defn sv-vector-after-count (row view)
+  (= (+ (nth row 0) (nth row 1) (nth row 2) (nth row 3))
+    (- (+ (count view) (nth row 0) (nth row 1) (nth row 2) (nth row 3)) 3)))
+
+(defn- sv-wrong-rows (rounds found)
+  (if (= rounds 0)
+    found
+    (sv-wrong-rows (- rounds 1)
+      (if (= (sv-row-after-count rounds (sv-view rounds)) [[rounds] 3 [(+ rounds 1)]])
+        found
+        (+ found 1)))))
+
+(defn- sv-wrong-lists (rounds found)
+  (if (= rounds 0)
+    found
+    (sv-wrong-lists (- rounds 1)
+      (if (sv-list-after-count (list [rounds] 2) (sv-view rounds)) found (+ found 1)))))
+
+(defn- sv-wrong-vectors (rounds found)
+  (if (= rounds 0)
+    found
+    (sv-wrong-vectors (- rounds 1)
+      (if (sv-vector-after-count [rounds 2 3 4] (sv-view rounds)) found (+ found 1)))))
+
+(describe "a count that native code makes by calling"
+  (test "a vector read before it is read again where it now is"
+    (assert-settles-native sv-row-after-count 2 (fn () (sv-wrong-rows 300 0)))
+    (assert= 0 (sv-wrong-rows 3000 0)))
+
+  (test "a list's storage is not kept across it"
+    (assert-settles-native sv-list-after-count 2 (fn () (sv-wrong-lists 300 0)))
+    (assert= 0 (sv-wrong-lists 3000 0)))
+
+  (test "a parameter vector's elements are not kept across it"
+    (assert-settles-native sv-vector-after-count 2 (fn () (sv-wrong-vectors 300 0)))
+    (assert= 0 (sv-wrong-vectors 3000 0))))
+
+;; ---- an edge into a join --------------------------------------------------------------
+
+(defn- sv-kept (value) value)
+
+;; `row` crosses from one branch; the other reads `row` itself.
+(defn sv-row-or-element (row whole?)
+  (sv-kept (if whole? row (nth row 0))))
+
+;; The first and the last branch bind the same frame slot; the one between answers a number.
+(defn sv-three-ways (rows which)
+  (sv-kept (cond
+             (= which 0) (let (first-row (nth rows 0)) (do (nth first-row 0) first-row))
+             (= which 1) 7
+             else (let (last-row (nth rows 1)) (do (nth last-row 0) last-row)))))
+
+(def- sv-rows [[1 2] [3 4]])
+
+(defn- sv-drive (rounds)
+  (when (> rounds 0)
+    (sv-row-or-element sv-rows (= (math/rem rounds 2) 0))
+    (sv-three-ways sv-rows (math/rem rounds 3))
+    (sv-drive (- rounds 1))))
+
+(describe "a value crossing into a join"
+  (test "a slot one branch passes on and the other reads"
+    (assert-settles-native sv-row-or-element 2 (fn () (sv-drive 300)))
+    (assert= sv-rows (sv-row-or-element sv-rows true))
+    (assert= [1 2] (sv-row-or-element sv-rows false)))
+
+  (test "one slot bound by two branches, beside a number"
+    (assert-settles-native sv-three-ways 2 (fn () (sv-drive 300)))
+    (assert= [1 2] (sv-three-ways sv-rows 0))
+    (assert= 7 (sv-three-ways sv-rows 1))
+    (assert= [3 4] (sv-three-ways sv-rows 2))))

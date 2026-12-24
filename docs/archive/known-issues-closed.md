@@ -5,6 +5,81 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-440 — Native code for a slot one branch passes on and the other reads was refused with a panic, and the JIT went off for the process ✅ fixed 2026-12-24
+
+**Symptom.** With `kept` any function that is called,
+
+```
+(defn picked (row whole?) (kept (if whole? row (nth row 0))))
+```
+
+once hot: `cranelift-codegen … ir/instructions.rs:228: assertion failed: payload < (1 << 30)` (or
+`machinst/compile.rs:77`), then `[jit-bail] arm=picked reason=CODEGEN-PANICKED — the JIT is now OFF
+for the rest of this process`. Answers stay right; everything runs on the VM from there.
+
+**Cause.** The lowering keeps what it has loaded of a slot for the rest of a straight-line run.
+`control::resolve_edges` fills in the edges into a join when it reaches the join, before the caches
+are cleared for it, so an edge from an earlier branch read `row` as the SSA values the branch emitted
+last had loaded (ADR-1008's `slot_words_cache`, which `prime_slot_words` fills). They do not dominate
+that edge.
+
+**Why it survived.** ADR-1008's tests read a slot twice in one run. No test had a slot cross a join
+as words beside a branch that reads it. The other caches could leak the same way since they were
+added (`slot_num_cache`, 2026-11-24); no shape that did is known.
+
+**Fix.** `resolve_edges` starts every edge, and leaves, with nothing in hand (`Frame::forget_slot_values`).
+
+**Guard.** `tests/jit_slot_values_test.blsp` "a value crossing into a join": red on `c73bffe6f`, where
+the arm never settles native.
+
+## KI-439 — A vector read again after a `count` that native code makes by calling was read where it had been ✅ fixed 2026-12-24
+
+**Symptom.** Every run, on 0.61.0 (`c73bffe6f`), a second or so in:
+
+```
+(defn busy (left made) (if (= left 0) made (busy (- left 1) [left made])))
+(defn view-of (n) (seq/lmap [n n n] (fn (x) (busy 60 [x x]))))
+(defn row-of (n) (busy 0 [[n] [(+ n 1)]]))
+(defn held (n view)
+  (let (row (row-of n) before (nth row 0) many (count view) after (nth row 1))
+    [before many after]))
+;; `held` over fresh views, some thousands of times
+```
+
+`thread 'brood-worker-26' panicked at crates/lisp/src/core/heap.rs:2996:5: index out of bounds: the len
+is 192 but the index is 63824`, then an abort; under `BROOD_GC_STRESS=1` a SIGSEGV. Right with
+`BROOD_TIER=1`.
+
+**Cause.** The inline `count` neither allocates nor calls. After four receivers it cannot count (a lazy
+view, a record) the arm is lowered again with `count` a call to the real function (ADR-811): a GC
+safepoint, though its bytecode is still `Prim1 Count`. Five rules that decide what may be kept across an
+instruction matched `Inst::Call` alone: `prepass::keeps_vector_storage` (a slot's words, and a decoded
+vector's element pointer), `entry::emit_pair_bases`, `vector_base_hoist_safe`,
+`straight_line_vector_hoist_slots` and the hoisted globals. A collection inside the `count` moved the
+vector, and the next read used its old handle or freed storage. The same mistake was made once before
+about the same instruction (`unwindable`, in `jit_lower.rs`), and mended there alone.
+
+**Why it survived.** `jit_count_call_test` counts such receivers but reads nothing before and after one.
+The element pointer has been exposed since 2026-11-24 (`148dfae96`); reading freed storage often finds
+the old bytes still there. ADR-1008 added the words, whose stale index panics.
+
+**Fix.** `jit_plan::codegen::runs_brood(inst, count_calls)` answers for all of them, and the lowering
+reads the arm's flag once, where it read it twice while another process may set it.
+
+**Not changed.** A checkpoint is written after an `Inst::Call`, not after such a `count`: a deopt between
+it and the next checkpoint counts again, which shows only where a `Counted` impl has an effect.
+
+**Where it was met, and what is not proven.** The game's `game_gaze_test` aborted twice in its gate on
+2026-12-24, under load (`heap.rs:2997`, `map_node`: "the len is 877 but the index is 1982"; "691 …
+1734"), and in none of the runs recorded up to that morning. It passes when run alone, and a traced run
+that passed re-tiered no `count`. A stale map handle is what this fault leaves, and both crashes came
+after ADR-1008, but the crash itself has not been reproduced: if `heap.rs:2997` is seen again in a build
+with this fix, there is another cause.
+
+**Guard.** `tests/jit_slot_values_test.blsp` "a count that native code makes by calling" (a vector, a list,
+a parameter's elements): red on `c73bffe6f`, SIGSEGV under `BROOD_GC_STRESS=1`; and the `count` cases of
+the hoist rule's test in `eval/compile/tests.rs`.
+
 ## KI-438 — `nest eval --in MODULE` did not see what the module imports ✅ fixed 2026-12-24
 
 `nest eval --in wroom '(furthest …)'`, `furthest` a name of a module that `wroom` `:use`s, answered

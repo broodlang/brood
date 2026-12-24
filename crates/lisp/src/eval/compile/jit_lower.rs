@@ -6,7 +6,7 @@ use super::*;
 use super::jit_plan::chunk_in_jit_subset;
 use super::jit_plan::codegen::{
     inst_allocates_hot, inst_may_allocate, inst_opcode_name, invariant_global_vecs,
-    invariant_param_slots, plan_general_lowering, straight_line_vector_hoist_slots,
+    invariant_param_slots, plan_general_lowering, runs_brood, straight_line_vector_hoist_slots,
     vector_base_hoist_safe,
 };
 
@@ -370,7 +370,13 @@ fn jit_lower_arm_inner(
     let nrequired = arm.nrequired;
     let code = &chunk.code;
     let len = code.len();
-    let hoist_plan = entry::plan_hoists(code, lower_body, nrequired);
+    // Whether this lowering calls the real `count` where the bytecode has the inline one
+    // (ADR-811). Read once: another process's deopt may set it while this compile runs, and
+    // every rule below must answer for the code that is emitted.
+    let count_calls = arm
+        .jit_count_calls
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let hoist_plan = entry::plan_hoists(code, lower_body, nrequired, count_calls);
     // Per-slot "holds an f64" flag, for picking float vs integer arith on each op.
     // Seeded from the tier-time profile (params; `slot_tags[k] == TAG_FLOAT`) and
     // updated during lowering when a float result is stored to a slot (let-binders,
@@ -544,7 +550,7 @@ fn jit_lower_arm_inner(
     }
     // Which fused `(nth slot k)` reads open a run that reads the same vector again, and so
     // decode its storage once for the run (`Frame::slot_vec_cache`).
-    let vector_read_reused = prepass::vector_reads_reused(code, &is_leader);
+    let vector_read_reused = prepass::vector_reads_reused(code, &is_leader, count_calls);
 
     let m = jit.module();
     let ptr_ty = m.target_config().pointer_type();
@@ -652,9 +658,7 @@ fn jit_lower_arm_inner(
         arith_dispatch: arm
             .jit_arith_dispatch
             .load(std::sync::atomic::Ordering::Relaxed),
-        count_calls: arm
-            .jit_count_calls
-            .load(std::sync::atomic::Ordering::Relaxed),
+        count_calls,
         blockarg_spill_base,
         blockarg_spill_len,
         slot_f64_cache: &slot_f64_cache,
@@ -675,7 +679,7 @@ fn jit_lower_arm_inner(
     entry::emit_stack_guard(&mut b, ptr_ty, heap, deopt, callbacks.stack_recheck);
 
     let epoch_ptr = entry::emit_epoch_pointer(&mut b, code, &hoist_plan, &callbacks, heap);
-    let pair_bases = entry::emit_pair_bases(&mut b, code, heap, ptr_ty);
+    let pair_bases = entry::emit_pair_bases(&mut b, code, count_calls, heap, ptr_ty);
     let hoisted = entry::emit_entry_hoists(
         &mut b,
         code,
@@ -751,21 +755,10 @@ fn jit_lower_arm_inner(
     // that `count` wrote no journal for it, while the `count` it called was still told it may
     // unwind — a preempt there unwound through a frame nobody could rebuild, and the driver
     // panicked (`an unwound caller left no in-call journal`, bedit's file saves in the smoke).
-    let count_calls = arm
-        .jit_count_calls
-        .load(std::sync::atomic::Ordering::Relaxed);
     let unwindable = !self_spliced
-        && code.iter().any(|i| {
-            matches!(i, Inst::Call { tail: false, .. })
-                || (count_calls
-                    && matches!(
-                        i,
-                        Inst::Prim1 {
-                            op: PrimOp1::Count,
-                            ..
-                        }
-                    ))
-        });
+        && code
+            .iter()
+            .any(|i| !matches!(i, Inst::Call { tail: true, .. }) && runs_brood(i, count_calls));
     // The activations this one calls may preempt by unwinding only if this one may, and
     // only if it can be rebuilt mid-call. Only the self-spliced layout makes calls and
     // cannot: it says so, for the runtime's call paths (its own native call sites pass 0).
@@ -978,12 +971,7 @@ fn jit_lower_arm_inner(
         // prologue stores the default in its then-branch, and the body's `(+ acc n)` after the
         // join read that constant on every path, so a loop over an optional accumulator
         // answered 1 for 5000050000 once it went native — given the argument or not.
-        for cache in [frame.slot_i64_cache, frame.slot_f64_cache] {
-            cache.borrow_mut().fill(None);
-        }
-        frame.slot_num_cache.borrow_mut().fill(None);
-        frame.slot_vec_cache.borrow_mut().fill(None);
-        frame.slot_words_cache.borrow_mut().fill(None);
+        frame.forget_slot_values();
         let mut stack = control::leader_entry_stack(&mut b, blk, reprs.as_deref());
         let mut j = ip;
         loop {
@@ -998,11 +986,13 @@ fn jit_lower_arm_inner(
             };
             // A decoded vector storage pointer survives only instructions that provably
             // neither allocate nor call: anything else may move a small vector's slab slot.
-            let follows_a_safepoint = j > ip && !prepass::keeps_vector_storage(&code[j - 1]);
-            if !prepass::keeps_vector_storage(&code[j]) {
+            let keeps = prepass::keeps_vector_storage(&code[j], count_calls);
+            let follows_a_safepoint =
+                j > ip && !prepass::keeps_vector_storage(&code[j - 1], count_calls);
+            if !keeps {
                 frame.slot_vec_cache.borrow_mut().fill(None);
             }
-            if follows_a_safepoint || !prepass::keeps_vector_storage(&code[j]) {
+            if follows_a_safepoint || !keeps {
                 frame.slot_words_cache.borrow_mut().fill(None);
             }
             // A fused element read takes its vector's words here, so the next read of the
@@ -1449,12 +1439,7 @@ fn emit_try_catch(
     // The bound value is whatever was raised: no store before this one decides its kind.
     frame.slot_float.borrow_mut()[region.bind_slot] = false;
     frame.slot_bool.borrow_mut()[region.bind_slot] = false;
-    for cache in [frame.slot_i64_cache, frame.slot_f64_cache] {
-        cache.borrow_mut().fill(None);
-    }
-    frame.slot_num_cache.borrow_mut().fill(None);
-    frame.slot_vec_cache.borrow_mut().fill(None);
-    frame.slot_words_cache.borrow_mut().fill(None);
+    frame.forget_slot_values();
     let caught = b.create_block();
     b.ins().brif(status, outer, &[], caught, &[]);
     b.switch_to_block(caught);

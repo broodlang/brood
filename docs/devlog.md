@@ -5420,3 +5420,10 @@ names unbound that its modules `:use`. A module that took over 30 s to load on a
 loaded a second time by a process waiting for it; the waiter now waits while the loader lives. The
 game had shipped for days on a branch with that fix, which had never been merged. Looking into it
 showed that `nest eval --in` never saw a module's imports either, whatever its help said.
+
+**2026-12-24 — KI-439, KI-440: values native code kept too long.** An abort in the game's gate led to a
+rule asked in five places, "is there a call here?", which none of them asked of a `count` lowered as a
+call (ADR-811): a collection in it moved vectors the code still held. Looking there showed the second:
+an edge into a join was filled in with what another branch had loaded, which Cranelift refuses with a
+panic that turns the JIT off for the process. When one instruction can be two things, the question
+belongs in one predicate.

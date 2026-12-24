@@ -428,6 +428,19 @@ pub(super) struct Frame<'a> {
     pub slot_words_cache: &'a std::cell::RefCell<Vec<Option<[cranelift_codegen::ir::Value; 3]>>>,
 }
 
+impl Frame<'_> {
+    /// Drop every value the lowering has in hand for a slot. They are SSA values, usable only
+    /// where their definition dominates: not at a leader, and not on an edge into one that
+    /// leaves another block than the one emitted last (`control::resolve_edges`).
+    pub fn forget_slot_values(&self) {
+        self.slot_i64_cache.borrow_mut().fill(None);
+        self.slot_f64_cache.borrow_mut().fill(None);
+        self.slot_num_cache.borrow_mut().fill(None);
+        self.slot_vec_cache.borrow_mut().fill(None);
+        self.slot_words_cache.borrow_mut().fill(None);
+    }
+}
+
 /// A slot or operand read as a number on the float path: `value` is the `f64` it reads as
 /// (a float's own bits, or an int promoted the VM's way), `is_float` an `i8` that is 1 when
 /// the value really was a float. See [`Frame::slot_num_cache`].

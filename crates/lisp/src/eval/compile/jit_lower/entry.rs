@@ -40,30 +40,35 @@ pub(super) struct HoistPlan {
 /// to relocate the storage, and a preempt/deopt re-enters from the entry block (re-hoist).
 /// The LOCAL element-base hoist takes the STRICTER [`vector_base_hoist_safe`] gate, because
 /// nothing refreshes the raw pointer it hoists.
-pub(super) fn plan_hoists(code: &[Inst], lower_body: &Node, nrequired: usize) -> HoistPlan {
+pub(super) fn plan_hoists(
+    code: &[Inst],
+    lower_body: &Node,
+    nrequired: usize,
+    count_calls: bool,
+) -> HoistPlan {
     let invariant = invariant_param_slots(lower_body, nrequired);
     let hoist_safe = !code.iter().any(|i| {
-        matches!(
-            i,
-            Inst::Call { .. }
-                | Inst::MakeVector(_)
-                | Inst::MakeMap(_)
-                | Inst::Prim2 {
-                    op: PrimOp::Cons,
-                    ..
-                }
-                | Inst::Prim2SlotSlot {
-                    op: PrimOp::Cons,
-                    ..
-                }
-                | Inst::Prim2SlotInt {
-                    op: PrimOp::Cons,
-                    ..
-                }
-        )
+        runs_brood(i, count_calls)
+            || matches!(
+                i,
+                Inst::MakeVector(_)
+                    | Inst::MakeMap(_)
+                    | Inst::Prim2 {
+                        op: PrimOp::Cons,
+                        ..
+                    }
+                    | Inst::Prim2SlotSlot {
+                        op: PrimOp::Cons,
+                        ..
+                    }
+                    | Inst::Prim2SlotInt {
+                        op: PrimOp::Cons,
+                        ..
+                    }
+            )
     });
     let mut slots: Vec<usize> = Vec::new();
-    if vector_base_hoist_safe(code) {
+    if vector_base_hoist_safe(code, count_calls) {
         for i in code.iter() {
             if let Inst::Prim2SlotSlot {
                 op: PrimOp::VectorRef,
@@ -80,7 +85,7 @@ pub(super) fn plan_hoists(code: &[Inst], lower_body: &Node, nrequired: usize) ->
     if slots.is_empty() {
         // Not a loop the gate above admits: a straight-line arm (a matrix multiply, a point
         // transform) may still hoist the parameter vectors it reads before it allocates.
-        slots = straight_line_vector_hoist_slots(code, nrequired);
+        slots = straight_line_vector_hoist_slots(code, nrequired, count_calls);
     }
     let mut globals: HashSet<Symbol> = HashSet::new();
     if hoist_safe {
@@ -255,6 +260,7 @@ pub(super) fn emit_epoch_pointer(
 pub(super) fn emit_pair_bases(
     b: &mut FunctionBuilder,
     code: &[Inst],
+    count_calls: bool,
     heap: SsaValue,
     pointer_type: Type,
 ) -> Option<(Variable, Variable)> {
@@ -270,7 +276,7 @@ pub(super) fn emit_pair_bases(
     let has_allocation_safepoint = code.iter().any(inst_may_allocate);
     let has_call_safepoint = code
         .iter()
-        .any(|i| matches!(i, Inst::Call { tail: false, .. }));
+        .any(|i| !matches!(i, Inst::Call { tail: true, .. }) && runs_brood(i, count_calls));
     if !has_first_or_rest || has_allocation_safepoint || has_call_safepoint {
         return None;
     }
