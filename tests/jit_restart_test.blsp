@@ -1,0 +1,57 @@
+;;; Two things native code does after it has been installed: an arm's inlined upgrade is
+;;; swapped in over its first body, and a deopt in an arm with no journal restarts the
+;;; activation from its first instruction (KI-444).
+
+(defmodule jit-restart-test (:use test))
+
+;; --- 1. The swap --------------------------------------------------------------------
+
+(defn jr-square (n) (* n n))
+(defn jr-squares (a b) (+ (jr-square a) (jr-square b)))
+
+(defn- drive-squares (left last)
+  (if (= left 0) last (drive-squares (- left 1) (jr-squares left 2))))
+
+;; Drives until the upgrade is in, which a background thread compiles when it is free.
+(defn- await-inlined (rounds)
+  (cond
+    (get (%jit-arm-state jr-squares 2) :inlined) true
+    (= rounds 0) false
+    else (do (drive-squares 2000 0) (proc/sleep 10) (await-inlined (- rounds 1)))))
+
+(describe "an inlined upgrade swapped in over a running arm"
+  (test "answers as the first body did, and deopts to a bignum in its own frame"
+    (assert= 5 (drive-squares 5000 0))
+    ;; Sabotage: with the swap in `jit_tier` skipped this is what goes red.
+    (when (%native-tier?) (is (await-inlined 3000)))
+    (assert= 5 (drive-squares 5000 0))
+    (assert= 25 (jr-squares 3 4))
+    (assert= 21267647932558653966460912964485513225 (jr-squares 4611686018427387904 3))
+    (assert= 9223372028264841218 (jr-squares 2147483647 2147483647))
+    (assert= 13835128418366250025 (jr-squares 3037000499 2147500032))
+    (assert= 25 (jr-squares 3 4))))
+
+;; --- 2. A restart that makes its calls again ----------------------------------------
+
+;; Every call is to itself, so the arm is pure and keeps no journal. `seeds` keeps it off the
+;; register worker, which has no frame to restart.
+(defn jr-tree (n seeds)
+  (if (< n 2) (nth seeds n) (+ (jr-tree (- n 1) seeds) (jr-tree (- n 2) seeds))))
+
+(defn- drive-tree (left)
+  (if (= left 0) nil (do (jr-tree 10 [0 1]) (drive-tree (- left 1)))))
+
+(defn- await-native (rounds)
+  (cond
+    (= :native (get (%jit-arm-state jr-tree 2) :state)) true
+    (= rounds 0) false
+    else (do (drive-tree 20) (proc/sleep 10) (await-native (- rounds 1)))))
+
+(describe "a pure recursion whose sums leave i64"
+  (test "deopts a bounded number of times, not twice as many for every level"
+    (when (%native-tier?) (is (await-native 3000)))
+    ;; Without the latch this is 568 500 deopts at depth 14, and minutes at 20.
+    (assert= 1738605628947125239808 (jr-tree 14 [0 4611686018427387904]))
+    (when (%native-tier?)
+      (is (< (get (%jit-arm-state jr-tree 2) :deopts-total) 20000)))
+    (assert= 55 (jr-tree 10 [0 1]))))

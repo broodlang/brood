@@ -345,12 +345,16 @@ pub(crate) const ENTRY_DEOPT_RELOWER: u32 = 16;
 /// the four.
 pub(crate) fn jit_any_deopt_feedback(heap: &Heap, arm: &CompiledArm) {
     use std::sync::atomic::Ordering::Relaxed;
-    arm.jit_deopts_total.fetch_add(1, Relaxed);
+    let deopts = arm.jit_deopts_total.fetch_add(1, Relaxed) + 1;
     // Deopts are rare, so the armed() check runs only on this already-cold path.
     if crate::process::sysmon::armed()
         && let Some(pid) = crate::process::current_pid()
     {
         crate::process::sysmon::emit_deopt(pid, arm.dbg_name);
+    }
+    if deopts >= RESTART_LATCH && deopt_redoes_calls(heap, arm) {
+        latch_thrashing_arm(heap, arm, deopts);
+        return;
     }
     let slot = match DeoptReason::decode(heap.jit_deopt_reason()) {
         // An integer-path tag guard (payload = the OBSERVED tag, KI-49) that saw a float.
@@ -409,6 +413,34 @@ pub(crate) fn jit_any_deopt_feedback(heap: &Heap, arm: &CompiledArm) {
         }
         reset_arm_untried(heap, arm);
     }
+}
+
+/// Deopts a self-recursive arm with no journal may take on integers past `i64` before it is
+/// latched off native code (KI-444). Counted over the arm's life, not in a row: the calls
+/// between two such deopts complete, and each completion clears the consecutive count.
+const RESTART_LATCH: u32 = 256;
+
+/// Whether the deopt being reported threw away calls the activation had completed, over an
+/// integer that left `i64`. A pure self-recursive arm keeps no journal, so it restarts at ip 0
+/// and makes its recursive calls again, each of which does the same: the work doubles with
+/// every level of the recursion that holds a bignum, and the VM's does not.
+fn deopt_redoes_calls(heap: &Heap, arm: &CompiledArm) -> bool {
+    let past_i64 = match DeoptReason::decode(heap.jit_deopt_reason()) {
+        (Some(DeoptReason::IntArithmeticOverflow), _) => true,
+        // A float is `float_deopt_feedback`'s, which re-tiers the arm for it.
+        (Some(DeoptReason::SlotIntGuard | DeoptReason::HandleIntGuard), tag) => {
+            tag != u32::from(crate::core::value::jit_layout::TAG_FLOAT)
+        }
+        _ => false,
+    };
+    past_i64
+        && arm.ckpt_slot == u32::MAX
+        && arm.chunk.as_ref().is_some_and(|chunk| {
+            chunk
+                .code
+                .iter()
+                .any(|inst| matches!(inst, Inst::Call { tail: false, .. }))
+        })
 }
 
 /// Integer-guard deopts on a `Float` an arm may take before it is re-lowered in float
@@ -652,33 +684,38 @@ pub(crate) fn jit_deopt_feedback(heap: &Heap, arm: &CompiledArm) {
     const DEOPT_BAIL_CONSECUTIVE: u32 = 16;
     let d = arm.jit_deopts.fetch_add(1, Relaxed) + 1;
     if d >= DEOPT_BAIL_CONSECUTIVE {
-        // Deopt thrash: the arm went native, fell out 16 times in a row, and is now latched
-        // onto the VM. Traced because the *consequence* (permanently interpreted code) is far
-        // more visible than the cause, and `BROOD_DEOPT_TRACE` needs `perf-stats` while this
-        // does not.
-        if crate::diagnostics::debug_flags::jit_bail_trace() {
-            let name = arm.dbg_label();
-            eprintln!(
-                "[jit-bail] arm={name} reason=deopt-thrash-latched nslots={} deopts={d} \
-                 last-deopt={} inline_installed={} ops=[{}]",
-                arm.nslots,
-                DeoptReason::describe(heap.jit_deopt_reason()),
-                arm.inline_installed
-                    .load(std::sync::atomic::Ordering::Acquire),
-                arm.dbg_opcodes()
-            );
-        }
-        let codes = arm_codes(arm);
-        arm.latch_bailed(&format!(
-            "deopt-thrash-latched:{}",
-            DeoptReason::describe(heap.jit_deopt_reason())
-        ));
-        // The callers' fast-link mirror never re-reads `jit_code` (see
-        // `vm_fast_link_clear_site`), so a JIT'd caller holding a link would keep
-        // entering the latched native — and deopting — on every call. Clear them, as the
-        // untried reset does; the callers re-probe and find BAILED.
-        unlink_arm(heap, arm, codes);
+        latch_thrashing_arm(heap, arm, d);
     }
+}
+
+/// Deopt thrash: the arm went native and kept falling out, `deopts` times, and stays on the VM
+/// from here.
+fn latch_thrashing_arm(heap: &Heap, arm: &CompiledArm, deopts: u32) {
+    // Traced because the *consequence* (permanently interpreted code) is far
+    // more visible than the cause, and `BROOD_DEOPT_TRACE` needs `perf-stats` while this
+    // does not.
+    if crate::diagnostics::debug_flags::jit_bail_trace() {
+        let name = arm.dbg_label();
+        eprintln!(
+            "[jit-bail] arm={name} reason=deopt-thrash-latched nslots={} deopts={deopts} \
+             last-deopt={} inline_installed={} ops=[{}]",
+            arm.nslots,
+            DeoptReason::describe(heap.jit_deopt_reason()),
+            arm.inline_installed
+                .load(std::sync::atomic::Ordering::Acquire),
+            arm.dbg_opcodes()
+        );
+    }
+    let codes = arm_codes(arm);
+    arm.latch_bailed(&format!(
+        "deopt-thrash-latched:{}",
+        DeoptReason::describe(heap.jit_deopt_reason())
+    ));
+    // The callers' fast-link mirror never re-reads `jit_code` (see
+    // `vm_fast_link_clear_site`), so a JIT'd caller holding a link would keep
+    // entering the latched native — and deopting — on every call. Clear them, as the
+    // untried reset does; the callers re-probe and find BAILED.
+    unlink_arm(heap, arm, codes);
 }
 
 /// Whether `arm`, running `code`, has tier work left that only an entry through
