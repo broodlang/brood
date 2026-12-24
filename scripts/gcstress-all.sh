@@ -19,6 +19,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/lib/run-cap.sh"
 NEST="${NEST:-$ROOT/target/debug/nest}"
 JOBS="${JOBS:-$(( $(nproc) / 2 > 0 ? $(nproc) / 2 : 1 ))}"
+LIMIT="${LIMIT:-900}" # seconds a file may take
 LOGS="${LOGS:-${TMPDIR:-/tmp}/gcstress-all}"
 [ -x "$NEST" ] || { echo "gcstress-all: no nest at $NEST — build with 'cargo build -p cli -p nest'"; exit 2; }
 rm -rf "$LOGS"; mkdir -p "$LOGS"
@@ -32,18 +33,24 @@ env -u BROOD_GC_STRESS -u BROOD_GC_VERIFY "$NEST" stdimage >"$LOGS/stdimage.log"
 one() {
   local f="$1" log
   log="$LOGS/$(basename "$f" .blsp).log"
-  ( ulimit -v "$RUN_CAP_KB"; BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1 timeout 900 "$NEST" test "$f" ) >"$log" 2>&1
+  ( ulimit -v "$RUN_CAP_KB"; BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1 timeout "$LIMIT" "$NEST" test "$f" ) >"$log" 2>&1
   local status=$?
   local summary
   summary="$(grep -E '^[0-9]+ tests, [0-9]+ passed, [0-9]+ failed' "$log" | tail -1)"
   if [ $status -eq 0 ] && printf '%s\n' "$summary" | grep -q ', 0 failed'; then
     echo "ok $f"
   else
-    echo "FAILED $f (exit $status) ${summary:-no summary line}"
+    local how="exit $status"
+    [ $status -eq 124 ] && how="TIMED OUT after $LIMIT s"
+    # Now, on stderr, as well as in the summary: stdout is collected until every file is done,
+    # so a run in which every file times out would otherwise print nothing for hours.
+    # (`>&2`, not `tee /dev/stderr`: reopening it truncates a log it is redirected to.)
+    echo "FAILED $f ($how) ${summary:-no summary line}" >&2
+    echo "FAILED $f ($how) ${summary:-no summary line}"
   fi
 }
 export -f one
-export NEST LOGS RUN_CAP_KB
+export NEST LOGS RUN_CAP_KB LIMIT
 
 results="$(ls tests/*_test.blsp | xargs -P "$JOBS" -I{} bash -c 'one "$@"' _ {})"
 total=$(printf '%s\n' "$results" | grep -c .)
