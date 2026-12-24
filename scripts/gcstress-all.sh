@@ -20,6 +20,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NEST="${NEST:-$ROOT/target/debug/nest}"
 JOBS="${JOBS:-$(( $(nproc) / 2 > 0 ? $(nproc) / 2 : 1 ))}"
 LIMIT="${LIMIT:-900}" # seconds a file may take
+# One test may take ten minutes, not the runner's two: that limit is sized for a plain run. The
+# longest here needs ~150 billion cycles, 33 s at 4.6 GHz and over two minutes on a laptop its
+# firmware has throttled to 800 MHz (2026-12-25), where it failed for the clock alone.
+TEST_LIMIT_MS="${TEST_LIMIT_MS:-600000}"
 LOGS="${LOGS:-${TMPDIR:-/tmp}/gcstress-all}"
 [ -x "$NEST" ] || { echo "gcstress-all: no nest at $NEST — build with 'cargo build -p cli -p nest'"; exit 2; }
 rm -rf "$LOGS"; mkdir -p "$LOGS"
@@ -33,7 +37,7 @@ env -u BROOD_GC_STRESS -u BROOD_GC_VERIFY "$NEST" stdimage >"$LOGS/stdimage.log"
 one() {
   local f="$1" log
   log="$LOGS/$(basename "$f" .blsp).log"
-  ( ulimit -v "$RUN_CAP_KB"; BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1 timeout "$LIMIT" "$NEST" test "$f" ) >"$log" 2>&1
+  ( ulimit -v "$RUN_CAP_KB"; BROOD_GC_STRESS=1 BROOD_GC_VERIFY=1 timeout "$LIMIT" "$NEST" test --timeout "$TEST_LIMIT_MS" "$f" ) >"$log" 2>&1
   local status=$?
   local summary
   summary="$(grep -E '^[0-9]+ tests, [0-9]+ passed, [0-9]+ failed' "$log" | tail -1)"
@@ -50,7 +54,7 @@ one() {
   fi
 }
 export -f one
-export NEST LOGS RUN_CAP_KB LIMIT
+export NEST LOGS RUN_CAP_KB LIMIT TEST_LIMIT_MS
 
 results="$(ls tests/*_test.blsp | xargs -P "$JOBS" -I{} bash -c 'one "$@"' _ {})"
 total=$(printf '%s\n' "$results" | grep -c .)
