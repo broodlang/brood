@@ -37,7 +37,7 @@
   (let (before (first items)
         many (count view)
         after (first items))
-    (= before after)))
+    (and (= many 3) (= before after))))
 
 (defn sv-vector-after-count (row view)
   (= (+ (nth row 0) (nth row 1) (nth row 2) (nth row 3))
