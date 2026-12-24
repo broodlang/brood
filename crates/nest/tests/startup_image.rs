@@ -677,6 +677,13 @@ fn every_cache_of_expanded_code_is_keyed_by_expansion_mode() {
             .current_dir(&dir)
             .env("BROOD_LINMAP", linmap)
             .env("XDG_CACHE_HOME", &cache)
+            // The caches are what this measures, and the weekly tree-walker job switches both
+            // off. Its engine is pinned too: how a cache is keyed does not depend on it, and
+            // the two stdlib images built here cost ~95 s each on the tree-walker (37 s on
+            // the VM), which is over the 120 s limit.
+            .env_remove("BROOD_NO_STDIMAGE")
+            .env_remove("BROOD_NO_PRELUDE_IMAGE")
+            .env("BROOD_TIER", "2")
             .output()
             .expect("spawn nest");
         String::from_utf8_lossy_owned(out.stdout)
