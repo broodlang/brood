@@ -5443,3 +5443,10 @@ byte. It takes 25 to 50 % off peak memory on most benchmark rows (`json` 165 to 
 speed, and adds 4 % on `spawn-live`. Cranelift takes 5 to 7 % of the instructions off `loop` and
 `collatz`. Left where they are: num-bigint 0.5, until bigdecimal and num-rational move to it, and the
 wasm test guest's lockfile, which describes the `.wasm` committed beside it.
+
+**2026-12-24 — KI-441: a function that calls itself had no row digest.** `make test-both` aborted in the
+test of `%registry-row-digest` under the tree-walker. The walk followed a closure's captures back into
+the closure. Its budget bounded the work and not the stack, and nil, its answer when the budget runs
+out, equals nil: with a larger stack the test read two different functions as the same. Under the VM
+only a function that calls itself holds itself, and there the cost was a reload too many. The weekly
+tree-walker run had last gone two days before the digest was written.

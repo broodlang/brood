@@ -555,6 +555,32 @@ mod tests {
         );
     }
 
+    /// A closure that calls itself holds itself, so its digest has to stop at the reference back:
+    /// walked on, it ends as nil, which a partial rebuild takes for changed, or overflows a
+    /// thread's stack. Nesting too deep to walk is nil, whatever the stack.
+    /// Sabotage: drop the `open_closures` check, or the depth check, and this goes red.
+    #[test]
+    fn a_row_digest_ends_on_a_closure_that_holds_itself() {
+        let mut interp = Interp::new();
+        let probe = "(let (down (fn (step) (letrec (walk-down (fn (n) (if (= n 0) step (walk-down (- n step))))) walk-down)) \
+                           both (fn (last) (letrec (evens (fn (n) (if (= n 0) last (odds (- n 1)))) \
+                                                    odds (fn (n) (if (= n 0) nil (evens (- n 1))))) {:evens evens :odds odds})) \
+                           nested (fn (levels) (reduce (range levels) [] (fn (acc _) [acc])))) \
+                      [(int? (%registry-row-digest (down 1))) \
+                       (= (%registry-row-digest (down 1)) (%registry-row-digest (down 1))) \
+                       (= (%registry-row-digest (down 1)) (%registry-row-digest (down 2))) \
+                       (int? (%registry-row-digest (both 1))) \
+                       (= (%registry-row-digest (both 1)) (%registry-row-digest (both 1))) \
+                       (= (%registry-row-digest (both 1)) (%registry-row-digest (both 2))) \
+                       (int? (%registry-row-digest (nested 500))) \
+                       (%registry-row-digest (nested 50000))])";
+        let answer = interp.eval_str(probe).expect("the probe runs");
+        assert_eq!(
+            crate::syntax::printer::print(&interp.heap, answer),
+            "[true true false true true false true nil]"
+        );
+    }
+
     /// Every reader the table names is a function std defines, taking the argument the table
     /// reads the registry's part from, and every registry is a global std binds to a table:
     /// a rename on either side would otherwise leave the edge silently unrecorded.

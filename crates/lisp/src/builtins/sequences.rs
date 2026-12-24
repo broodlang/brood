@@ -5,7 +5,7 @@ use super::args::{
 };
 use super::realize_seqview;
 use crate::core::heap::Heap;
-use crate::core::value::{self, EnvId, Symbol, Value};
+use crate::core::value::{self, ClosureId, EnvId, Symbol, Value};
 use crate::error::{LispError, LispResult};
 use crate::eval::apply;
 use std::sync::LazyLock;
@@ -1392,8 +1392,12 @@ pub(super) fn compare(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
 
 /// `(%registry-row-digest v)` — see its registration (ADR-964).
 pub(super) fn registry_row_digest(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
-    let mut budget = ROW_DIGEST_BUDGET;
-    Ok(match row_digest(heap, arg(args, 0), &mut budget) {
+    let mut walk = RowWalk {
+        budget: ROW_DIGEST_BUDGET,
+        depth: 0,
+        open_closures: Vec::new(),
+    };
+    Ok(match row_digest(heap, arg(args, 0), &mut walk) {
         Some(digest) => Value::int(digest as i64),
         None => Value::Nil,
     })
@@ -1403,14 +1407,42 @@ pub(super) fn registry_row_digest(args: &[Value], _: EnvId, heap: &mut Heap) -> 
 /// table entry, and one that holds a whole program is not worth describing.
 const ROW_DIGEST_BUDGET: usize = 100_000;
 
+/// How deep one row's digest may nest, which is what bounds the Rust stack it uses: the budget
+/// alone allows a recursion a 2 MiB thread stack does not hold. A list's spine is walked flat and
+/// does not count.
+const ROW_DIGEST_DEPTH: usize = 1_000;
+
+/// Where one row's digest is.
+struct RowWalk {
+    /// The values it may still visit.
+    budget: usize,
+    /// The values around the one it is at.
+    depth: usize,
+    /// The closures around the one it is at, outermost first. A closure that calls itself holds
+    /// itself (a `letrec`; every `let` under the tree-walker, whose closures keep the whole
+    /// frame), so meeting one again is a reference back to it, not a value to walk.
+    open_closures: Vec<ClosureId>,
+}
+
 /// What two loads of a registry row can be compared by: plain data by its structural hash, and a
 /// closure by what makes it — each arm's parameters, defaults and body forms, and the values it
 /// captured — so a closure the reload made again from the same source digests alike, and an
 /// edited one does not (its forms differ; their positions are kept apart and do not count). `None`
 /// for what no digest describes (a table, a process, a socket: state, not a value) and past the
-/// budget. Every closure hashes alike under `%hash`, so this is not that.
-fn row_digest(heap: &Heap, v: Value, budget: &mut usize) -> Option<u64> {
-    *budget = budget.checked_sub(1)?;
+/// budget or the depth. Every closure hashes alike under `%hash`, so this is not that.
+fn row_digest(heap: &Heap, v: Value, walk: &mut RowWalk) -> Option<u64> {
+    if walk.depth == ROW_DIGEST_DEPTH {
+        return None;
+    }
+    walk.depth += 1;
+    let digest = row_digest_at_depth(heap, v, walk);
+    walk.depth -= 1;
+    digest
+}
+
+/// [`row_digest`] with `v` already counted in `walk.depth`.
+fn row_digest_at_depth(heap: &Heap, v: Value, walk: &mut RowWalk) -> Option<u64> {
+    walk.budget = walk.budget.checked_sub(1)?;
     let mix = |acc: u64, part: u64| {
         (acc ^ part)
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -1435,17 +1467,17 @@ fn row_digest(heap: &Heap, v: Value, budget: &mut usize) -> Option<u64> {
             let mut acc = 0x5041_4952;
             let mut cur = v;
             while let Value::Pair(id) = cur {
-                *budget = budget.checked_sub(1)?;
+                walk.budget = walk.budget.checked_sub(1)?;
                 let (head, tail) = heap.pair(id);
-                acc = mix(acc, row_digest(heap, head, budget)?);
+                acc = mix(acc, row_digest(heap, head, walk)?);
                 cur = tail;
             }
-            mix(acc, row_digest(heap, cur, budget)?)
+            mix(acc, row_digest(heap, cur, walk)?)
         }
         Value::Vector(id) => {
             let mut acc = 0x5645_4354;
             for item in heap.vector(id).to_vec() {
-                acc = mix(acc, row_digest(heap, item, budget)?);
+                acc = mix(acc, row_digest(heap, item, walk)?);
             }
             acc
         }
@@ -1454,8 +1486,8 @@ fn row_digest(heap: &Heap, v: Value, budget: &mut usize) -> Option<u64> {
             let mut acc: u64 = 0x4D41_5000;
             for (key, value) in heap.map_entries(id) {
                 acc = acc.wrapping_add(mix(
-                    row_digest(heap, key, budget)?,
-                    row_digest(heap, value, budget)?,
+                    row_digest(heap, key, walk)?,
+                    row_digest(heap, value, walk)?,
                 ));
             }
             mix(acc, 1)
@@ -1463,17 +1495,21 @@ fn row_digest(heap: &Heap, v: Value, budget: &mut usize) -> Option<u64> {
         // A record is its type and its fields; a failure, its fields.
         Value::Record { id, fields } => mix(
             heap.hash_value(Value::symbol(id)),
-            row_digest(heap, Value::Map(fields), budget)?,
+            row_digest(heap, Value::Map(fields), walk)?,
         ),
-        Value::Failure(fields) => mix(0x4641_494C, row_digest(heap, Value::Map(fields), budget)?),
+        Value::Failure(fields) => mix(0x4641_494C, row_digest(heap, Value::Map(fields), walk)?),
         Value::Set(id) => {
             let mut acc: u64 = 0x5345_5400;
             for item in heap.set_elems(id) {
-                acc = acc.wrapping_add(row_digest(heap, item, budget)?);
+                acc = acc.wrapping_add(row_digest(heap, item, walk)?);
             }
             mix(acc, 2)
         }
         Value::Fn(id) | Value::Macro(id) => {
+            if let Some(at) = walk.open_closures.iter().position(|&open| open == id) {
+                return Some(mix(0x4241_434B, at as u64));
+            }
+            walk.open_closures.push(id);
             let closure = heap.closure(id);
             let arms = closure.arms.clone();
             let env = closure.env;
@@ -1489,7 +1525,7 @@ fn row_digest(heap: &Heap, v: Value, budget: &mut usize) -> Option<u64> {
                 }
                 for &(param, default) in &arm.optionals {
                     acc = mix(acc, heap.hash_value(Value::symbol(param)));
-                    acc = mix(acc, row_digest(heap, default, budget)?);
+                    acc = mix(acc, row_digest(heap, default, walk)?);
                 }
                 acc = mix(
                     acc,
@@ -1497,7 +1533,7 @@ fn row_digest(heap: &Heap, v: Value, budget: &mut usize) -> Option<u64> {
                         .map_or(1, |rest| heap.hash_value(Value::symbol(rest))),
                 );
                 for &form in &arm.body {
-                    acc = mix(acc, row_digest(heap, form, budget)?);
+                    acc = mix(acc, row_digest(heap, form, walk)?);
                 }
             }
             // What it closed over: each local frame up to the global scope, which a closure
@@ -1510,10 +1546,11 @@ fn row_digest(heap: &Heap, v: Value, budget: &mut usize) -> Option<u64> {
                 let (parent, vars) = heap.env_frame_ref(at);
                 for &(name, value) in vars.to_vec().iter() {
                     acc = mix(acc, heap.hash_value(Value::symbol(name)));
-                    acc = mix(acc, row_digest(heap, value, budget)?);
+                    acc = mix(acc, row_digest(heap, value, walk)?);
                 }
                 frame = parent;
             }
+            walk.open_closures.pop();
             acc
         }
         _ => return None,
