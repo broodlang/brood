@@ -746,6 +746,29 @@ fn eval_answers_one_expression_in_the_project_a_module_or_a_test_run() {
     // `--in`: inside the module, its private names resolve bare.
     let (code, out, err) = nest_in(&proj, &["eval", "--in", "secret", "(inc (hidden))"]);
     assert_eq!((code, out.as_str()), (0, "42\n"), "{err}");
+    // … and so do its imports and aliases, a project module's and a std one's (KI-438).
+    std::fs::write(
+        proj.join("src").join("shouting.blsp"),
+        "(defmodule shouting \"Loud.\" (:use secret-words) (:use-internals secret) (:alias string :as words))\n",
+    )
+    .expect("a module with imports");
+    std::fs::write(
+        proj.join("src").join("secret-words.blsp"),
+        "(defmodule secret-words)\n\n(defn loud (text) (str text \"!\"))\n",
+    )
+    .expect("the module it uses");
+    let (code, out, err) = nest_in(
+        &proj,
+        &[
+            "eval",
+            "--in",
+            "shouting",
+            "[(loud (words/upper \"a\")) (secret/hidden)]",
+        ],
+    );
+    assert_eq!((code, out.as_str()), (0, "[\"A!\" 41]\n"), "{err}");
+    let (code, out, err) = nest_in(&proj, &["eval", "--in", "test", "(fn? seq/find)"]);
+    assert_eq!((code, out.as_str()), (0, "true\n"), "{err}");
     // `--test`: a test run's mark and scratch home; without it, neither.
     let (code, out, err) = nest_in(
         &proj,

@@ -5,6 +5,24 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-438 — `nest eval --in MODULE` did not see what the module imports ✅ fixed 2026-12-24
+
+`nest eval --in wroom '(furthest …)'`, `furthest` a name of a module that `wroom` `:use`s, answered
+`unbound symbol: wroom/wroom/furthest`; aliases (`(:alias string :as words)`) were unbound too. The
+guide and the flag's own help promise both.
+
+**Cause.** `run-eval` loaded the module and called `%in-ns`, which sets the namespace and nothing
+else. The import table is a process's own, filled while a header is evaluated and gone when that
+load ends, so a module loaded already has none to go back to (what KI-437's neighbour
+`eval-server/answer` hands over between requests, by a snapshot).
+
+**Fix.** `%enter-module` (`std/prelude/modules.blsp`) finds the module's source where `require`
+does, reads its header and evaluates its `:use`, `:use-internals` and `:alias` clauses again. They
+load nothing that is loaded.
+
+**Guard.** `eval_answers_one_expression_in_the_project_a_module_or_a_test_run`
+(`crates/nest/tests/blsp_dispatch.rs`).
+
 ## KI-437 — A module that took over 30 s to load was loaded a second time by a process waiting for it ✅ fixed 2026-12-24
 
 **Symptom.** Two processes require one module whose load takes 33 s. The second prints `[require]

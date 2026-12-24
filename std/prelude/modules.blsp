@@ -1312,6 +1312,40 @@ not a header, or does not read: the load itself reports a malformed one."
     nil
     (fn (found entry) (if found found (if (= (second entry) path) (first entry) nil)))))
 
+;; The source of the module registered as `key`, found where `%require-force-in` finds it, or nil:
+;; a named project's file, a baked-in module, `<key>.blsp` on the load path, a file declaring it.
+(defn- %module-source-text (key)
+  (let (embedded (if (%builtin-module? key) key (%bundle-resolve-bare key))
+        path (or (get *module-files* key)
+               (get *module-files* (->string (%root-module-name (symbol key))))))
+    (cond
+      path (file/slurp path)
+      embedded (%builtin-module embedded)
+      else
+        (let (found (or (%require-find (str key ".blsp") *load-path*) (%require-find-colocated key)))
+          (when found (file/slurp found))))))
+
+(defn %enter-module (mod)
+  "Make `mod`, loaded first when it is not, the module this process evaluates in, as its own
+file does after its `(defmodule …)`: its private names, what its header imports (`:use`,
+`:use-internals`) and its aliases resolve bare. `%in-ns` alone sets the namespace and leaves
+the import table, which is the process's own and is not kept with a loaded module, as it was."
+  (require-one mod)
+  (%in-ns mod)
+  (let (key (->string mod)
+        header (seq/find (%read-all (or (%module-source-text key) ""))
+                 (fn (form)
+                   (and (pair? form)
+                     (= (first form) 'defmodule)
+                     (let (declared (->string (second form)))
+                       (or (= declared key) (string/ends-with? key (str "/" declared)))))))
+        clauses (%filter (if header (rest (rest header)) nil) pair?))
+    (map (append (%defmodule-clause-forms clauses :use %defmodule-use-clause)
+           (%defmodule-clause-forms clauses :use-internals %defmodule-internals-clause)
+           (%defmodule-clause-forms clauses :alias %defmodule-alias-clause))
+      reflect/eval)
+    mod))
+
 (defn- %module-findable? (mod beside)
   "Could `require-one` find module `mod` — WITHOUT loading it? Every place
 `%require-force-in` looks, in its order: a module already provided or loading, a baked-in

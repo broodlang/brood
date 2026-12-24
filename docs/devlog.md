@@ -5414,3 +5414,9 @@ recorded once: `(def step 0.5)` over a loop compiled with `step` an int ran 85.5
 where it had run 4.2 G. Found an hour after the push, by asking the question the ADR had left open.
 The first such deopt now re-lowers the arm with no global's kind assumed. An open question about
 a new guard's failure path is a test to write before the push.
+
+**2026-12-24 — KI-437, KI-438: two faults a game met.** wroom's builds now and then came out with
+names unbound that its modules `:use`. A module that took over 30 s to load on a busy machine was
+loaded a second time by a process waiting for it; the waiter now waits while the loader lives. The
+game had shipped for days on a branch with that fix, which had never been merged. Looking into it
+showed that `nest eval --in` never saw a module's imports either, whatever its help said.
