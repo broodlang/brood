@@ -269,8 +269,6 @@ jobs:
   # run says it does on the OS bedit's "avoided by design" claims are about.
   macos-check:
     name: macOS compiles and runs the platform smoke set
-    # Disabled 2026-12-05 while the Linux jobs are brought back to green; delete the `if:` to re-enable.
-    if: false
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
