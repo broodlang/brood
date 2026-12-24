@@ -648,9 +648,8 @@ pub(super) fn jit_arm_state(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
                             } else {
                                 state("native")
                             };
-                            let native = !p.is_null()
-                                && p != crate::jit::BAILED
-                                && p != crate::jit::QUEUED;
+                            let native =
+                                !p.is_null() && p != crate::jit::BAILED && p != crate::jit::QUEUED;
                             let settled = native && arm.settled_code.load(Acquire) == p;
                             // From the pointer loaded above, so `:state` and `:inlined` are one
                             // snapshot; the arm's own flag is a second, racing read.
