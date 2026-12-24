@@ -24,6 +24,11 @@ LOGS="${LOGS:-${TMPDIR:-/tmp}/gcstress-all}"
 rm -rf "$LOGS"; mkdir -p "$LOGS"
 cd "$ROOT"
 
+# The image first, once and unstressed: otherwise each of the first $JOBS files finds it stale
+# and builds its own.
+env -u BROOD_GC_STRESS -u BROOD_GC_VERIFY "$NEST" stdimage >"$LOGS/stdimage.log" 2>&1 \
+  || { echo "gcstress-all: the stdlib image did not build (log: $LOGS/stdimage.log)"; exit 2; }
+
 one() {
   local f="$1" log
   log="$LOGS/$(basename "$f" .blsp).log"

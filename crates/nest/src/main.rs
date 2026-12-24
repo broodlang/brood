@@ -188,6 +188,11 @@ fn ensure_stdimage(interp: &mut Interp) {
     let ok = std::process::Command::new(exe)
         .arg("stdimage")
         .env_remove("BROOD_CONTRACTS")
+        // And unstressed. Loading every module with a collection at each safepoint takes over
+        // fifteen minutes where the plain build takes seconds, so a stressed `nest test` on a
+        // stale image spent its whole time limit here and ran no test.
+        .env_remove("BROOD_GC_STRESS")
+        .env_remove("BROOD_GC_VERIFY")
         // From source, never from the image being replaced (`stdimage_from_source`).
         .env("BROOD_NO_STDIMAGE", "1")
         .stdout(std::process::Stdio::null())
