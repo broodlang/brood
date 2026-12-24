@@ -1,0 +1,56 @@
+;;; A native loop reads its globals once, as it is entered, through the inline cache of the
+;;; arm's own read (`brood_rt_global_probe`). A short loop entered often pays for that read at
+;;; every entry, which is why it is cached, and what the cache must not do is answer with a
+;;; value the global no longer has. Here the new value is a number of the SAME kind as the
+;;; old: the entry's tag check catches a change of kind whatever the cache says, and nothing
+;;; but the cache's own epoch catches this one.
+;;;
+;;; Red with the epoch comparison taken out of the probe.
+
+(defmodule jit-entry-global-cache-test (:use test))
+
+(def eg-step 2)
+
+(defn- eg-stepped (index total)
+  (if (>= index 10) total (eg-stepped (+ index 1) (+ total eg-step))))
+
+(defn- eg-warm-stepped (rounds last)
+  (if (= rounds 0) last (eg-warm-stepped (- rounds 1) (eg-stepped 0 0))))
+
+(def eg-scale 0.5)
+
+(defn- eg-scaled (index total)
+  (if (>= index 10) total (eg-scaled (+ index 1) (+ total eg-scale))))
+
+(defn- eg-warm-scaled (rounds last)
+  (if (= rounds 0) last (eg-warm-scaled (- rounds 1) (eg-scaled 0 0.0))))
+
+(defdyn eg-dynamic 3)
+
+(defn- eg-dynamics (index total)
+  (if (>= index 10) total (eg-dynamics (+ index 1) (+ total eg-dynamic))))
+
+(defn- eg-warm-dynamics (rounds last)
+  (if (= rounds 0) last (eg-warm-dynamics (- rounds 1) (eg-dynamics 0 0))))
+
+(describe "a global a native loop reads at its entry"
+  :isolated (test "an int global rebound to another int is read anew by a hot loop"
+    (assert= 20 (eg-warm-stepped 3000 0))
+    (def eg-step 5)
+    (assert= 50 (eg-stepped 0 0))
+    (assert= 50 (eg-warm-stepped 3000 0))
+    (def eg-step 2)
+    (assert= 20 (eg-stepped 0 0)))
+
+  :isolated (test "a float global rebound to another float is read anew by a hot loop"
+    (assert= 5.0 (eg-warm-scaled 3000 0.0))
+    (def eg-scale 1.5)
+    (assert= 15.0 (eg-scaled 0 0.0))
+    (assert= 15.0 (eg-warm-scaled 3000 0.0))
+    (def eg-scale 0.5)
+    (assert= 5.0 (eg-scaled 0 0.0)))
+
+  :isolated (test "a dynamic var is read through the binding in force at each entry"
+    (assert= 30 (eg-warm-dynamics 3000 0))
+    (assert= 70 (binding (eg-dynamic 7) (eg-warm-dynamics 3000 0)))
+    (assert= 30 (eg-dynamics 0 0))))

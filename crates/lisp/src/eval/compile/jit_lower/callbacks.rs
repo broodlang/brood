@@ -280,17 +280,14 @@ pub(super) fn declare_callbacks(module: &mut JITModule, pointer: Type) -> Option
         &signature(module, &[pointer, i64, i64, i64, i64], &[]),
     )?;
     // brood_rt_global(heap, out, sym, ctx) -> status: resolve a free global into `*out`.
-    // brood_rt_global_probe: the same, but WITHOUT parking an unbound error — the entry
-    // hoist deopts on unbound rather than raising.
     let global_signature = signature(module, &[pointer, pointer, i32, pointer], &[i64]);
     let global = import(module, "brood_rt_global", &global_signature)?;
-    let global_probe = import(module, "brood_rt_global_probe", &global_signature)?;
     // brood_rt_global_ic(heap, out, sym, site, ctx) -> status: through the per-site cache.
-    let global_ic = import(
-        module,
-        "brood_rt_global_ic",
-        &signature(module, &[pointer, pointer, i32, i32, pointer], &[i64]),
-    )?;
+    let cached_global_signature = signature(module, &[pointer, pointer, i32, i32, pointer], &[i64]);
+    let global_ic = import(module, "brood_rt_global_ic", &cached_global_signature)?;
+    // brood_rt_global_probe: the same (site `NO_SITE` when the read has none), but WITHOUT
+    // parking an unbound error — the entry hoist deopts on unbound rather than raising.
+    let global_probe = import(module, "brood_rt_global_probe", &cached_global_signature)?;
     // brood_rt_call_slow(heap, out, argc, site, head, ctx) -> status: dispatch the staged
     // call into `*out` (site `NO_SITE` / head `u32::MAX` when absent).
     let call_slow = import(
