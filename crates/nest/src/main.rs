@@ -144,6 +144,28 @@ fn stdimage_from_source() {
     brood::cli_support::exit(status.ok().and_then(|st| st.code()).unwrap_or(1));
 }
 
+/// The child that writes the stdlib image, with every setting that would change or slow the
+/// build taken out of its environment, whatever this process runs under.
+fn image_build_command(exe: &std::path::Path) -> std::process::Command {
+    let mut build = std::process::Command::new(exe);
+    build
+        .arg("stdimage")
+        // Unarmed: an image is keyed on the stdlib's content alone and read by every run, and
+        // a build with contracts armed would bind every sig'd function to its checking shim
+        // and image THAT (ADR-381; `stdimage/build` refuses outright).
+        .env_remove("BROOD_CONTRACTS")
+        // Unstressed: loading every module with a collection at each safepoint takes over
+        // fifteen minutes where the plain build takes seconds, so a stressed `nest test` on a
+        // stale image spent its whole time limit here and ran no test.
+        .env_remove("BROOD_GC_STRESS")
+        .env_remove("BROOD_GC_VERIFY")
+        // From source, never from the image being replaced (`stdimage_from_source`).
+        .env("BROOD_NO_STDIMAGE", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    build
+}
+
 /// Write this binary's stdlib image if there is no current one, so the NEXT process boots with
 /// it. Best-effort and silent on success: a `:present` answer is the common case and costs one
 /// index read, and a failure to build is not a reason to fail the user's command — `require`
@@ -182,21 +204,7 @@ fn ensure_stdimage(interp: &mut Interp) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    // Unarmed, whatever this process is: an image is keyed on the stdlib's content alone and
-    // read by every run, and a build with contracts armed would bind every sig'd function
-    // to its checking shim and image THAT (ADR-381; `stdimage/build` refuses outright).
-    let ok = std::process::Command::new(exe)
-        .arg("stdimage")
-        .env_remove("BROOD_CONTRACTS")
-        // And unstressed. Loading every module with a collection at each safepoint takes over
-        // fifteen minutes where the plain build takes seconds, so a stressed `nest test` on a
-        // stale image spent its whole time limit here and ran no test.
-        .env_remove("BROOD_GC_STRESS")
-        .env_remove("BROOD_GC_VERIFY")
-        // From source, never from the image being replaced (`stdimage_from_source`).
-        .env("BROOD_NO_STDIMAGE", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+    let ok = image_build_command(&exe)
         .status()
         .map(|st| st.success())
         .unwrap_or(false);
@@ -861,6 +869,26 @@ fn run_for_value(interp: &mut Interp, code: &str) -> brood::core::value::Value {
         Err(e) => {
             report_error(&e);
             brood::cli_support::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sabotage: drop either `env_remove` and a stressed run on a stale image spends its whole
+    /// time limit building it, as every file of `make gcstress-all` did (2026-12-24).
+    #[test]
+    fn the_image_child_inherits_no_contracts_and_no_gc_stress() {
+        let build = image_build_command(std::path::Path::new("nest"));
+        let settings: std::collections::HashMap<_, _> = build.get_envs().collect();
+        for name in ["BROOD_CONTRACTS", "BROOD_GC_STRESS", "BROOD_GC_VERIFY"] {
+            assert_eq!(
+                settings.get(std::ffi::OsStr::new(name)),
+                Some(&None),
+                "{name} is not taken out of the image build's environment"
+            );
         }
     }
 }
