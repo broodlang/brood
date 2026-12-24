@@ -1,7 +1,8 @@
-;;; What native code has in hand for a frame slot, and when it must let go (KI-439, KI-440).
+;;; What native code has in hand for a frame slot, and when it must let go (KI-439, KI-440,
+;;; KI-442).
 ;;;
 ;;; The lowering keeps a slot's words, its number and its vector's storage for the rest of a
-;;; straight-line run. Two places used one that was no longer good:
+;;; straight-line run. Three places used one that was no longer good:
 ;;;
 ;;;   - `count` re-tiered as a call (ADR-811) runs Brood, which may collect, and a collection
 ;;;     moves what a handle names. The rule for what a run keeps still read the `Prim1` as the
@@ -14,6 +15,11 @@
 ;;;     branch had loaded still in hand. A value no path to the edge computes is one Cranelift
 ;;;     refuses with a panic, after which nothing more compiles in the process (red
 ;;;     while `resolve_edges` kept the values: the arm never settles native).
+;;;   - a value held under a call is spilled to a slot, and the call's error exit reads that slot
+;;;     back within the same instruction, for the record a preempt leaves of the activation
+;;;     (ADR-401). It wrote the words the value had before the call, so once the callee had
+;;;     collected the interpreter went on with a stale handle (red before `emit_call` let go of
+;;;     them: a wrong row, `heap.rs: index out of bounds`, or the process dies).
 
 (defmodule jit-slot-values-test (:use test) (:use suite-helpers))
 
@@ -75,6 +81,34 @@
   (test "a parameter vector's elements are not kept across it"
     (assert-settles-native sv-vector-after-count 2 (fn () (sv-wrong-vectors 300 0)))
     (assert= 0 (sv-wrong-vectors 3000 0))))
+
+;; ---- a value held under a call --------------------------------------------------------
+
+;; `answer`, after `left` steps that each leave eight vectors for the collector: a quantum of
+;; them is several collections in one process of many.
+(defn- sv-litter (left made answer)
+  (if (= left 0)
+    answer
+    (sv-litter (- left 1) [[left] [left] [left] [left] [left] [left] [left]] answer)))
+
+;; The row waits on the operand stack while the litter is made. (No helper takes the two: once
+;; a small one is spliced in, its parameters are bindings, which are not kept this way.)
+(defn sv-row-under-call (n left)
+  (nth [(sv-row n) (sv-litter left nil n)] 0))
+
+(defn- sv-wrong-held (rounds left found)
+  (if (= rounds 0)
+    found
+    (sv-wrong-held (- rounds 1)
+      left
+      (if (= (sv-row-under-call rounds left) [[rounds] [(+ rounds 1)]]) found (+ found 1)))))
+
+(describe "a value held under a call"
+  ;; (many at once: a native loop is preempted only where another process waits for its worker)
+  (test "is where the collector left it once a preempt has unwound the call"
+    (assert-settles-native sv-row-under-call 2 (fn () (sv-wrong-held 300 60 0)))
+    (assert= 0
+      (fold (seq/pmap (range 128) (fn (_) (sv-wrong-held 30 3000 0))) 0 +))))
 
 ;; ---- an edge into a join --------------------------------------------------------------
 

@@ -5450,3 +5450,10 @@ the closure. Its budget bounded the work and not the stack, and nil, its answer 
 out, equals nil: with a larger stack the test read two different functions as the same. Under the VM
 only a function that calls itself holds itself, and there the cost was a reload too many. The weekly
 tree-walker run had last gone two days before the digest was written.
+
+**2026-12-24 — KI-442: the registers of a spilled value outlived the call.** The game's abort went on
+after KI-439. A probe that printed the frame's slots before and after the last collection, beside what
+the next call was handed, showed the slot right and the argument old. A call's error exit is emitted
+with the call, before the lowering lets go of what it has in hand, and it is where a preempt records
+the caller's operands. Clearing a cache between instructions does not cover an instruction that
+itself has a before and an after.
