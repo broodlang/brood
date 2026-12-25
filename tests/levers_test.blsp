@@ -12,8 +12,8 @@
   :isolated (test "an arm going native counts one compile, and the generator never panicked"
     (let (before (get (%levers) :jit/compiled)
           state (settle lv-square-sum 2 (fn () (doseq (_ (range 200)) (lv-square-sum 20 0))) 40))
-      ;; (the tree-walker, `BROOD_TIER=0`, compiles nothing: the count is checked where code went native)
-      (when (not (%tree-walker?))
+      ;; (`BROOD_TIER=0` and `1` compile nothing: the count is checked where code went native)
+      (when (%native-tier?)
         (assert= :native state)
         (is (< before (get (%levers) :jit/compiled)))))
     (assert= 0 (get (%levers) :jit/codegen-panicked))))
