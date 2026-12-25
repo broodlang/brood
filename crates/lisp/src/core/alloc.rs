@@ -253,6 +253,35 @@ fn large_allocation_made(size: usize) {
     }
 }
 
+thread_local! {
+    /// The source file or module this thread is loading, for [`report_hard_limit`]: a name
+    /// that lives as long as the process, in a `const` thread-local with no destructor, so
+    /// the allocator may read it.
+    static LOADING: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// Notes the file this thread is loading until dropped, then the one it interrupted: loads
+/// nest, and the innermost is the one allocating.
+pub struct LoadingNote {
+    previous: Option<&'static str>,
+}
+
+impl LoadingNote {
+    pub fn enter(file: &str) -> Self {
+        // An interned name is never freed; a file's path is interned by its load anyway.
+        let name = crate::core::value::symbol_name_ref(crate::core::value::intern(file));
+        LoadingNote {
+            previous: LOADING.with(|loading| loading.replace(Some(name))),
+        }
+    }
+}
+
+impl Drop for LoadingNote {
+    fn drop(&mut self) {
+        LOADING.with(|loading| loading.set(self.previous));
+    }
+}
+
 /// Say why the process is about to abort, once. Rust's handler for the null that follows
 /// prints only `memory allocation of N bytes failed`, which names neither the limit nor
 /// that one was set. This runs inside the allocator, so it must not allocate: the line is
@@ -265,7 +294,7 @@ fn report_hard_limit(size: usize) {
         return;
     }
     struct StackLine {
-        bytes: [u8; 400],
+        bytes: [u8; 800],
         len: usize,
     }
     impl Write for StackLine {
@@ -278,7 +307,7 @@ fn report_hard_limit(size: usize) {
         }
     }
     let mut line = StackLine {
-        bytes: [0; 400],
+        bytes: [0; 800],
         len: 0,
     };
     let limit = HARD_LIMIT.load(Ordering::Relaxed);
@@ -295,6 +324,9 @@ fn report_hard_limit(size: usize) {
         size >> 10,
         APPROX_LIVE.load(Ordering::Relaxed) >> 20,
     );
+    if let Some(file) = LOADING.with(|loading| loading.get()) {
+        let _ = writeln!(line, "brood: it was loading {file}.");
+    }
     #[cfg(unix)]
     // SAFETY: writes initialised bytes from a live stack buffer to the stderr descriptor.
     unsafe {
