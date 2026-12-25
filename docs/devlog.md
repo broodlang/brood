@@ -5500,3 +5500,8 @@ Every `nest` test with a cache of its own paid that first, about thirty of them 
 `make test-both` on a busy machine timed thirty out at 120 s with nothing wrong, and an idle one
 finished at 103 s. Alone they take 10 s now, from 30-34. The checks themselves still run on the
 engine the run asked for; only the build moved.
+
+**2026-12-25 — an interrupt reaches a native loop on a busy machine (KI-446).** `proc/interrupt`, a quit
+key and a ceiling were looked for at the end of a quantum only when no process was waiting for the
+worker. With one waiting the loop was preempted, resumed in native code, and never looked. Found by
+running the test files on two CPUs, where seven interrupt tests failed every time.

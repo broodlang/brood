@@ -5,6 +5,26 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-446 — `proc/interrupt`, a quit key and a ceiling did not stop a native loop while every worker had other work ✅ fixed 2026-12-25
+
+**Symptom.** With as many busy processes as workers, `(proc/interrupt pid)` answered true and the loop it
+named ran on; `(proc/interruptible 500 thunk)` never ended either. On two CPUs `tests/ui_test.blsp` failed
+7 or 8 of its 116 tests every time, with `:timed-out` for `[:interrupted …]`. An interactive program's
+C-g did nothing to a runaway update.
+
+**Cause.** At the end of a quantum `native_poll` answered `Preempt` if a process was waiting for the
+worker, and looked for an interrupt only if none was. A preempted native loop resumes in native code on
+a fresh budget, so where every quantum ended that way nothing ever looked. A hard kill had the same hole
+(KI-225) and was given its own check where the scheduler takes the preempted process.
+
+**Why it survived.** The interpreters look at every quantum, and so does a native loop with its worker to
+itself. The interrupt tests keep a few loops busy at most, and CI and the desktop have workers to spare.
+
+**Fix.** `native_poll` looks for a due interrupt first, and leaves for the interpreter, which raises it.
+
+**Guard.** "a native loop is stopped while every worker has other work, by a request and by a ceiling" in
+`tests/ui_test.blsp`: it keeps twice as many loops busy as there are workers, whatever the machine.
+
 ## KI-444 — A pure recursion over integers past `i64` ran exponentially longer as native code ✅ fixed 2026-12-24
 
 **Symptom.** With `(defn fib (n seeds) (if (< n 2) (nth seeds n) (+ (fib (- n 1) seeds) (fib (- n 2) seeds))))`

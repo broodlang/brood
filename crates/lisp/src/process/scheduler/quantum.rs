@@ -244,7 +244,8 @@ pub(crate) enum NativePoll {
     Run,
     /// Preempt by unwinding to the driver (ADR-401).
     Preempt,
-    /// Leave for the interpreter: a hard kill is pending, which only its safepoint raises.
+    /// Leave for the interpreter: a hard kill or an interrupt is pending, which only its
+    /// safepoint raises.
     Leave,
     /// Keep running on a fresh quantum the activation could not yield at.
     RunOnFreshQuantum,
@@ -277,6 +278,12 @@ pub(crate) fn native_poll(n: u32, unwind: bool) -> NativePoll {
             NativePoll::Run
         };
     }
+    // Before a preemption: the process resumes in native code on a fresh budget, so where every
+    // quantum ends in one, this is the only point that looks. A hard kill needs no such look:
+    // the scheduler makes it before the process runs again.
+    if crate::process::current_interrupt_due() {
+        return NativePoll::Leave;
+    }
     if unwind {
         if work_waiting() {
             return NativePoll::Preempt;
@@ -285,7 +292,7 @@ pub(crate) fn native_poll(n: u32, unwind: bool) -> NativePoll {
         // `:long-schedule` report a worker this process had to itself.
         crate::process::sysmon::quantum_restart();
     }
-    if capture_hard_kill_pending() || crate::process::current_interrupt_due() {
+    if capture_hard_kill_pending() {
         return NativePoll::Leave;
     }
     refill_nested_quantum();

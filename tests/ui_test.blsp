@@ -1271,6 +1271,33 @@ error a catch-all sees, so the kernel keeps raising it (sticky) until the window
       (quit-await :spinning)
       (is (proc/interrupt spinner))
       (assert= (quit-await :caught) [:interrupted :interrupted "E0047"])))
+  (test "a native loop is stopped while every worker has other work, by a request and by a ceiling"
+    ;; With a process waiting for its worker, a native loop gives the worker up at the end of
+    ;; each quantum: it must look for the interrupt there too, or it never does.
+    (let (me (self)
+          workers (:workers (%sched-stats))
+          others (seq/mapv (range (if (int? workers) (* 2 workers) 0))
+                   (fn (_index) (spawn (quit-spin 0))))
+          window (fn (tag ceiling)
+                   (spawn (let (r (proc/interruptible ceiling
+                                    (fn () (do (send me [:spinning true]) (quit-spin 0)))))
+                            (send me [tag (first r)])))))
+      (is (> (count others) 0))
+      ; until `quit-spin` is native, the interpreter's own safepoint would stop it
+      (when (%native-tier?)
+        (letrec (settle (fn (tries)
+                          (when (and (> tries 0)
+                                  (not (= :native (:state (%jit-arm-state quit-spin 1)))))
+                            (do (proc/sleep 10) (settle (- tries 1))))))
+          (settle 1000)))
+      (let (asked (window :asked nil))
+        (quit-await :spinning)
+        (proc/sleep 50)
+        (is (proc/interrupt asked))
+        (let (limited (window :limited 50)
+              answers [(quit-await :asked) (quit-await :limited)])
+          (doseq (pid (into others [asked limited])) (exit pid :kill))
+          (assert= answers [:interrupted :interrupted])))))
   (test "a try inside the window catches the interrupt like any error — and cannot keep it"
     (let (me (self)
           worker (spawn
