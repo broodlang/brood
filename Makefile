@@ -386,9 +386,8 @@ smoke-b3d: ## Run b3d's gates (its kernels built, nest check, nest test with the
 
 smoke-bedit: ## Run bedit's gates (nest check, --check-boot, nest test) against THIS tree's nest — the downstream smoke CI's `downstream-bedit` job runs
 	# bedit is where a brood regression surfaces first. Uses ../bedit (or BEDIT_DIR) and the
-	# NEWEST nest under target/ (or NEST=...); a missing checkout is a note, not a failure.
-	# "Newest" is not "most capable": a grammar-less debug nest fails bedit's ruby/elixir
-	# mode tests, which reads as a regression — pass a treesit-grammars NEST=... explicitly.
+	# NEWEST nest under target/ built with treesit-grammars (or NEST=...), which bedit's
+	# ruby/elixir mode tests need; a missing checkout is a note, not a failure.
 	@./scripts/smoke-bedit.sh $(ARGS)
 
 doctor: ## Report the things that make a measurement or a gate lie (build drift, strays, boot cache, litter)
