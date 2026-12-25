@@ -111,6 +111,15 @@
     ([:report from] (do (send from [:timeouts timeouts]) (tick-loop timeouts)))
     (after 5 (tick-loop (+ timeouts 1)))))
 
+;; `pid`'s timeout count once it is past `floor`, or as it stands after `tries` looks: how many
+;; 5 ms timeouts fit in a fixed wait is the machine's load, not the loop's behaviour.
+(defn timeouts-past (pid floor tries)
+  (send pid [:report (self)])
+  (let (timeouts (receive ([:timeouts count] count) (after 20000 0)))
+    (if (or (> timeouts floor) (= tries 0))
+      timeouts
+      (do (proc/sleep 10) (timeouts-past pid floor (- tries 1))))))
+
 ;; Selective: takes :b messages first, then :a.
 (defn pick-b (acc)
   (receive
@@ -190,10 +199,7 @@
       (send pid :stop)))
   (test "an after clause in a native loop still times out"
     (let (pid (spawn (tick-loop 0)))
-      (proc/sleep 100)
-      (send pid [:report (self)])
-      (let (n (receive ([:timeouts n] n) (after 20000 :timeout)))
-        (assert= true (and (int? n) (> n 3))))
+      (assert= true (> (timeouts-past pid 3 1000) 3))
       (send pid :stop)))
   (test "selective receive keeps its order"
     (send (self) [:a 1])
@@ -250,7 +256,9 @@
   (test "a native caller lowered before it saw the loop links to it and still parks"
     (warm-acc-loop)
     (let (me (self)
-          pid (spawn (send me [:late (late-sessions 300010 0)])))
+          ;; The 300 000 are there to be lowered; with no native tier they only take time,
+          ;; more than the answer is waited for on a starved machine.
+          pid (spawn (send me [:late (late-sessions (if (%native-tier?) 300010 10) 0)])))
       (proc/sleep 300)
       (doseq (_k (range 10))
         (proc/sleep 2)
