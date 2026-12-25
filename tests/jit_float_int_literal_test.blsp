@@ -12,15 +12,20 @@
 ;;; checked, so the check runs the lowered code; under a ceiling below Native the value
 ;;; checks run on whatever engine is live.
 ;;;
-;;; Sabotage-verified by construction: "settles native" fails with the int classed `Never`
-;;; again (the arm latches bailed); "an int keeps an int answer" fails if the unboxed int is
-;;; promoted without the `FloatPairBothInt` guard (`-3.0` for `-3`).
+;;; What holds the int's class here is the loop below: with it `Never` again the loop deopts on
+;;; every run. The negations and reciprocals no longer do: they settle native with it either way
+;;; (checked 2026-12-25), so for them this file pins the answer and the tier, not that class.
+;;; "An int keeps an int answer" fails if the unboxed int is promoted without the
+;;; `FloatPairBothInt` guard (`-3.0` for `-3`).
 
 (defmodule jit-float-int-literal-test (:use test) (:use suite-helpers))
 
-(defn- negated (x) (- x))
+;; The `let` is what makes these functions of their own: one whose whole body hands its argument
+;; to another is passed through by its callers, so `(- x)` alone was never entered, and never
+;; tiered, wherever its caller was compiled first (`BROOD_JIT_EAGER=1`, this file by itself).
+(defn- negated (x) (let (result (- x)) result))
 
-(defn- inverted (x) (/ x))
+(defn- inverted (x) (let (result (/ x)) result))
 
 ;; The shape that found it: b3d-math's quaternion product, its sums carrying a negated term.
 (defn- quaternion-product (a b)
@@ -59,7 +64,22 @@
 ;; A float compared with an int literal: ordering coerces the int on both engines.
 (defn- below-zero? (x) (< x 0))
 
+;; An int computed in a register, multiplied by a float in the same step.
+(defn- scaled-steps (index total)
+  (if (>= index 200) total (scaled-steps (+ index 1) (+ total (* 0.5 (+ index 1))))))
+
+(defn- drive-scaled-steps (rounds last)
+  (if (= rounds 0) last (drive-scaled-steps (- rounds 1) (scaled-steps 0 0.0))))
+
 (describe "an unboxed int beside a float on the JIT's float path"
+  (test "a loop multiplying a float by an int it just computed never leaves native code"
+    (assert-settles-native scaled-steps 2 (fn () (drive-scaled-steps 100 0.0)))
+    (let (before (get (%jit-arm-state scaled-steps 2) :deopts-total))
+      (assert= 10050.0 (drive-scaled-steps 500 0.0))
+      ;; a self-tail loop is never latched off, so its deopts are the only sign: one a run
+      (when (%native-tier?)
+        (is (< (- (get (%jit-arm-state scaled-steps 2) :deopts-total) before) 10)))))
+
   (test "a negated float settles native and is the VM's answer"
     (assert-settles-native negated 1 (fn () (fold (range 300) nil (fn (_acc _i) (negated 1.5)))))
     (assert= -1.5 (negated 1.5))
