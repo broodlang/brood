@@ -505,7 +505,7 @@ fn leaf_value(heap: &Heap, form: Value, env: EnvId) -> Option<Value> {
     match form.unpack() {
         ValueRef::Sym(s) => heap
             .env_get(env, s)
-            .map(|v| crate::builtins::contracts::boundary_resolve(heap, env, v)),
+            .map(|v| crate::builtins::contracts::boundary_resolve(heap, env, s, v)),
         ValueRef::Pair(_) | ValueRef::Vector(_) | ValueRef::Map(_) | ValueRef::Set(_) => None,
         _ => Some(form),
     }
@@ -515,7 +515,9 @@ fn leaf_value(heap: &Heap, form: Value, env: EnvId) -> Option<Value> {
 /// code and can collect; the caller roots what it holds across that.
 fn lookup(heap: &mut Heap, env: EnvId, s: Symbol) -> LispResult {
     match heap.env_get(env, s) {
-        Some(v) => Ok(crate::builtins::contracts::boundary_resolve(heap, env, v)),
+        Some(v) => Ok(crate::builtins::contracts::boundary_resolve(
+            heap, env, s, v,
+        )),
         None => crate::eval::derive::global_miss(heap, env, s),
     }
 }
@@ -976,7 +978,7 @@ impl<'e> Machine<'e> {
             ValueRef::Sym(s) => {
                 return match heap.env_get(self.env, s) {
                     Some(v) => Ok(Step::Value(crate::builtins::contracts::boundary_resolve(
-                        heap, self.env, v,
+                        heap, self.env, s, v,
                     ))),
                     None => self.symbol_miss(heap, s),
                 };
@@ -1244,7 +1246,7 @@ impl<'e> Machine<'e> {
                 // autoload the module (ADR-335), which collects — so that path roots
                 // `call_form` + `env` and re-derives the spine.
                 let v = match heap.env_get(self.env, s) {
-                    Some(v) => crate::builtins::contracts::boundary_resolve(heap, self.env, v),
+                    Some(v) => crate::builtins::contracts::boundary_resolve(heap, self.env, s, v),
                     None => {
                         let (missed, new_call_form, new_env) =
                             machine_miss(heap, self.capture, self.env, s, call_form);

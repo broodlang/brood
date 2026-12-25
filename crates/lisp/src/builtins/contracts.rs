@@ -667,9 +667,10 @@ pub(crate) fn frame_module(heap: &Heap, env: EnvId) -> Option<Symbol> {
 /// body evaluated resolves to. When that is a contract shim of the module the frame
 /// chain `env` runs under — and the name was not `sig!`-forced — the original is the
 /// binding the body meant, exactly as a compiled arm's alias reference reads it.
-/// Anything else passes through. A static load when no boundary is bound; otherwise a
-/// shim test on the value, and the frame walk only when it is one.
-pub(crate) fn boundary_resolve(heap: &Heap, env: EnvId, resolved: Value) -> Value {
+/// Anything else passes through, a LOCAL holding the shim too: its value came from
+/// somewhere, and a compiled arm reads a local as it is. A static load when no boundary is
+/// bound; otherwise a shim test on the value, and the frame walks only when it is one.
+pub(crate) fn boundary_resolve(heap: &Heap, env: EnvId, sym: Symbol, resolved: Value) -> Value {
     if !boundary_active() {
         return resolved;
     }
@@ -686,7 +687,9 @@ pub(crate) fn boundary_resolve(heap: &Heap, env: EnvId, resolved: Value) -> Valu
         return resolved;
     }
     match (frame_module(heap, env), module_of_qualified_cached(name)) {
-        (Some(here), Some(owner)) if here == owner => original,
+        (Some(here), Some(owner)) if here == owner && !heap.is_lexically_bound(env, sym) => {
+            original
+        }
         _ => resolved,
     }
 }

@@ -18,6 +18,7 @@ NEST="${NEST:-$ROOT/target/release/nest}"
 
 files=(
   tests/contract_dispatch_test.blsp      # KI-399
+  tests/typed_params_test.blsp           # KI-447
   tests/concurrency_test.blsp
   tests/registry_test.blsp
   tests/linmap_soundness_test.blsp

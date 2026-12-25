@@ -5505,3 +5505,7 @@ engine the run asked for; only the build moved.
 key and a ceiling were looked for at the end of a quantum only when no process was waiting for the
 worker. With one waiting the loop was preempted, resumed in native code, and never looked. Found by
 running the test files on two CPUs, where seven interrupt tests failed every time.
+
+**2026-12-25 — every test file on two CPUs, on each engine.** Beside KI-446 it found the tree-walker
+skipping a contract when a local held the function (KI-447), and three tests that assumed more than they
+said: that a second worker is idle, that a helper has parked, that `BROOD_TIER=1` makes native code.

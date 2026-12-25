@@ -5,6 +5,22 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-447 — The tree-walker skipped a contract when a local held the function ✅ fixed 2026-12-25
+
+**Symptom.** `BROOD_TIER=0 nest test tests/typed_params_test.blsp` failed one test of 16 every time:
+`(assert-error (outside "s"))`, `no error was raised`. The other engines raised.
+
+**Cause.** A module's calls to its own contracted functions are unchecked (ADR-383). The tree-walker
+does that where it reads a symbol: a value that is a contract shim of the running module becomes the
+original. It asked that of a local too, so a shim taken from outside and bound by a `let` lost its check.
+
+**Why it survived.** `make test-both` and the weekly tree-walker job run with contracts off, and the runs
+with contracts on use the default engine.
+
+**Fix.** `boundary_resolve` leaves a lexically bound name alone, as a compiled arm does.
+
+**Guard.** That test, red without the fix, now in `scripts/tree-walker-smoke.sh`, which CI runs per push.
+
 ## KI-446 — `proc/interrupt`, a quit key and a ceiling did not stop a native loop while every worker had other work ✅ fixed 2026-12-25
 
 **Symptom.** With as many busy processes as workers, `(proc/interrupt pid)` answered true and the loop it
