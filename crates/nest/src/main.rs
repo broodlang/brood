@@ -159,6 +159,9 @@ fn image_build_command(exe: &std::path::Path) -> std::process::Command {
         // stale image spent its whole time limit here and ran no test.
         .env_remove("BROOD_GC_STRESS")
         .env_remove("BROOD_GC_VERIFY")
+        // On the default engine: the tree-walker takes five times as long over it (23 s to 4.5),
+        // which every test with a cache of its own paid under `BROOD_TIER=0`, thirty at once.
+        .env_remove("BROOD_TIER")
         // From source, never from the image being replaced (`stdimage_from_source`).
         .env("BROOD_NO_STDIMAGE", "1")
         .stdout(std::process::Stdio::null())
@@ -880,10 +883,15 @@ mod tests {
     /// Sabotage: drop either `env_remove` and a stressed run on a stale image spends its whole
     /// time limit building it, as every file of `make gcstress-all` did (2026-12-24).
     #[test]
-    fn the_image_child_inherits_no_contracts_and_no_gc_stress() {
+    fn the_image_child_inherits_no_contracts_no_gc_stress_and_no_engine() {
         let build = image_build_command(std::path::Path::new("nest"));
         let settings: std::collections::HashMap<_, _> = build.get_envs().collect();
-        for name in ["BROOD_CONTRACTS", "BROOD_GC_STRESS", "BROOD_GC_VERIFY"] {
+        for name in [
+            "BROOD_CONTRACTS",
+            "BROOD_GC_STRESS",
+            "BROOD_GC_VERIFY",
+            "BROOD_TIER",
+        ] {
             assert_eq!(
                 settings.get(std::ffi::OsStr::new(name)),
                 Some(&None),

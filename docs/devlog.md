@@ -5493,3 +5493,10 @@ look at, and called that copy untried.
 above it was read alone, and failed with "unexpected trailing content", which says nothing about the
 example. `doctest` joins the indented lines above until the form reads, as it did already for a
 markdown block. b3d went from 13 failing examples to 7, all seven wrong as written.
+
+**2026-12-25 — the stdlib image is built on the default engine whatever the run is on.** `nest` builds a
+missing image in a child, and the child inherited `BROOD_TIER=0`: 23 s of tree-walking against 4.5.
+Every `nest` test with a cache of its own paid that first, about thirty of them at once, so
+`make test-both` on a busy machine timed thirty out at 120 s with nothing wrong, and an idle one
+finished at 103 s. Alone they take 10 s now, from 30-34. The checks themselves still run on the
+engine the run asked for; only the build moved.
