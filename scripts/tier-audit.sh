@@ -34,20 +34,32 @@ if [ ! -d "$BENCH/bench/brood" ]; then
 fi
 [ -x "$BIN" ] || { echo "tier-audit: no brood at $BIN — build with 'make release-brood' (or set BROOD=)"; exit 2; }
 bad=0; rows=0
+ROW_SECS="${ROW_SECS:-600}" # seconds a row may take: a hang, not a slow machine, is what this ends
 for f in "$BENCH"/bench/brood/*.blsp; do
+  [ -f "$f" ] || continue # no rows: the glob itself
   row="$(basename "$f" .blsp)"
   case "$row" in http|startup) continue;; esac
   rows=$((rows+1))
-  hits="$( ( ulimit -v "$RUN_CAP_KB"; BROOD_JIT_BAIL_TRACE=1 timeout 180 "$BIN" "$f" 2>&1 >/dev/null ) \
+  trace="$( ( ulimit -v "$RUN_CAP_KB"; BROOD_JIT_BAIL_TRACE=1 timeout "$ROW_SECS" "$BIN" "$f" 2>&1 >/dev/null ) )"
+  status=$?
+  # A row that did not finish shows nothing about the arms it never reached.
+  if [ $status -ne 0 ]; then
+    how="exit $status"; [ $status -eq 124 ] && how="timed out after $ROW_SECS s"
+    bad=$((bad+1)); echo "tier-audit: $row did not finish ($how)"
+    printf '%s\n' "$trace" | grep -v '^\[jit-' | tail -3 | cut -c1-200 | sed 's/^/    /'
+  fi
+  hits="$(printf '%s\n' "$trace" \
     | grep -E 'deopt-thrash-latched|suspend-latched|join-depth-mismatch|prepass-unmodelled-inst|cranelift-define-function' \
     | sed 's/ inlined=.*//; s/\[jit-bail\] //' | sort | uniq -c )"
   if [ -n "$hits" ]; then
-    bad=$((bad+1)); echo "tier-audit: $row"; echo "$hits" | sed 's/^/    /'
+    [ $status -eq 0 ] && bad=$((bad+1)); echo "tier-audit: $row"; echo "$hits" | sed 's/^/    /'
   fi
 done
-if [ $bad -eq 0 ]; then
+if [ $rows -eq 0 ]; then
+  echo "tier-audit: no benchmark rows in $BENCH/bench/brood"; exit 1
+elif [ $bad -eq 0 ]; then
   echo "tier-audit: $rows rows, every hot arm stayed native (no latch, no lowering bug)"
 else
-  echo "tier-audit: $bad of $rows rows have an arm latched off the native tier or a lowering bug — see above"
+  echo "tier-audit: $bad of $rows rows did not finish, or have an arm latched off the native tier or a lowering bug — see above"
   exit 1
 fi
