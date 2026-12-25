@@ -357,14 +357,14 @@ with the default crash reporter, an MCP snapshot, or a second `watch-runtime`.
   nil)
 
 ;; ---- distribution liveness (node up/down) → the telemetry stream ------------
-;; The kernel has no `[:nodeup]` event — `monitor-node` fires only `[:nodedown]`,
+;; The kernel has no `[:nodeup]` event — `node/monitor` fires only `[:nodedown]`,
 ;; and reconnect synthesizes `[:nodeup]` per spec — so a general watcher can't be
 ;; purely event-driven. `watch-nodes` polls `(node/list)` and diffs consecutive peer
 ;; sets, re-emitting each change through the SAME `[:runtime kind]` seam as
 ;; `watch-runtime`: `[:runtime :nodeup]` / `[:runtime :nodedown]` with `{:node name}`
 ;; metadata. Polling (coarse, second-scale) suits node liveness — rare operational
 ;; events — and catches BOTH inbound peers and outbound `connect`s, which a
-;; per-spec `monitor-node` alone would miss.
+;; per-spec `node/monitor` alone would miss.
 
 (defn- telemetry-absent (xs ys)
   "The elements of list `xs` not present in list `ys`."

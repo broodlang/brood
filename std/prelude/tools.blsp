@@ -35,12 +35,12 @@ are not callable vocabulary.
   "Globals whose name or docstring matches `query`, ranked by how many of its
 whitespace-separated terms they contain (case-insensitive substring) — most
 matches first, ties broken by name. A list of `[name doc]` pairs. Searches
-behaviour, not just names: `(reflect/doc-search \"node up down\")` finds `monitor-node`
+behaviour, not just names: `(reflect/doc-search \"node up down\")` finds `node/monitor`
 even when no single docstring holds that exact phrase. A single-word query
 degrades to a plain case-insensitive name/docstring search, e.g.
 `(reflect/doc-search \"random\")`.
 
-    (reflect/doc-search \"node up down\")   ;~> ([monitor-node \"…\"] …whatever the loaded image documents…)"
+    (reflect/doc-search \"node up down\")   ;~> ([node/monitor \"…\"] …whatever the loaded image documents…)"
   (let (terms (%doc-search-terms query))
     (when (not (empty? terms))
       (map
