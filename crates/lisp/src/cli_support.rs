@@ -586,7 +586,13 @@ pub fn arm_test_run(keep_home: bool) {
         return;
     }
     let root = std::env::temp_dir();
-    purge_stale_test_scratch(&root);
+    // Where this process's own crash record would go: still the user's state directory here,
+    // unless this run was started inside another, whose scratch home is no place to keep one.
+    let kept_records = std::env::var_os("BROOD_TEST_SCRATCH")
+        .is_none()
+        .then(crash_record_dir)
+        .flatten();
+    purge_stale_test_scratch(&root, kept_records.as_deref().map(Path::new));
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -664,22 +670,51 @@ pub fn remove_test_scratch_home() {
 /// Remove every earlier run's scratch home under `root` whose run is gone: its lock file can
 /// be locked. A home whose lock is held belongs to a live run — however long it has been
 /// running — and is kept. A home with no lock file is kept until it is an hour old.
-fn purge_stale_test_scratch(root: &Path) {
+///
+/// A run that crashed left its record in its scratch home; that is copied to `kept_records`
+/// first, and a home whose record could not be is kept.
+fn purge_stale_test_scratch(root: &Path, kept_records: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("brood-test-home-")
-        {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(run) = name.strip_prefix("brood-test-home-") else {
             continue;
-        }
-        if test_scratch_is_dead(&entry.path()) {
+        };
+        if test_scratch_is_dead(&entry.path())
+            && keep_crash_record(&entry.path(), run, kept_records)
+        {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// Copy the crash record of the dead test run `run` (`<pid>-<start>`) out of its scratch home
+/// `dir`, and say where it is: the run said its record was under a home that is about to go.
+/// Only the run's own record: one of another pid is of a child a test crashed, whose parent
+/// dealt with it. Answers whether the home may go: there was no record, or it is kept.
+fn keep_crash_record(dir: &Path, run: &str, kept_records: Option<&Path>) -> bool {
+    let pid = run.split('-').next().unwrap_or(run);
+    let record = dir.join(format!("state/brood/crashes/crash-{pid}.blsp"));
+    if !record.exists() {
+        return true;
+    }
+    let Some(kept_records) = kept_records else {
+        return false;
+    };
+    // Named by the run, not the pid alone: a pid comes round again.
+    let kept = kept_records.join(format!("crash-{run}.blsp"));
+    let copied =
+        std::fs::create_dir_all(kept_records).is_ok() && std::fs::copy(&record, &kept).is_ok();
+    if copied {
+        eprintln!(
+            "brood: an earlier test run crashed; its crash record is kept at {}",
+            kept.display()
+        );
+    }
+    copied
 }
 
 /// Whether the scratch home at `dir` belongs to a run that is gone.
@@ -1459,12 +1494,37 @@ mod test_scratch_liveness_tests {
         for dir in [&live, &dead] {
             std::fs::set_times(dir, std::fs::FileTimes::new().set_modified(ancient)).unwrap();
         }
-        purge_stale_test_scratch(&root);
+        purge_stale_test_scratch(&root, None);
         assert!(live.exists(), "a live run's home was purged mid-run");
         assert!(!dead.exists(), "a dead run's home was kept");
         drop(held);
-        purge_stale_test_scratch(&root);
+        purge_stale_test_scratch(&root, None);
         assert!(!live.exists(), "the home outlived its run's lock");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_dead_runs_crash_record_is_kept_when_its_home_goes() {
+        let root = scratch_root("record");
+        let home = root.join("brood-test-home-5-dead");
+        let records = home.join("state/brood/crashes");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(records.join("crash-5.blsp"), "{:pid 5}").unwrap();
+        // Left by a runtime one of the run's tests crashed on purpose.
+        std::fs::write(records.join("crash-6.blsp"), "{:pid 6}").unwrap();
+        drop(hold_test_scratch_lock(&home).expect("lock the dead home"));
+
+        purge_stale_test_scratch(&root, None);
+        assert!(home.exists(), "a record went with its home, copied nowhere");
+
+        let kept = root.join("kept");
+        purge_stale_test_scratch(&root, Some(&kept));
+        assert!(!home.exists(), "the home stayed after its record was kept");
+        let names: Vec<_> = std::fs::read_dir(&kept)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["crash-5-dead.blsp"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1477,7 +1537,7 @@ mod test_scratch_liveness_tests {
         std::fs::create_dir_all(&old).unwrap();
         let ancient = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
         std::fs::set_times(&old, std::fs::FileTimes::new().set_modified(ancient)).unwrap();
-        purge_stale_test_scratch(&root);
+        purge_stale_test_scratch(&root, None);
         assert!(
             young.exists(),
             "a home caught before its lock was made was purged"
