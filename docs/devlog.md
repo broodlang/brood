@@ -5474,6 +5474,13 @@ says how to build one instead. The other way round, `jit_float_int_literal_test`
 rule it guards removed, and now holds the loop that needs it. Remove what a test guards from time to
 time: what made it fail can move to another path while the test stays green.
 
+Reading the other gates for the same fault found four more. `gcstress-all` said "all clean" after 35
+of 409 files when a worker was killed; the fuzz runner looked for a crash in one engine of four;
+`tier-audit` never read a row's exit status. `check-stress` had skipped all nine of its test files
+since `builtin-modules` became `reflect/builtin-modules`: a failed query read as a build with no
+modules, which also excused any unbound `module/name` in the examples. A script that asks the binary
+a question has to tell "none" from "no answer". All nine pass.
+
 **2026-12-25 — a loop's entry reads its globals through the inline cache.** The hoist of ADR-1008 looked
 every global up in full at each entry, which a short loop entered often pays each time. It shares the
 cache site of the arm's own read: `nbody` takes 4.2 % fewer cycles, the other rows measured (`fib`,

@@ -127,13 +127,26 @@ gate_freshness() {
 # derive the DEV set from the TREE rather than restating the Rust list here — a module the
 # tree has under `std/` and the binary does not is a feature absence by construction, so
 # this cannot drift when that list changes.
+#
+# No answer is a gate that did not run (exit 2), never an empty list: with one, every std
+# module reads as absent and its unbound names are excused. The probe had named
+# `builtin-modules` since before it became `reflect/builtin-modules`, so until 2026-12-25
+# `check-stress` skipped all nine of its test files and said "all clean".
 GATE_MODULES=""
 gate_load_modules() {
     local bin="$1" probe
-    probe="$(mktemp -t gate-modules-XXXXXX.blsp)" || return 1
-    printf '%s\n' '(io/puts (string/join " " (map ->string (builtin-modules))))' > "$probe"
-    GATE_MODULES=" $("$bin" "$probe" 2>/dev/null) "
+    probe="$(mktemp -t gate-modules-XXXXXX.blsp)" || exit 2
+    printf '%s\n' '(io/puts (string/join (map (reflect/builtin-modules) ->string) " "))' > "$probe"
+    GATE_MODULES=" $("$bin" "$probe" 2>&1) "
     rm -f "$probe"
+    # `string` ships in every build, the lean one too.
+    case "$GATE_MODULES" in
+        *" string "*) ;;
+        *)
+            echo "the gate DID NOT RUN — $bin did not list its modules:" >&2
+            printf '%s\n' "$GATE_MODULES" | head -3 | cut -c1-200 | sed 's/^/  /' >&2
+            exit 2 ;;
+    esac
 }
 
 # gate_absent_module <ns> — true when <ns> is a std module this TREE has but this BINARY
