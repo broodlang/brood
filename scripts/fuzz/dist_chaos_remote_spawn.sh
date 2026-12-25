@@ -7,6 +7,7 @@ rm -f .brood_crash_dump n*.blsp n*.err
 CK="chaos-cookie-16-chars+"
 base=$(( 27000 + (RUN*20) + RANDOM % 800 ))
 declare -A PORT PID EXIT
+trap 'kill -9 ${PID[*]} 2>/dev/null' EXIT # the exits below leave nodes running otherwise
 for i in $(seq 0 7); do PORT[$i]=$(( base + i )); done
 seed=${PORT[0]}
 mknode() {
