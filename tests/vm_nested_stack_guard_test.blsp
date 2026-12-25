@@ -48,12 +48,13 @@
 (describe "nested-activation native stack guard"
   (test "deep recursion through the %try builtin terminates instead of aborting"
     ;; Before the fix this never returned — the OS process died with SIGSEGV. Now the
-    ;; recursion is as deep as memory allows (ADR-751), so the process gets a 300 MB
+    ;; recursion is as deep as memory allows (ADR-751), so the process gets a 64 MB
     ;; `:max-heap`: past it — its call-stack ceiling on the VM, where each level grows native
     ;; stack, or its heap limit on the tree-walker, whose levels hold more heap than frames —
     ;; it fails catchably INSIDE the process, before memory pressure across the runtime
-    ;; would stop the whole test process.
-    (proc/flag :max-heap 300000000)
+    ;; would stop the whole test process. (At 300 MB it was the largest of the suite's tests when
+    ;; they came to 2 GB together under the tree-walker, and was stopped for all of them.)
+    (proc/flag :max-heap 64000000)
     (let (out (nsg-try 2000000))
       (is (int? out))
       ;; The inner `catch` swallowed the error, so the count is the depth the limit
@@ -64,6 +65,7 @@
   (test "the depth error is catchable, not fatal"
     ;; `nsg-raise` re-raises, so the depth error propagates out to this `try` — the
     ;; whole claim: an ordinary catchable error, where a SIGSEGV was unobservable.
+    (proc/flag :max-heap 64000000)
     (assert= :caught (try (nsg-raise 2000000) (catch _e :caught))))
 
   (test "an inline try recursion runs on heap frames and goes deep"
