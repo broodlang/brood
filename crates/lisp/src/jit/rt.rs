@@ -1654,46 +1654,60 @@ pub unsafe extern "C" fn brood_rt_const_load(
     }
 }
 
-/// Resolve a free global `sym` (a JIT'd call's callee-loading `Inst::Global`/`GlobalIc`,
-/// or a global read in value position), writing the value to `*out`. Returns 0 on
-/// success, 1 if unbound — in which case the error is parked for the arm to propagate
-/// (it returns the error outcome, 3). Reads the *live* env, so a `def` rebind is seen
-/// immediately (late binding, exactly like the VM's `Inst::Global`).
+/// Resolve a free global for the **entry hoist**, writing the value to `*out`: 0 on success, 1
+/// if unbound, with NO error parked, because the caller's answer to "unbound" is to deopt.
+///
+/// The hoist resolves every global the arm mentions at entry, including ones only a cold branch
+/// reads, so raising there would report `unbound symbol` for a branch the VM never evaluates
+/// (`(if (< n 0) never-defined-global (+ n 1))` would throw once hot). Deopting hands the arm to
+/// the VM, which raises only if the branch taken really reads the name.
+///
+/// `site` is the cache site of the arm's own read of `sym` (`NO_SITE` for none): an arm entered
+/// often and looping briefly pays this once per hoisted global per ENTRY, and a full `env_get`
+/// each time was 3% of `nbody` (2026-12-25). The rules are `brood_rt_global_ic`'s: an entry
+/// serves only at the epoch it was stamped with, and a dynamic var is never cached.
 ///
 /// # Safety
-/// `heap`/`out` must be live; `sym` is an interned [`crate::core::value::Symbol`].
+/// `heap`/`out`/`ctx` must be live; `sym` is an interned [`crate::core::value::Symbol`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn brood_rt_global_probe(
     heap: *mut Heap,
     out: *mut crate::core::value::Value,
     sym: u32,
+    site: u32,
     ctx: *const crate::jit::JitCallCtx,
 ) -> i64 {
-    // SAFETY: contracts heap, out and ctx; the two `&mut *heap` borrows are sequential.
+    // SAFETY: contracts heap, out and ctx; the borrows of each are sequential.
     unsafe {
         // Rung A1: this callback consults activation state, so it asserts its own first.
         crate::jit::JitCallCtx::assert_global(ctx, &mut *heap);
-        // Speculative sibling of `brood_rt_global` for the **entry hoist**: resolves without
-        // parking an error, because the caller's answer to "unbound" is to deopt, not to raise.
-        //
-        // The hoist resolves every global the arm mentions at entry, including ones only a cold
-        // branch reads — so raising there would report `unbound symbol` for a branch the VM
-        // never evaluates (`(if (< n 0) never-defined-global (+ n 1))` would throw once hot).
-        // Deopting instead hands the arm to the VM, which evaluates only
-        // the branch actually taken and raises only if that branch really reads the name. A
-        // parked error would then be a lie left in the heap, hence this non-parking form.
-        let h = &mut *heap;
-        let env = h.read_root_env(h.jit_call_env);
-        match h.env_get(env, sym) {
-            Some(v) => {
-                *out = v;
-                0
-            }
-            None => 1,
+        let heap = &mut *heap;
+        let env = heap.read_root_env(heap.jit_call_env);
+        // A load recording its reads (ADR-964) must see this one, which only `env_get` notes.
+        let cached = site != crate::eval::compile::NO_SITE
+            && !heap.recording_load_reads()
+            && heap.reads_global(env, sym);
+        let epoch = heap.global_epoch();
+        if cached && heap.vm_global_ic_probe_into(site, sym, epoch, &mut *out) {
+            return 0;
         }
+        let Some(value) = heap.env_get(env, sym) else {
+            return 1;
+        };
+        if cached && !heap.is_dynamic(sym) {
+            heap.vm_global_ic_put(site, sym, epoch, value);
+        }
+        *out = value;
+        0
     }
 }
 
+/// Resolve a free global `sym` (a JIT'd call's callee-loading `Inst::Global`, or a global read
+/// in value position), writing the value to `*out`. Returns 0 on success, 1 if unbound — in
+/// which case the error is parked for the arm to propagate (it returns the error outcome, 3).
+/// Reads the *live* env, so a `def` rebind is seen immediately (late binding, exactly like the
+/// VM's `Inst::Global`).
+///
 /// # Safety
 /// `heap`/`out` must be live; `sym` is an interned [`crate::core::value::Symbol`].
 #[unsafe(no_mangle)]

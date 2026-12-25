@@ -8,6 +8,7 @@ RUN=$1
 rm -f .brood_crash_dump n*.blsp n*.err
 base=$(( 24000 + (RUN*20) + RANDOM % 1000 ))
 declare -A PORT PID EXIT
+trap 'kill -9 ${PID[*]} 2>/dev/null' EXIT # the exits below leave nodes running otherwise
 for i in $(seq 0 9); do PORT[$i]=$(( base + i )); done
 seed=${PORT[0]}
 mknode() {  # idx connectport extra
@@ -53,9 +54,11 @@ kill -9 ${PID[3]} 2>/dev/null; sleep 1
 # treating it as rot would cry wolf on every healthy run. Anchored to the filename too: the checker's "catch discards the error unread" WARNING contains the words
 # "hides an unbound symbol" in its prose, and matching the bare phrase made every clean run
 # report rot.
-if grep -qE "^n[0-9]+\.blsp:[0-9]+:[0-9]+: (unbound|type|arity|syntax|name) error:" n*.err 2>/dev/null; then
+# The checker's own `warning: unbound symbol: …` does count: inside a `try` whose catch drops the
+# error it is the only sign. (A warning gives the whole path, an error the file name.)
+if grep -qE "^([^ ]*/)?n[0-9]+\.blsp:[0-9]+:[0-9]+: ((unbound|type|arity|syntax|name) error:|warning: unbound symbol:)" n*.err 2>/dev/null; then
   echo ">>> RUN$RUN HARNESS ROT — a node failed to start, so this run tested NOTHING:"
-  grep -hE "^n[0-9]+\.blsp:[0-9]+:[0-9]+: (unbound|type|arity|syntax|name) error:" n*.err 2>/dev/null | sed 's/^/      /' | sort -u | head -5
+  grep -hE "^([^ ]*/)?n[0-9]+\.blsp:[0-9]+:[0-9]+: ((unbound|type|arity|syntax|name) error:|warning: unbound symbol:)" n*.err 2>/dev/null | sed 's/^/      /' | sort -u | head -5
   echo ">>> fix the node program in $(basename "$0"); the runtime is not implicated."
   exit 2
 fi
@@ -63,9 +66,14 @@ fi
 for i in $(seq 0 9); do
   kill -9 ${PID[$i]} 2>/dev/null
   wait ${PID[$i]} 2>/dev/null; EXIT[$i]=$?
+  # A node slow to boot finds the peer it was to join killed already, as every kill here intends.
+  # Only from n6 on: the ones before it join a hub nothing has killed yet.
+  [ "$i" -ge 6 ] && [ "${EXIT[$i]}" = 1 ] && grep -q 'node/connect: .*Connection refused' "n$i.err" && { echo "RUN$RUN n$i joined too late: its peer was gone"; continue; }
   case ${EXIT[$i]} in 0|137|143|"") ;; *) echo ">>> RUN$RUN n$i exit=${EXIT[$i]} (CRASH?)"; crashed=1;; esac
 done
 # (not piped into the loop: `crashed` is set in THIS shell)
 while read -r f; do crashed=1; echo ">>> RUN$RUN STDERR $f"; grep -iE "panic|segv|abort|use-after" "$f"|head -2; done < <(grep -liE "panic|SIGSEGV|segmentation|use-after|cannot unwind|RUST_BACKTRACE" n*.err 2>/dev/null)
 [ -f .brood_crash_dump ] && { echo ">>> RUN$RUN CRASH DUMP"; grep "panicked at" .brood_crash_dump|head; crashed=1; }
 echo "RUN$RUN crashed=$crashed exits=${EXIT[*]}"
+[ "$crashed" = 0 ] && cd / && rm -rf "${D:?}" # kept when there is something to read
+exit 0

@@ -79,6 +79,31 @@ for tree in $trees; do
   fi
 done
 
+# Brood inside a shell script, a Makefile recipe or a workflow is in no `.blsp` file, so nothing
+# above reads it. Three such snippets had called renamed names for months, each where the error
+# was thrown away: `check-stress` skipped its nine test files, a chaos run spawned nothing. Ask for
+# every old name in the rename ledger, called: a `(` that is no `$(` or `\(`, the name, then a
+# space or `)`. Comment lines are prose.
+ledger=crates/lisp/src/renames.rs
+patterns=$(sed -n '/^pub const RENAMES/,/^];/p' "$ledger" | sed 's|//.*$||' | tr '\n' ' ' \
+  | grep -oE '\([[:space:]]*"[^"]*",[[:space:]]*"[^"]*",[[:space:]]*"ADR-[0-9]+"' \
+  | sed -E 's/^\([[:space:]]*"([^"]*)".*/\1/' \
+  | sed 's/[][\.*^$+?(){}|]/\\&/g; s/.*/(^|[^$\\])\\(&([ )]|$)/')
+mapfile -t files < <(git ls-files '*.sh' Makefile '.github/workflows/*' 'scripts/git-hooks/*' 'scripts/next-number')
+if [ -z "$patterns" ] || [ "${#files[@]}" -eq 0 ]; then
+  printf '  \033[31mFAIL\033[0m %-22s no ledger entries or no scripts read\n' "shell scripts"
+  fail=$((fail + 1))
+else
+  out=$(grep -nE -f <(printf '%s\n' "$patterns") -- "${files[@]}" /dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+  if [ -z "$out" ]; then
+    printf '  \033[32mok\033[0m   %-22s %d files, no renamed name called\n' "shell scripts" "${#files[@]}"
+  else
+    printf '  \033[31mFAIL\033[0m %-22s a renamed name is called (crates/lisp/src/renames.rs says where it went)\n' "shell scripts"
+    printf '%s\n' "$out" | cut -c1-160 | sed 's/^/       /'
+    fail=$((fail + 1))
+  fi
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
   printf '\033[32mcheck-corpora: every name resolves\033[0m\n'

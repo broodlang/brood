@@ -56,6 +56,7 @@ one() {
 export -f one
 export NEST LOGS RUN_CAP_KB LIMIT TEST_LIMIT_MS
 
+files=$(ls tests/*_test.blsp | wc -l)
 results="$(ls tests/*_test.blsp | xargs -P "$JOBS" -I{} bash -c 'one "$@"' _ {})"
 total=$(printf '%s\n' "$results" | grep -c .)
 failed="$(printf '%s\n' "$results" | grep '^FAILED' || true)"
@@ -65,6 +66,12 @@ if [ -n "$failed" ]; then
     grep -E 'test failed|use-after-GC|stale|panicked' "$LOGS/$(basename "$f" .blsp).log" | head -5 | sed 's/^/      /'
   done
   echo "gcstress-all: $(printf '%s\n' "$failed" | grep -c .) of $total files FAILED (logs: $LOGS)"
+  exit 1
+fi
+# xargs starts no more files once a worker is killed (the OOM killer, a shell stopped for memory),
+# and the ones that never ran are in no list of failures.
+if [ "$files" -eq 0 ] || [ "$total" -ne "$files" ]; then
+  echo "gcstress-all: only $total of $files files reported a result — not a pass (logs: $LOGS)"
   exit 1
 fi
 echo "gcstress-all: all $total test files clean under GC_STRESS + GC_VERIFY"

@@ -333,6 +333,17 @@ pub(super) struct Hoisted {
     pub(super) entry_epoch: Option<SsaValue>,
 }
 
+/// The inline-cache site of the arm's first read of `symbol`, which the hoist's entry probe
+/// shares; `NO_SITE` when every read of it is a bare `Global`.
+fn read_site(code: &[Inst], symbol: Symbol) -> u32 {
+    code.iter()
+        .find_map(|inst| match inst {
+            Inst::GlobalIc { sym, site } if *sym == symbol => Some(*site),
+            _ => None,
+        })
+        .unwrap_or(crate::eval::compile::NO_SITE)
+}
+
 /// The values the entry hoists need from the block being built.
 pub(super) struct EntryContext<'a> {
     pub(super) callbacks: &'a CallbackRefs,
@@ -433,9 +444,10 @@ pub(super) fn emit_entry_hoists(
     for symbol in global_symbols {
         let out_address = b.ins().stack_addr(pointer_type, out_slot, 0);
         let symbol_value = b.ins().iconst(types::I32, symbol as i64);
+        let site_value = b.ins().iconst(types::I32, read_site(code, symbol) as i64);
         let c = b.ins().call(
             callbacks.global_probe,
-            &[heap, out_address, symbol_value, context_pointer],
+            &[heap, out_address, symbol_value, site_value, context_pointer],
         );
         let status = b.inst_results(c)[0];
         let bound = b.create_block();
@@ -465,9 +477,10 @@ pub(super) fn emit_entry_hoists(
     for symbol in scalar_symbols {
         let out_address = b.ins().stack_addr(pointer_type, out_slot, 0);
         let symbol_value = b.ins().iconst(types::I32, symbol as i64);
+        let site_value = b.ins().iconst(types::I32, read_site(code, symbol) as i64);
         let c = b.ins().call(
             callbacks.global_probe,
-            &[heap, out_address, symbol_value, context_pointer],
+            &[heap, out_address, symbol_value, site_value, context_pointer],
         );
         let status = b.inst_results(c)[0];
         let bound = b.create_block();

@@ -24,7 +24,11 @@ An **indented** line holding a form followed by ` ;=> ` is a case: the form is e
 must equal the result after the marker. The result is a comment, so the line stays valid
 Brood you can paste. A further `; comment` after the result is ignored. Only indented lines
 count — inline `e.g. …` prose is left alone deliberately, since much of it names values that
-do not exist outside the sentence.
+do not exist outside the sentence. A form too long for one line is wrapped, the lines above the
+marked one indented as well:
+
+        (string/join (map [1 2 3] ->string)
+          \"-\")   ;=> \"1-2-3\"
 
 An **illustration** is the same shape with ` ;~> ` — for a function whose result depends on
 the world (a file, the clock, a socket, a pid) and so cannot be pinned. It is not evaluated,
@@ -279,6 +283,45 @@ a line still written with the retired ` → ` marker.
   ;; drop out of the gate without a word.
   (or (marked l ";=>") (marked l ";~>") (old-marker? l)))
 
+(defn- reads-as-one-form? (text)
+  ;; check-allow :discarded-catch — whether it reads is the answer
+  (check-allow :discarded-catch (try (do (reflect/read-string text) true) (catch _ false))))
+
+(defn- wrapped-example (above line)
+  ;; The marked `line` with as many of the indented lines `above` it as make its form whole, on
+  ;; one line; `line` itself when it is whole already, or when no number of them does (`check`
+  ;; then says it does not read). Lines are joined by a space, so one that leaves a string open
+  ;; ends the search rather than change what the string holds.
+  (letrec (go (fn (candidate remaining)
+                (cond
+                  (match (or (marked candidate ";=>") (marked candidate ";~>"))
+                    ([:example form _] (reads-as-one-form? form))
+                    (_ false))
+                    candidate
+                  (or (empty? remaining) (inside-string? [(last remaining)])) line
+                  else
+                    (go (str "    " (last remaining) " " (string/trim candidate))
+                      (seq/drop-last remaining 1)))))
+    (go line above)))
+
+(defn- example-candidates (d)
+  ;; `[line text]` for each line of docstring `d`: `text` is what `check` reads, the line itself
+  ;; or, for the last line of a wrapped example, the whole of it.
+  (letrec (go (fn (lines above kept)
+                (if (empty? lines)
+                  kept
+                  (let (line (first lines))
+                    (cond
+                      (or (marked line ";=>") (marked line ";~>"))
+                        (go (rest lines) [] (append kept [[line (wrapped-example above line)]]))
+                      (and (string/starts-with? line "    ") (not (old-marker? line)))
+                        (go (rest lines)
+                          (append above [(string/trim (strip-comment line))])
+                          (append kept [[line line]]))
+                      ;; prose or a blank line: nothing above it belongs to what follows
+                      else (go (rest lines) [] (append kept [[line line]])))))))
+    (go (string/split (str d) "\n") [] [])))
+
 (defn- documented? (s)
   ;; check-allow :discarded-catch — a name whose value or docstring cannot be read is not documented
   (let (d (check-allow :discarded-catch (try (reflect/doc (reflect/eval s)) (catch _ nil))))
@@ -306,7 +349,7 @@ example — `\"myapp/\"` for one package's own surface. A nil `prefix` means eve
 
 (defn- failures-of (s)
   (let (d (reflect/doc (reflect/eval s)))
-    (seq/keep (string/split (str d) "\n") (fn (l) (check (->string s) l)))))
+    (seq/keep (example-candidates d) (fn ([_ text]) (check (->string s) text)))))
 
 (defn failures-under (prefix)
   "Every documented example that does not hold, for public names under `prefix` (nil = the
@@ -380,10 +423,10 @@ every example holds (or the file defines nothing documented).
           (fold names
             []
             (fn (acc s)
-              (fold (string/split (str (reflect/doc (reflect/eval s))) "\n")
+              (fold (example-candidates (reflect/doc (reflect/eval s)))
                 acc
-                (fn (inner line)
-                  (let (fault (check (->string s) line))
+                (fn (inner [line text])
+                  (let (fault (check (->string s) text))
                     (if fault
                       (append inner
                         [(str (or label path)

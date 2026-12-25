@@ -24,7 +24,8 @@
 # Environment:
 #   BEDIT_DIR   where bedit is (default: ../bedit, beside this repo)
 #   NEST        which `nest` to use (default: the NEWEST of target/debug/nest,
-#               target/release/nest, target/release-fast/nest — a stale binary fails
+#               target/release/nest, target/release-fast/nest built with
+#               `brood/treesit-grammars` — a stale binary fails
 #               by agreeing with the baseline, so the choice and its build sha are printed)
 #   SMOKE_ULIMIT_KB  the `ulimit -v` cap in KB (default: RUN_CAP_KB in scripts/lib/run-cap.sh)
 #
@@ -74,13 +75,27 @@ if [ ! -f "$BEDIT_DIR/project.blsp" ]; then
 fi
 BEDIT_DIR=$(cd "$BEDIT_DIR" && pwd)
 
-# Pick the newest nest binary unless told which. Newest by mtime, because the question
-# is "does the binary reflect the tree?" and the debug build is usually the most recent.
+# Does this nest have the grammars bedit's ruby and elixir modes parse with? They are a build
+# feature, and without them 56 of bedit's tests fail minutes in, reading as a regression.
+has_grammars() {
+  [ "$("$1" eval '(try (do (%tree-sitter-parse "x" :ruby) (%tree-sitter-parse "x" :elixir) :grammars) (catch _ :none))' 2>/dev/null | tail -1)" = ":grammars" ]
+}
+build_hint="cargo build --release -p cli -p nest --features brood/treesit-grammars"
+
+# Pick the newest nest binary that has them, unless told which. Newest by mtime, because the
+# question is "does the binary reflect the tree?".
 if [ -z "${NEST:-}" ]; then
-  NEST=$(ls -t "$root"/target/debug/nest "$root"/target/release/nest "$root"/target/release-fast/nest 2>/dev/null | head -1 || true)
+  while read -r candidate; do
+    if has_grammars "$candidate"; then NEST=$candidate; break; fi
+    note "passed by, built without the ruby and elixir grammars: $candidate"
+  done < <(ls -t "$root"/target/debug/nest "$root"/target/release/nest "$root"/target/release-fast/nest 2>/dev/null)
 fi
 if [ -z "${NEST:-}" ] || [ ! -x "$NEST" ]; then
-  red "no nest binary found (build one: cargo build -p nest, or set NEST=...)"
+  red "no nest binary with the grammars found (build one: $build_hint, or set NEST=...)"
+  exit 1
+fi
+if ! has_grammars "$NEST"; then
+  red "$NEST was built without the ruby and elixir grammars (build one: $build_hint)"
   exit 1
 fi
 

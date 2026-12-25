@@ -102,6 +102,64 @@
   (test "the standard library's own examples hold"
     (assert= [] (doctest/failures-under "string/"))))
 
+;; Documented names for the cases below; `failures-under` reads their docstrings.
+(defn wrapped-holds ()
+  "Prose.
+
+    (+ 1
+      ;; a comment between
+      (* 2 3)
+      4)   ;=> 11
+    (string/join [\"a\" \"b\"]
+      \"-\")   ;=> \"a-b\"
+    (file/slurp
+      \"/no/such/file\")   ;~> …"
+  nil)
+
+(defn wrapped-wrong ()
+  "Prose.
+
+    (+ 1
+      (* 2 3))   ;=> 8"
+  nil)
+
+(defn wrapped-unfinished ()
+  "Prose.
+
+    (+ 1 1)
+
+      (* 2 3))   ;=> 6"
+  nil)
+
+(defn wrapped-string ()
+  "Prose.
+
+    (str \"a
+      b\"
+      \"c\")   ;=> \"a bc\""
+  nil)
+
+(describe "an example wrapped over several lines"
+  (test "is one case, comments between its lines and all"
+    (assert= [] (doctest/failures-under "doctest-test/wrapped-holds")))
+  (test "is checked, not only accepted, and named whole"
+    (let (faults (doctest/failures-under "doctest-test/wrapped-wrong"))
+      (assert= 1 (count faults))
+      (is (includes? (first faults) "(+ 1 (* 2 3))  ;=> got 7, documented 8"))))
+  (test "a blank line ends it, and what is left over is reported"
+    (is (includes? (str (doctest/failures-under "doctest-test/wrapped-unfinished")) "(* 2 3))")))
+  (test "a string open across lines is never joined into another string"
+    ;; joined by a space it would read, and hold: the string has a line end in it
+    (assert= 1 (count (doctest/failures-under "doctest-test/wrapped-string"))))
+  (test "a failure in a file is placed at the marked line"
+    (let (path (str (temp-dir "doctest-wrapped-") ".blsp"))
+      (file/spit path
+        "(defn doctest-test/wrapped-wrong ()\n  \"Prose.\n\n    (+ 1\n      (* 2 3))   ;=> 8\"\n  nil)\n")
+      (let (faults (doctest/failures-in-file path "f"))
+        (file/rm path)
+        (assert= 1 (count faults))
+        (is (string/starts-with? (first faults) "f:5: "))))))
+
 (describe "illustrations — ` ;~> ` examples for results that depend on the world"
   (test "an illustration is read and its callee checked, never evaluated"
     ;; `file/slurp` of a file that does not exist would RAISE if evaluated: a nil here is

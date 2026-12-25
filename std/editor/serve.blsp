@@ -1111,7 +1111,7 @@ is a 0-arg thunk producing a *fresh* initial model per client; `view`/`update` a
 usual `ui-run` functions. Registers a session manager under `serve-name` and returns
 its pid (non-blocking) — a daemon's `main` typically calls `(serve …)` then parks
 (`nest run --name N` brings the node up). Each `(attach …)` / `nest attach` then gets
-its own session. The program must already be a node (`node-start` / `nest run --name`).
+its own session. The program must already be a node (`node/start` / `nest run --name`).
 Opt-in: a runtime serves nothing unless it calls `serve`.
 
 `opts` `{:resume-ms N}` makes a session OUTLIVE its client (ADR-519): when a named client

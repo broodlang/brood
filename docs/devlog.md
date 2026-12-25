@@ -5464,3 +5464,32 @@ the trace showed no swap at all: `fib` over ints has been a register worker for 
 a function that still swaps found one that never ended (KI-444). A test that waits for a state should
 ask for the state; the new one takes 30 ms. KI-443 is the tree-walker recording a registry read twice,
 which KI-441's entry had wrongly claimed as its own symptom without rerunning the test.
+
+**2026-12-25 — checks that could not fail, and checks that could not pass.** `make gcstress-all` ran no
+test when the stdlib image was stale: every file spent its 900 s building one under stress. The image
+is built once now, unstressed, failures are named as they happen, and a test has ten minutes instead
+of the plain run's two. A weekly tree-walker case asserted that caches were written in a job that
+switches them off. `make smoke-bedit` took a `nest` without the grammars and reported 56 failures; it
+says how to build one instead. The other way round, `jit_float_int_literal_test` still passed with the
+rule it guards removed, and now holds the loop that needs it. Remove what a test guards from time to
+time: what made it fail can move to another path while the test stays green.
+
+Reading the other gates for the same fault found four more. `gcstress-all` said "all clean" after 35
+of 409 files when a worker was killed; the fuzz runner looked for a crash in one engine of four;
+`tier-audit` never read a row's exit status. `check-stress` had skipped all nine of its test files
+since `builtin-modules` became `reflect/builtin-modules`: a failed query read as a build with no
+modules, which also excused any unbound `module/name` in the examples. A script that asks the binary
+a question has to tell "none" from "no answer". All nine pass.
+
+**2026-12-25 — a loop's entry reads its globals through the inline cache.** The hoist of ADR-1008 looked
+every global up in full at each entry, which a short loop entered often pays each time. It shares the
+cache site of the arm's own read: `nbody` takes 4.2 % fewer cycles, the other rows measured (`fib`,
+`mandelbrot`, `matmul`, `sieve`) are within noise. The case worth a test is a global rebound to a value
+of the same kind, since the entry's tag check catches the other. `dev/why-not-native` no longer asks
+for more calls of a function whose callers pass it through: `%jit-arm-state` had compiled a copy to
+look at, and called that copy untried.
+
+**2026-12-25 — a docstring example may be wrapped.** A ` ;=> ` line whose form was opened on the lines
+above it was read alone, and failed with "unexpected trailing content", which says nothing about the
+example. `doctest` joins the indented lines above until the form reads, as it did already for a
+markdown block. b3d went from 13 failing examples to 7, all seven wrong as written.

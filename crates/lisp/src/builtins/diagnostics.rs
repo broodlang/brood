@@ -164,7 +164,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(2),
         Sig::new(vec![callable, int], map_ty),
         &["f", "argc"],
-        "The JIT tier of `f`'s `argc`-ary arm, as a map: `:state` one of `:native` (its native code is installed), `:queued` (hot, compile in flight), `:bailed` (refused, or latched off the native tier by deopt thrash / a suspend), `:untried` (not hot yet), `:no-arm` (nothing compiled — `f` was never called with `argc` args, or is not a VM-compiled closure), or `:no-jit` (this binary/ceiling has no native tier); plus `:deopts`, the arm's consecutive type-deopt count (the feedback's, which moves only for a deopt-watched arm — never a `SelfCall` loop), and `:deopts-total`, every type-deopt the arm ever took, watched or not — the one to assert on for a loop arm; and `:settled`, true when the arm's installed native code is the code it has settled on — the tier-up has nothing left to do for it, so an entry from the interpreter takes the fast path; `:inlined`, true when that code is the arm's inlined upgrade, swapped in over its first body; and `:reason`, for a `:bailed` arm the refusal its `BROOD_JIT_BAIL_TRACE` line names (`\"hosts-receive\"`, `\"call-mediated-boxed\"`, `\"deopt-thrash-latched:…\"`, …), recorded whether or not the trace was armed — nil otherwise. Reads the shared arm's own atomics, so it says what the runtime DID — the probe a test needs to assert an arm stayed native (or was latched) rather than infer it from a timing. Dev-tools only.",
+        "The JIT tier of `f`'s `argc`-ary arm, as a map: `:state` one of `:native` (its native code is installed), `:queued` (hot, compile in flight), `:bailed` (refused, or latched off the native tier by deopt thrash / a suspend), `:untried` (not hot yet), `:no-arm` (nothing compiled — `f` was never entered with `argc` args, or is not a VM-compiled closure; one whose whole body hands its arguments to another function is passed through by its callers, so it stays here however often it is called), or `:no-jit` (this binary/ceiling has no native tier); plus `:deopts`, the arm's consecutive type-deopt count (the feedback's, which moves only for a deopt-watched arm — never a `SelfCall` loop), and `:deopts-total`, every type-deopt the arm ever took, watched or not — the one to assert on for a loop arm; and `:settled`, true when the arm's installed native code is the code it has settled on — the tier-up has nothing left to do for it, so an entry from the interpreter takes the fast path; `:inlined`, true when that code is the arm's inlined upgrade, swapped in over its first body; and `:reason`, for a `:bailed` arm the refusal its `BROOD_JIT_BAIL_TRACE` line names (`\"hosts-receive\"`, `\"call-mediated-boxed\"`, `\"deopt-thrash-latched:…\"`, …), recorded whether or not the trace was armed — nil otherwise. Reads the shared arm's own atomics, so it says what the runtime DID — the probe a test needs to assert an arm stayed native (or was latched) rather than infer it from a timing. Dev-tools only.",
         jit_arm_state);
     #[cfg(feature = "dev-tools")]
     primitives.def(
@@ -634,7 +634,9 @@ pub(super) fn jit_arm_state(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
                 if !native_tier {
                     (state("no-jit"), 0, 0, false, false, None)
                 } else {
-                    match crate::eval::compile::probe_arm_for(heap, id, argc) {
+                    // Only what a call compiled: a copy compiled to be looked at reads
+                    // `:untried`, "not hot yet", for a function nothing has entered.
+                    match crate::eval::compile::existing_arm_for(heap, id, argc).flatten() {
                         None => (state("no-arm"), 0, 0, false, false, None),
                         Some(arm) => {
                             use std::sync::atomic::Ordering::Acquire;

@@ -4,14 +4,14 @@
 ;; reconnects: `send` to a disconnected node drops (or raises, with
 ;; `(proc/flag :send-errors true)`), and recovery is a manual `(node/connect …)`.
 ;; This module is that recovery, as pure Brood policy over the existing
-;; primitives (`connect` / `monitor-node` / `nodes`):
+;; primitives (`node/connect` / `node/monitor` / `node/list`):
 ;;
 ;;   (watch "b@10.0.0.7:9001")        ; keep the link to that node alive
 ;;   (subscribe "b@10.0.0.7:9001")    ; get [:nodeup name] / [:nodedown name]
 ;;
 ;; One watcher process per spec (named + idempotent — a second `watch` of the
 ;; same spec returns the existing watcher). The watcher connects, arms
-;; `monitor-node`, and on `[:nodedown]` retries `(node/connect spec)` with
+;; `node/monitor`, and on `[:nodedown]` retries `(node/connect spec)` with
 ;; exponential backoff (`:min-ms` 500 doubling to `:max-ms` 30000) until the
 ;; peer is back — then re-arms the monitor and tells every subscriber
 ;; `[:nodeup name]`. A sender that must not lose messages across the gap pairs
@@ -22,7 +22,7 @@
   "Supervised node auto-reconnect (dist self-healing): `watch` keeps the link to
 a peer node alive with exponential-backoff `(node/connect …)` retries; `subscribe`
 delivers `[:nodeup name]` / `[:nodedown name]` to your mailbox; `unwatch` stops.
-Pure Brood policy over connect/monitor-node/nodes. Pair with
+Pure Brood policy over `node/connect`, `node/monitor` and `node/list`. Pair with
 `(proc/flag :send-errors true)` for queue-and-retry senders.")
 
 (defn- reconnect-proc-name (spec)
@@ -95,7 +95,7 @@ unrelated message cost nothing."
 `\"name@host:port\"` remote) alive: connect now, and on `[:nodedown]` retry with
 exponential backoff (`opts` `{:min-ms 500 :max-ms 30000}`) until it's back.
 Idempotent per spec (a named watcher process); returns the watcher's pid. This
-runtime must already be a node (`node-start`).
+runtime must already be a node (`node/start`).
 
     (reconnect/watch \"db@10.0.0.5:4370\")   ;~> the watcher's pid"
   ;; The watcher starts in the disconnected state, whose first act is the connect attempt.
