@@ -589,7 +589,6 @@ pub const RENAMES: &[(&str, &str, &str)] = &[
     ("node-start", "node/start", "ADR-242"),
     ("node-cookie", "node/cookie", "ADR-242"),
     ("node-name", "node/name", "ADR-242"),
-    ("nodes", "node/list", "ADR-242"),
     ("sleep", "proc/sleep", "ADR-506"),
     ("disj", "set/disj", "ADR-506"),
     ("update-in", "map/update-in", "ADR-506"),
