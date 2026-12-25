@@ -1,0 +1,80 @@
+;;; A worker held by a native frame (a `receive` or a long run reached through a builtin, here
+;;; `reflect/eval-string`) does not go back to its run queue. What is queued on it runs only when an idle
+;;; worker steals it, and with every other worker busy none is ever idle (KI-448). So nothing
+;;; may be queued there: not a process the held one wakes, spawns, or has moved off.
+
+(defmodule dirty-worker-test (:use test))
+
+(defn- dw-spin (n) (dw-spin (+ n 1)))
+
+(defn- dw-busy (n acc) (if (= n 0) acc (dw-busy (- n 1) (+ acc 1))))
+
+(defn dw-echo ()
+  (receive
+    ([:ask from] (do (send from :answer) (dw-echo)))
+    (:stop nil)))
+
+(defn dw-ask (peer) (send peer [:ask (self)]) (receive (:answer true) (after 4000 false)))
+
+(defn dw-answered (peer rounds)
+  "How many of `rounds` asks were answered, up to the first that was not. Each spends a few quanta first, so the
+worker is already held when the ask wakes `peer`."
+  (letrec (go (fn (done)
+                (if (or (= done rounds) (not (do (dw-busy 10000 0) (dw-ask peer))))
+                  done
+                  (go (inc done)))))
+    (go 0)))
+
+(defn dw-spawned (rounds)
+  "How many of `rounds` children reported, up to the first that did not."
+  (let (me (self))
+    (letrec (go (fn (done)
+                  (dw-busy 10000 0)
+                  (spawn (send me :born))
+                  (if (or (= done rounds) (not (receive (:born true) (after 4000 false))))
+                    done
+                    (go (inc done)))))
+      (go 0))))
+
+(defn- dw-workers () (let (workers (:workers (%sched-stats))) (if (int? workers) workers 0)))
+
+(defn- dw-others ()
+  ;; every worker has other work, always
+  (seq/mapv (range (* 2 (dw-workers))) (fn (_index) (spawn (dw-spin 0)))))
+
+(describe "a worker held by a native frame"
+  :isolated (test "keeps no process it wakes"
+    (let (others (dw-others)
+          peer (spawn (dw-echo))
+          me (self))
+      (is (> (count others) 0))
+      (def dw-peer peer)
+      (spawn (send me
+               [:held
+                 (reflect/eval-string "(dirty-worker-test/dw-answered dirty-worker-test/dw-peer 60)")]))
+      (let (answered (receive ([:held n] n) (after 60000 :timeout)))
+        (doseq (pid (into others [peer])) (exit pid :kill))
+        (assert= 60 answered))))
+  :isolated (test "keeps no process it spawns"
+    (let (others (dw-others)
+          me (self))
+      (is (> (count others) 0))
+      (spawn (send me [:held (reflect/eval-string "(dirty-worker-test/dw-spawned 60)")]))
+      (let (born (receive ([:held n] n) (after 60000 :timeout)))
+        (doseq (pid others) (exit pid :kill))
+        (assert= 60 born))))
+  :isolated (test "keeps nothing when every worker is held at once"
+    (let (others (dw-others)
+          peer (spawn (dw-echo))
+          me (self)
+          holders (dw-workers))
+      (is (> holders 0))
+      (def dw-peer peer)
+      (doseq (_index (range holders))
+        (spawn (send me
+                 [:held
+                   (reflect/eval-string "(dirty-worker-test/dw-answered dirty-worker-test/dw-peer 50)")])))
+      (let (answered (seq/mapv (range holders)
+                       (fn (_index) (receive ([:held n] n) (after 60000 :timeout)))))
+        (doseq (pid (into others [peer])) (exit pid :kill))
+        (assert= (seq/mapv (range holders) (fn (_index) 50)) answered)))))

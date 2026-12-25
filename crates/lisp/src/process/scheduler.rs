@@ -661,7 +661,7 @@ fn assign_worker() -> usize {
     // steer a newcomer onto it. (Parked/blocked processes aren't in the queue — they
     // sit in mailbox waiter slots — so the queue already excludes them; the running
     // process is the one thing it misses.) Sampled via `try_lock`, so a momentarily
-    // contended queue reads as `MAX` and is skipped rather than blocking the spawner.
+    // contended queue reads as all but `MAX` and is skipped rather than blocking the spawner.
     let load = |i: usize| -> usize {
         // A dirty-blocked worker (parked in a native-nested receive — §7.4) won't return
         // to its run loop, so never route work to it (it would be stranded there).
@@ -672,7 +672,8 @@ fn assign_worker() -> usize {
             Ok(q) => q
                 .len()
                 .saturating_add(WORKER_BUSY[i].load(Ordering::Relaxed) as usize),
-            Err(_) => usize::MAX,
+            // Skipped, but still before a dirty worker: this one will drain its queue.
+            Err(_) => usize::MAX - 1,
         }
     };
     let start = NEXT_WORKER.fetch_add(1, Ordering::Relaxed) % n;

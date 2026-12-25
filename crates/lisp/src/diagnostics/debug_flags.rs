@@ -397,7 +397,7 @@ pub const FLAGS: &[DebugFlag] = &[
     f(
         "BROOD_J",
         SCHED,
-        "`=<n>`: worker threads in the scheduler pool (default = available parallelism)",
+        "`=<n>`: worker threads in the scheduler pool (at least 2; default = available parallelism)",
     ),
     f(
         "BROOD_REDUCTIONS",

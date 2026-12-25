@@ -211,5 +211,6 @@ plus 1 if the worker is inside a quantum — the `WORKER_BUSY` gauge — with a
 direct-handoff optimisation that elides cross-thread futex wakes on
 send-then-receive ping-pong); a *preempted* process re-enqueues on its own
 worker for cache locality. Dirty-blocked workers (a native-nested `receive`)
-are excluded from placement and drain their stranded backlog onto peers.
+are excluded from placement and drain their stranded backlog onto peers, and what
+the held process then wakes or spawns is queued on a live worker (KI-448).
 Observable via `(steal-count)`.

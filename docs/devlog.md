@@ -5509,3 +5509,8 @@ running the test files on two CPUs, where seven interrupt tests failed every tim
 **2026-12-25 — every test file on two CPUs, on each engine.** Beside KI-446 it found the tree-walker
 skipping a contract when a local held the function (KI-447), and three tests that assumed more than they
 said: that a second worker is idle, that a helper has parked, that `BROOD_TIER=1` makes native code.
+
+**2026-12-26 — a process queued on a held worker runs (KI-448).** A worker held by a native frame moves its
+queue away once, and what the held process woke or spawned later went back on it and waited for an idle
+thief. Found by running every test file beside busy loops. `push_runnable` now sends it to a live worker.
+Message passing costs under 1% more instructions; CPU time is unchanged.

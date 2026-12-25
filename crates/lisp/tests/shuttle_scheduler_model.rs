@@ -8,7 +8,7 @@
 //! (probabilistic concurrency testing), which reaches the four-thread shapes below where
 //! loom's exhaustive search would not finish. A pass is evidence, not proof.
 //!
-//! Two properties:
+//! Three properties:
 //!
 //! 1. **The handshake never loses a spawn** (`wake_a_parked_peer` against the park path of
 //!    `worker_loop`). A spawner bumps `STEALABLE` and then reads `PARKED_COUNT`; a parker
@@ -23,7 +23,11 @@
 //!    single decrement against `push_runnable`'s increment), with owners popping the front of
 //!    their queues and thieves taking the back of a peer's through `try_lock` (INV-2).
 //!
-//! Keep this in sync with `push_runnable`, `wake_a_parked_peer`, `try_steal` and the park
+//! 3. **Nothing is left on a held worker's queue** (`lock_live_queue` against
+//!    `leave_executors`, KI-448): the holder sets its dirty flag and then moves its queue
+//!    under the lock; a pusher reads the flag under that same lock.
+//!
+//! Keep this in sync with `push_runnable`, `lock_live_queue`, `leave_executors`, `wake_a_parked_peer`, `try_steal` and the park
 //! block of `worker_loop` when they change.
 //!
 //! Run: `make shuttle` (cargo test -p brood --release --features brood/shuttle-model
@@ -264,5 +268,80 @@ fn the_check_finds_a_racy_steal() {
     assert!(
         found.is_err(),
         "Shuttle did not find the double run in a steal built to race"
+    );
+}
+
+// ---- 3. a held worker's queue -------------------------------------------------------------
+
+struct Held {
+    dirty: AtomicBool,
+    held_queue: Mutex<VecDeque<u64>>,
+    live_queue: Mutex<VecDeque<u64>>,
+}
+
+/// `push_runnable` bound for the held worker. With `early`, the flag is read before the
+/// queue's lock is taken — the gap the read under the lock exists to close.
+fn push_bound_for_held(pool: &Held, task: u64, early: bool) {
+    let seen_early = early && pool.dirty.load(SeqCst);
+    let mut queue = pool.held_queue.lock().unwrap();
+    let dirty = if early {
+        seen_early
+    } else {
+        pool.dirty.load(SeqCst)
+    };
+    if dirty {
+        drop(queue);
+        pool.live_queue.lock().unwrap().push_back(task);
+    } else {
+        queue.push_back(task);
+    }
+}
+
+fn held_model(early: bool) {
+    let pool = Arc::new(Held {
+        dirty: AtomicBool::new(false),
+        held_queue: Mutex::new(VecDeque::new()),
+        live_queue: Mutex::new(VecDeque::new()),
+    });
+    let pushers: Vec<_> = (0..2)
+        .map(|task| {
+            let pool = pool.clone();
+            thread::spawn(move || push_bound_for_held(&pool, task, early))
+        })
+        .collect();
+    // `leave_executors`: the flag, then the move.
+    pool.dirty.store(true, SeqCst);
+    let moved: Vec<u64> = pool.held_queue.lock().unwrap().drain(..).collect();
+    pool.live_queue.lock().unwrap().extend(moved);
+    for pusher in pushers {
+        pusher.join().unwrap();
+    }
+    assert!(
+        pool.held_queue.lock().unwrap().is_empty(),
+        "a process was left on a worker that will not return to its queue"
+    );
+    assert_eq!(pool.live_queue.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn nothing_is_left_on_a_held_workers_queue_random() {
+    shuttle::check_random(|| held_model(false), ITERATIONS);
+}
+
+#[test]
+fn nothing_is_left_on_a_held_workers_queue_pct() {
+    shuttle::check_pct(|| held_model(false), ITERATIONS, PCT_DEPTH);
+}
+
+/// The sabotage for property 3, kept: a pusher that reads the flag before it takes the lock
+/// can queue behind the move, and the check must find it.
+#[test]
+fn the_check_finds_a_flag_read_before_the_lock() {
+    let found = std::panic::catch_unwind(|| {
+        shuttle::check_pct(|| held_model(true), ITERATIONS, PCT_DEPTH);
+    });
+    assert!(
+        found.is_err(),
+        "Shuttle did not find the process left behind by an early flag read"
     );
 }

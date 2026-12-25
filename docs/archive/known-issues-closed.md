@@ -5,6 +5,36 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-448 — A process woken or spawned from under a native frame never ran while every other worker was busy ✅ fixed 2026-12-26
+
+**Symptom.** `tests/jit_peer_stale_deopt_test.blsp` with six busy loops beside it on three workers hung 10
+runs in 60: a peer was `:runnable` with its message in the mailbox and its reductions standing still, and
+another message did not help. 0 in 200 without the loops.
+
+**Cause.** A run that a native frame holds on its worker (`reflect/eval-string`, `%isolate`, so any
+`:isolated` test) takes the worker out of the pool: it is marked dirty and its queue is moved to the
+others. That happens once. What the held process woke or spawned afterwards went on that worker's queue
+again, by direct handoff or by the spawn rule, and a dirty worker does not return to its queue. Only a
+worker with nothing to do steals, and none had nothing to do. Three more ways to the same end:
+`assign_worker` could not tell a queue whose lock was busy from a dirty worker's; with every worker held,
+the overflow drainer took the newest process first, so the one it had just preempted ran again for ever;
+and on the tree-walker a quantum that ended at a passthrough call marked the worker dirty for one step,
+which moved its whole queue to the back of the others on nearly every quantum.
+
+**Why it survived.** One idle worker hides it within 10 ms, and the tests leave workers idle.
+
+**Fix.** `push_runnable` reads the dirty flag under the queue's lock and goes to a live worker's queue
+(`lock_live_queue`). The drainer takes the oldest. A busy worker looks at the held workers' queues every 64
+turns. A rollover that cannot yield only owes a yield, and the worker goes dirty if a whole further quantum
+leaves it unpaid.
+
+**Guard.** `tests/dirty_worker_test.blsp`, red on all three engines before; red with the drainer's order put
+back. The lock order is property 3 of `crates/lisp/tests/shuttle_scheduler_model.rs`. No test reaches the
+64-turn look or the busy-lock tie: with either removed the file still passes, so those two rest on the
+argument in their comments.
+
+**Not KI-413.** That runtime had an idle worker most of the time, which would have stolen the processes.
+
 ## KI-447 — The tree-walker skipped a contract when a local held the function ✅ fixed 2026-12-25
 
 **Symptom.** `BROOD_TIER=0 nest test tests/typed_params_test.blsp` failed one test of 16 every time:

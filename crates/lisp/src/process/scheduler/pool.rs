@@ -224,13 +224,10 @@ pub(crate) fn enqueue(mut proc: Box<Process>) -> usize {
     push_runnable(proc)
 }
 
-/// Put `proc` on its worker's run queue, stamped by the caller (`queued_at`). Returns how many
-/// processes that queue holds with it.
-fn push_runnable(proc: Box<Process>) -> usize {
-    let wid = proc.worker_id;
-    if sched_dbg() {
-        eprintln!("[sched] enq pid={} wid={}", proc.pid, wid);
-    }
+/// Put `proc` on its worker's run queue — or a live worker's, when a native frame holds its
+/// own ([`lock_live_queue`]) — stamped by the caller (`queued_at`). Returns how many processes
+/// that queue holds with it.
+fn push_runnable(mut proc: Box<Process>) -> usize {
     set_status(&proc.mailbox, ST_RUNNABLE); // queued, awaiting a worker turn
     // Count it as stealable runnable work (the `try_steal` fast-path hint), balanced by
     // the single decrement in `run_one`. SeqCst so the dirty-block / drainer exhaustion
@@ -238,12 +235,16 @@ fn push_runnable(proc: Box<Process>) -> usize {
     // is never stranded with no live executor — see `dirty_block`), and as the store half
     // of the `wake_a_parked_peer` handshake.
     STEALABLE.fetch_add(1, Ordering::SeqCst);
-    let (lock, cv) = &WORKERS[wid].0;
-    let queued = {
-        let mut queue = crate::core::sync::lock(lock);
+    let (wid, queued) = {
+        let (wid, mut queue) = lock_live_queue(proc.worker_id);
+        proc.worker_id = wid;
+        if sched_dbg() {
+            eprintln!("[sched] enq pid={} wid={}", proc.pid, wid);
+        }
         queue.push_back(proc);
-        queue.len()
+        (wid, queue.len())
     };
+    let cv = &WORKERS[wid].0.1;
     // Elide the wake syscall when we're enqueueing onto the very worker running THIS
     // thread (the direct-handoff case: a `send` readying a receiver, run next on our own
     // queue). `Condvar::notify_one` is an unconditional `futex_wake` syscall on Linux, but
@@ -263,6 +264,33 @@ fn push_runnable(proc: Box<Process>) -> usize {
         spawn_overflow_drainer();
     }
     queued
+}
+
+/// Lock the run queue a process bound for worker `wid` goes on: that worker's, unless a
+/// native frame holds it (`WORKER_DIRTY`), and then a live one's. A held worker moved its
+/// queue away when it went dirty and does not return to it, so a process put there later —
+/// one the held process itself wakes or spawns — ran only if a worker went idle and stole it,
+/// which on a busy pool never happens (KI-448).
+///
+/// The flag is read under the queue's lock, and `leave_executors` sets it before it takes
+/// that lock to move the queue: either the flag is seen here, or the process is on the queue
+/// in time to be moved with it. With every worker held it stays on `wid`, for the overflow
+/// drainer; a worker that comes back meanwhile finds it (`take_from_held_worker`).
+fn lock_live_queue(
+    mut wid: usize,
+) -> (
+    usize,
+    std::sync::MutexGuard<'static, VecDeque<Box<Process>>>,
+) {
+    for _ in 0..WORKERS.len() {
+        let queue = crate::core::sync::lock(&WORKERS[wid].0.0);
+        if !WORKER_DIRTY[wid].load(Ordering::Relaxed) {
+            return (wid, queue);
+        }
+        drop(queue); // `assign_worker` probes every queue, and no two are ever held at once
+        wid = assign_worker();
+    }
+    (wid, crate::core::sync::lock(&WORKERS[wid].0.0))
 }
 
 /// Enqueue a process that is **waking from a park** (a `receive`/timer/exit wake, or a
@@ -444,10 +472,34 @@ fn try_steal_any() -> Option<Box<Process>> {
             Ok(q) => q,
             Err(_) => continue,
         };
-        if let Some(proc) = q.pop_back() {
+        // The front: with every worker held nobody else drains this queue, and a process this
+        // thread preempts goes to its back. Taking the back would run that one for ever.
+        if let Some(proc) = q.pop_front() {
             drop(q);
             STOLEN.fetch_add(1, Ordering::Relaxed);
             return Some(proc); // keep its worker_id; STEALABLE decremented in run_one
+        }
+    }
+    None
+}
+
+/// How many turns a busy worker takes between looks at the held workers' queues.
+const HELD_QUEUE_CHECK_TURNS: u32 = 64;
+
+/// The oldest process on the queue of a worker held by a native frame, taken over by worker
+/// `wid`. One is there only if every worker was held when it was queued
+/// ([`lock_live_queue`]), and the drainer started for it can be held in turn. The workers that
+/// have come back since steal only when idle, so a busy one looks here now and then.
+fn take_from_held_worker(wid: usize) -> Option<Box<Process>> {
+    for (held, Padded((lock, _))) in WORKERS.iter().enumerate() {
+        if held != wid
+            && WORKER_DIRTY[held].load(Ordering::Relaxed)
+            && let Ok(mut queue) = lock.try_lock()
+            && let Some(mut proc) = queue.pop_front()
+        {
+            proc.worker_id = wid;
+            STOLEN.fetch_add(1, Ordering::Relaxed);
+            return Some(proc);
         }
     }
     None
@@ -795,7 +847,15 @@ fn worker_loop(wid: usize) {
     // is anything to do. A plain local: the worker loop is this thread's, so the level needs
     // no atomic and no sharing.
     let mut idle_backoff = STEAL_BACKOFF;
+    let mut turns: u32 = 0;
     loop {
+        turns = turns.wrapping_add(1);
+        if turns.is_multiple_of(HELD_QUEUE_CHECK_TURNS)
+            && let Some(p) = take_from_held_worker(wid)
+        {
+            run_one(p);
+            continue;
+        }
         // 1. Our own queue first (FIFO).
         //
         //    Bind the pop to a `let` so the queue `MutexGuard` is dropped at the
