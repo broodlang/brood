@@ -138,15 +138,54 @@ fn run_loop(body: &str, tier: Tier) -> Result<String, String> {
     )
 }
 
+/// One test a shape on the tree-walker, where the eleven loops together took 27 s idle, 68 s in a
+/// throttled `make test` and 371 s under ASAN (2026-12-25): the runner spreads them over the cores.
+macro_rules! tree_walked {
+    ($($test:ident: $form:literal,)*) => {
+        const TREE_WALKED: &[&str] = &[$($form),*];
+
+        mod runs_in_constant_frames_on_the_tree_walker {
+            $(#[test]
+            fn $test() {
+                super::assert_tail_safe_on_the_tree_walker($form);
+            })*
+        }
+    };
+}
+
+tree_walked! {
+    if_form: "if",
+    do_form: "do",
+    let_form: "let",
+    letrec_form: "letrec",
+    when_form: "when",
+    cond_form: "cond",
+    and_form: "and",
+    or_form: "or",
+    match_form: "match",
+    case_form: "case",
+    arrow_form: "->",
+}
+
+fn assert_tail_safe_on_the_tree_walker(form: &str) {
+    let (_, body) = TAIL_SHAPES
+        .iter()
+        .find(|(name, _)| *name == form)
+        .unwrap_or_else(|| panic!("`{form}` is not in TAIL_SHAPES"));
+    assert_eq!(
+        run_loop(body, Tier::TreeWalk),
+        Ok(":done".to_string()),
+        "`{form}` is not tail-safe on the tree-walker: {body}"
+    );
+}
+
 #[test]
-fn every_tail_position_runs_in_constant_frames_on_the_tree_walker() {
-    for (form, body) in TAIL_SHAPES {
-        assert_eq!(
-            run_loop(body, Tier::TreeWalk),
-            Ok(":done".to_string()),
-            "`{form}` is not tail-safe on the tree-walker: {body}"
-        );
-    }
+fn every_tail_shape_has_a_tree_walker_test() {
+    let shapes: Vec<&str> = TAIL_SHAPES.iter().map(|(form, _)| *form).collect();
+    assert_eq!(
+        shapes, TREE_WALKED,
+        "list each form of TAIL_SHAPES in tree_walked!"
+    );
 }
 
 #[test]
