@@ -123,12 +123,26 @@ pub fn compile(heap: &mut Heap, form: Value, env: EnvId) -> LispResult {
     if let Some(ns) = heap.compile_ns() {
         enforce_private_refs(heap, form, &value::symbol_name(ns), None, 0)?;
     }
+    // The modules this form's qualified call heads name load BEFORE the expansion, which
+    // blocks collection: loaded from inside it, a module (and all it loads in turn) keeps
+    // every byte of its garbage until the outermost form is expanded (KI-445). A load
+    // collects, so both handles are rooted across it.
+    let roots_base = heap.roots_len();
+    let env_base = heap.env_roots_len();
+    let form_root = heap.root(form);
+    let env_root = heap.root_env(env);
+    let loaded = crate::eval::derive::require_call_heads(heap, form, env_root);
+    let form = heap.read_root(form_root);
+    let env = heap.read_root_env(env_root);
+    heap.truncate_roots(roots_base);
+    heap.truncate_env_roots(env_base);
+    loaded?;
     let expanded = macroexpand_all(heap, form, env)?;
     // Inferred requires from qualified references (ADR-227 follow-up): arm recording so
     // `resolve` notes each qualified reference's module, then require them — before eval,
     // so `mod/name` is bound. At the root region (script/REPL) `resolve` is identity, so
     // additionally scan the form for qualified references there. (A qualified macro/call
-    // head is already loaded eagerly during macroexpand.)
+    // head is already loaded: above, or during macroexpand when only an expansion shows it.)
     let resolved = {
         let _recording = crate::eval::derive::RecordingScope::enter();
         let resolved = resolve(heap, expanded);

@@ -25,6 +25,28 @@ itself. The interrupt tests keep a few loops busy at most, and CI and the deskto
 **Guard.** "a native loop is stopped while every worker has other work, by a request and by a ceiling" in
 `tests/ui_test.blsp`: it keeps twice as many loops busy as there are workers, whatever the machine.
 
+## KI-445 — A module first reached by a qualified call kept all its garbage while it loaded ✅ fixed 2026-12-25
+
+**Symptom.** `nest test FILE -j1` in wroom (58 modules, most reached as `(module/name …)`) aborted at
+the 3 GiB test limit while it built the project image; without `-j1` the same build passed. One small
+module cost 92 to 96 MB reached by `:use` and 675 to 681 MB reached by a qualified call.
+
+**Cause.** `require_qualified_head` loaded the module from inside the macro expansion of the form that
+names it, and an expansion blocks collection (`MacroBlockGuard`) because it holds unrooted forms. The
+block lasts for the load and for every load inside it, so a chain of modules was read, expanded and
+evaluated without one collection. `-j1` gives the build one worker, and so the whole chain to one heap.
+
+**Why it survived.** Nothing was wrong but the memory. Several workers share the modules out, a module
+reached by `:use` loads from its header, outside any expansion, and an image spares later runs the load.
+
+**Fix.** `compile` loads the modules of the qualified call heads written in a form before it expands it
+(`derive::require_call_heads`), by `require_qualified_head`'s own rules and with the form rooted. Lists
+that are no calls are left out (quoted data, a `sig`, a module header, a type or typed parameter list),
+so they still load nothing. Two edges: a head only a macro's output shows still loads under the block,
+and a list some macro takes as data, but that reads as a qualified call, now loads its module.
+
+**Guard.** `crates/lisp/tests/call_head_load_collects.rs`, red without the call.
+
 ## KI-444 — A pure recursion over integers past `i64` ran exponentially longer as native code ✅ fixed 2026-12-24
 
 **Symptom.** With `(defn fib (n seeds) (if (< n 2) (nth seeds n) (+ (fib (- n 1) seeds) (fib (- n 2) seeds))))`

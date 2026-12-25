@@ -378,6 +378,7 @@ pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
 
 pub(super) fn load(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
     let path = expect_string(heap, "reflect/load", arg(args, 0))?;
+    let _loading = crate::core::alloc::LoadingNote::enter(&path);
     let src = std::fs::read_to_string(&path).map_err(|e| {
         LispError::runtime(format!("reflect/load: cannot read {}: {}", path, e))
             .with_code(crate::error::error_codes::FILE_IO)
@@ -755,6 +756,7 @@ pub(super) fn load_module_source(args: &[Value], env: EnvId, heap: &mut Heap) ->
     // A module's bodies are expanded WITH the optimiser's rewrites whoever triggered the
     // load — the checker holds `NoSourceRewrites` across a compile pass that loads (KI-173).
     let rewrites = crate::eval::macros::SourceRewritesOn::enter();
+    let _loading = name.as_deref().map(crate::core::alloc::LoadingNote::enter);
     let result = eval_string_inner(heap, env, &src, true);
     drop(rewrites);
     heap.leave_module_load();
