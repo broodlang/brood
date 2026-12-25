@@ -264,3 +264,35 @@ fn a_fast_allocating_loop_stops_at_the_soft_limit_not_the_hard_one() {
         "the loop was not stopped by the soft limit:\n{stderr}"
     );
 }
+
+/// A project build loads many modules, and the abort is the only word it leaves: it names the
+/// file whose load reached the limit — the innermost, not the one that asked for it.
+#[test]
+fn the_hard_limit_reached_while_loading_names_the_file() {
+    let directory = std::env::temp_dir().join(format!("brood-loading-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("create the scratch directory");
+    std::fs::write(
+        directory.join("heavy.blsp"),
+        "(def quarter (string/repeat \"x\" 100000000))\n\
+         (def whole (str quarter quarter quarter quarter quarter))\n",
+    )
+    .expect("write the heavy file");
+    std::fs::write(
+        directory.join("outer.blsp"),
+        format!("(reflect/load {:?})\n", directory.join("heavy.blsp")),
+    )
+    .expect("write the outer file");
+    let (_, stderr) = run_with_soft_limit(
+        "loading",
+        &format!("(reflect/load {:?})", directory.join("outer.blsp")),
+        Some("500M"),
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(
+        stderr.contains("hard memory limit reached")
+            && stderr.contains("it was loading ")
+            && stderr.contains("heavy.blsp."),
+        "the abort did not name the file being loaded:\n{stderr}"
+    );
+}
