@@ -6,6 +6,8 @@
 
 (defmodule doctest-test (:use test))
 
+(purge-stale-temp "doctest-wrapped-")
+
 (describe "example-lines"
   (test "only an indented line with a form before ` ;=> ` is a case"
     ;; The indent is the whole discriminator between an example and a sentence — much prose
