@@ -5481,3 +5481,8 @@ cache site of the arm's own read: `nbody` takes 4.2 % fewer cycles, the other ro
 of the same kind, since the entry's tag check catches the other. `dev/why-not-native` no longer asks
 for more calls of a function whose callers pass it through: `%jit-arm-state` had compiled a copy to
 look at, and called that copy untried.
+
+**2026-12-25 — a docstring example may be wrapped.** A ` ;=> ` line whose form was opened on the lines
+above it was read alone, and failed with "unexpected trailing content", which says nothing about the
+example. `doctest` joins the indented lines above until the form reads, as it did already for a
+markdown block. b3d went from 13 failing examples to 7, all seven wrong as written.
