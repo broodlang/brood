@@ -88,6 +88,17 @@ fn an_edit_moves_the_lints_as_a_whole_scan_would() {
         "src/second.blsp",
         "(defmodule second-user)\n\n(defn names () 'home/lent)\n",
     );
+    // The stdlib image first, by the engine that is quick at it. Left to the first check it is
+    // most of the test: 129 of its 267 billion cycles under the tree-walker, which passed the
+    // 120 s a test may take on a laptop throttled to 800 MHz. The checks stay on the job's engine.
+    let image = Command::new(env!("CARGO_BIN_EXE_nest"))
+        .current_dir(&root)
+        .arg("stdimage")
+        .env("XDG_CACHE_HOME", root.join(".xdg-cache"))
+        .env("BROOD_TIER", "2")
+        .output()
+        .expect("run nest stdimage");
+    assert!(image.status.success(), "{image:?}");
     let dead = "src/home.blsp: warning: unused private function: dead";
     let lent = "src/home.blsp: warning: unused private function: lent";
     let at_home = "src/home.blsp: warning: unused private function: at-home";
