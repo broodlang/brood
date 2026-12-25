@@ -636,26 +636,37 @@ pub(crate) fn cache_key(heap: &Heap, id: ClosureId) -> Option<VmCacheKey> {
 /// state every callee is already cached and this is a lookup.
 #[cfg(feature = "jit")]
 pub(crate) fn probe_arm_for(heap: &Heap, id: ClosureId, argc: usize) -> Option<Arc<CompiledArm>> {
+    existing_arm_for(heap, id, argc).unwrap_or_else(|| {
+        cache_key(heap, id)?;
+        compile_closure(heap, id).and_then(|cc| cc.arm_for(argc).cloned())
+    })
+}
+
+/// The arm a call has already compiled for `id`/`argc`, compiling nothing. Outer `None`: no
+/// call has (in this process, nor in one that shared its compile), or a module load has staled
+/// what it compiled (ADR-366), which is not what a caller would run next: the call path will
+/// recompile it, and the eviction is that path's. `Some(None)`: compiled, with no arm for
+/// `argc`.
+#[cfg(feature = "jit")]
+pub(crate) fn existing_arm_for(
+    heap: &Heap,
+    id: ClosureId,
+    argc: usize,
+) -> Option<Option<Arc<CompiledArm>>> {
     let key = cache_key(heap, id)?;
-    // A hit whose bindings a module load has since staled (ADR-366) is not what a caller
-    // would run next — fall through to a fresh throwaway, exactly as the call path will
-    // recompile it; the eviction itself is the call path's, this probe installs nothing.
     if let Some(hit) = heap.vm_cache_arm(key, argc)
         && !hit.as_ref().is_some_and(|arm| {
             arm.stale_bindings
                 .load(std::sync::atomic::Ordering::Acquire)
         })
     {
-        return hit;
+        return Some(hit);
     }
     // Read-only peek at the cross-process cache — an entry there was compiled by a real
     // call, so it carries its own metadata and is safe to use (and not ours to install).
-    if let Some(cc) = heap.shared_closure_lookup(key.shared_bits())
-        && !cc.stale_bindings()
-    {
-        return cc.arm_for(argc).cloned();
-    }
-    compile_closure(heap, id).and_then(|cc| cc.arm_for(argc).cloned())
+    heap.shared_closure_lookup(key.shared_bits())
+        .filter(|cc| !cc.stale_bindings())
+        .map(|cc| cc.arm_for(argc).cloned())
 }
 
 /// The `argc` arm of closure `id`, as this process's [`ArmHandle`] — compiling and caching

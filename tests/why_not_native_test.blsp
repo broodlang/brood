@@ -14,6 +14,9 @@
 ;; A plain int loop, which goes native.
 (defn- counts (n acc) (if (= n 0) acc (counts (dec n) (+ acc 1))))
 
+;; Its whole body hands its argument to another function.
+(defn- passes-on (x) (- x))
+
 (describe "why an arm is not native"
   (test "a refused arm says why, recorded without the trace"
     (when (%native-tier?)
@@ -28,15 +31,20 @@
       (assert= nil (get (dev/jit-state counts 2) :reason))
       (assert= nil (dev/why-not-native counts 2))))
 
-  ;; Never called: the probe compiles the body without running it, so the arm reads
-  ;; `:untried` (or `:no-arm` where there is no arm to compile).
   (test "an arm never called at that arity says so"
     (let (fresh (fn (a b c) (+ a b c))
           answer (dev/why-not-native fresh 3))
       (is (string? answer))
       (when (%native-tier?)
-        (is (or (includes? answer "not been called often enough")
-              (includes? answer "never called with 3 arguments"))))))
+        (is (string/starts-with? answer "never entered with 3 arguments")))))
+
+  ;; `(- x)` is another function's call and nothing else, so a caller makes that call itself.
+  ;; The probe used to compile a copy to look at, and answered "not called often enough" of a
+  ;; function no number of calls would ever tier.
+  (test "a function its callers pass through is not said to need more calls"
+    (when (%native-tier?)
+      (is (= 0.0 (fold (range 2000) 0.0 (fn (sum _) (+ sum (passes-on 1.5) 1.5)))))
+      (is (not (includes? (or (dev/why-not-native passes-on 1) "") "often enough")))))
 
   (test "without a native tier the answer says so"
     (when (not (%native-tier?))
