@@ -231,7 +231,7 @@ check-examples: ## Run every `examples/` program and fail on an unbound symbol �
 	# an unbound name is never environment noise.
 	@$(RUN_CAP) ./scripts/check-examples.sh
 
-check-corpora: ## STATICALLY check examples/ stress/ fuzz-stress/ breakage/ for names that don't resolve — the paths a RUN never takes
+check-corpora: ## STATICALLY check examples/ stress/ fuzz-stress/ breakage/ for names that don't resolve, and shell scripts for renamed ones — the paths a RUN never takes
 	# The runtime gates only catch a dead name on an EXECUTED path; this static pass covers the
 	# branches no run takes. Bar is zero `unbound symbol`, not zero warnings — these corpora are
 	# adversarial on purpose; a genuinely dynamic global says so with `(check-allow :unbound …)`.
