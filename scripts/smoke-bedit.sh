@@ -75,7 +75,7 @@ if [ ! -f "$BEDIT_DIR/project.blsp" ]; then
 fi
 BEDIT_DIR=$(cd "$BEDIT_DIR" && pwd)
 
-# Does this nest have the grammars bedit's ruby and elixir modes parse with? They are a build
+# Does this nest have the tree-sitter grammars bedit's language modes parse with? They are a build
 # feature, and without them 56 of bedit's tests fail minutes in, reading as a regression.
 has_grammars() {
   [ "$("$1" eval '(try (do (%tree-sitter-parse "x" :ruby) (%tree-sitter-parse "x" :elixir) :grammars) (catch _ :none))' 2>/dev/null | tail -1)" = ":grammars" ]
@@ -87,7 +87,7 @@ build_hint="cargo build --release -p cli -p nest --features brood/treesit-gramma
 if [ -z "${NEST:-}" ]; then
   while read -r candidate; do
     if has_grammars "$candidate"; then NEST=$candidate; break; fi
-    note "passed by, built without the ruby and elixir grammars: $candidate"
+    note "passed by, built without the tree-sitter grammars: $candidate"
   done < <(ls -t "$root"/target/debug/nest "$root"/target/release/nest "$root"/target/release-fast/nest 2>/dev/null)
 fi
 if [ -z "${NEST:-}" ] || [ ! -x "$NEST" ]; then
@@ -95,7 +95,7 @@ if [ -z "${NEST:-}" ] || [ ! -x "$NEST" ]; then
   exit 1
 fi
 if ! has_grammars "$NEST"; then
-  red "$NEST was built without the ruby and elixir grammars (build one: $build_hint)"
+  red "$NEST was built without the tree-sitter grammars (build one: $build_hint)"
   exit 1
 fi
 
