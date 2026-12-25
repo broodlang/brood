@@ -436,7 +436,9 @@
     ;; Each request evaluates in its own green process, and the compile namespace is
     ;; per process — so this used to define a bare `probe-fn` and answer
     ;; `unbound symbol: evsrv-ns-probe/probe-fn` for the third request.
-    (answer {:id 1 :src "(defmodule evsrv-ns-probe)"})
+    ;; Its own answer is asserted: past its deadline it is killed, and the namespace it was
+    ;; setting goes with it, so the next request would define a bare name.
+    (is (get (answer {:id 1 :src "(defmodule evsrv-ns-probe)" :timeout-ms 60000}) :ok))
     (let (defined (answer {:id 2 :src "(defn probe-fn (x) x)"})
           called (answer {:id 3 :src "(evsrv-ns-probe/probe-fn 41)"}))
       (assert= (get defined :value) "evsrv-ns-probe/probe-fn")
@@ -446,7 +448,7 @@
   (test "the module's (:use …) imports carry over too, and a return to root sticks"
     ;; The first fix carried only the namespace: `assert=` was `unbound symbol:
     ;; evsrv-use-probe/assert=` one request later. Imports are per-process state as well.
-    (answer {:id 1 :src "(defmodule evsrv-use-probe (:use test))"})
+    (is (get (answer {:id 1 :src "(defmodule evsrv-use-probe (:use test))" :timeout-ms 60000}) :ok))
     (let (defined (answer {:id 2 :src "(defn checked (x) (assert= x x) x)"})
           called (answer {:id 3 :src "(evsrv-use-probe/checked 7)"})
           back (answer {:id 4 :src "(%in-ns nil)"})
