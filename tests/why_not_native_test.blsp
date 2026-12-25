@@ -36,7 +36,7 @@
           answer (dev/why-not-native fresh 3))
       (is (string? answer))
       (when (%native-tier?)
-        (is (string/starts-with? answer "never entered with 3 arguments")))))
+        (is (string/starts-with? (or answer "") "never entered with 3 arguments")))))
 
   ;; `(- x)` is another function's call and nothing else, so a caller makes that call itself.
   ;; The probe used to compile a copy to look at, and answered "not called often enough" of a
