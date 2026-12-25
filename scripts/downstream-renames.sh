@@ -11,7 +11,7 @@
 #
 # A name counts where code could hold it: called, quoted or passed, not in a `;` comment or in
 # a docstring's backticks. A name without a module (`run!`) is counted only where it is called,
-# since a local may share it. No sibling checkout, or one without the pinned commit, is a note:
+# since a local may share it, and not in a file that defines a function of that name. No sibling checkout, or one without the pinned commit, is a note:
 # CI still asks. Exit 1 names each place left.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -49,10 +49,15 @@ for pinned in bedit:BEDIT_REF b3d:B3D_REF; do
             *) before='\(' ;;
         esac
         places=$(git -C "$siblings/$repo" grep -nE "$before$literal(\$|[])}[:space:]])" "$commit" -- '*.blsp' \
-            | sed "s|^$commit:|$repo/|" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*;')
+            | sed "s|^$commit:||" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*;')
+        [ -n "$places" ] || continue
+        # A file that defines the name calls its own.
+        for definer in $(git -C "$siblings/$repo" grep -lE "\(def[a-z]*-?[[:space:]]+$literal(\$|[)[:space:]])" "$commit" -- '*.blsp'); do
+            places=$(printf '%s\n' "$places" | awk -v file="${definer#"$commit:"}:" 'index($0, file) != 1')
+        done
         [ -n "$places" ] || continue
         left=1
-        printf '%s\n' "$places" | head -5 | sed "s|^|  $old: |" >&2
+        printf '%s\n' "$places" | head -5 | sed "s|^|  $old: $repo/|" >&2
     done
 done
 [ "$left" -eq 0 ] && exit 0
