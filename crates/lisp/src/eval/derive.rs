@@ -50,6 +50,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::core::heap::Heap;
+use crate::core::keywords;
 use crate::core::value::{self, EnvId, Symbol, Value, ValueRef};
 use crate::error::{LispError, LispResult};
 
@@ -198,6 +199,79 @@ pub fn require_qualified_head(heap: &mut Heap, env: EnvId, s: Symbol) -> Result<
         error
     })?;
     Ok(true)
+}
+
+/// Load, by [`require_qualified_head`]'s own rules, the module of every qualified call head
+/// written in `form`. [`compile`](crate::eval::macros::compile) runs it before the expansion,
+/// where a collection may still run; a head only a macro's output shows is loaded by the
+/// expansion itself, as before.
+///
+/// Takes the env's root slot, not a handle: each load collects and may move the frame. The
+/// form is only read before the first load.
+pub fn require_call_heads(
+    heap: &mut Heap,
+    form: Value,
+    env_root: crate::core::heap::EnvRoot,
+) -> Result<(), LispError> {
+    for head in qualified_call_heads(heap, form) {
+        let env = heap.read_root_env(env_root);
+        require_qualified_head(heap, env, head)?;
+    }
+    Ok(())
+}
+
+/// The qualified symbols heading a call in `form`, in source order, each once. Left out is
+/// what is no call however it is spelled, which the expansion would not have loaded either:
+/// quoted data, a `sig`, a module header, and a list with an arrow in it — a type, or a typed
+/// parameter list. A list some macro takes as data cannot be told from a call here.
+///
+/// The walk keeps its own stack: a legal form may nest deeper than the native one allows.
+fn qualified_call_heads(heap: &Heap, form: Value) -> Vec<Symbol> {
+    let mut heads: Vec<Symbol> = Vec::new();
+    let mut waiting = vec![form];
+    while let Some(value) = waiting.pop() {
+        let first_child = waiting.len();
+        match value.unpack() {
+            ValueRef::Pair(_) => {
+                // An improper list is no call.
+                let Some(items) = heap.list_items(value) else {
+                    continue;
+                };
+                if let Some(ValueRef::Sym(head)) = items.first().map(|item| item.unpack()) {
+                    let name = value::symbol_name_ref(head);
+                    if matches!(
+                        name,
+                        keywords::QUOTE | keywords::QUASIQUOTE | keywords::DEFMODULE | "sig"
+                    ) {
+                        continue;
+                    }
+                    let has_arrow = items.iter().skip(1).any(|item| {
+                        matches!(item.unpack(), ValueRef::Sym(symbol) if value::symbol_name_ref(symbol) == "->")
+                    });
+                    if has_arrow {
+                        continue;
+                    }
+                    // `name:module/type` is a typed parameter, not a call.
+                    if name.contains('/') && !name.contains(':') && !heads.contains(&head) {
+                        heads.push(head);
+                    }
+                }
+                waiting.extend(items);
+            }
+            ValueRef::Vector(id) => waiting.extend(heap.vector(id).to_vec()),
+            ValueRef::Map(id) => {
+                for (key, entry) in heap.map_entries(id) {
+                    waiting.push(key);
+                    waiting.push(entry);
+                }
+            }
+            ValueRef::Set(id) => waiting.extend(heap.set_elems(id)),
+            _ => {}
+        }
+        // The last pushed is taken first.
+        waiting[first_child..].reverse();
+    }
+    heads
 }
 
 /// Give the kind index an EMBEDDED std module no image has indexed, read from the source the
