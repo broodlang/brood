@@ -5,6 +5,28 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-452 — A socket the system refused to watch looked fine and nothing ever arrived on it ✅ fixed 2026-12-26
+
+**Symptom.** None seen; found by reading. At the system's limit on watched sockets (`fs.epoll.max_user_watches`
+on Linux) `tcp/listen` would give back a socket and every connection to it would hang. A connection already
+accepted would go silent, its owner waiting for data for ever.
+
+**Cause.** The reactor registers each socket with the system's poll, and dropped the result: `let _ =` for a
+listener, an `is_ok` that only skipped a flag for a connection or a UDP socket.
+
+**Why it survived.** The limit is far above what a test opens. Supervision does not cover it either: a
+supervisor acts on a death, and the owner was alive.
+
+**Fix.** `tcp/listen`, `tls/listen` and `udp/open` wait, off the worker pool, for the reactor to take the socket,
+and throw if it is refused. `tcp/connect` registers before it announces the connection, so a refusal is its
+error, and `tls/connect` is told the same way. An established connection is closed: its owner hears
+`[:tcp-closed]`, which every owner in `std/` handles, and the reason is printed on stderr once a run. The
+system's words for the limit are "No space left on device", so the message says what was reached and what to do.
+
+**Guard.** `host::net::refused_socket_tests`: a listener, a UDP socket, both connects, and an accepted
+connection. The poll's refusal is simulated, by port. With the result dropped again, the connects answer a
+socket and the accepted connection's owner reports `:hung`.
+
 ## KI-451 — A panic while a message was copied into a parked process lost that process ✅ fixed 2026-12-26
 
 **Symptom.** None seen; found by reading for KI-413. The receiver would stay registered, alive to
