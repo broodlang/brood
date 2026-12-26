@@ -871,6 +871,31 @@ pub(crate) fn resolve_prim1(heap: &Heap, h: Symbol) -> Option<PrimOp1> {
             _ => None,
         };
     }
+    // `math/abs`, by shape as `sqrt` is: `(if (< n 0) (- n) n)` over its one parameter, with
+    // `<` and `-` the canonical PRELUDE closures. The inline answers an `Int` with an `Int`
+    // and a `Float` with a `Float`, so a shim declaring `(number -> number)` could refuse
+    // neither, and is looked through (~1 800 instructions a call armed, 2026-12-26); any
+    // other declaration keeps the call.
+    if symbol_is_abs(h) {
+        let bound = heap.env_get(heap.global(), h)?;
+        let wrapper = match crate::builtins::contracts::shim_original(heap, bound) {
+            Some(original)
+                if crate::builtins::contracts::declares_arrow(
+                    heap,
+                    h,
+                    &["number", "->", "number"],
+                ) =>
+            {
+                original
+            }
+            Some(_) => return None,
+            None => bound,
+        };
+        return match wrapper.unpack() {
+            ValueRef::Fn(id) if is_canonical_abs_wrapper(heap, id) => Some(PrimOp1::Abs),
+            _ => None,
+        };
+    }
     // The canonical prelude `count`, by head and region exactly as `nth` is in
     // `resolve_prim`: a user `(def count …)` is not the PRELUDE closure, so the inline
     // drops, and the epoch guard on `Inst::Prim1` re-validates after any redefinition.
@@ -946,6 +971,50 @@ fn head_is_native(heap: &Heap, h: Symbol, name: &str) -> bool {
 /// sqrt-wrapper probe below is worth running. Keeps the probe off every other 1-ary call.
 pub(crate) fn symbol_is_sqrt(h: Symbol) -> bool {
     crate::symbol_is!(h, "sqrt") || value::symbol_name_ref(h).ends_with("/sqrt")
+}
+
+/// A head whose name is `abs` or ends in `/abs` — the only heads worth the structural probe.
+pub(crate) fn symbol_is_abs(h: Symbol) -> bool {
+    crate::symbol_is!(h, "abs") || value::symbol_name_ref(h).ends_with("/abs")
+}
+
+/// True iff closure `id` is the canonical `abs` wrapper: a single 1-parameter arm whose one
+/// body form is exactly `(if (< n 0) (- n) n)`, `<` and `-` the PRELUDE closures. Any other
+/// closure is `None` to the inline, and the call compiles as a call.
+pub(crate) fn is_canonical_abs_wrapper(heap: &Heap, id: ClosureId) -> bool {
+    let closure = heap.closure(id);
+    let Some(arm) = closure.select_arm(1) else {
+        return false;
+    };
+    if !arm.optionals.is_empty()
+        || arm.rest.is_some()
+        || arm.params.len() != 1
+        || arm.body.len() != 1
+    {
+        return false;
+    }
+    let p = arm.params[0];
+    let is_parameter = |form: Value| matches!(form.unpack(), ValueRef::Sym(s) if s == p);
+    let Some((h_if, parts)) = call_parts(heap, arm.body[0]) else {
+        return false;
+    };
+    if !crate::symbol_is!(h_if, "if")
+        || parts.len() != 3
+        || !is_zero_guard(heap, parts[0], p, "<")
+        || !is_parameter(parts[2])
+    {
+        return false;
+    }
+    let Some((h_minus, negated)) = call_parts(heap, parts[1]) else {
+        return false;
+    };
+    crate::symbol_is!(h_minus, "-")
+        && negated.len() == 1
+        && is_parameter(negated[0])
+        && matches!(
+            heap.env_get(heap.global(), h_minus).map(|v| v.unpack()),
+            Some(ValueRef::Fn(id)) if id.region() == crate::core::value::PRELUDE
+        )
 }
 
 /// Destructure a call form `(head a b …)` into `(head-symbol, [a b …])`, or `None` if it is not

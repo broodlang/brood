@@ -1247,7 +1247,7 @@ pub(crate) fn node_touches_heap(node: &Node) -> bool {
         } => true,
         Node::Prim3 { .. } => true,
         // `first`/`rest` (car/cdr) dereference a pair handle — heap reads.
-        // `nil?`/`pair?` are tag-only checks; `sqrt` is pure float math.
+        // `nil?`/`pair?` are tag-only checks; `sqrt` and `abs` are pure number math.
         Node::Prim1 {
             op: PrimOp1::First | PrimOp1::Rest,
             ..
@@ -1258,6 +1258,7 @@ pub(crate) fn node_touches_heap(node: &Node) -> bool {
                 | PrimOp1::IsPair
                 | PrimOp1::IsEmpty
                 | PrimOp1::Sqrt
+                | PrimOp1::Abs
                 | PrimOp1::TypeOf
                 | PrimOp1::TypeIs(_),
             ..

@@ -613,15 +613,21 @@ NON-LINEAR patterns (the same name twice) work.
   (if (empty? pats)
     success
     (let (p (first pats)
-          el (reflect/gensym "el")
           inner (%match-compile-velems (rest pats)
                   target
                   (inc i)
                   (append bound (%pattern-vars p))
                   success
-                  fail)
-          this (%match-compile p el bound inner fail))
-      `(let (~el (%vector-ref ~target ~i)) ~this))))
+                  fail))
+      ; A plain name takes the element itself and `_` reads nothing: a second name for each
+      ; was a quarter of what unpacking a vector of three cost (2026-12-26).
+      (cond
+        (%match-wildcard? p) inner
+        (and (%match-bind-sym? p) (not (%match-member? p bound)))
+          `(let (~p (%vector-ref ~target ~i)) ~inner)
+        else
+          (let (el (reflect/gensym "el"))
+            `(let (~el (%vector-ref ~target ~i)) ~(%match-compile p el bound inner fail)))))))
 
 ;; associative (map) pattern: {:keys [a b] :or {a default}} — a map literal in
 ;; pattern position destructures a map. Each symbol in :keys binds to the value at

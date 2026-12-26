@@ -145,6 +145,11 @@ pub enum PrimOp1 {
     // wrapper. This is nbody's 2M-calls-per-run `(sqrt dsq)` without the per-call
     // wrapper activation (whose error branch keeps its own arm off the JIT).
     Sqrt,
+    /// `math/abs` (recognised by shape in `resolve_prim1`, like `Sqrt`): the wrapper's
+    /// `(if (< n 0) (- n) n)` over an `Int` or a `Float`, the answer of the operand's own
+    /// kind. `i64::MIN` (whose negation is a BigInt) and every other shape dispatch the
+    /// real wrapper.
+    Abs,
     // `type-of`: total over every operand (tag → cached keyword id, no error, no
     // allocation), so the inline covers ALL shapes — a tag read in the VM, a
     // tag-indexed table load in the JIT. This is what every type predicate

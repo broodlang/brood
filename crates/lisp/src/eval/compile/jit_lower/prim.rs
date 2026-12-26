@@ -8,8 +8,8 @@
 use super::Op;
 use super::OrBail;
 use super::emit::{
-    DeoptReason, Frame, Funcs, NumberKind, as_f64_guarded, as_f64_pair, as_int, call_handle,
-    cmp_dispatch, deopt_code, dispatch_instead_of_guess, emit_arith, emit_dispatched,
+    DeoptReason, Frame, Funcs, NumberKind, absolute, as_f64_guarded, as_f64_pair, as_int,
+    call_handle, cmp_dispatch, deopt_code, dispatch_instead_of_guess, emit_arith, emit_dispatched,
     emit_float_arith, eq_dispatch, handle_from_out_slot, inline_vec_ref, load_slot_int, min_max,
     min_max_applies, number_kind, op_is_float, op_maybe_float, read_out_slot, read_words,
     slot_untyped, storage_element, table_prim, vector_ref, vector_storage,
@@ -367,6 +367,7 @@ pub(super) fn emit_prim1(
                 }
             }
         }
+        PrimOp1::Abs => stack.push(absolute(b, operand, frame)),
         PrimOp1::TypeIs(kw) => {
             let kw = *kw;
             // `(vector? x)` and kin: `(%eq (type-of x) :kw)` as one compare. Total over
