@@ -14,15 +14,18 @@ on the native and the bytecode engine.
 **Cause.** The end of an isolated run kills what the run spawned and waits for it, up to 5 s, asleep on its
 worker. A kill wakes a parked process, and a wake from a worker queues the process on that worker: the one
 asleep. With no idle worker to steal it the wait ran out, and the globals were rolled back under processes
-still alive. The wait for a module another process is loading slept the same way.
+still alive. The wait for a module another process is loading slept the same way, and `node/connect` held its worker for the whole
+handshake, 10 s for a listener that says nothing, with whatever was queued behind it.
 
 **Why it survived.** As KI-448: one idle worker hides it.
 
-**Fix.** Both waits leave the pool while they sleep (`PeerWait`), as a blocked `receive` does.
+**Fix.** Both waits leave the pool while they sleep (`PeerWait`), and so does the dial, as a blocked
+`receive` does.
 
 **Guard.** "kills what an isolated run left behind, though it queues the dying itself" in
 `tests/dirty_worker_test.blsp`, red before on all three engines on two CPUs. On twelve only the native
-engine shows it. The module-load wait has no test of its own.
+engine shows it. The dial has
+`crates/cli/tests/dial_leaves_the_pool.rs`. The module-load wait has no test of its own.
 
 ## KI-448 — A process woken or spawned from under a native frame never ran while every other worker was busy ✅ fixed 2026-12-26
 

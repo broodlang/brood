@@ -124,6 +124,9 @@ pub(super) fn dial_and_greet(addr: &str) -> io::Result<(Stream, handshake::Authe
 /// already-published identity (the prelude `connect` requires a prior
 /// `node-start`). Returns the peer's authoritative node name on success.
 pub(crate) fn node_connect(peer: Symbol, addr: &str) -> io::Result<Symbol> {
+    // Up to the handshake's deadline on this worker: out of the pool meanwhile, so what is
+    // queued behind the dial runs elsewhere (KI-449).
+    let _out_of_pool = crate::process::dirty_block();
     let _dial = ProgramDial::begin();
     let _claim = DialClaim::wait_for(peer);
     connect_to(peer, addr)
