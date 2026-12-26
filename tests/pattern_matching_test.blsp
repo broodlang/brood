@@ -618,5 +618,57 @@
     (assert= 2 (match [1 2 3] ([_ x _] x)))
     (assert= :other (match [1 2] ([_ x _] x) (_ :other)))))
 
+;; ---- a name a failed clause bound is not the next clause's (KI-452) ----
+(def pm-outer :global)
+(defn pm-sized (value n)
+  (match value
+    ((bytes n (rest-of 9)) [n rest-of])
+    ((bytes _ (body n) & more) [n body more])
+    (_ :none)))
+(defn pm-heads
+  ((count :never) count)
+  ((items _) (count items)))
+(defn pm-loop (n)
+  (match n (0 :done) (m :when (and (int? m) (< m 0)) m) (_ (let (m (- n 1)) (pm-loop m)))))
+;; (one name inside and out is the point here)
+(check-allow :shadowed-local
+  (describe "a name bound by a clause that then fails"
+    (test "is not seen by the next clause: a later element fails"
+      (let (x :outer)
+        (assert= [:outer 2] (match [1 2] ([x :three] x) ([_ y] [x y])))
+        (assert= [:outer 2] (match (list 1 2) ((x :three) x) ((_ y) [x y])))
+        (assert= :outer (match {:a 1 :b 2} ({:a x :b 3} x) (_ x)))))
+    (test "is not seen by the next clause: the guard fails"
+      (let (x :outer)
+        (assert= :outer (match 5 (x :when (> x 9) x) (_ x)))
+        (assert= [:outer 5] (match 5 (x :when (> x 9) x) (y :when (= x :outer) [x y])))))
+    (test "a global, a quoted name and names inside a vector, a map and a set"
+      (assert= :global (match [1 2] ([pm-outer 3] pm-outer) (_ pm-outer)))
+      (assert= 'pm-outer (match [1 2] ([pm-outer 3] pm-outer) (_ 'pm-outer)))
+      (let (x :outer)
+        (assert= [[:outer]] (match [1 2] ([x 3] x) (_ [[x]])))
+        (assert= {:k :outer} (match [1 2] ([x 3] x) (_ {:k x})))
+        (assert= #{:outer} (match [1 2] ([x 3] x) (_ #{x})))))
+    (test "a pin, an optional's default and a byte count read the name outside"
+      (let (x 2 y :default)
+        (assert= :pinned (match [1 2] ([x 3] x) ([_ ^x] :pinned) (_ :none)))
+        (assert= [1 :default] (match (list 1) ((y 3) y) ((a &optional (b y)) [a b])))
+        (assert= [2 #b"\x02\x03" #b"\x04"] (pm-sized #b"\x01\x02\x03\x04" 2))))
+    (test "a clause that binds the name itself has its own"
+      (assert= [:second 1] (match [1 2] ([x 3] [:first x]) ([x _] [:second x]))))
+    (test "through a third clause, and past an alternative"
+      (let (x :outer)
+        (assert= :outer (match [1 2] ([x 3] x) ([_ 4] :four) (_ x)))
+        (assert= :outer (match [1 2] ((or [x 3] [4 x]) x) (_ x)))))
+    (test "a function called by a name an earlier clause binds"
+      (assert= 3 (pm-heads [1 2 3] 0)))
+    (test "a tail call past such a clause takes no stack"
+      (assert= :done (pm-loop 200000)))
+    (test "receive"
+      (let (x :outer me (self))
+        (send me [1 2])
+        (assert= [:outer 2]
+          (receive ([x :three] x) ([_ y] :when (= x :outer) [x y]) (after 100 :nothing)))))))
+
 ;; No (run-tests) call: register-only. The project test runner (`brood test`,
 ;; ADR-020) discovers this file and runs the whole suite once.

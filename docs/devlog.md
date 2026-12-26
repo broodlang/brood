@@ -5534,3 +5534,11 @@ calls of that kind before closing it.
 **2026-12-26 — a parked process is not lost to its sender's panic (KI-451).** Found by asking, for KI-413, every
 way a process can leave its waiter slot without reaching a queue. There was one, and it took a borrow
 instead of a take to close: what is never moved out cannot be dropped on the way.
+
+**2026-12-26 — small calls cost less: `math/abs` in place, a vector pattern's names without a second one.** A
+checked `math/abs` took ~2 200 instructions, ~1 800 of them its contract; it is now a `Prim1` like `sqrt`, looked
+through its shim because an int answers an int and a float a float. Unpacking `[x y z]` bound every element twice.
+Reading the elements was the suspect and was innocent: `%vector-ref` was already inlined. Count the parts first.
+
+**2026-12-26 — a failed clause's names stay its own (KI-452).** Found by a test written for the change above, which
+failed with and without it. Code spliced into another scope must be asked what it reads there.

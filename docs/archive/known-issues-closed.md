@@ -5,6 +5,20 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-452 — a `match` clause saw the names of the clause before it that had failed
+
+**Fixed 2026-12-26.** `(let (x :outer) (match [1 2] ([x :three] x) ([_ y] [x y])))` answered `[1 2]`, not
+`[:outer 2]`: a quiet wrong value. The pattern compiler splices the code of the following clauses at each point
+where a clause can fail (`%match-build-clause`), and that point may lie inside the `let`s that bound the clause's
+names. A guard is always such a point, so `(x :when …)` leaked too, in `match`, `receive` and pattern functions.
+
+The chain now carries the names the following clauses read from outside themselves (`%match-clause-names`: bodies and
+guards less what the clause binds, and a pattern's pins, defaults and byte counts), and a clause that can fail under
+a binding of one of them is never spliced into: a `match` binds the rest as a function, a `receive` takes its `or`
+form, as both already did for a rest too big to splice. A name a body binds for itself is counted too, which costs a
+splice and never an answer. None of the 651 `match` and `receive` forms of std, b3d and the games then at hand took
+the function for it.
+
 ## KI-451 — A panic while a message was copied into a parked process lost that process ✅ fixed 2026-12-26
 
 **Symptom.** None seen; found by reading for KI-413. The receiver would stay registered, alive to

@@ -1215,6 +1215,97 @@ and carries the name as `:name`."
 
 (defn- %match-small? (form) (>= (%match-size-budget form 64) 0))
 
+;; ---- names a failed clause bound (KI-452) -----------------------------------------------------
+;; A clause's fail-continuation is spliced where the clause fails, which may be INSIDE the `let`s
+;; that bound its names: `(match [1 2] ([x :three] x) ([_ y] [x y]))` read the first clause's `x` in
+;; the second, where the `x` meant is the one around the match. So the chain carries the names the
+;; following clauses take from outside themselves (`outer`, a map of symbol → true), and a clause
+;; that can fail under a binding of one of them is not spliced into (`%match-build-clause`).
+
+;; `names` with every symbol of the code `form` that is not in `bound`. Quoted data names nothing. A
+;; name the code binds itself is counted too: that costs a splice, never a wrong answer.
+;; check-allow: deliberately non-tail — expansion-time recursion over source syntax — depth is source nesting, not runtime data.
+(defn- %match-code-names (form bound names)
+  (cond
+    (symbol? form) (if (%match-member? form bound) names (assoc names form true))
+    (pair? form)
+      (if (= (first form) 'quote)
+        names
+        (%match-code-names (rest form) bound (%match-code-names (first form) bound names)))
+    (vector? form) (%match-code-names (%match-vec->list form) bound names)
+    (map? form) (%match-code-names (vals form) bound (%match-code-names (keys form) bound names))
+    (set? form) (%match-code-names (into () form) bound names)
+    else names))
+
+;; `names` with those the pattern `pat` reads from outside itself: its pins, the defaults of its
+;; optional slots and `:or`, its byte counts. `bound` is what is bound to its left.
+;; check-allow: deliberately non-tail — expansion-time recursion over pattern syntax — depth is source nesting, not runtime data.
+(defn- %match-pattern-names (pat bound names)
+  (cond
+    (%match-pin? pat) (%match-code-names (second pat) bound names)
+    (%match-quoted? pat) names
+    (%match-or-pattern? pat)
+      (fold (rest pat) names (fn (names each) (%match-pattern-names each bound names)))
+    (%match-bytes-pattern? pat) (%match-parts-names (rest pat) bound names :bytes)
+    (pair? pat) (%match-parts-names pat bound names :patterns)
+    (vector? pat) (%match-parts-names (%match-vec->list pat) bound names :patterns)
+    (map? pat)
+      (%match-code-names (vals (or (get pat :or) {}))
+        bound
+        (%match-parts-names (map (%match-map-entries pat) second) bound names :patterns))
+    else names))
+
+;; The parts of a pattern from left to right, each read with what the ones before it bound. `kind`
+;; is what a two-element list among them is: a pattern, a `(name size)` of bytes, or an optional
+;; slot's `(pattern default)`.
+;; check-allow: deliberately non-tail — expansion-time recursion over pattern syntax — depth is source nesting, not runtime data.
+(defn- %match-parts-names (parts bound names kind)
+  (cond
+    (not (pair? parts)) names
+    (= (first parts) '&) (%match-parts-names (rest parts) bound names :patterns)
+    (= (first parts) '&optional) (%match-parts-names (rest parts) bound names :optional)
+    else
+      (let (part (first parts)
+            slot (cond
+                   (= kind :optional) (%match-optional-slot part)
+                   (and (= kind :bytes) (pair? part)) [(first part) (second part)]
+                   else [part nil])
+            pattern (nth slot 0))
+        (%match-parts-names (rest parts)
+          (append bound (%pattern-vars pattern))
+          (%match-code-names (nth slot 1) bound (%match-pattern-names pattern bound names))
+          kind))))
+
+;; `names` with those a whole clause reads from outside itself.
+(defn- %match-clause-names (clause names)
+  (let (parsed (%match-parse-clause clause)
+        pat (nth parsed 0)
+        bound (%pattern-vars pat))
+    (%match-code-names (list (nth parsed 1) (nth parsed 2))
+      bound
+      (%match-pattern-names pat nil names))))
+
+;; Is there a `(k)` in the compiled clause `form` inside a `let` that binds one of `taken`?
+;; check-allow: deliberately non-tail — expansion-time recursion over pattern syntax — depth is source nesting, not runtime data.
+(defn- %match-fails-under? (form k taken under)
+  (cond
+    (not (pair? form)) false
+    (and (= (first form) k) (nil? (rest form))) under
+    (and (= (first form) 'let) (pair? (rest form)))
+      (or (%match-fails-under? (second form) k taken under)
+        (%match-fails-under? (rest (rest form))
+          k
+          taken
+          (or under (%match-binds-any? (second form) taken))))
+    else
+      (or (%match-fails-under? (first form) k taken under)
+        (%match-fails-under? (rest form) k taken under))))
+(defn- %match-binds-any? (bindings taken)
+  (cond
+    (not (pair? bindings)) false
+    (%match-member? (first bindings) taken) true
+    else (%match-binds-any? (rest (rest bindings)) taken)))
+
 ;; Compile one clause with `rest-code` (the code for every following clause) as
 ;; its fail-continuation — WITHOUT exponential growth. The pattern compilers
 ;; splice `fail` at every failure point, so handing them `rest-code` verbatim
@@ -1226,6 +1317,10 @@ and carries the name as `:name`."
 ;; 2–4-arm receive/fn dispatch stays thunk-free, zero runtime cost); 2+ uses of
 ;; a big one → bind it once as `(let (k (fn () rest-code)) …)`. The `(k)` call
 ;; is in tail position wherever fail was, so match stays TCO-safe.
+;;
+;; Splicing puts rest-code under the names this clause has bound by then. Where the following
+;; clauses read one of those names from outside (`outer`), it is never spliced: they would read
+;; this clause's (KI-452).
 ;;
 ;; `nil-fail?` is the `receive` matcher's escape from the thunk. A receive
 ;; clause's "body" is its result vector `[idx var…]` (`%receive-result-clause`) — always
@@ -1241,13 +1336,18 @@ and carries the name as `:name`."
 ;; for a handle (`jit_spill_reserve`), so the native tier would deopt on it every message.
 ;; A thunk arm could never lower anyway (`MakeClosure` is outside the JIT subset), so the
 ;; `or` only gains there.
-(defn- %match-build-clause (clause target rest-code nil-fail?)
+(defn- %match-build-clause (clause target rest-code nil-fail? outer)
   (let (k (reflect/gensym "mfail")
         compiled (%match-compile-clause clause target (list k))
-        uses (%match-count-sym compiled k))
+        uses (%match-count-sym compiled k)
+        taken (if (or (= uses 0) (empty? outer))
+                nil
+                (%filter (%pattern-vars (first clause)) (fn (name) (contains? outer name))))
+        captures (and (not (empty? taken)) (%match-fails-under? compiled k taken false)))
     (cond
       (= uses 0) compiled
-      (or (= uses 1) (%match-small? rest-code)) (%match-splice-fail compiled k rest-code)
+      (and (not captures) (or (= uses 1) (%match-small? rest-code)))
+        (%match-splice-fail compiled k rest-code)
       nil-fail?
         (let (g (reflect/gensym "rcv"))
           `(let (~g ~(%match-compile-clause clause target nil)) (if ~g ~g ~rest-code)))
@@ -1258,7 +1358,7 @@ and carries the name as `:name`."
 ;; tail position of the generated if/let, so a `match` in tail position is TCO-safe.
 ;; `nil-fail?` — see `%match-build-clause`; `match` passes false, `receive` true.
 (defn- %match-build-chain (clauses target fail nil-fail?)
-  (%match-build-chain-at clauses target fail nil-fail? (%match-mentions-str? clauses)))
+  (nth (%match-build-chain-at clauses target fail nil-fail? (%match-mentions-str? clauses) true) 0))
 
 ;; Does any clause's pattern hold a `(str …)` pattern? The dead-clause check compares clause
 ;; pairs, which only a string pattern can make fail — a match without one skips it.
@@ -1280,15 +1380,19 @@ and carries the name as `:name`."
     else false))
 
 ;; check-allow: deliberately non-tail — expansion-time recursion over pattern syntax — depth is source nesting, not runtime data.
-(defn- %match-build-chain-at (clauses target fail nil-fail? strings?)
+;; `[code outer]`: the clauses' code, and the names they read from outside themselves (nobody
+;; asks the `first?` clause's).
+(defn- %match-build-chain-at (clauses target fail nil-fail? strings? first?)
   (if (empty? clauses)
-    fail
+    [fail {}]
     (let (clause (first clauses)
           following (rest clauses)
-          rest-code (%match-build-chain-at following target fail nil-fail? strings?))
+          built (%match-build-chain-at following target fail nil-fail? strings? false)
+          outer (nth built 1))
       (%match-check-reachable clause following)
       (when strings? (%match-check-str-reachable clause following))
-      (%match-build-clause clause target rest-code nil-fail?))))
+      [(%match-build-clause clause target (nth built 0) nil-fail? outer)
+        (if first? outer (%match-clause-names clause outer))])))
 
 (defn- %match-build (clauses target context)
   (%match-build-chain clauses
