@@ -284,6 +284,20 @@ next to `chunk-every`, `enumerate` (Python), `scan` (Haskell), `&optional`
 80}} opts) …))`. Brood has no `&key` and won't (ADR-163) — the map plus `:keys`
 destructuring is the convention, and it composes with `merge` for defaults.
 
+**A library qualifies the keys it keeps in a caller's map.** A library that is handed a map
+it does not own (a game's model, an app's state) and keeps something of its own in it names
+that key after its module, `:desk/gains`, not `:gains`. A caller who picks the same plain key
+writes over it, and neither the runtime nor `nest check` says so. A qualified keyword is an
+ordinary keyword, distinct from the plain one; write it in full, since `::gains` is not
+expanded. Leave plain the keys the caller is meant to set or read, and name those in the
+docstring.
+
+```lisp
+(defn counted (model)
+  "`model` with one more press counted. Keeps `:desk/presses` in it; reads the caller's `:clock`."
+  (assoc model :desk/presses (conj (or (get model :desk/presses) []) (get model :clock))))
+```
+
 **Failure: `throw` for bugs, a returned `failure` for expected outcomes** (ADR-310).
 Throw when the caller almost certainly cannot continue (type error, wrong arity,
 protocol violation); return `(failure "fn-name: what went wrong: " value)` when failing
