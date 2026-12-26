@@ -531,7 +531,12 @@ pub(super) fn run_program_file(args: &[Value], _: EnvId, heap: &mut Heap) -> Lis
     // large top-level binding would otherwise render it to a string and drop it.
     let exit = crate::process::spawn_root_program(heap, &src, Some(path.clone()), None, false)
         .map_err(|e| e.or_file(path.clone()))?;
-    match exit.wait() {
+    let outcome = {
+        // The program may be queued on this very worker (KI-450).
+        let _out_of_pool = crate::process::dirty_block();
+        exit.wait()
+    };
+    match outcome {
         Ok(()) => Ok(Value::nil()),
         // The program raised. The error is already file/pos-tagged by the program
         // driver, so render the full report (caret, hint, call trace) and exit 1

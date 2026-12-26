@@ -5,6 +5,26 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-450 — What was queued behind an `os/run-process` waited for the program to end ✅ fixed 2026-12-26
+
+**Symptom.** A process woken by one that then called `(os/run-process "sleep" ["8"])` had not run 5 s later,
+with six busy loops on three workers: 5 runs in 5.
+
+**Cause.** As KI-449: the call waits for the child on its worker, still counted as live, and a wake from a
+worker queues the process there. `os/cmd` left the pool for its wait; `os/run-process` never did. Nor did the
+package manager's `git` and `tar`, which `nest new` calls on a worker rather than through `proc/offload`, or
+`%run-program-file`, which waits for a program that may be queued on the same worker.
+
+**Why it survived.** One idle worker hides it, and KI-449 was closed on the two waits its sweep had hit,
+without reading the other calls that wait.
+
+**Fix.** All four hold a `dirty_block` while they wait. Read and left alone: `tcp/connect` and the TLS dials
+have a thread of their own, `os/write` queues and never waits. A `gui/capture` waits in the pool for the
+painter's answer.
+
+**Guard.** `crates/cli/tests/waiting_leaves_the_pool.rs`, a case for each of the four. Without the fix each
+prints `STUCK`.
+
 ## KI-449 — `%isolate` left what it killed alive when every other worker was held ✅ fixed 2026-12-26
 
 **Symptom.** With every worker held by a native frame, `tests/groups_test.blsp` took 45 s and failed, and

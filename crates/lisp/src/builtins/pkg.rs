@@ -97,6 +97,9 @@ pub(super) fn run_git(args: &[&str], cwd: Option<&str>) -> Result<std::process::
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
+    // A no-op on the offload pool; called on a worker, what is queued behind it runs
+    // elsewhere meanwhile (KI-450).
+    let _out_of_pool = crate::process::dirty_block();
     cmd.output().map_err(|e| {
         LispError::runtime(format!("git {}: {}", args.join(" "), e))
             .with_code(error_codes::SUBPROCESS_FAILED)
@@ -333,6 +336,7 @@ pub(super) fn untar_gz(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
 }
 
 fn run_tar(arguments: &[&str]) -> Result<std::process::Output, LispError> {
+    let _out_of_pool = crate::process::dirty_block(); // as in `run_git`
     std::process::Command::new("tar")
         .args(arguments)
         .output()

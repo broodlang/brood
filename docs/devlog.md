@@ -5525,3 +5525,8 @@ there was none.
 untried, which the next activation undoes, and a loop with an empty mailbox has none. It now sends one.
 `observability_test` spent two minutes on the tree-walker profiling work it asserts nothing about there, one
 test at 106 s of its 120 s limit; it skips it, and takes 8 s.
+
+**2026-12-26 — a call that waits for a program leaves the pool (KI-450).** KI-449 fixed the two waits a sweep
+had run into. Reading every kernel call that can block found four more: `os/run-process`, the package
+manager's `git` and `tar`, and `%run-program-file`. When a bug is a missing line at a call, look at the other
+calls of that kind before closing it.

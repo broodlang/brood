@@ -1237,7 +1237,10 @@ pub(super) fn run_process(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
     let blocking = crate::process::responsive::enter_blocking(heap, "run-process", || {
         crate::process::responsive::command_detail(&prog, &argv)
     })?;
-    let status =
+    let status = {
+        // The child holds this worker until it ends: out of the pool meanwhile, so what is
+        // queued behind it runs elsewhere (KI-450).
+        let _out_of_pool = crate::process::dirty_block();
         crate::host::subprocess::program::command(&prog, None, &[]).and_then(|mut command| {
             let status = command
                 .args(&argv)
@@ -1257,7 +1260,8 @@ pub(super) fn run_process(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
                     .status();
             }
             status
-        });
+        })
+    };
     if let Some(call) = blocking {
         call.report(heap);
     }
