@@ -5534,3 +5534,10 @@ calls of that kind before closing it.
 **2026-12-26 — a parked process is not lost to its sender's panic (KI-451).** Found by asking, for KI-413, every
 way a process can leave its waiter slot without reaching a queue. There was one, and it took a borrow
 instead of a take to close: what is never moved out cannot be dropped on the way.
+
+**2026-12-26 — a socket the system refuses is an error (KI-452).** The reactor dropped the result of every
+registration, so at the system's limit `tcp/listen` gave back a socket no connection to was ever answered,
+and a connection could go silent under a process that looked healthy: a supervisor acts on a death, and
+nothing had died. Asking for a socket now throws. A connection already held is closed, and its owner hears
+`[:tcp-closed]` rather than an error, because most owners in `std/` match only that. The system's own words
+for the limit are "No space left on device", so the message says what was reached and what to do instead.
