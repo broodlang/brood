@@ -4,6 +4,19 @@
 
 use super::*;
 
+/// Where a pixel-size run `width` wide starts, its left, centre or right edge at `x` per
+/// `align` and its top at `y`: on a whole pixel. The atlas is sampled `Nearest` and packed
+/// with no gap, so a glyph at half a pixel loses its last column of ink and shows one of
+/// its neighbour's.
+fn px_run_origin(align: u8, x: f32, y: f32, width: f32) -> (f32, f32) {
+    let left = match align {
+        1 => x - width / 2.0,
+        2 => x - width,
+        _ => x,
+    };
+    (left.round(), y.round())
+}
+
 impl GpuWindow {
     /// Draw text run `s` in `face` with its anchor at `(anchor_x, anchor_y)` — a cell
     /// run's grid origin and row top, a pixel run's `x` and top — replaying the quads
@@ -91,11 +104,7 @@ impl GpuWindow {
         let run = renderer.px_run(s, face.family, face.bold, face.italic, px, &|key| {
             known.contains_key(key)
         });
-        let left = match align {
-            1 => x - run.width / 2.0,
-            2 => x - run.width,
-            _ => x,
-        };
+        let (left, y) = px_run_origin(align, x, y, run.width);
         if let Some(bg) = bg {
             fb.fill(left, y, run.width, (px * 1.25).ceil(), bg);
         }
@@ -298,5 +307,24 @@ impl GpuWindow {
             }
         }
         quads
+    }
+}
+
+#[cfg(test)]
+mod px_run_origin_tests {
+    use super::px_run_origin;
+
+    #[test]
+    fn a_run_starts_on_a_whole_pixel_however_it_is_aligned() {
+        assert_eq!(px_run_origin(0, 10.5, 4.25, 7.3), (11.0, 4.0));
+        assert_eq!(px_run_origin(1, 100.0, 4.5, 33.0), (84.0, 5.0));
+        assert_eq!(px_run_origin(2, 100.0, 4.0, 33.4), (67.0, 4.0));
+        for align in 0..3 {
+            for step in 0..40 {
+                let (left, top) =
+                    px_run_origin(align, 200.0 + step as f32 * 0.13, step as f32 * 0.27, 33.7);
+                assert_eq!((left.fract(), top.fract()), (0.0, 0.0));
+            }
+        }
     }
 }
