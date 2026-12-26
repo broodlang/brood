@@ -52,4 +52,4 @@
 
   (test "what is no number is refused as it was"
     (settle-on ja-abs 1 [-1.5])
-    (assert= :refused (try (ja-abs "three") (catch _ :refused)))))
+    (assert= :refused (try (apply ja-abs (list (reflect/eval "three"))) (catch _ :refused)))))
