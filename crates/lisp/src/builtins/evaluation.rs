@@ -971,6 +971,30 @@ pub(super) fn apply_builtin(args: &[Value], env: EnvId, heap: &mut Heap) -> Lisp
     })
 }
 
+/// Waiting on other processes from inside a builtin, which cannot park: a few yields, cheap
+/// when they are nearly there, then short sleeps. From the first sleep the worker is out of
+/// the pool (`dirty_block`), so what is queued on it — the very processes waited for, which a
+/// kill sent from here queues on this worker — runs elsewhere. It used to sleep in the pool,
+/// and with every other worker held the wait ran to its bound with nothing done (KI-449).
+#[derive(Default)]
+struct PeerWait {
+    yields: u32,
+    out_of_pool: Option<crate::process::DirtyBlockGuard>,
+}
+
+impl PeerWait {
+    fn pause(&mut self) {
+        if self.yields < 64 {
+            self.yields += 1;
+            crate::process::yield_now();
+            return;
+        }
+        self.out_of_pool
+            .get_or_insert_with(crate::process::dirty_block);
+        std::thread::sleep(std::time::Duration::from_micros(500));
+    }
+}
+
 /// Hold the wholesale globals swap until no OTHER process has a module load in flight.
 ///
 /// A load is `require-one`'s claim → define every binding → `provide` (+ release), and only
@@ -987,8 +1011,7 @@ pub(super) fn apply_builtin(args: &[Value], env: EnvId, heap: &mut Heap) -> Lisp
 /// table and is consistent; one that finishes before it is wiped whole — bindings and record
 /// together. Our own claims cannot be present: this process's loads are synchronous and the
 /// thunk has returned. Bounded, like the reap above, so a loader that has wedged cannot hang
-/// the run; the same yield-then-micro-sleep shape, for the same reason (a thread sleep on a
-/// green worker is acceptable here, the loader retires on another worker).
+/// the run; the same wait, [`PeerWait`].
 ///
 /// What this does NOT cover, and what does: a module that a bystander legitimately
 /// depends on being loaded INSIDE the window — by the isolated unit itself, say — is wiped
@@ -1019,7 +1042,7 @@ fn wait_for_inflight_loads(heap: &Heap) {
         return; // the common case: one global read
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut spins = 0u32;
+    let mut wait = PeerWait::default();
     while inflight(heap) {
         if std::time::Instant::now() >= deadline {
             if crate::diagnostics::debug_flags::scope_debug() {
@@ -1039,12 +1062,7 @@ fn wait_for_inflight_loads(heap: &Heap) {
             }
             break;
         }
-        if spins < 64 {
-            spins += 1;
-            crate::process::yield_now();
-        } else {
-            std::thread::sleep(std::time::Duration::from_micros(500));
-        }
+        wait.pause();
     }
 }
 
@@ -1194,12 +1212,11 @@ fn isolate_impl(args: &[Value], env: EnvId, heap: &mut Heap, replay_loads: bool)
         // server was still name-registered when the next test's `serve-spawns` checked —
         // it saw "already serving", declined to restart, and every spawn request went to
         // the corpse. So: yield briefly (cheap when the deaths are already processed),
-        // then back off to real micro-sleeps under a wall-clock bound. A short sleep on a
-        // green worker is acceptable — the victims retire on OTHER workers; the one victim
-        // a sleep cannot help (pinned to THIS worker) was equally beyond the spin loop,
-        // and the bound keeps a wedged orphan from hanging the run either way.
+        // then back off to real micro-sleeps under a wall-clock bound, off the pool so the
+        // victims queued on this worker retire on others (`PeerWait`). The bound keeps a
+        // wedged orphan from hanging the run.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut spins = 0u32;
+        let mut wait = PeerWait::default();
         loop {
             if !crate::process::list_local_pids()
                 .into_iter()
@@ -1210,12 +1227,7 @@ fn isolate_impl(args: &[Value], env: EnvId, heap: &mut Heap, replay_loads: bool)
             if std::time::Instant::now() >= deadline {
                 break; // give up on a wedged orphan; the bound is the point
             }
-            if spins < 64 {
-                spins += 1;
-                crate::process::yield_now();
-            } else {
-                std::thread::sleep(std::time::Duration::from_micros(500));
-            }
+            wait.pause();
         }
     }
     // DIAGNOSTIC (BROOD_SCOPE_DBG): what is still alive as we roll the globals back. Anything

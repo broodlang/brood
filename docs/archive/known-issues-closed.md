@@ -5,6 +5,25 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-449 — `%isolate` left what it killed alive when every other worker was held ✅ fixed 2026-12-26
+
+**Symptom.** With every worker held by a native frame, `tests/groups_test.blsp` took 45 s and failed, and
+`tests/registry_isolate_race_test.blsp` found a process alive that its isolated run had killed. Every time,
+on the native and the bytecode engine.
+
+**Cause.** The end of an isolated run kills what the run spawned and waits for it, up to 5 s, asleep on its
+worker. A kill wakes a parked process, and a wake from a worker queues the process on that worker: the one
+asleep. With no idle worker to steal it the wait ran out, and the globals were rolled back under processes
+still alive. The wait for a module another process is loading slept the same way.
+
+**Why it survived.** As KI-448: one idle worker hides it.
+
+**Fix.** Both waits leave the pool while they sleep (`PeerWait`), as a blocked `receive` does.
+
+**Guard.** "kills what an isolated run left behind, though it queues the dying itself" in
+`tests/dirty_worker_test.blsp`, red before on all three engines on two CPUs. On twelve only the native
+engine shows it. The module-load wait has no test of its own.
+
 ## KI-448 — A process woken or spawned from under a native frame never ran while every other worker was busy ✅ fixed 2026-12-26
 
 **Symptom.** `tests/jit_peer_stale_deopt_test.blsp` with six busy loops beside it on three workers hung 10

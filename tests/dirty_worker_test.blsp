@@ -5,7 +5,7 @@
 
 (defmodule dirty-worker-test (:use test))
 
-(defn- dw-spin (n) (dw-spin (+ n 1)))
+(defn dw-spin (n) (dw-spin (+ n 1)))
 
 (defn- dw-busy (n acc) (if (= n 0) acc (dw-busy (- n 1) (+ acc 1))))
 
@@ -77,4 +77,19 @@ worker is already held when the ask wakes `peer`."
       (let (answered (seq/mapv (range holders)
                        (fn (_index) (receive ([:held n] n) (after 60000 :timeout)))))
         (doseq (pid (into others [peer])) (exit pid :kill))
-        (assert= (seq/mapv (range holders) (fn (_index) 50)) answered)))))
+        (assert= (seq/mapv (range holders) (fn (_index) 50)) answered))))
+  :isolated (test "kills what an isolated run left behind, though it queues the dying itself"
+    ;; twice as many held loops as workers, so nothing else can take a process off this one's queue
+    (let (held (seq/mapv (range (* 2 (dw-workers)))
+                 (fn (_index) (spawn (reflect/eval-string "(dirty-worker-test/dw-spin 0)"))))
+          left (table/new))
+      (is (> (count held) 0))
+      ;; long enough for the loops to take every worker; a wait, for a run would hold this one
+      (receive (:never nil) (after 200 nil))
+      (%isolate (fn ()
+                  (let (me (self))
+                    (table/put left :pid (spawn (do (send me :up) (receive (:never nil)))))
+                    (receive (:up nil)))))
+      (let (alive (proc/alive? (table/get left :pid)))
+        (doseq (pid held) (exit pid :kill))
+        (is (not alive))))))

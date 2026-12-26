@@ -5514,3 +5514,8 @@ said: that a second worker is idle, that a helper has parked, that `BROOD_TIER=1
 queue away once, and what the held process woke or spawned later went back on it and waited for an idle
 thief. Found by running every test file beside busy loops. `push_runnable` now sends it to a live worker.
 Message passing costs under 1% more instructions; CPU time is unchanged.
+
+**2026-12-26 — an isolated run's cleanup does not wait on itself (KI-449).** Found by running every test
+file with six loops holding all the workers for good, so that everything else runs on overflow threads: 408
+of 411 files passed. Two failed on this. The third, `process_limit_test`, asks for a second free worker and
+there was none.

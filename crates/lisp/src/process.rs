@@ -155,9 +155,9 @@ pub fn parked_process_count() -> usize {
 // when to capture a continuation (vs. yield the coroutine / block the root), and by the
 // `receive` gate to tell a capturable top-level receive from a native-nested one.
 pub(crate) use scheduler::{
-    Safepoint, TreeWalkGuard, capture_hard_kill_pending, capture_kill_pending, capture_top_level,
-    charge as charge_reductions, charge_native, dirty_block, driver_safepoint, expire_quantum,
-    in_capture_run, set_capture_top_level, stop_between_elements, tick_nested,
+    DirtyBlockGuard, Safepoint, TreeWalkGuard, capture_hard_kill_pending, capture_kill_pending,
+    capture_top_level, charge as charge_reductions, charge_native, dirty_block, driver_safepoint,
+    expire_quantum, in_capture_run, set_capture_top_level, stop_between_elements, tick_nested,
 };
 // A native activation's poll is called only from the JIT's runtime callback (`crate::jit`),
 // so its re-export is feature-gated to keep the no-`jit` build warning-free.
