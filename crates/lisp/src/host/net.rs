@@ -2522,7 +2522,13 @@ fn start_watching(
             error.kind(),
             format!("{refused}, because {}", why_unwatched(&error)),
         ),
-        _ => reactor_dead_err(),
+        _ => {
+            // The answer goes unsent only when the reactor has died, and its queue is dropped
+            // before `reactor_died` sets the flag. Set it here, so whoever saw this error
+            // cannot then start a connect that looks as if it worked.
+            REACTOR_DOWN.store(true, Ordering::SeqCst);
+            reactor_dead_err()
+        }
     };
     reg().remove(&id);
     Err(error)

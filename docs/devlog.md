@@ -5548,3 +5548,6 @@ and a connection could go silent under a process that looked healthy: a supervis
 nothing had died. Asking for a socket now throws. A connection already held is closed, and its owner hears
 `[:tcp-closed]` rather than an error, because most owners in `std/` match only that. The system's own words
 for the limit are "No space left on device", so the message says what was reached and what to do instead.
+Its first version failed `net_reactor_death` once in CI: a `listen` learns of the reactor's death from its
+unanswered question, before the flag that says so was set, and a `connect` in that gap looked as if it
+worked. Whoever sees the death first now sets the flag.
