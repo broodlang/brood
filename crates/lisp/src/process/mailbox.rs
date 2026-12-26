@@ -1008,16 +1008,9 @@ impl MailboxState {
 
     /// Mark this mailbox as needing a re-scan and take what must be woken for it.
     pub(super) fn take_wake(&mut self) -> Wake {
-        let parked = self.waiter.take();
-        self.wake_with(parked)
-    }
-
-    /// [`take_wake`](Self::take_wake) for a caller that has already taken the waiter out
-    /// (the L1 delivery takes it first, to copy into its heap).
-    pub(super) fn wake_with(&mut self, parked: Option<Box<Process>>) -> Wake {
         self.wake_pending = true;
         Wake {
-            parked,
+            parked: self.waiter.take(),
             cv_waiter: self.cv_waiters > 0,
         }
     }
@@ -1373,8 +1366,11 @@ fn try_deliver_local(src: &Heap, pid: u64, v: Value) -> LocalDelivery {
     {
         return LocalDelivery::Delivered; // silently swallowed, like a send to a dead pid
     }
-    // Not parked → we have no safe access to its heap.
-    let Some(mut proc) = st.waiter.take() else {
+    // Not parked → we have no safe access to its heap. The process stays in its waiter slot
+    // while the message is copied into it, and is taken only to be woken: a panic in the copy
+    // unwinds through here, and one already taken was dropped with it, still registered as
+    // alive and never run again (KI-451).
+    let Some(proc) = st.waiter.as_mut() else {
         l1_stats::bump(&l1_stats::NO_WAITER);
         drop(st);
         return LocalDelivery::Declined { mailbox: Some(mb) };
@@ -1386,11 +1382,10 @@ fn try_deliver_local(src: &Heap, pid: u64, v: Value) -> LocalDelivery {
     let mut budget = crate::process::message::L1_COPY_BUDGET;
     let copied = crate::process::message::copy_cross_heap(src, proc.heap_mut(), v, &mut budget);
     let Some(copied) = copied else {
-        // Declined: put the process back exactly as we found it and let the caller
-        // deliver through `Message`. Nothing observable happened — the partial copy left
+        // Declined: the process is parked as we found it, and the caller delivers
+        // through `Message`. Nothing observable happened — the partial copy left
         // unreachable cells in the receiver's heap, which is ordinary garbage (allocation
         // never collects; the receiver is parked and runs nothing until we wake it).
-        st.waiter = Some(proc);
         // A negative budget is the size cap; anything else is a value kind we do not copy.
         // Kept apart because they call for opposite responses: one is the cap working as
         // intended, the other is a gap in the copier.
@@ -1416,7 +1411,7 @@ fn try_deliver_local(src: &Heap, pid: u64, v: Value) -> LocalDelivery {
     // Both paths, for the reason `wake_both` documents: taking a `waiter` here does not prove
     // the receiver is *only* reachable by re-queue. This path never notified the condvar at
     // all, so a receiver that was both parked and cv-blocked was unreachable through it.
-    let wake = st.wake_with(Some(proc));
+    let wake = st.take_wake();
     drop(st);
     wake.fire(&mb);
     l1_stats::bump(&l1_stats::HIT);
@@ -3128,6 +3123,47 @@ mod tests {
             ),
             "an indefinite receive carries no deadline"
         );
+    }
+
+    /// A panic while a message is copied into a parked process leaves it parked (KI-451). The
+    /// copy needs the process's heap, and used to take the process out of its waiter slot for
+    /// it: the unwind dropped it, registered as alive and never to run again.
+    ///
+    /// The message is a string handle no heap has, which the copy panics on reading.
+    #[test]
+    fn a_panic_while_delivering_leaves_the_receiver_parked() {
+        let mut interp = crate::Interp::new();
+        let receiver = interp
+            .eval_str("(def receiver (spawn (receive ([:ping from] (send from :pong))))) receiver")
+            .expect("spawn");
+        let Value::Pid { id: pid, .. } = receiver else {
+            panic!("spawn answers a pid");
+        };
+        let mailbox = REGISTRY.get(pid).expect("the receiver is registered");
+        let parked = || crate::core::sync::lock(&mailbox.state).waiter.is_some();
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !parked() {
+            assert!(
+                std::time::Instant::now() < give_up,
+                "the receiver never parked"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let source = Heap::new();
+        let unreadable = Value::Str(crate::core::value::StrId::runtime(1 << 20));
+        let delivery = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            try_deliver_local(&source, pid, unreadable)
+        }));
+        assert!(delivery.is_err(), "the copy was to panic");
+
+        assert!(parked(), "the receiver went with the panic");
+        let answer = interp
+            .eval_str(
+                "(send receiver [:ping (self)]) (receive (:pong :answered) (after 5000 :lost))",
+            )
+            .expect("ask the receiver");
+        assert_eq!(interp.print(answer), ":answered");
     }
 
     /// A credited message its source took back before it was received (a key repeat queued

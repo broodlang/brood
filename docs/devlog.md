@@ -5530,3 +5530,7 @@ test at 106 s of its 120 s limit; it skips it, and takes 8 s.
 had run into. Reading every kernel call that can block found four more: `os/run-process`, the package
 manager's `git` and `tar`, and `%run-program-file`. When a bug is a missing line at a call, look at the other
 calls of that kind before closing it.
+
+**2026-12-26 — a parked process is not lost to its sender's panic (KI-451).** Found by asking, for KI-413, every
+way a process can leave its waiter slot without reaching a queue. There was one, and it took a borrow
+instead of a take to close: what is never moved out cannot be dropped on the way.

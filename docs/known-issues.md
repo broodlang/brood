@@ -99,6 +99,12 @@ process stays queued only while no worker is ever idle, and here one served ligh
 worker held for good, by a child that never ends say, leaves the other to take its queue. That puts (3)
 last, and leaves a process that was in no queue: (1) or (2).
 
+**Read again for (1) and (2) (2026-12-26).** For (2) nothing was found: a receive makes its park generation
+current before it queues the timer, so a compaction cannot drop a live entry, and a deadline that fires
+before the process has parked is seen when it parks. For (1) there was one way, KI-451, now closed: a
+panic in the copy of a message dropped the parked receiver. It leaves what was seen here, but it needs a
+bad handle in the sender, once for each of the eight, and the sender's panic is printed. Nothing says it happened.
+
 **Diagnostic armed.** The timer thread now names, every 2 s, any green receive still waiting
 5 s past its `after` deadline, once per process and deadline, with which link broke: parked
 with its timer entry pending (the timer never fired it), parked with no live entry (a lost
@@ -119,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-451 | **A panic while a message was copied into a parked process lost that process** — still registered and alive to everyone, its sockets open, never run again, and only the sender's panic said anything | ✅ **fixed 2026-12-26** — the process stays in its waiter slot until the copy is done; `process::mailbox::tests::a_panic_while_delivering_leaves_the_receiver_parked` |
 | KI-450 | **What was queued behind an `os/run-process` waited for the program to end while every other worker was busy** — so did a direct call of the package manager's `git` and `tar`, and `%run-program-file` | ✅ **fixed 2026-12-26** — all four leave the worker pool while they wait; `crates/cli/tests/waiting_leaves_the_pool.rs` |
 | KI-449 | **`%isolate` left what it killed alive when every other worker was held** — it slept on its worker waiting for processes its own kill had queued there, then rolled the globals back under them after 5 s | ✅ **fixed 2026-12-26** — the wait leaves the pool, and so does a `node/connect`, which held its worker for the whole handshake; `tests/dirty_worker_test.blsp`, `crates/cli/tests/dial_leaves_the_pool.rs` |
 | KI-448 | **A process woken or spawned from under a native frame never ran while every other worker was busy** — it was queued on the held worker, which had moved its queue away once and does not return to it; an `:isolated` test beside busy loops hung 10 runs in 60 | ✅ **fixed 2026-12-26** — nothing is queued on a held worker while another is live; `tests/dirty_worker_test.blsp` |

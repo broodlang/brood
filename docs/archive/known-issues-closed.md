@@ -5,6 +5,25 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-451 — A panic while a message was copied into a parked process lost that process ✅ fixed 2026-12-26
+
+**Symptom.** None seen; found by reading for KI-413. The receiver would stay registered, alive to
+`proc/alive?` and its monitors, with its sockets open, and never run again.
+
+**Cause.** A local send copies straight into a parked receiver's heap. For that it took the process out of its
+waiter slot, and put it back or woke it after the copy. A panic in the copy (a handle no heap has) unwound
+through the send and dropped the process with it. The sender's quantum catches the panic, so the sender dies
+with a report; nothing retired the receiver.
+
+**Why it survived.** It needs a corrupt value in the sender. The end of a quantum had been hardened against the
+same loss (`quantum_tail_panic.rs`); the send had not.
+
+**Fix.** The copy borrows the process where it is parked, and it is taken only to be woken.
+
+**Guard.** `process::mailbox::tests::a_panic_while_delivering_leaves_the_receiver_parked` sends a string
+handle no heap has, then asks the receiver for an answer. With the old order it fails: "the receiver went
+with the panic".
+
 ## KI-450 — What was queued behind an `os/run-process` waited for the program to end ✅ fixed 2026-12-26
 
 **Symptom.** A process woken by one that then called `(os/run-process "sleep" ["8"])` had not run 5 s later,
