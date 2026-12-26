@@ -102,10 +102,17 @@
 
 (defn hrn-total (pid) (send pid [:get (self)]) (receive ([:total t] t) (after 20000 :timeout)))
 (defn hrn-warm (pid) (doseq (_k (range 3000)) (send pid [:add 1])) (hrn-total pid))
-;; An arm's tier once a queued background compile has finished.
-(defn hrn-tier (f tries)
+;; The tier of `pid`'s loop `f` once it has settled. A definition changed while it compiled puts the
+;; arm back to `:untried`, to be compiled at its next activation, and a loop that has drained its
+;; mailbox has none: so while it is untried, send it one that changes nothing.
+(defn hrn-tier (pid f tries)
   (let (state (get (%jit-arm-state f 1) :state))
-    (if (and (= state :queued) (> tries 0)) (do (proc/sleep 10) (hrn-tier f (- tries 1))) state)))
+    (if (and (or (= state :queued) (= state :untried)) (> tries 0))
+      (do
+        (when (= state :untried) (send pid [:add 0]))
+        (proc/sleep 10)
+        (hrn-tier pid f (- tries 1)))
+      state)))
 (defn hrn-times-ten (name)
   (reflect/eval-string (str "(defn hot-reload-test/"
                          name " (total) (receive ([:add n] (hot-reload-test/" name
@@ -117,7 +124,7 @@
   :isolated (test "a parked native loop runs the redefinition from its next iteration"
     (let (pid (spawn (hrn-a 0)))
       (assert= 3000 (hrn-warm pid))
-      (when (%native-tier?) (assert= :native (hrn-tier hrn-a 500)))
+      (when (%native-tier?) (assert= :native (hrn-tier pid hrn-a 500)))
       (proc/sleep 20)
       (hrn-times-ten "hrn-a")
       ;; The first message is handled by the activation that was parked (old code, +1); its
@@ -129,7 +136,7 @@
   :isolated (test "a busy native loop runs the redefinition without waiting for a park"
     (let (pid (spawn (hrn-b 0)))
       (assert= 3000 (hrn-warm pid))
-      (when (%native-tier?) (assert= :native (hrn-tier hrn-b 500)))
+      (when (%native-tier?) (assert= :native (hrn-tier pid hrn-b 500)))
       ;; The redefinition lands while the loop sleeps in a clause body (the 50 ms makes sure
       ;; it is in there: without it the def won the race 9 runs in 10 and landed while the
       ;; loop was parked, the case above), and 200 000 messages queue behind it; it then
@@ -147,7 +154,7 @@
   :isolated (test "proc/info reads a parked native loop"
     (let (pid (spawn (hrn-c 0)))
       (hrn-warm pid)
-      (when (%native-tier?) (assert= :native (hrn-tier hrn-c 500)))
+      (when (%native-tier?) (assert= :native (hrn-tier pid hrn-c 500)))
       (proc/sleep 20)
       (let (before (proc/info pid))
         (assert= :waiting (get before :status))
@@ -163,7 +170,7 @@
     (let (me (self)
           pid (spawn (hrn-d 0)))
       (hrn-warm pid)
-      (when (%native-tier?) (assert= :native (hrn-tier hrn-d 500)))
+      (when (%native-tier?) (assert= :native (hrn-tier pid hrn-d 500)))
       (proc/sleep 20)
       (def /*spy-sink* (fn (e) (send me [:spy (get e :spy)])))
       (trace-fn 'hot-reload-test/hrn-d)

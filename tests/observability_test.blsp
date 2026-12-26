@@ -97,18 +97,18 @@
   :isolated (test "a sample taken in a nested driver carries the frames outside it"
     ;; `%isolate` runs its thunk in a driver of its own, which cannot see the frames of the
     ;; one that called the builtin; the enclosing driver completes the sample
-    (let (profile (profile/run (fn () (obs-nested-churn 800000) (obs-nested-churn 800000))
-                    {:hz 999})
-          churn (obs-stacks-with profile "observability-test/obs-churn"))
-      (when (not (%tree-walker?))
+    (when (not (%tree-walker?))
+      (let (profile (profile/run (fn () (obs-nested-churn 800000) (obs-nested-churn 800000))
+                      {:hz 999})
+            churn (obs-stacks-with profile "observability-test/obs-churn"))
         (is (not (empty? churn)))
         (is (every? churn (fn (stack) (includes? stack "observability-test/obs-nested-churn")))))))
   :isolated (test "a sample taken in native code names its native callers"
     ;; once tiered, obs-top calls obs-middle calls obs-inner-loop natively; a sample in the
     ;; inner loop walks the callers through each activation's context
-    (let (profile (profile/run (fn () (obs-top 300 0)) {:hz 999})
-          inner (obs-stacks-with profile "observability-test/obs-inner-loop"))
-      (when (not (%tree-walker?))
+    (when (not (%tree-walker?))
+      (let (profile (profile/run (fn () (obs-top 300 0)) {:hz 999})
+            inner (obs-stacks-with profile "observability-test/obs-inner-loop"))
         (is (= 300 (- (:result profile) 6000000)))
         (is (not (empty? inner)))
         (is (every? inner (fn (stack) (includes? stack "observability-test/obs-middle"))))
@@ -117,16 +117,16 @@
     ;; a combinator's callback is nearly always an anonymous `fn`: with no name its frame left
     ;; the stack, and what its body did was charged to the combinator (`%mapv-vector` here).
     ;; Warmed first, so the walk calls it natively, through a computed head, as a game's does.
-    (let (items (into [] (range 8))
-          _ (doseq (_ (range 3000)) (obs-mapped-work items))
-          profile (profile/run (fn () (doseq (_ (range 3000)) (obs-mapped-work items))) {:hz 999})
-          inner (obs-stacks-with profile "observability-test/obs-inner-loop")
-          ;; the frame under the inner loop is the callback that called it, between it and the
-          ;; walk (the profiled thunk is an `fn@` frame of this file too, further out)
-          called-by-callback? (fn (stack)
-                                (and (string/starts-with? (nth stack 1) "fn@observability-test:")
-                                  (= "%mapv-vector" (nth stack 2)))))
-      (when (not (%tree-walker?))
+    (when (not (%tree-walker?))
+      (let (items (into [] (range 8))
+            _ (doseq (_ (range 3000)) (obs-mapped-work items))
+            profile (profile/run (fn () (doseq (_ (range 3000)) (obs-mapped-work items))) {:hz 999})
+            inner (obs-stacks-with profile "observability-test/obs-inner-loop")
+            ;; the frame under the inner loop is the callback that called it, between it and the
+            ;; walk (the profiled thunk is an `fn@` frame of this file too, further out)
+            called-by-callback? (fn (stack)
+                                  (and (string/starts-with? (nth stack 1) "fn@observability-test:")
+                                    (= "%mapv-vector" (nth stack 2)))))
         (is (not (empty? inner)))
         (is (every? inner called-by-callback?)))))
   :isolated (test "one process is never charged more ticks than passed"

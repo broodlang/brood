@@ -5519,3 +5519,9 @@ Message passing costs under 1% more instructions; CPU time is unchanged.
 file with six loops holding all the workers for good, so that everything else runs on overflow threads: 408
 of 411 files passed. Two failed on this. The third, `process_limit_test`, asks for a second free worker and
 there was none.
+
+**2026-12-26 — two tests the same sweep found.** `hot_reload_test` failed one run in eight under
+`BROOD_JIT_EAGER=1`: it waited for a loop to turn native after a definition elsewhere had put the arm back to
+untried, which the next activation undoes, and a loop with an empty mailbox has none. It now sends one.
+`observability_test` spent two minutes on the tree-walker profiling work it asserts nothing about there, one
+test at 106 s of its 120 s limit; it skips it, and takes 8 s.
