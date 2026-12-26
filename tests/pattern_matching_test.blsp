@@ -606,5 +606,18 @@
         (is (includes? (list a b) [:circle 4]))
         (is (includes? (list a b) [:rect 6]))))))
 
+;; ---- a vector pattern's names take the elements themselves, with no second name between ----
+(describe "names in a vector pattern"
+  (test "a name that is also the matched value's does not reach the later elements"
+    (let (v [[1 2] 3])
+      (assert= [[1 2] 3] (match v ([v w] [v w])))
+      (assert= [3 [1 2]] (let ([w v] v) [v w]))))
+  (test "a repeated name asks for equal elements"
+    (assert= :same (match [1 1] ([x x] :same) (_ :other)))
+    (assert= :other (match [1 2] ([x x] :same) (_ :other))))
+  (test "`_` still counts towards the length"
+    (assert= 2 (match [1 2 3] ([_ x _] x)))
+    (assert= :other (match [1 2] ([_ x _] x) (_ :other)))))
+
 ;; No (run-tests) call: register-only. The project test runner (`brood test`,
 ;; ADR-020) discovers this file and runs the whole suite once.
