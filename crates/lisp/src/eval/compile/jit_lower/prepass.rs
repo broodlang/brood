@@ -323,7 +323,8 @@ pub(crate) fn keeps_vector_storage(inst: &Inst, count_calls: bool) -> bool {
             op: PrimOp1::Count, ..
         } => !count_calls,
         Inst::Prim1 {
-            op: PrimOp1::Sqrt, ..
+            op: PrimOp1::Sqrt | PrimOp1::Abs,
+            ..
         } => true,
         Inst::Prim2 {
             op: PrimOp::VectorRef,

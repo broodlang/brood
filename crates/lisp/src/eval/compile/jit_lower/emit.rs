@@ -2330,6 +2330,66 @@ pub(super) fn min_max(
     Op::Handle(w0, w1, w2)
 }
 
+/// `(math/abs x)` — the wrapper's `(if (< n 0) (- n) n)`, exactly: a negative zero and a NaN
+/// are not below zero and stand as they are. The answer is of the operand's own kind:
+/// unboxed where that is known, else its words in registers, chosen by tag. `i64::MIN` (whose
+/// negation is a BigInt) and a value that is neither int nor float deopt to the wrapper.
+pub(super) fn absolute(b: &mut FunctionBuilder, operand: Op, f: Frame) -> Op {
+    use cranelift_codegen::ir::condcodes::FloatCC;
+    let float_absolute = |b: &mut FunctionBuilder, value| {
+        let zero = b.ins().f64const(0.0);
+        let negative = b.ins().fcmp(FloatCC::LessThan, value, zero);
+        let negated = b.ins().fneg(value);
+        b.ins().select(negative, negated, value)
+    };
+    let int_absolute = |b: &mut FunctionBuilder, value| {
+        let negative = b.ins().icmp_imm_s(IntCC::SignedLessThan, value, 0);
+        let negated = b.ins().ineg(value);
+        b.ins().select(negative, negated, value)
+    };
+    let deopt_when = |b: &mut FunctionBuilder, condition, reason| {
+        let go_on = b.create_block();
+        let deopt_reason = deopt_code(b, reason);
+        b.ins().brif(
+            condition,
+            f.deopt,
+            &[BlockArg::Value(deopt_reason)],
+            go_on,
+            &[],
+        );
+        b.switch_to_block(go_on);
+    };
+    if number_kind(b, operand, f) == NumberKind::Float {
+        let value = as_f64(b, operand, f);
+        return Op::Float(float_absolute(b, value));
+    }
+    if let Op::Int(value) = operand
+        && b.func.dfg.value_type(value) == types::I64
+    {
+        let lowest = b.ins().icmp_imm_s(IntCC::Equal, value, i64::MIN);
+        deopt_when(b, lowest, DeoptReason::AbsIntOverflow);
+        return Op::Int(int_absolute(b, value));
+    }
+    let words = dispatch_words(b, operand, f);
+    let tag = b.ins().band_imm_s(words[0], 0xff);
+    let is_float = b.ins().icmp_imm_s(IntCC::Equal, tag, TAG_FLOAT as i64);
+    let is_int = b.ins().icmp_imm_s(IntCC::Equal, tag, TAG_INT as i64);
+    let is_number = b.ins().bor(is_float, is_int);
+    let is_other = b.ins().icmp_imm_s(IntCC::Equal, is_number, 0);
+    deopt_when(b, is_other, DeoptReason::AbsOperandNotNumber);
+    let is_lowest = b.ins().icmp_imm_s(IntCC::Equal, words[1], i64::MIN);
+    let overflows = b.ins().band(is_int, is_lowest);
+    deopt_when(b, overflows, DeoptReason::AbsIntOverflow);
+    let as_float = b.ins().bitcast(types::F64, MemFlagsData::new(), words[1]);
+    let float_answer = float_absolute(b, as_float);
+    let float_bits = b
+        .ins()
+        .bitcast(types::I64, MemFlagsData::new(), float_answer);
+    let int_answer = int_absolute(b, words[1]);
+    let payload = b.ins().select(is_float, float_bits, int_answer);
+    Op::Handle(words[0], payload, words[2])
+}
+
 /// `+ - * /` dispatched at RUNTIME by tag, for an operand whose type no guess can settle:
 /// both `Int` compute as ints (overflow, a zero divisor and an inexact quotient deopt as on
 /// the integer path), anything else reads both as floats — an `Int` beside a `Float`

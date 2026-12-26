@@ -1,0 +1,55 @@
+;;; `math/abs` in native code (`absolute` in jit_lower/emit.rs). Its declaration, `(number -> number)`, is
+;;; checked at every armed call, which was ~1 800 instructions of the ~2 200 a call took; the inline
+;;; looks through that check, since an int answers an int and a float a float.
+;;;
+;;; The answers are the wrapper's `(if (< n 0) (- n) n)`, exactly: a negative zero and a NaN are not
+;;; below zero and stand as they are, and the lowest int's answer is a BigInt.
+
+(defmodule jit-abs-test (:use test) (:use suite-helpers))
+
+(defn ja-abs (x) (if (nil? x) nil (math/abs x)))
+(defn ja-of-item (v) (if (nil? v) nil (math/abs (nth v 0))))
+(defn ja-of-difference (a b) (math/abs (- (* a 1.0) (* b 1.0))))
+(defn ja-of-count (v) (if (nil? v) nil (math/abs (- (count v) 5))))
+
+(defn- ja-drive (f args i)
+  (when (> i 0) (apply f args) (ja-drive f args (- i 1))))
+
+(defn- settle-on (f argc args)
+  (assert-settles-native f argc (fn () (ja-drive f args 300))))
+
+(describe "abs in native code"
+  (test "a float, an int, and each of its own kind"
+    (settle-on ja-abs 1 [-1.5])
+    (assert= 1.5 (ja-abs -1.5))
+    (assert= 1.5 (ja-abs 1.5))
+    (assert= 3 (ja-abs -3))
+    (is (int? (ja-abs -3)))
+    (assert= 3 (ja-abs 3))
+    (assert= 0 (ja-abs 0)))
+
+  (test "a negative zero and a NaN stand as they are"
+    (settle-on ja-abs 1 [-1.5])
+    (assert= "-0.0" (pr-str (ja-abs -0.0)))
+    (assert= "0.0" (pr-str (ja-abs 0.0)))
+    (is (math/nan? (ja-abs nan)))
+    (assert= inf (ja-abs (- inf))))
+
+  (test "the lowest int and a larger one are the wrapper's"
+    (settle-on ja-abs 1 [-3])
+    (assert= 9223372036854775807 (ja-abs -9223372036854775807))
+    (assert= 9223372036854775808 (ja-abs (- -9223372036854775807 1)))
+    (assert= 100000000000000000000 (ja-abs -100000000000000000000)))
+
+  (test "an item, a difference of floats, a certain int"
+    (settle-on ja-of-item 1 [[-0.25]])
+    (assert= 0.25 (ja-of-item [-0.25]))
+    (assert= 2 (ja-of-item [-2]))
+    (settle-on ja-of-difference 2 [1.5 2.5])
+    (assert= 1.0 (ja-of-difference 1.5 2.5))
+    (settle-on ja-of-count 1 [[1 2]])
+    (assert= 3 (ja-of-count [1 2])))
+
+  (test "what is no number is refused as it was"
+    (settle-on ja-abs 1 [-1.5])
+    (assert= :refused (try (ja-abs "three") (catch _ :refused)))))

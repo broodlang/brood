@@ -154,6 +154,10 @@ pub(crate) enum DeoptReason {
     HoistedScalarGlobalNotInt = 109,
     /// Entry hoist: a scalar global observed holding a float at tier time holds something else.
     HoistedScalarGlobalNotFloat = 110,
+    /// `math/abs` of a boxed value that is neither float nor int.
+    AbsOperandNotNumber = 111,
+    /// `math/abs` of `i64::MIN`, whose answer is a BigInt.
+    AbsIntOverflow = 112,
 }
 
 impl DeoptReason {
@@ -169,6 +173,8 @@ impl DeoptReason {
         DeoptReason::SqrtBoxedFloatNotPositive,
         DeoptReason::SqrtOperandNotNumber,
         DeoptReason::SqrtBoxedIntNotPositive,
+        DeoptReason::AbsOperandNotNumber,
+        DeoptReason::AbsIntOverflow,
         DeoptReason::HoistedTablePutDeclined,
         DeoptReason::TablePutDeclined,
         DeoptReason::HoistedVectorIndexOutOfRange,
@@ -259,6 +265,8 @@ impl DeoptReason {
             DeoptReason::SqrtBoxedFloatNotPositive => "sqrt-boxed-float-not-positive",
             DeoptReason::SqrtOperandNotNumber => "sqrt-operand-not-number",
             DeoptReason::SqrtBoxedIntNotPositive => "sqrt-boxed-int-not-positive",
+            DeoptReason::AbsOperandNotNumber => "abs-operand-not-number",
+            DeoptReason::AbsIntOverflow => "abs-int-overflow",
             DeoptReason::HoistedTablePutDeclined => "hoisted-table-put-declined",
             DeoptReason::TablePutDeclined => "table-put-declined",
             DeoptReason::HoistedVectorIndexOutOfRange => "hoisted-vector-index-out-of-range",
@@ -381,6 +389,8 @@ mod tests {
                 | DeoptReason::SqrtBoxedFloatNotPositive
                 | DeoptReason::SqrtOperandNotNumber
                 | DeoptReason::SqrtBoxedIntNotPositive
+                | DeoptReason::AbsOperandNotNumber
+                | DeoptReason::AbsIntOverflow
                 | DeoptReason::HoistedTablePutDeclined
                 | DeoptReason::TablePutDeclined
                 | DeoptReason::HoistedVectorIndexOutOfRange

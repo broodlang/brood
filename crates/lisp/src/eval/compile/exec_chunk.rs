@@ -567,6 +567,21 @@ pub(crate) fn exec_chunk(
                             heap.push_root(Value::Float((i as f64).sqrt()));
                             continue;
                         }
+                        // `(if (< n 0) (- n) n)`, exactly: a negative zero and a NaN are not
+                        // below zero and stand as they are (`f64::abs` would clear their sign).
+                        // `i64::MIN` negates to a BigInt, which the wrapper makes.
+                        (PrimOp1::Abs, ValueRef::Float(f)) => {
+                            crate::perf_bump!(prim1_inline);
+                            heap.truncate_roots(n - 1);
+                            heap.push_root(Value::Float(if f < 0.0 { -f } else { f }));
+                            continue;
+                        }
+                        (PrimOp1::Abs, ValueRef::Int(i)) if i != i64::MIN => {
+                            crate::perf_bump!(prim1_inline);
+                            heap.truncate_roots(n - 1);
+                            heap.push_root(Value::Int(i.abs()));
+                            continue;
+                        }
                         // `type-of` is total: tag → cached keyword, every operand shape.
                         (PrimOp1::TypeOf, _) => {
                             crate::perf_bump!(prim1_inline);

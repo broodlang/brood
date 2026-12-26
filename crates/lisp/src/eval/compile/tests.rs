@@ -1976,6 +1976,35 @@ fn sqrt_call_site_inline_looks_through_a_contract_shim_it_cannot_violate() {
     );
 }
 
+/// `math/abs` inlines through its own contract shim, `(number -> number)`, and through no
+/// narrower one; a user's own `…/abs` of another shape stays a call.
+#[test]
+fn abs_call_site_inline_recognizes_the_wrapper_and_looks_through_its_shim() {
+    let mut interp = crate::Interp::new();
+    interp
+        .eval_str("(require-one 'math)")
+        .expect("load std/math");
+    let resolved = |interp: &crate::Interp, name| resolve_prim1(&interp.heap, value::intern(name));
+    assert_eq!(resolved(&interp, "math/abs"), Some(PrimOp1::Abs));
+    interp
+        .eval_str("(sig! math/abs (number -> number))")
+        .expect("force math/abs's own declaration");
+    let bound = interp.eval_str("math/abs").expect("read math/abs back");
+    assert!(
+        crate::builtins::contracts::shim_original(&interp.heap, bound).is_some(),
+        "`sig!` must have bound a contract shim, or this test proves nothing"
+    );
+    assert_eq!(resolved(&interp, "math/abs"), Some(PrimOp1::Abs));
+    interp
+        .eval_str("(sig! math/abs (int -> int))")
+        .expect("narrow the declaration");
+    assert_eq!(resolved(&interp, "math/abs"), None);
+    interp
+        .eval_str("(defmodule userabs) (defn userabs/abs (n) (if (< n 0) n (- n)))")
+        .expect("define a user userabs/abs");
+    assert_eq!(resolved(&interp, "userabs/abs"), None);
+}
+
 /// ADR-811: `resolve_prim` looks through a contract shim declared exactly `(int int -> int)`
 /// over an op whose inline answers only two ints (`math/rem`: ~300 ns a call armed, 15 unarmed),
 /// and through nothing else — not a narrower declaration, and not an op whose float path would
