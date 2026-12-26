@@ -92,6 +92,13 @@ registered and its sockets open; (2) their timer entries were dropped while they
 store-postgres a6615d9 its loop has no `after`, and a respawn blocks it in `connection/start`'s
 untimed receive, so a connect that never answered would hang it on its own.
 
+**Read against KI-448, KI-449 and KI-450 (2026-12-26).** Those are (3) in kind, work queued on a worker
+that does not return to it, but they do not explain this one. At 1383f37 a worker with nothing to do took
+from any other's queue (`try_steal`), and with no worker live a thread was started to drain them. So a
+process stays queued only while no worker is ever idle, and here one served light traffic for a week. A
+worker held for good, by a child that never ends say, leaves the other to take its queue. That puts (3)
+last, and leaves a process that was in no queue: (1) or (2).
+
 **Diagnostic armed.** The timer thread now names, every 2 s, any green receive still waiting
 5 s past its `after` deadline, once per process and deadline, with which link broke: parked
 with its timer entry pending (the timer never fired it), parked with no live entry (a lost
