@@ -5540,5 +5540,11 @@ checked `math/abs` took ~2 200 instructions, ~1 800 of them its contract; it is 
 through its shim because an int answers an int and a float a float. Unpacking `[x y z]` bound every element twice.
 Reading the elements was the suspect and was innocent: `%vector-ref` was already inlined. Count the parts first.
 
-**2026-12-26 — a failed clause's names stay its own (KI-452).** Found by a test written for the change above, which
+**2026-12-26 — a failed clause's names stay its own (KI-453).** Found by a test written for the change above, which
 failed with and without it. Code spliced into another scope must be asked what it reads there.
+**2026-12-26 — a socket the system refuses is an error (KI-452).** The reactor dropped the result of every
+registration, so at the system's limit `tcp/listen` gave back a socket no connection to was ever answered,
+and a connection could go silent under a process that looked healthy: a supervisor acts on a death, and
+nothing had died. Asking for a socket now throws. A connection already held is closed, and its owner hears
+`[:tcp-closed]` rather than an error, because most owners in `std/` match only that. The system's own words
+for the limit are "No space left on device", so the message says what was reached and what to do instead.

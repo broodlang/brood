@@ -618,7 +618,7 @@
     (assert= 2 (match [1 2 3] ([_ x _] x)))
     (assert= :other (match [1 2] ([_ x _] x) (_ :other)))))
 
-;; ---- a name a failed clause bound is not the next clause's (KI-452) ----
+;; ---- a name a failed clause bound is not the next clause's (KI-453) ----
 (def pm-outer :global)
 (defn pm-sized (value n)
   (match value

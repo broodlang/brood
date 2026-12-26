@@ -206,6 +206,9 @@ struct Ctl {
 /// as closed, so no accept can run after the close.
 type ListenerSlot = Arc<Mutex<Option<MioListener>>>;
 
+/// Where the reactor says whether it took a new listener or UDP socket ([`start_watching`]).
+type StartAnswer = Sender<std::io::Result<()>>;
+
 fn listener_slot(listener: MioListener) -> ListenerSlot {
     Arc::new(Mutex::new(Some(listener)))
 }
@@ -359,6 +362,7 @@ enum Cmd {
         id: u64,
         listener: ListenerSlot,
         owner: Arc<SocketOwner>,
+        started: StartAnswer,
     },
     /// A TLS listener (accepted connections become passive TLS streams).
     TlsListen {
@@ -366,6 +370,7 @@ enum Cmd {
         listener: ListenerSlot,
         owner: Arc<SocketOwner>,
         config: Arc<ServerConfig>,
+        started: StartAnswer,
     },
     /// A one-shot TLS client exchange (from `tls-request`): handshake, send
     /// `request`, stream the response, `[:tcp-closed]` at EOF.
@@ -395,6 +400,7 @@ enum Cmd {
         socket: MioUdp,
         owner: Arc<SocketOwner>,
         binary: Arc<AtomicBool>,
+        started: StartAnswer,
     },
     /// One datagram for a UDP socket to send to `to`.
     UdpSend {
@@ -1078,10 +1084,7 @@ fn drive(
         }
         Rx::Plain(c) => drive_plain(id, c, readable, writable, registry),
         Rx::Tls(c) => drive_tls(id, c, readable, writable, registry),
-        Rx::Udp(c) => {
-            drive_udp(id, c, readable, writable, registry);
-            false
-        }
+        Rx::Udp(c) => drive_udp(id, c, readable, writable, registry),
         Rx::TlsPending(_) => false,
     }
 }
@@ -1225,17 +1228,16 @@ fn sync_registration(
     registered: &mut bool,
     interests: Option<Interest>,
     registry: &mio::Registry,
-) {
+) -> std::io::Result<()> {
     match interests {
         Some(interests) => {
-            let res = if *registered {
-                registry.reregister(stream, Token(id as usize), interests)
+            if *registered {
+                registry.reregister(stream, Token(id as usize), interests)?;
             } else {
-                registry.register(stream, Token(id as usize), interests)
-            };
-            if res.is_ok() {
-                *registered = true;
+                refusal_under_test(&[stream.local_addr(), stream.peer_addr()])?;
+                registry.register(stream, Token(id as usize), interests)?;
             }
+            *registered = true;
         }
         None => {
             if *registered {
@@ -1244,11 +1246,77 @@ fn sync_registration(
             }
         }
     }
+    Ok(())
 }
 
-fn sync_plain_registration(id: u64, c: &mut PlainConn, registry: &mio::Registry) {
+/// Why the system would not watch a socket, said for whoever runs the program: its own words
+/// for its limit are "No space left on device".
+fn why_unwatched(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::StorageFull => {
+            "this computer has reached its limit on open connections. Close some programs, \
+             or raise the limit (on Linux: fs.epoll.max_user_watches)"
+                .to_string()
+        }
+        std::io::ErrorKind::OutOfMemory => {
+            "this computer is out of memory. Close some programs and try again".to_string()
+        }
+        _ => format!("the system said: {error}"),
+    }
+}
+
+/// Say on stderr, once a run, why an established connection was dropped: its owner is told
+/// `[:tcp-closed]`, which every owner handles and which carries no reason.
+fn report_unwatched(error: &std::io::Error) {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    if !REPORTED.swap(true, Ordering::Relaxed) {
+        eprintln!(
+            "brood: closed a connection, because {} (said once)",
+            why_unwatched(error)
+        );
+    }
+}
+
+/// Test-only: a socket with one of these ports is refused by the poll, as at the system's
+/// limit, which a test cannot reach. By port, so tests running beside it are untouched.
+#[cfg(test)]
+static REFUSED_PORTS: [AtomicBool; 65_536] = [const { AtomicBool::new(false) }; 65_536];
+
+#[cfg(test)]
+fn refusal_under_test(addresses: &[std::io::Result<std::net::SocketAddr>]) -> std::io::Result<()> {
+    let refused = |port: u16| REFUSED_PORTS[usize::from(port)].load(Ordering::SeqCst);
+    match addresses
+        .iter()
+        .flatten()
+        .any(|address| refused(address.port()))
+    {
+        true => Err(std::io::ErrorKind::StorageFull.into()),
+        false => Ok(()),
+    }
+}
+
+#[cfg(not(test))]
+fn refusal_under_test(_: &[std::io::Result<std::net::SocketAddr>]) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Returns true when the connection should be torn down: the system would not watch it, so
+/// nothing more would ever arrive, and its owner has been told it closed.
+fn sync_plain_registration(id: u64, c: &mut PlainConn, registry: &mio::Registry) -> bool {
     let interests = plain_interests(c);
-    sync_registration(id, &mut c.stream, &mut c.registered, interests, registry);
+    let synced = sync_registration(id, &mut c.stream, &mut c.registered, interests, registry);
+    let Err(error) = synced else {
+        return false;
+    };
+    report_unwatched(&error);
+    if !c.read_done {
+        if let Some(rest) = chunk_flush(&mut c.carry) {
+            c.owner.emit(tcp_data_msg(id, rest));
+        }
+        c.owner.emit(tcp_closed_msg(id));
+        c.read_done = true;
+    }
+    true
 }
 
 /// Returns true when the connection should be torn down.
@@ -1265,8 +1333,7 @@ fn drive_plain(
         if discard_until_blocked(&mut c.stream) {
             return true;
         }
-        sync_plain_registration(id, c, registry);
-        return false;
+        return sync_plain_registration(id, c, registry);
     }
     if writable || !c.out.is_empty() {
         let before = c.out.total;
@@ -1335,8 +1402,7 @@ fn drive_plain(
     if c.read_done && c.out.is_empty() && c.closing.is_some() {
         return true;
     }
-    sync_plain_registration(id, c, registry);
-    false
+    sync_plain_registration(id, c, registry)
 }
 
 /// The close's last queued byte is out: shut the write half (the peer gets every byte,
@@ -1357,8 +1423,7 @@ fn begin_linger(id: u64, c: &mut PlainConn, registry: &mio::Registry) -> bool {
     if discard_until_blocked(&mut c.stream) {
         return true;
     }
-    sync_plain_registration(id, c, registry);
-    false
+    sync_plain_registration(id, c, registry)
 }
 
 /// Read and drop everything the peer has sent. True at its EOF or on a read error.
@@ -1377,25 +1442,38 @@ fn discard_until_blocked(stream: &mut MioStream) -> bool {
 
 /// What a UDP socket waits for: datagrams (unless its owner is full) and, while some are
 /// queued, room to send.
-fn sync_udp_registration(id: u64, c: &mut UdpConn, registry: &mio::Registry) {
+fn sync_udp_registration(
+    id: u64,
+    c: &mut UdpConn,
+    registry: &mio::Registry,
+) -> std::io::Result<()> {
     let interest = interests_for(!c.flow.is_paused(), !c.out.is_empty());
     let token = Token(id as usize);
-    let result = match (interest, c.registered) {
-        (Some(interest), true) => registry.reregister(&mut c.socket, token, interest),
-        (Some(interest), false) => registry.register(&mut c.socket, token, interest),
-        (None, true) => registry.deregister(&mut c.socket),
-        (None, false) => Ok(()),
-    };
-    if result.is_ok() {
-        c.registered = interest.is_some();
+    match (interest, c.registered) {
+        (Some(interest), true) => registry.reregister(&mut c.socket, token, interest)?,
+        (Some(interest), false) => {
+            refusal_under_test(&[c.socket.local_addr()])?;
+            registry.register(&mut c.socket, token, interest)?;
+        }
+        (None, true) => registry.deregister(&mut c.socket)?,
+        (None, false) => {}
     }
+    c.registered = interest.is_some();
+    Ok(())
 }
 
 /// Read every datagram waiting (until the kernel is empty or the owner's mailbox is full)
 /// and send what is queued. A receive error is a previous send's ICMP refusal surfacing
 /// (`ECONNREFUSED`) — not this socket failing — so it is skipped, not fatal; a send that
-/// cannot go now waits for writability.
-fn drive_udp(id: u64, c: &mut UdpConn, readable: bool, writable: bool, registry: &mio::Registry) {
+/// cannot go now waits for writability. Returns true when the socket should be torn down: the
+/// system would no longer watch it, and its owner has been told it closed.
+fn drive_udp(
+    id: u64,
+    c: &mut UdpConn,
+    readable: bool,
+    writable: bool,
+    registry: &mio::Registry,
+) -> bool {
     if readable {
         let mut buf = vec![0u8; 65_536];
         while !c.flow.is_paused() {
@@ -1432,7 +1510,12 @@ fn drive_udp(id: u64, c: &mut UdpConn, readable: bool, writable: bool, registry:
             }
         }
     }
-    sync_udp_registration(id, c, registry);
+    let Err(error) = sync_udp_registration(id, c, registry) else {
+        return false;
+    };
+    report_unwatched(&error);
+    c.owner.emit(tcp_closed_msg(id));
+    true
 }
 
 fn tls_interests(c: &TlsConn) -> Option<Interest> {
@@ -1440,9 +1523,22 @@ fn tls_interests(c: &TlsConn) -> Option<Interest> {
     interests_for(!c.read_done && !c.flow.is_paused(), c.conn.wants_write())
 }
 
-fn sync_tls_registration(id: u64, c: &mut TlsConn, registry: &mio::Registry) {
+/// Returns true when the connection should be torn down, as [`sync_plain_registration`]
+/// does. A client still waiting for its connection is told why instead.
+fn sync_tls_registration(id: u64, c: &mut TlsConn, registry: &mio::Registry) -> bool {
     let interests = tls_interests(c);
-    sync_registration(id, &mut c.stream, &mut c.registered, interests, registry);
+    let synced = sync_registration(id, &mut c.stream, &mut c.registered, interests, registry);
+    let Err(error) = synced else {
+        return false;
+    };
+    let reason = format!("connection closed, because {}", why_unwatched(&error));
+    if c.announce.is_some() && !c.read_done {
+        c.owner.emit(tcp_error_msg(id, &reason));
+        c.read_done = true;
+    } else if !c.one_shot {
+        report_unwatched(&error);
+    }
+    tls_finish(id, c, Some(reason))
 }
 
 /// Finish a TLS connection: emit the right terminal message once. Returns true.
@@ -1568,8 +1664,7 @@ fn drive_tls(
         c.handshake_deadline = None;
         c.last_activity = Instant::now();
     }
-    sync_tls_registration(id, c, registry);
-    false
+    sync_tls_registration(id, c, registry)
 }
 
 /// A persistent client whose handshake has just completed: record the protocol ALPN chose
@@ -1600,25 +1695,33 @@ fn handle_cmd(cmd: Cmd, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) 
             id,
             listener,
             owner,
+            started,
         } => {
-            register_listener(id, &listener, registry);
-            conns.insert(id, Rx::Listener { listener, owner });
+            let registered = register_listener(id, &listener, registry);
+            if registered.is_ok() {
+                conns.insert(id, Rx::Listener { listener, owner });
+            }
+            let _ = started.send(registered);
         }
         Cmd::TlsListen {
             id,
             listener,
             owner,
             config,
+            started,
         } => {
-            register_listener(id, &listener, registry);
-            conns.insert(
-                id,
-                Rx::TlsListener {
-                    listener,
-                    owner,
-                    config,
-                },
-            );
+            let registered = register_listener(id, &listener, registry);
+            if registered.is_ok() {
+                conns.insert(
+                    id,
+                    Rx::TlsListener {
+                        listener,
+                        owner,
+                        config,
+                    },
+                );
+            }
+            let _ = started.send(registered);
         }
         Cmd::TlsClient {
             id,
@@ -1648,6 +1751,7 @@ fn handle_cmd(cmd: Cmd, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) 
             socket,
             owner,
             binary,
+            started,
         } => {
             let mut connection = UdpConn {
                 socket,
@@ -1658,8 +1762,11 @@ fn handle_cmd(cmd: Cmd, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) 
                 out_total: 0,
                 registered: false,
             };
-            sync_udp_registration(id, &mut connection, registry);
-            conns.insert(id, Rx::Udp(connection));
+            let registered = sync_udp_registration(id, &mut connection, registry);
+            if registered.is_ok() {
+                conns.insert(id, Rx::Udp(connection));
+            }
+            let _ = started.send(registered);
         }
         Cmd::UdpSend { id, to, bytes } => {
             if let Some(Rx::Udp(connection)) = conns.get_mut(&id) {
@@ -1667,7 +1774,9 @@ fn handle_cmd(cmd: Cmd, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) 
                 if connection.out_total + bytes.len() <= OUT_CAP {
                     connection.out_total += bytes.len();
                     connection.out.push_back((to, bytes));
-                    drive_udp(id, connection, false, true, registry);
+                    if drive_udp(id, connection, false, true, registry) {
+                        teardown(id, conns, registry);
+                    }
                 }
             }
         }
@@ -1696,7 +1805,6 @@ fn start_stream(
     conns: &mut HashMap<u64, Rx>,
     registry: &mio::Registry,
 ) {
-    owner.emit(tcp_connected_msg(id));
     let mut connection = PlainConn {
         stream,
         owner,
@@ -1716,15 +1824,41 @@ fn start_stream(
         stall: Some(SEND_STALL_TIMEOUT),
         out_progress: Instant::now(),
     };
-    sync_plain_registration(id, &mut connection, registry);
+    // Before the announcement, so a socket the system will not watch is `tcp-connect`'s error.
+    // Nothing is read until this returns to the event loop.
+    let interests = plain_interests(&connection);
+    if let Err(error) = sync_registration(
+        id,
+        &mut connection.stream,
+        &mut connection.registered,
+        interests,
+        registry,
+    ) {
+        let reason = format!("connection closed, because {}", why_unwatched(&error));
+        fail_dial(id, &connection.owner, &reason);
+        return;
+    }
+    connection.owner.emit(tcp_connected_msg(id));
     conns.insert(id, Rx::Plain(connection));
 }
 
-/// Register a listener for accept readiness — unless `close` already shut it.
-fn register_listener(id: u64, listener: &ListenerSlot, registry: &mio::Registry) {
-    if let Some(listener) = crate::core::sync::lock(listener).as_mut() {
-        let _ = registry.register(listener, Token(id as usize), Interest::READABLE);
+/// Register a listener for accept readiness — unless `close` already shut it. One that
+/// cannot be registered is shut, since nobody who connects to it would be answered.
+fn register_listener(
+    id: u64,
+    slot: &ListenerSlot,
+    registry: &mio::Registry,
+) -> std::io::Result<()> {
+    let mut slot = crate::core::sync::lock(slot);
+    let Some(listener) = slot.as_mut() else {
+        return Ok(());
+    };
+    let registered = refusal_under_test(&[listener.local_addr()])
+        .and_then(|()| registry.register(listener, Token(id as usize), Interest::READABLE));
+    if registered.is_err() {
+        *slot = None;
     }
+    registered
 }
 
 /// The parts of a `Cmd::TlsClient` that become the connection.
@@ -1774,8 +1908,11 @@ fn start_tls_client(
                 out_progress: Instant::now(),
                 announce: start.announce,
             };
-            sync_tls_registration(id, &mut connection, registry);
+            let lost = sync_tls_registration(id, &mut connection, registry);
             conns.insert(id, Rx::Tls(connection));
+            if lost {
+                teardown(id, conns, registry);
+            }
         }
         Err(error) => {
             start
@@ -1796,8 +1933,11 @@ fn claim(id: u64, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) {
             // Start the idle clock from establishment: time spent passive and unclaimed
             // must not count against an idle bound armed before the claim.
             connection.last_activity = Instant::now();
-            sync_plain_registration(id, &mut connection, registry);
+            let lost = sync_plain_registration(id, &mut connection, registry);
             conns.insert(id, Rx::Plain(connection));
+            if lost {
+                teardown(id, conns, registry);
+            }
         }
         Some(Rx::TlsPending(pending)) => match ServerConnection::new(pending.config) {
             Ok(mut tls) => {
@@ -1825,8 +1965,11 @@ fn claim(id: u64, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) {
                     out_progress: Instant::now(),
                     announce: None,
                 };
-                sync_tls_registration(id, &mut connection, registry);
+                let lost = sync_tls_registration(id, &mut connection, registry);
                 conns.insert(id, Rx::Tls(connection));
+                if lost {
+                    teardown(id, conns, registry);
+                }
             }
             Err(error) => {
                 pending
@@ -2013,10 +2156,7 @@ fn resume_reading(id: u64, conns: &mut HashMap<u64, Rx>, registry: &mio::Registr
             c.last_activity = Instant::now();
             drive_tls(id, c, true, false, registry)
         }
-        Some(Rx::Udp(c)) if !c.flow.is_paused() => {
-            drive_udp(id, c, true, false, registry);
-            false
-        }
+        Some(Rx::Udp(c)) if !c.flow.is_paused() => drive_udp(id, c, true, false, registry),
         _ => false,
     };
     if remove {
@@ -2353,17 +2493,39 @@ pub fn listen(host: &str, port: u16, subscriber: u64) -> std::io::Result<u64> {
             outbound: None,
         },
     );
-    reactor().cmd(Cmd::Listen {
+    start_watching(id, "cannot accept connections", |started| Cmd::Listen {
         id,
         listener,
         owner,
-    });
-    // See `connect` — closes the race with `reactor_died`'s sweep.
-    if REACTOR_DOWN.load(Ordering::SeqCst) {
-        reg().remove(&id);
-        return Err(reactor_dead_err());
-    }
-    Ok(id)
+        started,
+    })
+}
+
+/// Hand a bound socket to the reactor and wait until it takes it, so one that nothing would
+/// ever arrive on is an error here, to whoever asked for it; `refused` opens the message. The reactor blocks on
+/// nothing, so the wait is short; one that has died drops the command, which ends it too.
+fn start_watching(
+    id: u64,
+    refused: &str,
+    command: impl FnOnce(StartAnswer) -> Cmd,
+) -> std::io::Result<u64> {
+    let (started, answer) = std::sync::mpsc::channel();
+    reactor().cmd(command(started));
+    let outcome = {
+        let _out_of_pool = crate::process::dirty_block();
+        answer.recv()
+    };
+    // See `connect` for the second check — it closes the race with `reactor_died`'s sweep.
+    let error = match outcome {
+        Ok(Ok(())) if !REACTOR_DOWN.load(Ordering::SeqCst) => return Ok(id),
+        Ok(Err(error)) => std::io::Error::new(
+            error.kind(),
+            format!("{refused}, because {}", why_unwatched(&error)),
+        ),
+        _ => reactor_dead_err(),
+    };
+    reg().remove(&id);
+    Err(error)
 }
 
 /// `(tcp-controlling-process sock pid)` — make `pid` the owner of `sock`'s
@@ -2604,18 +2766,13 @@ pub fn udp_open(host: &str, port: u16, subscriber: u64) -> std::io::Result<u64> 
             outbound: None,
         },
     );
-    reactor().cmd(Cmd::Udp {
+    start_watching(id, "cannot open the socket", |started| Cmd::Udp {
         id,
         socket,
         owner,
         binary,
-    });
-    // See `connect` — closes the race with `reactor_died`'s sweep.
-    if REACTOR_DOWN.load(Ordering::SeqCst) {
-        reg().remove(&id);
-        return Err(reactor_dead_err());
-    }
-    Ok(id)
+        started,
+    })
 }
 
 /// `(udp-send sock host port data)` — send one datagram from `sock` to `host`:`port`.
@@ -2952,18 +3109,13 @@ pub fn tls_listen(
             outbound: None,
         },
     );
-    reactor().cmd(Cmd::TlsListen {
+    start_watching(id, "cannot accept connections", |started| Cmd::TlsListen {
         id,
         listener,
         owner,
         config,
-    });
-    // See `connect` — closes the race with `reactor_died`'s sweep.
-    if REACTOR_DOWN.load(Ordering::SeqCst) {
-        reg().remove(&id);
-        return Err(reactor_dead_err());
-    }
-    Ok(id)
+        started,
+    })
 }
 
 fn invalid(msg: &str) -> std::io::Error {
@@ -3028,5 +3180,99 @@ mod trust_store_tests {
         // unparsable certificates count as none
         let garbage = vec![CertificateDer::from(vec![0u8, 1, 2, 3])];
         assert_eq!(trust_roots(garbage).len(), bundled);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod refused_socket_tests {
+    use super::*;
+
+    fn free_port() -> u16 {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        free.local_addr().expect("its address").port()
+    }
+
+    fn refuse(port: u16, refused: bool) {
+        REFUSED_PORTS[usize::from(port)].store(refused, Ordering::SeqCst);
+    }
+
+    /// `call`'s value, or its error's message, printed.
+    fn outcome(interp: &mut crate::Interp, call: &str) -> String {
+        let source = format!("(try {call} (catch problem (get problem :message)))");
+        let value = interp.eval_str(&source).expect("the error is caught");
+        interp.print(value)
+    }
+
+    fn assert_says_what_to_do(message: &str, refused: &str) {
+        assert!(
+            message.contains(&format!("{refused}, because this computer has reached"))
+                && message.contains("limit on open connections")
+                && !message.contains("os error"),
+            "{message}"
+        );
+        let own = reg().remove_owned_by(crate::process::self_pid());
+        assert!(own.is_empty(), "the refused socket is still registered");
+    }
+
+    /// A socket the poll refuses is an error where it was asked for, in words a person can act
+    /// on, and leaves nothing behind. The refusal was dropped: each of these answered a
+    /// socket, and nothing ever arrived on it.
+    #[test]
+    fn a_listener_the_system_refuses_is_an_error_that_says_what_to_do() {
+        let mut interp = crate::Interp::new();
+        for call in ["tcp/listen", "udp/open"] {
+            let port = free_port();
+            let listening = format!("({call} \"127.0.0.1\" {port})");
+            refuse(port, true);
+            let message = outcome(&mut interp, &listening);
+            refuse(port, false);
+            let refused = match call {
+                "udp/open" => "cannot open the socket",
+                _ => "cannot accept connections",
+            };
+            assert_says_what_to_do(&message, refused);
+            let taken = outcome(&mut interp, &listening);
+            assert!(taken.starts_with("#<socket"), "{taken}");
+            reg().remove_owned_by(crate::process::self_pid());
+        }
+    }
+
+    #[test]
+    fn a_connect_the_system_refuses_is_an_error_that_says_what_to_do() {
+        let mut interp = crate::Interp::new();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a server");
+        let port = server.local_addr().expect("its address").port();
+        refuse(port, true);
+        for call in ["tcp/connect", "tls/connect"] {
+            let message = outcome(&mut interp, &format!("({call} \"127.0.0.1\" {port})"));
+            assert_says_what_to_do(&message, "connection closed");
+        }
+        refuse(port, false);
+    }
+
+    /// A connection accepted and then refused by the poll is closed: its owner hears
+    /// `[:tcp-closed]`, the message every server handles, and the client is let go.
+    #[test]
+    fn an_accepted_connection_the_system_refuses_is_closed_not_silent() {
+        let mut interp = crate::Interp::new();
+        let port = free_port();
+        let listening = outcome(&mut interp, &format!("(tcp/listen \"127.0.0.1\" {port})"));
+        assert!(listening.starts_with("#<socket"), "{listening}");
+        refuse(port, true);
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .expect("a read timeout");
+        let heard = outcome(
+            &mut interp,
+            "(receive
+               ([:tcp-accept _ client]
+                 (do (tcp/controlling-process client (self))
+                     (receive ([:tcp-closed ^client] :closed) (after 5000 :hung))))
+               (after 5000 :nothing-accepted))",
+        );
+        refuse(port, false);
+        assert_eq!(heard, ":closed");
+        assert_eq!(client.read(&mut [0u8; 8]).expect("the client's end"), 0);
     }
 }

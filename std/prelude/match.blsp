@@ -1215,7 +1215,7 @@ and carries the name as `:name`."
 
 (defn- %match-small? (form) (>= (%match-size-budget form 64) 0))
 
-;; ---- names a failed clause bound (KI-452) -----------------------------------------------------
+;; NAMES A FAILED CLAUSE BOUND (KI-453).
 ;; A clause's fail-continuation is spliced where the clause fails, which may be INSIDE the `let`s
 ;; that bound its names: `(match [1 2] ([x :three] x) ([_ y] [x y]))` read the first clause's `x` in
 ;; the second, where the `x` meant is the one around the match. So the chain carries the names the
@@ -1320,7 +1320,7 @@ and carries the name as `:name`."
 ;;
 ;; Splicing puts rest-code under the names this clause has bound by then. Where the following
 ;; clauses read one of those names from outside (`outer`), it is never spliced: they would read
-;; this clause's (KI-452).
+;; this clause's (KI-453).
 ;;
 ;; `nil-fail?` is the `receive` matcher's escape from the thunk. A receive
 ;; clause's "body" is its result vector `[idx var…]` (`%receive-result-clause`) — always
