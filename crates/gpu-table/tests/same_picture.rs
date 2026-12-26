@@ -401,6 +401,16 @@ impl Kernel for Painter {
                     mapped_at_creation: false,
                 });
             }
+            b"compiles" => gpu.answer(&Answer::Bytes(compiled_beside(device))),
+            b"refused apart" => std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    compute(
+                        device,
+                        "@compute @workgroup_size(1) fn count() {}",
+                        "missing",
+                    )
+                });
+            }),
             b"no vertices" => self.draw_of(device, queue, 0..0, 0..24),
             b"no indices" => self.draw_of(device, queue, 0..48, 0..0),
             b"whole" => self.draw_of(device, queue, 0..48, 0..24),
@@ -412,6 +422,60 @@ impl Kernel for Painter {
         }
         Ok(())
     }
+}
+
+fn compute(device: &wgpu::Device, source: &str, entry: &str) -> wgpu::ComputePipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+/// How long a large shader compiled on a thread of its own, and the longest anything else then waited for
+/// the device: two `u64`s of nanoseconds.
+fn compiled_beside(device: &wgpu::Device) -> Vec<u8> {
+    use std::fmt::Write;
+    // (a number of this run's own, so that no driver has it kept)
+    let own = std::process::id();
+    let mut source = "@group(0) @binding(0) var<storage, read_write> counted: array<f32>;
+@compute @workgroup_size(1) fn count(@builtin(global_invocation_id) id: vec3<u32>) {
+    var sum = counted[id.x];\n"
+        .to_string();
+    for step in 0..2000 {
+        let _ = writeln!(
+            source,
+            "    sum = sin(sum * {own}.5 + {step}.25) + counted[id.x + {step}u];"
+        );
+    }
+    source += "    counted[id.x] = sum;\n}";
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (compiling, longest) = std::thread::scope(|threads| {
+        let compiling = threads.spawn(|| {
+            let begun = std::time::Instant::now();
+            compute(device, &source, "count");
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            begun.elapsed()
+        });
+        let mut longest = std::time::Duration::ZERO;
+        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            let begun = std::time::Instant::now();
+            let _ = device.create_sampler(&Default::default());
+            longest = longest.max(begun.elapsed());
+        }
+        (compiling.join().expect("the shader compiles"), longest)
+    });
+    [compiling, longest]
+        .iter()
+        .flat_map(|time| (time.as_nanos() as u64).to_le_bytes())
+        .collect()
 }
 
 impl Painter {
@@ -617,10 +681,25 @@ fn the_host_hears_when_a_library_makes_pipelines() {
 }
 
 #[test]
+fn a_pipeline_compiles_with_nobody_waiting_for_it() {
+    let Some(mut trial) = trial() else { return };
+    let frame = trial.frame(b"compiles", &[]).expect("the shader compiles");
+    let answered = frame.answered.expect("the two times");
+    let times = &answered[answered.len() - 16..];
+    let time = |at: usize| u64::from_le_bytes(times[at..at + 8].try_into().expect("eight bytes"));
+    let (compiling, longest) = (time(0), time(8));
+    assert!(
+        longest < compiling / 2,
+        "a sampler waited {longest} ns while a shader compiled for {compiling} ns"
+    );
+}
+
+#[test]
 fn what_a_library_gets_wrong_fails_its_frame_alone() {
     let Some(mut trial) = trial() else { return };
     for (data, said) in [
         (&b"refused"[..], "too large"),
+        (b"refused apart", "missing"),
         (b"panics", "the painter slipped"),
         (b"outside", "error scopes"),
         (b"?", "nothing known to draw"),

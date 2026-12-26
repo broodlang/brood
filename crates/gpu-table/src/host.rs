@@ -307,6 +307,23 @@ impl Host {
     }
 
     fn made(&self, asked: Make) -> Answer<Handle> {
+        // (a compile takes seconds: nothing else the table does waits for one)
+        let asked = match asked {
+            Make::DrawPipeline(asked) => {
+                let pipeline = self.compiled(|| self.draw_pipeline(&asked))?;
+                return Ok(self.kept().things.put(Thing::DrawPipeline(pipeline)));
+            }
+            Make::ComputePipeline {
+                label,
+                layout,
+                stage,
+            } => {
+                let pipeline =
+                    self.compiled(|| self.compute_pipeline(label.as_deref(), layout, &stage))?;
+                return Ok(self.kept().things.put(Thing::ComputePipeline(pipeline)));
+            }
+            other => other,
+        };
         let device = &self.device;
         let mut kept = self.kept();
         let thing = match &asked {
@@ -403,26 +420,8 @@ impl Host {
                     entries: &entries,
                 }))
             }
-            Make::DrawPipeline(asked) => Thing::DrawPipeline(self.draw_pipeline(&kept, asked)?),
-            Make::ComputePipeline {
-                label,
-                layout,
-                stage,
-            } => {
-                let constants = stage.constants();
-                let layout = layout
-                    .map(|layout| kept.pipeline_layout(layout))
-                    .transpose()?;
-                Thing::ComputePipeline(device.create_compute_pipeline(
-                    &wgpu::ComputePipelineDescriptor {
-                        label: label.as_deref(),
-                        layout,
-                        module: kept.shader(stage.module)?,
-                        entry_point: stage.entry.as_deref(),
-                        compilation_options: stage.options(&constants),
-                        cache: self.cache(),
-                    },
-                ))
+            Make::DrawPipeline(_) | Make::ComputePipeline { .. } => {
+                unreachable!("compiled above")
             }
             Make::Encoder(label) => Thing::Encoder(device.create_command_encoder(
                 &wgpu::CommandEncoderDescriptor {
@@ -433,7 +432,54 @@ impl Host {
         Ok(kept.things.put(thing))
     }
 
-    fn draw_pipeline(&self, kept: &Kept, asked: &DrawPipeline) -> Answer<wgpu::RenderPipeline> {
+    /// The pipeline `compile` makes, or why the device refused it. A device keeps its errors for the
+    /// thread they came from, and a library may compile on threads of its own, where no frame hears one.
+    fn compiled<Pipeline>(&self, compile: impl FnOnce() -> Answer<Pipeline>) -> Answer<Pipeline> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let refused = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = compile();
+        let refused = pollster::block_on(refused.pop());
+        let memory = pollster::block_on(memory.pop());
+        match refused.or(memory) {
+            Some(error) => Err(error.to_string()),
+            None => pipeline,
+        }
+    }
+
+    fn compute_pipeline(
+        &self,
+        label: Option<&str>,
+        layout: Option<Handle>,
+        stage: &Stage,
+    ) -> Answer<wgpu::ComputePipeline> {
+        let (layout, module) = {
+            let kept = self.kept();
+            (kept.layout(layout)?, kept.shader(stage.module)?.clone())
+        };
+        Ok(self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label,
+                layout: layout.as_ref(),
+                module: &module,
+                entry_point: stage.entry.as_deref(),
+                compilation_options: stage.options(&stage.constants()),
+                cache: self.cache(),
+            }))
+    }
+
+    fn draw_pipeline(&self, asked: &DrawPipeline) -> Answer<wgpu::RenderPipeline> {
+        let (layout, vertex_module, fragment_module) = {
+            let kept = self.kept();
+            let fragment = asked.fragment.as_ref();
+            (
+                kept.layout(asked.layout)?,
+                kept.shader(asked.vertex.module)?.clone(),
+                fragment
+                    .map(|(stage, _)| kept.shader(stage.module).cloned())
+                    .transpose()?,
+            )
+        };
         let buffers: Vec<Option<wgpu::VertexBufferLayout<'_>>> = asked
             .buffers
             .iter()
@@ -450,25 +496,21 @@ impl Host {
             Some((stage, _)) => stage.constants(),
             None => Vec::new(),
         };
-        let fragment = match &asked.fragment {
-            Some((stage, targets)) => Some(wgpu::FragmentState {
-                module: kept.shader(stage.module)?,
+        let fragment = asked.fragment.as_ref().zip(fragment_module.as_ref()).map(
+            |((stage, targets), module)| wgpu::FragmentState {
+                module,
                 entry_point: stage.entry.as_deref(),
                 compilation_options: stage.options(&fragment_constants),
                 targets,
-            }),
-            None => None,
-        };
+            },
+        );
         Ok(self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: asked.label.as_deref(),
-                layout: asked
-                    .layout
-                    .map(|layout| kept.pipeline_layout(layout))
-                    .transpose()?,
+                layout: layout.as_ref(),
                 vertex: wgpu::VertexState {
-                    module: kept.shader(asked.vertex.module)?,
+                    module: &vertex_module,
                     entry_point: asked.vertex.entry.as_deref(),
                     compilation_options: asked.vertex.options(&vertex_constants),
                     buffers: &buffers,
@@ -568,6 +610,13 @@ impl Host {
 }
 
 impl Kept {
+    /// A pipeline's layout, where it has one of its own.
+    fn layout(&self, layout: Option<Handle>) -> Answer<Option<wgpu::PipelineLayout>> {
+        layout
+            .map(|layout| self.pipeline_layout(layout).cloned())
+            .transpose()
+    }
+
     fn colour(&self, target: &ColourTarget) -> Answer<wgpu::RenderPassColorAttachment<'_>> {
         Ok(wgpu::RenderPassColorAttachment {
             view: self.view(target.view)?,
