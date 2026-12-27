@@ -5551,3 +5551,6 @@ for the limit are "No space left on device", so the message says what was reache
 Its first version failed `net_reactor_death` once in CI: a `listen` learns of the reactor's death from its
 unanswered question, before the flag that says so was set, and a `connect` in that gap looked as if it
 worked. Whoever sees the death first now sets the flag.
+**2026-12-27 — a pattern group Brood does not have is an error (ADR-1011).** `(?m)` and `(?=...)` read as a
+group holding a question mark, matched nothing and said nothing; the HTTP benchmark fixture had one.
+`regex/problem` gives the same message as a value, for a pattern still being typed.

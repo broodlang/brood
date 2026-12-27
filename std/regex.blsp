@@ -42,9 +42,11 @@
 ;;   (?i:...) (?-i:...)  whole pattern at the top), or for one non-capturing group; every
 ;;                       string search also takes `{:fold? true}`, which is `(?i)` in front
 ;;
-;; A malformed pattern is never an error: a stray `*`, `{` or `)` and an unterminated
-;; `[` mean the characters they look like, because in a hand-written pattern they
-;; usually did. The one refusal is a repetition past *max-repeat*.
+;; A stray `*`, `{` or `)` and an unterminated `[` are never an error: they mean the
+;; characters they look like, because in a hand-written pattern they usually did. Two things
+;; are refused: a repetition past *max-repeat*, and a `(?` that opens none of the groups above
+;; (ADR-1011) — `(?m)`, `(?=...)` — which nobody writes meaning a question mark, and which
+;; read as one matched nothing and said nothing.
 ;;
 ;; NOT supported: backreferences and lookaround — neither has a linear-time engine.
 
@@ -62,13 +64,14 @@ A buffer is searched in place, never flattened: `rope-find` / `rope-find-backwar
 search a rope, `rope-count` counts its matches in slices that add up, and `rope-spans`
 lists the ones in a window — reading `^ $ .` a line at a time, as a buffer search
 does. `escape` quotes text into a pattern; `incomplete?` says a typed pattern is not
-finished yet.
+finished yet, and `problem` what is wrong with one.
 
 The dialect: literals, `.`, `* + ?` (and their lazy `*? +? ??` forms), `{m,n}`,
 `^ $`, `[...]`/`[^...]` sets with ranges, classes and POSIX classes (`[[:alpha:]]`), `\\d \\w \\s
 \\D \\W \\S \\b \\B`, the character escapes `\\n \\t \\r \\f \\v \\xHH \\u{…}`, `|`, capturing `(...)`, named
 `(?<name>...)` and non-capturing `(?:...)`, and case folding —
-`(?i)`, `(?i:...)`, or `{:fold? true}` on any search. No backreferences or lookaround. Each
+`(?i)`, `(?i:...)`, or `{:fold? true}` on any search. No backreferences or lookaround: a `(?`
+that opens none of these groups — `(?=...)`, `(?m)` — is an error that says so. Each
 pattern is parsed once and compiled once, then cached.")
 
 ;; ---- parse: pattern string -> AST -------------------------------------------
@@ -305,13 +308,41 @@ body starts at `body`."
 (defn- regex-group-name (pcs: (vector string) i:int -> (or nil (tuple string int)))
   "The name a group opening at `i` (a `(`) gives itself, as `[name body]`, or nil when it
 names none: `(?<name>…)` and Python's `(?P<name>…)`, whose body starts at `body`. A
-malformed one (`(?<1x>`, `(?<>`, `(?<=`) names nothing and keeps the old reading."
+malformed one (`(?<1x>`, `(?<>`) names nothing, and [[regex-refuse-group]] refuses it."
   (when (= (regex-peek pcs (inc i)) "?")
     (let (open (if (= (regex-peek pcs (+ i 2)) "P") (+ i 3) (+ i 2)))
       (when (= (regex-peek pcs open) "<")
         (let ([name close] (regex-name-run pcs (inc open) ""))
           (when (and (not (= name "")) (= (regex-peek pcs close) ">"))
             [name (inc close)]))))))
+
+(defn- regex-group-refusal (opening:string -> string)
+  "Why the group that starts `opening` (from its `(?`) is refused, and what to write instead."
+  (cond
+    (or (string/starts-with? opening "(?=") (string/starts-with? opening "(?!"))
+      "lookahead is not supported"
+    (or (string/starts-with? opening "(?<=") (string/starts-with? opening "(?<!"))
+      "lookbehind is not supported"
+    (string/starts-with? opening "(?P=") "backreferences are not supported"
+    (or (string/starts-with? opening "(?<") (string/starts-with? opening "(?P<"))
+      "a group name is a letter or `_`, then letters, digits and `_`, closed by `>`"
+    (string/starts-with? opening "(?m")
+      "`^` and `$` match only at the ends of the text; for the start of a line write `(?:^|\\n)`"
+    (string/starts-with? opening "(?s") "it is not needed, `.` already matches a newline"
+    else
+      "the groups are `(?:...)`, `(?<name>...)`, `(?i)` and `(?i:...)`; for the characters write `\\(\\?`"))
+
+(defn- regex-refuse-group (pcs i)
+  "Raise for the `(?` at `i`, which opens no group this dialect has."
+  (let (opening (apply str (seq/subvec pcs i (math/min (count pcs) (+ i 4)))))
+    (%raise {:kind :parse
+             :code "E0090"
+             :message (str "regex: `"
+                        opening
+                        "` in the pattern `"
+                        (apply str pcs)
+                        "`: "
+                        (regex-group-refusal opening))})))
 
 (defn- regex-atom (pcs i)
   "Parse one atom at `i`; returns [atom next]."
@@ -334,6 +365,8 @@ malformed one (`(?<1x>`, `(?<>`, `(?<=`) names nothing and keeps the old reading
       ;; the opening parens, which a recursive-descent parser sees in the right
       ;; order but would have to thread a counter through every rule to record).
         (let (noncap (and (= (regex-peek pcs (inc i)) "?") (= (regex-peek pcs (+ i 2)) ":"))
+              _ (when (and (not noncap) (= (regex-peek pcs (inc i)) "?"))
+                  (regex-refuse-group pcs i))
               [alt nxt] (regex-alt pcs (if noncap (+ i 3) (inc i))))
           [{:t :group :alt alt :cap (not noncap)} (inc nxt)])
       ; (inc nxt) skips the ')'
@@ -358,8 +391,8 @@ malformed one (`(?<1x>`, `(?<>`, `(?<=`) names nothing and keeps the old reading
 ;; The most a `{m,n}` may count to. The engine compiles a count into copies of the atom
 ;; (there is no counting state in a Thompson NFA), so `a{1,100000}` would be 100k
 ;; states and a failure that looks like a bug in the engine rather than in the pattern.
-;; A pattern asking for more than this is refused out loud, which is the one place
-;; this parser raises: every other malformation degrades to literal characters,
+;; A pattern asking for more than this is refused out loud, as an unknown `(?` group is
+;; ([[regex-refuse-group]]): every other malformation degrades to literal characters,
 ;; because a stray `{` or `*` in a hand-written pattern usually MEANT the character.
 (def *max-repeat* 1000)
 
@@ -875,6 +908,19 @@ this is the only way to tell that the text is unfinished rather than meant.
                           (= c ")") (walk (inc i) (math/max 0 (dec depth)) false)
                           else (walk (inc i) depth false))))))
       (walk 0 0 false))))
+
+(defn problem (pattern:string -> (or nil string))
+  "What is wrong with `pattern`, in words for the person typing it, or nil when a search can
+use it: `incomplete input` for one that is not finished ([[incomplete?]]), else the message a
+search would raise — a group the dialect does not have, a repetition past `*max-repeat*`.
+
+    (regex/problem \"foo(bar)\")  ;=> nil
+    (regex/problem \"foo(ba\")    ;=> \"incomplete input\""
+  (if (incomplete? pattern)
+    "incomplete input"
+    (try
+      (do (regex-search-src pattern) nil)
+      (catch refusal :when (= (:kind refusal) :parse) (:message refusal)))))
 
 ;; ---- lexing: a rule table, and a line rule ----------------------------------------
 

@@ -4507,8 +4507,9 @@ format       ; printf-style string formatting
 json         ; encode / decode
 regex        ; match? / matches? / find / find-all / replace / split / tokens / paint,
              ;   rope-find / rope-find-backward / rope-count / rope-spans (a rope in place,
-             ;   ADR-540), escape / incomplete? —
-             ;   Brood's pattern dialect, translated for the native engine (ADR-389)
+             ;   ADR-540), escape / incomplete? / problem —
+             ;   Brood's pattern dialect, translated for the native engine (ADR-389); a `(?`
+             ;   that opens none of its groups is an error (ADR-1011)
 set          ; set-specific algebra: set / union / intersection / difference / subset?
              ;   (conj/disj/get/into/contains? on a set are prelude — no import needed)
 fuzzy        ; fuzzy string matching

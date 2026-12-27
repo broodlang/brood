@@ -3,6 +3,12 @@
 
 (defmodule regex-test (:use test) (:use regex))
 
+; what a search with `pattern` is refused with, or "accepted"
+(defn- regex-refusal (pattern)
+  (try
+    (do (match? "text" pattern) "accepted")
+    (catch refusal (if (= (:kind refusal) :parse) (:message refusal) "another error"))))
+
 ; case-sensitive
 (describe "regex match? (search)"
   (test "literals search anywhere in the string"
@@ -245,10 +251,10 @@
     (let (found (find "a<x>" "\\(?<x>"))
       (assert= (get found :text) "<x>")
       (is (nil? (get found :named)))))
-  (test "a malformed name is the characters it looks like"
+  (test "a malformed name is refused, and escaped it is the characters"
     (assert= (get (find "(?<1x>a)" "\\(\\?<1x>a\\)") :text) "(?<1x>a)")
-    (assert= (get (find "?<1x>a" "(?<1x>a)") :text) "?<1x>a")
-    (assert= (get (find "?<>a" "(?<>a)") :text) "?<>a"))
+    (doseq (pattern ["(?<1x>a)" "(?<>a)" "(?P<>a)" "(?<name" "(?<na me>a)"])
+      (is (includes? (regex-refusal pattern) "a group name is a letter"))))
   (test "case folding reaches a named group"
     (assert= (named-text (find "ABC" "(?<b>b)" {:fold? true}) :b) "B")
     (assert= (named-text (find "ABC" "(?i)(?<b>b)") :b) "B"))
@@ -633,6 +639,56 @@
     (is (not (incomplete? "\\(")))
     (is (not (incomplete? "a)b")))
     (is (not (incomplete? "")))))
+
+;; ADR-1011: a `(?` that opens no group of this dialect used to be read as a group holding a
+;; literal `?`, so `(?m)^x` matched nothing and said nothing.
+(describe "regex — a group the dialect does not have"
+  (test "is an error that names it and says what to do"
+    (doseq ([pattern part]
+             [["(?=a)b" "lookahead"]
+               ["a(?!b)" "lookahead"]
+               ["(?<=a)b" "lookbehind"]
+               ["(?<!a)b" "lookbehind"]
+               ["(?<q>a)(?P=q)" "backreferences"]
+               ["(?m)^a" "start of a line"]
+               ["(?s)a.b" "already matches a newline"]
+               ["(?x)a" "the groups are"]
+               ["(?im)a" "the groups are"]
+               ["(?)" "the groups are"]
+               ["(?" "the groups are"]])
+      (let (refusal (regex-refusal pattern))
+        (is (includes? refusal part))
+        (is (includes? refusal pattern)))))
+  (test "every entry point refuses it"
+    (doseq (search [(fn (pattern) (match? "a" pattern))
+                     (fn (pattern) (matches? "a" pattern))
+                     (fn (pattern) (find "a" pattern))
+                     (fn (pattern) (find-all "a" pattern))
+                     (fn (pattern) (replace "a" pattern "b"))
+                     (fn (pattern) (tokenizer [[pattern :tag]]))
+                     (fn (pattern) (rope-find (text/string-> "a") pattern 0))])
+      (assert= (try (do (search "x(?=a)") :accepted) (catch refusal (:kind refusal))) :parse)))
+  (test "a `(?` that is not a group is left alone"
+    (is (match? "(?m)" "\\(\\?m\\)"))
+    (is (match? "(" "[(?=]"))
+    (is (match? "?" "[(?=]"))
+    (is (match? "(?=" (escape "(?="))))
+  (test "problem says it as a value, for a pattern still being typed"
+    (doseq (pattern ["" "abc" "(?i)a" "*" "a)" "(?<n>a)" "[(?=]"]) (is (nil? (problem pattern))))
+    (doseq (pattern ["(" "(?" "(?=" "(?<na" "[a" "a\\"])
+      (assert= (problem pattern) "incomplete input"))
+    (assert= (problem "(?=a)") (regex-refusal "(?=a)"))
+    (is (includes? (problem "a{5000}") "repeats more than")))
+  (test "the groups it has still open"
+    (doseq (pattern ["(?:a)" "(?i)A" "(?-i)a" "(?i:A)" "(?<n>a)" "(?P<n>a)" "(a)?" "((?:a))"])
+      (is (match? "a" pattern))))
+  (test "a process that meets one keeps its kind and message"
+    (let (parent (self))
+      (doseq (_ (range 4)) (spawn (send parent [:refused (regex-refusal "(?=a)")])))
+      (doseq (_ (range 4))
+        (receive
+          ([:refused message] (is (includes? message "lookahead")))
+          (after 5000 (is false)))))))
 
 ;; ADR-573: case folding written in the pattern (`(?i)`, `(?i:…)`) or asked for (`:fold?`), and
 ;; the POSIX bracket classes — read the same by the string searches and the rope searches.
