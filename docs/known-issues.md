@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-463 | **A typed parameter of an ability's op, `(scale (self factor:float))`, was reported as an unbound name** — an op had its own spelling for types, `(factor float)`; it now has the one every parameter list has | ✅ **fixed** 2026-12-27 |
 | KI-462 | **A named `fn` or a named `let` in a parameter's default failed when the function was called** — `parameter list must be a list` — as did a typed `fn` there | ✅ **fixed** 2026-12-27: a default is expanded like the rest of the function |
 | KI-461 | **After a save, a function went on being held to the signature it had before it** — an edited or deleted `sig` stayed in force until a restart, and a reload that failed kept the new types beside the old code | ✅ **fixed** 2026-12-27: a reload replaces the declarations its file makes, or puts them all back |
 | KI-460 | **A terminal that went away was not told to the program reading it** — the reader thread of `term/forward-input` ended on the error and a loop waiting for a key waited forever | ✅ **fixed** 2026-12-27: it delivers `[:hangup :display-lost]`, as a window does |

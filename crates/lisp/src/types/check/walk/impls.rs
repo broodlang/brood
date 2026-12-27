@@ -106,7 +106,7 @@ pub(super) fn check_one_impl_return(
     let Some(&params_form) = fn_items.get(1) else {
         return;
     };
-    // Bind the impl's params, seeding each with the op spec's declared `(name T)` type where
+    // Bind the impl's params, seeding each with the op spec's declared `name:T` type where
     // present (a contract, bound authoritatively like a sig param so the body checks against
     // it) and unknown otherwise, then grade the body's last form against the declared return.
     let param_types = info.op_params_by_name(&ability, &op);

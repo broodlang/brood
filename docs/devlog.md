@@ -5620,3 +5620,6 @@ typed `fn` in one failed at the call.
 `<` and `sort` to `Comparable`. **Breaking:** `(defmethod num/add [usd usd] (a b) …)` is
 `(impl Add [usd usd] (num/add (a b) …))`, `(defmethod compare-to [ver ver] (a b) …)` is
 `(impl Comparable [ver ver] (compare-to (a b) …))`, and a missing one raises `:%no-impl`, not `:%no-method`.
+
+**2026-12-27 — an op's parameters say their types like any others (KI-463).** `(scale (self factor:float) :-> int)`.
+**Breaking:** the pair `(factor float)` is an error that names the new spelling.

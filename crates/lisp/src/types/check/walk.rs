@@ -508,7 +508,7 @@ fn check_into_inner(heap: &Heap, form: Value, ctx: &Ctx, out: &mut Vec<Finding>)
 ///
 /// - an **ability op** on a record-typed variable with no impl (`(let (c (circle 2))
 ///   (size c))` when `Size` has none for circle), and each argument against the op's
-///   declared `(name T)` parameter type (ADR-180) — the gradual relation the sig-param
+///   declared `name:T` parameter type (ADR-180) — the gradual relation the sig-param
 ///   check uses, so a precise arg is checked `⊆`, a dynamic one `∩ ≠ ⊥`;
 /// - an **op that dispatches on several arguments** with at least one of them a symbol, each
 ///   one's identity resolved syntactically or from its inferred record type (ADR-1022);
@@ -537,7 +537,7 @@ fn check_dispatch_hooks(
             out,
         );
     }
-    // Each argument against the op's declared `(name T)`, however the op dispatches.
+    // Each argument against the op's declared `name:T`, however the op dispatches.
     if let (Some(info), false) = (ctx.ability(), shadowed)
         && let Some((ability, op)) = info
             .op_of(head)

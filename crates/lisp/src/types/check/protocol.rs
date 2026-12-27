@@ -236,13 +236,24 @@ fn parse_op(heap: &Heap, form: Value) -> Option<Op> {
     };
     let variadic = args.iter().any(|&a| is_rest_marker(a));
     // Fixed params are those before the `&` marker (a variadic op takes >= that many).
-    let arity = args.iter().take_while(|&&a| !is_rest_marker(a)).count();
+    // `unit: TYPE` is one parameter written as two forms (ADR-420).
+    let arity = args
+        .iter()
+        .take_while(|&&a| !is_rest_marker(a))
+        .filter(|&&a| !names_type_next(a))
+        .count();
     Some(Op {
         name,
         arity,
         variadic,
         provided: false,
     })
+}
+
+/// Is `param` a `name:` whose type is the next form of its parameter list?
+fn names_type_next(param: Value) -> bool {
+    use crate::syntax::typed::{TypedName, split};
+    matches!(param, Value::Sym(s) if matches!(split(value::symbol_name_ref(s)), Some(TypedName::Next(_))))
 }
 
 /// True when op spec `spec` carries a default-implementation body — a form beyond the
@@ -335,6 +346,12 @@ fn record_ctor_id(heap: &Heap, form: Value) -> Option<String> {
     sym_name(*items.get(1)?)
 }
 
+/// What an impl is registered for, as one name: its id, or for an ability that dispatches on
+/// several arguments the vector of them as written.
+fn impl_key_name(heap: &Heap, key: Value) -> Option<String> {
+    sym_name(key).or_else(|| key_ids(heap, Some(key)).map(|ids| spelled_key(&ids)))
+}
+
 /// Collect `(…/register-impl (quote A) (quote op) :ID …)` forms from this file.
 fn collect_register_impls(
     heap: &Heap,
@@ -357,7 +374,7 @@ fn collect_register_impls(
                 .get(2)
                 .and_then(|&v| unquote(heap, v))
                 .and_then(sym_name);
-            let id = items.get(3).copied().and_then(sym_name);
+            let id = items.get(3).copied().and_then(|v| impl_key_name(heap, v));
             if let (Some(a), Some(op), Some(id)) = (a, op, id) {
                 if id == "default" {
                     defaults.insert((a, op));
@@ -423,7 +440,7 @@ fn read_impls_registry(
             continue;
         };
         for (idk, _) in heap.map_entries(inner_id) {
-            if let Some(id) = sym_name(idk) {
+            if let Some(id) = impl_key_name(heap, idk) {
                 if id == "default" {
                     defaults.insert((a.clone(), o.clone()));
                 } else {
@@ -590,7 +607,7 @@ pub(super) struct AbilityInfo {
     /// impl-return check.
     op_ret: HashMap<(String, String), crate::types::Ty>,
     /// `(ability, op)` → its declared **parameter types**, one entry per position (the
-    /// `(name T)` sibling of `:-> RET`, ADR-180). `None` at a position = untyped there (the
+    /// `name:T` sibling of `:-> RET`, ADR-180). `None` at a position = untyped there (the
     /// common case — `self` is untyped, and most params are bare). Drives call-site argument
     /// checking (`op_params_by_name`) and precise impl-body param binding. Same two sources as
     /// `op_ret`, so a param type declared in another module is visible here too.
@@ -762,7 +779,7 @@ fn spec_ret_form(heap: &Heap, spec: Value) -> Option<Value> {
 }
 
 /// The per-position parameter types of an op spec `(op (p0 (p1 T1) …) …)`: `Some(ty)` for a
-/// typed `(name T)` entry, `None` for a bare symbol (or a `&`-rest marker). `None` (the
+/// typed entry, `(name T)` once `defability` has read it, `None` for a bare symbol (or a `&`-rest marker). `None` (the
 /// whole result) when the spec has no parameter list or declares no type at all — so an op
 /// with all-bare params contributes nothing to argument checking. The parameter list is a
 /// LIST (ADR-512).

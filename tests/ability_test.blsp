@@ -515,18 +515,30 @@
           :to *err*))
       (assert= nil (seq orphans)))))
 
-(describe "typed ability op parameters: (->string T) in an op spec (ADR-180)"
+(describe "typed ability op parameters: name:TYPE in an op spec (ADR-180)"
+  (test "both spellings a parameter list has are read, and neither is an unbound name (KI-463)"
+    (assert= (checker-messages "(defability Sd (sd (self factor:float unit: (or string nil)))) (impl Sd :int (sd (n f u) f)) (defn ok () (sd 5 2.5 nil))")
+      (list))
+    (is (abt-warns-about? "(defability Sd (sd (self factor:float unit: (or string nil)))) (impl Sd :int (sd (n f u) f)) (defn bad () (sd 5 2.5 7))"
+          "argument 3 expects")))
+  (test "what is no parameter is refused by name"
+    (each [["(defability Se (se (self (factor float))))" "`name:TYPE`"]
+            ["(defability Se (se (self unit:)))" "names no type"]
+            ["(defability Se (se (self -> int)))" "`:-> TYPE`"]]
+      (fn ([source why])
+        (is (includes? (try (do (reflect/eval-string source) "nothing") (catch e (error-message e)))
+              why)))))
   (test "a bad argument to a typed op param is flagged"
-    (is (abt-warns-about? "(defability Sc (sc (self (factor float)) :-> int)) (impl Sc :int (sc (n f) n)) (defn bad () (sc 5 \"x\"))"
+    (is (abt-warns-about? "(defability Sc (sc (self factor:float) :-> int)) (impl Sc :int (sc (n f) n)) (defn bad () (sc 5 \"x\"))"
           "argument 2 expects float")))
   (test "a correct argument, and an untyped position, stay silent"
-    (is (not (abt-warns-about? "(defability Sc (sc (self (factor float)) :-> int)) (impl Sc :int (sc (n f) n)) (defn ok () (sc 5 2.5))"
+    (is (not (abt-warns-about? "(defability Sc (sc (self factor:float) :-> int)) (impl Sc :int (sc (n f) n)) (defn ok () (sc 5 2.5))"
                "argument")))
     (is (not (abt-warns-about? "(defability Pl (pl (self k) :-> int)) (impl Pl :int (pl (n k) n)) (defn ok () (pl 5 \"anything\"))"
                "argument"))))
   (test "an unknown-typed argument DEFERS — soundness (no false positive)"
     ;; `(sc 5 x)` where x is an untyped param is dynamic → the ∩ relation never over-warns.
-    (is (not (abt-warns-about? "(defability Sc (sc (self (factor float)) :-> int)) (impl Sc :int (sc (n f) n)) (defn f (x) (sc 5 x))"
+    (is (not (abt-warns-about? "(defability Sc (sc (self factor:float) :-> int)) (impl Sc :int (sc (n f) n)) (defn f (x) (sc 5 x))"
                "argument")))))
 
 ;; ---- provided (default-body) ops: implement the required op, inherit the rest (ADR-185) ----

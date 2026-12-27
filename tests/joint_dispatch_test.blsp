@@ -109,8 +109,13 @@
     (is (any? (checker-messages "(defability Kc :dispatch [0 1] (kc (a b) :-> nil)) (impl Kc [:int :int] (kc (a b) nil)) (defn use-it () (+ 1 (kc 5 6)))")
           (fn (message) (includes? message "got nil")))))
   (test "an argument is checked against the type its op declares"
-    (is (any? (checker-messages "(defability Ke :dispatch [0 1] (ke (a b (note int)))) (impl Ke [:int :int] (ke (a b note) note)) (defn use-it () (ke 1 2 \"three\"))")
+    (is (any? (checker-messages "(defability Ke :dispatch [0 1] (ke (a b note:int))) (impl Ke [:int :int] (ke (a b note) note)) (defn use-it () (ke 1 2 \"three\"))")
           (fn (message) (includes? message "ability Ke/ke: argument 3 expects int")))))
+  (test "one pair's ops may be split over two impls, and an op no impl has is reported"
+    (let (declared "(defability Kf :dispatch [0 1] (kf (a b)) (kg (a b))) (impl Kf [:int :int] (kf (a b) a)) ")
+      (assert= (checker-messages (str declared "(impl Kf [:int :int] (kg (a b) b))")) (list))
+      (is (any? (checker-messages (str declared "(impl Kf [:int :string] (kg (a b) b))"))
+            (fn (message) (includes? message "impl is missing op `kg`"))))))
   (test "only the arguments it dispatches on have to be known"
     (is (any? (checker-messages "(defability Kd :dispatch [0 2] (kd (a b c))) (impl Kd [:int :int] (kd (a b c) a)) (defn use-it (x) (kd 5 x \"s\"))")
           (fn (message) (includes? message "no impl of `kd` for [:int :string]"))))))

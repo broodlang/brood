@@ -603,7 +603,7 @@ which is meaningless for a rope, so falling through unconditionally would swap a
   ; The op specs are found by position (`%defability-op-specs`): a keyword clause's value —
   ; a `:derive-record` recipe `(fn (fields) …)` is a list too — is never one.
   (%defability-check-specs aname specs)
-  (let (ops (%defability-op-specs specs)
+  (let (ops (map (%defability-op-specs specs) (fn (op) (%defability-typed-op aname op)))
         ;; The ability's own docstring, if it wrote one — the leading string in `specs`.
         ;; Each generated op inherits it (see the `defn` below): an op IS the ability's
         ;; surface, and a generic function with no doc at all is a hole in `(doc …)`,
@@ -667,9 +667,8 @@ which is meaningless for a rope, so falling through unconditionally would swap a
                   (fn (op)
                     (let (op-name (first op)
                           ; the parameter list → bare param symbols; dispatch reads the FIRST
-                          ; arg's identity. A param may be typed `(->string T)` (the `:-> RET`
-                          ; sibling — a checker-only annotation, ADR-180); strip the type here
-                          ; so the generated `defn` gets a plain symbol, `factor` not `(factor float)`.
+                          ; arg's identity. A typed one is `(name T)` by now (`%defability-op-params`):
+                          ; the type is for the checker (ADR-180), so it is dropped here.
                           arg-syms (map (second op) (fn (s) (if (pair? s) (first s) s)))
                           first-arg (first arg-syms)
                           ; a *constant* [ability op] key — a quoted literal, built once
@@ -740,6 +739,39 @@ which is meaningless for a rope, so falling through unconditionally would swap a
                             checked-call
                             (list '%no-impl op-key id-sym))))))))
     (cons 'do (append reg (append op-defs provided-defs)))))
+
+(defn- %defability-typed-op (aname op)
+  "Op spec `op` with its typed parameters in the one shape its readers know, `(name TYPE)`."
+  (cons (first op) (cons (%defability-op-params aname (first op) (second op)) (rest (rest op)))))
+
+(defn- %defability-op-params (aname op-name params)
+  "`params` of an op, a typed one — `factor:float`, or `unit:` and its type as the next form, as
+in any parameter list (ADR-420) — read as `(factor float)`. Refused: a parameter that is a
+list, which was once how an op said a type and is a default elsewhere, and a `->`, since an op
+says its result after its parameters. `factor:float` used to name a parameter that (KI-463)."
+  (let (refuse (fn (& why) (error "defability " aname ": op `" op-name "`: " (apply str why))))
+    (cond
+      (empty? params) nil
+      (= (first params) '->) (refuse "its result type goes after the parameter list, as `:-> TYPE`")
+      (pair? (first params))
+        (refuse "a parameter is a name, got "
+          (pr-str (first params))
+          "; a typed one is `name:TYPE`, or `name: (TYPE …)` for a type that is a list")
+      (not (symbol? (first params))) (refuse "a parameter is a name, got " (pr-str (first params)))
+      else
+        (let (text (->string (first params))
+              at (%str-index-of text ":")
+              next-form? (and at (> at 0) (= at (- (count text) 1))))
+          (cond
+            (and next-form? (empty? (rest params))) (refuse "`" text "` names no type")
+            next-form?
+              (cons (list (symbol (string/substring text 0 at)) (second params))
+                (%defability-op-params aname op-name (rest (rest params))))
+            (and at (> at 0))
+              (cons (list (symbol (string/substring text 0 at))
+                      (symbol (string/substring text (+ at 1) (count text))))
+                (%defability-op-params aname op-name (rest params)))
+            else (cons (first params) (%defability-op-params aname op-name (rest params))))))))
 
 (defn- %defability-dispatch (aname specs ops)
   "The `:dispatch` positions of a `defability`, checked, or nil for one that dispatches on its

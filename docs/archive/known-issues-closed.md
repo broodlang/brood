@@ -5,6 +5,17 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-463 — A typed parameter of an ability's op was reported as an unbound name ✅ fixed 2026-12-27
+
+**Symptom.** `(defability Scale (scale (self factor:float)))` ran, and `nest check` reported `unbound symbol: factor:float`.
+
+**Cause.** An op's parameter types had a spelling of their own, `(factor float)`, from before typed parameters (ADR-420).
+The colon spelling was never read: it named a parameter `factor:float`. The generated function took it apart, being a `defn`,
+and the call to the implementation inside passed the name as written.
+
+**Fix.** `defability` reads the two spellings every other parameter list has, `factor:float` and `unit: (or string nil)`. The
+pair is refused, naming the new one: elsewhere a list in that place is a default.
+
 ## KI-462 — A named `fn` or a named `let` in a parameter's default failed when the function was called ✅ fixed 2026-12-27
 
 **Symptom.** `(defn f (&optional (g (fn self (n) …))) (g 3))` loads, and `(f)` raises `type error: parameter list must be a

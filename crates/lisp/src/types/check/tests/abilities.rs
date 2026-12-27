@@ -334,7 +334,7 @@ fn open_ability_param_accepts_anything() {
     );
 }
 
-// ---- typed ability op parameters: `(name T)` in an op spec (ADR-180) ----
+// ---- typed ability op parameters: `name:T` in an op spec (ADR-180) ----
 
 #[test]
 fn ability_op_typed_param_flags_a_bad_argument() {
@@ -342,7 +342,7 @@ fn ability_op_typed_param_flags_a_bad_argument() {
     // the argument-side sibling of the `:-> RET` return flow.
     let ws = file_warnings(
         "\
-         (defability Scale (scale (self (factor float)) :-> int))\n\
+         (defability Scale (scale (self factor:float) :-> int))\n\
          (impl Scale :int (scale (n f) n))\n\
          (defn bad () (scale 5 \"x\"))",
     );
@@ -358,7 +358,7 @@ fn ability_op_typed_param_accepts_a_good_argument() {
     // A float where a float is wanted, and an untyped position — neither warns.
     let ws = file_warnings(
         "\
-         (defability Scale (scale (self (factor float)) :-> int))\n\
+         (defability Scale (scale (self factor:float) :-> int))\n\
          (impl Scale :int (scale (n f) n))\n\
          (defn ok () (scale 5 2.5))",
     );
@@ -383,7 +383,7 @@ fn ability_op_typed_param_flows_into_the_impl_body() {
     // declares `:-> int` is a provable return mismatch (caught only because the param is typed).
     let ws = file_warnings(
         "\
-         (defability Scale (scale (self (factor float)) :-> int))\n\
+         (defability Scale (scale (self factor:float) :-> int))\n\
          (impl Scale :int (scale (n f) f))",
     );
     assert!(
