@@ -607,13 +607,14 @@ pub(super) fn gradual_of(heap: &Heap, expr: Value, ctx: &Ctx) -> GradualTy {
         let heap_declared = (!ctx.is_file_global(s))
             .then(|| declared_heap_value_ty(heap, s))
             .flatten();
-        let heap_global = (!ctx.is_file_global(s))
+        let assumed = !ctx.is_unknown_setting(heap, s);
+        let heap_global = (assumed && !ctx.is_file_global(s))
             .then(|| global_value_ty(heap, s))
             .flatten();
         return match ctx
             .declared_value_ty(s)
             .or(heap_declared)
-            .or_else(|| ctx.inferred_value_ty(s))
+            .or_else(|| ctx.inferred_value_ty(s).filter(|_| assumed))
             .or(heap_global)
         {
             // The Gap A inferred current-image type (same-file `inferred_value_ty`,

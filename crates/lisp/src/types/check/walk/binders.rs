@@ -955,12 +955,11 @@ pub(super) fn check_if(
             && !ty.is_known_only_by_exclusion()
             && ty.is_subtype(&crate::types::Ty::truthy())
             // A field this file's callers always pass may be absent for another file's (KI-430).
-            && (!ctx.has_derived_locals()
-                || crate::types::check::infer::expr_ty(heap, test, &ctx.without_derived_types())
-                    .is_some_and(|ty| {
-                        !ty.is_known_only_by_exclusion()
-                            && ty.is_subtype(&crate::types::Ty::truthy())
-                    }))
+            && crate::types::check::infer::expr_ty(heap, test, &ctx.with_nothing_assumed())
+                .is_some_and(|ty| {
+                    !ty.is_known_only_by_exclusion()
+                        && ty.is_subtype(&crate::types::Ty::truthy())
+                })
         {
             let pos = heap
                 .form_pos_only(test)

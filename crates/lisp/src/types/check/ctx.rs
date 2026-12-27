@@ -436,6 +436,7 @@ enum ScopeStep {
     ),
     Inferring(Option<Symbol>),
     LiteralsUnderived,
+    NothingAssumed,
     SelfDemands(Symbol, Vec<(Symbol, Ty)>),
     UnderSelfDemands(Symbol),
 }
@@ -461,6 +462,7 @@ impl std::hash::Hash for ScopeStep {
             | ScopeStep::SelfDemands(name, _)
             | ScopeStep::UnderSelfDemands(name) => name.hash(state),
             ScopeStep::Inferring(None) | ScopeStep::LiteralsUnderived => {}
+            ScopeStep::NothingAssumed => {}
         }
     }
 }
@@ -1082,6 +1084,9 @@ pub(super) struct Ctx {
     /// the name's type is for ANY caller, `None` where that is unknown. Dropped by `bind` (a
     /// shadow), like every binding fact.
     derived_locals: Arc<FastMap<Symbol, Option<Ty>>>,
+    /// Is a global the program sets as it runs unknown here, whatever it starts as? See
+    /// [`Ctx::with_nothing_assumed`].
+    settings_unknown: bool,
     /// The function whose body this scope is in, when its parameters are unknown, with
     /// each parameter's body DEMAND — the induction hypothesis a self-call's arguments are
     /// typed under (see [`Ctx::under_self_demands`]). Dropped per parameter by `bind`.
@@ -2012,14 +2017,23 @@ impl Ctx {
     pub(super) fn mark_derived(&mut self, sym: Symbol, for_any_caller: Option<Ty>) {
         Arc::make_mut(&mut self.derived_locals).insert(sym, for_any_caller);
     }
-    /// This scope with nothing known of its caller-derived locals: what is true in it is true
-    /// for a caller in another file too.
-    pub(super) fn without_derived_types(&self) -> Ctx {
-        self.derived_locals
+    /// This scope with nothing known of its caller-derived locals, nor of a global the program
+    /// sets as it runs: what is true in it is true for a caller in another file too, and
+    /// whatever `module/*name*` holds by then.
+    pub(super) fn with_nothing_assumed(&self) -> Ctx {
+        let mut scope = self
+            .derived_locals
             .iter()
             .fold(self.clone(), |scope, (&sym, for_any_caller)| {
                 scope.bind(sym, for_any_caller.clone())
-            })
+            });
+        scope.id = scope.id.after(ScopeStep::NothingAssumed);
+        scope.settings_unknown = true;
+        scope
+    }
+    /// Is `sym` a global whose starting value says nothing in this scope?
+    pub(super) fn is_unknown_setting(&self, heap: &crate::core::heap::Heap, sym: Symbol) -> bool {
+        self.settings_unknown && super::guards::is_rebound_global(heap, sym)
     }
     /// Enter the body of `name`, whose `params` are unknown but demanded (see the
     /// `self_demands` field).
@@ -2047,13 +2061,9 @@ impl Ctx {
         c.id = self.id.after(ScopeStep::UnderSelfDemands(callee));
         Some(c)
     }
-    /// The locals bound to a caller-derived type and not rebound since.
-    pub(super) fn derived_names(&self) -> Vec<Symbol> {
-        self.derived_locals.keys().copied().collect()
-    }
-    /// Is any local in scope bound to a caller-derived type?
-    pub(super) fn has_derived_locals(&self) -> bool {
-        !self.derived_locals.is_empty()
+    /// Is `sym` a local bound to a caller-derived type and not rebound since?
+    pub(super) fn is_derived_local(&self, sym: Symbol) -> bool {
+        self.derived_locals.contains_key(&sym)
     }
     /// The `(fn …)` form of a same-file function recorded by same-file inference, for call-site
     /// specialization.

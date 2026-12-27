@@ -367,3 +367,25 @@ fn a_changeable_global_of_a_module_is_not_typed_by_what_it_starts_as() {
     );
     assert_eq!(count_containing(&w, NEVER_EQUAL), 0, "{w:?}");
 }
+
+#[test]
+fn what_a_changeable_global_of_a_module_starts_as_is_no_verdict() {
+    // Set to a string elsewhere; read directly, and through a local (KI-458).
+    for read in ["(= *mode* \"b\")", "(let (mode *mode*) (= mode \"b\"))"] {
+        let w = file_warnings(&format!(
+            "(defmodule lender) (def *mode* 1) (defn b? () {read})"
+        ));
+        assert_eq!(count_containing(&w, NEVER_EQUAL), 0, "{read}: {w:?}");
+    }
+}
+
+#[test]
+fn arithmetic_over_a_setting_of_a_module_is_still_an_int() {
+    // It read as `number`, and bedit's strict check went from 0 findings to 32 (KI-458).
+    let w = file_warnings_mode(
+        "(defmodule lender) (def *margin* 4) \
+         (defn cut (text:string) (string/substring text 0 (+ *margin* 1)))",
+        true,
+    );
+    assert_eq!(count_containing(&w, "got number"), 0, "{w:?}");
+}

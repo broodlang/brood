@@ -5,6 +5,18 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-458 — A module's `*name*` lost its type in every check, and two builds did not compile ✅ fixed 2026-12-27
+
+**Symptom.** CI on cafcde3e8: bedit's strict ratchet read 32 findings where it had none (`(+ *margin* 1)` "got number"),
+and `cargo check -p brood --no-default-features` and the wasm build could not find `cons_onto`.
+
+**Cause.** KI-457 widened "a `*name*` has no type" to the names in a module. That is right for a claim that something is
+NEVER true, and too much for all the rest. `cons_onto` (ADR-1013) stood under a `cfg(feature = "jit")` meant for its
+neighbours, and the VM calls it too.
+
+**Fix.** A module's `*name*` is typed by the kind of value it starts as (nil says nothing), and the never-true lints judge
+again with every such global unknown (`Ctx::with_nothing_assumed`), also through a local bound to one. The export has no `cfg`.
+
 ## KI-457 — The checker's "never true" rested on this file's callers, through a computed value ✅ fixed 2026-12-27
 
 **Symptom.** Found by the first run of ADR-1014's lint. `diff/seq` and `stats/mean` were told that a count is never 0,

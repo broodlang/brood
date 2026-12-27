@@ -17,7 +17,7 @@ use crate::types::{Range, Ty};
 
 use super::ctx::{Ctx, PathKey};
 use super::infer::expr_ty;
-use super::walk::{form_mentions_any, list_items, list_upto, unquote};
+use super::walk::{form_mentions, form_mentions_any, list_items, list_upto, unquote};
 
 /// Names that have *syntactic* meaning but aren't bound values — never flag
 /// these as unbound. Mirrors `eval::SPECIAL_NAMES` plus the macros that the
@@ -209,7 +209,7 @@ pub(in crate::types::check) fn path_of(heap: &Heap, expr: Value) -> Option<(Symb
 
 /// The type of `expr` for ANY caller, when knowing this file's callers makes it another one
 /// (`known`, its type in `ctx`): `expr` is read or computed from a caller-derived local
-/// (ADR-341). `None` when the callers make no difference, as for a decoder that answers the
+/// (ADR-341), or from a `module/*name*`, which the program sets as it runs. `None` when the callers make no difference, as for a decoder that answers the
 /// same type whoever calls it.
 pub(in crate::types::check) fn type_for_any_caller(
     heap: &Heap,
@@ -217,10 +217,12 @@ pub(in crate::types::check) fn type_for_any_caller(
     known: Option<&Ty>,
     ctx: &Ctx,
 ) -> Option<Option<Ty>> {
-    if !ctx.has_derived_locals() || !form_mentions_any(heap, expr, &ctx.derived_names()) {
+    if !form_mentions(heap, expr, |name| {
+        ctx.is_derived_local(name) || super::infer::is_module_earmuffed(name)
+    }) {
         return None;
     }
-    let for_any_caller = expr_ty(heap, expr, &ctx.without_derived_types());
+    let for_any_caller = expr_ty(heap, expr, &ctx.with_nothing_assumed());
     (for_any_caller.as_ref() != known).then_some(for_any_caller)
 }
 
@@ -1093,7 +1095,9 @@ pub(super) fn bound_test_facts(
 /// test proved of one holds where the test is, and not later, through a name the answer was
 /// bound to: the global may have been set in between (KI-457).
 pub(super) fn is_rebound_global(heap: &Heap, name: Symbol) -> bool {
-    super::infer::is_earmuffed(name) || heap.is_dynamic(name)
+    super::infer::is_earmuffed(name)
+        || super::infer::is_module_earmuffed(name)
+        || heap.is_dynamic(name)
 }
 
 /// Whether a form is shaped like a test worth reading branch scopes for — a predicate or

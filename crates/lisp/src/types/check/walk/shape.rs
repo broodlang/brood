@@ -757,13 +757,19 @@ pub(in crate::types::check) fn form_mentions_any(
     form: Value,
     names: &[Symbol],
 ) -> bool {
-    if names.is_empty() {
-        return false;
-    }
+    !names.is_empty() && form_mentions(heap, form, |name| names.contains(&name))
+}
+
+/// [`form_mentions_any`] for the names `wanted` picks out.
+pub(in crate::types::check) fn form_mentions(
+    heap: &Heap,
+    form: Value,
+    wanted: impl Fn(Symbol) -> bool,
+) -> bool {
     let mut work = vec![form];
     while let Some(node) = work.pop() {
         match node {
-            Value::Sym(name) if names.contains(&name) => return true,
+            Value::Sym(name) if wanted(name) => return true,
             Value::Pair(_) => {
                 // Onto the work list in place; an improper list contributes nothing.
                 let mark = work.len();

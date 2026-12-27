@@ -186,7 +186,18 @@ pub(super) fn infer_global_value_types(heap: &Heap, expanded: &[Value], ctx: &mu
         if is_function_literal(heap, rhs) {
             continue;
         }
-        if let Some(ty) = infer::expr_ty(heap, rhs, ctx)
+        // A module's `*name*` holds what it starts as until something sets it: nil is a
+        // placeholder, and of any other literal the kind is what stays (`global_value_ty`).
+        let known = match rhs {
+            Value::Nil if infer::is_module_earmuffed(name) => None,
+            Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Keyword(_)
+                if infer::is_module_earmuffed(name) =>
+            {
+                Some(Ty::of(value::tag(rhs)))
+            }
+            _ => infer::expr_ty(heap, rhs, ctx),
+        };
+        if let Some(ty) = known
             && !ty.contains_tag(value::Tag::Fn)
             && !ty.contains_tag(value::Tag::Native)
         {

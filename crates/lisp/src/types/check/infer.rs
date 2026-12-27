@@ -25,11 +25,19 @@ use std::cell::{Cell, RefCell};
 /// rebound over its lifetime — so the checker types a use of it as unknown rather
 /// than pinning it to its current (usually default) heap value.
 pub(super) fn is_earmuffed(s: Symbol) -> bool {
-    let qualified = value::symbol_name_ref(s);
-    // (`project/*root*` as much as `*root*`)
-    let name = qualified
+    has_earmuffs(value::symbol_name_ref(s))
+}
+
+/// Is `s` such a name in a module (`project/*root*`)? One is typed by the value it starts as,
+/// unless that is nil, so arithmetic over `scroll/*margin*` stays an `int`; a claim that
+/// something can NEVER hold must also hold with it unknown (`Ctx::with_nothing_assumed`).
+pub(super) fn is_module_earmuffed(s: Symbol) -> bool {
+    value::symbol_name_ref(s)
         .rsplit_once('/')
-        .map_or(qualified, |(_module, name)| name);
+        .is_some_and(|(_module, name)| has_earmuffs(name))
+}
+
+fn has_earmuffs(name: &str) -> bool {
     name.len() > 2 && name.starts_with('*') && name.ends_with('*')
 }
 
@@ -377,13 +385,14 @@ fn expr_ty_inner(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
                 // the `defdyn` types a deadline built from it in every test file, where a
                 // dynamic is otherwise unknown — the declaration is the author's contract
                 // on every `binding` of it (ADR-259), as it is on a `def`.
+                let assumed = !ctx.is_unknown_setting(heap, s);
                 ctx.declared_value_ty(s)
-                    .or_else(|| ctx.inferred_value_ty(s))
+                    .or_else(|| ctx.inferred_value_ty(s).filter(|_| assumed))
                     .or_else(|| {
                         (!ctx.is_file_global(s))
                             .then(|| {
                                 super::sigs::declared_heap_value_ty(heap, s)
-                                    .or_else(|| global_value_ty(heap, s))
+                                    .or_else(|| assumed.then(|| global_value_ty(heap, s)).flatten())
                             })
                             .flatten()
                     })

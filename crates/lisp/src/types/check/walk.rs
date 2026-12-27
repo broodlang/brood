@@ -1423,12 +1423,10 @@ fn never_true_verdict(
     }
     // What this file's callers pass (the caller-derived parameter pass) does not make a guard
     // dead: it may be there for a caller in another file, or one that does not exist yet. So
-    // the verdict must also hold with those parameters unknown.
-    if ctx.has_derived_locals() {
-        let for_any_caller = gradual_of(heap, argument, &ctx.without_derived_types()).bound;
-        if for_any_caller == Ty::ANY || !for_any_caller.is_disjoint(tested) {
-            return PredicateVerdict::Possible;
-        }
+    // the verdict must also hold with those parameters unknown — and with every `*setting*`.
+    let for_any_caller = gradual_of(heap, argument, &ctx.with_nothing_assumed()).bound;
+    if for_any_caller == Ty::ANY || !for_any_caller.is_disjoint(tested) {
+        return PredicateVerdict::Possible;
     }
     PredicateVerdict::Never(format!(
         "{}: this can never be true — {} is {}, which is never {}",
@@ -1482,9 +1480,7 @@ fn never_equal_verdict(
         return PredicateVerdict::Unreachable;
     }
     // (as for a predicate, what this file's callers pass proves nothing about another's)
-    if share_a_value(&here)
-        || (ctx.has_derived_locals() && share_a_value(&bounds(&ctx.without_derived_types())))
-    {
+    if share_a_value(&here) || share_a_value(&bounds(&ctx.with_nothing_assumed())) {
         return PredicateVerdict::Possible;
     }
     let shown = |side: Value| elide(&crate::syntax::printer::print(heap, side), 60);
