@@ -177,3 +177,31 @@ fn an_anonymous_fn_used_as_typed_raises_nothing() {
     );
     assert!(ws.is_empty(), "{ws:?}");
 }
+
+/// `(name: TYPE default)`: the type is checked at a call and read for its spelling, and the
+/// default after it is an expression in the scope of the parameters before it.
+#[test]
+fn a_defaulted_parameter_takes_a_type_form() {
+    let warnings = file_warnings(
+        "(defn label (n:int &optional (unit: (or string nil) (missing-name n)) -> string)\n  \
+           (str n unit))\n\
+         (defn use () (label 1 :kg))\n\
+         (defn bad (n:int &optional (unit: (or strng nil) nil)) [n unit])",
+    );
+    for wanted in [
+        "label: argument 2 expects",
+        "missing-name",
+        "unknown type `strng`",
+    ] {
+        assert!(
+            warnings.iter().any(|warning| warning.contains(wanted)),
+            "no {wanted:?} in {warnings:?}"
+        );
+    }
+    let clean = file_warnings(
+        "(defn label (n:int &optional (unit: (or string nil) nil) -> string) (str n unit))\n\
+         (defn use () (label 1 \"kg\"))\n\
+         (def later (fn (n:int &optional (unit: (or string nil) nil)) [n unit]))",
+    );
+    assert!(clean.is_empty(), "{clean:?}");
+}

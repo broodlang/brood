@@ -258,7 +258,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "",
         register_sig_props,
     );
-    // `deftype` emits it to record a type alias for the checker (ADR-327).
+    // `type-alias` emits it to record a type alias for the checker (ADR-327).
     primitives.def(
         "%register-type",
         Arity::exact(2),
@@ -1543,7 +1543,7 @@ fn sig_wrapper_items(heap: &Heap, entry: Value) -> Option<Vec<Value>> {
     }
 }
 
-/// `(%register-type 'name 'type)` — record a **type alias** `(deftype name type)` for the
+/// `(%register-type 'name 'type)` — record a **type alias** `(type-alias name type)` for the
 /// advisory checker (ADR-327). Rides the declared-sig store: the same qualified key a
 /// `(sig name …)` would use (so an alias is module-scoped, survives an image, and is read
 /// through the same dep-tracked path), with the type-expression wrapped as `(%type T)` so
@@ -1574,7 +1574,7 @@ pub(super) fn register_type(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
 /// The head that marks a declared-sig entry as a type ALIAS rather than a signature.
 pub const TYPE_ALIAS_MARKER: &str = "%type";
 
-/// The key a `deftype` alias is stored under in the declared-sig store: its qualified name
+/// The key a `type-alias` is stored under in the declared-sig store: its qualified name
 /// behind [`TYPE_ALIAS_KEY_PREFIX`], apart from any function signature of the same name.
 /// Idempotent, so a key read back from the store maps to itself.
 pub fn type_alias_key(name: Symbol) -> Symbol {

@@ -225,7 +225,7 @@ pub(super) fn install_type_vocabulary(
         file_ns_name.map(str::to_string),
         import_scope,
     );
-    // A `deftype` whose shape exceeds the lattice's node budget (`MAX_TY_NODES`) is
+    // A `type-alias` whose shape exceeds the lattice's node budget (`MAX_TY_NODES`) is
     // widened to its bare tags by the constructors, silently: every field reads as
     // unrefined. A written shape that came back with no fields (or no positions) is
     // that case exactly; say so at the declaration.
@@ -246,7 +246,7 @@ pub(super) fn install_type_vocabulary(
                         Lint::Declaration,
                         heap.form_pos_only(form),
                         format!(
-                            "deftype {name}: the shape exceeds the checker's budget of {} nodes and is read as a bare `{}` — every field is unrefined; split it into named parts",
+                            "type-alias {name}: the shape exceeds the checker's budget of {} nodes and is read as a bare `{}` — every field is unrefined; split it into named parts",
                             crate::types::MAX_TY_NODES,
                             ty
                         ),

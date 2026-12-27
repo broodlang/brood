@@ -246,6 +246,72 @@ pub(super) fn eval_builtin(args: &[Value], env: EnvId, heap: &mut Heap) -> LispR
     crate::eval::compile::run_top_form(heap, form, root)
 }
 
+/// Is `form` one a file reload runs again — a *definition* — and not a side-effecting
+/// top-level form (`(require …)`, `(load …)`, a `(main-loop 0)` entry call)?
+///
+/// A form is one when its head symbol starts with "def" **and** is actually a definer: `def`
+/// or `defmacro`, or a symbol bound to a macro (`defn`/`defmodule`/`defdyn`/`defonce` and any
+/// user `def…` macro). The macro check drops the false positive on a plain top-level *call*
+/// to a function whose name merely starts with "def" (`(default-config)`). The
+/// `(defmodule …)` header is caught by it too, so the reloaded file's namespace and imports
+/// are re-established for its defs (ADR-065).
+///
+/// Three heads define with no `def` in their name: an `impl`, which binds an ability's methods
+/// for a value (a module contract is one, ADR-761); a `type-alias`; and a `sig`/`sig!`, without
+/// which an edited signature went on being enforced as it was before the save (KI-461). And a
+/// `do` or `check-allow` around nothing but definitions is one.
+///
+/// Known limitation (accepted — docs/live-editing.md Stage 2): a definer macro *not* named
+/// `def…` (`(register-handler …)` expanding to a `def`) is skipped; prefix it with `def`, the
+/// Lisp convention anyway. Skipping `require` is intentional: other modules are not
+/// transitively reloaded, the user watches each path explicitly with `reload/on-change`.
+fn is_definition(heap: &Heap, form: Value, root: EnvId) -> bool {
+    let Some(items) = heap.list_items(form) else {
+        return false;
+    };
+    let Some(Value::Sym(head)) = items.first().copied() else {
+        return false;
+    };
+    match value::symbol_name_ref(head) {
+        "def" | "defmacro" => true,
+        "do" | "check-allow" => {
+            let mut inner = items[1..]
+                .iter()
+                .filter(|item| !matches!(item, Value::Keyword(_)))
+                .peekable();
+            inner.peek().is_some() && inner.all(|&item| is_definition(heap, item, root))
+        }
+        name if name.starts_with("def")
+            || matches!(name, "impl" | "type-alias" | "sig" | "sig!") =>
+        {
+            // Resolved through the current namespace and imports, so a definer macro used
+            // bare from its module (`deflive` from `(:use web/live)`) is recognised.
+            let resolved = crate::eval::macros::resolve_reference(heap, head);
+            matches!(heap.env_get(root, resolved), Some(Value::Macro(_)))
+        }
+        _ => false,
+    }
+}
+
+/// Every symbol in `form`, at any depth.
+fn symbols_in(heap: &Heap, form: Value, found: &mut std::collections::HashSet<value::Symbol>) {
+    let mut waiting = vec![form];
+    while let Some(next) = waiting.pop() {
+        match next {
+            Value::Sym(symbol) => {
+                found.insert(symbol);
+            }
+            Value::Pair(pair) => {
+                let (head, tail) = heap.pair(pair);
+                waiting.push(head);
+                waiting.push(tail);
+            }
+            Value::Vector(vector) => waiting.extend(heap.vector(vector).iter().copied()),
+            _ => {}
+        }
+    }
+}
+
 /// `(system/reload-defs path)` — like `load`, but only re-evaluates **definitions**
 /// (`def`/`defmacro` and `def…`-named macros: `defn`, `defmodule`, `defdyn`,
 /// `defonce`, user definers). All other top-level forms — `(require …)`,
@@ -255,6 +321,8 @@ pub(super) fn eval_builtin(args: &[Value], env: EnvId, heap: &mut Heap) -> LispR
 /// behaviour via late binding) but **not** re-run side-effecting top-level calls
 /// — re-executing those would spawn a duplicate long-running process (a
 /// tail-recursive loop) or block the watcher itself.
+///
+/// A signature is a definition too: one the file no longer declares is no longer enforced.
 ///
 /// **All or nothing** (ADR-1018): the file is read before any form runs, and what its forms
 /// define and register is staged (ADR-344) until the last one has run. A form that throws
@@ -298,6 +366,28 @@ pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
     for (name, _) in &sites_before {
         heap.forget_def_site(*name);
     }
+    // And what it declared, whose forms say it again (KI-461).
+    let modules: Vec<value::Symbol> = crate::eval::macros::file_modules(heap, &form_vals)
+        .into_iter()
+        .map(|module| heap.root_module_name(module))
+        .collect();
+    let mut names_before: Vec<value::Symbol> = sites_before.iter().map(|&(name, _)| name).collect();
+    // A loose file's aliases are filed under no module and bind no name: by its own forms.
+    let loose = if modules.is_empty() {
+        &form_vals[..]
+    } else {
+        &[]
+    };
+    names_before.extend(loose.iter().filter_map(|&form| {
+        let items = heap.list_items(form)?;
+        match (items.first()?, items.get(1)?) {
+            (Value::Sym(head), Value::Sym(name)) if crate::symbol_is!(*head, "type-alias") => {
+                Some(super::modules::type_alias_key(*name))
+            }
+            _ => None,
+        }
+    }));
+    let declared_before = heap.take_declarations(&modules, &names_before);
     let mut skipped = Vec::new();
     let mut result = Ok(Value::nil());
     // Root the unevaluated forms across the per-form eval — a collection at any
@@ -310,56 +400,7 @@ pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
     }
     for (i, &(_, pos)) in forms.iter().enumerate() {
         let form = heap.root_at(base + i);
-        // Re-eval only *definitions*; skip side-effecting top-level forms
-        // (`(require …)`, `(load …)`, a `(main-loop 0)` entry call). A form is a
-        // definition when its head symbol starts with "def" **and** is actually a
-        // definer — one of the `def`/`defmacro` core special forms, or a symbol
-        // currently bound to a macro (`defn`/`defmodule`/`defdyn`/`defonce` and
-        // any user `def…` macro). The macro check drops the false positive on a
-        // plain top-level *call* to a function whose name merely starts with
-        // "def" (e.g. `(default-config)`): that head resolves to a `Fn`, not a
-        // macro, so it's correctly skipped.
-        //
-        // Known limitation (accepted — docs/live-editing.md Stage 2): a definer
-        // macro *not* named `def…` (e.g. `(register-handler …)` expanding to a
-        // `def`) is skipped. Workaround: prefix definer macros with `def`, the
-        // Lisp convention anyway. (`require` skipping is likewise intentional: we
-        // don't transitively reload other modules; the user watches each path
-        // explicitly with `reload/on-change`.)
-        let head_is_def = match form {
-            Value::Pair(p) => {
-                let (head, _) = heap.pair(p);
-                match head {
-                    Value::Sym(s) => {
-                        let nm = value::symbol_name(s);
-                        // The `(defmodule …)` header is re-evaluated too (so the
-                        // reloaded file's namespace + imports are re-established for
-                        // its defs, ADR-065) — it's a `def…`-named macro, caught here.
-                        //
-                        // Resolve the head through the current namespace + imports
-                        // before the macro check, so a *module-qualified* definer
-                        // macro used bare (e.g. `deflive` from `(:use web/live)`,
-                        // bound as `web/live/deflive`, not in root) is still
-                        // recognised and re-evaluated. Without this, a `(deflive …)`
-                        // top-level form would be skipped and its defs never reload.
-                        //
-                        // A top-level `impl` is a definition too: it binds an ability's
-                        // methods for a value, and re-registering from the same namespace
-                        // is the silent hot-reload path `%register-impl` already takes. A
-                        // module contract is an `impl` (ADR-761), so skipping it left an
-                        // edited contract method running its old body after a save.
-                        (nm.starts_with("def") || nm == "impl")
-                            && (nm == "def" || nm == "defmacro" || {
-                                let resolved = crate::eval::macros::resolve_reference(heap, s);
-                                matches!(heap.env_get(root, resolved), Some(Value::Macro(_)))
-                            })
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
-        };
-        if !head_is_def {
+        if !is_definition(heap, form, root) {
             skipped.push(i);
             continue;
         }
@@ -400,12 +441,36 @@ pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
             });
             dropped.retain(|&name| every_form_was_read && heap.def_site(name).is_none());
         }
+        // A declaration a skipped form makes was not made again: it stands.
+        let unsaid: Vec<_> = declared_before
+            .into_iter()
+            .filter(|declaration| heap.declared_sig_value(declaration.name).is_none())
+            .collect();
+        if !unsaid.is_empty() && !skipped.is_empty() {
+            let mut mentioned = std::collections::HashSet::new();
+            for &i in &skipped {
+                symbols_in(heap, heap.root_at(base + i), &mut mentioned);
+            }
+            for declaration in unsaid {
+                let name = value::symbol_name_ref(declaration.name);
+                let bare = value::intern(name.rsplit(['/', ':']).next().unwrap_or(name));
+                if mentioned.contains(&bare) || mentioned.contains(&declaration.name) {
+                    heap.restore_declaration(declaration);
+                }
+            }
+        }
         for name in dropped {
             super::tooling::remove_global(heap, name);
         }
     } else {
+        let mut names = names_before;
         for (name, _) in heap.def_sites_in_file(&path) {
             heap.forget_def_site(name);
+            names.push(name);
+        }
+        heap.take_declarations(&modules, &names);
+        for declaration in declared_before {
+            heap.restore_declaration(declaration);
         }
         for (name, location) in sites_before {
             heap.set_def_site(name, location);

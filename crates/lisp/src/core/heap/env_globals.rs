@@ -13,6 +13,14 @@
 use super::*;
 use crate::core::registries as reg;
 
+/// A declaration [`Heap::take_declarations`] took out of the store, whole enough to put back.
+pub(crate) struct TakenDeclaration {
+    pub(crate) name: Symbol,
+    form: crate::process::Message,
+    declarer: Option<Symbol>,
+    forced: bool,
+}
+
 impl Heap {
     // ===== Environment chain ====================================================
     //
@@ -2201,10 +2209,19 @@ impl Heap {
     }
 
     /// Forget every signature and type `module`'s load declared: those of its own names, its
-    /// `deftype`s, and those it declared over another module's names. What a reload in place
+    /// `type-alias`es, and those it declared over another module's names. What a reload in place
     /// does first, so a declaration the new text no longer makes is gone (KI-425): undefining
     /// the module's globals reaches neither a type, which binds none, nor another module's name.
     pub(crate) fn forget_declarations(&self, module: &str) {
+        for key in self.declaration_keys_of(module) {
+            self.note_global_write(key);
+            self.remove_declared_sig(key);
+        }
+    }
+
+    /// The declared-sig keys `module`'s load made: its own names, its aliases, and the names of
+    /// other modules it declared.
+    fn declaration_keys_of(&self, module: &str) -> Vec<Symbol> {
         let types = format!(
             "{}{module}",
             crate::builtins::modules::TYPE_ALIAS_KEY_PREFIX
@@ -2218,9 +2235,58 @@ impl Heap {
                 .filter(|(_, declarer)| crate::core::value::symbol_name_ref(*declarer) == module)
                 .map(|(key, _)| key),
         );
+        keys
+    }
+
+    /// Take out the declarations `modules` made and those of `names` (a file with no module
+    /// declares root names), answering them for [`Heap::restore_declaration`]. What a file
+    /// reloaded in place does before its forms run: a signature it no longer declares must not
+    /// go on being enforced (KI-461). Copied out as messages, so nothing here is a handle a
+    /// collection could move.
+    pub(crate) fn take_declarations(
+        &mut self,
+        modules: &[Symbol],
+        names: &[Symbol],
+    ) -> Vec<TakenDeclaration> {
+        let mut keys: Vec<Symbol> = names.to_vec();
+        for module in modules {
+            keys.extend(self.declaration_keys_of(crate::core::value::symbol_name_ref(*module)));
+        }
+        let mut taken = Vec::new();
         for key in keys {
+            let own = self
+                .runtime
+                .declared_sigs
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .copied();
+            // One of the prelude's own stays: only a runtime declaration can be taken back.
+            let Some(Ok(form)) = own.map(|form| crate::process::to_message(self, form)) else {
+                continue;
+            };
+            taken.push(TakenDeclaration {
+                name: key,
+                form,
+                declarer: self.sig_declarer(key),
+                forced: self.is_contract_forced(key),
+            });
             self.note_global_write(key);
             self.remove_declared_sig(key);
+            self.runtime.unforce_contract(key);
+        }
+        taken
+    }
+
+    /// Put back what [`Heap::take_declarations`] took, over whatever was declared since.
+    pub(crate) fn restore_declaration(&mut self, taken: TakenDeclaration) {
+        let form = crate::process::from_message(self, &taken.form);
+        self.set_declared_sig(taken.name, form);
+        self.set_sig_declarer(taken.name, taken.declarer);
+        if taken.forced {
+            self.runtime.force_contract(taken.name);
+        } else {
+            self.runtime.unforce_contract(taken.name);
         }
     }
 
@@ -2282,14 +2348,14 @@ impl Heap {
         names
     }
 
-    /// The qualified key of the ONE alias (`deftype`) whose name ends in `/name` — the
+    /// The qualified key of the ONE alias (`type-alias`) whose name ends in `/name` — the
     /// contract's fallback for a bare alias name checked away from where it was declared
     /// (KI-165) — or `None` when no alias, or two, answer. `is_alias` decides whether a
     /// store entry is an alias (the `%type` marker is the builtins layer's vocabulary).
     ///
     /// Memoised per process, keyed on the store's version: this is asked per checked VALUE
     /// under contracts, and the scan it answers with walks every declared signature in the
-    /// runtime, several times per `conj`. A `deftype` (a store insert) bumps the version
+    /// runtime, several times per `conj`. A `type-alias` (a store insert) bumps the version
     /// and drops the memo. Keys only, never handles: a compaction relocates the store's
     /// values, and the caller re-reads the form through the live store by this key.
     pub fn alias_key_by_suffix(

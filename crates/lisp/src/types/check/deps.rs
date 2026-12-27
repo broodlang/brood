@@ -905,7 +905,7 @@ impl Moved {
         if name == NEVER_KEPT {
             return true;
         }
-        // A `deftype` and the forgetting of one are both recorded writes, under the alias's key.
+        // A `type-alias` and the forgetting of one are both recorded writes, under the alias's key.
         if let Some(bare) = name.strip_prefix(TYPES_NAMED) {
             return self.types.contains(bare);
         }

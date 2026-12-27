@@ -85,6 +85,8 @@ pub(super) fn strip_param_list(
     let mut plain: Vec<Value> = Vec::with_capacity(items.len());
     let mut types: Vec<Value> = Vec::with_capacity(items.len() + 2);
     let mut ret = undeclared;
+    let mut typed_here = false;
+    let mut optional = false;
     let mut i = 0;
     while i < items.len() {
         let p = items[i];
@@ -92,6 +94,7 @@ pub(super) fn strip_param_list(
             match items.get(i + 1) {
                 Some(&r) if i + 2 == items.len() => {
                     ret = r;
+                    typed_here = true;
                     break;
                 }
                 Some(_) => {
@@ -110,6 +113,7 @@ pub(super) fn strip_param_list(
         match typed_name(p) {
             Some(TypedName::Inline(name, ty)) => {
                 plain.push(value::sym(name));
+                typed_here = true;
                 types.push(value::sym(ty));
                 i += 1;
             }
@@ -120,11 +124,13 @@ pub(super) fn strip_param_list(
                     )));
                 };
                 plain.push(value::sym(name));
+                typed_here = true;
                 types.push(ty);
                 i += 2;
             }
             None => {
                 if is_sym(p, kw::AMP_OPTIONAL) || is_sym(p, kw::AMP) || is_sym(p, kw::AMP_REST) {
+                    optional = is_sym(p, kw::AMP_OPTIONAL);
                     plain.push(p);
                     types.push(if is_sym(p, kw::AMP_REST) {
                         value::sym(kw::AMP)
@@ -134,19 +140,42 @@ pub(super) fn strip_param_list(
                     i += 1;
                     continue;
                 }
-                // `(name:type default)` — an `&optional` slot with a default.
-                if matches!(p.unpack(), ValueRef::Pair(_))
+                // An `&optional` slot with a default: `(name:type default)`, or
+                // `(name: TYPE default)`. The default is an expression, so what it holds — a
+                // typed `fn` — is not a type in this list.
+                if optional
+                    && matches!(p.unpack(), ValueRef::Pair(_))
                     && let Some(slot) = heap.list_or_vector_items(p)
                     && let Some(&head) = slot.first()
-                    && let Some(TypedName::Inline(name, ty)) = typed_name(head)
-                    && !slot[1..].iter().any(|&d| mentions_types(heap, d))
                 {
-                    let mut rebuilt = vec![value::sym(name)];
-                    rebuilt.extend_from_slice(&slot[1..]);
-                    plain.push(heap.list(rebuilt));
-                    types.push(value::sym(ty));
-                    i += 1;
-                    continue;
+                    let typed = match typed_name(head) {
+                        Some(TypedName::Inline(name, ty)) => Some((name, value::sym(ty), 1)),
+                        Some(TypedName::Next(name)) => {
+                            let Some(&ty) = slot.get(1) else {
+                                return Err(LispError::runtime(format!(
+                                    "{who}: parameter `{name}:` needs a type after it, like \
+                                     `({name}: (list int) default)`"
+                                )));
+                            };
+                            Some((name, ty, 2))
+                        }
+                        None => None,
+                    };
+                    if let Some((name, ty, default_at)) = typed {
+                        let mut rebuilt = vec![value::sym(name)];
+                        rebuilt.extend_from_slice(&slot[default_at..]);
+                        plain.push(heap.list(rebuilt));
+                        typed_here = true;
+                        types.push(ty);
+                        i += 1;
+                        continue;
+                    }
+                    if matches!(head.unpack(), ValueRef::Sym(_)) {
+                        plain.push(p);
+                        types.push(undeclared);
+                        i += 1;
+                        continue;
+                    }
                 }
                 if mentions_types(heap, p) {
                     return Err(LispError::runtime(format!(
@@ -160,6 +189,11 @@ pub(super) fn strip_param_list(
                 i += 1;
             }
         }
+    }
+    // Types mentioned only inside a default are that expression's: this list declares none.
+    // Answered as untyped, or the expander would take them out of the same list for ever.
+    if !typed_here {
+        return Ok(None);
     }
     types.push(value::sym(syntax_typed::ARROW));
     types.push(ret);
@@ -210,19 +244,26 @@ pub(crate) fn defn_param_types(heap: &Heap, form: Value) -> Option<(Symbol, Vec<
             }
             break;
         }
-        let slot_head = match p.unpack() {
-            ValueRef::Pair(_) => heap.list_items(p).and_then(|slot| slot.first().copied()),
-            _ => Some(p),
+        let slot = match p.unpack() {
+            ValueRef::Pair(_) => heap.list_items(p),
+            _ => None,
         };
-        match slot_head.and_then(typed_name) {
-            Some(TypedName::Inline(n, ty)) => out.push((n.to_string(), value::sym(ty))),
-            Some(TypedName::Next(n)) => {
+        let slot_head = slot.as_ref().map_or(Some(p), |slot| slot.first().copied());
+        match (slot_head.and_then(typed_name), slot) {
+            (Some(TypedName::Inline(n, ty)), _) => out.push((n.to_string(), value::sym(ty))),
+            // `(name: TYPE default)`: the type is in the slot.
+            (Some(TypedName::Next(n)), Some(slot)) => {
+                if let Some(&ty) = slot.get(1) {
+                    out.push((n.to_string(), ty));
+                }
+            }
+            (Some(TypedName::Next(n)), None) => {
                 if let Some(&ty) = list.get(i + 1) {
                     out.push((n.to_string(), ty));
                 }
                 i += 1;
             }
-            None => {}
+            (None, _) => {}
         }
         i += 1;
     }

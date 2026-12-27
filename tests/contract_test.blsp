@@ -95,31 +95,31 @@
     (assert-error (c-seq-count {:a 1}))
     (assert-error (c-seq-count (bytes [1 2])))))
 
-;; --- `deftype` alias contracts (KI-165) ----------------------------------------
+;; --- `type-alias` contracts (KI-165) ----------------------------------------
 ;; An alias name was not a case in `type-matches?` until 2026-09-18, so it reached the
 ;; "unknown compound → accept" default and a `sig!` over one checked NOTHING — every alias
 ;; since ADR-327, while the checker enforced all of them statically. `%type-alias` is the
 ;; keyed lookup the contract asks per value.
 
-(deftype c-point (record :x int :y int))
+(type-alias c-point (record :x int :y int))
 (defn c-take-point (p) 1)
 (sig! c-take-point (c-point -> int))
 
-(deftype c-tree (or nil (record :v int :l c-tree :r c-tree)))
+(type-alias c-tree (or nil (record :v int :l c-tree :r c-tree)))
 (defn c-take-tree (t) 1)
 (sig! c-take-tree (c-tree -> int))
 
 ;; Aliases that denote NOTHING: each would loop the matcher, so each must terminate and
 ;; accept — the direction this function's unknown-type default already takes.
-(deftype c-loop c-loop)
-(deftype c-ring-a (or c-ring-b))
-(deftype c-ring-b (or c-ring-a))
+(type-alias c-loop c-loop)
+(type-alias c-ring-a (or c-ring-b))
+(type-alias c-ring-b (or c-ring-a))
 (defn c-take-loop (x) 1)
 (sig! c-take-loop (c-loop -> int))
 (defn c-take-ring (x) 1)
 (sig! c-take-ring (c-ring-a -> int))
 
-(describe "deftype alias contracts"
+(describe "type-alias alias contracts"
   (test "a plain alias is enforced, not waved through"
     (assert= (c-take-point {:x 1 :y 2}) 1)
     (assert-error (c-take-point "nope"))
@@ -909,14 +909,14 @@
   ;; erased the earlier: `editor/treesit`'s `parse-state` type was lost to its function, and
   ;; every contract naming the type had nothing left to check. An alias has its own key now.
   (test "a function returning the type of its own name keeps both"
-    (reflect/eval '(deftype shared-name (or :ok :err)))
+    (reflect/eval '(type-alias shared-name (or :ok :err)))
     (reflect/eval '(defn shared-name (x:int -> shared-name) (if (> x 0) :ok :err)))
     (assert (type-matches? 'shared-name :ok))
     (assert (not (type-matches? 'shared-name 5)))
     (assert= :ok (reflect/eval '(shared-name 1))))
   (test "in either order"
     (reflect/eval '(defn shared-later (x:int -> int) x))
-    (reflect/eval '(deftype shared-later (vector int)))
+    (reflect/eval '(type-alias shared-later (vector int)))
     (assert (type-matches? 'shared-later [1 2]))
     (assert (not (type-matches? 'shared-later ["a"])))
     (assert= 3 (reflect/eval '(shared-later 3)))))

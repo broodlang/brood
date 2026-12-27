@@ -361,7 +361,7 @@ fn int_literal_return_type_flows_through_checker() {
 fn a_field_read_over_a_maybe_record_keeps_the_field_type() {
     let src = "\
          (defmodule t)\n\
-         (deftype cs (record &open :orig (record &open :offset int)))\n\
+         (type-alias cs (record &open :orig (record &open :offset int)))\n\
          (sig want-int (int -> int))\n\
          (defn want-int (n) n)\n\
          (sig f ((or nil cs) -> int))\n\

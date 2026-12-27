@@ -154,7 +154,7 @@ Core vocabulary — the language's own words: special-form companions, sequence 
 - `defn-`
 - `defonce`
 - `defrecord`
-- `deftype`
+- `type-alias`
 - `demonitor`
 - `dissoc`
 - `doseq`

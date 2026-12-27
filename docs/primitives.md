@@ -119,7 +119,7 @@ arg silently becoming `nil`.
 | | `%check-file` | 1–2 | check every top-level form in the file at `path`, returning pre-formatted `"path:line:col: warning: …"` strings (or `nil` if clean). Reads but does **not** evaluate. Used by `(check-project)` for the `nest test` / `nest run` / `nest check` pre-flight |
 | | `%check-file-structured` | 1–2 | Like check-file but returns a list of `{:file :line :col :category :message :text}` maps instead of GNU-format strings — for tools (the `nest mcp` `%check` tool, editor diagnostics). `:category` is the finding's keyword (one of `%check-categories`), `:text` the GNU line check-file prints. |
 | | `%check-categories` | 0 | Every category a checker finding can carry, as a list of keywords in a stable order — the names `(check-allow :category …)` and a `(defmodule … (:check-allow :category …))` header clause accept (ADR-673). |
-| | `%check-string-here` | 1 | `(reflect/check-string-here src)` → `%check-string-structured` under THIS process's compile context — the namespace last opened and its imports, as `eval` will resolve `src` — so a form evaluated out of a module's buffer is checked against the module's imports and `deftype`s; `()` when `src` doesn't parse. Forms opening their own `(defmodule …)` are checked under it instead. |
+| | `%check-string-here` | 1 | `(reflect/check-string-here src)` → `%check-string-structured` under THIS process's compile context — the namespace last opened and its imports, as `eval` will resolve `src` — so a form evaluated out of a module's buffer is checked against the module's imports and `type-alias`es; `()` when `src` doesn't parse. Forms opening their own `(defmodule …)` are checked under it instead. |
 | | `%check-string-structured` | 1 | Advisory type-check the source string `src`, returning a list of `{:line :col :category :message :text}` maps (1-based positions), or `()` when `src` doesn't parse (e.g. incomplete input) — the string-source counterpart of check-file-structured, for live editor-buffer diagnostics. |
 | | `%check-file-deps` | 1–2 | Incremental-cache check (ADR-119): returns [warnings dep-keys fingerprint] — the findings as check-file-structured's maps, the set of global observations the check made, and a fingerprint of them against the current image. Store dep-keys+fingerprint; |
 | | `%check-deps-fp` | 1 | Recompute the fingerprint of a file's dep-keys (from check-file-deps) against the current global image. The incremental check cache reuses a file's warnings iff this equals the stored fingerprint. |
@@ -820,15 +820,15 @@ docstring. `crates/lisp/src/` is the root of every path.
 
 | Primitive | Arity | Purpose |
 |---|---|---|
-| `%declared-sig` | 1 | The type expression a `(sig …)` DECLARED for global `name`, as written — `(model any -> model)` — or nil when none was declared (a `deftype` alias is not a signature and … |
+| `%declared-sig` | 1 | The type expression a `(sig …)` DECLARED for global `name`, as written — `(model any -> model)` — or nil when none was declared (a `type-alias` is not a signature and … |
 | `%fn-module` | 1 | The module whose source function `f` was written in, as a symbol — an anonymous `fn` too, which carries its defining module from the code that built it — or nil for a builtin, … |
 | `%function-effect` | 1 | The effect a call to the loaded global `name` REACHES, described — `(io/puts …)`, or `calls f, which performs an effect: …` — or nil when the walk finds none. |
 | `%global-generation` | 1 | The rebinding generation of global sym: grows with every def of that name in this runtime, 0 for a name never def'd here. |
 | `%prelude-global?` | 1 | Is `name` a global the PRELUDE bound — its own definitions, every native builtin, the registries it seeds? |
 | `%renames` | 0 | The rename ledger (ADR-304): a map of old public name (string) to `{:to new-name :adr adr}` for every deliberate rename the runtime still points at. |
 | `%source-deps` | 1 | Per TOP-LEVEL form of `src`, in document order, what it defines, what globals it uses, and which of those change the world outside the evaluation (a file written or removed, a … |
-| `%type-alias` | 1 | The type expression a `(deftype name T)` alias declares, as written, or nil when `name` is not an alias. |
-| `%type-aliases` | 0 | Every `(deftype name T)` alias the checker knows (ADR-327), as a list of `[qualified-name-string type-form]` — the raw type-expression as written. |
+| `%type-alias` | 1 | The type expression a `(type-alias name T)` alias declares, as written, or nil when `name` is not an alias. |
+| `%type-aliases` | 0 | Every `(type-alias name T)` alias the checker knows (ADR-327), as a list of `[qualified-name-string type-form]` — the raw type-expression as written. |
 | `%type-signature` | 1 | The checker's type signature for global `name` (declared/curated/inferred) as an arrow string like "(int -> int)", or nil if it can't be pinned. |
 | `reflect/arglists` | 1 | Every arm's parameter list of a function, macro, or primitive — one list per arity of a multi-arity `defn`, where `arglist` shows only the last — or nil. |
 | `reflect/doc-forms` | 0 | The def... |

@@ -5,11 +5,11 @@
 ;;
 ;; Each row is its own loop over its own call site, so a site sees one callee. The declared
 ;; types are what an armed editor's calls declare: a base name, a `defrecord` name, a
-;; `deftype` record shape (an unchanged value and a fresh one each call), an `or` with nil, a
+;; `type-alias` record shape (an unchanged value and a fresh one each call), an `or` with nil, a
 ;; uniform vector, a map, a tuple, and an `any` result. Root names, so every call is checked
 ;; (a root name has no module boundary, ADR-383); `char-at` crosses std's `string` boundary.
 (defrecord cc-point (x y))
-(deftype cc-shape (record :x int :y int))
+(type-alias cc-shape (record :x int :y int))
 
 (sig cc-add (int int -> int))
 (defn cc-add (a b) (+ a b))

@@ -397,7 +397,7 @@ grammar that fails it would mis-colour, and is better reported (and stood in for
 ;; that from Brood: `%tree-sitter-chain` reports `:broken` on the root, which says only
 ;; that something, somewhere, is wrong.
 
-(deftype parse-state (or :blank :ok (tuple :incomplete string) (tuple :err string)))
+(type-alias parse-state (or :blank :ok (tuple :incomplete string) (tuple :err string)))
 
 (defn- error-token (text)
   "The one token an error node is worth naming: its leading word (`do`, `fn`, `end`) when
@@ -1814,7 +1814,7 @@ steps through, comments excluded (see [[editor/treesit/*comment-kinds*]])."
 ;; says `any`, and `(inc any)` is `number` — which the int-taking motions then refuse under
 ;; the strict gate. The node's shape states the invariant once, and the two accessors are
 ;; verified against it rather than trusted.
-(deftype ts-node (record &open :kind keyword :start int :end int))
+(type-alias ts-node (record &open :kind keyword :start int :end int))
 (defn- ts-start (node:ts-node -> int) (get node :start))
 (defn- ts-end (node:ts-node -> int) (get node :end))
 

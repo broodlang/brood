@@ -478,7 +478,7 @@ restore:
 
 So Design A has two kinds of edge. An **interface** edge (A resolved names against B, expanded
 B's macros, scoped B's types) needs a reload only when B's interface moved: its exported
-names, privacy, macros and deftypes. A **value** edge (A's load called or read B) needs one
+names, privacy, macros and type aliases. A **value** edge (A's load called or read B) needs one
 whenever B reloaded. A body-only edit to B, the common case, would then reload B and only the
 modules whose load called into it. B's interface is cheap to compare before and after its
 reload. The requires graph already carries the interface edges (resolution goes through

@@ -74,7 +74,7 @@ take `Y`, `Z`. `to_source` round-trips it. A body that names no `X` is the body.
 - **Nested self-reference across binders** (`X` inside an inner `rec` naming the outer):
   one level of binding only — an inner binder is closed. Inference never produces the
   other shape; the grammar would need de Bruijn indices to say it.
-- ~~**A named type alias**~~ — done 2026-09-18 (ADR-369): a self-referential `deftype` is a
+- ~~**A named type alias**~~ — done 2026-09-18 (ADR-369): a self-referential `type-alias` is a
   `mu` over the same `REC_BOUND` stack `(rec X …)` uses, one binder only.
 - ~~**The runtime contract**: `type-matches?` has no `rec` case; a `sig!` over a recursive
   type accepts (an unknown compound accepts, by its existing rule).~~ Done 2026-09-17:

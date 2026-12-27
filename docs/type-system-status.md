@@ -54,7 +54,7 @@ below:
   clauses are unreachable by type. The If-T narrowing benchmark is a test file
   (`check/tests/if_t_benchmark.rs`): 13/13 accepts, 11/13 rejects, two silent by design.
 - **Removed since:** the KI-17 unrequired-module lint (2026-10-14, see
-  [auto-derived-imports.md](auto-derived-imports.md)). **Fixed since:** KI-165, a `deftype`
+  [auto-derived-imports.md](auto-derived-imports.md)). **Fixed since:** KI-165, a `type-alias`
   alias is enforced at run time (2026-09-18).
 
 ---
@@ -70,7 +70,7 @@ missing is now measured as present; what remains is listed under
 |---|---|
 | **The lattice** — values-as-sets, semantic subtyping, ∪/∩/¬/∖, gradual `dynamic(bound)` | A union now **keeps its terms** (ADR-262), so a union of two structured types is exact instead of widening to a bare tag, and a record **says what a value is not** (ADR-264) — closed by default, openness modelled as the type of the undeclared keys — which is what makes that union usable rather than merely representable. Complements are sayable (`(not T)`, ADR-263). The relations are now checked *against each other* over a type corpus (`disjointness_agrees_with_intersection` and friends), which found three defects a per-case test had not. Still approximate in two documented places: the complement of a *refined* term, and subtyping's incompleteness across terms — both the safe direction. |
 | **Inference** — how a function's domain and range are derived without annotations | A parameter's type is now its **domain** (ADR-261): a guarded use is credited *within its guard* and the alternatives union, so branch shapes, `match` patterns, head destructuring, multi-arm functions and `:when` clause guards all constrain callers with no annotation. |
-| **The annotation surface** — `sig`, and the checker's reach over program text | `sig` **fails closed** (ADR-259) and the *definition* owns the arity. The walk's totality is now gated (ADR-260), and that gate immediately found the next instance of the KI-67/KI-70 class (quasiquote escapes). A shape has a name: `deftype` (ADR-327) declares a structural alias a `sig` can spell, resolved through the file's own namespace, then its `(:use …)`/`(:alias …)` imports, then the one loaded declarer — and a diagnostic shows the alias, not its expansion. **Strict mode** (ADR-298) reads a positively-known bound by inclusion, with consistent subtyping for nested unknowns (ADR-326); `std/` is at zero in both modes, gated in CI, and bedit holds itself at zero with its own hard gate. |
+| **The annotation surface** — `sig`, and the checker's reach over program text | `sig` **fails closed** (ADR-259) and the *definition* owns the arity. The walk's totality is now gated (ADR-260), and that gate immediately found the next instance of the KI-67/KI-70 class (quasiquote escapes). A shape has a name: `type-alias` (ADR-327) declares a structural alias a `sig` can spell, resolved through the file's own namespace, then its `(:use …)`/`(:alias …)` imports, then the one loaded declarer — and a diagnostic shows the alias, not its expansion. **Strict mode** (ADR-298) reads a positively-known bound by inclusion, with consistent subtyping for nested unknowns (ADR-326); `std/` is at zero in both modes, gated in CI, and bedit holds itself at zero with its own hard gate. |
 
 ---
 
@@ -168,7 +168,7 @@ inference or a compiler channel (5, 7), and adoption (9), which is ongoing by na
 | ~~6~~ | ~~Qualified cross-module ability type names~~ | **Shipped 2026-08-29** — and the headline was already done: in a PROJECT check both `Shape` and `shapes/Shape` resolve, because `ability_type` reads the last `/` segment (the registry is keyed by bare CamelCase name, ADR-255). What was broken was the loose single-file fallback, where neither can resolve and the checker falls back to "capitalised means an ability I cannot see" — that test read the WHOLE spelling, so `shapes/Shape` reported `unknown type` while bare `Shape` was accepted. Naming the module an ability comes from must not be what manufactures a diagnostic | ✅ |
 | 7 | **Tier-2 monomorphization** — devirtualizing an *inferred-variable* op call | Still deferred. Tier 1 (always on since ADR-398) proves only the identity, leaves resolution behind the epoch-guarded cache (ADR-294), and re-checks the op's and constructor's bindings per call; `devirt_differential.rs` gates it against the tree-walker. Tier 2 multiplies that surface across every call site the checker can type and still needs the checker→compiler channel, and perf-handoff Task 5 found no workload with a site | Large |
 | ~~8~~ | ~~Runtime contracts for ability ops~~ | **Shipped 2026-08-29** (ADR-293): `impl` wraps a method whose op declares `:-> RET`, decided at expansion time so an unset flag emits nothing. Building it revealed `BROOD_CONTRACTS=1` had rotted into *unusable* — three cold-boot-cache-only defects, none of which any gate could see, because the mode had no end-to-end test at all (KI-81) | ✅ |
-| 9 | **`sig` adoption across std** — typed parameters (ADR-420) are the usual spelling now: on 2026-11-06 a grep finds at least 769 such `defn`s beside 97 `(sig …)` lines, over about 4600 `defn`s, plus 19 `deftype`s. Earlier: **787** declarations over **3357** `defn`s on 2026-09-12 (407/2942 on 2026-08-29; 34/2828 on 2026-08-28), plus 12 `deftype`s; +54 on 2026-09-20, chosen by the load graph | Every one now buys more than it did: a declared sig is what the reversed-args gate (KI-71) reads, and inference is checked against it (ADR-259). The strict sweeps of 2026-08-30 and 2026-09-07 were mostly this. Since ADR-370 a public declaration the checker reads as-is also rides in the stdlib image's footer (**196 of 2788 names** on 2026-09-20, from 146 — a type-variable declaration rides now, a `%defseq` definition is indexed, and a curated name never loads), so a check that never loads the module knows it; `BROOD_IMAGE_TRACE=1 brood --check f.blsp` names every reference still holding a load open — the next names to declare | Ongoing |
+| 9 | **`sig` adoption across std** — typed parameters (ADR-420) are the usual spelling now: on 2026-11-06 a grep finds at least 769 such `defn`s beside 97 `(sig …)` lines, over about 4600 `defn`s, plus 19 `type-alias`es. Earlier: **787** declarations over **3357** `defn`s on 2026-09-12 (407/2942 on 2026-08-29; 34/2828 on 2026-08-28), plus 12 `type-alias`es; +54 on 2026-09-20, chosen by the load graph | Every one now buys more than it did: a declared sig is what the reversed-args gate (KI-71) reads, and inference is checked against it (ADR-259). The strict sweeps of 2026-08-30 and 2026-09-07 were mostly this. Since ADR-370 a public declaration the checker reads as-is also rides in the stdlib image's footer (**196 of 2788 names** on 2026-09-20, from 146 — a type-variable declaration rides now, a `%defseq` definition is indexed, and a curated name never loads), so a check that never loads the module knows it; `BROOD_IMAGE_TRACE=1 brood --check f.blsp` names every reference still holding a load open — the next names to declare | Ongoing |
 
 **On adopting in bulk (2026-08-29).** `nest check --suggest-sigs` prints what the checker
 would infer, and it is advice rather than a patch for a good reason: an inferred domain
@@ -266,7 +266,7 @@ require-reachability (KI-17; lint since deleted) · **190** occurrence typing ·
 **192** ability bounds · **193** super-abilities · **226** clause guards · **259** a
 declaration that cannot be read is reported · **260** the walk's totality is gated · **261**
 parameter domains · **262** a union keeps its terms · **263** `(not T)` · **264** closed
-records · **298** strict mode · **327** `deftype` · **348** list shapes · **349** recursive
+records · **298** strict mode · **327** `type-alias` · **348** list shapes · **349** recursive
 types · **350** intervals · **351** `:pure`/`:total` · **381** contracts by default · **420**
 typed parameters · **523** single-dispatch lint · **542** the `record` kind · **620** list
 truthiness.
@@ -883,7 +883,7 @@ empty" written before ADR-326/327 and the week's element rules).
 **What moved in the nine days.** Strict inclusion became *consistent subtyping*
 (ADR-326): a nested unknown — a record field, a vector's elements, a map's shape — is the
 gradual `?` wherever it sits, so a strict warning points at the parameter whose type is
-missing and never at a field that inherited its unknown-ness. `deftype` (ADR-327) gave a
+missing and never at a field that inherited its unknown-ness. `type-alias` (ADR-327) gave a
 structural shape a name a `sig` can spell, and a diagnostic prints the alias rather than the
 forty-field record it stands for. The element rules landed one at a time from bedit's
 hover: `map`/`filter`/`mapcat`/`seq/keep`/`seq/remove` answer a `list` exactly, `seq/find`
@@ -915,22 +915,22 @@ of its own (`tests/strict_ratchet_test.blsp`).
   default now (`types::strict_checking`), so every entry point reads it alike; guarded by
   `crates/cli/tests/strict_env_flag.rs` on a strict-ONLY finding.
 - **KI-129** — a script outside `src/` loaded a project module twice, rooted and bare, so
-  every `deftype` in it was ambiguous. The cause was one level below the entry's
+  every `type-alias` in it was ambiguous. The cause was one level below the entry's
   diagnosis: `spawn_root_program`, the process `brood FILE` and `nest run FILE` run in,
   built its heap without the package-context inheritance an ordinary `spawn` has carried
   since ADR-070. Fixed and guarded.
 - `tests/` strict has drifted 9 → 21 since KI-116 (not gated, by design); four of the
   new ones are one missing `(sig pop-mark (buffer -> buffer))`.
 
-**The `deftype` follow-ups ADR-327 scoped out, done.** An alias resolves through the
+**The `type-alias` follow-ups ADR-327 scoped out, done.** An alias resolves through the
 file's imports — a bare name to the ONE `(:use …)`d module declaring it, `short/name`
 through `(:alias mod :as short)` — between the own-namespace step and the loaded-wide
 unique-suffix rule, and two `:use`d declarers still decline (the checker now
 `ensure_loaded`s an alias clause's target, as the runtime `require-one`s it).
 `nest doc` and the doc site render a module's aliases under a **Types** heading, read
-from the new `reflect/type-aliases` (a `deftype` binds no global, so the name walk cannot
+from the new `reflect/type-aliases` (a `type-alias` binds no global, so the name walk cannot
 see it). A recursive alias is **unrolled one level** before its self-reference reads as
-`any` — `(:v (:l t))` over `(deftype tree (or nil (record :v int :l tree :r tree)))` is
+`any` — `(:v (:l t))` over `(type-alias tree (or nil (record :v int :l tree :r tree)))` is
 `nil | int`, where it was the unknown — with the level past that pinned as `any`. True
 recursive types (coinductive subtyping, display, round-trip) stay deferred; this is the
 decidable part.
@@ -1348,7 +1348,7 @@ each lands; this section is the working list.
 - [x] **B8. An order-dependence audit** (2026-09-17). Every `HashMap`/`HashSet` iteration
       in `types/` read (≈60 sites); five reached a verdict or its order and are fixed: the
       dead-clause lint's choice of binding (now the guarded symbol, then binding order),
-      the unknown-op / `:requires` / sealed-ability findings (sorted), a `deftype` shape
+      the unknown-op / `:requires` / sealed-ability findings (sorted), a `type-alias` shape
       warning (sorted), and the checker's own module loads (name order). The rest are
       lookups, set builds, or per-key updates. The second gate,
       `crates/nest/tests/check_order_differential.rs` (the `tests/` tree in two processes
@@ -1449,7 +1449,7 @@ each lands; this section is the working list.
       ADR-367 rather than quietly take the shortcut. **Reconsider if** every NaN-producing
       operation comes to raise (floats would then be totally ordered here), or if float
       ranges turn out load-bearing rather than documentation.
-- [x] **C14. A named recursive alias** (2026-09-18, ADR-369). `(deftype json (rec …))`
+- [x] **C14. A named recursive alias** (2026-09-18, ADR-369). `(type-alias json (rec …))`
       already worked; what did not was the spelling an author actually reaches for — a
       **self-referential alias** was UNROLLED `RECURSIVE_UNROLL` times and read `any` below
       that, so `(:v (:l t))` was typed and `(:v (:l (:l t)))` was not, while the identical
@@ -1466,7 +1466,7 @@ each lands; this section is the working list.
       `(rec X nil | number | string | vector<X>)`), exact at any depth; a cycle needing two
       live binders still unrolls. Three pins in `check/tests/names_as_types.rs` (replacing
       the one that pinned the old bound), each sabotage-verified. **Filed and fixed the same
-      day:** KI-165 — no `deftype` alias was enforced at RUNTIME (`type-matches?` had no alias
+      day:** KI-165 — no `type-alias` was enforced at RUNTIME (`type-matches?` had no alias
       case, so `sig!` over one accepted anything); it resolves through `%type-alias` now.
 - [x] **C15. Effects DISPLAYED** (2026-09-18) — the first half, which was the whole of what
       was already computed. The purity walk (ADR-351) only ever graded a `:pure`
@@ -1619,7 +1619,7 @@ text of one, or the order two print in. Five could:
   first. The eligible bindings are now kept in binding order and the guarded symbol is
   preferred — `(let (y n) (cond (string? y) …))` names `y`, every run.
 - **The order of findings** from `defimpl`'s unknown-op check, `check_requires` and
-  `check_sealed` (three maps iterated straight into `out`), and a `deftype` that registers
+  `check_sealed` (three maps iterated straight into `out`), and a `type-alias` that registers
   more than one shape in a form. Sorted by name.
 - **The order the checker loads modules** it discovers by qualified reference — a load has
   side effects (its own diagnostics, registry writes), so the same file now does them in

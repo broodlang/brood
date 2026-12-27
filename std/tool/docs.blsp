@@ -175,8 +175,8 @@ nested module's name has slashes of its own."
       ""
       (str "## Variables\n\n" (apply str (map vars (fn (s) (str "- `" (->string s) "`\n"))))))))
 
-;; The "Types" section: every `(deftype name T)` the module declares (ADR-327), as its
-;; bare name over the type as written. A `deftype` binds no global, so the module's name
+;; The "Types" section: every `(type-alias name T)` the module declares (ADR-327), as its
+;; bare name over the type as written. A `type-alias` binds no global, so the module's name
 ;; walk cannot see it — `reflect/type-aliases` enumerates the checker's store by module.
 ;; Nothing for a module whose namespace is unknown (the load-delta fallback).
 (defn- docs-section-types (ns)

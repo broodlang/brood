@@ -144,7 +144,7 @@
 ;; a section of its own) retires an entry.
 (def *exceptions*
   {"check-allow" :meta
-   "deftype" :meta
+   "type-alias" :meta
    "meta" :meta
    "sig" :meta
    "->float" :convert

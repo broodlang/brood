@@ -377,7 +377,7 @@ fn an_imaged_start_reads_a_declared_sig_back_as_written() {
     write(
         &dir,
         "src/shape.blsp",
-        "(defmodule shape)\n(deftype shape (or int string))\n",
+        "(defmodule shape)\n(type-alias shape (or int string))\n",
     );
     write(
         &dir,

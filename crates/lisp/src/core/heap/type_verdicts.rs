@@ -26,7 +26,7 @@
 //! **What can change a verdict for the same pair**, and so clears the table when it moves
 //! (the [`VerdictStamp`]): any global binding (`version` — `*record-ids*` growing, a sealed
 //! ability gaining members, a redefined record), any declared signature (a new or changed
-//! `deftype` alias), and the namespace a bare type name resolves in (`compile_ns`, the
+//! `type-alias`), and the namespace a bare type name resolves in (`compile_ns`, the
 //! package being loaded). A cleared table costs one full check per value, never a wrong
 //! answer.
 //!
@@ -191,7 +191,7 @@ impl TypeVerdictCache {
 /// `*sealed*`, `*record-ids*`, the namespace a bare name resolves in) moves the stamp.
 #[derive(Clone)]
 enum NameKind {
-    /// A `deftype` alias: the verdict is its expansion's.
+    /// A `type-alias`: the verdict is its expansion's.
     Alias,
     /// A type variable (`?A`): a static-only constraint, accepted.
     Variable,
@@ -324,7 +324,7 @@ pub(crate) fn is_base_type_name(name: Symbol) -> bool {
 /// The verdict a BASE type gives `value` with no walk and no memo: a base name is a set of
 /// runtime tags — the tags `type-of` reports, which every Brood type predicate reads — so
 /// it is answered from the value's tag alone. `%type-match` answers these names the same
-/// way and in the same place (before any alias lookup), so a `deftype` cannot rebind one;
+/// way and in the same place (before any alias lookup), so a `type-alias` cannot rebind one;
 /// this is that table moved to where a record's scalar fields reach it in one call. A
 /// literal keyword or bool type is the value itself. Anything else is `None`: the walk's.
 fn base_type_verdict(type_expression: Value, value: Value) -> Option<bool> {
@@ -341,7 +341,7 @@ fn base_type_verdict(type_expression: Value, value: Value) -> Option<bool> {
 /// Every base type name as the SET of runtime tags it admits, one bit per [`Tag`] — read
 /// once per process (ADR-748). A contract asks this per argument and per result of every
 /// call, and matching the name's spelling against thirty strings each time was a third of
-/// what a vouched-for check cost; a base name's meaning never changes (no `deftype` can
+/// what a vouched-for check cost; a base name's meaning never changes (no `type-alias` can
 /// rebind one), so it is decided once, here, and a check is one lookup and a bit test.
 ///
 /// [`Tag`]: crate::core::value::Tag

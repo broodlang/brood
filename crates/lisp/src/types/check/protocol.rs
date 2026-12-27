@@ -1013,7 +1013,7 @@ pub(super) fn record_id_names(
     out
 }
 
-/// The type aliases in scope for a check of `expanded` (ADR-327): every `(deftype …)` a
+/// The type aliases in scope for a check of `expanded` (ADR-327): every `(type-alias …)` a
 /// loaded module registered — a `(%type T)`-wrapped entry in the declared-sig store — plus
 /// THIS file's, read off its expanded `(%register-type (quote name) (quote T))` forms and
 /// qualified to `file_ns` as the runtime would qualify them, since a checked file has not
@@ -1062,7 +1062,7 @@ pub(super) fn collect_register_types_into(
     collect_register_types(heap, form, file_ns, out)
 }
 
-/// Walk for `(%register-type (quote name) (quote T))` — what `deftype` expands to —
+/// Walk for `(%register-type (quote name) (quote T))` — what `type-alias` expands to —
 /// through the `(do …)` wrappers a top-level macro may leave.
 fn collect_register_types(
     heap: &Heap,

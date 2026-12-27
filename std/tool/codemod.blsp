@@ -116,7 +116,7 @@ checkout ([[nested-checkouts]])."
 (def- *def-heads*
   ["defn"
     "defn-" "def" "def-" "defmacro" "defdyn" "defrecord" "defability" "defmodule" "defserver"
-    "defalias"])
+    "defalias" "type-alias"])
 
 ;; Node shapes `parse-source` produces (all vectors):
 ;;   leaf       [:symbol "foo"] [:str "\"…\""] [:comment "; …\n"] [:whitespace " "] [:int "1"]
@@ -602,7 +602,7 @@ everything else byte for byte."
               ["sig" (node-payload named)]
             (and named
               (= (node-kind named) :symbol)
-              (string/starts-with? local-head "def")
+              (or (string/starts-with? local-head "def") (= local-head "type-alias"))
               (not (= local-head "defmodule")))
               [head-name (node-payload named)]
             else nil))))))

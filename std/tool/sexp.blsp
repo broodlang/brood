@@ -93,17 +93,16 @@ backquote (ADR-763).
 ;; A tree node — a positioned CST node `{:kind :start :end …}` with half-open character
 ;; offsets; its `:kids` are nodes too. Stated once here, so the offset accessors and the
 ;; walks below are verified against it rather than trusted.
-(deftype sexp-node (record &open :start int :end int))
+(type-alias sexp-node (record &open :start int :end int))
 
 ;; Trusted, not verified: a `:kids` entry is a node by the reader's construction, which a
 ;; bare `get` on the parent cannot say.
 (check-allow :trusted
-  (defn forms-of (anode)
+  (defn forms-of (anode:map -> (list sexp-node))
     "The form (non-whitespace, non-comment) children of `anode`.
 
     (count (sexp/forms-of (sexp/tree \"(a) ; c\\n(b)\")))   ;=> 2"
     (seq/filter (or (get anode :kids) (list)) form?)))
-(sig forms-of (map -> (list sexp-node)))
 
 (defn top-level-forms (text:string -> seqable)
   "The top-level forms of `text`, in order, each a positioned node `{:kind :start

@@ -5,6 +5,43 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-462 — A named `fn` or a named `let` in a parameter's default failed when the function was called ✅ fixed 2026-12-27
+
+**Symptom.** `(defn f (&optional (g (fn self (n) …))) (g 3))` loads, and `(f)` raises `type error: parameter list must be a
+list: (fn (x y) …)`. A named `let` there raised `let: bindings must be a list`, and a typed `fn` bound its types as names.
+
+**Cause.** The expander left a parameter list alone, defaults and all: the names in it are not calls. Its macros were
+expanded later, when the arm was compiled, and by then nothing looks for the forms only the expander rewrites.
+
+**Why it survived.** A default is nearly always an atom or an ordinary call, and a macro or a destructuring `fn` in one
+worked, by that later path.
+
+**Fix.** `expand_param_defaults` (`eval/macros.rs`) expands each default with the parameters in scope, for a `fn`, each
+clause of one, and a `defmacro`.
+
+**Guard.** `tests/named_let_test.blsp` "in a default value", and `tests/typed_params_test.blsp` for the typed `fn`.
+
+## KI-461 — After a save, a function went on being held to the signature it had before it ✅ fixed 2026-12-27
+
+**Symptom.** Under `nest run --watch` (which enforces every `sig`), change `(sig f (int -> int))` to `(sig f (string ->
+string))` and save: `(f "a")` still answers `f: argument 1 expected int, got :string ("a")`. Deleting the `sig`, or the
+types of a typed parameter, left it enforced as well. Only a restart helped.
+
+**Cause.** Three, all in `system/reload-defs`. It runs a file's *definitions* again, and a `sig` was not on its list, so an
+edited one was skipped. It removed the globals a file no longer defines, not the declarations it no longer makes. And
+declarations are written to the runtime at once, not staged with the load (ADR-344), so a reload that threw left the new
+types of its typed parameters on the old functions.
+
+**Why it survived.** The reload tests asked what the functions answered, and none declared a type.
+
+**Fix.** `sig` and `sig!` are definitions to a reload, as is a `do` or `check-allow` around nothing but definitions (an
+edited function inside one was skipped too). What the file declared is taken out before its forms run
+(`Heap::take_declarations`), and put back whole when one throws. A declaration made by a form the reload does not run
+stays.
+
+**Guard.** `basic::a_reload_replaces_the_signatures_the_file_declares`, in a module and in a loose file; red with `sig` off
+the list, and red with nothing put back.
+
 ## KI-460 — A terminal that went away was not told to the program reading it ✅ fixed 2026-12-27
 
 **Symptom.** None reported; found by reading for errors the kernel drops. A program under `term/forward-input` whose
@@ -14184,7 +14221,7 @@ signature is being parsed (`DECLARING`). `sigs.rs`'s four parse sites (`declared
 `_with_vars`, `_overload`, `_value_ty`) run under `annot::in_declaring_scope(sym, …)`. The
 checked file's own names are unaffected, since neither stack is set there.
 
-**Guard:** `crates/cli/tests/deftype_through_imports.rs`
+**Guard:** `crates/cli/tests/type_alias_through_imports.rs`
 `a_loaded_modules_alias_means_what_it_meant_where_it_was_declared` runs the repro above
 through `brood --check`. It is red with the declaring-scope lookup disabled. A unit test
 through `warnings_with` was tried first and could not fail: that helper checks one form with

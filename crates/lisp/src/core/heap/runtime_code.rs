@@ -646,7 +646,7 @@ pub struct RuntimeCode {
     /// in these (`builtins::type_scope`); nothing else reads it.
     pub(super) module_uses: RwLock<SymbolMap<Vec<Symbol>>>,
     /// Declarations whose bare type name had no meaning in their module yet, by namespace:
-    /// `(name, declaration key)`. A `deftype` or `defrecord` of `ns/name` arriving later
+    /// `(name, declaration key)`. A `type-alias` or `defrecord` of `ns/name` arriving later
     /// scopes them again (`builtins::type_scope`).
     pub(super) type_scope_pending: RwLock<SymbolMap<Vec<(Symbol, Symbol)>>>,
     /// The stdlib/project image files this runtime has indexed, by path, each held open

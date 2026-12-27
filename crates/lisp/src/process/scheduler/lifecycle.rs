@@ -510,7 +510,7 @@ pub fn spawn_root_program(
     // context, exactly as a spawned child does above. `nest run FILE` runs `project/setup`
     // (which installs the project's context) and then launches the file through here —
     // without this the file's `(:use model)` would load the project's module a second
-    // time, bare, beside the rooted one, registering every `deftype` alias twice
+    // time, bare, beside the rooted one, registering every `type-alias` twice
     // (KI-129). Empty pair outside a package, so this is free for a plain `brood FILE`.
     let (package_prefix, package_modules) = heap.package_context();
     child.set_package_context(package_prefix, package_modules);

@@ -626,6 +626,9 @@ fn scan_def_form(heap: &Heap, form: Value, names: &mut HashSet<Symbol>) {
 /// A false positive costs a bare reference to a ROOT binding of the same name being
 /// qualified to `ns/name` inside this module — which is what a real definition would
 /// have done anyway, and the head has to be spelled `def…` for it to arise.
+///
+/// `type-alias` is the one definer of the language not spelled so: without it a module's alias
+/// registered as a root name.
 fn defines_by_convention(hn: &str) -> bool {
     // `(defmodule M …)` names a MODULE, not a module-level binding; `scan_regions`
     // consumes it before this is reached, but the recursive descent can still see one.
@@ -635,7 +638,7 @@ fn defines_by_convention(hn: &str) -> bool {
     // A qualified call — `(web/page/defhtml card …)` — is the same form as the bare one.
     hn.rsplit('/')
         .next()
-        .is_some_and(|last| last.starts_with("def"))
+        .is_some_and(|last| last.starts_with("def") || last == kw::TYPE_ALIAS)
 }
 
 /// Resolve `form` against `heap.compile_ns`. Identity when at root.

@@ -147,11 +147,11 @@ const STR_BIT: u32 = 1u32 << bit(Tag::Str);
 /// the SIZE of an inferred type — so a recursive value-builder can't grow a type whose
 /// `==`/`Hash`/`is_subtype` (recursive over `Arc` refinements, walking a shared DAG as a
 /// tree) goes superlinear (KI-13). It applies to a DECLARED shape too, and 64 was where
-/// bedit's `model` deftype sat on 2026-09-16: one more optional field — a flat `map` —
+/// bedit's `model` type-alias sat on 2026-09-16: one more optional field — a flat `map` —
 /// widened the whole record to a bare `map`, silently, and every `model`-typed sig in the
 /// project read `number` where it had read `int`. The fixpoints converge by
 /// `widened_below`, not by this cap, so it is the safety net alone; four times the room
-/// keeps a written shape whole, and `deftype` now says so when one is still over it.
+/// keeps a written shape whole, and `type-alias` now says so when one is still over it.
 pub const MAX_TY_NODES: usize = 256;
 
 /// Max **terms** an inferred union keeps before collapsing to one widened term (see

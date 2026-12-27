@@ -119,12 +119,12 @@
       (assert= (count (get model :defs)) 1)
       (assert= (get (first (get model :defs)) :name) "model-pub"))))
 
-;; A `deftype` binds no global, so the module's name walk cannot see it; the docs read
+;; A `type-alias` binds no global, so the module's name walk cannot see it; the docs read
 ;; the checker's alias store by module instead (`reflect/type-aliases`, ADR-327 follow-up).
 ;; Top level, like the `meta` fixture: the alias is keyed to THIS module's namespace.
-(deftype doc-cell (tuple int int))
+(type-alias doc-cell (tuple int int))
 
-(describe "docs: a deftype is documented under Types"
+(describe "docs: a type-alias is documented under Types"
   (test "reflect/type-aliases lists a module's aliases with the type as written"
     (let (aliases (reflect/type-aliases 'docs-test))
       (assert= (count aliases) 1)

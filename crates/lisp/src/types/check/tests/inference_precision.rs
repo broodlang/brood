@@ -579,7 +579,7 @@ fn update_and_assoc_in_keep_a_record_shape() {
     );
     let src = "\
          (defmodule t)\n\
-         (deftype st (record &open :n int :name string))\n\
+         (type-alias st (record &open :n int :name string))\n\
          (sig bump (st -> st))\n\
          (defn bump (s) (update s :n inc))\n\
          (sig nest (st -> st))\n\
@@ -1129,7 +1129,7 @@ fn get_in_with_a_literal_path_reads_the_declared_shape() {
         format!(
             "\
              (defmodule t)\n\
-             (deftype model (record &open :hosted (optional (map int (record &open :cursors (optional (map any {leaf})))))))\n\
+             (type-alias model (record &open :hosted (optional (map int (record &open :cursors (optional (map any {leaf})))))))\n\
              (sig f (model int any -> list))\n\
              (defn f (m i who)\n\
                (let (pos (map/get-in m [:hosted i :cursors who]))\n\
@@ -1211,7 +1211,7 @@ fn the_unknown_keyed_value_is_read_by_overlap_under_strict() {
     // (an update of an unknown); `nested` puts one in a field the declaration says is a map.
     let src = "\
          (defmodule t)\n\
-         (deftype model (record &open :layout map))\n\
+         (type-alias model (record &open :layout map))\n\
          (sig idx (map string -> any))\n\
          (defn idx (m s) 1)\n\
          (defn bump (r) (assoc r :seen true))\n\

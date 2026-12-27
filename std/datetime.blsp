@@ -25,14 +25,13 @@ spellings of one instant.")
     (if (< r 0) (- q 1) q)))
 
 ;; check-allow: deliberately non-tail — depth = the pad width — single digits.
-(defn- dt-zero-pad (n width)
+(defn- dt-zero-pad (n:int width:int -> string)
   ;; Render n as a decimal string of at least `width` digits. Handles negative n.
   (if (< n 0)
     (str "-" (dt-zero-pad (- n) (- width 1)))
     (let (s (str n)
           pad (- width (count s)))
       (if (> pad 0) (str (string/repeat "0" pad) s) s))))
-(sig dt-zero-pad (int int -> string))
 
 ;; ---- Gregorian <-> days-since-Unix-epoch ------------------------------------
 ;; Howard Hinnant's civil_from_days / days_from_civil algorithms.
@@ -149,31 +148,27 @@ milliseconds.
 ;; not verified (strict): a record NAME is an open shape, so `:hour` on a `date` — a key it
 ;; does not declare — reads as unknown to the checker; the default is the whole answer.
 (check-allow :trusted
-  (defn hour (dt)
+  (defn hour (dt: (or datetime date time-of-day) -> int)
     "The :hour field (0–23).
 
     (datetime/hour (datetime/parse-iso8601 \"2026-08-27T13:45:07.250Z\"))   ;=> 13
     (datetime/hour (datetime/parse-date \"2026-08-27\"))                    ;=> 0"
     (get dt :hour 0))
-  (defn minute (dt)
+  (defn minute (dt: (or datetime date time-of-day) -> int)
     "The :minute field (0–59).
 
     (datetime/minute (datetime/parse-iso8601 \"2026-08-27T13:45:07.250Z\"))   ;=> 45"
     (get dt :minute 0))
-  (defn second (dt)
+  (defn second (dt: (or datetime date time-of-day) -> int)
     "The :second field (0–59).
 
     (datetime/second (datetime/parse-iso8601 \"2026-08-27T13:45:07.250Z\"))   ;=> 7"
     (get dt :second 0))
-  (defn ms (dt)
+  (defn ms (dt: (or datetime date time-of-day) -> int)
     "The :ms field (0–999).
 
     (datetime/ms (datetime/parse-iso8601 \"2026-08-27T13:45:07.250Z\"))   ;=> 250"
     (get dt :ms 0)))
-(sig hour ((or datetime date time-of-day) -> int))
-(sig minute ((or datetime date time-of-day) -> int))
-(sig second ((or datetime date time-of-day) -> int))
-(sig ms ((or datetime date time-of-day) -> int))
 
 ;; ---- decomposition ----------------------------------------------------------
 

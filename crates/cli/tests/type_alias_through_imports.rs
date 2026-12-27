@@ -1,4 +1,4 @@
-//! A `deftype` alias resolves through the file's imports (ADR-327 follow-up, 2026-09-12).
+//! A `type-alias` resolves through the file's imports (ADR-327 follow-up, 2026-09-12).
 //!
 //! ADR-327 resolved a bare alias name in the checked file's own namespace first, then to
 //! the ONE loaded module declaring it — two candidates decline, so an ambiguous name is an
@@ -19,17 +19,17 @@ mod support;
 use support::{TempDir, temp_dir};
 
 fn write_fixture() -> TempDir {
-    let temp = temp_dir("deftype-imports");
+    let temp = temp_dir("type-alias-imports");
     let path = &temp.path;
     // Two modules, each declaring a `shape` of a different shape.
     std::fs::write(
         path.join("a.blsp"),
-        "(defmodule a)\n(deftype shape (record :w int :h int))\n(defn a-mk () {:w 1 :h 2})\n",
+        "(defmodule a)\n(type-alias shape (record :w int :h int))\n(defn a-mk () {:w 1 :h 2})\n",
     )
     .unwrap();
     std::fs::write(
         path.join("b.blsp"),
-        "(defmodule b)\n(deftype shape (tuple int int))\n(defn b-mk () [1 2])\n",
+        "(defmodule b)\n(type-alias shape (tuple int int))\n(defn b-mk () [1 2])\n",
     )
     .unwrap();
     // `(:use a)` with b ALSO loaded (through an alias clause): both declare `shape`, and the
@@ -128,7 +128,7 @@ fn a_loaded_modules_alias_means_what_it_meant_where_it_was_declared() {
     std::fs::write(
         dir.path.join("rows.blsp"),
         "(defmodule rows)\n\
-         (deftype row (record &open :id vector :depth int))\n\
+         (type-alias row (record &open :id vector :depth int))\n\
          (sig make (int -> row))\n\
          (defn make (depth) {:id [] :depth depth})\n",
     )

@@ -238,7 +238,7 @@ const NO_PRECISION_CASE: &[(&str, &str)] = &[
         "a definer whose constructor sig the checker reads directly",
     ),
     ("%defseq", "a definer of std's sequence functions"),
-    ("deftype", "a declaration: no value at run time"),
+    ("type-alias", "a declaration: no value at run time"),
     (
         "impl",
         "registers an ability's methods, checked by ability conformance",

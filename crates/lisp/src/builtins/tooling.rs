@@ -115,7 +115,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(1),
         Sig::new(vec![sym.union(string)], any),
         &["name"],
-        "The type expression a `(sig …)` DECLARED for global `name`, as written — `(model any -> model)` — or nil when none was declared (a `deftype` alias is not a signature and answers nil too). Symbol or string arg; a `mod/name` reference is rooted to its package like any other.",
+        "The type expression a `(sig …)` DECLARED for global `name`, as written — `(model any -> model)` — or nil when none was declared (a `type-alias` is not a signature and answers nil too). Symbol or string arg; a `mod/name` reference is rooted to its package like any other.",
         declared_sig);
     primitives.def(
         "%function-effect",
@@ -129,14 +129,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(1),
         Sig::new(vec![sym.union(string)], any),
         &["name"],
-        "The type expression a `(deftype name T)` alias declares, as written, or nil when `name` is not an alias. The single-name counterpart of `%type-aliases`, which builds the whole list — this is a keyed lookup, because the runtime contract (`type-matches?`) asks it per checked value (KI-165). Symbol or string arg; a bare name resolves in the current namespace like a def head, as `%declared-sig` does.",
+        "The type expression a `(type-alias name T)` alias declares, as written, or nil when `name` is not an alias. The single-name counterpart of `%type-aliases`, which builds the whole list — this is a keyed lookup, because the runtime contract (`type-matches?`) asks it per checked value (KI-165). Symbol or string arg; a bare name resolves in the current namespace like a def head, as `%declared-sig` does.",
         type_alias);
     primitives.def(
         "%type-aliases",
         Arity::exact(0),
         Sig::new(vec![], list_ty),
         &[],
-        "Every `(deftype name T)` alias the checker knows (ADR-327), as a list of `[qualified-name-string type-form]` — the raw type-expression as written. The prelude's and every loaded module's. The mechanism under `reflect/type-aliases`, which filters by module and renders.",
+        "Every `(type-alias name T)` alias the checker knows (ADR-327), as a list of `[qualified-name-string type-form]` — the raw type-expression as written. The prelude's and every loaded module's. The mechanism under `reflect/type-aliases`, which filters by module and renders.",
         type_aliases);
     primitives.def(
         "%type-signature",
@@ -406,7 +406,7 @@ pub(super) fn type_signature(args: &[Value], _env: EnvId, heap: &mut Heap) -> Li
 
 /// `(%declared-sig name)` — the raw type expression a `(sig …)` declared for `name`, or
 /// nil. What an editor shows as a command's CONTRACT: the declaration as the author wrote
-/// it (`(model any -> model)`), not the checker's expansion of it. A `deftype` alias entry
+/// it (`(model any -> model)`), not the checker's expansion of it. A `type-alias` entry
 /// (`(%type T)`) is a declaration of a type, not of a global, so it answers nil.
 pub(super) fn declared_sig(args: &[Value], _env: EnvId, heap: &mut Heap) -> LispResult {
     let Some(sym) = existing_name_arg(heap, "reflect/declared-signature", arg(args, 0))? else {
@@ -448,7 +448,7 @@ pub(super) fn function_effect(args: &[Value], _env: EnvId, heap: &mut Heap) -> L
     })
 }
 
-/// `(%type-alias name)` — the type expression `(deftype name T)` declared, or nil.
+/// `(%type-alias name)` — the type expression `(type-alias name T)` declared, or nil.
 ///
 /// The keyed counterpart of [`type_aliases`], which walks every declared sig in the
 /// runtime: the runtime contract asks this per checked value, so it must be a lookup
@@ -474,7 +474,7 @@ pub(crate) fn alias_expansion(heap: &Heap, sym: value::Symbol) -> Option<Value> 
     }
     // Neither exact key hit. A contract runs wherever the VALUE is checked, which is not
     // where the alias was declared — a `test` body runs in its own green process, and the
-    // bare `c-point` there does not resolve to the `contract-test/c-point` the `deftype`
+    // bare `c-point` there does not resolve to the `contract-test/c-point` the `type-alias`
     // registered. So fall back to the rule the checker's own `alias_ty` ends with: the ONE
     // alias whose qualified name ends in `/name`, declining when two could answer. That is
     // a scan of every declared sig, so it sits behind both keyed lookups AND behind a
@@ -504,10 +504,10 @@ pub(crate) fn alias_form_at(heap: &Heap, key: value::Symbol) -> Option<Value> {
     }
 }
 
-/// `(%type-aliases)` — every `deftype` alias in the declared-sig store, as
+/// `(%type-aliases)` — every `type-alias` in the declared-sig store, as
 /// `[qualified-name type-form]` vectors. An alias rides the store wrapped as `(%type T)`
 /// (ADR-327); this unwraps the marker, and answers ONLY the alias entries — a signature is
-/// `%declared-sig`'s. The docs' "Types" section reads it: a `deftype` binds no global, so
+/// `%declared-sig`'s. The docs' "Types" section reads it: a `type-alias` binds no global, so
 /// the module's name walk cannot see it.
 pub(super) fn type_aliases(_args: &[Value], _env: EnvId, heap: &mut Heap) -> LispResult {
     let entries = heap.declared_sigs_everywhere();

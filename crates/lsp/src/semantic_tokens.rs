@@ -169,7 +169,7 @@ fn walk(
                         Some("defability") => Role::AbilityName,
                         // Any `def…` operator, bare `def` included — mirrors the
                         // indentation rule in `brood.el`.
-                        Some(h) if h.starts_with("def") => Role::DefName,
+                        Some(h) if h.starts_with("def") || h == "type-alias" => Role::DefName,
                         _ => Role::Normal,
                     },
                     i if Some(i) == doc_i => Role::Doc,

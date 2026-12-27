@@ -478,11 +478,10 @@ keystroke, so everything that depends only on the query happens out here, once.
 ;; check-allow: the dynvar's value is whatever a caller bound — the checker cannot see that
 ;; it is a scorer, and the declaration is the author saying so (strict: trusted, not verified).
 (check-allow :trusted
-  (defn- scorer-in-force ()
+  (defn- scorer-in-force (-> fn)
     "The scorer to rank with: whatever `fuzzy/*scorer*` is bound to, or `scorer` when that is
 still `:default`. The one place the sentinel is resolved."
     (let (s fuzzy/*scorer*) (if (= s :default) scorer s))))
-(sig scorer-in-force (-> fn))
 
 ;; ---- what `top` adds over any scorer: the boost and the exact match ----------
 ;; prescient's two lessons, as vertico-sort-history applies them. What you chose before is
@@ -704,7 +703,13 @@ means. A custom scorer takes the Brood paths, unchanged."
         partial (fuzzy-gather tag pending '() score-of k file?))
     (fuzzy-fold score-of partial k file?)))
 
-(defn top (cands query &optional (limit nil) (options nil))
+(defn top
+  (cands:seqable query:string
+    &optional
+    (limit: (or nil int) nil)
+    (options: (or nil map) nil)
+    ->
+    seqable)
   "The best `limit` candidates in `cands` for `query`, best score first — the ranking
 `filter` does, stopping at the `limit` a completion UI can actually show. `nil` or a limit
 ≤ 0 means all of them. Ties: fewer path segments (for `:category :file`), shorter candidate,
@@ -741,7 +746,6 @@ then lexicographic. A query with no terms keeps `cands` in their given order. Sc
       ;; what matters is how many candidates get sorted per row actually displayed.
       (> n (* 100 k)) (fuzzy-fold (fuzzy-score-of query options) cands k file?)
       else (take (fuzzy-all (fuzzy-score-of query options) cands file?) k))))
-(sig top (seqable string &optional (or nil int) (or nil map) -> seqable))
 
 (defn filter (cands:seqable query:string &optional (options nil) -> seqable)
   "The candidates in `cands` that fuzzily match `query`, best score first (ties: fewer path
@@ -863,7 +867,7 @@ not reach a spawned process, so the session captures it at creation and keeps it
     (spawn (fn () (ranker-loop cands score-of options nil)))))
 (sig ranker (seqable &optional (or nil map) -> pid))
 
-(defn rank-async (session query &optional (limit nil))
+(defn rank-async (session:pid query:string &optional (limit: (or nil int) nil))
   "Ask `session` for the best `limit` candidates for `query`. Returns immediately; the answer
 arrives in the calling process's mailbox as `[:fuzzy-ranked <session> query hits]`. A query
 sent while an older one is still queued REPLACES it — only the newest is ever answered, so a
@@ -871,7 +875,6 @@ caller that sends one per keystroke gets one reply per burst, not one per key.
 
     (let (r (fuzzy/ranker [\"alpha\" \"beta\"])) (fuzzy/rank-async r \"bet\") (receive ([:fuzzy-ranked ^r q hits] (do (fuzzy/ranker-stop r) [q (count hits)]))))   ;=> [\"bet\" 1]"
   (send session [:rank (self) query limit]))
-(sig rank-async (pid string &optional (or nil int) -> any))
 
 (defn ranker-candidates (session:pid cands:seqable -> any)
   "Replace `session`'s candidate set with `cands` — the one thing about a session that is

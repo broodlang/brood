@@ -205,7 +205,7 @@ use walk::{collect_all_syms, collect_def_names, list_items};
 /// cleared first so a re-edited/reloaded function re-infers rather than showing a stale sig.
 pub fn signature_string(heap: &Heap, sym: Symbol) -> Option<String> {
     sigs::clear_sig_memo();
-    // A declared sig may name a `deftype` alias (ADR-327): install the loaded aliases, or
+    // A declared sig may name a `type-alias` (ADR-327): install the loaded aliases, or
     // the declaration fails to parse and the answer silently falls back to the inferred
     // one — `(model any -> model)` read as `(any, any) -> map`.
     annot::set_type_aliases(
@@ -404,7 +404,7 @@ pub fn check_file_mode(
 /// `(defmodule …)` of their own, they are checked under this process's current compile
 /// context (the namespace `%in-ns` last opened and its `(:use …)` imports), which is
 /// exactly how `eval` will resolve them. Without it a form pulled out of a module's
-/// buffer reads every bare import as unbound and the module's own `deftype`s as
+/// buffer reads every bare import as unbound and the module's own `type-alias`es as
 /// unknown, so the checker's verdict on it describes a different program than the one
 /// that runs.
 pub fn check_forms_here(heap: &mut Heap, forms: &[Value]) -> Vec<(Option<Pos>, String)> {

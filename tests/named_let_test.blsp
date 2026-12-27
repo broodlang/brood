@@ -95,3 +95,37 @@
                  (map [10 100 1000]
                    (fn (limit) (receive ([:sum ^limit total] total) (after 5000 :timeout)))))
         [45 4950 499500]))))
+
+;; A default is an expression, expanded as any in a body is (KI-462).
+(defn nl-countdown
+  (start &optional
+    (steps (let go (left start acc nil) (if (= left 0) acc (go (- left 1) (cons left acc))))))
+  steps)
+
+(defn nl-run (n &optional (step (fn self (left) (if (= left 0) :done (self (- left 1))))))
+  (step n))
+
+(defn nl-clauses
+  ((only) only)
+  ((one two &optional (total (let go (left two) (if (= left 0) one (go (- left 1))))))
+    [one two total]))
+
+(defmacro nl-default-macro (&optional (size (let go (left 3) (if (= left 0) 7 (go (- left 1))))))
+  size)
+
+(describe "in a default value (KI-462)"
+  (test "a named let and a named fn"
+    (assert= '(1 2 3) (nl-countdown 3))
+    (assert= :given (nl-countdown 3 :given))
+    (assert= :done (nl-run 4)))
+  (test "in one clause of several, and in a macro's parameters"
+    (assert= [1 2 1] (nl-clauses 1 2))
+    (assert= 7 (nl-default-macro)))
+  (test "a default whose head is a parameter's name calls the parameter"
+    (assert= '(1 1) ((fn (when &optional (both (list when when))) both) 1))
+    (assert= 6 ((fn (when &optional (called (when 5))) called) inc)))
+  (test "worked out in another process"
+    (let (me (self))
+      (doseq (n [1 2 3]) (spawn (send me [:counted n (nl-countdown n)])))
+      (assert= '((1) (1 2) (1 2 3))
+        (map [1 2 3] (fn (n) (receive ([:counted ^n steps] steps) (after 5000 :silent))))))))

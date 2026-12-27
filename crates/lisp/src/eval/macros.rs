@@ -874,9 +874,11 @@ fn macroexpand_all_depth_step_inner(
                         return expand_fn_clauses(heap, original, &items, env, depth + 1);
                     }
                     let scope = local_heads::mark();
+                    let mut items = items;
                     if let Some(&params) = items.get(1) {
                         local_heads::bind_params(heap, params)
                             .map_err(|error| error.or_form_pos(heap, params))?;
+                        items[1] = expand_param_defaults(heap, params, env, depth + 1)?;
                     }
                     let out = expand_tail(heap, original, &items, 2, env, depth + 1);
                     local_heads::release(scope);
@@ -887,9 +889,11 @@ fn macroexpand_all_depth_step_inner(
                     }
                     // (defmacro name params body...) — name/params aren't calls.
                     let scope = local_heads::mark();
+                    let mut items = items;
                     if let Some(&params) = items.get(2) {
                         local_heads::bind_params(heap, params)
                             .map_err(|error| error.or_form_pos(heap, params))?;
+                        items[2] = expand_param_defaults(heap, params, env, depth + 1)?;
                     }
                     let out = expand_tail(heap, original, &items, 3, env, depth + 1);
                     local_heads::release(scope);
@@ -1163,6 +1167,46 @@ fn copy_form_grown(heap: &mut Heap, form: Value) -> Value {
     }
 }
 
+/// A `fn` parameter list, with the default of each `(name default)` slot after `&optional`
+/// expanded: an expression like any in the body, in the scope the parameters are bound in
+/// (`local_heads::bind_params`, called first). The names stay as they are. Left alone, a default
+/// met the expander's rewrites never — a named `let` or a named `fn` in one failed at the call
+/// (KI-462) — though its macros were expanded when the arm compiled.
+fn expand_param_defaults(heap: &mut Heap, params: Value, env: EnvId, depth: u32) -> LispResult {
+    let Some(items) = heap.list_items(params) else {
+        return Ok(params);
+    };
+    let mut optional = false;
+    let mut changed = false;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        optional |= matches!(item.unpack(), ValueRef::Sym(name) if crate::symbol_is!(name, kw::AMP_OPTIONAL));
+        let slot = match item.unpack() {
+            ValueRef::Pair(_) if optional => heap.list_items(item),
+            _ => None,
+        };
+        match slot.as_deref() {
+            // an atom expands to itself
+            Some(&[name, default])
+                if matches!(
+                    default.unpack(),
+                    ValueRef::Pair(_) | ValueRef::Vector(_) | ValueRef::Map(_) | ValueRef::Set(_)
+                ) =>
+            {
+                let default = macroexpand_all_depth(heap, default, env, depth)?;
+                out.push(rebuild_list(heap, item, vec![name, default]));
+                changed = true;
+            }
+            _ => out.push(item),
+        }
+    }
+    Ok(if changed {
+        rebuild_list(heap, params, out)
+    } else {
+        params
+    })
+}
+
 /// Rebuild a form expanding only `items[start..]` (the call's body/argument tail),
 /// leaving `items[..start]` opaque. Used to skip binding positions — a fn/defmacro
 /// parameter list — so a name there is never mistaken for a macro call.
@@ -1219,10 +1263,11 @@ fn expand_fn_clauses(
     for &clause in &items[i..] {
         match heap.list_or_vector_items(clause) {
             Some(parts) if !parts.is_empty() => {
-                let mut co = vec![copy_form(heap, parts[0])]; // param list: opaque, copied
                 let scope = local_heads::mark();
                 local_heads::bind_params(heap, parts[0])
                     .map_err(|error| error.or_form_pos(heap, parts[0]))?;
+                let params = expand_param_defaults(heap, parts[0], env, depth)?;
+                let mut co = vec![copy_form(heap, params)]; // its names opaque, and copied
                 for &b in &parts[1..] {
                     co.push(macroexpand_all_depth(heap, b, env, depth)?);
                 }

@@ -1074,7 +1074,7 @@ fn collections_forget_exactly_the_verdicts_whose_objects_move() {
     );
 }
 
-/// A declared type changing (a new or redefined `deftype`) or any global rebinding (a
+/// A declared type changing (a new or redefined `type-alias`) or any global rebinding (a
 /// `defrecord` growing `*record-ids*`, a sealed ability gaining members) can change the
 /// verdict for the very same pair, so either starts the memo over.
 #[test]

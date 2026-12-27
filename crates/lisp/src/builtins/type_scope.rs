@@ -1,14 +1,14 @@
-//! Where a bare type name in a `sig` or a `deftype` body is resolved.
+//! Where a bare type name in a `sig` or a `type-alias` body is resolved.
 //!
 //! A `(sig parse-body (conn -> conn))` in module `web/conn` means `web/conn`'s `conn`. The
 //! runtime contract, though, checks the value wherever the call happens, holding only the
 //! type-form — and a bare `conn` there used to be looked up as an alias across every loaded
-//! module first, so another module's `(deftype conn …)` answered for this module's record
+//! module first, so another module's `(type-alias conn …)` answered for this module's record
 //! and rejected it. So the form is SCOPED where it is declared, before any contract reads
 //! it: each bare name that means something in the declaring module is replaced by its
 //! qualified name, nearest first —
 //!
-//! 1. the module's own `deftype` or `defrecord` (`web/conn/conn`);
+//! 1. the module's own `type-alias` or `defrecord` (`web/conn/conn`);
 //! 2. the ONE `(:use …)`d module that declares it (two decline, leaving the name bare);
 //! 3. otherwise the name stays bare, and keeps its old meaning: a base type (which no module
 //!    can rebind, so it is never scoped), an ability (registered by the name its author
@@ -63,7 +63,7 @@ fn namespace_of(key: Symbol) -> Option<Symbol> {
         .map(|(ns, _)| value::intern(ns))
 }
 
-/// Does `qualified` name a type — an alias (`deftype`) or a record id (`defrecord`)?
+/// Does `qualified` name a type — an alias (`type-alias`) or a record id (`defrecord`)?
 fn names_a_type(heap: &Heap, qualified: Symbol) -> bool {
     if super::tooling::alias_form_at(heap, qualified).is_some() {
         return true;
@@ -105,7 +105,7 @@ fn resolve(heap: &Heap, scope: &Scope, name: Symbol) -> Option<Symbol> {
     if names_a_type(heap, own) {
         return Some(own);
     }
-    // Not the module's own — yet. A later `deftype`/`defrecord` of it scopes this again.
+    // Not the module's own — yet. A later `type-alias`/`defrecord` of it scopes this again.
     if !scope.unscope {
         heap.note_type_scope_pending(scope.ns, name, scope.key);
     }

@@ -321,6 +321,85 @@ fn reload_defs_applies_definitions_and_skips_calls() {
     std::fs::remove_file(&path).ok();
 }
 
+/// A reload keeps the signatures the file declares now, and no others (KI-461): an edited one is
+/// the edited one, a deleted one is not enforced, and a reload that throws leaves them all as
+/// they were. Whole-function `sig!`s, so the answer is the same whatever the contract mode.
+#[test]
+fn a_reload_replaces_the_signatures_the_file_declares() {
+    for (header, prefix) in [("", ""), ("(defmodule relosig)\n", "relosig/")] {
+        let mut interp = fresh_interp();
+        let path = std::env::temp_dir().join(format!(
+            "brood-reload-sig-{}-{}.blsp",
+            std::process::id(),
+            prefix.len()
+        ));
+        let quoted = path.to_string_lossy().replace('\\', "\\\\");
+        let mut answer = |source: &str| {
+            let value = interp.eval_str(source).unwrap();
+            interp.print(value)
+        };
+        let write = |body: &str| std::fs::write(&path, format!("{header}{body}")).unwrap();
+        let reload =
+            format!("(try (do (system/reload-defs \"{quoted}\") :loaded) (catch _ :failed))");
+        let takes = |name: &str, value: &str| {
+            format!("(try (do ({prefix}{name} {value}) true) (catch _ false))")
+        };
+        let signature = |name: &str| format!("(reflect/declared-signature '{prefix}{name})");
+
+        write(
+            "(type-alias amount int)\n(sig! plain (amount -> amount))\n(defn plain (v) v)\n\
+             (defn typed (v:int -> int) v)\n\
+             (check-allow :unbound (sig! wrapped (int -> int)) (defn wrapped (v) v))\n",
+        );
+        assert_eq!(answer(&reload), ":loaded");
+        for name in ["plain", "wrapped"] {
+            assert_eq!(answer(&takes(name, "1")), "true", "{prefix}{name}");
+            assert_eq!(answer(&takes(name, "\"a\"")), "false", "{prefix}{name}");
+        }
+        let typed_first = answer(&signature("typed"));
+
+        // The same file saved with every type changed, and a form that throws after them.
+        let edited = "(type-alias amount string)\n(sig! plain (amount -> amount))\n\
+                      (defn plain (v) v)\n(defn typed (v:string -> string) v)\n\
+                      (check-allow :unbound (sig! wrapped (string -> string)) (defn wrapped (v) v))\n";
+        write(&format!("{edited}(def boom (error \"no\"))\n"));
+        assert_eq!(answer(&reload), ":failed");
+        for name in ["plain", "wrapped"] {
+            assert_eq!(answer(&takes(name, "1")), "true", "undone: {prefix}{name}");
+            assert_eq!(
+                answer(&takes(name, "\"a\"")),
+                "false",
+                "undone: {prefix}{name}"
+            );
+        }
+        assert_eq!(answer(&signature("typed")), typed_first);
+
+        write(edited);
+        assert_eq!(answer(&reload), ":loaded");
+        for name in ["plain", "wrapped"] {
+            assert_eq!(answer(&takes(name, "1")), "false", "edited: {prefix}{name}");
+            assert_eq!(
+                answer(&takes(name, "\"a\"")),
+                "true",
+                "edited: {prefix}{name}"
+            );
+        }
+        assert_ne!(answer(&signature("typed")), typed_first);
+
+        // Every type deleted, but the one a form the reload does not run declares.
+        write(
+            "(defn plain (v) v)\n(defn typed (v) v)\n(defn wrapped (v) v)\n\
+             (when true (sig! wrapped (string -> string)))\n",
+        );
+        assert_eq!(answer(&reload), ":loaded");
+        assert_eq!(answer(&takes("plain", "1")), "true");
+        assert_eq!(answer(&signature("plain")), "nil");
+        assert_eq!(answer(&signature("typed")), "nil");
+        assert_ne!(answer(&signature("wrapped")), "nil");
+        std::fs::remove_file(&path).ok();
+    }
+}
+
 /// A reload is all or nothing (ADR-1018), in a module and in a loose file.
 #[test]
 fn a_reload_that_throws_leaves_the_image_as_it_was() {
@@ -1025,7 +1104,7 @@ fn hints_name_only_features_that_exist() {
     // `(:use ability)` import. Abilities are now CORE (folded into the prelude), so the
     // hint must name them as built-in — no import — and the names must be bound bare in
     // the live image with no require at all.
-    // (`deftype` left this table when it became Brood's own form — ADR-326's structural
+    // (`deftype`, now `type-alias`, left this table when it became Brood's own form — ADR-326's structural
     // type alias — so the foreign spelling probed here is `definterface`.)
     let d = hint("(definterface foo)");
     assert!(d.contains("defability"), "{d}");

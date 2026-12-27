@@ -760,7 +760,7 @@ fn contract_forced_p(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
 fn declared_names_of(heap: &Heap, owner: Option<&str>) -> Vec<Symbol> {
     heap.declared_sig_names_of(owner)
         .into_iter()
-        // A `deftype` alias rides the same store under its own key; it has no binding to
+        // A `type-alias` rides the same store under its own key; it has no binding to
         // offer a contract.
         .filter(|name| {
             !value::symbol_name(*name).starts_with(super::modules::TYPE_ALIAS_KEY_PREFIX)

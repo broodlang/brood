@@ -109,7 +109,7 @@ pub(crate) fn module_signature_index(heap: &mut Heap, key: &str, source: &str) -
 /// heap) whose return is neither `any` nor a bare collection (either is "no declaration" to
 /// the call-site typing, which re-types the LOADED body under the call's argument types) —
 /// and it must mean the same thing in every process, so every symbol in it is a word of the
-/// type grammar itself: a `deftype` alias, a record or an ability name resolves only where
+/// type grammar itself: a `type-alias`, a record or an ability name resolves only where
 /// its module is loaded, and a form naming one stays a load.
 pub(crate) fn image_carried_sig(heap: &Heap, form: Value) -> Option<Sig> {
     if !every_symbol_is_a_type_word(heap, form) {

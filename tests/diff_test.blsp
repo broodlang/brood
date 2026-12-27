@@ -212,7 +212,7 @@ index 0000000..3333333
 
 ;; ---- the native line diff (ADR-468) -------------------------------------------
 
-(deftype diff-hunk (tuple int int int int))
+(type-alias diff-hunk (tuple int int int int))
 
 (defn- diff-rebuild-hunk (old-lines:vector new-lines:vector at:int out:vector hunk:diff-hunk -> any)
   ;; `[at' out']`: `out` with the unchanged lines up to `hunk` and its new lines

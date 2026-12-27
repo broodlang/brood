@@ -91,8 +91,8 @@ record ::= (record [&open] key-type-pair…)     ; a keyed shape; CLOSED unless 
 rec    ::= (rec name type)                     ; recursive: `name` in `type` is the whole (ADR-349)
 ```
 
-A bare name also resolves to an ability (ADR-181/186), a `defrecord` name, or a `deftype`
-alias (ADR-327) — in the module that wrote the `sig` first (its own `deftype` or `defrecord`),
+A bare name also resolves to an ability (ADR-181/186), a `defrecord` name, or a `type-alias`
+alias (ADR-327) — in the module that wrote the `sig` first (its own `type-alias` or `defrecord`),
 then the one `(:use …)`d module declaring it, then globally (ADR-633). A base name is never
 rebound. `record` alone is any nominal record value (ADR-542), which is not a `map`.
 
@@ -243,11 +243,11 @@ types come from the kind, not from a refinement — a map walks as `[key value]`
 for those. `(seqable T)` is therefore a *subtype* of `seqable`, the way `(map K V)` is of `map`:
 refining drops the members that do not match.
 
-**Naming a type — `(deftype name T)` (ADR-327).** A structural alias: `name` in any
+**Naming a type — `(type-alias name T)` (ADR-327).** A structural alias: `name` in any
 `sig` IS `T` exactly as written — a record shape, a union, a tuple, another alias.
 
 ```lisp
-(deftype pane (record &open :path list :payload map :selected bool
+(type-alias pane (record &open :path list :payload map :selected bool
                       :rect (tuple int int int int)))
 (sig pane-at (layout (tuple int int) -> (or nil pane)))
 (sig pane-rows (pane -> int))                ; every consumer names the shape once
@@ -258,7 +258,7 @@ the toolkit's panes, dividers and layouts are documented-in-prose maps, and ever
 function over them either spelt the shape or left the parameter `any`. Module-scoped
 like a `sig` — declared in `m`, it is `m/name` everywhere. A bare type name in a `sig` or
 an alias body means what it means in the module that WROTE it (ADR-633): that module's own
-`deftype` or `defrecord` of the name, then the one `(:use …)`d module declaring it (or
+`type-alias` or `defrecord` of the name, then the one `(:use …)`d module declaring it (or
 `short/name` via `(:alias mod :as short)`), then the one loaded module that declares it (two
 candidates at any step decline, and the sig reports an unknown type, as a record name does).
 The checker and the runtime contract resolve alike: the contract checks a value wherever the

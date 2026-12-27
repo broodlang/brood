@@ -7,7 +7,7 @@
 //! through `spawn_root_program`. That process was built WITHOUT the package context the
 //! spawn path (`spawn_impl`) already inherits, so the file's own `(:use model)` evaluated
 //! at root, `require-one 'model` found `src/model.blsp` on the load path and evaluated it
-//! again under the bare name. Every `deftype` in it was then registered under two names,
+//! again under the bare name. Every `type-alias` in it was then registered under two names,
 //! and `annot::alias_ty`'s unique-suffix rule — two candidates decline, by design
 //! (ADR-327) — read the bare `model` as an unknown type.
 //!
@@ -35,7 +35,7 @@ fn fixture() -> TempDir {
     std::fs::write(
         path.join("proj/src/model.blsp"),
         "(defmodule model)\n\
-         (deftype model (record :x int))\n\
+         (type-alias model (record :x int))\n\
          (defn mk (x) {:x x})\n\
          (sig mk (int -> model))\n",
     )
@@ -75,7 +75,7 @@ fn a_script_outside_src_loads_a_project_module_once_rooted() {
     );
     assert!(
         !out.contains("unknown type"),
-        "a `deftype` alias registered once must resolve from the script:\n{out}"
+        "a `type-alias` registered once must resolve from the script:\n{out}"
     );
     assert!(
         out.contains("declared return type string but the body yields 42"),

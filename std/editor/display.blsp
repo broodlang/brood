@@ -71,7 +71,7 @@ columns are 0-based character cells.")
 — nil for an unknown one, the default face — and anything else as it is."
   (if (keyword? face) (editor/face/face face) face))
 
-(defn text (row col s &optional (face nil))
+(defn text (row col s &optional (face: (or nil map keyword) nil) -> vector)
   "A render op drawing string `s` at (`row`, `col`) (0-based cells), optionally
 styled by `face`: a map like `{:fg :red :bold true}`, or a face NAME (`:ui/header`)
 resolved through `editor/face/face` now, as `bar`'s docstring writes it. Any other face —
@@ -87,7 +87,6 @@ default face and warns once.
     (if (nil? resolved)
       [:text row col s]
       [:text row col s resolved])))
-(sig text (any any any &optional (or nil map keyword) -> vector))
 
 (defn cursor (row col &optional (style nil) (color nil) (blink nil) (under nil) (face nil))
   "A render op placing the text cursor at (`row`, `col`). With `style` — `:bar`
@@ -148,7 +147,7 @@ each zone to pixels once per frame, so a zone means the same thing wherever it s
     (editor/display/cursor-zone 0 0 1 10 :col-resize)   ;=> [:cursor-zone 0 0 1 10 :col-resize]"
   [:cursor-zone x y w h shape])
 
-(defn rect (row col w h face &optional (radius 0.0))
+(defn rect (row col w h face: (or nil map keyword) &optional (radius 0.0) -> vector)
   "A render op filling the `w`×`h` block of cells whose top-left is (`row`, `col`)
 with `face`'s `:bg` colour — a solid panel. The general fill primitive `bar`
 (one row) is a special case of: a card behind a popup, a filled selection band, a
@@ -172,7 +171,6 @@ existing frames are byte-identical.
     (if (= radius 0.0)
       [:rect row col w h resolved]
       [:rect row col w h resolved radius])))
-(sig rect (any any any any (or nil map keyword) &optional any -> vector))
 
 (defn image (row col w h source &optional (opts nil))
   "A render op painting a raster picture into the `w`×`h` block of cells whose top-left

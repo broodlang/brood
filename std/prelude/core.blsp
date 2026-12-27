@@ -809,13 +809,13 @@ self-call decreases an argument, and no `match` in the body can fail).
        ~(if typed `(%register-sig '~name '~type) nil)
        ~(if (pair? props) `(%register-sig-props '~name '~props) nil))))
 
-(defmacro deftype (name type)
-  "Name a type for the checker — `(deftype pane (record &open :rect (tuple int int int int)))`
+(defmacro type-alias (name type)
+  "Name a type for the checker — `(type-alias pane (record &open :rect (tuple int int int int)))`
 — so a signature can say `(pane -> int)` instead of spelling the shape at every use.
 Structural: `name` IS `type`, exactly as written, wherever a `sig` names it — a record
 shape, a union, a tuple, another alias. Module-scoped like a `sig`: declared in module
 `m`, it is `m/name` everywhere. A bare type name in a `sig` or an alias body means what it
-means in the module that wrote it — that module's own `deftype` or `defrecord`, then the one
+means in the module that wrote it — that module's own `type-alias` or `defrecord`, then the one
 `(:use …)`d module declaring it, then the one loaded module that does (ADR-633); the checker
 and the runtime contract agree. A base type name (`int`, `map`, …) is never rebound. A declaration only —
 `name` is not bound at runtime, and a bare reference to it is unbound as it should be
@@ -1033,7 +1033,7 @@ since its clause either always runs or never does. `else` must be the last test.
               i (%str-last-index-of ids needle))
           (and i (= (+ i (count needle)) (count ids))))))))
 
-;; The NOMINAL reading of a type name that is not a base name and not a `deftype` alias —
+;; The NOMINAL reading of a type name that is not a base name and not a `type-alias` —
 ;; what the checker means by it (ADR-186): a SEALED ability is the union of its member
 ;; identities; a `defrecord` name is that record's identity; anything else (an OPEN
 ;; ability, which the checker reads as `any`, or a name nothing defines) accepts. Treating
@@ -1073,7 +1073,7 @@ since its clause either always runs or never does. `else` must be the last test.
            :code "E0080"
            :message (str "contract: unknown type `"
                       (->string t)
-                      "` — no base type, deftype, record or ability has that name")}))
+                      "` — no base type, type-alias, record or ability has that name")}))
 
 ;; Do record value `v`'s declared fields hold the types record type `t`'s constructor gives
 ;; them — the `(record …)` shape after the `->` of its signature? True when the constructor
@@ -1155,8 +1155,8 @@ call therefore walks only what changed since the last check — the rest is one 
 ;; a re-ask about the SAME value (`or`, `and`, `not`, `len`, `rec`, an alias) stays here,
 ;; since the memo already holds the answer it will produce under the outer type.
 ;;
-;; `seen`: the `deftype` aliases already being expanded on this path, so a cyclic alias
-;; (`(deftype a b)` `(deftype b a)`) stops instead of looping.
+;; `seen`: the `type-alias`es already being expanded on this path, so a cyclic alias
+;; (`(type-alias a b)` `(type-alias b a)`) stops instead of looping.
 (defn- %type-match (t v seen)
   (cond
     (nil? t) (nil? v)
@@ -1323,7 +1323,7 @@ call therefore walks only what changed since the last check — the rest is one 
     (%eq t 'table) (table? v)
     (%eq t 'socket) (%eq (type-of v) :socket)
     (%eq t 'subprocess) (%eq (type-of v) :subprocess)
-    ;; A `deftype` ALIAS name (ADR-327): match the type it names, in its place — never
+    ;; A `type-alias` ALIAS name (ADR-327): match the type it names, in its place — never
     ;; the `else true` below, or a `sig!` over an alias accepts ANY value (KI-165).
     ;;
     ;; Termination has two halves, and the split between them is why `seen` is threaded
@@ -1336,7 +1336,7 @@ call therefore walks only what changed since the last check — the rest is one 
     ;;     `tree`'s `:l` field is `tree`, so the legitimate descent looks like a cycle.
     ;;   • A recursion that does NOT consume value — `or`/`and`/`not`/`len`/`rec` and an
     ;;     alias expansion, all of which re-ask about the SAME `v` — is where a cycle can
-    ;;     live: `(deftype a b)` with `(deftype b a)`, or `(deftype loop loop)`. Those
+    ;;     live: `(type-alias a b)` with `(type-alias b a)`, or `(type-alias loop loop)`. Those
     ;;     thread `seen`, and re-entering a name already on the path accepts, which is the
     ;;     direction this function's unknown-type default already takes.
     (symbol? t)

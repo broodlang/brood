@@ -1030,9 +1030,9 @@ pub(crate) fn foreign_construct_hint(name: &str) -> Option<&'static str> {
              transients; `conj`/`disj`/`assoc`/`dissoc`/`into` return fresh values."
         }
         // Polymorphism/type constructs from other languages → point at `ability`
-        // (`defprotocol`/`defimpl` were retired in its favour). `deftype` is NOT here: it
-        // is Brood's own form since ADR-327 — a structural type alias for the checker,
-        // not Clojure's nominal class — so a bare `(deftype …)` is a real call. Nor are
+        // (`defprotocol`/`defimpl` were retired in its favour). `deftype` is NOT here: the
+        // rename ledger points it at `type-alias`, Brood's own structural alias (ADR-327),
+        // not Clojure's nominal class. Nor are
         // `defmulti`/`defmethod`, which are Brood's own (ADR-179), so never unbound.
         "definterface" | "reify" | "defprotocol" | "defimpl" => {
             "For a named data type use `defrecord`: a record is its own kind of value \

@@ -1126,10 +1126,10 @@ range are never walked (ADR-731).
 
 ;; The shapes the log is made of, for the checker: an entry, a mid-run text, one splice
 ;; (`[lo hi repl]`), and a cover (`[lo old-hi new-hi]`).
-(deftype splice-entry (tuple any any int int string any any))
-(deftype splice-mid (tuple any int))
-(deftype splice-step (tuple int int string))
-(deftype splice-cover (tuple int int int))
+(type-alias splice-entry (tuple any any int int string any any))
+(type-alias splice-mid (tuple any int))
+(type-alias splice-step (tuple int int string))
+(type-alias splice-cover (tuple int int int))
 
 (defn- buffer-splice-coalesce
   (entry:splice-entry before-rope after-rope a:int b:int r:string added -> any)

@@ -36,6 +36,7 @@ pub const DEFDYN: &str = "defdyn";
 pub const DEFRECORD: &str = "defrecord";
 pub const DEFABILITY: &str = "defability";
 pub const IMPL: &str = "impl";
+pub const TYPE_ALIAS: &str = "type-alias";
 pub const DEFMODULE: &str = "defmodule";
 pub const FN: &str = "fn";
 pub const LET: &str = "let";

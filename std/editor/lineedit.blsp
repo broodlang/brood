@@ -47,7 +47,7 @@ Built on `std/editor/highlight.blsp` (pure analysis) and the inline `term-*` sea
 
 ;; The editor's state, named once (ADR-326): `:text` and `:point` are what every step
 ;; reads; the rest (`:hscroll`, `:width`, `:done`, `:last-row`, …) rides on the open shape.
-(deftype state (record &open :text string :point int))
+(type-alias state (record &open :text string :point int))
 
 (defn lineedit-init (prompt history &optional opts)
   "The fresh editor state for one read: empty line, point at 0, and `history`

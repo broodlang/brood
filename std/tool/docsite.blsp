@@ -10,7 +10,7 @@
        :version \"0.1.0\"             ; optional
        :modules [{:module \"my/mod\"  ; module (namespace) name
                   :doc    \"…\"        ; moduledoc, or nil
-                  :types  [{:name \"pane\"           ; a `deftype` alias (ADR-327), or absent
+                  :types  [{:name \"pane\"           ; a `type-alias` (ADR-327), or absent
                             :type \"(record …)\"}]  ; the type as written
                   :defs   [{:name  \"foo\"          ; bare definition name (for anchors)
                             :sig   \"(foo x y)\"     ; rendered signature
@@ -188,7 +188,7 @@ result and the cited name stays escaped."
 
 ;; ---- one module -------------------------------------------------------------
 
-;; One `deftype` alias (ADR-327): the name as a signature-styled head, the type as
+;; One `type-alias` (ADR-327): the name as a signature-styled head, the type as
 ;; written where a definition shows its arrow. Reuses the definition's classes so the
 ;; stylesheet already covers it.
 (defn- type-html (module-name type-alias)

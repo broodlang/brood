@@ -357,7 +357,7 @@ span less 1 for `-1.0` grows with the span); a value at or above 0 is itself.
     (or (float? value) (float? span)) (float-wrap (->float value) (->float span))
     else (- value (* span (floor (/ value span))))))
 
-(defn- float-wrap (value span)
+(defn- float-wrap (value:float span:float -> float)
   ;; `wrap` for two floats, `span` above 0. `value - span * floor(value / span)` rounds the
   ;; quotient, and with it every digit of the answer once `value` is many spans away (1e300
   ;; against 7.0 answered 0.0); and `floor` of NaN or an infinity raised. The remainder of the
@@ -375,9 +375,7 @@ span less 1 for `-1.0` grows with the span); a value at or above 0 is itself.
           ;; come round)
           else (let (wrapped (- span remainder)) (if (< wrapped span) wrapped 0.0))))))
 
-(sig float-wrap (float float -> float))
-
-(defn- float-remainder (magnitude span)
+(defn- float-remainder (magnitude:float span:float -> float)
   ;; `magnitude` (finite, not negative) less as many whole `span`s (finite, above 0) as fit,
   ;; with no rounding at all: binary long division. Each step takes off `span` times a power of
   ;; two, `step`, from a remainder below twice it, and a float at least `step` and below
@@ -397,8 +395,6 @@ span less 1 for `-1.0` grows with the span); a value at or above 0 is itself.
                   (step)
                   (let (twice (* step 2.0)) (if (<= twice magnitude) (largest twice) step)))
                  span)))))
-
-(sig float-remainder (float float -> float))
 
 ;; (sqrt n) — delegates to `%f64-sqrt` (f64::sqrt) for IEEE 754 correctness on all
 ;; inputs including subnormals. Always returns a Float; a negative argument raises.

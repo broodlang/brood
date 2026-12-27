@@ -62,7 +62,7 @@ fn the_owner_index_answers_as_the_walk_did() {
             (sig first-one (int -> int))
             (defn second-one (a) a)
             (sig second-one (string -> string))
-            (deftype zz-shape (or int string))
+            (type-alias zz-shape (or int string))
             ;; declared again: one entry, not two
             (sig first-one (int -> int))
             (defmodule zzsweep/inner)

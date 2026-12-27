@@ -24,6 +24,8 @@
 
 /// `(old, new, adr)` for every deliberate public rename still worth pointing at.
 pub const RENAMES: &[(&str, &str, &str)] = &[
+    // ADR-1019 — it names a type and makes none: an alias, called one.
+    ("deftype", "type-alias", "ADR-1019"),
     // ADR-972 — what rewrites source from the checker's findings left the checker's driver.
     (
         "project-check/fix-renames",

@@ -310,7 +310,7 @@ incremental search rides on.
 ;; and the click zones with it. These measure with `display-width` and cut with
 ;; `width->index`, so a wide glyph is either whole or gone — never split.
 
-(defn clip-cells (s w &optional (ellipsis nil))
+(defn clip-cells (s:string w:int &optional (ellipsis: (or string nil) nil) -> string)
   "`s` cut to at most `w` display cells. With an `ellipsis` (say `\"…\"`), a string that had
 to be cut ends with it, the ellipsis's own cells counted inside `w`.
 
@@ -324,7 +324,6 @@ to be cut ends with it, the ellipsis's own cells counted inside `w`.
     else
       (let (room (math/max 0 (- w (string/display-width ellipsis))))
         (str (string/substring s 0 (string/width->index s room)) ellipsis))))
-(sig clip-cells (string int &optional (or string nil) -> string))
 
 (defn pad-right-cells (s:string w:int -> string)
   "`s` padded with spaces to exactly `w` display cells — or clipped to them (`clip-cells`)

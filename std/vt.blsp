@@ -40,10 +40,10 @@ no process — the host owns the pty and the scrollback."
 ;; The terminal itself is the record below — declared, so the checker knows its cursor
 ;; and bounds are ints wherever the arithmetic reads them.
 
-(deftype attr (or nil map))
-(deftype cell (tuple string attr))
-(deftype row (vector cell))
-(deftype terminal
+(type-alias attr (or nil map))
+(type-alias cell (tuple string attr))
+(type-alias row (vector cell))
+(type-alias terminal
   (record &open
     :cols int
     :rows int

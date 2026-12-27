@@ -1362,7 +1362,7 @@ fn property_corpus() -> Vec<Ty> {
     ]
 }
 
-/// A json-like recursive type, the shape `(deftype json …)` produces.
+/// A json-like recursive type, the shape `(type-alias json …)` produces.
 const JSON_SRC: &str = "(rec X (or nil bool number string (vector X) (map string X)))";
 
 /// A type written the way a `sig` writes it.
@@ -2595,7 +2595,7 @@ fn checker_warnings(src: &str, strict: bool) -> Vec<String> {
 }
 
 const JSON_DEFTYPE: &str =
-    "(deftype json (or nil bool number string (vector json) (map string json)))\n";
+    "(type-alias json (or nil bool number string (vector json) (map string json)))\n";
 
 #[test]
 fn two_recursive_types_meet_without_diverging() {
@@ -2841,9 +2841,9 @@ fn two_uniform_maps_meet_exactly() {
 fn a_deep_alias_chain_does_not_overflow_the_checker() {
     let mut src = String::new();
     for link in 1..20_000 {
-        src.push_str(&format!("(deftype p{link} p{})\n", link + 1));
+        src.push_str(&format!("(type-alias p{link} p{})\n", link + 1));
     }
-    src.push_str("(deftype p20000 int)\n(sig deep (p1 -> int))\n(defn deep (x) x)\n");
+    src.push_str("(type-alias p20000 int)\n(sig deep (p1 -> int))\n(defn deep (x) x)\n");
     // Reaching the end at all is the assertion: this aborted the process (SIGABRT).
     let warnings = checker_warnings(&src, false);
     assert!(

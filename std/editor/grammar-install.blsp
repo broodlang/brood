@@ -99,7 +99,8 @@ checkout — or `{:error text}`.
       (fetch-revision source dest revision)
     else {:error (str "no grammar at " source " (a git URL or a directory)")}))
 
-(defn grammar-build (checkout lang out-dir &optional (subdir nil))
+(defn grammar-build
+  (checkout:string lang out-dir:string &optional (subdir: (or nil string) nil) -> map)
   "Compile the grammar in `checkout` (its `src/parser.c`, plus `src/scanner.c` /
 `scanner.cc` when present — the latter with the C++ compiler) into
 `<out-dir>/libtree-sitter-<lang>.so`, the library `%tree-sitter-load-grammar` takes.
@@ -126,7 +127,6 @@ generated: that needs the tree-sitter CLI. Returns `{:ok path}` or `{:error text
         (if (os/cmd-ok? r)
           {:ok out}
           {:error (str compiler " failed: " (string/trim (get r :stderr "")))})))))
-(sig grammar-build (string any string &optional (or nil string) -> map))
 
 ;; ---- what was installed: the manifest beside the library (ADR-583) -------------------
 ;; A library says what it CONTAINS (`grammar-info`) but not where it came from: two builds
@@ -189,7 +189,8 @@ revision asked for (nil: the default branch), the commit that resolved to, the A
       {:ok library}
       {:error (str "built " library " but could not write its manifest: " written)})))
 
-(defn grammar-install (source lang out-dir work-dir &optional (options nil))
+(defn grammar-install
+  (source:string lang out-dir:string work-dir:string &optional (options: (or nil map) nil) -> map)
   "`grammar-fetch` then `grammar-build`: from where a grammar lives (`source` — a git URL or a
 directory) to `<out-dir>/libtree-sitter-<lang>.so`, fetching into `<work-dir>/<lang>`.
 `options` is `{:subdir :revision}`: the grammar's directory when the repository holds
@@ -219,7 +220,6 @@ declaration needs to become a loadable library. `{:ok path :commit sha}` or `{:e
                            :abi (parser-abi (path/join root "src" "parser.c"))
                            :sha256 (grammar-file-hash library)}))
             (if (:error written) written (assoc written :commit (:commit fetched)))))))))
-(sig grammar-install (string any string string &optional (or nil map) -> map))
 
 ;; ---- vetting what was built, with the grammar's own tests (ADR-660) -------------------
 ;; A tree-sitter grammar ships its tests as a corpus: `test/corpus/*.txt`, each case a

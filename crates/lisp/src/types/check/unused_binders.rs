@@ -345,6 +345,14 @@ fn collect_clause_binders(heap: &Heap, plist: Value, out: &mut Vec<Symbol>) {
             continue;
         }
         match list_items(heap, item).as_deref() {
+            // `(name:type default)` or `(name: TYPE default)` (ADR-420)
+            Some(&[Value::Sym(slot), ..])
+                if optional
+                    && let Some(typed) =
+                        crate::syntax::typed::split(value::symbol_name_ref(slot)) =>
+            {
+                out.push(value::intern(typed.name()))
+            }
             Some(&[slot, _default]) if optional => collect_pattern_binders(heap, slot, out),
             _ => collect_pattern_binders(heap, item, out),
         }

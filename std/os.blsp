@@ -201,7 +201,12 @@ through the system's `cmd.exe` with its arguments escaped for it.
     (os/which \"surely-no-such-program\")   ;=> nil"
   (%program-path program opts))
 
-(defn cmd (prog &optional (args []) (opts {}))
+(defn cmd
+  (prog:string &optional
+    (args: (or list vector) [])
+    (opts:map {})
+    ->
+    (record &open :stdout string :stderr string :exit int))
   "Run `prog` (a string) with `args` (a list or vector of strings) to completion and return
 `{:stdout s :stderr s :exit n}` — plus `:timed-out true` when `:timeout-ms` ended it. The
 arguments go to the program as they are, never through a shell: a file name with a space or
@@ -232,15 +237,18 @@ once instead of hanging behind a full-screen program; `os/spawn-pty` gives it on
     (os/cmd-out (os/cmd \"sh\" [\"-c\" \"echo $X\"] {:env {\"X\" \"set\"}}))   ;=> \"set\"
     (:timed-out (os/cmd \"sleep\" [\"5\"] {:timeout-ms 50}))   ;=> true"
   (%os-cmd prog args opts))
-(sig cmd
-  (string &optional (or list vector) map -> (record &open :stdout string :stderr string :exit int)))
 
 ;; ---- pipelines (ADR-696) -------------------------------------------------------
 ;; Children joined by OS pipes, each stage's stdout the next one's stdin. Without these a
 ;; program wanting `ssh a cat x | ssh b sh -c 'cat > x'` had to write a `sh -c` line —
 ;; Unix only, and every argument quoted for the shell by hand.
 
-(defn pipeline (stages &optional (opts {}))
+(defn pipeline
+  (stages: (or list vector)
+    &optional
+    (opts:map {})
+    ->
+    (record &open :stdout string :stderr string :exit int :stages vector))
   "Run `stages` joined by OS pipes to completion — [[cmd]] for a pipeline, `a | b | c`
 without a shell. Each stage is an argument vector `[\"prog\" \"arg\" …]`, or a map
 `{:argv [\"prog\" …] :cwd dir :env {…} :raw-args bool}` when one stage needs options of its
@@ -272,11 +280,6 @@ stages joined by ` | `.
     (map (:stages (os/pipeline [[\"false\"] [\"true\"]])) :exit)   ;=> (1 0)
     (:timed-out (os/pipeline [[\"sleep\" \"5\"] [\"cat\"]] {:timeout-ms 50}))   ;=> true"
   (%os-pipeline stages opts))
-(sig pipeline
-  ((or list vector) &optional
-    map
-    ->
-    (record &open :stdout string :stderr string :exit int :stages vector)))
 
 (defn spawn-pipeline (stages &optional opts)
   "Start `stages` joined by OS pipes as ONE persistent child — [[spawn]] for a pipeline, as

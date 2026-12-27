@@ -293,7 +293,7 @@ both as element text and inside a double-quoted attribute.
 ;; Trusted, not verified: the state threads through `assoc`, which the checker types as a
 ;; bare map, so its `:out` reads as unknown; every writer of `:out` appends a string.
 (check-allow :trusted
-  (defn ->html (md &optional (opts {}))
+  (defn ->html (md:string &optional (opts:map {}) -> string)
     "Render a Markdown string to HTML — a small subset: ATX headings (`#` to `####`), fenced
   ``` and indented code, `- ` and `1. ` lists (indented continuation lines join their item),
   `> ` quotes, `---` rules, blank-line paragraphs, and inline `code`, `[text](url)` links,
@@ -310,4 +310,3 @@ both as element text and inside a double-quoted attribute.
                      {:out "" :mode :none :buf nil :start 1 :code-indent (get opts :code-indent 4)}
                      md-line))
       :out)))
-(sig ->html (string &optional map -> string))

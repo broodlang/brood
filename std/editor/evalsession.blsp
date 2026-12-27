@@ -48,7 +48,7 @@ request.")
 
 ;; ---- the backend spec ---------------------------------------------------------
 
-(deftype session-spec
+(type-alias session-spec
   (record &open
     :spawn any ; (root attempt) -> a proc handle, or nil when no child can be started
     :encode any ; (id timeout-ms payload) -> one protocol line, without its newline

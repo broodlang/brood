@@ -64,7 +64,7 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
   - `builtins/text_search.rs` — Case folding and searching, over ropes and strings, without materialising anything.
   - `builtins/tooling.rs` — Introspection for tooling: source positions, docs and arglists, declared signatures and type aliases, `bound?`, `reflect/gensym` and the rename ledger.
   - `builtins/treesit.rs` — The tree-sitter primitives: parse foreign-language text with a compiled grammar and walk the resulting tree (`std/editor/treesit.blsp` is the policy).
-  - `builtins/type_scope.rs` — Where a bare type name in a `sig` or a `deftype` body is resolved.
+  - `builtins/type_scope.rs` — Where a bare type name in a `sig` or a `type-alias` body is resolved.
   - `builtins/wasm.rs` — WASM component interop (ADR-071/145, feature `wasm`): load, call, list the exports of, and close a sandboxed guest.
 - `bundle.rs` — Single-binary app bundling — the "ship a Brood app as one executable" path (ADR-038).
 - `cli_support.rs` — Tiny CLI helpers shared between the `brood` (language) and `nest` (project) binaries.

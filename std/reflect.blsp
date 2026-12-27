@@ -136,7 +136,7 @@ its `(:use …)` imports — rather than as a file of its own. The same `{:line 
 :message}` maps as [[check-string-structured]], `()` when `src` doesn't parse.
 
 What a REPL line or an editor's eval-in-buffer wants: a form pulled out of a module's
-buffer names the module's imports bare and its `deftype`s by their short names, and only
+buffer names the module's imports bare and its `type-alias`es by their short names, and only
 this context resolves them the way `eval` will — checked as a standalone file, every one
 of them reads as unbound. Forms that open a `(defmodule …)` of their own are checked under
 it, as a file would be.
@@ -371,17 +371,17 @@ hook in a module nobody has opened is not a hook yet (that is `resolves?`'s job)
 `\"(model any -> model)\"` — or nil when none was declared. [[type-signature]] answers
 the checker's view (declared, curated or inferred, aliases expanded); this answers the
 CONTRACT as stated, which is what an editor shows beside a command's name. Symbol or
-string arg; a `deftype` alias is a type, not a signature, and answers nil.
+string arg; a `type-alias` is a type, not a signature, and answers nil.
 
     (do (require-one 'hash) (reflect/declared-signature 'hash/md5))   ;=> \"(string -> string)\"
     (reflect/declared-signature 'inc)   ;=> nil"
   (let (form (%declared-sig name)) (if (nil? form) nil (pr-str form))))
 
 (defn type-aliases (&optional module: (or nil string symbol) -> (or nil (list map)))
-  "Every `(deftype name T)` alias the checker knows (ADR-327), as `{:name :type}` maps —
+  "Every `(type-alias name T)` alias the checker knows (ADR-327), as `{:name :type}` maps —
 the qualified name and the type-expression as written, rendered — sorted by name. With
 `module` (a symbol or string), only that module's: `(type-aliases 'editor/pane)`. A
-`deftype` binds no global, so this is the only way to enumerate them; `nest doc` renders
+`type-alias` binds no global, so this is the only way to enumerate them; `nest doc` renders
 a module's under a Types heading.
 
     (reflect/type-aliases 'editor/pane)   ;~> ({:name \"editor/pane/…\" :type \"…\"} …)"

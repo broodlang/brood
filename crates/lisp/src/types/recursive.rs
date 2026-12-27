@@ -420,7 +420,7 @@ const MAX_REC_MEET_DEPTH: usize = 32;
 /// Two recursive types meet THEMSELVES again one level down — `json ∩ json2` unrolls to
 /// `… | vector<json> | …` against `… | vector<json2> | …`, whose elements are the same
 /// pair — so the descent has to stop somewhere, or it overflows the stack (it did: any
-/// `deftype`d recursive type met with another, a guard narrowing a `json` parameter, aborted
+/// `type-alias`d recursive type met with another, a guard narrowing a `json` parameter, aborted
 /// the checker with exit 134). Inclusion has the coinductive assumption for this; a meet
 /// cannot assume its own answer, so the re-encountered pair is answered by a SOUND
 /// over-approximation — one of the two operands, each a supertype of the true meet. The

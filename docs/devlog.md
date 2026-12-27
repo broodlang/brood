@@ -5597,3 +5597,15 @@ after the last form; a throw leaves the image, source positions included, as it 
 
 **2026-12-27 — a terminal that goes away is told to its reader (KI-460).** `term/forward-input` ended in silence when the
 terminal failed; it delivers `[:hangup :display-lost]` now, as a window does.
+
+**2026-12-27 — `deftype` is `type-alias` (ADR-1019). BREAKING.** It names a type and makes none. The old
+spelling is an error naming the new one.
+
+**2026-12-27 — a defaulted parameter takes a type form (ADR-1020).** `(unit: (or string nil) nil)`; a default may hold a
+typed `fn`.
+
+**2026-12-27 — a reload replaces the signatures its file declares (KI-461).** An edited or deleted `sig` stayed enforced
+after a save until a restart, and a failed reload kept the new types beside the old code.
+
+**2026-12-27 — a parameter's default is expanded like the rest of the function (KI-462).** A named `fn`, a named `let` or a
+typed `fn` in one failed at the call.

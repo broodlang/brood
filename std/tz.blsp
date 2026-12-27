@@ -112,8 +112,7 @@ embedded copy, a bundle).
                 (go i)))
       [(string/substring s i end) end])))
 
-(sig rule-int (string -> int))
-(defn- rule-int (text)
+(defn- rule-int (text:string -> int)
   ;; one number of a rule (a clock field, a day, a week); anything but digits raises, which
   ;; `posix-rule` turns into a failure
   (let (n (string/->number text))
@@ -193,8 +192,7 @@ their offsets in seconds EAST of UTC (`:std-offset`, `:dst-offset`), and the `:s
 (defn- epoch-days (year month day)
   (math/quot (datetime/->epoch-ms (datetime/date year month day)) 86400000))
 
-(sig change-day (keyword int int int int -> int))
-(defn- change-day (kind month week day year)
+(defn- change-day (kind:keyword month:int week:int day:int year:int -> int)
   ;; days since the epoch of a rule date (`scan-date`'s fields) in `year`
   (case kind
     :julian
@@ -343,8 +341,7 @@ Java's and Temporal's default.
                            (= prefer :later) (last readings)
                            else (first readings)))))
 
-(sig offset->string (int -> string))
-(defn offset->string (seconds)
+(defn offset->string (seconds:int -> string)
   "An offset in seconds east of UTC as ISO 8601 writes it: `+02:00`, `-05:30`, `+00:00`.
 
     (tz/offset->string -19800)   ;=> \"-05:30\""

@@ -49,7 +49,8 @@ Transports: `serve-stdio` (newline-delimited JSON on stdin / stdout) and `http-h
 ;; :call handler-pid}`, where [[progress]] sends its reports. Nil otherwise.
 (defdyn mcp-server/*progress-sink* nil)
 
-(defn progress (progress &optional (total nil) (message nil))
+(defn progress
+  (progress:int &optional (total: (or int nil) nil) (message: (or string nil) nil) -> bool)
   "Report incremental progress from a tool handler: `progress` units done, optional
 `total` (the denominator) and `message` (a label). Streams a `notifications/progress` to
 the client when the current `tools/call` carried a `_meta.progressToken`; a no-op
@@ -63,7 +64,6 @@ otherwise, so any handler may call it. Returns true if a report was sent.
         (send (get sink :to)
           [:mcp-progress (get sink :call) {:progress progress :total total :message message}])
         true))))
-(sig progress (int &optional (or int nil) (or string nil) -> bool))
 
 ;; ---- Brood data -> JSON data ------------------------------------------------
 

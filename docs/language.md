@@ -2389,6 +2389,7 @@ multi-arity or pattern-dispatched function, an overload, a value, property keywo
 
 (defn greet (name:string &optional (greeting:string "hello") -> string) …)
 (defn total (xs: (list int) -> int) …)    ; `name:` then a type FORM
+(defn label (n:int &optional (unit: (or string nil) nil)) …)   ; the same, with a default
 (defn pair (x:int y) [x y])               ; untyped `y`, no `->`
 ```
 
@@ -2432,6 +2433,11 @@ interval, `(int 0 _)` (`_` is an open end), and any countable a length, `(len (v
 3 3)` — what `count` reads and a positional read is proven present by (see
 [type-intervals.md](type-intervals.md)); `(list E)` is a list that may be empty, and the
 non-empty one is `(len (list E) 1 _)`.
+
+**Naming a type.** `(type-alias pane (record &open :rect (tuple int int int int)))` gives a type
+a name for signatures to use (ADR-327, ADR-1019). It makes no new type, as `defrecord` does:
+`pane` is that shape, wherever it is written. It is known by its module like a function, and
+binds nothing at run time.
 
 **Properties.** Keywords after the type — or alone — declare what the checker holds the
 function to (see [type-properties.md](type-properties.md)): `:pure` (no effect: no

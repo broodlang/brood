@@ -88,7 +88,7 @@ lints! {
     UnusedImport => "unused-import",
     /// A `(:use m :only [...])` name the module does not define publicly.
     UnknownImport => "unknown-import",
-    /// A `(sig …)`, typed parameter or `deftype` that does not read, annotates nothing,
+    /// A `(sig …)`, typed parameter or `type-alias` that does not read, annotates nothing,
     /// disagrees with its definition, or exceeds the checker's budget.
     Declaration => "declaration",
     /// An impl, behaviour or sealed ability that does not conform to its declaration.

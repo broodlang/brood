@@ -26,7 +26,7 @@ const TOOL: &str = r#"(defmodule tool)
 (defn old-way () 1)
 (meta old-way :deprecated "0.1.0" :use 'run)
 (defability Shape "s" (area (shape)))
-(deftype width int)
+(type-alias width int)
 "#;
 const MAIN: &str = r#"(defmodule main (:use tool))
 (defn uses-old () (old-way))
@@ -41,7 +41,7 @@ const OTHER: &str = "(defmodule other (:alias main))\n(defn add () (+ 1 (main/us
 
 const SIZE_SIG: &str = "(sig size (string -> int))\n";
 const META: &str = "(meta old-way :deprecated \"0.1.0\" :use 'run)\n";
-const WIDTH: &str = "(deftype width int)\n";
+const WIDTH: &str = "(type-alias width int)\n";
 
 enum Told {
     Says(&'static str),
@@ -106,7 +106,7 @@ fn steps(run: Run) -> Vec<Step> {
         (
             "a type another module names moves",
             tool,
-            set(TOOL.replace(WIDTH, "(deftype width string)\n")),
+            set(TOOL.replace(WIDTH, "(type-alias width string)\n")),
             Says("main/wide: declared"),
         ),
         ("and is gone", tool, without(WIDTH), Says("width")),
@@ -120,7 +120,7 @@ fn steps(run: Run) -> Vec<Step> {
         (
             "moves",
             tool,
-            set(TOOL.replace(WIDTH, "(deftype width string)\n")),
+            set(TOOL.replace(WIDTH, "(type-alias width string)\n")),
             Not("other/same: declared"),
         ),
         (
@@ -138,7 +138,7 @@ fn steps(run: Run) -> Vec<Step> {
         (
             "and moves",
             tool,
-            set(TOOL.replace(WIDTH, "(deftype width string)\n")),
+            set(TOOL.replace(WIDTH, "(type-alias width string)\n")),
             Says("other/same: declared"),
         ),
         (
@@ -257,7 +257,7 @@ fn steps(run: Run) -> Vec<Step> {
         (
             "a new file declares one of that name",
             "src/extra.blsp",
-            Some("(defmodule extra)\n(deftype width int)\n".into()),
+            Some("(defmodule extra)\n(type-alias width int)\n".into()),
             Says("width"),
         ),
         (

@@ -271,19 +271,19 @@ fn sealed_mixing_records_and_kinds_accepts_every_member() {
     assert!(!ws.iter().any(|w| w.contains("argument 1")), "{ws:?}");
 }
 
-// `(deftype name T)` names a type for the checker (ADR-327): structural, so `name` in a
+// `(type-alias name T)` names a type for the checker (ADR-327): structural, so `name` in a
 // `sig` IS `T` — a record shape, a tuple, another alias. Resolved for THIS file from its
 // expanded `%register-type` forms (a checked file is never evaluated), qualified to the
 // file's namespace; a recursive alias reads as `any` rather than looping; an unknown name
 // is still an unknown type.
 #[test]
-fn deftype_names_a_structural_type_for_sigs() {
+fn type_alias_names_a_structural_type_for_sigs() {
     let src = "\
          (defmodule t)\n\
-         (deftype pane (record &open :rect (tuple int int int int) :selected bool))\n\
-         (deftype cell (tuple int int))\n\
-         (deftype maybe-cell (or nil cell))\n\
-         (deftype loopy (or nil (vector loopy)))\n\
+         (type-alias pane (record &open :rect (tuple int int int int) :selected bool))\n\
+         (type-alias cell (tuple int int))\n\
+         (type-alias maybe-cell (or nil cell))\n\
+         (type-alias loopy (or nil (vector loopy)))\n\
          (sig rows (pane -> int))\n\
          (defn rows (p) (let ([_x _y _w h] (:rect p)) (math/quot (dec h) 2)))\n\
          (sig bad-field (pane -> int))\n\
@@ -346,7 +346,7 @@ fn deftype_names_a_structural_type_for_sigs() {
 fn a_self_referential_alias_is_typed_at_every_depth() {
     let src = "\
          (defmodule t)\n\
-         (deftype tree (or nil (record :v int :l tree :r tree)))\n\
+         (type-alias tree (or nil (record :v int :l tree :r tree)))\n\
          (sig root (tree -> int))\n\
          (defn root (t) (%string-length (:v t)))\n\
          (sig one-deep (tree -> int))\n\
@@ -379,7 +379,7 @@ fn a_self_referential_alias_is_typed_at_every_depth() {
 #[test]
 fn a_self_referential_alias_accepts_a_deep_value_and_refuses_a_deep_leaf() {
     let head = "(defmodule t)\n\
-                (deftype tree (or nil (record :v int :l tree :r tree)))\n\
+                (type-alias tree (or nil (record :v int :l tree :r tree)))\n\
                 (sig take (tree -> int))\n\
                 (defn take (t) 1)\n";
     // Valid to depth 4.
@@ -406,8 +406,8 @@ fn a_self_referential_alias_accepts_a_deep_value_and_refuses_a_deep_leaf() {
 #[test]
 fn mutual_aliases_collapse_to_one_binder_and_nested_binders_stay_sound() {
     let src = "(defmodule t)\n\
-               (deftype jarr (or nil (vector jval)))\n\
-               (deftype jval (or nil number string jarr))\n\
+               (type-alias jarr (or nil (vector jval)))\n\
+               (type-alias jval (or nil number string jarr))\n\
                (sig take (jval -> int))\n\
                (defn take (v) 1)\n\
                (defn ok () (take [1 \"a\" [2 [3]]]))\n\
@@ -431,7 +431,7 @@ fn mutual_aliases_collapse_to_one_binder_and_nested_binders_stay_sound() {
     // An alias whose body carries its own `(rec …)` is left to the unrolling — no second
     // binder is created — and a valid value must still pass.
     let src = "(defmodule t)\n\
-               (deftype nested (or nil (rec Y (or nil (vector nested)))))\n\
+               (type-alias nested (or nil (rec Y (or nil (vector nested)))))\n\
                (sig take (nested -> int))\n\
                (defn take (n) 1)\n\
                (defn ok () (take nil))\n\
@@ -457,12 +457,12 @@ fn a_non_contractive_recursive_type_is_not_built() {
         "(sig f ((rec X X) -> int))\n(defn f (x) 1)\n(defn g () (f 42))",
         "(sig f ((rec X (or nil X)) -> int))\n(defn f (x) 1)\n(defn g () (f nil))",
         // an alias that is only itself
-        "(deftype loop loop)\n(sig f (loop -> int))\n(defn f (x) 1)\n(defn g () (f 42))",
+        "(type-alias loop loop)\n(sig f (loop -> int))\n(defn f (x) 1)\n(defn g () (f 42))",
         // two aliases that are only each other — a one-member `or` IS its member
-        "(deftype a (or b))\n(deftype b (or a))\n\
+        "(type-alias a (or b))\n(type-alias b (or a))\n\
          (sig f (a -> int))\n(defn f (x) 1)\n(defn g () (f 42))",
         // content beside the reference, but the reference still unguarded
-        "(deftype nilish (or nil nilish))\n\
+        "(type-alias nilish (or nil nilish))\n\
          (sig f (nilish -> int))\n(defn f (x) 1)\n(defn g () (f nil))",
     ] {
         let ws = file_warnings_mode(&format!("(defmodule t)\n{src}"), true);
@@ -475,7 +475,7 @@ fn a_non_contractive_recursive_type_is_not_built() {
     // value has to be consumed to reach it, and the μ is a real type.
     let ws = file_warnings_mode(
         "(defmodule t)\n\
-         (deftype tree (or nil (record :v int :l tree :r tree)))\n\
+         (type-alias tree (or nil (record :v int :l tree :r tree)))\n\
          (sig f (tree -> int))\n\
          (defn f (t) 1)\n\
          (defn g () (f {:v 1 :l {:v \"bad\" :l nil :r nil} :r nil}))",
@@ -489,11 +489,11 @@ fn a_non_contractive_recursive_type_is_not_built() {
 fn a_bare_type_name_means_its_own_modules_type_before_any_other_modules() {
     // `web`'s `(sig parse-body (conn -> conn))` means `web`'s record `conn`. With a second
     // record `conn` loaded the global record rule declines, and the global alias rule then
-    // found ANOTHER module's `(deftype conn …)` — an open record shape `web`'s own record
+    // found ANOTHER module's `(type-alias conn …)` — an open record shape `web`'s own record
     // does not have — so the module's own constructor call was reported as a mismatch. The
     // runtime contract had the same fault (builtins/type_scope.rs).
     let ws = file_warnings_after(
-        "(%load-string \"(defmodule scope-pg) (deftype conn (record &open :buf bytes :off int))\")\n\
+        "(%load-string \"(defmodule scope-pg) (type-alias conn (record &open :buf bytes :off int))\")\n\
          (%load-string \"(defmodule scope-other) (defrecord conn (fd))\")",
         "\
          (defmodule scope-web)\n\

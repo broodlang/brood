@@ -924,7 +924,7 @@ fn a_bare_path_test_narrows_the_path_by_truthiness() {
     let ws = file_warnings_mode(
         "\
          (defmodule t)\n\
-         (deftype st (record &open :proc (or nil subprocess) :n (or nil int)))\n\
+         (type-alias st (record &open :proc (or nil subprocess) :n (or nil int)))\n\
          (sig f (st -> any))\n\
          (defn f (state) (when (:proc state) (os/close (:proc state))))\n\
          (sig g (st -> any))\n\
@@ -937,7 +937,7 @@ fn a_bare_path_test_narrows_the_path_by_truthiness() {
     let ws = file_warnings_mode(
         "\
          (defmodule t)\n\
-         (deftype st (record &open :n (or nil int)))\n\
+         (type-alias st (record &open :n (or nil int)))\n\
          (sig h (st -> int))\n\
          (defn h (state) (if (:n state) 0 (inc (:n state))))",
         true,

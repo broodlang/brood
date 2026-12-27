@@ -993,7 +993,7 @@ fn form_preview(source: &str, offset: usize) -> String {
     let mut words = line.split_whitespace();
     let head = words.next().unwrap_or("");
     let text = match words.next() {
-        Some(name) if head.starts_with("(def") => format!("{head} {name}"),
+        Some(name) if head.starts_with("(def") || head == "(type-alias" => format!("{head} {name}"),
         _ => head.to_string(),
     };
     if text.chars().count() > 40 {

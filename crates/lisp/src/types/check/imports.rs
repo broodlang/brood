@@ -571,7 +571,7 @@ pub(super) fn setup_check_imports(heap: &mut Heap, header: Value) -> ImportScope
                 let written = value::symbol_name(mod_sym);
                 let mod_sym = heap.root_module_name(mod_sym);
                 // The runtime clause `require-one`s the target; the checker must too, or the
-                // module's `deftype`s are not in the alias table when a `sig` says `short/name`
+                // module's `type-alias`es are not in the alias table when a `sig` says `short/name`
                 // (a CALL `short/name` infers its load lazily, ADR-227 — a type name cannot).
                 note_load_failure(&mut scope, heap, mod_sym, ":alias", &written, pos, false);
                 let key = value::intern(&format!("{}/", value::symbol_name(short)));

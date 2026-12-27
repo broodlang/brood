@@ -17,14 +17,14 @@
 (describe "%module-interfaces"
   (test "moves with a type, a signature, a privacy or a name, and not with a body"
     (let (module (str "interfaces-" (os/now-ns))
-          first-digest (digest-of module "(deftype width int)\n(defn size (text) 1)\n")
-          same (digest-of module "(deftype width int)\n(defn size (text) 2)\n")
-          type-moved (digest-of module "(deftype width string)\n(defn size (text) 2)\n")
+          first-digest (digest-of module "(type-alias width int)\n(defn size (text) 1)\n")
+          same (digest-of module "(type-alias width int)\n(defn size (text) 2)\n")
+          type-moved (digest-of module "(type-alias width string)\n(defn size (text) 2)\n")
           sig-added (digest-of module
-                      "(deftype width string)\n(sig size (string -> int))\n(defn size (text) 2)\n")
+                      "(type-alias width string)\n(sig size (string -> int))\n(defn size (text) 2)\n")
           name-added (digest-of module
-                       "(deftype width string)\n(sig size (string -> int))\n(defn size (text) 2)\n(defn more () 1)\n")
+                       "(type-alias width string)\n(sig size (string -> int))\n(defn size (text) 2)\n(defn more () 1)\n")
           private (digest-of module
-                    "(deftype width string)\n(sig size (string -> int))\n(defn size (text) 2)\n(defn- more () 1)\n"))
+                    "(type-alias width string)\n(sig size (string -> int))\n(defn size (text) 2)\n(defn- more () 1)\n"))
       (assert= first-digest same)
       (assert= 5 (count (into #{} [same type-moved sig-added name-added private]))))))

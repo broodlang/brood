@@ -360,7 +360,7 @@ the overlapping edit's text as well, so nothing of the secret survives the race.
           (if (<= applied-hi hi) (+ hi delta) (+ applied-lo applied-length))])))
 
 ;; One piece of a property change in flight: `[lo hi changes]`, `changes` relative to `lo`.
-(deftype property-piece (tuple int int any))
+(type-alias property-piece (tuple int int any))
 
 (defn- property-change-transform (pieces:any applied:splice-cover -> any)
   "The pieces `[[lo hi changes] …]` of a property change (each `changes` normalized and

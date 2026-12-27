@@ -123,7 +123,7 @@ pub(crate) fn register(primitives: &mut crate::builtins::Primitives) {
 /// entry (privacy, def site and `meta` had an entry kind each) and renumbers `KIND_USES`.
 /// v12 gives each section a symbol table after its entry count, and its values name a symbol
 /// by index into it (ADR-769). A v11 reader would take the table's length for an entry kind.
-/// v13 keys a `deftype` alias's entry `%type:<name>`, apart from a function's signature of
+/// v13 keys a `type-alias`'s entry `%type:<name>`, apart from a function's signature of
 /// the same name (KI-408). The entries decode alike, so a v12 image would restore its aliases
 /// under the bare name, where nothing looks for them any more: every alias in it would read as
 /// an unknown type. The bump makes such an image stale instead.
@@ -161,7 +161,7 @@ const KIND_FACT: u8 = 4;
 /// not loaded from source yet, and `model any -> model` once it had. Written beside the sigs,
 /// on the same rule: every module's in the root section, a named section's own.
 const KIND_USES: u8 = 5;
-/// A declared signature (or `deftype` alias) a module declared for a name under ANOTHER
+/// A declared signature (or `type-alias`) a module declared for a name under ANOTHER
 /// module — `(sig lib/same …)` written in `decl` (KI-424): the name, the declaring module,
 /// then the type-form as `KIND_SIG` carries it. Filed in the DECLARER's section, so it comes
 /// and goes with the load that wrote it. Filed by the name, `lib`'s section kept it across a
@@ -359,7 +359,7 @@ fn encode_section(
     // Sigs: every one for the root/project section, else exactly this section's own — so a
     // signature materialises with the module that declared it, and a module this binary does
     // not bake never contributes one. "Its own" is a sig on one of the section's globals OR
-    // one keyed in the section's namespace: a `(deftype …)` alias (ADR-326) is a declaration
+    // one keyed in the section's namespace: a `(type-alias …)` alias (ADR-326) is a declaration
     // with no global behind it, and matching on globals alone dropped every alias std
     // declared — a module restored from the image came back with its sigs but with every
     // `pane` in them an unknown type.

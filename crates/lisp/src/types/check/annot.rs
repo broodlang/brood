@@ -60,14 +60,14 @@ thread_local! {
 }
 
 thread_local! {
-    /// The type aliases in scope — `(deftype name T)`, ADR-327 — by QUALIFIED name, the
+    /// The type aliases in scope — `(type-alias name T)`, ADR-327 — by QUALIFIED name, the
     /// raw type-expression each denotes. Loaded modules' from the heap's declared-sig
     /// store, this file's from its expanded `%register-type` forms
     /// (`protocol::type_alias_table`), since a checked file has not been evaluated.
     /// Populated and cleared per file with the tables above.
     static TYPE_ALIASES: RefCell<HashMap<String, Value>> = RefCell::new(HashMap::new());
     /// The namespace of the file being checked — a bare alias name resolves there first,
-    /// so a module's own `(deftype pane …)` is the `pane` its sigs mean even when another
+    /// so a module's own `(type-alias pane …)` is the `pane` its sigs mean even when another
     /// loaded module declared one too.
     static ALIAS_FILE_NS: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The file's imports: the rooted names of its `(:use …)` modules, and its
@@ -76,7 +76,7 @@ thread_local! {
     /// reaches `mod/name`. What a reader of the header expects (ADR-327 follow-up).
     static ALIAS_IMPORTS: RefCell<super::ImportScope> = RefCell::new(super::ImportScope::default());
     /// The aliases currently being expanded, one entry per level — a recursive alias
-    /// (`(deftype tree (or nil (record :v int :l tree :r tree)))`) would otherwise expand
+    /// (`(type-alias tree (or nil (record :v int :l tree :r tree)))`) would otherwise expand
     /// forever. The checker has no recursive types, so a name met on its own path is
     /// UNROLLED: it expands [`RECURSIVE_UNROLL`] more times and then reads as `any`, the
     /// gradual unknown. Sound at every depth (`any` is a superset of what the name
@@ -96,7 +96,7 @@ thread_local! {
 /// `k` self-references costs `k` copies, not `k^n`.
 const RECURSIVE_UNROLL: usize = 1;
 
-/// How deep a chain of DISTINCT aliases (`(deftype p1 p2)`, `(deftype p2 p3)`, …) may expand
+/// How deep a chain of DISTINCT aliases (`(type-alias p1 p2)`, `(type-alias p2 p3)`, …) may expand
 /// before the rest of it reads as `any` — sound, since `any` is a superset of whatever the
 /// tail denotes. Each link is a Rust frame pair ([`alias_ty`] → [`parse_type`]), so an
 /// unbounded chain overflows the stack and aborts the checker outside any `catch_unwind`.
@@ -183,7 +183,7 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
     let (qualified, form) = TYPE_ALIASES.with(|m| {
         let aliases = m.borrow();
         // Inside an alias's own body, a bare name means what it meant where the alias was
-        // DECLARED: `vt`'s `(deftype terminal (record … :grid (vector row)))` names `vt/row`
+        // DECLARED: `vt`'s `(type-alias terminal (record … :grid (vector row)))` names `vt/row`
         // whichever file is being checked. Resolved from the checked file instead, the
         // name fell to the unique-suffix rule, and a second loaded module declaring a
         // `row` (`editor/section`) made it ambiguous — `any` — so what a file inferred
@@ -223,7 +223,7 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
             let first = hits.next();
             if hits.next().is_some() { None } else { first }
         });
-        // From here the answer is what a search found, which another module's `deftype` can
+        // From here the answer is what a search found, which another module's `type-alias` can
         // change.
         super::deps::obs_type_search(heap, name);
         if let Some(id) = imported {
@@ -249,7 +249,7 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
     // A SELF-REFERENTIAL alias becomes a real μ type (C14): bind its own name the way
     // `(rec X …)` binds `X`, so the self-reference inside the body parses as the recursive
     // reference and the whole is `Ty::mu` of it. Without this the alias merely UNROLLED
-    // `RECURSIVE_UNROLL` times and read `any` below that, so `(deftype tree (or nil (record
+    // `RECURSIVE_UNROLL` times and read `any` below that, so `(type-alias tree (or nil (record
     // :v int :l tree :r tree)))` caught a bad `:v` at depth 0 and 1 and missed it at depth
     // 2 — sound (a wider type accepts more) and incomplete, where the explicit `(rec …)`
     // spelling of the same shape checked every depth.
@@ -312,8 +312,8 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
 ///
 /// ```text
 /// (rec X X)                                μX.X          — the reference alone
-/// (deftype loop loop)                      μX.X
-/// (deftype a (or b)) (deftype b (or a))    μX.X          — a one-member `or` IS its member
+/// (type-alias loop loop)                      μX.X
+/// (type-alias a (or b)) (type-alias b (or a))    μX.X          — a one-member `or` IS its member
 /// (rec X (or nil X))                       μX.(nil | X)  — an unguarded alternative
 /// ```
 ///
@@ -761,9 +761,9 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // syntax.
             //
             // Before any of those, the name as its MODULE means it (`scoped_ty`): its own
-            // `deftype` or `defrecord`, then a `(:use …)`d module's — as the runtime contract
+            // `type-alias` or `defrecord`, then a `(:use …)`d module's — as the runtime contract
             // resolves it (`builtins/type_scope.rs`). The global rules below pick ONE
-            // candidate across every loaded module, which let another module's `(deftype
+            // candidate across every loaded module, which let another module's `(type-alias
             // conn …)` stand for this module's record `conn`.
             named_type(heap, name)
         }
@@ -1037,7 +1037,7 @@ pub(super) fn type_expr_problem(heap: &Heap, form: Value) -> Option<String> {
             let bare = name.rsplit('/').next().unwrap_or(name);
             if bare.starts_with(|c: char| c.is_uppercase()) {
                 return Some(format!(
-                    "unknown type `{name}` — no loaded ability, record or deftype has that name"
+                    "unknown type `{name}` — no loaded ability, record or type-alias has that name"
                 ));
             }
             Some(format!("unknown type `{name}`"))

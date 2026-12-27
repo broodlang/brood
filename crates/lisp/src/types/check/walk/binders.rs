@@ -158,7 +158,12 @@ fn check_param_defaults(
                 let Some(&Value::Sym(binder)) = inner.first() else {
                     continue;
                 };
-                if let Some(&default) = inner.get(1) {
+                // the default follows the type in `(name: TYPE default)`
+                let default_at = match typed::split(value::symbol_name_ref(binder)) {
+                    Some(TypedName::Next(_)) => 2,
+                    _ => 1,
+                };
+                if let Some(&default) = inner.get(default_at) {
                     check_value_leaf(heap, default, anchor, &here, out);
                     check_into(heap, default, &here, out);
                 }

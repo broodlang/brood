@@ -68,7 +68,7 @@ The foundation is real, not aspirational:
   below is real but *narrower* than "Emacs loses nothing": it's specifically
   about state and resources bound at **global** scope.
 - **A reload trigger exists** — `std/tool/reload.blsp` polls file mtimes and calls
-  `system/reload-defs`, which re-evals only `def…` top-level forms (skipping
+  `system/reload-defs`, which re-evals only the definitions among the top-level forms, a `sig` included (skipping
   side-effecting calls like `(main-loop 0)`).
 
 ## The gap (why it isn't Emacs yet)

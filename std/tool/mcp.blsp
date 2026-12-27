@@ -735,7 +735,7 @@ serves in its place, re-reading it on every fetch, so a `def` takes effect on th
       ["path"]
       list-forms-tool)
     (tool "read-form"
-      "Read the exact source of the top-level form that defines :name (a defn, def, defmacro, defrecord, deftype, sig, … — `parse`, or `defn parse` to pick the kind when a sig shares the name). Returns {:ok true :text :line :end-line}, or {:ok false :error} listing the file's definitions. Read a form before you `replace-form` it."
+      "Read the exact source of the top-level form that defines :name (a defn, def, defmacro, defrecord, type-alias, sig, … — `parse`, or `defn parse` to pick the kind when a sig shares the name). Returns {:ok true :text :line :end-line}, or {:ok false :error} listing the file's definitions. Read a form before you `replace-form` it."
       {:path source-file
        :name (string-of "The defined name, e.g. \"parse\" or \"defn parse\"")}
       ["path" "name"]

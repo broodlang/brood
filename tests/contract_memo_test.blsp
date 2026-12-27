@@ -8,8 +8,8 @@
 (defmodule contract-memo-test
   (:use test))
 
-(deftype memo-buffer (record :name string :lines (vector string)))
-(deftype memo-model (record &open :buffers (vector memo-buffer) :point int))
+(type-alias memo-buffer (record :name string :lines (vector string)))
+(type-alias memo-model (record &open :buffers (vector memo-buffer) :point int))
 
 (defn memo-buffer-of (n)
   {:name (str "b" n) :lines ["one" "two" "three"]})
@@ -43,11 +43,11 @@
     (assert (not (type-matches? 'memo-buffer (assoc (memo-buffer-of 1) :stray 1))))))
 
 (describe "a remembered verdict does not outlive what it was reached under"
-  (test "a redefined deftype changes the verdict for the very same value"
+  (test "a redefined type-alias changes the verdict for the very same value"
     (let (lines ["a" "b"])
-      (reflect/eval '(deftype memo-shape (vector string)))
+      (reflect/eval '(type-alias memo-shape (vector string)))
       (assert (type-matches? 'memo-shape lines))
-      (reflect/eval '(deftype memo-shape (vector int)))
+      (reflect/eval '(type-alias memo-shape (vector int)))
       (assert (not (type-matches? 'memo-shape lines)))))
   (test "a defrecord turns an unknown name from an error into a record check"
     (let (plain {:a 1})
@@ -73,7 +73,7 @@
   (lookup-get (r k) (if (= k :hits) (get r :hits) 7))
   (lookup-keys (r) (list :hits)))
 
-(deftype memo-wants-extra (record &open :extra int))
+(type-alias memo-wants-extra (record &open :extra int))
 
 (describe "forms the kernel decides agree with the walk"
   (test "a type variable accepts, an arrow is fn?"
@@ -102,7 +102,7 @@
 ;; `%type-verdict` answering at all (not nil) is what says the walk was not needed.
 (defrecord memo-rec (a b))
 (defrecord memo-rec-other (a))
-(deftype memo-rec-shape (record &open :__id__ :contract-memo-test/memo-rec :a int))
+(type-alias memo-rec-shape (record &open :__id__ :contract-memo-test/memo-rec :a int))
 
 (defn decided (t v) (%type-verdict t v))
 

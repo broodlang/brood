@@ -12,6 +12,14 @@
 (defn tp-greet (name:string &optional (greeting:string "hello") -> string)
   (str greeting ", " name))
 
+;; a type FORM on a defaulted parameter goes in its slot, before the default
+(defn tp-label
+  (n:int &optional (unit: (or string nil) nil) (scale: (or int float) (inc 1)) -> string)
+  (str (* n scale) (or unit "")))
+
+;; the default is an expression: the `fn` in it types its own parameter
+(defn tp-apply (n:int &optional (f (fn (v:int -> int) (* v 10)))) (f n))
+
 (defn tp-pair (x:int y) [x y])
 
 (defn- tp-total (xs: (list int) -> int) (fold xs 0 +))
@@ -29,6 +37,11 @@
   (test "an optional with a type keeps its default"
     (assert= "hello, Ada" (tp-greet "Ada"))
     (assert= "yo, Ada" (tp-greet "Ada" "yo")))
+  (test "an optional takes a type form, and a default holding a typed fn"
+    (assert= ["6" "6kg" "12kg"] [(tp-label 3) (tp-label 3 "kg") (tp-label 3 "kg" 4)])
+    (assert= "(int &optional (or string nil) (or int float) -> string)"
+      (reflect/declared-signature 'typed-params-test/tp-label))
+    (assert= [30 4] [(tp-apply 3) (tp-apply 3 inc)]))
   (test "an untyped parameter beside a typed one, a form type and a rest parameter"
     (assert= [1 :any] (tp-pair 1 :any))
     (assert= 6 (tp-total '(1 2 3)))
@@ -55,6 +68,9 @@
     (assert-error (reflect/eval-string "(let (x:int 1) x)")))
   (test "a type inside a destructuring pattern"
     (assert-error (reflect/eval-string "(fn ([a:int b]) a)")))
+  (test "a slot that is not an optional's, or one with no type after its colon"
+    (assert-error (reflect/eval-string "(fn ((x:int 5)) x)"))
+    (assert-error (reflect/eval-string "(fn (&optional (x:)) x)")))
   (test "types on a multi-clause fn"
     (assert-error (reflect/eval-string "(fn ((x:int) x) ((x y) y))")))
   (test "types on a documented multi-clause defn — the docstring once hid them"

@@ -43,12 +43,12 @@ the keybindings."
 ;; identity — a literal `{:rect …}` in a test IS a pane), and every consumer's `sig`
 ;; names the shape here instead of spelling it: `(sig pane-rows (pane -> int))`. Open,
 ;; because a value may carry more than the layout put there.
-(deftype rect (tuple int int int int))
-(deftype pane (record &open :path list :payload any :selected bool :rect rect))
-(deftype divider (record &open :path list :dir (or :row :col) :rect rect :split-rect rect))
+(type-alias rect (tuple int int int int))
+(type-alias pane (record &open :path list :payload any :selected bool :rect rect))
+(type-alias divider (record &open :path list :dir (or :row :col) :rect rect :split-rect rect))
 ;; A layout always holds a pane: a tree is a pane or a split of trees, so its leaves are
 ;; never none — which is what makes `(first (:panes layout))` a pane and not `nil | pane`.
-(deftype layout
+(type-alias layout
   (record &open :panes (len (list pane) 1 _) :dividers (or nil (list divider))))
 
 ;; ---- nodes ------------------------------------------------------------------
@@ -80,13 +80,12 @@ the keybindings."
 ;; check-allow: deliberately non-tail — depth = the pane tree's split nesting — single digits on any screen.
 ;; Trusted, not verified: the tree's shape is what `f` returns at the path, which `fn` cannot say.
 (check-allow :trusted
-  (defn- pane-update (node path f)
+  (defn- pane-update (node:map path:list f:fn -> map)
     "The tree like `node` with the node at `path` replaced by `(f node-at-path)`."
     (if (empty? path)
       (f node)
       (let (k (first path))
         (assoc node k (pane-update (get node k) (rest path) f))))))
-(sig pane-update (map list fn -> map))
 
 ;; check-allow: deliberately non-tail — depth = the pane tree's split nesting — single digits on any screen.
 (defn- pane-paths (node prefix)
@@ -275,7 +274,7 @@ in the same place (Emacs `rotate-frame`'s buffer half).
           (pane-update-path t path (fn (_) from)))))))
 
 ;; check-allow: deliberately non-tail — depth = the pane tree's split nesting — single digits on any screen.
-(defn pane-transpose (tree)
+(defn pane-transpose (tree:map -> map)
   "Every split turned the other way — `:row` becomes `:col` and back — so a layout of
   stacked panes becomes side-by-side ones and vice versa, ratios and order kept
   (`transpose-frame`).
@@ -287,7 +286,6 @@ in the same place (Emacs `rotate-frame`'s buffer half).
       :dir (if (= (get tree :dir) :row) :col :row)
       :a (pane-transpose (get tree :a))
       :b (pane-transpose (get tree :b)))))
-(sig pane-transpose (map -> map))
 
 ;; check-allow: deliberately non-tail — depth = the pane tree's split nesting — single digits on any screen.
 (defn pane-flip (tree &optional (dir nil))
