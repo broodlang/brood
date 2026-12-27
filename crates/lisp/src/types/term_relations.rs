@@ -208,10 +208,30 @@ pub(super) fn arrows_cover(candidates: &[Sig], req: &Sig) -> bool {
 /// component, or the ones they do not cover it with must cover everything after it. The
 /// base case is the empty tuple, which is covered exactly when some candidate remains.
 ///
-/// Exponential in the candidate count, which is why it is safe here: a `Ty` holds at most
-/// [`MAX_TY_TERMS`] alternatives, so `J` is tiny, and the cap below refuses rather than
-/// blows up if that ever stops being true.
+/// Exponential in the candidate count, so the candidates that share no value with `a` are
+/// dropped first: they cover none of it, whatever way the rest divide. Alternatives told apart
+/// by a tag (`[:ok …]`, `[:error …]`) share nothing, so against one tagged shape a union of
+/// any length leaves the one alternative with its tag. The cap refuses the fan-out that is left
+/// rather than enumerate it.
 pub(super) fn tuple_covered_by(a: &[Ty], candidates: &[Vec<Ty>]) -> bool {
+    let meeting: Vec<Vec<Ty>> = candidates
+        .iter()
+        .filter(|candidate| !shares_no_value(a, candidate))
+        .cloned()
+        .collect();
+    product_covered(a, &meeting)
+}
+
+/// Is there a position at which two products of one arity have no value in common? One that is
+/// `never` in `a` is not it: `a` is then empty, and below everything.
+fn shares_no_value(a: &[Ty], b: &[Ty]) -> bool {
+    a.iter()
+        .zip(b)
+        .any(|(x, y)| !x.is_never() && x.is_disjoint(y))
+}
+
+/// The enumeration of [`tuple_covered_by`].
+fn product_covered(a: &[Ty], candidates: &[Vec<Ty>]) -> bool {
     if a.is_empty() {
         // `()` is covered iff some candidate is still in play — it is the only value of
         // its type, so any surviving `()` candidate contains it.
@@ -234,7 +254,7 @@ pub(super) fn tuple_covered_by(a: &[Ty], candidates: &[Vec<Ty>]) -> bool {
         if a[0].is_subtype(&first) {
             continue;
         }
-        if tuple_covered_by(&a[1..], &rest) {
+        if product_covered(&a[1..], &rest) {
             continue;
         }
         return false;
@@ -263,7 +283,11 @@ pub(super) fn record_covered_by(a: &RecordShape, candidates: &[&RecordShape]) ->
     let row =
         |shape: &RecordShape| -> Vec<Ty> { keys.iter().map(|k| shape.field_ty(*k)).collect() };
     let a_row = row(a);
-    let rows: Vec<(Vec<Ty>, &Ty)> = candidates.iter().map(|c| (row(c), &c.rest)).collect();
+    let rows: Vec<(Vec<Ty>, &Ty)> = candidates
+        .iter()
+        .map(|c| (row(c), &c.rest))
+        .filter(|(candidate, _)| !shares_no_value(&a_row, candidate))
+        .collect();
     fn go(a: &[Ty], a_rest: &Ty, candidates: &[(Vec<Ty>, &Ty)]) -> bool {
         if a.is_empty() {
             return candidates.iter().any(|(_, rest)| a_rest.is_subtype(rest));

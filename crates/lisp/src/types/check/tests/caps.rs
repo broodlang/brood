@@ -247,36 +247,39 @@ fn a_clean_file_reports_no_cap() {
 
 #[test]
 fn a_union_widened_blindly_is_reported() {
-    // Unions keep four alternatives; a fifth merges two that a check could tell apart, and a
-    // finding against one of them can vanish. Four tagged arms report the `nil` reaching
-    // `string/upper`; five used to go silent with no note at all.
-    let four = file_warnings(
-        "(defn r (k) (case k :a [:a 1] :b [:b \"x\"] :c [:c true] [:d nil]))\n\
+    // Unions keep eight alternatives; a ninth merges two that a check could tell apart, and a
+    // finding against one of them can vanish. Five tagged arms, one past the cap of old, report
+    // the `nil` reaching `string/upper`; nine say that something was merged.
+    let five = file_warnings(
+        "(defn r (k) (case k :a [:a 1] :b [:b \"x\"] :c [:c true] :e [:e \"s\"] [:d nil]))\n\
          (defn u (k) (match (r k) ([:d v] (string/upper v)) (_ \"\")))",
     );
-    assert!(four.iter().any(|w| w.contains("got nil")), "{four:?}");
-    let five = file_warnings(
-        "(defn r (k) (case k :a [:a 1] :b [:b \"x\"] :c [:c true] :d [:d nil] [:e \"s\"]))\n\
+    assert!(five.iter().any(|w| w.contains("got nil")), "{five:?}");
+    let nine = file_warnings(
+        "(defn r (k) (case k :a [:a 1] :b [:b \"x\"] :c [:c true] :e [:e \"s\"] :f [:f 2] \
+                         :g [:g \"y\"] :h [:h false] :d [:d nil] [:i \"z\"]))\n\
          (defn u (k) (match (r k) ([:d v] (string/upper v)) (_ \"\")))",
     );
     assert!(
-        five.iter()
+        nine.iter()
             .any(|w| w.contains("alternatives and") && w.contains("widened")),
-        "{five:?}"
+        "{nine:?}"
     );
 }
 
 #[test]
 fn a_table_of_tagged_rows_iterated_is_not_a_blind_widening() {
     // A vector literal of rows keyed by literals is a tuple of those rows, exact at every
-    // position; iterating it reads the union of its slots, which past four alternatives
+    // position; iterating it reads the union of its slots, which past eight alternatives
     // merges columns. That loses which value went with which across rows, which is what "any
     // element of the table" means, not a finding: b3d's glTF attribute table was eight notes
     // at every re-typing (524 in all) before the element view stopped counting.
     let warnings = file_warnings(
         "(defmodule caps-table)
          (def attributes [[:positions :POSITION] [:normals :NORMAL] [:uvs :TEXCOORD_0]
-                          [:tangents :TANGENT] [:weights :WEIGHTS_0] [:joints :JOINTS_0]])
+                          [:tangents :TANGENT] [:weights :WEIGHTS_0] [:joints :JOINTS_0]
+                          [:colours :COLOR_0] [:lightmap :TEXCOORD_1] [:detail :TEXCOORD_2]
+                          [:mask :TEXCOORD_3]])
          (defn names () (map attributes (fn ([key name]) [key (->string name)])))",
     );
     assert!(gave_up(&warnings).is_empty(), "{warnings:?}");
@@ -284,10 +287,11 @@ fn a_table_of_tagged_rows_iterated_is_not_a_blind_widening() {
 
 #[test]
 fn a_union_widened_blindly_counts_once_however_often_it_is_typed() {
-    // The note counts distinct unions: the same five tagged arms typed at three call sites
+    // The note counts distinct unions: the same nine tagged arms typed at three call sites
     // are one union lost, not three.
     let warnings = file_warnings(
-        "(defn r (k) (case k :a [:a 1] :b [:b \"x\"] :c [:c true] :d [:d nil] [:e \"s\"]))\n\
+        "(defn r (k) (case k :a [:a 1] :b [:b \"x\"] :c [:c true] :e [:e \"s\"] :f [:f 2] \
+                         :g [:g \"y\"] :h [:h false] :d [:d nil] [:i \"z\"]))\n\
          (defn u (k) (match (r k) ([:d v] (string/upper v)) (_ \"\")))\n\
          (defn v (k) (match (r k) ([:a n] (+ n 1)) (_ 0)))\n\
          (defn w (k) (match (r k) ([:b s] (string/upper s)) (_ \"\")))",
@@ -345,14 +349,23 @@ fn a_parameter_that_rises_to_any_is_unknown_and_not_every_kind() {
 }
 
 #[test]
-fn a_match_of_many_shapes_says_it_did_not_look_for_a_covered_clause() {
-    let warnings = file_warnings(
-        "(defmodule caps-shapes)
-         (defn pick (v) (match v ([:a _] 1) ([:b _] 2) ([:c _] 3) ([:d _] 4) ([:e _] 5) ([:f 1] 6) (_ 7)))",
+fn a_clause_that_earlier_ones_cover_together_is_found_among_many_shapes() {
+    // `[:b (or :x :y)]` is covered by `[:b :x]` and `[:b :y]` between them and by neither
+    // alone. Past four shapes that was not asked, and past eight the question was refused: the
+    // shapes with another tag have to be left out of it.
+    let shapes = "([:a _] 1) ([:b :x] 2) ([:b :y] 3) ([:c _] 4) ([:d _] 5) ([:e _] 6) \
+                  ([:f _] 7) ([:g _] 8) ([:h _] 9) ([:i _] 10)";
+    let covered = file_warnings(&format!(
+        "(defmodule caps-covered) (defn pick (v) (match v {shapes} ([:b (or :x :y)] 7) (_ 8)))"
+    ));
+    assert!(
+        covered.iter().any(|w| w.contains("unreachable clause")),
+        "{covered:?}"
     );
-    let notes = gave_up(&warnings);
-    assert_eq!(notes.len(), 1, "{warnings:?}");
-    assert!(notes[0].contains("cover together"), "{}", notes[0]);
+    let open = file_warnings(&format!(
+        "(defmodule caps-open) (defn pick (v) (match v {shapes} ([:b (or :x :z)] 7) (_ 8)))"
+    ));
+    assert!(open.is_empty(), "{open:?}");
 }
 
 #[test]
@@ -396,4 +409,31 @@ fn an_answer_kept_for_the_run_reports_its_limits_in_every_file_that_uses_it() {
     );
     assert_eq!(first, second);
     assert!(notes_of("(defn three () 3)").is_empty());
+}
+
+#[test]
+fn a_loaded_function_that_builds_a_tree_has_a_recursive_result() {
+    // b3d's box tree: a round's union took the reference for its own binder's (KI-464), so the
+    // result alternated between two types and the function returned `any`.
+    let mut interp = crate::Interp::new();
+    interp
+        .eval_str(
+            "(defn caps-halve (n)
+               (if (<= n 1) {:leaf n} {:halves [(caps-halve (- n 1)) (caps-halve (- n 2))]}))",
+        )
+        .unwrap_or_else(|e| panic!("{}", e.message()));
+    let form = reader::read_one(
+        &mut interp.heap,
+        "(defn use-tree (n) (string/upper (caps-halve n)))",
+    )
+    .unwrap();
+    let warnings: Vec<String> = check_file(&mut interp.heap, &[form])
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect();
+    assert!(gave_up(&warnings).is_empty(), "{warnings:?}");
+    assert!(
+        warnings.iter().any(|w| w.contains("string/upper")),
+        "{warnings:?}"
+    );
 }

@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-464 | **The checker took any value to fit some types that hold themselves** — where a recursive type was joined with a reference to the type around it, the reference went to the wrong one, and the result fitted everything: a wrong value there was not reported, and b3d's box tree had no known type | ✅ **fixed** 2026-12-27: the inner type is unrolled a level first; `types::tests::a_reference_beside_a_closed_recursive_type_stays_its_own_binders` |
 | KI-463 | **A typed parameter of an ability's op, `(scale (self factor:float))`, was reported as an unbound name** — an op had its own spelling for types, `(factor float)`; it now has the one every parameter list has | ✅ **fixed** 2026-12-27 |
 | KI-462 | **A named `fn` or a named `let` in a parameter's default failed when the function was called** — `parameter list must be a list` — as did a typed `fn` there | ✅ **fixed** 2026-12-27: a default is expanded like the rest of the function |
 | KI-461 | **After a save, a function went on being held to the signature it had before it** — an edited or deleted `sig` stayed in force until a restart, and a reload that failed kept the new types beside the old code | ✅ **fixed** 2026-12-27: a reload replaces the declarations its file makes, or puts them all back |

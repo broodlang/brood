@@ -47,7 +47,7 @@ limits! {
     /// `sigs::summaries::MAX_WORKING`.
     LibraryDepth => "what a library function returns rests on a chain of calls too long to follow, and was read as unknown",
     /// `exhaustive::MAX_EXACT_UNION`.
-    ClauseCoverage => "a clause that several earlier ones cover together was not looked for in a `match` of many shapes",
+    PatternChoices => "an `(or …)` pattern has too many shapes to be compared with other clauses",
 }
 
 /// A set of [`Limit`]s.

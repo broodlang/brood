@@ -5,6 +5,22 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-464 — The checker took any value to fit some types that hold themselves ✅ fixed 2026-12-27
+
+`μX.(int | [(inner | X)])`, where `inner` is itself recursive (`μY.(string | [Y Y])`), was found to
+hold `[:k]`. `Ty::union` marks its result as a binder when either side is one, and a binder ranges
+over the whole union, so `inner`'s took the outer `X` for its own: `μY.(string | [Y Y] | Y)`. An
+inclusion in that rests on itself, which the coinductive reading answers with yes. The same capture
+made the result of a function that builds a tree alternate between two types until the rounds ran
+out and it read as `any`, which is how b3d's box tree led here.
+
+**Fix.** A closed recursive type beside one whose references are open is unrolled a level first:
+the same set, with no binder at its head.
+
+**Guard.** `types::tests::a_reference_beside_a_closed_recursive_type_stays_its_own_binders` and
+`types::check::tests::caps::a_loaded_function_that_builds_a_tree_has_a_recursive_result`, both red
+without the fix.
+
 ## KI-463 — A typed parameter of an ability's op was reported as an unbound name ✅ fixed 2026-12-27
 
 **Symptom.** `(defability Scale (scale (self factor:float)))` ran, and `nest check` reported `unbound symbol: factor:float`.

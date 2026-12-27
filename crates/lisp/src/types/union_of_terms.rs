@@ -159,9 +159,7 @@ impl Ty {
         // `[:ok …]` arm into them; only when no such pair is left do the last two go,
         // whatever they are. Blind, the result with five error arms lost its `:ok` shape
         // (`(tuple :ok (or 502 map) any)`), and a `match` on the tag could then read
-        // nothing from it — and raising the cap instead (eight) took the match compiler's
-        // own file from 0.6 s to past five minutes, since the relations quantify over
-        // subsets of the alternatives.
+        // nothing from it.
         let mut blind = false;
         // what was merged, named once per distinct union (the count below is per union, not
         // per re-typing of it) — hashed only on the rare path past the cap
@@ -216,6 +214,19 @@ impl Ty {
         // it, `from_terms` keeps it off the head), so `int ∪ μX.(nil | vector<X>)` is
         // exact and the same in either order. The flag below matters only for an operand
         // whose references are still OPEN (a body under construction).
+        //
+        // A closed recursive operand beside one whose references are still open is unrolled a
+        // level first, which is the same set with no binder at its head: flagged as below, the
+        // binder took the other's reference for its own, `μX.(string | [X X] | X)`, and every
+        // value was found to be in that.
+        let open = |operand: &Ty| !operand.mu && operand.has_rec_ref();
+        if self.mu && open(&other) {
+            return self.unroll().union(other);
+        }
+        if other.mu && open(&self) {
+            let unrolled = other.unroll();
+            return self.union(unrolled);
+        }
         let mu = self.mu || other.mu;
         let out = self.union_positive(other);
         if mu {

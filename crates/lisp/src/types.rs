@@ -158,12 +158,13 @@ pub const MAX_TY_NODES: usize = 256;
 /// Max **terms** an inferred union keeps before collapsing to one widened term (see
 /// [`Ty::alts`]). Four covers the shapes that occur — a tagged union of two or three
 /// record/tuple alternatives, optionally with `nil` — while keeping every set
-/// operation's pairwise work trivially bounded. It is NOT a knob: the relations quantify
-/// over subsets of the alternatives (ADR-289), and eight took the checker on the match
-/// compiler's own file from 0.6 s to past five minutes. A result with more arms than
-/// this (hatch's `oidc/complete`, five `[:error …]` beside its `[:ok …]`) keeps its tag
-/// because the overflow collapse in `from_terms` merges same-tag shapes first.
-pub(crate) const MAX_TY_TERMS: usize = 4;
+/// operation's pairwise work bounded. The relations quantify over subsets of the alternatives
+/// (ADR-289), which at eight once took the checker on the match compiler's own file from 0.6 s
+/// to past five minutes; only the alternatives that share a value with the type asked about
+/// are divided now (`term_relations::tuple_covered_by`), and eight costs a project 1 to 3%
+/// over four. A result with more arms than this keeps its tag, because the overflow collapse
+/// in `from_terms` merges same-tag shapes first.
+pub(crate) const MAX_TY_TERMS: usize = 8;
 /// The widest int interval read as its enumeration against a literal set
 /// (`Ty::enumerated_int_range`): `(int 1 2) ⊆ 1 | 2` needs the two values listed. A
 /// literal set this checker meets is a `match`'s handful of arms, so a wider interval

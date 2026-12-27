@@ -5631,3 +5631,11 @@ carries the limits it met, so a file's notes do not depend on which file asked f
 settled when the function nests its own argument (`(wrap (- n 1) (list acc))`, a JSON value rebuilt with text keys), since it
 grew a level a round where the return fixpoints fold it into a recursive type. It folds now, and no such note is left in
 Brood or its sixteen projects. A call whose argument rises to `any` on the way has the function's general type.
+
+**2026-12-27 — a union keeps eight alternatives, not four.** Eight took the match compiler's own file from 0.6 s to past five
+minutes once, since containment divides the alternatives every possible way. The ones that share no value with the type asked
+about cover none of it, so they are left out first, and eight costs 1 to 3% over four. Notes over the sixteen projects: 74 to 9. In
+b3d the strict check finds four more places a value may be nil. A `match` clause that several earlier ones cover together is now
+looked for however many shapes there are.
+
+**2026-12-27 — a type that holds itself no longer accepts every value (KI-464).** Found by the note above that was left in b3d.

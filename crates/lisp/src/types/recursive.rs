@@ -16,9 +16,9 @@ impl Ty {
         }
     }
 
-    /// Is this the self-reference term?
+    /// Is this the self-reference term, and nothing beside it?
     pub fn is_rec_ref(&self) -> bool {
-        self.rec_ref
+        self.rec_ref && self.alts.is_none()
     }
 
     /// Is this a recursive type — a μ binder?

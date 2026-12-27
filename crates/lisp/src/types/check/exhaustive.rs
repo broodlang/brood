@@ -346,11 +346,9 @@ fn analyze_match(
 /// **Sound**, because both sides are exact or the clause is left alone: a pattern with no
 /// exact type (a pin, a map, a record, a rest tail, a repeated binder, a float) neither is
 /// judged nor counts as coverage, and a `:when` clause never counts (it takes its values
-/// only when the guard holds — the "surely accepted" half). The union is used only while it
-/// stays exact — at most [`MAX_EXACT_UNION`] terms, below the lattice's widening cap;
-/// past that a clause is judged against each earlier clause on its own. A bare literal is
-/// the structural duplicate lint's, and a clause after a catch-all is the match compiler's
-/// compile error, so neither is reported twice.
+/// only when the guard holds — the "surely accepted" half). A bare literal is the structural
+/// duplicate lint's, and a clause after a catch-all is the match compiler's compile error, so
+/// neither is reported twice.
 fn check_redundant_shapes(heap: &Heap, clauses: &[Value], out: &mut Vec<Finding>) {
     let mut earlier: Vec<Ty> = Vec::new();
     for &clause in clauses {
@@ -394,27 +392,17 @@ fn check_redundant_shapes(heap: &Heap, clauses: &[Value], out: &mut Vec<Finding>
     }
 }
 
-/// The most terms [`covered_by`] unions before it stops trusting the union to be exact. The
-/// lattice keeps four alternatives before its widening merge (`union_of_terms.rs`).
-const MAX_EXACT_UNION: usize = 4;
+/// The most alternatives an `(or …)` pattern may have and still be read as an exact type: the
+/// lattice keeps this many before its widening merge (`union_of_terms.rs`).
+const MAX_EXACT_UNION: usize = crate::types::MAX_TY_TERMS;
 
-/// Whether `ty` lies inside the union of `earlier` — read through the union only while it is
-/// exact (see [`check_redundant_shapes`]), else against each earlier type alone.
+/// Whether every value of `ty` is one of `earlier`'s. Asked of the alternatives as a list and
+/// never of their union, which past the lattice's cap would admit values no clause matches.
 fn covered_by(ty: &Ty, earlier: &[Ty]) -> bool {
-    let terms: usize = earlier.iter().map(|prior| prior.terms_vec().len()).sum();
-    if terms <= MAX_EXACT_UNION {
-        let union = earlier
-            .iter()
-            .cloned()
-            .reduce(Ty::union)
-            .unwrap_or(Ty::NEVER);
-        return ty.is_subtype(&union);
-    }
-    let covered = earlier.iter().any(|prior| ty.is_subtype(prior));
-    if !covered {
-        crate::types::limits::met(crate::types::limits::Limit::ClauseCoverage);
-    }
-    covered
+    let alternatives: Vec<Ty> = earlier.iter().flat_map(Ty::terms_vec).collect();
+    ty.terms_vec()
+        .iter()
+        .all(|term| crate::types::term_relations::term_covered(term, &alternatives))
 }
 
 /// The EXACT set of values a `match` pattern admits, or `None` when the lattice cannot say it
@@ -466,7 +454,7 @@ fn exact_pattern_ty(
             }
             let terms: usize = alts.iter().map(|alt| alt.terms_vec().len()).sum();
             if terms > MAX_EXACT_UNION {
-                crate::types::limits::met(crate::types::limits::Limit::ClauseCoverage);
+                crate::types::limits::met(crate::types::limits::Limit::PatternChoices);
                 return None;
             }
             alts.into_iter().reduce(Ty::union)

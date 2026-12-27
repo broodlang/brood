@@ -1160,7 +1160,7 @@ fn a_union_of_many_shapes_collapses_at_the_cap() {
         u = u.union(Ty::tuple_of(vec![Ty::int_lit(i)]));
     }
     assert!(
-        u.alt_terms().is_none_or(|t| t.len() <= 4),
+        u.alt_terms().is_none_or(|t| t.len() <= MAX_TY_TERMS),
         "terms must stay capped: {u}"
     );
     // Still a supertype of what went in — collapsing only ever widens.
@@ -2873,4 +2873,29 @@ fn a_recursive_relation_does_not_unroll_while_unrolling() {
         maps.is_subtype(&reply) && !maps.is_subtype(&Ty::of(Tag::Str)),
         "{maps}"
     );
+}
+
+#[test]
+fn a_reference_beside_a_closed_recursive_type_stays_its_own_binders() {
+    // `inner` is μY.(string | [Y Y]); `X` belongs to the OUTER binder. Their union took `inner`'s
+    // binder for the whole, which captured `X`: μY.(string | [Y Y] | Y), and every value there is
+    // was found to be one of that, the question resting on itself.
+    let pair = Ty::tuple_of(vec![Ty::rec_ref(), Ty::rec_ref()]);
+    let inner = Ty::mu(Ty::of(Tag::Str).union(pair));
+    assert!(inner.is_recursive());
+    for slot in [
+        inner.clone().union(Ty::rec_ref()),
+        Ty::rec_ref().union(inner.clone()),
+    ] {
+        let outer = Ty::mu(Ty::of(Tag::Int).union(Ty::tuple_of(vec![slot])));
+        for inside in [Ty::of(Tag::Int), Ty::of(Tag::Str), inner.clone()] {
+            let row = Ty::tuple_of(vec![inside]);
+            assert!(row.is_subtype(&outer), "{row} is one of {outer}");
+        }
+        let stranger = Ty::tuple_of(vec![Ty::of(Tag::Keyword)]);
+        assert!(
+            !stranger.is_subtype(&outer),
+            "{stranger} is none of {outer}"
+        );
+    }
 }
