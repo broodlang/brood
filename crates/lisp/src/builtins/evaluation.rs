@@ -256,14 +256,12 @@ pub(super) fn eval_builtin(args: &[Value], env: EnvId, heap: &mut Heap) -> LispR
 /// — re-executing those would spawn a duplicate long-running process (a
 /// tail-recursive loop) or block the watcher itself.
 ///
-/// **Atomicity:** the whole file is read before any form is evaluated, so a
-/// half-saved / syntactically broken file applies *zero* defs (read fails
-/// first). Forms are then expanded+evaluated one at a time, exactly like
-/// `load`, so a macro a form defines is visible to later forms in the same file
-/// (`lib.rs`). The residual non-atomic window is a *runtime* error while
-/// evaluating form N, after 1..N-1 already landed; full snapshot/rollback is
-/// deferred (docs/live-editing.md Stage 2). Returns `nil`. ADR-013 hot reload's
-/// mechanism flowing through to the tool layer.
+/// **All or nothing** (ADR-1018): the file is read before any form runs, and what its forms
+/// define and register is staged (ADR-344) until the last one has run. A form that throws
+/// leaves the image as it was before the save, and so does the read of a half-saved file.
+///
+/// **A name the file no longer defines is removed**, unless it is one the file never bound with
+/// a `def` of its own: a `defonce` is state and stays. Returns `nil`.
 pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
     let path = expect_string(heap, "system/reload-defs", arg(args, 0))?;
     let src = std::fs::read_to_string(&path).map_err(|e| {
@@ -288,6 +286,19 @@ pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
     let form_vals: Vec<Value> = forms.iter().map(|(f, _)| *f).collect();
     let mut scope = crate::eval::macros::NsLoadScope::enter(heap, &form_vals);
     let heap = scope.heap();
+    // The frame a `require` has (ADR-344): the reload publishes whole, or not at all. Under an
+    // open load its writes join that load's frame.
+    let own_frame = !heap.in_journalled_load();
+    if own_frame {
+        heap.enter_journalled_load(true);
+    }
+    // What the file defined until now. Its sites are recorded again as its forms are, so a
+    // name still without one at the end is a name the file no longer defines.
+    let sites_before = heap.def_sites_in_file(&path);
+    for (name, _) in &sites_before {
+        heap.forget_def_site(*name);
+    }
+    let mut skipped = Vec::new();
     let mut result = Ok(Value::nil());
     // Root the unevaluated forms across the per-form eval — a collection at any
     // depth (ADR-061) relocates the LOCAL forms this loop still holds; re-fetch
@@ -349,6 +360,7 @@ pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
             _ => false,
         };
         if !head_is_def {
+            skipped.push(i);
             continue;
         }
         // Same def-site recording / expand / eval shape as `load` for the
@@ -368,6 +380,42 @@ pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
             .map_err(|e| e.or_pos(pos).or_file(path.clone()));
         if result.is_err() {
             break;
+        }
+    }
+    if result.is_ok() {
+        let mut dropped: Vec<value::Symbol> = sites_before
+            .iter()
+            .map(|&(name, _)| name)
+            .filter(|&name| heap.def_site(name).is_none())
+            .collect();
+        // A skipped form may define a name too, `(register-handler …)`: it is expanded, not
+        // run, for the names in it, and one that does not expand keeps every name.
+        if !dropped.is_empty() {
+            let every_form_was_read = skipped.iter().all(|&i| {
+                let form = heap.root_at(base + i);
+                heap.note_definition(form, forms[i].1);
+                crate::eval::macros::compile(heap, form, root)
+                    .map(|expanded| heap.note_definition(expanded, forms[i].1))
+                    .is_ok()
+            });
+            dropped.retain(|&name| every_form_was_read && heap.def_site(name).is_none());
+        }
+        for name in dropped {
+            super::tooling::remove_global(heap, name);
+        }
+    } else {
+        for (name, _) in heap.def_sites_in_file(&path) {
+            heap.forget_def_site(name);
+        }
+        for (name, location) in sites_before {
+            heap.set_def_site(name, location);
+        }
+    }
+    if own_frame {
+        if result.is_ok() {
+            heap.publish_module_load();
+        } else {
+            heap.discard_module_load();
         }
     }
     heap.truncate_roots(base);

@@ -588,6 +588,19 @@ impl Heap {
             .collect()
     }
 
+    /// The globals recorded as defined in `path`, under any spelling of it, that a `def` may
+    /// rebind.
+    pub fn def_sites_in_file(&self, path: &str) -> Vec<(Symbol, SourceLoc)> {
+        let absolute = std::path::absolute(path).ok();
+        self.rebindable_def_sites()
+            .into_iter()
+            .filter(|(_, location)| {
+                location.file == path
+                    || (absolute.is_some() && std::path::absolute(&location.file).ok() == absolute)
+            })
+            .collect()
+    }
+
     /// Forget `name`'s def site — what a global put back to a value of no recorded site reads.
     pub fn forget_def_site(&self, name: Symbol) {
         self.runtime.def_sites_write().remove(&name);

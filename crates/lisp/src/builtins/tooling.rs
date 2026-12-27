@@ -1064,11 +1064,17 @@ pub(super) fn undef(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
                 .to_string(),
         ));
     }
+    Ok(Value::boolean(remove_global(heap, name)))
+}
+
+/// Remove the global `name` and, with it, the alias a contracted function's own module calls it
+/// by. Was it bound?
+pub(super) fn remove_global(heap: &mut Heap, name: value::Symbol) -> bool {
     let removed = heap.env_undefine(name);
     if let Some(alias) = crate::builtins::contracts::uncontracted_alias(name) {
         heap.env_undefine(alias);
     }
-    Ok(Value::boolean(removed))
+    removed
 }
 
 pub(super) fn gensym(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {

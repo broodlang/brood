@@ -167,6 +167,10 @@ green. → **ADR-042 (shipped 2026-05-29).**
 
 ## Stage 2 — `system/reload-defs` hardening: atomic, honest detection
 
+> **Atomicity is done (ADR-1018).** What the file defines is staged and published whole after its last form, so a
+> form that throws leaves everything as it was; a name the file no longer defines is removed. The text below is the
+> original plan.
+
 **Problem.** Two sub-issues with `system/reload-defs` (`crates/lisp/src/builtins/evaluation.rs`):
 - **Atomicity.** It evals forms one at a time and `break`s on the first error,
   which *can* leave a file half-reloaded. (Note: a **syntax error is already
@@ -393,8 +397,6 @@ appears (it shouldn't — the editor is a downstream Brood program).
 - **Macro dependency graph** (Stage 7) — warn instead.
 - **Kernel-level upgrade/`code-change`** (Stage 6) — userland pattern instead,
   consistent with let-it-crash supervision (ADR-039).
-- **Snapshot/rollback in `system/reload-defs`** (Stage 2) — read+expand-first covers the
-  common breakage; full transactional rebind deferred.
 - **Schema/record-redefinition migration** — the classic hard reload case
   (CL `update-instance-for-redefined-class`). Records are nominal now (ADR-542), but a
   record value carries its own fields and is immutable, so redefining a `defrecord` leaves

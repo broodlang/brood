@@ -321,6 +321,64 @@ fn reload_defs_applies_definitions_and_skips_calls() {
     std::fs::remove_file(&path).ok();
 }
 
+/// A reload is all or nothing (ADR-1018), in a module and in a loose file.
+#[test]
+fn a_reload_that_throws_leaves_the_image_as_it_was() {
+    for (header, prefix) in [("", ""), ("(defmodule relo)\n", "relo/")] {
+        let mut interp = fresh_interp();
+        let path = std::env::temp_dir().join(format!(
+            "brood-reload-undo-{}-{}.blsp",
+            std::process::id(),
+            prefix.len()
+        ));
+        let quoted = path.to_string_lossy().replace('\\', "\\\\");
+        let first = format!("{header}(defn one () 1)\n(defn two () (+ (one) 1))\n");
+        std::fs::write(&path, first).unwrap();
+        interp
+            .eval_str(&format!("(system/reload-defs \"{quoted}\")"))
+            .unwrap();
+        let mut answer = |source: &str| {
+            let value = interp.eval_str(source).unwrap();
+            interp.print(value)
+        };
+        let calls = format!("[({prefix}one) ({prefix}two)]");
+        let site = format!("(reflect/source-location '{prefix}one)");
+        assert_eq!(answer(&calls), "[1 2]");
+        let first_site = answer(&site);
+
+        // `one` moves down a line and changes, `three` is new, and then a form throws.
+        let broken = format!(
+            "{header}\n(defn one () 10)\n(defn three () 3)\n(def boom (error \"no\"))\n(defn two () 20)\n"
+        );
+        std::fs::write(&path, broken).unwrap();
+        assert_eq!(
+            answer(&format!(
+                "(try (do (system/reload-defs \"{quoted}\") :loaded) (catch _ :failed))"
+            )),
+            ":failed"
+        );
+        assert_eq!(answer(&calls), "[1 2]");
+        assert_eq!(answer(&format!("(bound? '{prefix}three)")), "false");
+        assert_eq!(answer(&site), first_site);
+
+        // `two` is gone from the file; the state, and what a skipped form defines, stay.
+        let edited = format!(
+            "{header}(defonce kept :state)\n(defmacro register (name) `(def ~name :registered))\n(defn one () 100)\n(register handler)\n"
+        );
+        std::fs::write(&path, &edited).unwrap();
+        answer(&format!("(reflect/load \"{quoted}\")"));
+        assert_eq!(answer(&format!("{prefix}handler")), ":registered");
+        std::fs::write(&path, edited.replace("(defn one () 100)", "")).unwrap();
+        answer(&format!("(system/reload-defs \"{quoted}\")"));
+        assert_eq!(answer(&format!("(bound? '{prefix}one)")), "false");
+        assert_eq!(
+            answer(&format!("[{prefix}kept {prefix}handler]")),
+            "[:state :registered]"
+        );
+        std::fs::remove_file(&path).ok();
+    }
+}
+
 /// Redefining a global to *unchanged* code (a save-without-change, or `nest
 /// format` rewriting the file) is deduped — it doesn't append a duplicate to the
 /// append-only RUNTIME region. A real change still appends. (Stage 5.)

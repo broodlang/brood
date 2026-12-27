@@ -5551,30 +5551,38 @@ for the limit are "No space left on device", so the message says what was reache
 Its first version failed `net_reactor_death` once in CI: a `listen` learns of the reactor's death from its
 unanswered question, before the flag that says so was set, and a `connect` in that gap looked as if it
 worked. Whoever sees the death first now sets the flag.
+
 **2026-12-27 — a pattern group Brood does not have is an error (ADR-1011).** `(?m)` and `(?=...)` read as a
 group holding a question mark, matched nothing and said nothing; the HTTP benchmark fixture had one.
 `regex/problem` gives the same message as a value, for a pattern still being typed.
+
 **2026-12-27 — a watched directory may go and come back (KI-454).** `file/watch` asked the OS once per directory
 and trusted its own count from then on, so a directory deleted and recreated was silent for every handle, old or
 new. Reading for ignored failures found this one too: the count was a record of what had been asked for, not of
 what was there.
+
 **2026-12-27 — two ways a node's death went unheard (KI-455, KI-456).** A link with no reader thread was never
 taken down, and a death whose reason held a table was never sent. In both, the result of the one step that mattered
 was ignored, and the watcher was alive and waiting, so nothing stepped in.
+
 **2026-12-27 — a branch on a failure is an error (ADR-1012).** `(or (string/->number "x") 0)` handed back the failure as if it were the number. `if`, and everything built on it,
 now raises a `:type` error that says what failed and to ask `failure?`. The tree-walker, the VM and native code
 each decide a branch in one place; native code leaves the failure to the VM. **Breaking** for code that branched on
 a failure: a trial build found none in the suites of bedit and b3d.
+
 **2026-12-27 — four calls that answered wrongly in silence are errors (ADR-1013).** `(assoc m :k)`,
 `index-of` and `includes?` on a map, and a `let` that names a dynamic variable. **Breaking** for code
 that relied on them. `(cons 1 [2 3])` is now the list `(1 2 3)`; it was `(1 . [2 3])`. Refusing it was tried first and
 broke working code in three projects. `(str nil)` is `"nil"`, on purpose and now tested.
+
 **2026-12-27 — the checker reports a `=` that can never be true (ADR-1014, KI-457).** Two types that share no value:
 `(= [1 2] (map xs f))`, `(= n "1")`. Its first run showed that such verdicts could rest on what one file's callers pass,
 through a computed value; fixed for this lint and the older one for type predicates.
+
 **2026-12-27 — a search that finds nothing answers nil (ADR-1015).** `index-of`, `string/last-index-of`,
 `bytes/index-of` and `seq/index-where` answered -1, which is true. **Breaking**: `(< i 0)` is `(nil? i)`, `(>= i 0)` is
 `i`, `(= i -1)` is `(nil? i)`, which `nest check` points at.
+
 **2026-12-27 — a map is written out in key order (ADR-1016).** `pr-str`, `str`, the REPL and `json/encode`, for maps, sets
 and records alike. `keys`, `vals` and every other walk keep the unspecified order they had. The hash of a string key is now
 the kernel's own code, the same function as before.
@@ -5582,3 +5590,6 @@ the kernel's own code, the same function as before.
 **2026-12-27 — a named `let` (ADR-1017).** `(let go (index 0 acc nil) … (go (inc index) …))` is a local loop, rewritten to
 `letrec` in the expander. The formatter, the language server's scopes and the guard lint read the form as written and
 learned it; everything else sees the rewrite.
+
+**2026-12-27 — a reload is all or nothing (ADR-1018).** `system/reload-defs` stages what the file defines and publishes it
+after the last form; a throw leaves the image, source positions included, as it was. A name deleted from the file is removed.
