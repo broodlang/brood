@@ -5558,3 +5558,6 @@ group holding a question mark, matched nothing and said nothing; the HTTP benchm
 and trusted its own count from then on, so a directory deleted and recreated was silent for every handle, old or
 new. Reading for ignored failures found this one too: the count was a record of what had been asked for, not of
 what was there.
+**2026-12-27 — two ways a node's death went unheard (KI-455, KI-456).** A link with no reader thread was never
+taken down, and a death whose reason held a table was never sent. In both, the result of the one step that mattered
+was ignored, and the watcher was alive and waiting, so nothing stepped in.

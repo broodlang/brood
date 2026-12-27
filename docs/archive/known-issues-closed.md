@@ -5,6 +5,32 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-456 — A death on another node went unheard when its reason could not be sent ✅ fixed 2026-12-27
+
+**Symptom.** Found by reading. A process monitored or linked from another node died with a reason holding a socket,
+a table or a subprocess (a server's crash carries what it was called with), and the watcher heard nothing. A
+supervisor there waited for a child that was gone. `exit` sent to a remote process with such a reason did not reach it.
+
+**Cause.** Those values mean nothing on another node, so encoding the frame fails, and `send_frame` printed a line
+and dropped the frame. That is right for a message, whose loss is the sender's to see, and wrong for a death.
+
+**Fix.** A `Down` or `Exit` frame that cannot be encoded goes out with the reason `[:unsendable-reason why]`.
+
+**Guard.** `dist::tests::a_death_whose_reason_cannot_cross_is_still_heard` reads the frames off the socket.
+
+## KI-455 — A node link whose reader thread the system refused stayed connected for ever, dead ✅ fixed 2026-12-27
+
+**Symptom.** Found by reading. On a machine out of threads, a new link could register and then never be read. The
+node looked connected, nobody was told otherwise, and each new link from the same life of that node lost the
+tie-break to the dead one, being newer.
+
+**Cause.** Only the reader thread takes a link out of `NODES`, and whether that thread started was ignored. The
+heartbeat closes a silent link's socket, which only wakes the reader.
+
+**Fix.** With no reader the link is shut down and dropped where it was made, which tells its monitors.
+
+**Guard.** `dist::tests::a_link_with_no_reader_thread_is_dropped_and_the_peer_can_link_again`.
+
 ## KI-454 — A watched directory that was deleted and recreated was never heard from again ✅ fixed 2026-12-27
 
 **Symptom.** Found by reading, then reproduced. `file/watch` on a directory, or on a file in it, went silent for

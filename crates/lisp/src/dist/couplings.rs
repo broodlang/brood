@@ -14,10 +14,11 @@ use super::*;
 ///
 /// Error-handling choice: a failed *encode* is logged via `eprintln!` (adapted
 /// from the old `monitor_remote`, the better of the two prior tails — the others
-/// silently swallowed it) rather than dropped, because a control frame failing to
-/// encode is a real bug, not an expected condition — its only variable-width field
-/// is `Exit`'s `reason`, and an oversized reason that can't be shipped is worth a
-/// diagnostic. A failed encode counts as not-sent.
+/// silently swallowed it) rather than dropped. A failed encode counts as not-sent.
+///
+/// A death's `reason` is any value, and some cannot cross: a socket, a table or a
+/// subprocess in it, or more bytes than a frame holds. The death must be heard all the
+/// same, so the reason is replaced by one that says so, [`unsendable_reason`] (KI-456).
 ///
 /// A frame to a GUEST link names the guest's pids the way the guest spells itself
 /// (ADR-425): the link's [`guest::GuestLink::translate_outbound`] rewrites it first.
@@ -33,7 +34,14 @@ pub(super) fn send_frame(target_node: Symbol, mut frame: Frame) -> bool {
     if let Some(guest) = &guest {
         guest.translate_outbound(&mut frame);
     }
-    let bytes: Arc<Vec<u8>> = match encode_payload(&frame) {
+    let encoded = encode_payload(&frame).or_else(|error| match &mut frame {
+        Frame::Down { reason, .. } | Frame::Exit { reason, .. } => {
+            *reason = unsendable_reason(&error);
+            encode_payload(&frame)
+        }
+        _ => Err(error),
+    });
+    let bytes: Arc<Vec<u8>> = match encoded {
         Ok(b) => Arc::new(b),
         Err(e) => {
             eprintln!(
@@ -45,6 +53,15 @@ pub(super) fn send_frame(target_node: Symbol, mut frame: Frame) -> bool {
         }
     };
     enqueue_to(&tx, &sock, bytes)
+}
+
+/// The reason a watcher on another node hears for a death whose own reason could not be
+/// sent there: `[:unsendable-reason why]`.
+fn unsendable_reason(error: &io::Error) -> Message {
+    Message::Vector(vec![
+        Message::Keyword(value::intern("unsendable-reason")),
+        Message::Str(error.to_string()),
+    ])
 }
 
 /// `(monitor (Pid remote_node remote_pid))` from the cross-node path: ship a

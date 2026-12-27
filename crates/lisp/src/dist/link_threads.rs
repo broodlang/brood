@@ -98,9 +98,10 @@ pub(super) fn spawn_link_reader(
     last_seen: Arc<AtomicU64>,
     guest: Option<Arc<guest::GuestLink>>,
 ) {
+    let refused_sock = Arc::clone(&sock);
     // One shared Pong buffer per reader; sending is an `Arc::clone`, not a copy.
     let pong: Arc<Vec<u8>> = Arc::new(encode_payload(&Frame::Pong).expect("encode Pong"));
-    spawn_bg("dist-reader", move || {
+    let reading = spawn_bg("dist-reader", move || {
         // Buffered: a frame is a 4-byte length read then a body read, so unbuffered it was
         // two syscalls a frame at least. The buffer only gathers bytes the socket already
         // has (a read returns what is there, it does not wait to fill), so a frame is
@@ -130,6 +131,13 @@ pub(super) fn spawn_link_reader(
         }));
         drop_link(peer, id);
     });
+    // The reader is what takes a link out of `NODES`. With none, the link would stay there
+    // dead: listed as connected, its monitors never told, and, as the older link of the same
+    // life, refusing every new one from that peer (KI-455).
+    if !reading {
+        let _ = refused_sock.shutdown(Shutdown::Both);
+        drop_link(peer, id);
+    }
 }
 
 /// Act on one steady-state frame from `peer`. `peer` is the *authenticated* node name

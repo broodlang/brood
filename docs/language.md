@@ -2890,7 +2890,8 @@ non-trapping `b` dies with that same reason (and so does `c` linked to `b`), so
 monitors anywhere in the fallen tree report the root cause — not a blanket
 `:kill`. Links are what `supervisor`'s trapping supervisor loop is built
 on; remote (cross-node) links deliver the same shapes, plus `:noconnection` on
-a net-split.
+a net-split. A reason that cannot leave its node (it holds a socket, a table or a
+subprocess, or is over 64 MB) arrives as `[:unsendable-reason why]`, for a monitor as for a link.
 
 The program a `brood file.blsp` / `nest run` runs is itself a process, and an exit
 signal kills it like any other — sleeping, receiving or computing. An abnormal

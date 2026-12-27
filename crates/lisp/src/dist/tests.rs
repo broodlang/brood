@@ -8,6 +8,13 @@ use super::*;
 thread_local! {
     static SETUP_GAP_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static REFUSED_THREAD: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether this test has the OS refusing the background thread `name` (`EAGAIN`).
+pub(super) fn thread_refused(name: &str) -> bool {
+    REFUSED_THREAD.get() == Some(name)
 }
 
 /// Run, once, whatever a test armed for the gap between `monitor_remote` /
@@ -667,6 +674,88 @@ fn a_restarted_peer_replaces_its_previous_life_and_fires_its_node_down() {
         "the old life's node monitor gets [:nodedown] and its pid monitor :noconnection"
     );
     demonitor_node(peer, me);
+}
+
+/// KI-455: a link whose reader thread the OS refuses is taken down at once. It used to stay
+/// registered with nothing to remove it, so the node looked connected for good, nobody
+/// heard it was down, and each new link from it lost to the dead one.
+#[test]
+fn a_link_with_no_reader_thread_is_dropped_and_the_peer_can_link_again() {
+    let me = process::self_pid();
+    let peer = value::intern("unread-peer@test");
+    monitor_node(peer, me);
+    process::record_pending_remote(peer, 41, me, process::next_ref());
+    assert_eq!(
+        process::mailbox_len(me),
+        Some(1),
+        "watching a node that is not up says so at once"
+    );
+    REFUSED_THREAD.set(Some("dist-reader"));
+    let (stream, _far_end) = stream_pair();
+    establish(authenticated_as(peer, 1), stream, Role::Responder);
+    REFUSED_THREAD.set(None);
+    assert_eq!(
+        registered_link(peer),
+        None,
+        "a link nobody reads is no link"
+    );
+    assert_eq!(
+        process::mailbox_len(me),
+        Some(3),
+        "the node monitor gets [:nodedown] and the pid monitor :noconnection"
+    );
+    let (again, _again_far_end) = stream_pair();
+    establish(authenticated_as(peer, 1), again, Role::Responder);
+    assert!(registered_link(peer).is_some(), "the peer can link again");
+    demonitor_node(peer, me);
+    assert!(disconnect(peer));
+}
+
+/// KI-456: a death is heard on another node whatever its reason holds. A reason with a table
+/// in it cannot cross, and the whole notice used to be dropped, so the watcher waited for ever.
+#[test]
+fn a_death_whose_reason_cannot_cross_is_still_heard() {
+    let peer = value::intern("reason-peer@test");
+    let (stream, far_end) = stream_pair();
+    establish(authenticated_as(peer, 1), stream, Role::Responder);
+    let unsendable = || {
+        Message::Vector(vec![
+            Message::Keyword(value::intern("crashed")),
+            Message::Table(7),
+        ])
+    };
+    send_down(peer, 1, 2, 3, unsendable());
+    send_link_exit(peer, 4, 5, unsendable());
+    exit_remote(peer, 6, unsendable());
+    send_down(peer, 1, 9, 3, Message::Keyword(value::intern("normal")));
+    far_end
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut open = session::OpenKey::new([1; session::KEY_LEN]);
+    let mut reader = std::io::BufReader::new(&far_end);
+    let mut reasons = Vec::new();
+    while reasons.len() < 4 {
+        if let Frame::Down { reason, .. } | Frame::Exit { reason, .. } =
+            open.open(&mut reader).expect("a frame")
+        {
+            reasons.push(reason);
+        }
+    }
+    let unsendable_keyword = value::intern("unsendable-reason");
+    for reason in &reasons[..3] {
+        assert!(
+            matches!(reason, Message::Vector(parts)
+                if matches!(&parts[..], [Message::Keyword(what), Message::Str(why)]
+                    if *what == unsendable_keyword && why.contains("table"))),
+            "a reason that cannot cross says so"
+        );
+    }
+    let normal = value::intern("normal");
+    assert!(
+        matches!(&reasons[3], Message::Keyword(reason) if *reason == normal),
+        "a reason that can cross is itself"
+    );
+    assert!(disconnect(peer));
 }
 
 /// The other half of the same decision: a second link to the SAME life of a live

@@ -381,6 +381,10 @@ fn spawn_bg<F>(name: &str, f: F) -> bool
 where
     F: FnOnce() + Send + 'static,
 {
+    #[cfg(test)]
+    if tests::thread_refused(name) {
+        return false;
+    }
     match std::thread::Builder::new().name(name.to_string()).spawn(f) {
         Ok(_) => true,
         Err(e) => {
