@@ -832,6 +832,7 @@ fn macroexpand_all_depth_step_inner(
                     {
                         return Err(crate::eval::scheme_binding_error(heap, "let", &binds));
                     }
+                    refuse_dynamic_targets(heap, &items)?;
                     if let Some(lowered) = lower_let(heap, &items) {
                         return macroexpand_all_depth(heap, lowered, env, depth + 1);
                     }

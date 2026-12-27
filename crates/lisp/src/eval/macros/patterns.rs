@@ -34,6 +34,32 @@ fn refutable_bind(
     heap.list(vec![match_engine(), value::kw(ctx), valexpr, clause])
 }
 
+/// Refuse a `let` that names a dynamic variable (`defdyn`). `let` is lexical, so the callee
+/// went on reading the default, in silence: `binding` is what reaches it.
+pub(super) fn refuse_dynamic_targets(heap: &Heap, items: &[Value]) -> Result<(), LispError> {
+    let Some(binds) = items
+        .get(1)
+        .and_then(|&bindings| heap.list_or_vector_items(bindings))
+    else {
+        return Ok(());
+    };
+    for target in binds.iter().step_by(2) {
+        if let Value::Sym(name) = *target
+            && heap.is_dynamic(resolve_reference(heap, name))
+        {
+            let spelling = value::symbol_name(name);
+            return Err(LispError::runtime(format!(
+                "let: {spelling} is a dynamic variable, and `let` does not rebind one for the \
+                 functions called inside it"
+            ))
+            .with_hint(format!(
+                "write `(binding ({spelling} …) …)`, or give the local another name"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Lower a `let` whose bindings include a non-symbol (pattern) target into
 /// nested symbol-`let` / refutable `%match` binds (sequential, so each sees the
 /// previous). Returns `None` for an all-symbol or malformed `let` (left as-is).

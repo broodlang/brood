@@ -463,13 +463,13 @@ pub unsafe extern "C" fn brood_rt_cons(
     d1: i64,
     d2: i64,
 ) {
-    // SAFETY: contracts heap, out and words; `alloc_pair` never collects (contract: no
+    // SAFETY: contracts heap, out and words; `cons_onto` never collects (contract: no
     // collection), so the rebuilt operands cannot go stale before they are stored.
     unsafe {
         let h = &mut *heap;
         let car = words_to_val(c0, c1, c2);
         let cdr = words_to_val(d0, d1, d2);
-        *out = h.alloc_pair(car, cdr);
+        *out = crate::builtins::cons_onto(h, car, cdr);
     }
 }
 

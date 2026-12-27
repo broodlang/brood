@@ -26,7 +26,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(2),
         Sig::new(vec![any, any], pair),
         &["x", "xs"],
-        "A new pair with head x and tail xs.\n\n    (cons 1 (list 2))   ;=> (1 2)",
+        "A list with x in front of xs. A vector, set or map as xs is copied into a list first, so to build a long sequence keep consing onto the list you get back.\n\n    (cons 1 (list 2))   ;=> (1 2)\n    (cons 1 [2 3])      ;=> (1 2 3)\n    (cons 1 nil)        ;=> (1)",
         cons,
     );
     primitives.def(
@@ -560,8 +560,45 @@ pub(super) fn register(primitives: &mut super::Primitives) {
 // ---------- pair / sequence ----------
 
 pub(super) fn cons(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
-    let (a, b) = two(args, "cons")?;
-    Ok(heap.alloc_pair(a, b))
+    let (head, tail) = two(args, "cons")?;
+    Ok(cons_onto(heap, head, tail))
+}
+
+/// `(cons head tail)`, for every engine: the VM's inline op and native code come here too.
+/// The answer is a list whenever `tail` is a collection: a vector, set or map as the tail is
+/// copied into one (ADR-1013). It was stored as it stood, so `(cons 1 [2 3])` was
+/// `(1 . [2 3])`, which walks as a list and neither prints nor compares as one.
+///
+/// Any other tail is kept: an atom (a dotted pair), a string or bytes (the improper tail an
+/// iolist may have, ADR-141), and a record, whose sequence is its own Brood method.
+/// Never collects.
+#[inline(always)]
+pub(crate) fn cons_onto(heap: &mut Heap, head: Value, tail: Value) -> Value {
+    let tail = if matches!(tail, Value::Vector(_) | Value::Set(_) | Value::Map(_)) {
+        listed(heap, tail)
+    } else {
+        tail
+    };
+    heap.alloc_pair(head, tail)
+}
+
+#[inline(never)]
+fn listed(heap: &mut Heap, items: Value) -> Value {
+    match items {
+        Value::Vector(id) => {
+            let items = heap.vector(id).to_vec();
+            heap.list(items)
+        }
+        Value::Set(id) => {
+            let items = heap.set_elems(id);
+            heap.list(items)
+        }
+        Value::Map(id) => {
+            let entries = heap.map_entries(id);
+            entry_pair_list(heap, &entries)
+        }
+        other => other,
+    }
 }
 
 /// Realise any lazy seq-view among `args`, returning the arguments with views
@@ -1618,17 +1655,28 @@ pub(super) fn vector_assoc(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
     }
 }
 
+/// `(assoc m :k)` stored nil under `:k`; a key with no value is a slip, as in `hash-map`.
+fn require_whole_pairs(items: &[Value]) -> Result<(), LispError> {
+    if items.len().is_multiple_of(2) {
+        return Ok(());
+    }
+    Err(LispError::arity(
+        "assoc: the last key has no value — write (assoc coll key value …)",
+    ))
+}
+
 /// `(%vector-assoc-pairs v kvs)` — `v` with each `index value` pair of `kvs` put in, in order,
 /// copied once. `(assoc v i a j b …)` was a `%vector-assoc` a pair, each a copy of the whole
 /// vector: a game patched 20 joints' 16 numbers into a palette of 2,816 with 320 copies of
-/// it a frame, a tenth of the frame. Errors as `%vector-assoc` does, at the first bad index;
-/// a last index with no value takes nil, as the loop it replaces gave it.
+/// it a frame, a tenth of the frame. Errors as `%vector-assoc` does, at the first bad index,
+/// and on a last index with no value.
 pub(super) fn vector_assoc_pairs(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let v = arg(args, 0);
     let Value::Vector(id) = v else {
         return Err(LispError::wrong_type(heap, "assoc", "vector", v));
     };
     let pairs = heap.seq_items(arg(args, 1))?;
+    require_whole_pairs(&pairs)?;
     let mut items = heap.vector(id).to_vec();
     for pair in pairs.chunks(2) {
         let index = expect_int(heap, "assoc", pair[0])?;
@@ -1801,6 +1849,7 @@ pub(super) fn map_into(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
 pub(super) fn map_assoc_pairs(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let (into, record) = expect_fields(heap, "%map-assoc-pairs", arg(args, 0))?;
     let items = heap.seq_items(arg(args, 1))?;
+    require_whole_pairs(&items)?;
     let pairs = items
         .chunks(2)
         .map(|pair| (pair[0], pair.get(1).copied().unwrap_or(Value::nil())))

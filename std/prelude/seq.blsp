@@ -98,6 +98,11 @@ refuses it (walk `(string/->list s)`)."
     (empty? coll) -1
     (and (>= i from) (= (first coll) x)) i
     else (%index-of-seq-from (rest coll) x (inc i) from)))
+(defn- %refuse-map (who m hint)
+  (%raise {:kind :type
+           :code "E0030"
+           :message (str who ": expected a string, list, vector or set, got map (" (pr-str m) ")")
+           :hint hint}))
 (defn index-of (coll: (or nil string seqable) x:any &optional from: (or nil int) -> int)
   "The 0-based index of `x` in `coll` at or after `from` (default 0), or -1 if absent.
 For a string, `x` is a substring (multi-char ok; the empty string matches at `from`);
@@ -123,6 +128,8 @@ and the reader is not."
       ;; the suffix on every call and make the incremental search quadratic. The empty needle
       ;; still matches at `from`, and a `from` past the end still finds nothing.
       (string? coll) (%str-index-of coll x (%max 0 start))
+      (map? coll)
+        (%refuse-map "index-of" coll "a map has no positions; `(contains? m k)` asks about keys")
       else (%index-of-seq-from coll x 0 start))))
 
 ;; `includes?` follows it for the same reason — the membership question over any
@@ -134,20 +141,23 @@ and the reader is not."
 ;; keyword raises inside `%index-of-seq-from`; declaring `any` here would infer every
 ;; caller's parameter handed to `index-of` as `any`.
 (defn includes? (coll x)
-  "True if `coll` contains `x`. Works on lists, vectors, strings (string/substring), sets, and maps (membership among values — use `contains?` for keys).
+  "True if `coll` contains `x`. Works on lists, vectors, strings (string/substring) and sets.
 
     (includes? [1 2 3] 2)         ;=> true
     (includes? \"hello\" \"ell\")     ;=> true
     (includes? #{1 2 3} 2)        ;=> true    ; O(log n), the trie — same as contains?
-    (includes? {:a 1} 1)          ;=> true    ; VALUES, not keys
-    (includes? {:a 1} :a)         ;=> false   ; use contains? for that"
+
+A map is refused: the question may be about its keys (`contains?`) or its values
+(`(includes? (vals m) x)`), and either answer to the other one is silently wrong."
   (cond
     ;; A set answers from its trie, never by scanning itself: falling through to
     ;; `index-of` gives the right answer the slow way, which no test catches. `includes?`
     ;; is the membership question people reach for first; it has to be the fast one
     ;; wherever a fast one exists.
     (set? coll) (%set-has? coll x)
-    (map? coll) (includes? (vals coll) x)
+    (map? coll)
+      (%refuse-map "includes?"
+        coll "`(contains? m k)` asks about keys, `(includes? (vals m) x)` about values")
     else (>= (index-of coll x) 0)))
 
 ;; (%zip a b) -> a list of [x y] vectors, stopping at the shorter input.

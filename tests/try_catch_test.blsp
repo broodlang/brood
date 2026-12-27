@@ -526,7 +526,8 @@
     (doseq (c (fc-bad-inputs))
       (let (r ((second c))
             refused (fn (branch)
-                      (try (do (branch) :decided)
+                      (try
+                        (do (branch) :decided)
                         (catch e (if (includes? (error-message e) (error-message r)) (:kind e) e)))))
         (assert= (refused (fn () (if r true false))) :type)
         (assert= (refused (fn () (or r :default))) :type)

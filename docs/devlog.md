@@ -5565,3 +5565,7 @@ was ignored, and the watcher was alive and waiting, so nothing stepped in.
 now raises a `:type` error that says what failed and to ask `failure?`. The tree-walker, the VM and native code
 each decide a branch in one place; native code leaves the failure to the VM. **Breaking** for code that branched on
 a failure: a trial build found none in the suites of bedit and b3d.
+**2026-12-27 — four calls that answered wrongly in silence are errors (ADR-1013).** `(assoc m :k)`,
+`index-of` and `includes?` on a map, and a `let` that names a dynamic variable. **Breaking** for code
+that relied on them. `(cons 1 [2 3])` is now the list `(1 2 3)`; it was `(1 . [2 3])`. Refusing it was tried first and
+broke working code in three projects. `(str nil)` is `"nil"`, on purpose and now tested.

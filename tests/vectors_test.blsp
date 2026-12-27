@@ -178,8 +178,6 @@
     (assert= (assoc [10 20 30] 0 1 2 3) (assoc (assoc [10 20 30] 0 1) 2 3))
     ;; (the same index twice: the later pair stands)
     (assert= (assoc [1 2 3] 1 :a 1 :b) [1 :b 3])
-    ;; (a last index with no value takes nil)
-    (assert= (assoc [1 2] 0 :x 1) [:x nil])
     (assert= (apply assoc [1 2 3 4] (list 0 :a 3 :d)) [:a 2 3 :d]))
 
   (test "it leaves the vector it was given as it was"

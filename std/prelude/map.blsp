@@ -133,6 +133,8 @@ For a map, keys are added or replaced; for a vector, integer indices in
     (assoc {:a 1} :a 9)        ;=> {:a 9}
     (assoc [10 20 30] 1 99)    ;=> [10 99 30]
 
+A last key with no value is an error, not nil.
+
 A multi-key result prints in the map's internal order, not the order given."
   ;; The single-pair `(assoc coll k v)` arm is the hot case (it's what `update`,
   ;; tallies, and most call sites use): exact arity → VM-eligible, and it skips the

@@ -263,7 +263,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::any(),
         Sig::variadic(any, string),
         &["&", "xs"],
-        "Concatenate the display forms of the arguments into one string.\n\n    (str \"a\" 1 :b)   ;=> \"a1:b\"",
+        "Concatenate the display forms of the arguments into one string. nil is written out, as nil: to leave an absent value out, say (or x \"\").\n\n    (str \"a\" 1 :b)     ;=> \"a1:b\"\n    (str \"a\" nil)      ;=> \"anil\"",
         str_concat,
     );
     primitives.def(

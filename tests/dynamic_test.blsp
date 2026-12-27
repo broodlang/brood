@@ -132,10 +132,22 @@
   (test "binding (not let) is what a callee reads — let stays lexical"
     ;; `binding` reaches the callee's dynamic read…
     (assert= (binding (*dt* 9) (dt-read)) 9)
-    ;; …a lexical `let` of the same name does not (Clojure-style, not CL).
-    (assert= (let (*dt* 5) (dt-read)) 0)
-    (assert= (let (*dt* 5) *dt*) 5)))
-; the lexical binding is what's seen here
+    ;; …and a `let` of the same name, which would not, does not compile.
+    ;; (written as a module of its own, so that this file still compiles)
+    (let (refusals (fn (bindings)
+                     (let (source (str "(defmodule probe)\n(defdyn *depth* 0)\n"
+                                    "(defn deeper (point) (let (" bindings ") *depth*))"))
+                       (count (seq/filter (map (reflect/check-string-structured source)
+                                            (fn (problem) (:message problem)))
+                                (fn (message) (includes? message "`let` does not rebind one")))))))
+      (assert= (refusals "*depth* 5") 1)
+      (assert= (refusals "other 1 *depth* 5") 1)
+      (assert= (refusals "[left right] point *depth* 5") 1)
+      (assert= (refusals "*other* 5") 0))
+    (assert= (try
+               (reflect/eval '(let (dynamic-test/*dt* 5) 1))
+               (catch e (includes? (:hint e) "(binding (dynamic-test/*dt*")))
+      true)))
 
 ;; ---- across processes (parallelism, isolation, crash resilience) ------------
 ;; :isolated so these run against a private globals copy and don't contend with

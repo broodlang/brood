@@ -128,6 +128,13 @@
     (assert= (map/reduce-kv {} 99 (fn (acc _k _v) (+ acc 1))) 99)))
 
 (describe "immutable updates"
+  (test "assoc refuses a last key with no value, on a map and on a vector"
+    (doseq (attempt [(fn () (assoc {:a 1} :k))
+                      (fn () (assoc {:a 1} :k 1 :j))
+                      (fn () (assoc [1 2] 0))
+                      (fn () (assoc [1 2] 0 9 1))])
+      (assert= (try (attempt) (catch e (:kind e))) :arity))
+    (assert= (assoc {:a 1}) {:a 1}))
   (test "assoc returns a fresh map, leaving the original untouched"
     (let (m {:a 1}) (assert= (assoc m :b 2) {:a 1 :b 2}) (assert= m {:a 1})))
   ; the binding is unchanged
@@ -156,7 +163,7 @@
         (assert= y {:a 1 :c 3}))))
   ;; a multi-key assoc and a map poured into a map build their result in one pass
   ;; (`%map-assoc-pairs`, `%map-into`): a big map's nodes are copied, never written
-  (test "a multi-key assoc on a big map leaves it as it was, and a last key alone is nil"
+  (test "a multi-key assoc on a big map leaves it as it was"
     (let (big (mt-build 300)
           more (assoc big 1 :one 299 :last 1000 :new 7 :seven))
       (assert= (get big 1) 1)
@@ -165,7 +172,6 @@
       (assert= (get more 299) :last)
       (assert= (get more 1000) :new)
       (assert= (count more) 301)
-      (assert= (assoc {:a 1} :b 2 :c) {:a 1 :b 2 :c nil})
       (assert= (assoc (kw-pt 1 2) :x 5 :y 6) (kw-pt 5 6))))
   (test "a map poured into a map: the poured one's values win, neither is changed"
     (let (big (mt-build 300)

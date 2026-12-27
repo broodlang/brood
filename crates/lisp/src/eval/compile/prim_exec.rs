@@ -169,7 +169,7 @@ pub(crate) fn prim2_inline_exec(
         }
         None if op == PrimOp::Cons => {
             crate::perf_bump!(prim2_inline);
-            Ok(Some(heap.alloc_pair(x, y)))
+            Ok(Some(crate::builtins::cons_onto(heap, x, y)))
         }
         // `vector-ref`: a dense O(1) slab read. Inline only the in-bounds
         // `(Vector, Int)` case; non-vector / non-int / out-of-range defer

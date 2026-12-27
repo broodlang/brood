@@ -40,6 +40,9 @@
       (is (not (nil? (string/->number "x"))))))
   (test "str is string/->number's inverse"
     (assert= (str 42) "42")
+    ;; nil is written out: left out, a missing value would vanish from a sentence (ADR-1013)
+    (assert= (str nil) "nil")
+    (assert= (str "a" nil "b") "anilb")
     (assert= (str 3.5) "3.5")
     (assert= (string/->number (str 99)) 99))
   (test "integers past i64 parse to bignums, not lossy floats"
@@ -503,13 +506,16 @@
     (assert= (index-of (list 1 2 3) 99) -1)
     (assert= (index-of [] :anything) -1))
   ;; includes? wraps the common membership test for any collection.
-  (test "includes? works on lists, vectors, strings, and maps"
+  (test "includes? works on lists, vectors, strings and sets, and refuses a map"
     (is (includes? (list 1 2 3) 2))
     (refute (includes? (list 1 2 3) 9))
     (is (includes? [10 20] 20))
     (is (includes? "hello" "ell"))
-    (is (includes? {:a 1 :b 2} 2))
-    (refute (includes? {:a 1} 99))))
+    (is (includes? #{10 20} 20))
+    ;; a map is asked about its keys or its values, never "it" (it answered for the values)
+    (assert= (try (includes? {:a 1 :b 2} 2) (catch e (:kind e))) :type)
+    (assert= (try (index-of {:a 1} :a) (catch e (:kind e))) :type)
+    (is (includes? (vals {:a 1 :b 2}) 2))))
 
 (describe "join"
   (test "places the separator between elements"

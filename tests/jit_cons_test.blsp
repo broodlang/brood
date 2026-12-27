@@ -22,6 +22,45 @@
   (if (= i 0) bad (h-first (- i 1) (if (= (first (reverse V)) :z) bad (+ bad 1)))))
 (defn h-last (i bad) (if (= i 0) bad (h-last (- i 1) (if (= (last V) :z) bad (+ bad 1)))))
 
+;; How many of `tails` are a proper list with `head` in front once consed: compared with the
+;; list each should be, as an improper one compares equal to no list.
+(defn cons-all (tails expected made)
+  (if (empty? tails)
+    made
+    (cons-all (rest tails) expected (if (= (cons 1 (first tails)) expected) (inc made) made))))
+
+(describe "cons onto a collection makes a list (ADR-1013)"
+  :serial (test "a vector, a set and a map become the rest of it"
+    (assert= (cons 1 [2 3]) '(1 2 3))
+    (assert= (str (cons 1 [2 3])) "(1 2 3)")
+    (is (pair? (rest (cons 1 [2 3]))))
+    (assert= (cons 1 []) '(1))
+    (assert= (cons 1 #{2}) '(1 2))
+    (assert= (cons 1 #{}) '(1))
+    (assert= (cons 1 {:a 2}) '(1 [:a 2]))
+    (assert= (cons 1 {}) '(1)))
+  (test "the vector is left as it was"
+    (let (given [2 3] made (cons 1 given))
+      (assert= given [2 3])
+      (assert= (cons 0 made) '(0 1 2 3))))
+  (test "a list, a range, nil, an atom and a string are the tail as they stand"
+    (assert= (cons 1 (list 2)) '(1 2))
+    (assert= (cons 1 (range 2 4)) '(1 2 3))
+    (assert= (cons 1 nil) '(1))
+    (assert= (rest (cons 1 2)) 2)
+    (assert= (rest (cons "x" "y")) "y"))
+  (test "native code makes the same list, once the loop is hot"
+    (let (vectors (map (range 3000) (fn (_) [2 3]))
+          lists (map (range 3000) (fn (_) (list 2 3))))
+      (assert= (cons-all lists '(1 2 3) 0) 3000)
+      (assert= (cons-all vectors '(1 2 3) 0) 3000)
+      (assert= (cons-all vectors '(1 2 3) 0) 3000)))
+  (test "sent between processes it is still a list"
+    (let (parent (self))
+      (doseq (_ (range 4)) (spawn (send parent [:made (cons 1 [2 [3]])])))
+      (doseq (_ (range 4))
+        (receive ([:made made] (assert= made '(1 2 [3]))) (after 5000 (is false)))))))
+
 (describe "JIT cons correctness (regression)"
   :serial (test "reverse length stays correct after the arm tiers"
     (assert= (h-count 4000 0) 0))
