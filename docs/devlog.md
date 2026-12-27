@@ -5593,3 +5593,4 @@ learned it; everything else sees the rewrite.
 
 **2026-12-27 — a reload is all or nothing (ADR-1018).** `system/reload-defs` stages what the file defines and publishes it
 after the last form; a throw leaves the image, source positions included, as it was. A name deleted from the file is removed.
+`project/reload-changed` takes all the changed files or none.

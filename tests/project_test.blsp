@@ -1443,6 +1443,42 @@
           caller-name " \"c\" (:use " macros-name "))\n(defn caller-answer () (+ 0 (answer)))\n"))
       (assert= (project/reload-changed root) [macros caller])
       (assert= (caller-answer) 2)))
+  :isolated (test "a file that does not load leaves every changed file as it was"
+    (let (root (pt-fixture)
+          thing (path/join root "src/thing.blsp")
+          other (path/join root "src/other.blsp")
+          answers (fn ()
+                    [((reflect/eval 'thing/thing-answer)) ((reflect/eval 'other/other-answer))]))
+      (file/spit other "(defmodule other \"o\" (:use thing))\n(defn other-answer () 1)\n")
+      (project/setup root)
+      (project/load-sources root)
+      (assert= (answers) [41 1])
+      (let (site (reflect/source-location 'thing/thing-answer))
+        ;; `thing` loads; `other`, which comes after it, throws half way
+        (file/spit thing
+          "(defmodule thing \"f\")\n\n(defn thing-answer () 42)\n(defn thing-new () 1)\n")
+        (file/spit other
+          "(defmodule other \"o\" (:use thing))\n(defn other-answer () 2)\n(def boom (error \"no\"))\n")
+        (assert= (try (project/reload-changed root) (catch _ :failed)) :failed)
+        (assert= (answers) [41 1])
+        (assert= (bound? 'thing/thing-new) false)
+        (assert= (reflect/source-location 'thing/thing-answer) site))
+      ;; once it loads, both are taken
+      (file/spit other "(defmodule other \"o\" (:use thing))\n(defn other-answer () 200)\n")
+      (assert= (count (project/reload-changed root)) 2)
+      (assert= (answers) [42 200])))
+  :isolated (test "a name deleted from its file is removed"
+    (let (root (pt-fixture)
+          source (path/join root "src/thing.blsp"))
+      (file/spit source
+        "(defmodule thing \"f\")\n(defn thing-answer () 41)\n(defn thing-gone () 1)\n(defonce thing-state :kept)\n")
+      (project/setup root)
+      (project/load-sources root)
+      (assert= (bound? 'thing/thing-gone) true)
+      (file/spit source "(defmodule thing \"f\")\n(defn thing-answer () 42)\n")
+      (project/reload-changed root)
+      (assert= (bound? 'thing/thing-gone) false)
+      (assert= [((reflect/eval 'thing/thing-answer)) (reflect/eval 'thing/thing-state)] [42 :kept])))
   :isolated (test "a source added since boot counts as changed"
     ;; a file the image has never loaded is exactly what a long-lived one is most likely
     ;; to be wrong about

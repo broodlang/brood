@@ -1032,6 +1032,10 @@ load order (`reflect/source-load-order`: a module after the ones it requires, so
 macro is in place before the file that expands it), and answer the paths reloaded (empty
 when the image is already current).
 
+All or nothing (ADR-1018): a file that does not load raises, and leaves every changed file's
+definitions as they were, so the next call tries them all again. A name a changed file no
+longer defines is removed.
+
 What a long-lived image calls before it acts on the project's behalf. A no-op costs one
 `stat` per source file — about a millisecond for a sixty-file project — and the common
 case IS the no-op, so an image stays current for roughly nothing.
@@ -1043,11 +1047,36 @@ machine: a root holding no project sources has nothing to reload.
   ;; in load order (`reflect/source-load-order`): a changed macro is defined again before
   ;; the changed file that expands it is, so one reload is enough
   (let (changed (reflect/source-load-order (changed-sources root)))
-    (doseq (f changed)
-      ;; the load-time requires belong to the root section, exactly as in `load-sources`
-      (binding (*require-parent* "") (reflect/load f))
-      (note-loaded f))
+    (when (not (empty? changed)) (reload-together changed))
     changed))
+
+;; Load `files` again as one load: published when the last is done, dropped if one throws. The
+;; frame does not hold the recorded source positions, so they are put back by hand.
+(defn- reload-together (files)
+  (let (before (sites-in files))
+    (doseq ([name _site] before) (reflect/set-source-location name nil))
+    (try
+      (%with-load-journal
+        (fn ()
+          (doseq (f files)
+            ;; the load-time requires belong to the root section, exactly as in
+            ;; `load-sources`
+            (binding (*require-parent* "") (reflect/load f))
+            (note-loaded f))
+          (doseq ([name _site] before)
+            (when (nil? (reflect/source-location name)) (reflect/undef name)))))
+      (catch failure
+        (do
+          (doseq ([name _site] (sites-in files)) (reflect/set-source-location name nil))
+          (doseq ([name site] before) (reflect/set-source-location name site))
+          (throw failure))))))
+
+;; `[name [file line col]]` for every global recorded as defined in one of `files`.
+(defn- sites-in (files)
+  (let (wanted (into #{} (map files path/absolute)))
+    (into []
+      (seq/filter (reflect/source-locations)
+        (fn ([_name [file _line _col]]) (contains? wanted (path/absolute file)))))))
 
 ;; ═══ Startup image (ADR-218) ═══════════════════════════════════════════════
 ;; Loading a big project from source costs ~1.1 ms per FILE, almost all of it
