@@ -337,14 +337,15 @@ fn an_inferred_return_sees_the_truthy_half_of_an_or_default() {
         super::infer::expr_ty(&heap, form, &Ctx::default())
     };
     // The SURFACE `or` is short-circuit exact too: it yields the first TRUTHY operand,
-    // and a failure is truthy — so a failing parse is the result, never the default.
+    // and a branch on a failure raises (ADR-1012) — so a failing parse is never the default.
+    // The type keeps `failure`, which is wider than needed and never wrong.
     let t = surface("(or (string/->number \"1\") -1)").expect("typed");
     assert!(
         t.is_subtype(&number.clone().union(Ty::of(Tag::Failure))) && t.is_disjoint(&nil),
         "{t}"
     );
-    // `and` yields the first falsy operand or the last one. A failure is truthy, so it
-    // never short-circuits here: the result is the last operand, a string.
+    // `and` yields the first falsy operand or the last one. A failure
+    // raises, so it never short-circuits here: the result is the last operand, a string.
     let t = surface("(and (string/->number \"1\") \"yes\")").expect("typed");
     assert!(t.is_subtype(&Ty::of(Tag::Str)), "{t}");
 }

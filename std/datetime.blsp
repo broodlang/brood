@@ -396,8 +396,8 @@ produces is UTC.
 
     (datetime/->iso (datetime/parse-iso8601 \"2026-01-02T03:04:05+02:00\"))   ;=> \"2026-01-02T01:04:05.000Z\""
   ;; The component guards test `failure?`, not truthiness: `parse-date`/`parse-time`
-  ;; answer a FAILURE on bad input and a failure is truthy, so `(and d t)` would accept
-  ;; one and hand it to `date+time`. The outer `or` then turns any of these into one
+  ;; answer a FAILURE on bad input, and `(and d t)` would raise on one instead of
+  ;; answering with a failure of our own. The outer `or` then turns any of these into one
   ;; failure naming the input the caller actually passed.
   (or
     (let (parts (string/split s "T"))

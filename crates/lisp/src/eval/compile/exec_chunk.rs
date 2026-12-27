@@ -450,8 +450,21 @@ pub(crate) fn exec_chunk(
                 let n = heap.roots_len();
                 let c = heap.root_at(n - 1);
                 heap.truncate_roots(n - 1);
-                if !crate::eval::truthy(c) {
-                    *ip = *t;
+                match crate::eval::branch_taken(heap, c) {
+                    Ok(true) => {}
+                    Ok(false) => *ip = *t,
+                    // A branch carries no position of its own: the call that made the value
+                    // is the nearest one before it.
+                    Err(error) => {
+                        let near = chunk.code[..*ip]
+                            .iter()
+                            .rev()
+                            .find_map(|inst| inst.call_pos());
+                        return Err(match near {
+                            Some(pos) => error.or_pos(pos),
+                            None => error,
+                        });
+                    }
                 }
             }
             Inst::MakeVector(nelem) => {

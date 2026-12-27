@@ -1288,9 +1288,9 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   `url/percent-decode`. Test with `failure?`, read with `error-message`, build one with
   `(failure "…")`, or with fields a caller can branch on with
   `(failure/with {:status 404} "…")`, read back with `fields` (ADR-617) — the HTTP clients
-  answer a transport failure this way. It is **truthy** — like every non-`nil`, non-`false` value — so it
-  never vanishes into a default: `(or (string/->number s) 0)` yields the *failure*, not
-  `0`. To default, say so: `(let (n (string/->number s)) (if (failure? n) 0 n))`. It is
+  answer a transport failure this way. It is **neither true nor false**: a branch on one is an error, so
+  it never vanishes into a default nor passes for the value: `(or (string/->number s) 0)`
+  raises (ADR-1012). To default, say so: `(let (n (string/->number s)) (if (failure? n) 0 n))`. It is
   also *not* `nil`, which still means absence (`get`, `nth`, `os/env`, `first` of empty).
   There are **no call-site wrappers** (`attempt`, `result`) and no primitive absorbs a
   failure — `(+ 1 <failure>)` raises and `(conj acc <failure>)` stores. To stop on one you

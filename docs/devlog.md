@@ -5561,3 +5561,7 @@ what was there.
 **2026-12-27 — two ways a node's death went unheard (KI-455, KI-456).** A link with no reader thread was never
 taken down, and a death whose reason held a table was never sent. In both, the result of the one step that mattered
 was ignored, and the watcher was alive and waiting, so nothing stepped in.
+**2026-12-27 — a branch on a failure is an error (ADR-1012).** `(or (string/->number "x") 0)` handed back the failure as if it were the number. `if`, and everything built on it,
+now raises a `:type` error that says what failed and to ask `failure?`. The tree-walker, the VM and native code
+each decide a branch in one place; native code leaves the failure to the VM. **Breaking** for code that branched on
+a failure: a trial build found none in the suites of bedit and b3d.

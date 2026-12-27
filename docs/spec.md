@@ -398,7 +398,7 @@ macros/functions in the prelude.
 
 **Expected failure** is a value, not a raise: `(failure part...)` and `(failure/with fields
 part...)` build one, `failure?` tests it, `error-message` and `fields` read it (ADR-310,
-ADR-617). A failure is truthy.
+ADR-617). A failure is neither true nor false: a branch on one is an error (ADR-1012).
 
 ## 11. Not yet specified (planned)
 

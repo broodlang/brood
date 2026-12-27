@@ -34,7 +34,7 @@ use super::emit::{
     DeoptReason, Frame, ParamRepr, as_block_arg_for, deopt_code, op_is_float, op_maybe_float,
     param_repr, read_words, store_op, store_result,
 };
-use crate::core::value::jit_layout::{PAYLOAD_OFFSET, TAG_BOOL};
+use crate::core::value::jit_layout::{PAYLOAD_OFFSET, TAG_BOOL, TAG_FAILURE};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 
@@ -355,7 +355,7 @@ pub(super) fn emit_jump_if_false(
         // A boxed condition in a slot/handle — e.g. `(and a b)` boxes its result to a
         // temp slot (`box_scalar` tags it `Bool`), then reads it back. Load the tag
         // (and payload) and branch on Brood truthiness: only `nil` and `false` are
-        // falsy, everything else truthy.
+        // falsy, and everything else truthy but a failure, which is refused.
         Op::Slot(_) | Op::Handle(..) => {
             let (tagv, payload) = match cond {
                 Op::Slot(k) => {
@@ -392,7 +392,19 @@ pub(super) fn emit_jump_if_false(
             let pl_false = b.ins().icmp_imm_s(IntCC::Equal, pl_byte, 0);
             let false_bool = b.ins().band(is_bool, pl_false);
             let falsy = b.ins().bor(is_nil, false_bool);
-            b.ins().brif(falsy, tgt, &targs, fall, &fargs);
+            let not_falsy = b.create_block();
+            b.ins().brif(falsy, tgt, &targs, not_falsy, &[]);
+            b.switch_to_block(not_falsy);
+            // A failure is neither (ADR-1012): the VM takes the branch again and raises.
+            let is_failure = b.ins().icmp_imm_s(IntCC::Equal, tagv, TAG_FAILURE as i64);
+            let deopt_reason = deopt_code(b, DeoptReason::FailureBranch);
+            b.ins().brif(
+                is_failure,
+                deopt,
+                &[BlockArg::Value(deopt_reason)],
+                fall,
+                &fargs,
+            );
         }
         // A raw `Op::Int(i64)` here is AMBIGUOUS: it is either a genuine unboxed int
         // (always truthy in Brood) OR a boolean/comparison result that crossed a block

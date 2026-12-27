@@ -23,19 +23,36 @@ use crate::core::value::{
 };
 use crate::error::{LispError, LispResult};
 
-/// Truthiness: only `nil` and `false` are falsy.
-///
-/// A **failure is truthy**, deliberately: a falsy failure would let
-/// `(or (string/->number p) 0)` silently turn `"x"` into `0` — the "an unable is
-/// never defaulted" rule broken by default. Truthy, the same call site fails
-/// loudly with a type error naming the failure.
-///
-/// So a failure behaves like any other value here: to treat one as absent you say
-/// so, with `failure?`. Falsiness cannot distinguish "it failed" from "there is
-/// nothing here" — `nil` means absence, a failure means it could not be produced,
-/// and collapsing them is what this design set out to stop.
+/// Truthiness: only `nil` and `false` are falsy. What a flag argument is read with; a
+/// branch in a program decides with [`branch_taken`], which refuses a failure.
 pub fn truthy(v: Value) -> bool {
     !matches!(v.unpack(), ValueRef::Nil | ValueRef::Bool(false))
+}
+
+/// Which way a branch on `v` goes: false for `nil` and `false`, true for any other value,
+/// and an error for a **failure** (ADR-1012).
+///
+/// Neither answer is right for a failure. Falsy, `(or (string/->number p) 0)` turned `"x"`
+/// into `0` in silence; truthy, it handed the failure on as if it were the number. `nil`
+/// means absence and a failure means a value could not be produced, so the program says
+/// which it is asking about, with `failure?`.
+#[inline(always)]
+pub(crate) fn branch_taken(heap: &Heap, v: Value) -> Result<bool, LispError> {
+    match v.unpack() {
+        ValueRef::Nil | ValueRef::Bool(false) => Ok(false),
+        ValueRef::Failure(_) => Err(failure_tested(heap, v)),
+        _ => Ok(true),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn failure_tested(heap: &Heap, v: Value) -> LispError {
+    let why = heap.failure_message(v).unwrap_or_default();
+    LispError::type_err(format!("a failure is neither true nor false: {why}")).with_hint(
+        "ask `(failure? x)` first — to default, `(let (n (parse s)) (if (failure? n) 0 n))` — \
+         or test for the kind you want, as in `(if (int? n) n 0)`",
+    )
 }
 
 /// The evaluator's special forms, as a closed enum. The hot path (every

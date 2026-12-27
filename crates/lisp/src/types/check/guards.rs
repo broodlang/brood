@@ -348,8 +348,8 @@ fn guard_assertion_inner(heap: &Heap, test: Value, ctx: &Ctx) -> Option<Guard> {
         if let Some(guard) = ctx.guard(s).filter(|guard| !guard.then_only) {
             return Some(guard);
         }
-        // **Truthiness.** A bare local as the test is itself a guard: `nil`, `false`
-        // and a `failure` are falsy (`eval::truthy`), so a true test means the local is
+        // **Truthiness.** A bare local as the test is itself a guard: `nil` and
+        // `false` are falsy and a `failure` raises (`eval::branch_taken`), so a true test means the local is
         // none of them. This is what `if-let` / `when-let` expand to — `(let (v expr) (if v
         // then else))` — and without it the *then* branch sees the binding's
         // unnarrowed type. Invisible while a map lookup was untyped; once a closed

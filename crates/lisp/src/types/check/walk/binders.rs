@@ -848,9 +848,9 @@ pub(super) fn check_if(
         ));
     }
 
-    // **Truthy-failure lint.** A `failure` is TRUTHY in Brood, so `(if (string/->number s) …)`
-    // takes the THEN branch precisely when the parse failed — the opposite of what the shape
-    // reads as. The checker already catches the downstream consequence when the value flows
+    // **Failure-as-condition lint.** A branch on a `failure` raises (ADR-1012), so
+    // `(if (string/->number s) …)` stops the first time the parse fails. Said here, before it
+    // runs. The checker already catches the downstream consequence when the value flows
     // into something typed (`(+ n 1)` → "expects number, got number | failure"), but an
     // untyped consumer, or a test whose only job IS the branch, sails through. This class has
     // a habit: a registry shipped `(string/->number id)` straight into a query and answered
@@ -873,8 +873,8 @@ pub(super) fn check_if(
         out.push(Finding::new(
             Lint::TypeMismatch,
             pos,
-            "a failure value is TRUTHY, so this tests as true when the operation \
-                     FAILED — narrow with the type you want (`int?`, `bytes?`, `string?`) \
+            "this value may be a FAILURE, and testing one as true or false is an error — \
+                     narrow with the type you want (`int?`, `bytes?`, `string?`) \
                      or test `(failure? …)` explicitly"
                 .to_string(),
         ));
@@ -929,7 +929,7 @@ pub(super) fn check_if(
     // function, which is what a trap looks like when only prose guards it. The same shape
     // catches `(if (count xs) …)` and `(when (str a b) …)`.
     //
-    // Positively-known types only, the ADR-310 rule the truthy-failure lint above follows:
+    // Positively-known types only, the ADR-310 rule the failure-as-condition lint above follows:
     // a bound known merely by exclusion (`any`, or a guard's `(not nil)`) is exactly the
     // `truthy` type itself, and re-testing a value an outer guard already narrowed is
     // ordinary defensive code, not a mistake.
@@ -947,7 +947,7 @@ pub(super) fn check_if(
         // a useless one (the value is used either way): it fired 33 times in this
         // repo's own tests against 2 real findings. A dead `or` fallback is a weaker
         // claim than a constant BRANCH and wants its own lint, not this one.
-        // A `failure` is truthy too, but the lint above says so far better — this one
+        // A `failure` as the test is an error, and the lint above says so far better — this one
         // would only repeat it in vaguer words.
         if matches!(test, Value::Pair(_))
             && !ty.contains_tag(crate::types::Tag::Failure)

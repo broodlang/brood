@@ -275,8 +275,8 @@ fn a_repeated_call_narrows_only_when_it_is_provably_the_same_value() {
     ));
 }
 
-// A `failure` is TRUTHY. `(if (string/->number s) …)` therefore takes the THEN branch
-// exactly when the parse FAILED — the opposite of how the shape reads. The checker already
+// A branch on a `failure` raises (ADR-1012), so `(if (string/->number s) …)` stops the first
+// time the parse fails; before that it took the THEN branch. The checker already
 // caught the downstream consequence when the value flowed somewhere typed; a test whose only
 // job is the branch, or an untyped consumer, sailed through. A registry shipped
 // `(string/->number id)` into a query on the strength of that and answered 500 on any
@@ -285,8 +285,8 @@ fn a_repeated_call_narrows_only_when_it_is_provably_the_same_value() {
 fn a_failure_used_as_a_condition_is_warned_about() {
     let w = warnings("(defn f (s) (if (string/->number s) :parsed :nope))");
     assert!(
-        w.iter().any(|m| m.contains("TRUTHY")),
-        "expected a truthy-failure warning, got {w:?}"
+        w.iter().any(|m| m.contains("may be a FAILURE")),
+        "expected a failure-as-condition warning, got {w:?}"
     );
 }
 
@@ -297,13 +297,13 @@ fn the_same_holds_for_or_and_when_which_desugar_to_if() {
     // separately: a file containing `(defn f (s) (or (string/->number s) 0))` warns.
     let or_w = warnings("(defn f (s) (let (t (string/->number s)) (if t t 0)))");
     assert!(
-        or_w.iter().any(|m| m.contains("TRUTHY")),
-        "`or` yields the FAILURE, not the fallback: {or_w:?}"
+        or_w.iter().any(|m| m.contains("may be a FAILURE")),
+        "`or` on a failure raises, never defaults: {or_w:?}"
     );
     let when_w = warnings("(defn f (s) (let (n (string/->number s)) (if n n nil)))");
     assert!(
-        when_w.iter().any(|m| m.contains("TRUTHY")),
-        "expected a truthy-failure warning from `when`, got {when_w:?}"
+        when_w.iter().any(|m| m.contains("may be a FAILURE")),
+        "expected a failure-as-condition warning from `when`, got {when_w:?}"
     );
 }
 
@@ -312,12 +312,12 @@ fn the_same_holds_for_or_and_when_which_desugar_to_if() {
 fn narrowing_on_the_wanted_type_silences_it() {
     let w = warnings("(defn f (s) (if (int? (string/->number s)) :parsed :nope))");
     assert!(
-        !w.iter().any(|m| m.contains("TRUTHY")),
+        !w.iter().any(|m| m.contains("may be a FAILURE")),
         "narrowing with int? should silence it, got {w:?}"
     );
     let explicit = warnings("(defn f (s) (if (failure? (string/->number s)) :nope :parsed))");
     assert!(
-        !explicit.iter().any(|m| m.contains("TRUTHY")),
+        !explicit.iter().any(|m| m.contains("may be a FAILURE")),
         "testing failure? explicitly should silence it, got {explicit:?}"
     );
 }
@@ -342,7 +342,7 @@ fn filtering_a_collection_on_a_type_predicate_narrows_its_elements() {
          (or (second nums) 1)))",
     );
     assert!(
-        !narrowed.iter().any(|m| m.contains("TRUTHY")),
+        !narrowed.iter().any(|m| m.contains("may be a FAILURE")),
         "filtering on int? should silence it, got {narrowed:?}"
     );
     // The control: WITHOUT the filter a failure genuinely reaches the condition, so the lint
@@ -351,7 +351,7 @@ fn filtering_a_collection_on_a_type_predicate_narrows_its_elements() {
         "(defn f (parts) (let (nums (map parts string/->number)) (or (second nums) 1)))",
     );
     assert!(
-        unfiltered.iter().any(|m| m.contains("TRUTHY")),
+        unfiltered.iter().any(|m| m.contains("may be a FAILURE")),
         "without the filter the failure is real and must warn, got {unfiltered:?}"
     );
 }
@@ -369,7 +369,7 @@ fn an_ordinary_untyped_condition_is_not_warned_about() {
     ] {
         let w = warnings(src);
         assert!(
-            !w.iter().any(|m| m.contains("TRUTHY")),
+            !w.iter().any(|m| m.contains("may be a FAILURE")),
             "{src} should not warn, got {w:?}"
         );
     }

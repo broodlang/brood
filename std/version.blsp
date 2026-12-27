@@ -41,7 +41,7 @@ compare what a human typed in a manifest, not to validate it (that is
   (let (core (first (string/split (first (string/split v "+")) "-")))
     ;; Deliberately lenient: this reads what a human typed in a manifest, so a
     ;; non-numeric segment is 0 rather than an error. `failure?` states that — a
-    ;; failure is truthy, so `(or … 0)` would hand the failure back instead.
+    ;; failure is neither true nor false, so `(or … 0)` would raise.
     (map (string/split core ".")
       (fn (p) (let (n (string/->number p)) (if (failure? n) 0 n))))))
 

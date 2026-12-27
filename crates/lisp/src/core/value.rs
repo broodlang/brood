@@ -1770,6 +1770,9 @@ pub(crate) mod jit_layout {
     /// call tests its callee's byte against this to call a builtin in place (ADR-811). Pinned
     /// by the layout test.
     pub const TAG_NATIVE: u8 = 16;
+    /// `Value::Failure`'s discriminant: native code leaves a branch on one to the VM, which
+    /// raises (ADR-1012). Pinned by the layout test.
+    pub const TAG_FAILURE: u8 = 26;
 
     /// Discriminant-byte → `type-of` keyword id, for the JIT's `PrimOp1::TypeOf`
     /// lowering: one `u32` load indexed by a value's tag byte replaces the whole
@@ -2071,6 +2074,11 @@ mod jit_layout_tests {
                 Value::Native(NativeId::local(0)),
                 jit_layout::TAG_NATIVE,
                 "Value::Native",
+            ),
+            (
+                Value::failure(MapId::local(0)),
+                jit_layout::TAG_FAILURE,
+                "Value::Failure",
             ),
         ] {
             // SAFETY: as for `pbytes` — `v` is a live local of `size_of::<Value>()` bytes;

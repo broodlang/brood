@@ -622,7 +622,7 @@ fn a_literal_condition_is_left_alone() {
 }
 
 #[test]
-fn a_failure_condition_is_left_to_the_truthy_failure_lint() {
+fn a_failure_condition_is_left_to_the_failure_as_condition_lint() {
     // Both would fire; the other one names the actual mistake, so this must not repeat it
     // in vaguer words.
     let w = warnings("(defn f (s) (if (string/->number s) :parsed :nope))");
@@ -632,7 +632,7 @@ fn a_failure_condition_is_left_to_the_truthy_failure_lint() {
         "the failure lint owns this case: {w:?}"
     );
     assert!(
-        w.iter().any(|m| m.contains("TRUTHY")),
+        w.iter().any(|m| m.contains("may be a FAILURE")),
         "…and it must still fire: {w:?}"
     );
 }

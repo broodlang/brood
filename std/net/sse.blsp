@@ -153,7 +153,7 @@ lower-cased. Pure."
   (let (lines (string/split (normalize head) "\n")
         parts (string/split (or (first lines) "") " ")
         n (string/->number (nth parts 1 "0")))
-    ;; `failure?`, not `or`: a malformed status line parses to a TRUTHY failure, so
+    ;; `failure?`, not `or`: a malformed status line parses to a failure, so
     ;; `(or n 0)` would put a `#failure{…}` where the status code belongs.
     {:status (if (failure? n) 0 n)
      :headers (fold (rest lines)

@@ -63,8 +63,8 @@ and the file no longer reads. So:
    `(when (index-of s "x") …)` is always true: use `(includes? s "x")`.
 
 7. **A known failure is a returned VALUE.** `(string/->number "abc")`, the decoders and
-   `datetime/parse-*` return a `failure`, which is **truthy** — `(or (string/->number s) 0)`
-   yields the failure. Test with `(failure? x)`, read with `(error-message x)`, chain with
+   `datetime/parse-*` return a `failure`, which is **neither true nor false** — `(or (string/->number s) 0)`
+   is an error. Test with `(failure? x)`, read with `(error-message x)`, chain with
    `ok->` / `with`. Bugs raise: `try`/`catch`, where `(catch pattern body…)` takes a pattern
    (`(catch e …)` catches all), never `(catch Type e …)`.
 

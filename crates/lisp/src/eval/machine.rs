@@ -879,10 +879,14 @@ impl<'e> Machine<'e> {
                 else_r,
                 env_r,
             } => {
-                let branch = heap.read_root(if truthy(v) { then_r } else { else_r });
+                let then_form = heap.read_root(then_r);
+                let else_form = heap.read_root(else_r);
                 self.env = heap.read_root_env(env_r);
                 marks.restore(heap);
-                self.expr = branch;
+                // The `if` itself is not kept, so an error is placed at the form it guards.
+                let taken =
+                    branch_taken(heap, v).map_err(|error| error.or_form_pos(heap, then_form))?;
+                self.expr = if taken { then_form } else { else_form };
                 Ok(Step::Continue)
             }
             KontKind::Body { cursor, env_r } => {
@@ -1172,7 +1176,9 @@ impl<'e> Machine<'e> {
                         .or_form_pos(heap, expr));
                     }
                     if let Some(test) = leaf_value(heap, test_form, self.env) {
-                        self.expr = if truthy(test) { then_form } else { else_form };
+                        let taken = branch_taken(heap, test)
+                            .map_err(|error| error.or_form_pos(heap, expr))?;
+                        self.expr = if taken { then_form } else { else_form };
                         return Ok(Step::Continue);
                     }
                     let marks = Marks::take(heap);

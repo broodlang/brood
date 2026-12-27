@@ -48,7 +48,7 @@ write Clojure here, these are the ones to unlearn:
 | `(map f coll)`, `(reduce f init coll)`, `(->> coll (map f) …)` | **The collection comes first**, in every collection function: `(map xs f)`, `(fold xs init f)`, `(reduce xs init f)`, `(seq/filter xs pred)`. With one argument convention there is one pipe, `->`, and `$` places the threaded value anywhere else: `(-> n (- 100 $))`. There is no `->>` (ADR-308): Brood's `map` takes exactly one collection, so nothing forces a collection-last order. A callback's own parameters keep the familiar order, `(fn (acc x) …)`. | `(map inc xs)`: `nest check` reports the argument types, and at run time `seq: expected a collection, got :fn`. `->>` is unbound, with a hint naming `->` and `$`. |
 | `(condp = x 1 :a 2 :b)` | **The subject comes first**, as in `case` and `match`: `(condp x = 1 :a 2 :b)`. Each test runs as `(pred x test)`, value first like every data-first predicate: `(condp line string/starts-with? "#" :heading "-" :item :text)`. | An error that names the swap: `condp: the second argument, x (2), is not a function — the subject comes first: write (condp x = …)`. A literal in that slot is refused when the form expands. |
 | `(cond … :else x)` | The catch-all is the bare symbol **`else`**. `cond` refuses any constant test when it expands (ADR-518): a truthy one always runs, and a falsy one never can, so a constant there is always a mistake. A keyword is a constant. | A compile error that names `else`. |
-| `(or (parse s) default)` for a parse that can fail | A function that cannot interpret its input returns a **failure** value (`(string/->number "x")`, ADR-310), and a failure is **truthy**: `nil` means absence, a failure means a value could not be produced, and the two are kept apart. Say which one you mean: `(if (failure? n) 0 n)`, or narrow by type, `(if (int? n) n 0)`. See [Truthiness](#truthiness). | `nest check` warns that the failure tests true. Unchecked, the failure itself flows on as the value. |
+| `(or (parse s) default)` for a parse that can fail | A function that cannot interpret its input returns a **failure** value (`(string/->number "x")`, ADR-310), and a failure is **neither true nor false**: `nil` means absence, a failure means a value could not be produced, and the two are kept apart. Say which one you mean: `(if (failure? n) 0 n)`, or narrow by type, `(if (int? n) n 0)`. See [Truthiness](#truthiness). | An error that names what failed: `a failure is neither true nor false: string/->number: not a number: "x"`. `nest check` warns before it runs. |
 | `let` on an `*earmuffed*` var (Common Lisp, Emacs Lisp); bindings that follow work into a `future` | **`let` is always lexical**, even for a `defdyn` name; only `binding` rebinds dynamically. Dynamic bindings are **per-process**: a `spawn`ed child starts from the defaults, the way data is never shared between processes. To give a child a value, pass or send it. See [Dynamic variables](#dynamic-variables). | Silent: the callee or the child reads the default. |
 | `({:a 1} :a)`, `([10 20] 0)` | A **keyword** is callable, as an accessor: `(:a m)`, and `(map people :name)` (ADR-165). Nothing else data-like is: use `(get m :a)` and `(nth v 0)`. A callable map would be a second spelling of `get`, and a callable vector or set would answer by index or by membership, an ambiguity Brood refuses. | A clean error whose hint names `get` / `nth`. |
 | `()` as an empty list that is truthy and not `nil` | **`()` is `nil`**: `(= () nil)` is `true`, and the empty list is the one empty collection that is falsy (`[]`, `{}`, `#{}`, `""` are truthy). Test emptiness with `(empty? x)`, never a bare `(if x …)`. See [Truthiness](#truthiness). | Silent: an empty list result takes the else branch. |
@@ -107,21 +107,20 @@ Lisps and lists, with the decision behind each, what a Lisper will look for and 
 | Record | `#point{:x 3, :y 4}` | A value of its own kind holding named fields and a nominal identity, built by a `defrecord` constructor (ADR-542; see [Records](#records)). `type-of` is `:record`. |
 | Ref | `#<ref 0>` | A unique, opaque reference token from `(ref)` — no literal syntax; the only way to make one. Used to tag a request to its reply (see [Processes](#processes-concurrency)). |
 | Pid | `#<pid a/7>` | A process id from `self`/`spawn`; carries node identity (`node/id`). No literal syntax. The location-transparent handle for `send` — local or across a node link (see [Distributed nodes](#distributed-nodes)). |
-| Failure | `#failure{:message "…"}` | What a function returns when it cannot interpret its input — `(string/->number "abc")` (ADR-310). No literal syntax; build one with `failure` (or `failure/with`, to carry fields beside the message), test with `failure?`, read it with `error-message` and `fields`. **Truthy**, so it is never silently taken for absence (see [Truthiness](#truthiness)), and distinct from `nil`, which means *absence*. Prints self-identifyingly and is deliberately not re-readable — reconstructing one from text would manufacture a provenance it never had. See [Errors](#errors). |
+| Failure | `#failure{:message "…"}` | What a function returns when it cannot interpret its input — `(string/->number "abc")` (ADR-310). No literal syntax; build one with `failure` (or `failure/with`, to carry fields beside the message), test with `failure?`, read it with `error-message` and `fields`. **Neither true nor false**: a branch on one is an error (see [Truthiness](#truthiness)), and it is distinct from `nil`, which means *absence*. Prints self-identifyingly and is deliberately not re-readable — reconstructing one from text would manufacture a provenance it never had. See [Errors](#errors). |
 
 ### Truthiness
 
-Only `nil` and `false` are falsy. **Everything else is truthy**, including `0`, `""`,
-empty collections like `[]`, `{}`, `#{}` — **and a `failure`**.
+Only `nil` and `false` are falsy. **Everything else is truthy**, including `0`, `""` and
+empty collections like `[]`, `{}`, `#{}`. A **`failure` is neither**: deciding a branch on
+one is an error.
 
-A failure being truthy is deliberate. It was falsy for one release, so that
-`(or (string/->number s) 0)` would keep working unchanged; that turned out to be the
-problem rather than the feature. The call sites needing no edit were the ones *silently
-swallowing* the failure — `(or (string/->number p) 0)` read `"x"` as `0` and said
-nothing. Falsiness also cannot separate "it failed" from "there is nothing here", which
-is the very collapse this design exists to undo: `nil` means absence, a failure means it
-could not be produced. To treat a failure as absent you now say so, with `failure?`.
-See [Errors](#errors).
+`nil` means absence, and a failure means a value could not be produced. Both other answers
+were tried and lost that difference in silence: with a failure falsy,
+`(or (string/->number p) 0)` read `"x"` as `0`; with it truthy, the failure itself went on as
+the number. So `if`, `when`, `cond`, `and`, `or`, `not` and a predicate's answer all refuse
+one, naming what failed (ADR-1012). Ask with `failure?`, or test for the kind you want. See
+[Errors](#errors).
 
 > **The one asymmetry — an empty *list* is falsy.** The rule is purely
 > `nil`/`false`, but the **empty list is `nil`** (`()` ≡ `nil`), so a list is the
@@ -1964,14 +1963,14 @@ A function that cannot interpret its input returns a **`failure`**: its own kind
 (error-message (string/->number "abc"))   ;=> "string/->number: not a number: \"abc\""
 ```
 
-**A failure is truthy**, like every value that is not `nil` or `false`. So it never
-quietly disappears into a default — you handle it, or it flows onward and the next
-operation reports it:
+**A failure is neither true nor false.** Deciding a branch on one is an error (ADR-1012), so
+it never quietly disappears into a default, nor passes for the value — you handle it, or it
+flows onward and the next operation reports it:
 
 ```clojure
 (def s "abc")
-(failure? (or (string/->number s) 0))     ;=> true    ; the FAILURE, not 0 — it is truthy
-(if (string/->number s) :yes :no)         ;=> :yes    ; there IS a value, just not a number
+(try (or (string/->number s) 0) (catch e (:kind e)))       ;=> :type
+(try (if (string/->number s) :yes :no) (catch e (:kind e)))  ;=> :type
 (count (seq/keep ["1" s] string/->number))  ;=> 2    ; keeps them: `keep` drops only nil
 
 (let (n (string/->number s))              ; the way to default, said out loud
@@ -3896,8 +3895,8 @@ Three functions, and which one you want depends on the *type you need*, not on t
 (decimal/of "1.50")         ;=> 1.50M   ; an exact decimal
 ```
 
-**Text it cannot read yields a `failure`, not `nil`** (ADR-310) — a truthy value naming
-the offending input, so it cannot vanish into a default unnoticed. `decimal/of` is the
+**Text it cannot read yields a `failure`, not `nil`** (ADR-310) — a value naming
+the offending input, and an error to branch on, so it cannot vanish into a default unnoticed. `decimal/of` is the
 exception and *raises*: a parse failing is data, a constructor failing is a bug.
 
 ```clojure

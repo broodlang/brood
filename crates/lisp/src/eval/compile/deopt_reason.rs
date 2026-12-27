@@ -158,6 +158,8 @@ pub(crate) enum DeoptReason {
     AbsOperandNotNumber = 111,
     /// `math/abs` of `i64::MIN`, whose answer is a BigInt.
     AbsIntOverflow = 112,
+    /// A branch on a failure, which the VM refuses with the error (ADR-1012).
+    FailureBranch = 113,
 }
 
 impl DeoptReason {
@@ -166,6 +168,7 @@ impl DeoptReason {
         DeoptReason::UnreachableDoneEdge,
         DeoptReason::DeadJoinBlock,
         DeoptReason::UntaggedIntBranch,
+        DeoptReason::FailureBranch,
         DeoptReason::PairAccessorDeclined,
         DeoptReason::IsEmptyDeclined,
         DeoptReason::SqrtFloatNotPositive,
@@ -258,6 +261,7 @@ impl DeoptReason {
             DeoptReason::UnreachableDoneEdge => "unreachable-done-edge",
             DeoptReason::DeadJoinBlock => "dead-join-block",
             DeoptReason::UntaggedIntBranch => "untagged-int-branch",
+            DeoptReason::FailureBranch => "failure-branch",
             DeoptReason::PairAccessorDeclined => "pair-accessor-declined",
             DeoptReason::IsEmptyDeclined => "is-empty-declined",
             DeoptReason::SqrtFloatNotPositive => "sqrt-float-not-positive",
@@ -382,6 +386,7 @@ mod tests {
                 DeoptReason::UnreachableDoneEdge
                 | DeoptReason::DeadJoinBlock
                 | DeoptReason::UntaggedIntBranch
+                | DeoptReason::FailureBranch
                 | DeoptReason::PairAccessorDeclined
                 | DeoptReason::IsEmptyDeclined
                 | DeoptReason::SqrtFloatNotPositive
