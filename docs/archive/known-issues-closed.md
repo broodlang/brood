@@ -5,6 +5,23 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-460 — A terminal that went away was not told to the program reading it ✅ fixed 2026-12-27
+
+**Symptom.** None reported; found by reading for errors the kernel drops. A program under `term/forward-input` whose
+terminal goes away with no SIGHUP to it (it runs in another session than the terminal's, or the signal is ignored) stays
+alive, waiting for a key.
+
+**Cause.** `forward_input` (`builtins/terminal/native.rs`) returned on a read error, and that was all: the thread was
+gone, and `term/poll`, which would have raised the same error, is not used while it runs.
+
+**Why it survived.** A terminal emulator that closes also sends SIGHUP, which the display traps (ADR-586), so the usual
+case works. No test hung a terminal up.
+
+**Fix.** The thread delivers `[:hangup :display-lost]` before it ends, the message a window's lost display sends
+(ADR-631), so `ui-run` runs `:on-hangup` and ends. With no terminal to begin with it says nothing, as before.
+
+**Guard.** `crates/cli/tests/terminal_hangup.rs`, on a pseudo-terminal of its own.
+
 ## KI-459 — A call of a local was typed as the global of the same name ✅ fixed 2026-12-27
 
 **Symptom.** In mur-forge, `(let (send (or (get options :send) (fn …)) reply (send url)) (= (get reply :status) 200))` drew

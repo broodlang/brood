@@ -615,6 +615,14 @@ fn keyboard() -> MutexGuard<'static, TerminalKeyboard> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Is there a terminal to read keys from?
+pub(super) fn has_terminal() -> bool {
+    #[cfg(unix)]
+    return keyboard().tty.fd().is_ok();
+    #[cfg(not(unix))]
+    true
+}
+
 /// After the alternate screen is entered: take the keyboard — from now on a hold is inferred
 /// and a key-up delivered, and the keys typed while [`ask`] waits reach the inbox.
 pub(super) fn take() {

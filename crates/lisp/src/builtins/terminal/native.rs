@@ -1480,8 +1480,14 @@ pub(in crate::builtins) fn term_forward_input(
 /// The forwarder's loop: each event built as `term/poll` answers it (in a scratch heap of
 /// the thread's own) and delivered on `pid`'s priority lane, until stopped, the terminal
 /// fails, or `pid` is gone.
+///
+/// A terminal that fails is told to `pid` as `[:hangup :display-lost]`, as a window whose
+/// display went away is: no signal need come with it (the process is not of the terminal's
+/// session, or ignores SIGHUP), and a loop waiting for a key would wait forever (KI-460).
+/// Where there was no terminal to begin with none was lost.
 fn forward_input(pid: u64, stop: &std::sync::atomic::AtomicBool) {
     let mut heap = Heap::new();
+    let had_terminal = keyboard::has_terminal();
     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
         if !crate::process::is_alive(pid) {
             return;
@@ -1489,7 +1495,13 @@ fn forward_input(pid: u64, stop: &std::sync::atomic::AtomicBool) {
         let event = match keyboard::next(FORWARD_POLL) {
             Ok(Some(event)) => event,
             Ok(None) => continue,
-            Err(_) => return,
+            Err(_) => {
+                let lost = heap.alloc_vector2(value::kw("hangup"), value::kw("display-lost"));
+                if had_terminal && let Ok(message) = crate::process::to_message(&heap, lost) {
+                    crate::process::deliver_priority(pid, message);
+                }
+                return;
+            }
         };
         let value = polled_value(&mut heap, event);
         if matches!(value, Value::Nil) {
