@@ -625,6 +625,11 @@ impl Ty {
         }
     }
 
+    /// Every value a `(len …)` measures: the kinds with a length, and `nil`, whose length is 0.
+    pub(crate) fn with_a_length() -> Ty {
+        Ty::flat(COUNT_BITS | NIL_BIT)
+    }
+
     /// This type with its countable members' LENGTH refined to `range` — `(vector int)`
     /// of length 3, a non-empty list. A term with no countable member is unchanged; a
     /// length of exactly 0 drops the `pair` member (a list of length 0 is `nil`).
@@ -761,8 +766,10 @@ impl Ty {
     /// fit `[2, 2]`. The field count is an answer about a `(count r)` CALL, not a fact about
     /// the type's length, so it is read where that call is typed.
     pub fn record_field_count(&self) -> Option<Range> {
-        let shape = self.single()?.fields.as_deref()?;
-        if shape.is_open() {
+        let term = self.single()?;
+        let shape = term.fields.as_deref()?;
+        // Beside another member (`(record :a int) | list`) the shape speaks for its own only.
+        if shape.is_open() || term.tags & !SHAPE_BITS != 0 {
             return None;
         }
         let declared = shape.fields.len() as i64;
@@ -1147,8 +1154,15 @@ impl Ty {
         let this = self.single()?;
         // A refinement the type CARRIES describes every sequence member it was put on,
         // and is the answer wherever it is present.
+        // It says nothing of a map or a `bytes` in the same term, whose own elements join it.
         if let Some(elem) = this.elem.as_deref() {
-            return Some(elem.clone());
+            return ALL_TAGS
+                .iter()
+                .map(|&tag| 1u32 << bit(tag))
+                .filter(|member| this.tags & member & (MAP_BIT | RECORD_BIT | BYTES_BIT) != 0)
+                .try_fold(elem.clone(), |joined, member| {
+                    Some(joined.union(this.project_tag(member).elem_ty()?))
+                });
         }
         // Otherwise the element type can still be DERIVED from the kind — for the three
         // collections below. Each derivation speaks for the whole term, so each requires

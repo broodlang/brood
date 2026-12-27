@@ -76,8 +76,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     primitives.def(
         "string/split",
         Arity::range(1, 2),
-        // the pieces are strings, and there is always at least one (`""` splits to `("")`)
-        Sig::with_optional(vec![string], vec![string], Ty::list_of(string)),
+        // the pieces are strings; there is always at least one, but of `""` split at `""`
+        // (the checker's rule for this call reads the separator)
+        Sig::with_optional(
+            vec![string],
+            vec![string],
+            Ty::list_of(string).union(Ty::of(Tag::Nil)),
+        ),
         &["s", "&optional", "sep"],
         "Split s into a list of substrings on each occurrence of sep, in one O(n) pass. sep defaults to a single space, so (string/split \"1 1 +\") is the word split. An empty separator splits s into its individual characters.\n\n    (string/split \"a,b\" \",\")   ;=> (\"a\" \"b\")",
         string_split);

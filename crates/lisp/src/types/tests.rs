@@ -1744,6 +1744,49 @@ fn to_source_round_trips_through_the_annotation_parser() {
     }
 }
 
+/// The members a range speaks for are written apart from the rest of the term they ride in.
+#[test]
+fn a_range_inside_a_wider_term_is_written() {
+    let mut interp = crate::Interp::new();
+    let nil = Ty::of(Tag::Nil);
+    let from_zero = Ty::int_in(Range::at_least(0));
+    let two_long = Ty::vector_of(Ty::of(Tag::Int)).with_len(Range::point(2));
+    let short_list = Ty::list_of(Ty::of(Tag::Str)).with_len(Range::new(Some(1), Some(3)));
+    for (ty, expected) in [
+        (nil.clone().union(from_zero.clone()), "(or nil (int 0 _))"),
+        (
+            nil.clone().union(short_list.clone()),
+            "(or nil (len (list string) 1 3))",
+        ),
+        (
+            two_long.clone().union(Ty::of(Tag::Sym)),
+            "(or symbol (len (vector int) 2 2))",
+        ),
+        (nil.clone().negate(), "(not nil)"),
+        (
+            Ty::list_of(nil.clone().negate()),
+            "(len (list (not nil)) 1 _)",
+        ),
+        (
+            nil.clone().union(Ty::bool_lit(false)).negate(),
+            "(not (or false nil))",
+        ),
+        (
+            Ty::list_shape_of(vec![Ty::of(Tag::Int)]),
+            "(len (list int) 1 1)",
+        ),
+    ] {
+        let source = ty.to_source();
+        assert_eq!(source.as_deref(), Some(expected), "{ty}");
+        let form = crate::syntax::reader::read_one(&mut interp.heap, expected).expect("reads");
+        let back = super::check::annot::parse_type(&interp.heap, form).expect("a type");
+        assert!(
+            back.is_subtype(&ty) && ty.is_subtype(&back),
+            "`{ty}` is written `{expected}`, which reads back as `{back}`"
+        );
+    }
+}
+
 #[test]
 fn to_source_declines_what_it_cannot_write() {
     // `macro` has no spelling in the grammar, and neither does a LONE `native` — the
@@ -2573,6 +2616,9 @@ fn a_closed_record_knows_its_field_count() {
     );
     assert_eq!(open.record_field_count(), None, "{open}");
     assert_eq!(Ty::of(Tag::Map).record_field_count(), None);
+    // …and beside another member the shape does not speak for the whole.
+    let or_list = closed.clone().union(Ty::of(Tag::Pair));
+    assert_eq!(or_list.record_field_count(), None, "{or_list}");
     // The count stays OUT of the length slot, so the gradual relation is unchanged: a bare
     // `map` still fits a closed record shape.
     assert_eq!(closed.count_range(), Some(Range::at_least(0)), "{closed}");
@@ -2762,7 +2808,8 @@ fn a_rendering_declines_or_shows_what_it_cannot_drop() {
     // `to_source` never writes a wider type than the one it was given.
     let both = src_ty("(and (record &open :a int) (map keyword int))");
     assert_ne!(both.to_source().as_deref(), Some("(map keyword int)"));
-    assert_eq!(Ty::list_shape_of(vec![Ty::of(Tag::Int)]).to_source(), None);
+    let one_int = Ty::list_shape_of(vec![Ty::of(Tag::Int)]).to_source();
+    assert_eq!(one_int.as_deref(), Some("(len (list int) 1 1)"));
     let minus = src_ty("(not \"x\")").intersect(src_ty("(not (len string 3 3))"));
     let source = minus.to_source().unwrap_or_default();
     assert!(source.is_empty() || source.contains("\"x\""), "{source}");

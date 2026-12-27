@@ -149,7 +149,8 @@ A multi-key result prints in the map's internal order, not the order given."
 
     (dissoc {:a 1 :b 2} :b)   ;=> {:a 1}
     (dissoc {:a 1} :zz)       ;=> {:a 1}   ; absent key is a no-op"
-  (fold ks m %map-dissoc))
+  ;; asked here: `fold` hands a failure straight back
+  (fold ks (if (or (map? m) (%record? m)) m (%raise-not-map "dissoc" m)) %map-dissoc))
 
 ;; `%map-pairs` (kernel) is the single map enumerator: the entries as a list of
 ;; [k v] vectors, in one O(n) pass. `keys`/`vals`/`contains?` (and `map/reduce-kv`) are all
@@ -161,9 +162,11 @@ A multi-key result prints in the map's internal order, not the order given."
 (defn- %expect-map (who m)
   (if (if (nil? m) true (if (map? m) true (%record? m)))
     m
-    (%raise {:kind :type
-             :code "E0030"
-             :message (str who ": expected a map, got " (type-of m) " (" (pr-str m) ")")})))
+    (%raise-not-map who m)))
+(defn- %raise-not-map (who m)
+  (%raise {:kind :type
+           :code "E0030"
+           :message (str who ": expected a map, got " (type-of m) " (" (pr-str m) ")")}))
 (defn keys (m: (or nil map record) -> any)
   "The keys of map `m` (a record's are its fields, id-free). A record that stores its
 contents elsewhere answers for itself through the `Lookup` ability — a multimap gives its

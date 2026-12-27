@@ -147,6 +147,12 @@
     (assert= (assoc {} :a 1 :b 2 :c 3) {:a 1 :b 2 :c 3})
     (assert= (assoc {:a 1} :a 2 :a 3) {:a 3}))
   ; later pair wins
+  (test "a failure is not a map"
+    (let (missing (string/->number "x"))
+      ;; check-allow: the misuse is what is pinned
+      (assert-error (check-allow :type-mismatch (dissoc missing :message)))
+      (assert-error (check-allow :type-mismatch (assoc missing :message "y")))
+      (assert-error (check-allow :type-mismatch (dissoc nil :a)))))
   (test "dissoc removes one or many keys"
     (assert= (dissoc {:a 1 :b 2 :c 3} :b) {:a 1 :c 3})
     (assert= (dissoc {:a 1 :b 2 :c 3} :a :c) {:b 2}))

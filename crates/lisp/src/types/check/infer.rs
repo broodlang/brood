@@ -1345,10 +1345,22 @@ fn seq_aware_call_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> O
         "seq/drop-last" if len == 3 && matches!(items[2], Value::Int(1)) => {
             drop_one_ty(heap, false, items, ctx)
         }
-        "take" | "drop" | "seq/take-while" | "seq/drop-while" | "seq/take-last"
-        | "seq/drop-last" => {
+        "take" | "seq/take-while" | "seq/drop-last" => {
             list_result(expr_ty(heap, *items.get(1)?, ctx).and_then(|t| t.elem_ty_union()))
         }
+        // These hand back the collection itself when they leave nothing out. A count of one or
+        // more leaves something out of all but an empty one.
+        name @ ("drop" | "seq/drop-while" | "seq/take-last") => {
+            let given = expr_ty(heap, *items.get(1)?, ctx)?;
+            let listed = list_result(given.elem_ty_union())?;
+            let drops = name == "drop" && matches!(items.get(2), Some(Value::Int(1..)));
+            Some(listed.union(if drops {
+                given.with_len(Range::point(0))
+            } else {
+                given
+            }))
+        }
+        "string/split" if len == 2 || len == 3 => Some(split_ty(heap, items, ctx)),
         "count" | "%string-length" if len == 2 => count_ty(heap, items, ctx),
         "range" if len >= 2 => range_ty(heap, items, ctx),
         // `(range)` with no bound still produces numbers.
@@ -1440,11 +1452,21 @@ fn positional_read_ty(heap: &Heap, head: &str, items: &[Value], ctx: &Ctx) -> Op
     let arg = *items.get(1)?;
     let collection_ty = expr_ty(heap, arg, ctx)?;
     let is_nth = head == "nth";
+    let has_default = is_nth && items.len() == 4;
     let nth_default = || {
-        if is_nth && items.len() == 4 {
+        if has_default {
             expr_ty(heap, items[3], ctx)
         } else {
             None
+        }
+    };
+    // What a read past the end gives: `nil`, or the default. A default of unknown type makes
+    // the read's type unknown (`None`), never `nil`.
+    let absent = || {
+        if has_default {
+            nth_default()
+        } else {
+            Some(Ty::of(Tag::Nil))
         }
     };
     // A statically-known index into a tuple-typed collection resolves to that *exact*
@@ -1501,7 +1523,7 @@ fn positional_read_ty(heap: &Heap, head: &str, items: &[Value], ctx: &Ctx) -> Op
     // A read from exactly `nil` — the then-branch of `(nil? xs)` — is `nil`, or the `nth`
     // default (ADR-350), as the runtime answers.
     if collection_ty == Ty::of(Tag::Nil) {
-        return Some(nth_default().unwrap_or(Ty::of(Tag::Nil)));
+        return absent();
     }
     let elem = collection_ty.elem_ty()?;
     // `first`/`last` of a provably non-empty list is an element, full stop; every other
@@ -1556,7 +1578,7 @@ fn positional_read_ty(heap: &Heap, head: &str, items: &[Value], ctx: &Ctx) -> Op
     Some(if always_present {
         elem
     } else {
-        elem.union(nth_default().unwrap_or(Ty::of(Tag::Nil)))
+        elem.union(absent()?)
     })
 }
 
@@ -1729,6 +1751,20 @@ fn count_ty(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
             .or_else(|| arg_ty.count_range())?
     };
     Some(Ty::int_in(range))
+}
+
+/// `(string/split s sep)` — there is always a piece, except of `""` split at `""`, into its
+/// characters.
+fn split_ty(heap: &Heap, items: &[Value], ctx: &Ctx) -> Ty {
+    let empty = Ty::str_lit("");
+    let never_empty =
+        |form: &Value| expr_ty(heap, *form, ctx).is_some_and(|ty| ty.is_disjoint(&empty));
+    let pieces = Ty::list_of(Ty::of(Tag::Str));
+    if items.len() == 2 || items[1..].iter().any(never_empty) {
+        pieces
+    } else {
+        pieces.union(Ty::of(Tag::Nil))
+    }
 }
 
 /// `(range …)` is "a range of integers" (its own docstring): every argument an int means
@@ -2138,29 +2174,32 @@ fn get_ty(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<Ty> {
     let map_ty = expr_ty(heap, map_arg, ctx);
     // `(get m k default)`: an ABSENT key yields the default, so the absence case reads
     // as the default's type rather than `nil` — `(get dt :hour 0)` is `int`. A default
-    // whose type can't be pinned falls back to the two-argument reading (which admits
-    // `nil` — a superset, since it can only over-state the absence case).
+    // whose type can't be pinned may be anything, so only a key that is always there has
+    // a type to read then.
     let default_ty = match items.get(3) {
-        Some(&d) if items.len() == 4 => expr_ty(heap, d, ctx),
+        Some(&d) if items.len() == 4 => Some(expr_ty(heap, d, ctx).unwrap_or(Ty::ANY)),
         _ => None,
     };
+    let known = |read: Ty| (read != Ty::ANY).then_some(read);
     if let Value::Keyword(key) = items[2] {
         if let Some(d) = default_ty.as_ref()
             && let Some(fty) = map_ty
                 .as_ref()
                 .and_then(|t| t.record_field_ty_with_default(key, d))
         {
-            return Some(fty);
+            return known(fty);
         }
-        if let Some(fty) = map_ty.as_ref().and_then(|t| t.record_field_ty(key)) {
+        if default_ty.is_none()
+            && let Some(fty) = map_ty.as_ref().and_then(|t| t.record_field_ty(key))
+        {
             return Some(fty);
         }
     }
     let (_, v) = map_ty.as_ref().and_then(Ty::map_kv)?;
-    Some(match default_ty {
-        Some(d) => v.clone().union(d),
-        None => v.clone().union(Ty::of(Tag::Nil)),
-    })
+    match default_ty {
+        Some(d) => known(v.clone().union(d)),
+        None => Some(v.clone().union(Ty::of(Tag::Nil))),
+    }
 }
 
 /// `(get-in m [k …] [default])` with a LITERAL vector path → the `get` rule applied key

@@ -887,6 +887,13 @@
   (test "a keyword passes an arrow type"
     (assert (type-matches? '(map -> any) :name))
     (assert (not (type-matches? '(map -> any) 5))))
+  ;; …and so does one that says no more than `fn`.
+  (test "a keyword passes the type `fn`"
+    (assert (type-matches? 'fn :name))
+    (assert (type-matches? '(or nil fn) :name))
+    (assert (type-matches? 'fn inc))
+    (assert (not (type-matches? 'fn 5)))
+    (assert (not (type-matches? '(or nil fn) 'name))))
   ;; A record type was checked by its id alone, so a value forged by `assoc` passed a
   ;; contract the checker refuses statically.
   (test "a record type holds its declared field types"

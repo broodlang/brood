@@ -584,23 +584,46 @@ impl Ty {
         if self.is_rec_ref() {
             return Some(REC_DEPTH.with(|d| rec_name(d.get().saturating_sub(1))));
         }
-        // An interval (ADR-350): a lone ranged int is `(int lo hi)`; a term with a length
-        // is `(len <the rest> lo hi)`. A ranged int INSIDE a wider term has no spelling of
-        // its own (the grammar refines the int member alone), so it declines.
-        if let Some(r) = self.single().and_then(|term| term.int_slot()) {
-            if self.is_only_ranged_int() {
-                return Some(format!("(int {} {})", range_end(r.lo), range_end(r.hi)));
-            }
-            return None;
+        // Nearly everything: say what it leaves out. The grammar has no name for a macro, so a
+        // union that holds one can be written in no other way.
+        let holds = |tag: &&Tag| self.contains_tag(**tag);
+        if self.contains_tag(Tag::Macro)
+            && *self != Ty::ANY
+            && ALL_TAGS.iter().filter(holds).count() * 2 > ALL_TAGS.len()
+            && self.subtracted().is_none()
+            && let left_out = self.clone().negate()
+            && !left_out.contains_tag(Tag::Macro)
+            && left_out.clone().negate() == *self
+        {
+            return left_out.to_source().map(|source| format!("(not {source})"));
         }
-        if let Some((r, without)) = self.len_for_source() {
-            // A non-empty list under a length spells as `(list E)` inside the `(len …)`:
-            // the interval already excludes 0 (`with_len` drops the `nil`), where the
-            // bare non-empty spelling nested a second `(len (list E) 1 _)` inside.
-            let without = if without.contains_tag(Tag::Pair) && !without.contains_tag(Tag::Nil) {
-                without.union(Ty::of(Tag::Nil))
+        // An interval (ADR-350): a lone ranged int is `(int lo hi)`; a term with a length
+        // is `(len <the rest> lo hi)`. The grammar refines the int, or what has a length, alone,
+        // so in a wider term that member is written apart from the others.
+        if let Some(parts) = self.split_for_source() {
+            let parts: Vec<String> = parts
+                .iter()
+                .map(|part| part.to_source().map(flat_alternatives))
+                .collect::<Option<_>>()?;
+            return Some(format!("(or {})", parts.join(" ")));
+        }
+        if let Some(r) = self.single().and_then(|term| term.int_slot())
+            && self.subtracted().is_none()
+        {
+            return self
+                .is_only_ranged_int()
+                .then(|| format!("(int {} {})", range_end(r.lo), range_end(r.hi)));
+        }
+        if let Some((r, without)) = self.len_for_source()
+            && self.subtracted().is_none()
+        {
+            // A non-empty list is written `(list E)`, which admits `nil`; the length says it is
+            // not empty.
+            let (r, without) = if without.contains_tag(Tag::Pair) {
+                let low = r.lo.unwrap_or(0).max(1);
+                (Range::new(Some(low), r.hi), without.union(Ty::of(Tag::Nil)))
             } else {
-                without
+                (r, without)
             };
             let inner = without.to_source()?;
             return Some(format!(
@@ -694,14 +717,8 @@ impl Ty {
                 .filter(|b| self.tags & b != 0 && *b != shape_bit)
                 .fold(Ty::NEVER, |acc, b| acc.union(self.project_tag(b)));
             // Both halves may be unions of their own; one flat `(or …)` reads best.
-            fn flat(source: String) -> String {
-                source
-                    .strip_circumfix("(or ", ')')
-                    .map(str::to_string)
-                    .unwrap_or(source)
-            }
-            let rest = flat(rest.to_source()?);
-            let record = flat(self.project_tag(shape_bit).to_source()?);
+            let rest = flat_alternatives(rest.to_source()?);
+            let record = flat_alternatives(self.project_tag(shape_bit).to_source()?);
             return Some(format!("(or {rest} {record})"));
         }
         if self.tags == MAP_BIT || self.tags == RECORD_BIT {
@@ -750,7 +767,8 @@ impl Ty {
                     parts.push(format!(":{} {rendered}", value::symbol_name_ref(*name)));
                 }
                 parts.sort();
-                return Some(format!("(record{open} {})", parts.join(" ")));
+                parts.insert(0, format!("(record{open}"));
+                return Some(format!("{})", parts.join(" ")));
             }
         }
         if self.tags == VECTOR_BIT
@@ -763,12 +781,10 @@ impl Ty {
             return Some(format!("(tuple {})", parts.join(" ")));
         }
         // A list shape of two or more positions is `(list T U …)` in the grammar; ONE
-        // position has no spelling of its own (`(list T)` is the uniform list, and the
-        // element rendering below, `(len (list T) 1 _)`, admits longer lists), so it
-        // DECLINES — a suggestion must never write a wider type than the one shown.
+        // position is the uniform list (`(list T)`) of length one.
         if let Some(elems) = self.list_shape_elems() {
-            if elems.len() < 2 {
-                return None;
+            if let [only] = elems.as_slice() {
+                return Some(format!("(len (list {}) 1 1)", only.to_source()?));
             }
             let parts: Vec<String> = elems
                 .iter()
@@ -1071,4 +1087,12 @@ impl Ty {
         }
         None
     }
+}
+
+/// The alternatives of a written `(or …)` without its parentheses, to stand in a wider one.
+fn flat_alternatives(source: String) -> String {
+    source
+        .strip_circumfix("(or ", ')')
+        .map(str::to_string)
+        .unwrap_or(source)
 }

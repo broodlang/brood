@@ -994,6 +994,61 @@ fn a_count_relation_between_parameters_is_derived_from_the_callers() {
     assert!(ws[0].contains("nil | int ((nth codes i))"), "{ws:?}");
 }
 
+/// What a dropped-from collection may be: the collection itself, when nothing is left out.
+#[test]
+fn a_drop_may_hand_back_the_collection_itself() {
+    let holds = |source: &str, member: Ty| {
+        let ty = arg_ty_of(&format!("(list {source})"), "(list", 1).expect("a type");
+        assert!(member.is_subtype(&ty), "`{source}` is typed `{ty}`");
+        ty
+    };
+    holds("(drop #{1 2} 0)", Ty::set_of(Ty::int_lit(1)));
+    holds("(drop [1 2] -1)", ty_of_sig("(tuple 1 2)"));
+    holds("(seq/drop-while [1 2] odd?)", ty_of_sig("(tuple 1 2)"));
+    holds("(seq/take-last [1 2] 5)", ty_of_sig("(tuple 1 2)"));
+    // A count of one or more leaves something out of all but an empty collection.
+    let dropped = holds("(drop [1 2] 1)", ty_of_sig("(len (list 2) 1 1)"));
+    assert!(!dropped.contains_tag(Tag::Vector), "{dropped}");
+}
+
+/// `""` split at `""`, into its characters, is the one split with no pieces.
+#[test]
+fn a_split_is_empty_only_of_an_empty_string() {
+    for (source, expected) in [
+        ("(string/split \"\" \"\")", "nil | list<string>"),
+        ("(string/split \"a\" \"\")", "list<string>"),
+        ("(string/split \"\" \",\")", "list<string>"),
+        ("(string/split \"\")", "list<string>"),
+    ] {
+        assert_eq!(ty_str(source), expected, "{source}");
+    }
+}
+
+/// A list and a map in one term: the list's elements are not all there is to read.
+#[test]
+fn an_element_of_a_list_or_a_map_may_be_an_entry() {
+    let elem = |source: &str| ty_of_sig(source).elem_ty();
+    let entry = ty_of_sig("(tuple :a string)");
+    let either = elem("(or (list int) (map :a string))").expect("both are known");
+    assert!(entry.is_subtype(&either), "{either}");
+    assert_eq!(
+        elem("(or (list int) map)"),
+        None,
+        "a map of unknown entries"
+    );
+}
+
+/// A default of unknown type makes a read that may miss unknown; it read as a `nil` default.
+#[test]
+fn an_absent_read_with_an_untyped_default_has_no_type() {
+    let get = "(fn (unknown) (get {:a 1} :b unknown))";
+    assert!(!ty_str(get).contains("nil"), "typed `{}`", ty_str(get));
+    assert_eq!(ty_str("(get {:a 1} :b :none)"), ":none");
+    let read = "(fn (xs unknown) (nth (map xs (fn (_) :b)) 0 unknown))";
+    assert!(!ty_str(read).contains(":b"), "typed `{}`", ty_str(read));
+    assert_eq!(ty_str("(nth nil 0 :none)"), ":none");
+}
+
 /// A no-init `reduce` seeds the accumulator with the first element and steps over the
 /// REST: on a one-element collection it is that element, unstepped — so the seed joins
 /// the result unless the length proves two or more (ADR-350). It read `int[2..]` for

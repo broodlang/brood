@@ -594,6 +594,31 @@ impl Ty {
         })
     }
 
+    /// A single term whose int or whose length is within a range, in the parts `to_source` writes
+    /// apart: the int, the list (its length is never 0), what else has a length, the others.
+    /// `None` when it is one part already, or has no range.
+    pub(crate) fn split_for_source(&self) -> Option<Vec<Ty>> {
+        let term = self.single()?;
+        if term.neg.is_some() || term.rec_ref || (term.int_range.is_none() && term.len.is_none()) {
+            return None;
+        }
+        let mut masks = Vec::new();
+        if term.len.is_some() {
+            masks.extend([PAIR_BIT, COUNT_BITS & !PAIR_BIT]);
+        }
+        if term.int_range.is_some() {
+            masks.push(INT_BIT);
+        }
+        let others = masks.iter().fold(term.tags, |tags, mask| tags & !mask);
+        masks.insert(0, others);
+        let parts: Vec<Ty> = masks
+            .into_iter()
+            .filter(|mask| term.tags & mask != 0)
+            .map(|mask| term.project_tag(term.tags & mask))
+            .collect();
+        (parts.len() > 1).then_some(parts)
+    }
+
     /// A single term's length and the term without it, for `to_source`.
     pub(crate) fn len_for_source(&self) -> Option<(Range, Ty)> {
         let term = self.single()?;
@@ -635,10 +660,19 @@ impl Ty {
     ///   record shape with a required `never` field is no map;
     /// - a tuple or a list shape is its arity, so a stored length beside one that is the
     ///   only countable member is redundant and goes;
+    /// - a list of exactly ONE element is the shape with one position;
     /// - a string literal set filters by the length slot, which then goes.
     fn normalise_len(mut self) -> Ty {
         if self.rec_ref || self.mu {
             return self;
+        }
+        if self.tags & COUNT_BITS == PAIR_BIT
+            && self.list_shape.is_none()
+            && self.len_slot() == Some(Range::point(1))
+            && let Some(elem) = self.elem.take()
+        {
+            self.list_shape = Some(Arc::new(vec![elem.as_ref().clone()]));
+            self.len = None;
         }
         if let Some(elem) = self.elem.clone() {
             for member in [VECTOR_BIT, PAIR_BIT] {

@@ -1299,7 +1299,8 @@ call therefore walks only what changed since the last check — the rest is one 
     (%eq t 'symbol) (symbol? v)
     (%eq t 'pair) (pair? v)
     (%eq t 'map) (map? v)
-    (%eq t 'fn) (fn? v)
+    ;; A keyword is callable, as under an arrow above; the checker lets one through here too.
+    (%eq t 'fn) (or (fn? v) (keyword? v))
     (%eq t 'list) (list? v)
     (%eq t 'vector) (vector? v)
     ;; The rest of the grammar's base names (`types/check/annot.rs`), each the tag set the

@@ -46,6 +46,7 @@ Reach for an oracle whenever the thing under test is memoised below the engine. 
 | `checker` | random/malformed `(sig …)` — the checker must never panic/hang |
 | `strings` | char-indexed string ops + the form-start scanner vs a code-point oracle |
 | `linmap` | the linear-map rewrite vs an untouched named-function reference |
+| `expression_types` | the checker's type for a random expression vs the value it has (oracle) |
 | `pipeline` | `seq/l*` pipeline fusion + counted range loops vs a pre-built view |
 
 Each generator is a Brood script, seeded through `rand`:

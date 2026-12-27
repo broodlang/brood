@@ -2409,7 +2409,7 @@ it names every key the value has, and a key it doesn't declare reads as `nil`; w
 usable: `(get r :ok)` over `(or (record :ok int) (record :error string))` is
 `int | nil`, because the second alternative says `:ok` is absent. An int can carry an
 interval, `(int 0 _)` (`_` is an open end), and any countable a length, `(len (vector int)
-3 3)` — what `count` reads and a positional read is proven present by (see
+3 3)` (of a union, only its members that have a length) — what `count` reads and a positional read is proven present by (see
 [type-intervals.md](type-intervals.md)); `(list E)` is a list that may be empty, and the
 non-empty one is `(len (list E) 1 _)`.
 

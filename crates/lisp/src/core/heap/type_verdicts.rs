@@ -376,7 +376,8 @@ fn base_type_tags() -> &'static HashMap<Symbol, u32, std::hash::BuildHasherDefau
             ("map", set(&[Tag::Map])),
             ("set", set(&[Tag::Set])),
             ("bytes", set(&[Tag::Bytes])),
-            ("fn", set(&[Tag::Fn, Tag::Native])),
+            // (a keyword is callable, as an accessor: ADR-165)
+            ("fn", set(&[Tag::Fn, Tag::Native, Tag::Keyword])),
             (
                 "seqable",
                 set(&[

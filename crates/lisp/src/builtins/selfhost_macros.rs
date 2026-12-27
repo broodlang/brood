@@ -861,6 +861,12 @@ pub(super) fn expr_type(args: &[Value], _env: EnvId, heap: &mut Heap) -> LispRes
     let Some((form, _)) = forms.into_iter().next() else {
         return Ok(Value::nil());
     };
+    // The checker reads expanded code: an unexpanded `match` is a call it knows nothing of.
+    let root = heap.global();
+    let Ok(form) = crate::eval::macros::macroexpand_all(heap, form, root) else {
+        return Ok(Value::nil());
+    };
+    let form = crate::eval::macros::resolve(heap, form);
     match crate::types::check::expr_ty_of(heap, form) {
         Some(ty) => {
             let rendered = ty.to_source_or_display();

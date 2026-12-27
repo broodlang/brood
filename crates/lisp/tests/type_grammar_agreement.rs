@@ -95,6 +95,9 @@ const CASES: &[(&str, &str, bool)] = &[
     // nested: a record's field type is itself closed
     ("(record :a (record :b int))", "{:a {:b 1}}", true),
     ("(record :a (record :b int))", "{:a {:b 1 :c 2}}", false),
+    // a length is of what has one
+    ("(len (or symbol vector) 1 _)", "'sym", false),
+    ("(len (or symbol vector) 1 _)", "[1]", true),
 ];
 
 #[test]
@@ -130,6 +133,162 @@ fn the_checker_and_the_runtime_contract_agree() {
     assert!(
         drift.is_empty(),
         "the two implementations of the type grammar disagree, or with the expectation:\n{}",
+        drift.join("\n")
+    );
+}
+
+/// Every way the grammar has to write a type but an arrow, for the pairs nobody thought of.
+const TYPES: &[&str] = &[
+    "any",
+    "never",
+    "nil",
+    "bool",
+    "int",
+    "float",
+    "number",
+    "numeric",
+    "ordered",
+    "ratio",
+    "decimal",
+    "string",
+    "symbol",
+    "keyword",
+    "list",
+    "pair",
+    "vector",
+    "map",
+    "set",
+    "bytes",
+    "seqable",
+    "countable",
+    "record",
+    "failure",
+    ":a",
+    "1",
+    "true",
+    "\"\"",
+    "(int 0 _)",
+    "(int _ 1)",
+    "(int 1 2)",
+    "(len string 1 _)",
+    "(len list 0 1)",
+    "(len list 1 2)",
+    "(len vector 2 2)",
+    "(len any 1 _)",
+    "(len any 0 0)",
+    "(len (or symbol vector int) 1 _)",
+    "(len (list int) 1 1)",
+    "(len map 1 _)",
+    "(or int nil)",
+    "(or :a :b)",
+    "(or (int 0 _) string)",
+    "(and number (not int))",
+    "(not nil)",
+    "(not (or int string))",
+    "(not (vector int))",
+    "(not (int 0 _))",
+    "(and vector (not (tuple int)))",
+    "(list int)",
+    "(list int string)",
+    "(list any)",
+    "(vector int)",
+    "(vector (or int nil))",
+    "(vector never)",
+    "(set int)",
+    "(set keyword)",
+    "(seqable int)",
+    "(tuple)",
+    "(tuple int)",
+    "(tuple any any)",
+    "(tuple :a (or int nil))",
+    "(map keyword int)",
+    "(map any any)",
+    "(map string any)",
+    "(record :a int)",
+    "(record &open :a int)",
+    "(record :a (optional int))",
+    "(record &open :b (optional string))",
+    "(record :a (or int nil))",
+    "(record :a (vector int))",
+    "(rec X (or int (vector X)))",
+    "(rec X (or nil (map keyword X)))",
+    "(rec X (or string (list X)))",
+];
+
+/// Values whose static type holds them and nothing a type above tells apart from them.
+const VALUES: &[&str] = &[
+    "nil",
+    "true",
+    "false",
+    "0",
+    "1",
+    "2",
+    "-1",
+    "1.5",
+    "\"\"",
+    "\"ab\"",
+    ":a",
+    ":b",
+    "'sym",
+    "[]",
+    "[1]",
+    "[1 2]",
+    "[nil]",
+    "[\"s\"]",
+    "[:a 1]",
+    "[:a nil]",
+    "[[1] [[2]]]",
+    "(list 1)",
+    "(list 1 2)",
+    "(list 1 \"s\")",
+    "(list (list \"s\") \"t\")",
+    "{}",
+    "{:a 1}",
+    "{:a \"s\"}",
+    "{:a [1]}",
+    "{:a 1 :b \"s\"}",
+    "{:b 2}",
+    "{:a {}}",
+    "#{}",
+    "#{1}",
+    "#{:a}",
+];
+
+#[test]
+fn the_checker_and_the_runtime_contract_agree_on_every_pair() {
+    let mut interp = Interp::new();
+    let mut drift = Vec::new();
+    let read = |interp: &mut Interp, source: &str| {
+        brood::syntax::reader::read_one(&mut interp.heap, source)
+            .unwrap_or_else(|e| panic!("`{source}` does not read: {e:?}"))
+    };
+    for ty_src in TYPES {
+        let ty_form = read(&mut interp, ty_src);
+        let ty = parse_type(&interp.heap, ty_form)
+            .unwrap_or_else(|| panic!("`{ty_src}` is not a type expression"));
+        for val_src in VALUES {
+            let runtime = interp
+                .eval_str(&format!("(type-matches? '{ty_src} {val_src})"))
+                .unwrap_or_else(|e| panic!("`(type-matches? '{ty_src} {val_src})`: {e:?}"));
+            let runtime = matches!(runtime, brood::core::value::Value::Bool(true));
+            let val_form = read(&mut interp, val_src);
+            let val_ty = expr_ty_of(&interp.heap, val_form)
+                .unwrap_or_else(|| panic!("no static type for the literal `{val_src}`"));
+            // Each verdict is wrong only where the checker is SURE of the other one.
+            let sure_in = val_ty.is_subtype(&ty);
+            let sure_out = val_ty.is_disjoint(&ty);
+            if (sure_in && !runtime) || (sure_out && runtime) {
+                drift.push(format!(
+                    "`{val_src}` in `{ty_src}`: runtime {runtime}, checker {sure_in} (static \
+                     type `{val_ty}`)"
+                ));
+            }
+        }
+    }
+    assert!(
+        drift.is_empty(),
+        "the checker and the runtime contract disagree on {} pairs:\n{}",
+        drift.len(),
         drift.join("\n")
     );
 }

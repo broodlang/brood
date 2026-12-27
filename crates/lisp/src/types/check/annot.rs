@@ -896,7 +896,9 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             if crate::symbol_is!(head, "len") && items.len() == 4 {
                 let inner = parse_type(heap, items[1])?;
                 let range = parse_range(items[2], items[3])?;
-                return Some(inner.with_len(range));
+                // Of `T`, what has a length: a symbol is in no `(len (or symbol vector) 1 _)`, as
+                // the runtime contract (`%type-match`) says.
+                return Some(inner.intersect(Ty::with_a_length()).with_len(range));
             }
             // `(rec X body)` — a recursive type (ADR-349): `X` inside `body` is the whole.
             // `(rec json (or nil bool number string (vector json) (map string json)))`.

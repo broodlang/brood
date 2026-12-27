@@ -5644,3 +5644,7 @@ looked for however many shapes there are.
 makes random types, each beside a description that says by itself which values it holds, and checks what the relations claim.
 It found six wrong answers, four of which could call right code wrong. `BROOD_MODEL_ROUNDS` and `BROOD_MODEL_SEED` search
 further; 900 000 pairs over six seeds find nothing now.
+
+**2026-12-27 — a random expression's type is held against its value (KI-467, KI-468).** `scripts/fuzz/run.sh expression_types 200`
+makes expressions, asks the checker for the type of each, runs it, and looks whether the value is in the type. It found
+five kinds of wrong type and one wrong answer from `dissoc`.

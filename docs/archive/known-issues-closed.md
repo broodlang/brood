@@ -5,6 +5,38 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-468 — `dissoc` handed a failure back ✅ fixed 2026-12-27
+
+`dissoc` is a `fold` of the keys over the map, and `fold` stops at a failure and answers it. So
+`(dissoc (string/->number "x") :a)` was the failure, where `assoc`, `keys` and `merge` raise.
+
+**Fix.** `dissoc` refuses a failure as they do.
+
+**Guard.** `tests/maps_test.blsp`, "a failure is not a map".
+
+## KI-467 — The checker gave some expressions a type their value is not in ✅ fixed 2026-12-27
+
+A wrong type is a warning on right code, or a mistake let through:
+
+- `drop`, `seq/drop-while` and `seq/take-last` hand back the collection itself when they leave nothing
+  out. They were typed as a list.
+- A default of unknown type, in `get` and `nth`, was read as `nil`. It makes the answer unknown.
+- `count` of a map or a list read the map's field count for both, and an element read of the two left
+  the map's entries out.
+- `string/split` was said to give a piece always. `""` split at `""`, into its characters, has none.
+- `(len T lo hi)` kept what has no length in `T`; the runtime contract refuses it. The contract for `fn`
+  refused a keyword, which is callable (ADR-165) and which the checker lets through.
+- `reflect/expr-type` did not expand macros, so an expression with a `match` in it had no type, or
+  `never` when an arm raises. `nest check` reads expanded code and was not affected.
+- A range in a wider type, `nil | int[0..]`, and a type that is nearly everything, `(not nil)`, were not
+  written the way a `sig` is.
+
+**Guard.** `scripts/fuzz/generators/expression_types.blsp` holds the type of a random expression against
+its value. `tests/type_grammar_agreement.rs` holds the checker and the contract to each other over every
+pair of 71 types and 34 values. In the unit tests: `a_drop_may_hand_back_the_collection_itself`,
+`an_absent_read_with_an_untyped_default_has_no_type`, `a_range_inside_a_wider_term_is_written`,
+`a_split_is_empty_only_of_an_empty_string`, `an_element_of_a_list_or_a_map_may_be_an_entry`.
+
 ## KI-466 — A length was not read in two places in the type relations ✅ fixed 2026-12-27
 
 `{}` was found inside `{a?: bool, …}` of at least two entries once that type stood in a union: the rule
