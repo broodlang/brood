@@ -393,6 +393,7 @@ pub(super) fn with_rec_assumption(
     if spent > MAX_REC_UNROLLS {
         #[cfg(test)]
         REC_BUDGET_EXHAUSTED.update(|count| count + 1);
+        super::limits::met(super::limits::Limit::RecursiveRelation);
         return false;
     }
     REC_ASSUMPTIONS.with(|s| s.borrow_mut().push((a.clone(), b.clone())));
@@ -437,6 +438,9 @@ pub(super) fn meet_recursive(a: Ty, b: Ty) -> Ty {
             .any(|(x, y)| (x == &a && y == &b) || (x == &b && y == &a));
         (repeated, s.len())
     });
+    if !repeated && depth >= MAX_REC_MEET_DEPTH {
+        super::limits::met(super::limits::Limit::RecursiveMeet);
+    }
     if repeated || depth >= MAX_REC_MEET_DEPTH {
         return if a.to_string() <= b.to_string() { a } else { b };
     }

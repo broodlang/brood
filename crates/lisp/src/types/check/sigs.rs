@@ -833,6 +833,7 @@ fn self_ascent(
         }
         older = Some(std::mem::replace(&mut ret, next));
     }
+    crate::types::limits::met(crate::types::limits::Limit::RecursiveReturn);
     Some(Ty::ANY)
 }
 

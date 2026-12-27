@@ -298,3 +298,102 @@ fn a_union_widened_blindly_counts_once_however_often_it_is_typed() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn a_recursive_call_that_nests_its_argument_settles_on_a_recursive_type() {
+    // `acc` is `1`, then `1 | (list 1)`, then a level more each round: it never settled, and the
+    // call had the function's general type. Folded, the result is known to be no string.
+    let warnings = file_warnings(
+        "(defmodule caps-nesting)
+         (defn wrap (n acc) (if (= n 0) acc (wrap (- n 1) (list acc))))
+         (defn use-wrap () (string/upper (wrap 400 1)))",
+    );
+    assert!(gave_up(&warnings).is_empty(), "{warnings:?}");
+    assert!(
+        warnings.iter().any(|w| w.contains("string/upper")),
+        "the wrapped number reaches string/upper: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_parameter_that_rises_to_any_is_unknown_and_not_every_kind() {
+    // The recursive call passes an element of a map, which may be anything. Read as a value
+    // that IS of every kind, what is left once a map is ruled out holds failures and vectors,
+    // and testing a field of the result was reported (hatch's request bodies, 9 findings).
+    // The function is a loaded one, as hatch's is: that is when a call is re-typed.
+    let mut interp = crate::Interp::new();
+    interp
+        .eval_str(
+            "(do (defn caps-text-keys (v)
+                   (cond (map? v) (fold (%map-pairs v) {}
+                                    (fn (m kv) (assoc m (->string (first kv)) (caps-text-keys (first (rest kv))))))
+                         (vector? v) (seq/mapv v caps-text-keys)
+                         else v))
+                 (sig caps-text-keys (any -> any)))",
+        )
+        .unwrap_or_else(|e| panic!("{}", e.message()));
+    let form = reader::read_one(
+        &mut interp.heap,
+        "(defn use-it (m:map) (if (get (caps-text-keys m) \"name\") 1 2))",
+    )
+    .unwrap();
+    let warnings: Vec<String> = check_file(&mut interp.heap, &[form])
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn a_match_of_many_shapes_says_it_did_not_look_for_a_covered_clause() {
+    let warnings = file_warnings(
+        "(defmodule caps-shapes)
+         (defn pick (v) (match v ([:a _] 1) ([:b _] 2) ([:c _] 3) ([:d _] 4) ([:e _] 5) ([:f 1] 6) (_ 7)))",
+    );
+    let notes = gave_up(&warnings);
+    assert_eq!(notes.len(), 1, "{warnings:?}");
+    assert!(notes[0].contains("cover together"), "{}", notes[0]);
+}
+
+#[test]
+fn a_chain_of_aliases_past_the_limit_says_its_end_is_any() {
+    let mut source = String::from("(defmodule caps-aliases) (type-alias link300 int)");
+    for link in (0..300).rev() {
+        source += &format!(" (type-alias link{link} link{})", link + 1);
+    }
+    source += " (defn use-link (v:link0) v)";
+    let warnings = file_warnings(&source);
+    assert!(
+        gave_up(&warnings)
+            .iter()
+            .any(|w| w.contains("chain of type aliases")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn an_answer_kept_for_the_run_reports_its_limits_in_every_file_that_uses_it() {
+    // What a loaded function returns is worked out once. The second file is handed the kept
+    // answer, which rests on the same limit, so its notes must not depend on being first.
+    let mut interp = crate::Interp::new();
+    let chain = (0..40).fold("x".to_string(), |inner, _| format!("(first {inner})"));
+    interp
+        .eval_str(&format!("(defn caps-deep-first (x) {chain})"))
+        .unwrap_or_else(|e| panic!("{}", e.message()));
+    let mut notes_of = |source: &str| -> Vec<String> {
+        let form = reader::read_one(&mut interp.heap, source).unwrap();
+        check_file(&mut interp.heap, &[form])
+            .into_iter()
+            .map(|(_, message)| message)
+            .filter(|message| message.starts_with("checker gave up:"))
+            .collect()
+    };
+    let first = notes_of("(defn one () (caps-deep-first (list 1)))");
+    let second = notes_of("(defn two () (caps-deep-first (list 1)))");
+    assert!(
+        first.iter().any(|note| note.contains("chain of accessors")),
+        "{first:?}"
+    );
+    assert_eq!(first, second);
+    assert!(notes_of("(defn three () 3)").is_empty());
+}

@@ -30,6 +30,7 @@ pub mod check;
 
 mod construct;
 mod gradual;
+pub(crate) mod limits;
 mod literal_set;
 mod merge;
 mod range;

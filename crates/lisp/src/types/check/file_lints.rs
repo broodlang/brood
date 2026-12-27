@@ -246,7 +246,8 @@ pub(super) fn lint_unused_imports(
 
 /// The per-file budgets that DECLINE rather than answer: past the specialization fuel
 /// every re-typing question answers "unknown", and past the expression depth cap a nest
-/// types as unknown. Both are sound, and both are reported, so a file the checker largely
+/// types as unknown; the rest are [`crate::types::limits`]. All are sound, and all are
+/// reported, so a file the checker largely
 /// gave up on does not read as checked.
 pub(super) fn report_exhausted_budgets(out: &mut Vec<Finding>) {
     if sigs::fuel_exhausted() {
@@ -283,5 +284,15 @@ pub(super) fn report_exhausted_budgets(out: &mut Vec<Finding>) {
                 infer::MAX_EXPR_TY_DEPTH
             ),
         ));
+    }
+    let met = crate::types::limits::so_far();
+    for &limit in crate::types::limits::Limit::ALL {
+        if met.contains(limit) {
+            out.push(Finding::new(
+                Lint::GaveUp,
+                None,
+                format!("checker gave up: {}", limit.note()),
+            ));
+        }
     }
 }

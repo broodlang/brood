@@ -359,6 +359,7 @@ pub(super) fn reset_expr_ty_visits() {
     EXPR_TY_VISITS.with(|c| c.set(0));
     EXPR_TY_DEPTH_CAPPED.with(|seen| seen.borrow_mut().clear());
     crate::types::union_of_terms::reset_union_widenings();
+    crate::types::limits::take();
 }
 
 fn expr_ty_inner(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {

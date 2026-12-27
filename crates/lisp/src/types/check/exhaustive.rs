@@ -410,7 +410,11 @@ fn covered_by(ty: &Ty, earlier: &[Ty]) -> bool {
             .unwrap_or(Ty::NEVER);
         return ty.is_subtype(&union);
     }
-    earlier.iter().any(|prior| ty.is_subtype(prior))
+    let covered = earlier.iter().any(|prior| ty.is_subtype(prior));
+    if !covered {
+        crate::types::limits::met(crate::types::limits::Limit::ClauseCoverage);
+    }
+    covered
 }
 
 /// The EXACT set of values a `match` pattern admits, or `None` when the lattice cannot say it
@@ -462,6 +466,7 @@ fn exact_pattern_ty(
             }
             let terms: usize = alts.iter().map(|alt| alt.terms_vec().len()).sum();
             if terms > MAX_EXACT_UNION {
+                crate::types::limits::met(crate::types::limits::Limit::ClauseCoverage);
                 return None;
             }
             alts.into_iter().reduce(Ty::union)

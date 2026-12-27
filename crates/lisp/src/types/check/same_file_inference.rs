@@ -480,9 +480,10 @@ fn settle_guards(heap: &Heap, candidates: &[(Symbol, Value)], ctx: &mut Ctx) {
             }
         }
         if !changed {
-            break;
+            return;
         }
     }
+    crate::types::limits::met(crate::types::limits::Limit::PredicateRounds);
 }
 
 /// One step of a return's ascent (ADR-349/350), shared by both return fixpoints: an

@@ -244,6 +244,7 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
         return Some(Ty::ANY);
     }
     if ALIASES_EXPANDING.with(|v| v.borrow().len()) >= MAX_ALIAS_CHAIN {
+        crate::types::limits::met(crate::types::limits::Limit::AliasChain);
         return Some(Ty::ANY);
     }
     // A SELF-REFERENTIAL alias becomes a real μ type (C14): bind its own name the way

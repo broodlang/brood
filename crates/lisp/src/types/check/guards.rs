@@ -165,6 +165,7 @@ pub(in crate::types::check) fn path_of(heap: &Heap, expr: Value) -> Option<(Symb
             return Some((s, keys_outer_first));
         }
         if keys_outer_first.len() >= MAX_PATH_KEYS {
+            crate::types::limits::met(crate::types::limits::Limit::AccessPath);
             return None;
         }
         let items = list_upto(heap, expr, 3)?;

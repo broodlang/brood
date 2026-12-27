@@ -591,6 +591,9 @@ fn reverse_demand(
     depth: usize,
 ) -> Domain {
     let param_count = params.len();
+    if depth >= MAX_REVERSE_DEPTH && !expected.is_any() && matches!(form, Value::Pair(_)) {
+        crate::types::limits::met(crate::types::limits::Limit::NestedDemand);
+    }
     if depth >= MAX_REVERSE_DEPTH || expected.is_any() {
         return any_domain(param_count);
     }

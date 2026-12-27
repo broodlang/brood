@@ -34,6 +34,7 @@
 
 use super::*;
 use crate::core::heap::RuntimeCode;
+use crate::types::limits::{self, Limit, LimitsMet};
 
 /// How many image answers may be worked out inside one another — a chain down the image's
 /// call graph. Past it the innermost question is refused, and nothing on the chain is kept.
@@ -109,6 +110,8 @@ struct Kept {
     view: Rc<[ViewRead]>,
     /// Shared by every use, and numbered so a file records it once.
     observed: Rc<(u32, Observed)>,
+    /// The limits that cut it short: every file that uses the answer reports them.
+    limits: LimitsMet,
 }
 
 /// One lookup in the checked file's view of the image, and a fingerprint of what it found.
@@ -260,7 +263,7 @@ thread_local! {
     static RECORDED: RefCell<FastSet<u32>> = RefCell::new(FastSet::default());
     /// Answers that could not be kept (they rest on a refusal, [`POISONED`]), by question and
     /// the exact chain open when it was asked, until the outermost answer ends ([`answer`]).
-    static UNKEPT: RefCell<FastMap<(Question, Box<[u32]>), Answer>> =
+    static UNKEPT: RefCell<FastMap<(Question, Box<[u32]>), (Answer, LimitsMet)>> =
         RefCell::new(FastMap::default());
 }
 
@@ -589,29 +592,32 @@ pub(super) fn answer(
     if let Some(poison) = refused {
         if poison {
             POISONED.set(POISONED.get() + 1);
+            limits::met(Limit::LibraryDepth);
         }
         return None;
     }
-    let variants: Vec<(Answer, Rc<(u32, Observed)>, Rc<[ViewRead]>)> = STORE.with(|store| {
-        store
-            .borrow()
-            .kept
-            .get(&question)
-            .map(|variants| {
-                variants
-                    .iter()
-                    .map(|kept| {
-                        (
-                            kept.answer.clone(),
-                            Rc::clone(&kept.observed),
-                            Rc::clone(&kept.view),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    });
-    for (found, observed, view) in variants {
+    let variants: Vec<(Answer, Rc<(u32, Observed)>, Rc<[ViewRead]>, LimitsMet)> =
+        STORE.with(|store| {
+            store
+                .borrow()
+                .kept
+                .get(&question)
+                .map(|variants| {
+                    variants
+                        .iter()
+                        .map(|kept| {
+                            (
+                                kept.answer.clone(),
+                                Rc::clone(&kept.observed),
+                                Rc::clone(&kept.view),
+                                kept.limits,
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    for (found, observed, view, met) in variants {
         let number = observed.0;
         let holds = match VIEW_HOLDS.with(|holds| holds.borrow().get(&number).copied()) {
             Some(holds) => holds,
@@ -629,6 +635,7 @@ pub(super) fn answer(
                 }
             });
             record(heap, &observed);
+            limits::include(met);
             return Some(found);
         }
     }
@@ -641,13 +648,18 @@ pub(super) fn answer(
     // and its asker is poisoned by it as working it out would have.
     let open_chain: Box<[u32]> = WORKING.with(|working| working.borrow().as_slice().into());
     let unkept_key = (question.clone(), open_chain);
-    if let Some(found) = UNKEPT.with(|unkept| unkept.borrow().get(&unkept_key).cloned()) {
+    if let Some((found, met)) = UNKEPT.with(|unkept| unkept.borrow().get(&unkept_key).cloned()) {
         POISONED.set(POISONED.get() + 1);
+        limits::include(met);
         return Some(found);
     }
+    // This answer's limits are the ones its own working-out meets. What `prepare_signatures`
+    // asks ahead is reported by whichever answer comes to use it.
+    let outer_limits = limits::take();
     if matches!(question, Question::Sig(_) | Question::Overloads(_)) {
         prepare_signatures(heap, id);
     }
+    limits::take();
     let poisoned_before = POISONED.get();
     let outer = heap.take_check_dep_record();
     heap.begin_check_dep_record();
@@ -687,6 +699,8 @@ pub(super) fn answer(
     if let Some(outer) = outer {
         heap.put_check_dep_record(outer);
     }
+    let met = limits::so_far();
+    limits::include(outer_limits);
     let keep = POISONED.get() == poisoned_before;
     if !keep {
         UNKEPT.with(|unkept| {
@@ -694,7 +708,7 @@ pub(super) fn answer(
             if unkept.len() >= MAX_UNKEPT {
                 unkept.clear();
             }
-            unkept.insert(unkept_key, found.clone());
+            unkept.insert(unkept_key, (found.clone(), met));
         });
     }
     let observed = STORE.with(|store| {
@@ -718,6 +732,7 @@ pub(super) fn answer(
                 answer: found.clone(),
                 view,
                 observed: Rc::clone(&observed),
+                limits: met,
             });
             VIEW_HOLDS.with(|holds| holds.borrow_mut().insert(number, true));
         }

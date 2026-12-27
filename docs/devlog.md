@@ -5623,3 +5623,11 @@ typed `fn` in one failed at the call.
 
 **2026-12-27 — an op's parameters say their types like any others (KI-463).** `(scale (self factor:float) :-> int)`.
 **Breaking:** the pair `(factor float)` is an error that names the new spelling.
+
+**2026-12-27 — the checker says so at every limit that costs an answer, and one limit goes.** Ten more bounds print a
+`checker gave up:` note when a file meets them, from one table (`types/limits.rs`). A kept answer about a library function
+carries the limits it met, so a file's notes do not depend on which file asked first. Three depths the design sets
+(how far a call is re-typed for its caller) print nothing. The notes led straight to a cause: re-typing a recursive call never
+settled when the function nests its own argument (`(wrap (- n 1) (list acc))`, a JSON value rebuilt with text keys), since it
+grew a level a round where the return fixpoints fold it into a recursive type. It folds now, and no such note is left in
+Brood or its sixteen projects. A call whose argument rises to `any` on the way has the function's general type.

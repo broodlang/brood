@@ -412,8 +412,9 @@ fn specialize_unmemoized(
 /// Bound on the joint fixpoint of [`specialize_recursive`]. A scalar accumulator settles
 /// on its third round (`0` → `int`, then unchanged), a list builder on its fourth (a
 /// literal seed widens, then the element type, then the result catches up), a tuple
-/// whose slots feed each other one later; two rounds of slack on top of that.
-const MAX_RECURSIVE_ITERS: usize = 6;
+/// whose slots feed each other one later; two rounds of
+/// slack on top of that, and the last three widen by depth ([`ascend`]).
+const MAX_RECURSIVE_ITERS: usize = 8;
 
 /// [`specialized_ret`] for a **self-recursive** function: the result of `sym` called with
 /// arguments of types `inputs`, as the least fixpoint of the parameters and the result
@@ -473,7 +474,8 @@ pub(super) fn specialize_recursive(
     };
     let mut params: Vec<Option<Ty>> = inputs.to_vec();
     let mut ret = Ty::NEVER;
-    for _ in 0..MAX_RECURSIVE_ITERS {
+    let mut older: (Vec<Option<Ty>>, Option<Ty>) = (vec![None; params.len()], None);
+    for round_number in 0..MAX_RECURSIVE_ITERS {
         // One unit of the file's budget per round, like an arm re-typed above.
         if !spend_fuel() {
             return None;
@@ -506,13 +508,22 @@ pub(super) fn specialize_recursive(
         // `10`, then `9 | 10`, … — a descent the round never ends on its own.
         let next: Vec<Option<Ty>> = next
             .into_iter()
-            .zip(params.iter())
-            .map(|(n, p)| match (n, p) {
-                (Some(n), Some(p)) => Some(n.widen_intervals_against(p)),
+            .zip(params.iter().zip(&older.0))
+            .map(|(n, (p, o))| match (n, p) {
+                (Some(n), Some(p)) => Some(ascend(n, p, o.as_ref(), round_number)),
                 (n, _) => n,
             })
             .collect();
-        let next_ret = next_ret.map(|r| r.widen_intervals_against(&ret));
+        // An argument that rose to `any` is unknown, and the call then says nothing the
+        // function's general type does not. Going on would read it as a value of every kind: a
+        // test of it leaves "every kind but map", and that is reported where an unknown value
+        // is not (hatch's request bodies, 30 findings).
+        if next.iter().zip(&params).any(|(risen, given)| {
+            risen.as_ref().is_some_and(Ty::is_any) && given.as_ref().is_some_and(|ty| !ty.is_any())
+        }) {
+            return None;
+        }
+        let next_ret = next_ret.map(|r| ascend(r, &ret, older.1.as_ref(), round_number));
         // Converged only when a TYPED tail reproduces `ret` under unchanged parameters —
         // a genuine fixpoint of the round, which is all the soundness argument needs.
         // A round whose tail cannot be typed contributes nothing and the loop goes on:
@@ -529,12 +540,32 @@ pub(super) fn specialize_recursive(
         if next == params && next_ret.is_none() {
             return None;
         }
-        params = next;
+        older.0 = std::mem::replace(&mut params, next);
         if let Some(r) = next_ret {
-            ret = r;
+            older.1 = Some(std::mem::replace(&mut ret, r));
         }
     }
+    crate::types::limits::met(crate::types::limits::Limit::RecursiveCall);
     None
+}
+
+/// One step of a parameter's or the result's ascent in [`specialize_recursive`], as the return
+/// fixpoints take it: an interval that moved goes to its infinity, a value that nests the one
+/// of an earlier round folds into a recursive type, and in the last rounds the rest is cut to
+/// a depth. Each only widens, so a round that changes nothing is still a fixpoint. Without the
+/// folding a list of lists, or a JSON value rebuilt with its keys as text, grew a level a
+/// round and never settled.
+fn ascend(next: Ty, current: &Ty, older: Option<&Ty>, round_number: usize) -> Ty {
+    let next = next.widen_intervals_against(current);
+    let folded = std::iter::once(current)
+        .chain(older)
+        .find_map(|previous| Ty::fold_recursive(previous, &next));
+    let next = folded.unwrap_or(next);
+    if round_number + 3 >= MAX_RECURSIVE_ITERS {
+        next.widened_below(WIDEN_DEPTH)
+    } else {
+        next
+    }
 }
 
 /// Every `(sym a₁ … aₙ)` call of exactly `arity` arguments inside `form`, as its argument
