@@ -13,6 +13,11 @@
 //! (an inode watch would follow the old file and go silent). A directory is watched itself,
 //! non-recursively, and its messages name the entry that changed. The directory must exist.
 //!
+//! **A watched directory may itself go and come back** — a branch switch, a build directory
+//! cleaned. The OS watch is on the directory's inode and ends with it, so a directory
+//! reported gone is [`LOST`]: a thread looks for it until it is there again, watches the new
+//! one, and tells every handle on it `:created` (KI-454).
+//!
 //! **Bursts coalesce.** A handle has at most one message per (path, kind) waiting in its
 //! owner's mailbox: an event that finds one still queued is dropped, and the next event after
 //! the owner receives it sends a fresh one. So a message means "this path changed since you
@@ -30,6 +35,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use crate::core::value;
 use crate::host::owned::OwnedTable;
@@ -100,18 +106,48 @@ struct Watcher {
     handles: OwnedTable<Arc<Watch>>,
 }
 
+impl Watcher {
+    /// Put the OS watch on `directory` as it is now, dropping one left on what it was.
+    fn arm(&mut self, directory: &Path) -> notify::Result<()> {
+        // Refused when there is none, which is the usual case.
+        let _ = notify::Watcher::unwatch(&mut self.backend, directory);
+        notify::Watcher::watch(
+            &mut self.backend,
+            directory,
+            notify::RecursiveMode::NonRecursive,
+        )
+    }
+}
+
 /// The OS process's one watcher, made by the first `file/watch`. `None` until then (and
 /// after a backend that could not start, which the next watch tries again).
 ///
-/// Lock order: WATCHER, then ROUTES. The backend's own thread takes only ROUTES (in
-/// [`on_event`]), and `watch`/`unwatch` on the backend may wait for that thread, so ROUTES
-/// is never held across a backend call.
+/// Lock order: WATCHER, then ROUTES or LOST. The backend's own thread takes only ROUTES
+/// and LOST (in [`on_event`]), and `watch`/`unwatch` on the backend may wait for that thread, so
+/// neither is held across a backend call.
 static WATCHER: LazyLock<Mutex<Option<Watcher>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Canonical directory → the handles routed through it. What the backend's thread reads to
 /// turn an event into messages.
 static ROUTES: LazyLock<Mutex<HashMap<PathBuf, Vec<Arc<Watch>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The watched directories that went away, whose OS watch went with them, and whether the
+/// thread that waits for them ([`await_lost`]) is running. A leaf lock: nothing is taken
+/// while it is held.
+static LOST: LazyLock<Mutex<Lost>> = LazyLock::new(|| Mutex::new(Lost::default()));
+
+#[derive(Default)]
+struct Lost {
+    directories: HashSet<PathBuf>,
+    awaited: bool,
+}
+
+/// How long [`await_lost`] waits between looks, at first and at most: a directory that is
+/// deleted and recreated is back at once, and one that is gone for good costs a `stat` every
+/// two seconds while something still watches it.
+const FIRST_LOOK: Duration = Duration::from_millis(20);
+const LAST_LOOK: Duration = Duration::from_secs(2);
 
 /// Start watching `path` for process `owner`: the new handle's ref id, or why not (the
 /// directory is missing, or the OS refused a watch).
@@ -151,13 +187,15 @@ pub fn watch(path: &str, owner: u64) -> Result<u64, String> {
         unreachable!("the watcher was just made")
     };
     let count = watcher.directories.get(&directory).copied().unwrap_or(0);
-    if count == 0 {
-        notify::Watcher::watch(
-            &mut watcher.backend,
-            &directory,
-            notify::RecursiveMode::NonRecursive,
-        )
-        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    // A lost directory is counted and has no OS watch. It stays lost here, so that the
+    // handles made before it went are still told it is back.
+    let lost = crate::core::sync::lock(&LOST)
+        .directories
+        .contains(&directory);
+    if count == 0 || lost {
+        watcher
+            .arm(&directory)
+            .map_err(|error| format!("{}: {error}", directory.display()))?;
     }
     watcher.directories.insert(directory.clone(), count + 1);
     let id = crate::process::next_ref();
@@ -303,27 +341,110 @@ fn changes(event: &notify::Event) -> Vec<(PathBuf, Change)> {
 }
 
 /// The backend's event handler, on its own thread: route each change to the handles that
-/// watch it. An event the backend says it lost track of (a kernel queue overflow) reaches
-/// every handle as a change to its own path, so nothing is missed for good.
+/// watch it. What the backend lost track of (a kernel queue overflow, events it could not
+/// read) reaches every handle as a change to its own path, so nothing is missed for good.
 fn on_event(result: notify::Result<notify::Event>) {
-    let Ok(event) = result else {
-        return;
-    };
+    let missed = result.as_ref().map_or(true, notify::Event::need_rescan);
+    let changes = result.map_or_else(|_| Vec::new(), |event| changes(&event));
     let mut deliveries: Vec<(Arc<Watch>, PathBuf, Change)> = Vec::new();
+    let mut lost: Vec<PathBuf> = Vec::new();
     {
         let routes = crate::core::sync::lock(&ROUTES);
-        if event.need_rescan() {
+        if missed {
             for handle in routes.values().flatten() {
                 deliveries.push((handle.clone(), handle.spelled.clone(), Change::Modified));
             }
         }
-        for (path, change) in changes(&event) {
+        for (path, change) in changes {
             route(&routes, &path, change, &mut deliveries);
+            if change == Change::Removed && routes.contains_key(&path) {
+                lost.push(path);
+            }
         }
+    }
+    if !lost.is_empty() {
+        lose(lost);
     }
     for (handle, path, change) in deliveries {
         send(handle, &path, change);
     }
+}
+
+/// Record that `directories` went away, and see that something is waiting for them.
+fn lose(directories: Vec<PathBuf>) {
+    let mut lost = crate::core::sync::lock(&LOST);
+    lost.directories.extend(directories);
+    if !lost.awaited {
+        // Out of threads: the next directory lost tries again.
+        lost.awaited = std::thread::Builder::new()
+            .name("brood-rewatch".into())
+            .spawn(await_lost)
+            .is_ok();
+    }
+}
+
+/// Look for the lost directories until each is back or no longer watched. This cannot be done
+/// on the backend's own thread, which a new watch waits for.
+fn await_lost() {
+    let mut pause = FIRST_LOOK;
+    loop {
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(LAST_LOOK);
+        for (handle, path, change) in rewatch_returned() {
+            send(handle, &path, change);
+        }
+        let mut lost = crate::core::sync::lock(&LOST);
+        if lost.directories.is_empty() {
+            lost.awaited = false;
+            return;
+        }
+    }
+}
+
+/// Watch every lost directory that is there again. Answers what its handles are to be told:
+/// a directory watch that the directory was created, a file watch that its file was, when it
+/// is in the new directory already.
+fn rewatch_returned() -> Vec<(Arc<Watch>, PathBuf, Change)> {
+    let mut deliveries = Vec::new();
+    let mut guard = crate::core::sync::lock(&WATCHER);
+    let Some(watcher) = guard.as_mut() else {
+        return deliveries;
+    };
+    let candidates: Vec<PathBuf> = crate::core::sync::lock(&LOST)
+        .directories
+        .iter()
+        .cloned()
+        .collect();
+    for directory in candidates {
+        let watched = watcher.directories.contains_key(&directory);
+        if watched && !directory.is_dir() {
+            continue;
+        }
+        // Off the list before the watch goes on: if it goes again from here, that event puts
+        // it back.
+        crate::core::sync::lock(&LOST)
+            .directories
+            .remove(&directory);
+        if !watched {
+            continue;
+        }
+        if watcher.arm(&directory).is_err() {
+            // Gone again already, or the OS refused: keep looking.
+            crate::core::sync::lock(&LOST).directories.insert(directory);
+            continue;
+        }
+        let routes = crate::core::sync::lock(&ROUTES);
+        for handle in routes.get(&directory).into_iter().flatten() {
+            let there = handle
+                .name
+                .as_ref()
+                .is_none_or(|name| directory.join(name).exists());
+            if there {
+                deliveries.push((handle.clone(), handle.spelled.clone(), Change::Created));
+            }
+        }
+    }
+    deliveries
 }
 
 /// Collect the handles `path`'s `change` reaches: file watches on its directory that name

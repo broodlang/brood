@@ -5554,3 +5554,7 @@ worked. Whoever sees the death first now sets the flag.
 **2026-12-27 — a pattern group Brood does not have is an error (ADR-1011).** `(?m)` and `(?=...)` read as a
 group holding a question mark, matched nothing and said nothing; the HTTP benchmark fixture had one.
 `regex/problem` gives the same message as a value, for a pattern still being typed.
+**2026-12-27 — a watched directory may go and come back (KI-454).** `file/watch` asked the OS once per directory
+and trusted its own count from then on, so a directory deleted and recreated was silent for every handle, old or
+new. Reading for ignored failures found this one too: the count was a record of what had been asked for, not of
+what was there.

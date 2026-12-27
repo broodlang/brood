@@ -3088,6 +3088,11 @@ is watched through its directory, so:
 - the watch survives the file being deleted and recreated, or replaced by a rename (how
   editors save, how logs rotate), with `:removed` and then `:created`.
 
+The directory may go and come back too, as a branch switch does to one. Its handles are told
+`:created` once it is back: a directory watch for the directory, a file watch for the file if it
+is there. What was written before that message is not reported entry by entry, so read the
+directory again.
+
 Bursts coalesce. While a message for a path and kind sits unreceived in the mailbox,
 further changes of that kind send nothing. The next change after you receive it sends a
 fresh one. A message therefore means "this changed since you last heard", so re-read the

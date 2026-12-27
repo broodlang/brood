@@ -5,6 +5,25 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-454 — A watched directory that was deleted and recreated was never heard from again ✅ fixed 2026-12-27
+
+**Symptom.** Found by reading, then reproduced. `file/watch` on a directory, or on a file in it, went silent for
+good once the directory was deleted and made again. A `file/watch` asked for afterwards answered a handle and
+heard nothing either.
+
+**Cause.** The OS watch is on the directory's inode and ends with it. The watcher counts the handles on each
+directory and asks the OS only for the first, so the count said a watch was there when none was.
+
+**Why it survived.** The tests recreate a file, never its directory, and `nest check --watch`, the main user, also
+looks for itself every five seconds, so a lost watch only made it slow.
+
+**Fix.** A directory reported gone goes on a list. A thread looks for each until it is back, from 20 ms apart up to
+2 s, watches the new one, and tells its handles `:created`; it ends when the list is empty. A new watch on a listed
+directory asks the OS whatever the count says. An error reading events, which was dropped, now tells every handle
+to look again, as an overflow already did.
+
+**Guard.** `tests/file_watch_test.blsp`: both of its new tests on a recreated directory fail without the fix.
+
 ## KI-453 — A `match` clause saw the names of the clause before it that had failed ✅ fixed 2026-12-26
 
 **Fixed 2026-12-26.** `(let (x :outer) (match [1 2] ([x :three] x) ([_ y] [x y])))` answered `[1 2]`, not

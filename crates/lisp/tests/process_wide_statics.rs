@@ -75,6 +75,8 @@ const PROCESS_WIDE: &[(&str, &str, Reason)] = &[
     // thread — and the handles routed through it, keyed by ref ids unique across the process.
     ("host/file_watch.rs", "WATCHER", OneMachine),
     ("host/file_watch.rs", "ROUTES", ProcessUniqueKeys),
+    // Watched directories that went away: facts about this machine's file system.
+    ("host/file_watch.rs", "LOST", OneMachine),
     ("host/wasm.rs", "REGISTRY", ProcessUniqueKeys),
     // Native kernel libraries (ADR-807): tokens are random and unique across the process, as
     // a wasm instance's are; the crash marks are the process's one record of what native code
