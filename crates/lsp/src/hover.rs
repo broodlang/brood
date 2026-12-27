@@ -126,7 +126,6 @@ const NOT_CALLS: &[&str] = &[
     "comment",
     "defmodule",
     "sig",
-    "sig!",
     "type-alias",
     "defrecord",
     "defability",

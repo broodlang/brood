@@ -260,7 +260,7 @@ static disjointness checking: `Ty::of_value` (the runtime-value → static-type
 bridge) turns a literal keyword appearing in code into its singleton type, so
 `(c-mode :bogus)` against a declared `(or :maximized :fullboth :fullscreen
 nil)` is a provable disjointness the checker catches, not just the runtime
-contract (`sig!`). Int/bool/string literal *types* are fully shipped
+contract (`:enforced`). Int/bool/string literal *types* are fully shipped
 (ADR-117/120) — but only for **declared sigs**; a literal int/bool/string
 *argument* doesn't get the same `of_value` treatment keyword arguments do.
 Extending `of_value` for int was tried and reverted during the ADR-117 work:
@@ -291,7 +291,7 @@ argument in the identical shape would have caught — i.e., real evidence the
 asymmetry between keyword and the other three kinds costs something, not just
 that it's there.
 
-**Workaround today.** `sig!` still catches the mismatch at runtime (the
+**Workaround today.** `:enforced` still catches the mismatch at runtime (the
 enforcement path doesn't depend on `of_value` at all); the gap is purely in
 the *static* checker's precision for this one case shape.
 
@@ -399,7 +399,7 @@ this waits.
 **What to decide when picked up.** Whether the optionality argument wins, or whether
 there's a spelling that stays optional yet inline (e.g. inline types allowed but never
 required, `(defn f (x y) …)` still legal alongside `(defn f ((x int) (y int) -> int) …)`)
-— and whether that dual shape is worth the `defn`/`sig_of`/`defrecord`-emitted-sigs/`sig!`
+— and whether that dual shape is worth the `defn`/`sig_of`/`defrecord`-emitted-sigs/`:enforced`
 churn. The ergonomic/precision gap is author-time, not a runtime footgun, so there's no
 urgency.
 

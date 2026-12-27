@@ -1437,7 +1437,7 @@ pub(super) fn parse_sig_decl_with_vars(heap: &Heap, form: Value) -> Option<(Symb
     Some((name, parse_arrow_type_with_vars(heap, type_value?)?))
 }
 
-/// The pieces of any `(sig name T prop…)` / `(sig! …)` declaration: the name, the
+/// The pieces of any `(sig name T prop…)` / `(sig … :enforced)` declaration: the name, the
 /// type-form `T` when one is written, and the property keywords after it (ADR-351) —
 /// `(sig f (int -> int) :pure :total)`, or `(sig f :pure)` with no type at all. `None` for
 /// anything that is not a `sig` form of that shape (a property must be a keyword, and
@@ -1461,7 +1461,7 @@ pub(super) fn sig_decl_head(
     let Some(&Value::Sym(head)) = items.first() else {
         return None;
     };
-    if !crate::symbol_is!(head, "sig") && !crate::symbol_is!(head, "sig!") {
+    if !crate::symbol_is!(head, "sig") {
         return None;
     }
     let Some(&Value::Sym(name)) = items.get(1) else {
@@ -1488,7 +1488,7 @@ pub(super) fn sig_decl_head(
     Some((name, type_value, props))
 }
 
-/// The `(name, type-form)` of any `(sig name T)` / `(sig! name T)` declaration,
+/// The `(name, type-form)` of any `(sig name T)` / `(sig name T :enforced)` declaration,
 /// whatever `T` turns out to be — the shape-only recogniser the *validation* pass
 /// needs, since every other recogniser here returns `None` for a declaration it
 /// cannot parse, which is exactly the case being reported on.
@@ -1502,7 +1502,7 @@ pub(super) fn sig_decl_parts(heap: &Heap, form: Value) -> Option<(Symbol, Value)
 /// non-arrow type-expr (`(sig x int)` — accepted by the grammar but not a call
 /// signature, so nothing to record in slice 1).
 pub(super) fn parse_sig_decl(heap: &Heap, form: Value) -> Option<(Symbol, Sig)> {
-    // `sig` (static only) and `sig!` (also runtime-enforced) declare the same
+    // `sig` (static only) and `:enforced` (also runtime-enforced) declare the same
     // signature as far as the checker is concerned — it reads both.
     let (name, type_value, _) = sig_decl_head(heap, form)?;
     // Only an arrow type-expr is a callable signature worth recording.

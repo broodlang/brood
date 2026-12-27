@@ -109,7 +109,7 @@ Instead of a permanent whole-program proof, treat soundness as a claim about
    assumed: confirmed unconditional, no flag needed). That gives genuine
    "reject if it doesn't typecheck" semantics for an automated pipeline,
    exactly where a build has always been allowed to fail, without changing a
-   single thing about how the interactive/live image behaves. `(sig! …)`
+   single thing about how the interactive/live image behaves. `(sig … :enforced)`
    remains the opt-in hard runtime gate for anyone who wants an actual
    enforced boundary inside the running image.
 

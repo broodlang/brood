@@ -2,7 +2,7 @@
 //!
 //! `contract_apply` runs at every `def` of a name with a declared arrow and used to apply
 //! the Brood hook `%contract-wrap` unconditionally, leaving the decision to the hook — which,
-//! unarmed and not `sig!`-forced, always declines. That is a Brood call per declared
+//! unarmed and not `:enforced`, always declines. That is a Brood call per declared
 //! definition at load time: while `io` materialised, the hook's `not` crossed the JIT's tier
 //! threshold and every short `brood file` run instantiated Cranelift at boot to compile it —
 //! `startup` +6% at the 422c92a5 benchmark refresh. The kernel now hoists the hook's own first
@@ -11,7 +11,7 @@
 //! The hook is a reserved prelude name, so the program observes it through
 //! `%load-module-source` — the loader that holds the reserved-name exemption — wrapping the
 //! original in a closure that records each name it is offered. Three names: two plain `sig`s
-//! (one above its `defn`, one below — both go through the same offer) and one `sig!`.
+//! (one above its `defn`, one below — both go through the same offer) and one `:enforced`.
 //!
 //! Unarmed: only the forced name is offered, and only it enforces. Armed (`BROOD_CONTRACTS=1`,
 //! the `nest run`/`nest test` default): all three are offered and all three enforce — the
@@ -37,7 +37,7 @@ const PROGRAM: &str = "\
 (sig above (int -> int))\n\
 (defn above (n) n)\n\
 (defn g (n) n)\n\
-(sig! g (int -> int))\n\
+(sig g (int -> int) :enforced)\n\
 (io/puts (str \"offered f=\" (%table-has? %kw-calls 'f) \" above=\" (%table-has? %kw-calls 'above) \" g=\" (%table-has? %kw-calls 'g)))\n\
 (io/puts (str \"g-bad: \" (try (g \"x\") (catch e (str \"RAISED \" (get e :kind))))))\n\
 (io/puts (str \"f-bad: \" (try (f \"x\") (catch e (str \"RAISED \" (get e :kind))))))\n\
@@ -82,7 +82,7 @@ fn unarmed_only_a_forced_name_reaches_the_policy() {
     let text = run(false);
     assert!(
         text.contains("offered f=false above=false g=true"),
-        "unarmed, a plain `sig` (above or below its defn) must not call the hook; `sig!` must:\n{text}"
+        "unarmed, a plain `sig` (above or below its defn) must not call the hook; `:enforced` must:\n{text}"
     );
     assert!(
         text.contains("g-bad: RAISED :contract") && text.contains("f-bad: x"),

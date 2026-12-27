@@ -751,7 +751,7 @@ Written beside the definition, like `(sig …)`, and cleared if the name is rede
 Read by the advisory type checker. At runtime a declaration only: under
 `BROOD_CONTRACTS=1` — which `nest run` and `nest test` set by default — every
 declared arrow is ALSO enforced at each call, whichever side of the definition
-it is written on (ADR-381); `(sig! …)` enforces one whatever the mode. Type
+it is written on (ADR-381); `:enforced` checks one whatever the mode. Type
 grammar: base names (`int` `string` `number` `list` `vector` `map` `fn` `any` …),
 arrows `(p… -> r)`, `(list E)`/`(vector E)`, `(or A B)`, and `(& rest-type)`
 for variadic tails.
@@ -759,10 +759,15 @@ for variadic tails.
 Property keywords may follow the type — or stand alone — to declare what the
 checker should hold the function to (ADR-351): `:pure` (no effect: no message, no
 I/O, no table write, no read of the clock or the environment) and `:total` (every
-self-call decreases an argument, and no `match` in the body can fail).
+self-call decreases an argument, and no `match` in the body can fail). `:enforced`
+is a switch, not a claim (ADR-1021): the types are checked at EVERY call whatever the
+mode, the module's own calls included, and a mismatch throws a blamed contract error.
+A function with typed parameters takes the same keywords straight after them.
 
     (sig area (number -> number) :pure)
-    (sig walk :total)"
+    (sig walk :total)
+    (sig parse-port (string -> int) :enforced)
+    (defn half (value:int -> number) :pure (/ value 2))"
   ;; Register the declaration on the heap (keyed by the module-qualified global name,
   ;; resolved as `def` would) so the checker treats it as `name`'s authoritative
   ;; signature everywhere — intra-module and cross-module — not just in a bare file's
@@ -831,7 +836,7 @@ and the runtime contract agree. A base type name (`int`, `map`, …) is never re
 ;; reads. A pure runtime no-op — it just yields the wrapped body's value.
 ;; Recognised categories: `:unreachable-clause`,
 ;; `:type-mismatch` (a `sig`-declared return/argument the body deliberately
-;; violates — e.g. a negative test proving a `sig!` runtime contract throws),
+;; violates — e.g. a negative test proving an `:enforced` sig runtime contract throws),
 ;; `:unbound`, `:deprecated`, and `:discarded-catch` (a
 ;; `(catch e nil)` whose constant is genuinely the answer).
 ;; Wraps one or many forms (top-level defns or an inner expression).
@@ -1065,7 +1070,7 @@ since its clause either always runs or never does. `else` must be the last test.
           (%registry-member? '*abilities* leaf) true
           ;; A name nothing defines — no base type, alias, record or ability — is a
           ;; misspelling in the declaration. Accepting it (what this was) made a typo in a
-          ;; `sig!` enforce nothing, silently; the checker reports the same name statically.
+          ;; `:enforced` enforce nothing, silently; the checker reports the same name statically.
           else (%unknown-contract-type t))))))
 
 (defn- %unknown-contract-type (t)
@@ -1171,7 +1176,7 @@ call therefore walks only what changed since the last check — the rest is one 
           ;; contract can check of a function value. A keyword is callable too — it reads
           ;; its key out of a map (ADR-165), so `(map people :name)` hands one to a callback
           ;; parameter — and the checker admits it there (`relax_param_for_arg`); the
-          ;; contract refusing what the checker accepts made `sig!` raise on a correct call.
+          ;; contract refusing what the checker accepts made `:enforced` raise on a correct call.
           (%le 0 (%sig-pos t '-> 0)) (or (fn? v) (keyword? v))
           ;; `(is T)` — a type guard's result (ADR-301): the VALUE is a bool; what it
           ;; proves about the argument is the checker's business, not the contract's.
@@ -1248,7 +1253,7 @@ call therefore walks only what changed since the last check — the rest is one 
           ;; a key it does not declare must be absent. That is what makes a
           ;; record say what a value is *not*, which is what discriminates
           ;; a tagged union — and the contract has to agree with the checker
-          ;; about it or `sig!` and `nest check` would disagree on the same
+          ;; about it or `:enforced` and `nest check` would disagree on the same
           ;; declaration.
           ;; A shape carrying the `:__id__` pseudo-field is a `defrecord` constructor's result:
           ;; it admits a record of exactly that id (ADR-542), checked against its fields. A
@@ -1324,7 +1329,7 @@ call therefore walks only what changed since the last check — the rest is one 
     (%eq t 'socket) (%eq (type-of v) :socket)
     (%eq t 'subprocess) (%eq (type-of v) :subprocess)
     ;; A `type-alias` ALIAS name (ADR-327): match the type it names, in its place — never
-    ;; the `else true` below, or a `sig!` over an alias accepts ANY value (KI-165).
+    ;; the `else true` below, or an `:enforced` sig over an alias accepts ANY value (KI-165).
     ;;
     ;; Termination has two halves, and the split between them is why `seen` is threaded
     ;; through some recursive calls and not others.
@@ -1349,10 +1354,10 @@ call therefore walks only what changed since the last check — the rest is one 
 
 (defn- %sig-pos (xs x n)
   "Position of `x` in the list `xs` (from index `n`), or -1 — also -1 when `xs` is not a
-list at all. Expansion-time helper for `sig!` that predates `index-of` in the prelude's own
+list at all. Expansion-time helper for `:enforced` that predates `index-of` in the prelude's own
 load order.
 
-The non-list answer is load-bearing: a `(sig *name* int)` declares a VALUE's type, so `sig!`
+The non-list answer is load-bearing: a `(sig *name* int)` declares a VALUE's type, so `:enforced`
 asks where its `->` is and must hear \"nowhere\" — calling `first` on the symbol would fail
 the module under BROOD_CONTRACTS=1."
   (if (pair? xs)

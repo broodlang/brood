@@ -205,7 +205,7 @@ enum NameKind {
     /// An open ability: any value may gain an impl, so any value is admitted.
     OpenAbility,
     /// A name nothing defines: a misspelled declaration. Left to the walk, which raises
-    /// naming it — accepting it made a typo in a `sig!` enforce nothing.
+    /// naming it — accepting it made a typo in an `:enforced` sig enforce nothing.
     Unknown,
 }
 

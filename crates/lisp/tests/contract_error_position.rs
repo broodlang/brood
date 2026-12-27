@@ -14,9 +14,9 @@ use brood::eval::compile::{Tier, set_forced_ceiling};
 /// `[file line]` of the error each probe catches, and every trace frame's file, printed.
 const PROGRAM: &str = r#"
 (defn thin (a b) (+ a b))
-(sig! thin (any any -> any))
+(sig thin (any any -> any) :enforced)
 (defn checked (a b) (+ a b))
-(sig! checked (int int -> int))
+(sig checked (int int -> int) :enforced)
 (defn call-thin (x)
   (let (r (thin x 1)) r))
 (defn call-checked (x)

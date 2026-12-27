@@ -1,0 +1,58 @@
+;; `:enforced` (ADR-1021): a function whose declared types are checked at every call whatever
+;; the contract mode, its own module's calls included. Beside `:pure` and `:total` it is
+;; written straight after the parameters, or on a `sig`.
+(defmodule enforced-test (:use test))
+
+(defn enforced-half (value:int -> int) :enforced "Half of `value`." (math/quot value 2))
+
+(check-allow :type-mismatch
+  (defn enforced-liar (value:int -> int) :pure :enforced (str value)))
+
+(sig enforced-either (and (int -> int) (string -> string)))
+(defn enforced-either (value) :pure value)
+
+(defn- enforced-private (value:string -> string) :enforced value)
+
+(defn enforced-keyword () :pure)
+
+(defn enforced-guarded (value:int -> int) :enforced :when (> value 0) value)
+
+(defn- refusal (source)
+  (try (do (reflect/eval-string source) nil) (catch problem (error-message problem))))
+
+(defn- code-of (thunk)
+  (try (do (thunk) nil) (catch problem (get problem :code))))
+
+(describe ":enforced on a definition"
+  (test "a wrong argument is refused in every mode, from the module itself"
+    (assert= 4 (enforced-half 9))
+    (assert= "E0080" (code-of (fn () (enforced-half (reflect/eval "9"))))))
+  (test "a wrong answer is refused"
+    (assert= "E0080" (code-of (fn () (enforced-liar 1)))))
+  (test "a private function takes it too"
+    (assert= "ok" (enforced-private "ok"))
+    (assert= "E0080" (code-of (fn () (enforced-private (reflect/eval 7))))))
+  (test "the docstring after the property is still the docstring"
+    (is (includes? (reflect/doc enforced-half) "Half of")))
+  (test "a guard follows the property"
+    (assert= 3 (enforced-guarded 3))
+    (assert= "E0080" (code-of (fn () (enforced-guarded (reflect/eval "3")))))
+    (assert-error (enforced-guarded -3)))
+  (test "a body that is only a property's name is the body"
+    (assert= :pure (enforced-keyword)))
+  :isolated (test "it holds in a spawned process"
+    (let (parent (self))
+      (spawn (fn () (send parent [:answer (code-of (fn () (enforced-half (reflect/eval "9"))))])))
+      (assert= "E0080" (receive ([:answer code] code) (after 5000 :timeout))))))
+
+(describe "a property nobody can read is an error"
+  (test "an unknown one, on a defn and on a sig"
+    (is (includes? (refusal "(defn slot-a (value:int) :enforcd value)")
+          ":enforcd is not a property"))
+    (is (includes? (refusal "(sig slot-b (int -> int) :enforcd)") ":enforcd is not a property")))
+  (test "one written after the docstring"
+    (is (includes? (refusal "(defn slot-c (value:int) \"Doc.\" :pure value)")
+          "goes before the docstring")))
+  (test ":enforced with no type to enforce"
+    (is (includes? (refusal "(defn slot-d (value) :enforced value)") "no type is declared"))
+    (is (includes? (refusal "(sig slot-e :enforced)") "no type is declared"))))

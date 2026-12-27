@@ -23,30 +23,30 @@
   (let (before (entered) value (thunk)) [(- (entered) before) value]))
 
 (defn dispatch-add (a b) (+ a b))
-(sig! dispatch-add (int int -> int))
+(sig dispatch-add (int int -> int) :enforced)
 
 (check-allow :type-mismatch
   (defn dispatch-lies (x) (str "not " x)))
-(sig! dispatch-lies (int -> int))
+(sig dispatch-lies (int -> int) :enforced)
 
 (defn dispatch-any (x) [x x])
-(sig! dispatch-any (int -> any))
+(sig dispatch-any (int -> any) :enforced)
 
 (defn dispatch-maybe (x) (when (> x 0) (str x)))
-(sig! dispatch-maybe (int -> (or nil string)))
+(sig dispatch-maybe (int -> (or nil string)) :enforced)
 
 (defn dispatch-sum (x & more) (reduce more x +))
-(sig! dispatch-sum (int & int -> int))
+(sig dispatch-sum (int & int -> int) :enforced)
 
 (defn dispatch-opt (s &optional n) (str s (or n 0)))
-(sig! dispatch-opt (string &optional int -> string))
+(sig dispatch-opt (string &optional int -> string) :enforced)
 
 (defrecord dispatch-point (x y))
 (defn dispatch-make (x) (dispatch-point x x))
-(sig! dispatch-make (int -> dispatch-point))
+(sig dispatch-make (int -> dispatch-point) :enforced)
 
 (defn dispatch-counts (n) {:n n :next (inc n)})
-(sig! dispatch-counts (int -> (map keyword int)))
+(sig dispatch-counts (int -> (map keyword int)) :enforced)
 
 (defn dispatch-caller (n) (let (result (dispatch-add n 1)) result))
 (defn dispatch-lies-caller (n) (let (result (dispatch-lies n)) result))
@@ -116,16 +116,16 @@
 ;; equal result type is not stacked again, whether the frame owing it is a shim's or the
 ;; dispatcher's handler.
 (defn dispatch-ping (n) (if (= n 0) :done (dispatch-pong (dec n))))
-(sig! dispatch-ping (int -> keyword))
+(sig dispatch-ping (int -> keyword) :enforced)
 (defn dispatch-pong (n) (if (= n 0) :done (dispatch-ping (dec n))))
-(sig! dispatch-pong (int -> keyword))
+(sig dispatch-pong (int -> keyword) :enforced)
 
 (check-allow :type-mismatch
   (defn dispatch-narrow (n) (if (= n 0) "s" (dispatch-wide (dec n)))))
-(sig! dispatch-narrow (int -> string))
+(sig dispatch-narrow (int -> string) :enforced)
 (check-allow :type-mismatch
   (defn dispatch-wide (n) (if (= n 0) 7 (dispatch-narrow (dec n)))))
-(sig! dispatch-wide (int -> (or int string)))
+(sig dispatch-wide (int -> (or int string)) :enforced)
 
 (describe "contracted tail calls"
   (test "a return-checked mutual recursion runs flat"
@@ -140,11 +140,11 @@
 ;; the same way. What the cache must never do is outlive what it was filled under: an
 ;; argument it cannot vouch for still runs the shim, and a result still gets its check.
 (defn dispatch-site-double (x) (* 2 x))
-(sig! dispatch-site-double (int -> int))
+(sig dispatch-site-double (int -> int) :enforced)
 
 (check-allow :type-mismatch
   (defn dispatch-site-maybe-lie (x) (if (< x 0) "negative" x)))
-(sig! dispatch-site-maybe-lie (int -> int))
+(sig dispatch-site-maybe-lie (int -> int) :enforced)
 
 (defn dispatch-site-loop (n acc)
   (if (= n 0) acc (dispatch-site-loop (- n 1) (+ acc (dispatch-site-double n)))))
@@ -184,13 +184,13 @@
 (defrecord dispatch-buffer (name lines))
 (defrecord dispatch-other (name))
 (defn dispatch-buffer-name (buffer) (:name buffer))
-(sig! dispatch-buffer-name (dispatch-buffer -> any))
+(sig dispatch-buffer-name (dispatch-buffer -> any) :enforced)
 (defn dispatch-tuple-sum (pair) (+ (first pair) (second pair)))
-(sig! dispatch-tuple-sum ((tuple int int) -> int))
+(sig dispatch-tuple-sum ((tuple int int) -> int) :enforced)
 (defn dispatch-map-size (table) (count table))
-(sig! dispatch-map-size ((map keyword int) -> int))
+(sig dispatch-map-size ((map keyword int) -> int) :enforced)
 (defn dispatch-rows (n) (map (range n) (fn (i) [i (str i)])))
-(sig! dispatch-rows (int -> (list (tuple int string))))
+(sig dispatch-rows (int -> (list (tuple int string))) :enforced)
 
 (describe "record names and compound forms are decided without the walk"
   (test "a defrecord-typed argument is entered"

@@ -257,7 +257,7 @@ pub(super) fn eval_builtin(args: &[Value], env: EnvId, heap: &mut Heap) -> LispR
 /// are re-established for its defs (ADR-065).
 ///
 /// Three heads define with no `def` in their name: an `impl`, which binds an ability's methods
-/// for a value (a module contract is one, ADR-761); a `type-alias`; and a `sig`/`sig!`, without
+/// for a value (a module contract is one, ADR-761); a `type-alias`; and a `sig`, without
 /// which an edited signature went on being enforced as it was before the save (KI-461). And a
 /// `do` or `check-allow` around nothing but definitions is one.
 ///
@@ -281,9 +281,7 @@ fn is_definition(heap: &Heap, form: Value, root: EnvId) -> bool {
                 .peekable();
             inner.peek().is_some() && inner.all(|&item| is_definition(heap, item, root))
         }
-        name if name.starts_with("def")
-            || matches!(name, "impl" | "type-alias" | "sig" | "sig!") =>
-        {
+        name if name.starts_with("def") || matches!(name, "impl" | "type-alias" | "sig") => {
             // Resolved through the current namespace and imports, so a definer macro used
             // bare from its module (`deflive` from `(:use web/live)`) is recognised.
             let resolved = crate::eval::macros::resolve_reference(heap, head);

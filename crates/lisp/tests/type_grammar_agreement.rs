@@ -1,7 +1,7 @@
 //! The type grammar is implemented **twice**, and this makes the two agree.
 //!
 //! A `(sig …)` is read by the Rust checker (`types::check::annot::parse_type` plus the
-//! lattice relations) and, under `sig!` / `BROOD_CONTRACTS=1`, by the Brood runtime
+//! lattice relations) and, under `:enforced` / `BROOD_CONTRACTS=1`, by the Brood runtime
 //! (`type-matches?` in `std/prelude/core.blsp`). Both answer the same question — *does
 //! this value inhabit this type* — through completely separate code, and nothing made
 //! them answer it the same way.
@@ -49,7 +49,7 @@ const CASES: &[(&str, &str, bool)] = &[
     ("(not nil)", "nil", false),
     // Negative LITERAL atoms — the complement of a literal, which the lattice now holds
     // exactly (an equality guard's else branch produces these). The runtime matcher has
-    // to agree, or a `sig!` contract and the static check disagree about the same type.
+    // to agree, or an `:enforced` sig contract and the static check disagree about the same type.
     ("(not :ok)", ":err", true),
     ("(not :ok)", ":ok", false),
     ("(not :ok)", "5", true),
@@ -102,7 +102,7 @@ fn the_checker_and_the_runtime_contract_agree() {
     let mut interp = Interp::new();
     let mut drift = Vec::new();
     for (ty_src, val_src, expected) in CASES {
-        // The runtime's answer, through the same primitive a `sig!` contract calls.
+        // The runtime's answer, through the same primitive an `:enforced` sig contract calls.
         let runtime = interp
             .eval_str(&format!("(type-matches? '{ty_src} {val_src})"))
             .unwrap_or_else(|e| panic!("`(type-matches? '{ty_src} {val_src})`: {e:?}"));

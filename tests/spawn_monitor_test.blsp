@@ -112,7 +112,7 @@
     (receive ([:down ^r ^p reason] reason) (after test/*wait-ms* :lost))))
 
 (defn- smt-int-only (n) n)
-(sig! smt-int-only (int -> int))
+(sig smt-int-only (int -> int) :enforced)
 
 (describe "spawn-monitor: the reason is what a catch would bind"
   (test "a thrown map arrives as thrown, with the standard fields filled in"

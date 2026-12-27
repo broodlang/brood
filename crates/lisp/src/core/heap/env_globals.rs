@@ -18,7 +18,6 @@ pub(crate) struct TakenDeclaration {
     pub(crate) name: Symbol,
     form: crate::process::Message,
     declarer: Option<Symbol>,
-    forced: bool,
 }
 
 impl Heap {
@@ -416,18 +415,6 @@ impl Heap {
     /// an embedded module defines while loading.
     pub fn reserve_global(&self, sym: Symbol) {
         self.runtime.seal(sym);
-    }
-
-    /// Force `sym`'s declared contract (`sig!`, ADR-381/382): enforced whatever the mode
-    /// and at every call, its own module's included. Runtime-level, so a globals restore
-    /// does not roll it back.
-    pub fn force_contract(&self, sym: Symbol) {
-        self.runtime.force_contract(sym);
-    }
-
-    /// Was `sym`'s contract forced by a `sig!`?
-    pub fn is_contract_forced(&self, sym: Symbol) -> bool {
-        self.runtime.is_contract_forced(sym)
     }
 
     /// True while this process is loading an embedded std module.
@@ -1756,7 +1743,7 @@ impl Heap {
     /// under the table's write guard, for KI-193's reason.
     ///
     /// Everything recorded ABOUT the name goes with it — its side facts (privacy, meta,
-    /// def site, registry mark, `defdyn` mark), its declared `sig`, a `sig!` force — and
+    /// def site, registry mark, `defdyn` mark), its declared `sig` — and
     /// its generation moves, so a temporary rebinding saved before the removal cannot be
     /// restored over it (`%global-generation`). Inside an open module load the removal is
     /// staged like a define (ADR-344): the loader reads the name as unbound at once, and
@@ -1764,7 +1751,6 @@ impl Heap {
     pub fn env_undefine(&mut self, sym: Symbol) -> bool {
         self.note_global_write(sym);
         self.forget_side_facts(sym);
-        self.runtime.unforce_contract(sym);
         self.remove_declared_sig(sym);
         let removed = if self.in_journalled_load() {
             if matches!(self.staged_lookup(sym), Some(None)) {
@@ -2269,11 +2255,9 @@ impl Heap {
                 name: key,
                 form,
                 declarer: self.sig_declarer(key),
-                forced: self.is_contract_forced(key),
             });
             self.note_global_write(key);
             self.remove_declared_sig(key);
-            self.runtime.unforce_contract(key);
         }
         taken
     }
@@ -2283,11 +2267,6 @@ impl Heap {
         let form = crate::process::from_message(self, &taken.form);
         self.set_declared_sig(taken.name, form);
         self.set_sig_declarer(taken.name, taken.declarer);
-        if taken.forced {
-            self.runtime.force_contract(taken.name);
-        } else {
-            self.runtime.unforce_contract(taken.name);
-        }
     }
 
     /// Remove `sym`'s declaration from the runtime store and its two indexes.

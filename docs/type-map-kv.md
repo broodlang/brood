@@ -14,7 +14,7 @@ through `first`/`nth`/`map`/`filter`. Maps are still flat — a `map?` check is 
 best `type-matches?` can do:
 
 ```lisp fragment
-(sig! lookup ((map keyword int) -> int))
+(sig lookup ((map keyword int) -> int) :enforced)
 (lookup {:a "oops"})  ; passes the contract — map? is true
                       ; but the value is a string, not int
 ```
@@ -113,7 +113,7 @@ use `Ty::of(Tag::Map)` and keep working unchanged.
 
 - **Runtime:** walking `%map-pairs` on every call is O(n) in the map size. For
   most annotation-checked maps this is acceptable; if it's a hot path, prefer
-  `sig` (static-only) over `sig!`. Same trade-off as `(list int)` element checks.
+  `sig` (static-only) over `:enforced`. Same trade-off as `(list int)` element checks.
 - **Checker (slice 1):** widening to flat `Ty::Map` is always sound — disjointness
   can never false-positive on a wider type.
 - **Checker (slice 2):** `map_kv` refinement follows the same rules as `elem`:
@@ -127,7 +127,7 @@ In `contract_test.blsp`:
 
 ```lisp fragment
 (defn c-lookup (m k) (get m k 0))
-(sig! c-lookup ((map keyword int) keyword -> int))
+(sig c-lookup ((map keyword int) keyword -> int) :enforced)
 
 ;; correct
 (assert= (c-lookup {:a 1 :b 2} :a) 1)

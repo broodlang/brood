@@ -41,7 +41,7 @@ pub use resolve::*;
 use template_escape::*;
 use typed::*;
 pub(crate) use typed::{
-    TYPED_FN, defn_param_types, plain_param_types, typed_fn_lambda, typed_param_sig,
+    PROPERTIES, TYPED_FN, defn_param_types, plain_param_types, typed_fn_lambda, typed_param_sig,
 };
 
 use crate::core::heap::Heap;

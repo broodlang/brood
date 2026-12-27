@@ -323,7 +323,7 @@ fn reload_defs_applies_definitions_and_skips_calls() {
 
 /// A reload keeps the signatures the file declares now, and no others (KI-461): an edited one is
 /// the edited one, a deleted one is not enforced, and a reload that throws leaves them all as
-/// they were. Whole-function `sig!`s, so the answer is the same whatever the contract mode.
+/// they were. Whole-function `:enforced` sigs, so the answer is the same whatever the contract mode.
 #[test]
 fn a_reload_replaces_the_signatures_the_file_declares() {
     for (header, prefix) in [("", ""), ("(defmodule relosig)\n", "relosig/")] {
@@ -347,9 +347,9 @@ fn a_reload_replaces_the_signatures_the_file_declares() {
         let signature = |name: &str| format!("(reflect/declared-signature '{prefix}{name})");
 
         write(
-            "(type-alias amount int)\n(sig! plain (amount -> amount))\n(defn plain (v) v)\n\
+            "(type-alias amount int)\n(sig plain (amount -> amount) :enforced)\n(defn plain (v) v)\n\
              (defn typed (v:int -> int) v)\n\
-             (check-allow :unbound (sig! wrapped (int -> int)) (defn wrapped (v) v))\n",
+             (check-allow :unbound (sig wrapped (int -> int) :enforced) (defn wrapped (v) v))\n",
         );
         assert_eq!(answer(&reload), ":loaded");
         for name in ["plain", "wrapped"] {
@@ -359,9 +359,9 @@ fn a_reload_replaces_the_signatures_the_file_declares() {
         let typed_first = answer(&signature("typed"));
 
         // The same file saved with every type changed, and a form that throws after them.
-        let edited = "(type-alias amount string)\n(sig! plain (amount -> amount))\n\
+        let edited = "(type-alias amount string)\n(sig plain (amount -> amount) :enforced)\n\
                       (defn plain (v) v)\n(defn typed (v:string -> string) v)\n\
-                      (check-allow :unbound (sig! wrapped (string -> string)) (defn wrapped (v) v))\n";
+                      (check-allow :unbound (sig wrapped (string -> string) :enforced) (defn wrapped (v) v))\n";
         write(&format!("{edited}(def boom (error \"no\"))\n"));
         assert_eq!(answer(&reload), ":failed");
         for name in ["plain", "wrapped"] {
@@ -389,7 +389,7 @@ fn a_reload_replaces_the_signatures_the_file_declares() {
         // Every type deleted, but the one a form the reload does not run declares.
         write(
             "(defn plain (v) v)\n(defn typed (v) v)\n(defn wrapped (v) v)\n\
-             (when true (sig! wrapped (string -> string)))\n",
+             (when true (sig wrapped (string -> string) :enforced))\n",
         );
         assert_eq!(answer(&reload), ":loaded");
         assert_eq!(answer(&takes("plain", "1")), "true");

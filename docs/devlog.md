@@ -5609,3 +5609,6 @@ after a save until a restart, and a failed reload kept the new types beside the 
 
 **2026-12-27 — a parameter's default is expanded like the rest of the function (KI-462).** A named `fn`, a named `let` or a
 typed `fn` in one failed at the call.
+
+**2026-12-27 — `:enforced` replaces `sig!`, and properties follow a function's parameters (ADR-1021). BREAKING.**
+`(defn port (text:string -> int) :enforced …)`; `:pure` and `:total` go there too. A misspelled property is an error.

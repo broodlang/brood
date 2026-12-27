@@ -48,7 +48,7 @@ type     ::= … | type-var
            | (type-var -> type-var)  ; arrow with vars
 ```
 
-Variables are scoped to **one `sig`/`sig!` declaration**. Two uses of `?A` in the
+Variables are scoped to **one `sig` declaration**. Two uses of `?A` in the
 same declaration refer to the same type; `?A` in one `sig` and `?A` in another
 are independent.
 
@@ -98,23 +98,23 @@ When two args both bind the same var (`?A` appears in params 1 and 3), the
 bindings are **unioned** — `?A → T1 ∪ T2`. This is sound (we over-approximate)
 and matches how element types in `reduce` already work.
 
-### Runtime — type variables in `sig!`
+### Runtime — type variables in `:enforced`
 
 At runtime, a type variable is an *unknown* type. The `type-matches?` function
-(which drives `sig!` checks) already returns `true` for unknown type names:
+(which drives `:enforced` checks) already returns `true` for unknown type names:
 
 ```lisp fragment
 ;; in the (symbol? t) / else branch of type-matches?:
 else true   ; unknown base name → accept
 ```
 
-A type-var symbol like `'?A` is unknown to `type-matches?`, so **`sig!` with
+A type-var symbol like `'?A` is unknown to `type-matches?`, so **`:enforced` with
 type variables performs no runtime check on variable positions** — identical
 to the existing "unknown type → accept" rule. No change to `type-matches?`.
 
 This is correct: a type variable is a static constraint, not a runtime one. The
 runtime contract is still useful for the non-variable parts of the signature —
-`(sig! my-map ((?A -> ?B) (list ?A) -> (list ?B)))` still checks that arg 1 is
+`(sig my-map ((?A -> ?B) (list ?A) -> (list ?B)) :enforced)` still checks that arg 1 is
 a fn and arg 2 is a list.
 
 ## Representation
@@ -123,7 +123,7 @@ a fn and arg 2 is a list.
 
 Type variables are valid Brood symbols starting with `?`. `parse_type` on a
 `?A` symbol returns `Ty::ANY` (accept everything — the checker substitution
-handles the precision). No change to `type-matches?` or `sig!`.
+handles the precision). No change to `type-matches?` or `:enforced`.
 
 ### Rust side (`annot.rs` + `types.rs` + `walk.rs`)
 
@@ -183,7 +183,7 @@ The checker resolves `SigTerm → Ty` at each call site by:
 
 To ship incrementally without touching `NativeFn`:
 
-1. Type variables in *user `sig`/`sig!` declarations only*. Keep `NativeFn::sig`
+1. Type variables in *user `sig` declarations only*. Keep `NativeFn::sig`
    as `Sig` with `Vec<Ty>` (introduce `SigTerm` only in the user-sig path).
 2. Checkers reads user sigs via `Ctx.declared: HashMap<Symbol, SigWithVars>` (a
    new type alias); primitive sigs stay `Sig`. Merge at the call site: if the
@@ -193,16 +193,16 @@ This way the blast radius for slice 1 is limited to `annot.rs` (parser),
 `check/ctx.rs` (declared map type), and `check/walk.rs` (call-site resolution) —
 *not* `NativeFn` and not the hundreds of primitive `Sig::new(…)` calls.
 
-## Interaction with `BROOD_CONTRACTS=1` / `sig!`
+## Interaction with `BROOD_CONTRACTS=1` / `:enforced`
 
-Variables in `sig!` pass through silently (unknown types accept). Document this
-clearly: a `sig!` with type variables enforces the non-variable parts (shape,
+Variables in `:enforced` pass through silently (unknown types accept). Document this
+clearly: an `:enforced` sig with type variables enforces the non-variable parts (shape,
 known base types) but not the cross-argument type relationships. For full
 cross-argument enforcement you need a handwritten contract:
 
 ```lisp
-;; sig! enforces fn? and list? but not that they share a type variable
-(sig! my-map ((?A -> ?B) (list ?A) -> (list ?B)))
+;; :enforced enforces fn? and list? but not that they share a type variable
+(sig my-map ((?A -> ?B) (list ?A) -> (list ?B)) :enforced)
 
 ;; handwritten contract enforces element-type coherence (opt-in, expensive):
 (defn my-map! (f xs)

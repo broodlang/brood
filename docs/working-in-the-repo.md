@@ -187,7 +187,7 @@ for the templates whose `main` terminates).
 (pin a type the checker can actually prove; `any` is what a broken position yields too).
 
 **`map` is a function name AND a type name.** `(map K V)` in a `sig` is a type; `(map -> int)`
-parses as a two-argument call. Check `(sig …)` **and** `(sig! …)`.
+parses as a two-argument call. Check `(sig …)` **and** `(sig … :enforced)`.
 
 **Prefer the reorder that fails loudly.** Moving a collection into argument one fails at once;
 reordering a *callback's own* parameters fails silently (ADR-308 keeps `(fn (acc x))`).

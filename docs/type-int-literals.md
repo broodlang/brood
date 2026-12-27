@@ -92,7 +92,7 @@ One new branch, next to the keyword one:
 ```
 
 Before this, a bare int in type position fell all the way to the `else true`
-catch-all — silently accepted, never enforced. `sig!`/`BROOD_CONTRACTS=1` now
+catch-all — silently accepted, never enforced. `:enforced`/`BROOD_CONTRACTS=1` now
 actually check it.
 
 ## Deferred

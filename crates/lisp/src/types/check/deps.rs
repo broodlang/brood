@@ -77,7 +77,7 @@ pub(super) fn obs_global(heap: &Heap, sym: Symbol) -> Option<Value> {
 /// and a narrowing of that (`(not vector)` after a `vector?` test) then failed a precise
 /// demand that the unarmed check, inferring from the real body, met (KI-384). The original
 /// is read from the shim itself (`shim_original`, the closure its frame captures), so a root
-/// name, which has no uncontracted alias, and a `sig!`-forced one, whose alias IS the shim,
+/// name, which has no uncontracted alias, and an `:enforced` one, whose alias IS the shim,
 /// are read through too.
 pub(super) fn obs_function(heap: &Heap, sym: Symbol) -> Option<Value> {
     let global = obs_global(heap, sym)?;

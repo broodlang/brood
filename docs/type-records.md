@@ -25,7 +25,7 @@ config/options/record-shaped maps aren't uniform: different keys carry different
 types, and some keys are optional.
 
 ```lisp fragment
-(sig! make-window ((record :title string :width int) -> any))
+(sig make-window ((record :title string :width int) -> any) :enforced)
 (make-window {:title "main"})              ; missing :width — rejected
 (make-window {:title 42 :width 800})       ; :title is not a string — rejected
 ```
@@ -236,7 +236,7 @@ Smaller items, each additive, gated on a real consumer (ADR-011):
 
 - **Runtime:** `type-matches?`'s record branch is O(fields) per call (plus one
   `get` per field, itself O(1) amortized on the CHAMP map) — same cost profile
-  as `(map K V)`'s O(entries) walk. Prefer static-only `sig` over `sig!` on a
+  as `(map K V)`'s O(entries) walk. Prefer static-only `sig` over `:enforced` on a
   hot path.
 - **Checker:** every piece above was verified against contract #5 — see
   `record_subtyping_is_width_and_depth_but_conservative`,

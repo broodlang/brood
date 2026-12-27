@@ -1941,7 +1941,7 @@ fn sqrt_call_site_inline_recognizes_the_moved_math_wrapper() {
 /// declaration is `(number -> float)`, which the inline's own guard (a positive `Float` or
 /// `Int` in, a `Float` out) can never violate.
 ///
-/// A shim is forced here with `sig!` (arming is a process-wide switch a unit test cannot
+/// A shim is forced here with `:enforced` (arming is a process-wide switch a unit test cannot
 /// flip): first with `math/sqrt`'s own declaration, which must still inline, then with a
 /// narrower one, which must not: there the inline would skip a check that can fail
 /// (`(math/sqrt 2.0)` is refused by `(int -> float)`).
@@ -1952,12 +1952,12 @@ fn sqrt_call_site_inline_looks_through_a_contract_shim_it_cannot_violate() {
         .eval_str("(require-one 'math)")
         .expect("load std/math");
     interp
-        .eval_str("(sig! math/sqrt (number -> float))")
+        .eval_str("(sig math/sqrt (number -> float) :enforced)")
         .expect("force math/sqrt's own declaration");
     let bound = interp.eval_str("math/sqrt").expect("read math/sqrt back");
     assert!(
         crate::builtins::contracts::shim_original(&interp.heap, bound).is_some(),
-        "`sig!` must have bound a contract shim, or this test proves nothing"
+        "`:enforced` must have bound a contract shim, or this test proves nothing"
     );
     assert_eq!(
         resolve_prim1(&interp.heap, value::intern("math/sqrt")),
@@ -1966,7 +1966,7 @@ fn sqrt_call_site_inline_looks_through_a_contract_shim_it_cannot_violate() {
          armed runs (`nest run`, `nest test`) otherwise pay a full contracted call a root"
     );
     interp
-        .eval_str("(sig! math/sqrt (int -> float))")
+        .eval_str("(sig math/sqrt (int -> float) :enforced)")
         .expect("narrow the declaration");
     assert_eq!(
         resolve_prim1(&interp.heap, value::intern("math/sqrt")),
@@ -1987,16 +1987,16 @@ fn abs_call_site_inline_recognizes_the_wrapper_and_looks_through_its_shim() {
     let resolved = |interp: &crate::Interp, name| resolve_prim1(&interp.heap, value::intern(name));
     assert_eq!(resolved(&interp, "math/abs"), Some(PrimOp1::Abs));
     interp
-        .eval_str("(sig! math/abs (number -> number))")
+        .eval_str("(sig math/abs (number -> number) :enforced)")
         .expect("force math/abs's own declaration");
     let bound = interp.eval_str("math/abs").expect("read math/abs back");
     assert!(
         crate::builtins::contracts::shim_original(&interp.heap, bound).is_some(),
-        "`sig!` must have bound a contract shim, or this test proves nothing"
+        "`:enforced` must have bound a contract shim, or this test proves nothing"
     );
     assert_eq!(resolved(&interp, "math/abs"), Some(PrimOp1::Abs));
     interp
-        .eval_str("(sig! math/abs (int -> int))")
+        .eval_str("(sig math/abs (int -> int) :enforced)")
         .expect("narrow the declaration");
     assert_eq!(resolved(&interp, "math/abs"), None);
     interp
@@ -2016,12 +2016,12 @@ fn int_op_inline_looks_through_a_contract_shim_it_cannot_violate() {
         .eval_str("(require-one 'math)")
         .expect("load std/math");
     interp
-        .eval_str("(sig! math/rem (int int -> int))")
+        .eval_str("(sig math/rem (int int -> int) :enforced)")
         .expect("force math/rem's own declaration");
     let bound = interp.eval_str("math/rem").expect("read math/rem back");
     assert!(
         crate::builtins::contracts::shim_original(&interp.heap, bound).is_some(),
-        "`sig!` must have bound a contract shim, or this test proves nothing"
+        "`:enforced` must have bound a contract shim, or this test proves nothing"
     );
     assert_eq!(
         resolve_prim(&interp.heap, value::intern("math/rem")).map(|(op, _)| op),
@@ -2029,7 +2029,7 @@ fn int_op_inline_looks_through_a_contract_shim_it_cannot_violate() {
         "a shim declaring (int int -> int) over `%rem` must still inline"
     );
     interp
-        .eval_str("(sig! math/rem (int int -> number))")
+        .eval_str("(sig math/rem (int int -> number) :enforced)")
         .expect("change the declaration");
     assert_eq!(
         resolve_prim(&interp.heap, value::intern("math/rem")).map(|(op, _)| op),
@@ -2038,7 +2038,7 @@ fn int_op_inline_looks_through_a_contract_shim_it_cannot_violate() {
     );
     // An op whose inline answers floats is never looked through, whatever the declaration.
     interp
-        .eval_str("(defn int-add (a:int b:int -> int) (%add a b)) (sig! int-add (int int -> int))")
+        .eval_str("(defn int-add (a:int b:int -> int) (%add a b)) (sig int-add (int int -> int) :enforced)")
         .expect("a contracted wrapper over %add");
     assert_eq!(
         resolve_prim(&interp.heap, value::intern("int-add")).map(|(op, _)| op),

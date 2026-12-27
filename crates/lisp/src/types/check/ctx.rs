@@ -34,7 +34,7 @@ use super::guards::Guard;
 // ---- Type-variable representation for user-declared sigs --------------------
 
 /// A type-expression term that may contain type variables (`?A`, `?B`…).
-/// Used only for user-declared `(sig …)` / `(sig! …)` forms; primitive sigs
+/// Used only for user-declared `(sig …)` / `(sig … :enforced)` forms; primitive sigs
 /// are plain [`Sig`] and remain untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SigTerm {
@@ -349,7 +349,7 @@ pub(super) const SUPPRESS_UNREACHABLE: u16 = 1 << 1;
 /// `sig`-typed function whose body yields a type disjoint from its declared
 /// return, or a literal call-site argument disjoint from the parameter's
 /// declared type. Deliberately-wrong code under test (a negative test proving a
-/// `sig!` runtime contract throws) suppresses it with `(check-allow :type-mismatch …)`.
+/// `:enforced` runtime contract throws) suppresses it with `(check-allow :type-mismatch …)`.
 pub(super) const SUPPRESS_TYPE_MISMATCH: u16 = 1 << 2;
 /// `(check-allow :unbound …)` — the wrapped forms reference globals the checker
 /// cannot see because they are defined at *runtime* (`eval`-driven `def`s: the

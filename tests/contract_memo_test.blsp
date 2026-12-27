@@ -94,7 +94,7 @@
     (assert (type-matches? 'memo-wants-extra (memo-defaulted 1))))
   (test "a contracted call over the kernel-decided forms still blames a bad argument"
     (reflect/eval '(defn memo-take-buffer (b) 1))
-    (reflect/eval '(sig! memo-take-buffer (memo-buffer -> int)))
+    (reflect/eval '(sig memo-take-buffer (memo-buffer -> int) :enforced))
     (assert= 1 ((reflect/eval 'memo-take-buffer) {:name "a" :lines []}))
     (assert-error ((reflect/eval 'memo-take-buffer) {:name 3 :lines []}))))
 

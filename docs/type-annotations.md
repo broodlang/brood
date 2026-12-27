@@ -1,7 +1,7 @@
 # Type annotations — `(sig …)` and the road to sound gradual typing
 
 **Status:** slices 1–10 shipped — slice 1 (`(sig …)`, checker-facing), slice 2
-(`(sig! …)`, runtime enforcement), slice 3 (`BROOD_CONTRACTS=1`), slice 4
+(`(sig … :enforced)`, runtime enforcement), slice 3 (`BROOD_CONTRACTS=1`), slice 4
 (element-level `(list E)`/`(vector E)` checks), slice 5 (`&` rest params),
 slice 6 (`(and A B …)` intersections — runtime + checker), slice 7
 (`(map K V)` key/value contracts — runtime), slice 8 (`?A` type variables —
@@ -40,7 +40,7 @@ ordinary symbol, so `(number -> number)` is a plain list the parser splits on
 
 **Placement is free** (ADR-381). A `(sig …)` may stand above the definition it
 describes — where std writes it, since a signature reads as documentation — or below
-it; `sig!` too. A declaration is only ever a declaration; whether it is *enforced* is
+it; `:enforced` too. A declaration is only ever a declaration; whether it is *enforced* is
 decided when the name's **binding** comes to exist, whichever side the form is on. (Until
 2026-09-21, `BROOD_CONTRACTS=1` turned every `sig` into a rebinding and a forward one
 took the module's whole load with it — KI-81, KI-113, and a tree-wide placement gate that
@@ -83,7 +83,7 @@ seq    ::= (list type) | (vector type) | (set type) ; element type checked at ru
 map-kv ::= (map key-type val-type)             ; key/val checked at runtime
 range  ::= (int lo hi)                         ; an int within [lo, hi]; `_` is an open end (ADR-350)
          | (len type lo hi)                    ; a countable of length within [lo, hi]
-sig    ::= (sig name type prop*) | (sig name prop+) ; prop ::= :pure | :total (ADR-351)
+sig    ::= (sig name type prop*) | (sig name prop+) ; prop ::= :pure | :total | :enforced (ADR-351, ADR-1021)
 union  ::= (or type type+)
 inter  ::= (and type+)                         ; intersection; (and) = any
 compl  ::= (not type)                          ; complement — every value that is NOT a type
@@ -108,13 +108,13 @@ most-wanted annotation in a nil-carrying language, could not be said:
 Exact, a refined type included: `(not (tuple int))` subtracts that shape (ADR-288).
 Exactly one argument: `(not A B)` is reported as malformed
 rather than guessed. The runtime `type-matches?` implements the same clause, so a
-`sig!` contract agrees with the checker.
+`:enforced` contract agrees with the checker.
 
 **Keyword-literal (singleton) types (ADR-105).** A *bare* keyword in type position
 is a literal type — the value must be exactly that keyword. Enumerate a closed set
 with `(or …)`: `(or :maximized :fullboth :fullscreen nil)`. Write keywords bare, not
 `'`-quoted — they're self-evaluating and unambiguous in type position, and bare is
-what the runtime `(sig! …)` contract matches by equality. A keyword outside the set
+what the runtime `(sig … :enforced)` contract matches by equality. A keyword outside the set
 is flagged by the checker/LSP and throws under a runtime contract; the diagnostic
 names the exact value (`got :bogus`).
 
@@ -332,14 +332,14 @@ reported as `declared return type T is trusted, not verified — the body's resu
 unknown to the checker`, and the author acknowledges it with `(check-allow :trusted …)`.
 Enforcing it at run time is the job of slice 2.
 
-## Slice 2 — runtime enforcement via `(sig! …)` (shipped)
+## Slice 2 — runtime enforcement via `:enforced` (shipped)
 
-`(sig! name (P… -> R))` declares the signature *and* installs a **runtime
+`(sig name (P… -> R) :enforced)`, or `:enforced` after a function's typed parameters, declares the signature *and* installs a **runtime
 contract**: it rebinds `name` to a same-arity wrapper that checks each argument
 against `P…` and the result against `R`, **throwing** on a mismatch. That makes
 `name` a *strong arrow* — applied off-domain it returns a value in `R`, fails a
 runtime check, or diverges; it can never silently return an off-type value. The
-checker reads `(sig! …)` exactly like `(sig …)`, so the static trust is now
+checker reads `(sig … :enforced)` exactly like `(sig …)`, so the static trust is now
 **sound** — the reported type holds unless the program throws (the paper's
 (i)/(ii)/(iii) guarantee).
 
@@ -389,7 +389,7 @@ the module's own code reads that: compiled code resolves it at compile time from
 closure's authoring module (`Closure::module`, inherited by every closure an arm builds),
 the pass-through redirect and the tree-walker by value at the call. The alias follows
 every `def` of the public name, so a reload lands on the module's own calls too, and it
-resolves to the public name on a miss, so it can only ever check more. `sig!` has no
+resolves to the public name on a miss, so it can only ever check more. `:enforced` has no
 boundary: the module's own calls to a forced name are checked, which is how a module
 tests its own contracts. A root name (a script's, the prelude's under `all`) has no
 module and no boundary. Measured on `string/format`, whose `char-at` is per character:
@@ -399,7 +399,7 @@ Design decisions, as built:
 - **Where the check lives** — the wrapper rebinds the **global**, so every call from
   outside the module is checked, including indirect / `apply`; the module's own calls
   read the uncontracted alias (above).
-- **Dev mode enforces, a release does not** — `(sig! …)` always enforces; plain
+- **Dev mode enforces, a release does not** — `(sig … :enforced)` always enforces; plain
   `(sig …)` is enforced when `BROOD_CONTRACTS=1` is set, which **`nest run` and
   `nest test` set by default** (ADR-381); `BROOD_CONTRACTS=0` opts a run out, and a
   released bundle (the `brood` runtime) never arms. `BROOD_CONTRACTS=all` also enforces
@@ -434,16 +434,16 @@ Design decisions, as built:
 
 Verified by `tests/contract_test.blsp`: a correct call passes; a bad argument,
 a bad *result* (a fn that lies about its return type), and a union-type
-non-member all throw; the error blames the right party; a `sig!` above its definition
+non-member all throw; the error blames the right party; an `:enforced` sig above its definition
 and a redefinition are both enforced. `crates/nest/tests/contracts_default.rs` proves
 the default-on run enforces the project's own and a std declaration reached through the
 stdlib image, that `BROOD_CONTRACTS=0` opts out, and that the image writer refuses to
 run armed (an image built with contracts on would carry every shim into unarmed runs).
 
 **Also shipped (slices 3–8):** `BROOD_CONTRACTS=1` enforces every `(sig …)` as
-a runtime contract (same as `sig!`) for a dev/test run; element-level checks
+a runtime contract (same as `:enforced`) for a dev/test run; element-level checks
 walk `(list E)` / `(vector E)` arguments at call time; `&` rest params let
-`(sig! f (int & number -> int))` check both fixed and variadic arguments;
+`(sig f (int & number -> int) :enforced)` check both fixed and variadic arguments;
 `(and A B …)` intersections are enforced at runtime and parsed by the static
 checker (`Ty::intersect`); `(map K V)` checks every key/value pair at runtime
 and the checker flat-accepted the annotation as `Ty::Map` (superseded by slice 9); and `?A`
@@ -545,11 +545,11 @@ directive is a form:
 (assert= (check-allow :unreachable-clause (match 1 (1 :first) (1 :second) (_ :z)))
          :first)
 
-;; A negative test that deliberately violates its own `sig` — proving the `sig!`
+;; A negative test that deliberately violates its own `sig` — proving the `:enforced`
 ;; runtime contract throws — opts the static return/argument lint out.
 (check-allow :type-mismatch
   (defn c-bad-ret (x) "not an int"))
-(sig! c-bad-ret (int -> int))
+(sig c-bad-ret (int -> int) :enforced)
 ```
 
 `check-allow` is a prelude macro that expands to a `(%lint-allow :category (do …))`

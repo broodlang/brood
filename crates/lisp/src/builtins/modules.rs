@@ -239,7 +239,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     );
     // `(%register-sig 'name 'type)` — record a user-declared `(sig …)` for the
     // checker, keyed by the module-qualified global name (resolved as `def` would).
-    // The `sig`/`sig!` macros emit it; the checker's `sig_of` consults the store first.
+    // The `sig` macro emit it; the checker's `sig_of` consults the store first.
     primitives.def(
         "%register-sig",
         Arity::exact(2),
@@ -524,7 +524,7 @@ const CORE_MODULES: &[EmbeddedModule] = &[
     // The runtime-contract machinery a `sig` shim is made of — spec parsing, the
     // argument/result checks, the shim templates (ADR-385). Loaded by the prelude's
     // `%contract-wrap` at its first ARMED call, so an unarmed run never carries it. CORE
-    // rather than DEV because `sig!` enforces in a released bundle too.
+    // rather than DEV because `:enforced` enforces in a released bundle too.
     embedded_module!("contract", "std/contract.blsp"),
     // RFC 4122 version-4 UUID generation via the OS CSPRNG.
     // uuid-v4, uuid-nil, uuid?.
@@ -1402,7 +1402,7 @@ pub(super) fn current_ns(_args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
 }
 
 /// `(%register-sig 'name 'type)` — record a user-declared `(sig name type)` for the
-/// advisory checker. Emitted by the `sig`/`sig!` macros alongside their existing
+/// advisory checker. Emitted by the `sig` macro alongside their existing
 /// expansion. `name` is qualified to the current namespace *exactly as a `def` head
 /// would be* — via [`resolve_reference`](crate::eval::macros::resolve_reference), the
 /// same compile-pass entry point `def` uses (own-ns pre-scanned def heads + existing
@@ -1428,7 +1428,7 @@ pub(super) fn register_sig(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
     let previous = heap.declared_sig_value(qualified);
     let props = sig_props_of(heap, previous);
     // A declaration that says what the store already says (the same `sig` re-evaluated
-    // on a reload, the second `%register-sig` of a `sig!`) is not a change: the binding —
+    // on a reload, the second `%register-sig` of an `:enforced` sig) is not a change: the binding —
     // possibly already the contract shim for exactly this type — is left alone below.
     let unchanged = sig_type_of(heap, previous).is_some_and(|t| heap.equal(t, type_value));
     let stored = if props.is_empty() {
@@ -1460,18 +1460,52 @@ pub(super) fn register_sig_props(args: &[Value], _: EnvId, heap: &mut Heap) -> L
     let name = expect_symbol(heap, "%register-sig-props", arg(args, 0))?;
     let qualified = crate::eval::macros::resolve_reference(heap, name);
     let mut props = sig_props_of(heap, heap.declared_sig_value(qualified));
+    let mut newly_enforced = false;
     for p in heap.list_to_vec(arg(args, 1))? {
-        if let Value::Keyword(k) = p
-            && !props.contains(&k)
+        let Value::Keyword(k) = p else { continue };
+        if !crate::eval::macros::PROPERTIES
+            .iter()
+            .any(|known| value::symbol_is(k, known))
         {
+            return Err(LispError::runtime(format!(
+                "{}: {} is not a property of a function — :pure, :total or :enforced",
+                value::symbol_name(name),
+                crate::syntax::printer::print(heap, p)
+            )));
+        }
+        if !props.contains(&k) {
+            newly_enforced |= value::symbol_is(k, "enforced");
             props.push(k);
         }
     }
     let type_value = sig_type_of(heap, heap.declared_sig_value(qualified)).unwrap_or(Value::Nil);
+    if newly_enforced && matches!(type_value, Value::Nil) {
+        return Err(LispError::runtime(format!(
+            "{}: :enforced checks declared types, and no type is declared for it",
+            value::symbol_name(name)
+        )));
+    }
     let stored = wrap_sig(heap, type_value, &props);
     heap.set_declared_sig(qualified, stored);
     note_sig_declarer(heap, qualified);
+    if newly_enforced {
+        super::contracts::enforce_bound(heap, qualified)?;
+    }
     Ok(Value::symbol(qualified))
+}
+
+/// Was `name` declared `:enforced` — its types checked at every call whatever the mode, its
+/// own module's calls included (ADR-1021)? Read from the declaration, so whatever carries,
+/// restores or removes a declaration (a reload, an image, `reflect/undef`) carries this too.
+pub(crate) fn is_enforced(heap: &Heap, name: Symbol) -> bool {
+    heap.declared_sig_value(name)
+        .and_then(|entry| sig_wrapper_items(heap, entry))
+        .is_some_and(|items| {
+            items
+                .iter()
+                .skip(2)
+                .any(|item| matches!(item, Value::Keyword(k) if value::symbol_is(*k, "enforced")))
+        })
 }
 
 /// Record which module's load declared the signature stored under `key`, when that is not

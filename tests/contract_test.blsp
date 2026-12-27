@@ -1,10 +1,10 @@
-;; Runtime type contracts — `(sig! …)` (docs/type-annotations.md).
+;; Runtime type contracts — `(sig … :enforced)` (docs/type-annotations.md).
 ;;
-;; `(sig …)` informs the advisory checker only; `(sig! …)` *also* installs a
+;; `(sig …)` informs the advisory checker only; `(sig … :enforced)` *also* installs a
 ;; runtime contract (the opt-in "strong arrow"): every argument and the result
 ;; are checked at call time and a mismatch throws. This is the *sound* half — a
 ;; value the static checker trusted can never silently slip through. Place a
-;; `sig!` after the function's definition (it rebinds the name, preserving arity).
+;; `:enforced` after the function's definition (it rebinds the name, preserving arity).
 (defmodule contract-test
   (:use test)
   ;; `project-warning-severity` is module-private: the stability tests below assert that a
@@ -13,20 +13,20 @@
   (:use-internals project-check))
 
 (defn c-add (a b) (+ a b))
-(sig! c-add (int int -> int))
+(sig c-add (int int -> int) :enforced)
 
 ;; A function that lies about its return type — the body returns a string. The
 ;; static checker now (correctly) sees the declared-return-vs-body mismatch, so
-;; this deliberate negative test opts out of the lint; the *runtime* `sig!`
+;; this deliberate negative test opts out of the lint; the *runtime* `:enforced`
 ;; contract is what we're exercising (it throws — asserted below).
 (check-allow :type-mismatch
   (defn c-bad-ret (x) "not an int"))
-(sig! c-bad-ret (int -> int))
+(sig c-bad-ret (int -> int) :enforced)
 
 (defn c-id (x) x)
-(sig! c-id ((or int nil) -> (or int nil)))
+(sig c-id ((or int nil) -> (or int nil)) :enforced)
 
-(describe "runtime contracts (sig!)"
+(describe "runtime contracts (:enforced)"
   (test "a correct call passes through unchanged"
     (assert= (c-add 2 3) 5))
   (test "a bad first argument throws"
@@ -44,10 +44,10 @@
 ;; --- element-level (list E) / (vector E) checks --------------------------------
 
 (defn c-sum-list (xs) (reduce xs 0 +))
-(sig! c-sum-list ((list int) -> int))
+(sig c-sum-list ((list int) -> int) :enforced)
 
 (defn c-first-vec (v) (first v))
-(sig! c-first-vec ((vector string) -> (or nil string)))
+(sig c-first-vec ((vector string) -> (or nil string)) :enforced)
 
 (describe "element-level sequence type checks"
   (test "(list int) accepts a list of ints"
@@ -69,10 +69,10 @@
 ;; not is the trusted-declaration problem (A5) with extra steps.
 
 (defn c-set-size (s) (count s))
-(sig! c-set-size ((set int) -> int))
+(sig c-set-size ((set int) -> int) :enforced)
 
 (defn c-seq-count (xs) (count xs))
-(sig! c-seq-count ((seqable number) -> int))
+(sig c-seq-count ((seqable number) -> int) :enforced)
 
 (describe "(set E) and (seqable E) contracts"
   (test "(set int) accepts a set of ints"
@@ -97,17 +97,17 @@
 
 ;; --- `type-alias` contracts (KI-165) ----------------------------------------
 ;; An alias name was not a case in `type-matches?` until 2026-09-18, so it reached the
-;; "unknown compound → accept" default and a `sig!` over one checked NOTHING — every alias
+;; "unknown compound → accept" default and an `:enforced` sig over one checked NOTHING — every alias
 ;; since ADR-327, while the checker enforced all of them statically. `%type-alias` is the
 ;; keyed lookup the contract asks per value.
 
 (type-alias c-point (record :x int :y int))
 (defn c-take-point (p) 1)
-(sig! c-take-point (c-point -> int))
+(sig c-take-point (c-point -> int) :enforced)
 
 (type-alias c-tree (or nil (record :v int :l c-tree :r c-tree)))
 (defn c-take-tree (t) 1)
-(sig! c-take-tree (c-tree -> int))
+(sig c-take-tree (c-tree -> int) :enforced)
 
 ;; Aliases that denote NOTHING: each would loop the matcher, so each must terminate and
 ;; accept — the direction this function's unknown-type default already takes.
@@ -115,9 +115,9 @@
 (type-alias c-ring-a (or c-ring-b))
 (type-alias c-ring-b (or c-ring-a))
 (defn c-take-loop (x) 1)
-(sig! c-take-loop (c-loop -> int))
+(sig c-take-loop (c-loop -> int) :enforced)
 (defn c-take-ring (x) 1)
-(sig! c-take-ring (c-ring-a -> int))
+(sig c-take-ring (c-ring-a -> int) :enforced)
 
 (describe "type-alias alias contracts"
   (test "a plain alias is enforced, not waved through"
@@ -148,10 +148,10 @@
 ;; (Bool/string literals are still a deferred slice; `false` is NOT a literal
 ;; type. Int literals shipped — see the next section below.)
 (defn c-mode (m) m)
-(sig! c-mode ((or :maximized :fullboth :fullscreen nil) -> any))
+(sig c-mode ((or :maximized :fullboth :fullscreen nil) -> any) :enforced)
 
 (defn c-exact (k) k)
-(sig! c-exact (:ok -> :ok))
+(sig c-exact (:ok -> :ok) :enforced)
 
 (describe "keyword-literal type contracts"
   (test "an enumerated value passes"
@@ -173,10 +173,10 @@
 ;; — e.g. `(or :ok 5)` — though that's not exercised by a dedicated contract here).
 
 (defn c-status (s) s)
-(sig! c-status ((or 200 404 500) -> any))
+(sig c-status ((or 200 404 500) -> any) :enforced)
 
 (defn c-exact-int (n) n)
-(sig! c-exact-int (5 -> 5))
+(sig c-exact-int (5 -> 5) :enforced)
 
 (describe "int-literal type contracts"
   (test "an enumerated value passes"
@@ -196,10 +196,10 @@
 ;; `false`/`nil` confusion in an *enumerated keyword* set, not a blanket rule).
 
 (defn c-flag (b) b)
-(sig! c-flag (false -> any))
+(sig c-flag (false -> any) :enforced)
 
 (defn c-method (m) m)
-(sig! c-method ((or "GET" "POST") -> any))
+(sig c-method ((or "GET" "POST") -> any) :enforced)
 
 (describe "bool/string-literal type contracts"
   (test "the exact bool literal passes"
@@ -216,15 +216,15 @@
   (test "a non-string throws"
     (assert-error (c-method :get))))
 
-;; --- rest params in sig! -------------------------------------------------------
+;; --- rest params under :enforced -------------------------------------------------------
 
 (defn c-sum (& xs) (reduce xs 0 +))
-(sig! c-sum (& int -> int))
+(sig c-sum (& int -> int) :enforced)
 
 (defn c-join-strs (sep & parts) (string/join parts sep))
-(sig! c-join-strs (string & string -> string))
+(sig c-join-strs (string & string -> string) :enforced)
 
-(describe "rest param contracts (sig! with &)"
+(describe "rest param contracts (sig with & :enforced)"
   (test "pure variadic: correct rest args pass"
     (assert= (c-sum 1 2 3 4) 10))
   (test "pure variadic: a non-int rest arg throws"
@@ -241,11 +241,11 @@
 ;; --- intersection types (and A B …) --------------------------------------------
 
 (defn c-head (xs) (first xs))
-(sig! c-head ((and pair (list int)) -> int))
+(sig c-head ((and pair (list int)) -> int) :enforced)
 
 (defn c-never (x) x)
 ; NEVER — nothing satisfies both
-(sig! c-never ((and int string) -> int))
+(sig c-never ((and int string) -> int) :enforced)
 (describe "intersection type checks (and)"
   (test "(and pair (list int)) accepts a non-empty list of ints"
     (assert= (c-head (list 1 2 3)) 1))
@@ -261,7 +261,7 @@
 ;; --- map key/value types (map K V) ---------------------------------------------
 
 (defn c-lookup (m k) (get m k 0))
-(sig! c-lookup ((map keyword int) keyword -> int))
+(sig c-lookup ((map keyword int) keyword -> int) :enforced)
 
 (describe "map key/value type checks (map K V)"
   (test "(map keyword int) accepts a keyword-int map"
@@ -277,7 +277,7 @@
 
 ;; --- record/shape types (record :k T …) -----------------------------------------
 ;; Heterogeneous, keyword-keyed map shapes — per-key types with required/optional
-;; presence, distinct from the uniform-K/V `(map K V)` above. The runtime `sig!`
+;; presence, distinct from the uniform-K/V `(map K V)` above. The runtime `:enforced`
 ;; contract enforces every field (docs/type-records.md). The static checker now
 ;; arg-checks a `(record …)` param too; the calls below live inside
 ;; `test`/`assert-error` thunks the checker walks opaquely, so the deliberately-wrong
@@ -288,10 +288,10 @@
 ;; have to agree about which one a declaration means.
 
 (defn c-user (m) m)
-(sig! c-user ((record :name string :age (optional int)) -> any))
+(sig c-user ((record :name string :age (optional int)) -> any) :enforced)
 
 (defn c-user-open (m) m)
-(sig! c-user-open ((record &open :name string :age (optional int)) -> any))
+(sig c-user-open ((record &open :name string :age (optional int)) -> any) :enforced)
 
 (describe "record type checks (record …)"
   (test "a required field present and correctly typed passes"
@@ -320,16 +320,16 @@
 ;; --- type variables (?A) --------------------------------------------------------
 ;; Type variables are static-only constraints — `?A` is unknown to `type-matches?`
 ;; so it accepts any value (correct: the static checker handles the precision).
-;; The sig! wrapper still enforces the non-variable parts (base types, shape).
+;; The :enforced wrapper still enforces the non-variable parts (base types, shape).
 
 (defn c-identity (x) x)
-(sig! c-identity (?A -> ?A))
+(sig c-identity (?A -> ?A) :enforced)
 
 (defn c-my-first (xs) (first xs))
-(sig! c-my-first ((list ?A) -> ?A))
+(sig c-my-first ((list ?A) -> ?A) :enforced)
 
 (defn c-const (x y) x)
-(sig! c-const (?A ?B -> ?A))
+(sig c-const (?A ?B -> ?A) :enforced)
 
 (describe "type variable annotations (?A)"
   (test "identity with ?A accepts an int"
@@ -350,10 +350,10 @@
 ;; --- tuple (positional vector) types (ADR-128) ----------------------------------
 
 (defn c-pair (t) t)
-(sig! c-pair ((tuple int string) -> any))
+(sig c-pair ((tuple int string) -> any) :enforced)
 
 (defn c-empty (t) t)
-(sig! c-empty ((tuple) -> any))
+(sig c-empty ((tuple) -> any) :enforced)
 
 (describe "tuple type contracts"
   (test "a matching vector passes"
@@ -371,9 +371,9 @@
 ;; `(list T U …)` with two or more types is the positional LIST shape — what the checker
 ;; reads `(list a b)` as — and the contract means the same: exact arity, each position.
 (defn c-two (l) l)
-(sig! c-two ((list int string) -> any))
+(sig c-two ((list int string) -> any) :enforced)
 (defn c-uniform (l) l)
-(sig! c-uniform ((list int) -> any))
+(sig c-uniform ((list int) -> any) :enforced)
 
 (describe "list shape contracts"
   (test "a matching two-element list passes"
@@ -394,15 +394,15 @@
 ;; contract checked the tag alone: a declaration the checker trusted could lie at run
 ;; time. Since 2026-09-17 the bound is checked too — `nil` counts 0, `_` is an open end.
 (defn c-byte (n) n)
-(sig! c-byte ((int 0 255) -> any))
+(sig c-byte ((int 0 255) -> any) :enforced)
 (defn c-non-neg (n) n)
-(sig! c-non-neg ((int 0 _) -> any))
+(sig c-non-neg ((int 0 _) -> any) :enforced)
 (defn c-non-empty (xs) xs)
-(sig! c-non-empty ((len (list int) 1 _) -> any))
+(sig c-non-empty ((len (list int) 1 _) -> any) :enforced)
 (defn c-short (s) s)
-(sig! c-short ((len string _ 3) -> any))
+(sig c-short ((len string _ 3) -> any) :enforced)
 (defn c-pair-len (v) v)
-(sig! c-pair-len ((len (vector any) 2 2) -> any))
+(sig c-pair-len ((len (vector any) 2 2) -> any) :enforced)
 
 (describe "interval and length contracts"
   (test "an int inside its interval passes, outside it throws"
@@ -426,14 +426,17 @@
     (check-allow :type-mismatch (assert-error (c-pair-len 5)))))
 
 ;; --- recursive types (ADR-349) ---------------------------------------------------
-;; `type-matches?` had no `rec` case, so a `sig!` over `(rec X …)` accepted any compound.
+;; `type-matches?` had no `rec` case, so an `:enforced` sig over `(rec X …)` accepted any compound.
 ;; The body is now matched with `X` standing for the whole, one level per level of the
 ;; value; an inner `(rec X …)` closes its own name.
 (defn c-json (v) v)
-(sig! c-json ((rec json (or nil bool number string (vector json) (map string json))) -> any))
+(sig c-json
+  ((rec json (or nil bool number string (vector json) (map string json))) -> any)
+  :enforced)
 (defn c-nested-rec (v) v)
-(sig! c-nested-rec
-  ((rec outer (or int (vector (rec inner (or string (vector inner)))) (vector outer))) -> any))
+(sig c-nested-rec
+  ((rec outer (or int (vector (rec inner (or string (vector inner)))) (vector outer))) -> any)
+  :enforced)
 
 (describe "recursive type contracts"
   (test "a value that nests itself passes at every depth"
@@ -454,13 +457,13 @@
 ;; The lattice has computed complements since ADR-023 — the else-branch of a type
 ;; guard is one — but the grammar could not say one, so "anything but nil" could
 ;; not be written down. The runtime `type-matches?` implements the same clause, so
-;; a `sig!` contract and the checker agree on what a complement admits.
+;; an `:enforced` sig contract and the checker agree on what a complement admits.
 
 (defn c-not-nil (x) x)
-(sig! c-not-nil ((not nil) -> any))
+(sig c-not-nil ((not nil) -> any) :enforced)
 
 (defn c-int-not-five (n) n)
-(sig! c-int-not-five ((and int (not 5)) -> any))
+(sig c-int-not-five ((and int (not 5)) -> any) :enforced)
 
 (describe "complement type contracts"
   (test "a complement admits everything outside the negated set"
@@ -580,23 +583,23 @@
 ;; ---- blame, and placement-free enforcement (ADR-381, ROADMAP items 10 and 11) -----------
 ;; A contract error is a structured map that names the PARTY at fault: an argument that
 ;; fails its type is the caller's (`:blame :caller`), a result that fails is the callee's
-;; (`:blame :callee`). And a `sig!` — like a `sig` under contracts — is installed when the
+;; (`:blame :callee`). And an `:enforced` sig — like a `sig` under contracts — is installed when the
 ;; BINDING comes to exist, so it may stand above the definition, and a redefinition is
 ;; wrapped again as it lands.
 
-(sig! c-forward (int -> int))
+(sig c-forward (int -> int) :enforced)
 (defn c-forward (n) n)
 
 (check-allow :type-mismatch
   (defn c-reloaded (n) n))
-(sig! c-reloaded (int -> int))
+(sig c-reloaded (int -> int) :enforced)
 ;; The second definition is the point of the case: it must be wrapped again.
 (check-allow :duplicate-def
   (check-allow :type-mismatch
     (defn c-reloaded (n) "a string now")))
 
 (defn c-blame (a b) (+ a b))
-(sig! c-blame (int int -> int))
+(sig c-blame (int int -> int) :enforced)
 
 (describe "contract errors carry blame"
   (test "a bad argument blames the caller, with its position and the declaration"
@@ -618,7 +621,7 @@
       (is (string/ends-with? (->string (get e :function)) "c-blame")))))
 
 (describe "a contract is a property of the binding, not of the declaring form"
-  (test "a sig! above its definition is enforced"
+  (test "an :enforced sig above its definition is enforced"
     (assert= (c-forward 3) 3)
     (assert-error (c-forward "x")))
   (test "a redefinition of a contracted function is contracted too"
@@ -632,13 +635,13 @@
 (defn c-documented (n)
   "Entry: the docstring survives the shim."
   (* n 2))
-(sig! c-documented (int -> int))
+(sig c-documented (int -> int) :enforced)
 
 ;; --- the module boundary (ADR-383) ---------------------------------------------------
 ;; A contract guards a MODULE's boundary, not every call: the fixture module's own calls
 ;; to its contracted `f` — direct, through a thin wrapper, from a nested `fn`, from a named
 ;; loop, with `f` handed over as a value — read the uncontracted binding, and only a call
-;; from OUTSIDE the module (this file is another module) meets the shim. `sig!` has no
+;; from OUTSIDE the module (this file is another module) meets the shim. `:enforced` has no
 ;; boundary. The fixture declares with `sig`, so the outside half depends on the mode
 ;; (`nest test` arms; the in-process suite wrapper does not) — the inside half never does.
 (%load-string
@@ -656,7 +659,7 @@
 (defn hof-drive (g n acc) (if (= n 0) acc (hof-drive g (- n 1) (+ acc (count (g \"z\"))))))
 (defn hof-hot (n) (hof-drive (fn (x) (f x)) n 0))
 (defn forced (x) (str \"forced:\" x))
-(sig! forced (int -> int))
+(sig forced (int -> int) :enforced)
 (defn via-forced (x) (forced x))
 (sig countdown (int int -> int))
 (check-allow :type-mismatch
@@ -717,7 +720,7 @@
     (refute (boundary-raises? (fn () (contract-boundary-fixture/hof-hot 30000)))))
   (test "a call from outside the module is checked when contracts are armed"
     (assert= (%contracts-armed?) (boundary-raises? (fn () (contract-boundary-fixture/f "x")))))
-  (test "sig! has no boundary: the module's own call is checked in every mode"
+  (test ":enforced has no boundary: the module's own call is checked in every mode"
     (is (boundary-raises? (fn () (contract-boundary-fixture/via-forced "x"))))
     (is (boundary-raises? (fn () (contract-boundary-fixture/forced "x")))))
   (test "a reload keeps the module's own calls on the new body"
@@ -739,13 +742,13 @@
 (defability COpen (c-open-label (s) :-> string))
 
 (defn c-takes-pt (p) (:x p))
-(sig! c-takes-pt (c-pt -> any))
+(sig c-takes-pt (c-pt -> any) :enforced)
 (defn c-takes-sealed (s) (c-sealed-label s))
-(sig! c-takes-sealed (CSealed -> string))
+(sig c-takes-sealed (CSealed -> string) :enforced)
 (defn c-takes-open (s) :open)
-(sig! c-takes-open (COpen -> keyword))
+(sig c-takes-open (COpen -> keyword) :enforced)
 (defn c-int-map-size (m) (count m))
-(sig! c-int-map-size ((map keyword int) -> int))
+(sig c-int-map-size ((map keyword int) -> int) :enforced)
 
 (describe "nominal types are enforced the way the checker reads them"
   (test "a record type name admits an instance of that record"
@@ -774,19 +777,19 @@
 ;; Every shim of one template shares one compiled body (ADR-175/215), so the name its arm
 ;; recorded was whichever contracted function ran through it FIRST, and an error raised
 ;; inside a contracted function took the template's line in std/contract.blsp under the
-;; user's file name. Each pair below differs only in the `sig!`.
+;; user's file name. Each pair below differs only in the `:enforced`.
 (defn c-first-shimmed (xs i) (+ i (first xs)))
-(sig! c-first-shimmed (vector int -> any))
+(sig c-first-shimmed (vector int -> any) :enforced)
 (defn c-second-shimmed (xs i) (+ i (first xs)))
-(sig! c-second-shimmed (vector int -> any))
-;; A definition taking MORE parameters than its `sig!` declares gets the variadic shim, which
+(sig c-second-shimmed (vector int -> any) :enforced)
+;; A definition taking MORE parameters than its `:enforced` declares gets the variadic shim, which
 ;; `apply`s the original; an unpositioned error in that body then took the shim's own
 ;; `apply` site — std/contract.blsp's line — under the caller's file name. Loaded from a
 ;; string because the static checker (rightly) flags the arity disagreement this needs.
 (%load-string
   "(defmodule contract-position-fixture)
 (defn wide-shimmed (a b) (+ a b))
-(sig! wide-shimmed (int -> int))
+(sig wide-shimmed (int -> int) :enforced)
 (defn wide-plain (a b) (+ a b))")
 
 ;; Both calls of a pair go through ONE call site, so "located where the twin's is" is an
@@ -848,7 +851,7 @@
       (after test/*wait-ms* (assoc acc :timeout n)))))
 
 (describe "contracts across processes"
-  :isolated (test "a sig! contract is enforced in a spawned worker"
+  :isolated (test "an :enforced sig contract is enforced in a spawned worker"
     (let (me (self))
       (spawn (c-call-in-worker me c-id 7))
       (spawn (c-call-in-worker me c-id "s"))
@@ -876,11 +879,11 @@
         (assert= (%contracts-armed?) (= (first (get got "x")) :error))))))
 
 (defn c-add-one (n) (+ n 1))
-(sig! c-add-one (int -> int))
+(sig c-add-one (int -> int) :enforced)
 
 (describe "contracts agree with the checker"
   ;; A keyword is callable (ADR-165) and the checker admits it where a function is wanted;
-  ;; the contract refused it, so `sig!` raised on `(map people :name)`-shaped calls.
+  ;; the contract refused it, so `:enforced` raised on `(map people :name)`-shaped calls.
   (test "a keyword passes an arrow type"
     (assert (type-matches? '(map -> any) :name))
     (assert (not (type-matches? '(map -> any) 5))))
@@ -893,7 +896,7 @@
                    (assoc (reflect/eval '(contract-probe-id 7)) :n "oops"))))))
 
 (describe "a contract over a misspelled type"
-  ;; An unknown type name used to accept anything, so a typo in a `sig!` enforced nothing.
+  ;; An unknown type name used to accept anything, so a typo in an `:enforced` sig enforced nothing.
   (test "an unknown type name raises, naming it"
     (assert (includes? (error-message (error-of (type-matches? 'strng 5))) "unknown type `strng`")))
   (test "an open ability still admits any value"

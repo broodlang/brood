@@ -848,7 +848,7 @@ pub(crate) fn resolve_prim1(heap: &Heap, h: Symbol) -> Option<PrimOp1> {
     // guard is what makes looking through the shim sound. It fires only for a positive
     // `Float` or `Int` and answers a `Float`, which a declaration of `(number -> float)` can
     // never refuse, so the check the shim would have run is one that cannot fail; every other
-    // argument still dispatches the live head, shim and all. Any OTHER declaration (a `sig!`
+    // argument still dispatches the live head, shim and all. Any OTHER declaration (an `:enforced` sig
     // that narrows the argument) keeps the call, since the inline would then skip a check
     // that can fail. A changed declaration rebinds the name, so the epoch guard re-reads it.
     if symbol_is_sqrt(h) {

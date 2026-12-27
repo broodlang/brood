@@ -16,7 +16,7 @@ limits what annotations can express:
 ;; today I can't — I have to fall back to the weaker (list int)
 ;; and accept that an empty list slips through the runtime check
 
-(sig! process-items ((list int) -> int))
+(sig process-items ((list int) -> int) :enforced)
 (process-items nil)  ; passes the contract — nil is list?, even though the
                      ; function blows up on an empty input
 ```
@@ -25,7 +25,7 @@ The natural fix is `(and (list int) pair)` — "a list of ints that is
 also a cons pair, i.e. non-empty":
 
 ```lisp fragment
-(sig! process-items ((and (list int) pair) -> int))
+(sig process-items ((and (list int) pair) -> int) :enforced)
 (process-items nil)    ; throws — nil is not pair?
 (process-items (list 1 2 3)) ; passes — pair? and every element is int
 ```
@@ -127,7 +127,7 @@ In `contract_test.blsp`:
 ```lisp fragment
 ;; (and pair (list int)) = non-empty list of ints
 (defn c-head (xs) (first xs))
-(sig! c-head ((and pair (list int)) -> int))
+(sig c-head ((and pair (list int)) -> int) :enforced)
 
 ;; correct: non-empty list of ints
 (assert= (c-head (list 1 2 3)) 1)
@@ -137,7 +137,7 @@ In `contract_test.blsp`:
 (assert-error (c-head (list "a")))
 ;; (and int string) is NEVER — nothing can satisfy both
 (defn c-never (x) x)
-(sig! c-never ((and int string) -> int))
+(sig c-never ((and int string) -> int) :enforced)
 (assert-error (c-never 1))
 (assert-error (c-never "a"))
 ```
@@ -148,6 +148,6 @@ on any argument; `(f (and int number))` = `int` (intersection subsumed).
 ## Slicing order
 
 1. **Brood runtime** (`std/prelude/core.blsp`, 1 line). Ship first — immediately useful
-   for `sig!` annotations with no Rust build. Add tests in `contract_test.blsp`.
+   for `:enforced` annotations with no Rust build. Add tests in `contract_test.blsp`.
 2. **Static checker** (annot.rs, ~10 lines). Adds checker coverage for `sig`
    declarations. Update grammar in `type-annotations.md`.

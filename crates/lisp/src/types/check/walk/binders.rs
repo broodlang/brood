@@ -604,7 +604,7 @@ pub(super) fn check_def(
         if let Some(sig) = declared
             && let Some(fn_items) = fn_form_items(heap, value_form)
         {
-            // The `sig!` SHIM — the `def` that rebinds the name to the runtime contract
+            // The `:enforced` SHIM — the `def` that rebinds the name to the runtime contract
             // — is not the function: its result is whatever `apply` answers, so under
             // strict it read as a declaration trusted, not verified (A5). It IS the
             // verification. The function's own `def` was checked just above it.
@@ -1958,7 +1958,7 @@ fn holds_no_site(heap: &Heap, form: Value, name: Symbol, scope: &Ctx) -> bool {
     true
 }
 
-/// Is this `fn` the checking wrapper `sig!` expands to — a body that calls the contract
+/// Is this `fn` the checking wrapper `:enforced` expands to — a body that calls the contract
 /// checkers before `apply`ing the original? Recognised by the call, which nothing else emits.
 fn is_contract_shim(heap: &Heap, fn_items: &[Value]) -> bool {
     fn_items.iter().skip(2).any(|&form| {

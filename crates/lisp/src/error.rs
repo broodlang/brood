@@ -482,7 +482,7 @@ pub mod error_codes {
     /// `send` saw a message value nested past `MAX_MESSAGE_DEPTH` — the
     /// deep-copy stack would have overflowed.
     pub const MESSAGE_TOO_DEEP: &str = "E0070";
-    /// A runtime contract (a `sig` armed by `BROOD_CONTRACTS`, or a `sig!`) refused an
+    /// A runtime contract (a `sig` armed by `BROOD_CONTRACTS`, or an `:enforced` sig) refused an
     /// argument or a result. Raised by `%contract-raise` with the policy's structured map
     /// (`:blame :function :argument :expected :got`) as the caught value, plus the
     /// position and trace a built-in error carries (see [`LispError::caught_value`]).

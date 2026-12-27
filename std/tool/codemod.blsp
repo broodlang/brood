@@ -598,7 +598,7 @@ everything else byte for byte."
               local-head (last (string/split head-name "/")))
           (cond
             (= head-name "check-allow") (defining-form (last kids))
-            (and named (= (node-kind named) :symbol) (includes? ["sig" "sig!"] head-name))
+            (and named (= (node-kind named) :symbol) (includes? ["sig"] head-name))
               ["sig" (node-payload named)]
             (and named
               (= (node-kind named) :symbol)

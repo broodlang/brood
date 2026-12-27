@@ -247,7 +247,6 @@ const NO_PRECISION_CASE: &[(&str, &str)] = &[
     ("include-str", "reads a file at expansion time"),
     ("meta", "attaches metadata to a definition"),
     ("sig", "a declaration: no value at run time"),
-    ("sig!", "a declaration: no value at run time"),
     (
         "%swap-registry!",
         "a registry write in the prelude's own bookkeeping",

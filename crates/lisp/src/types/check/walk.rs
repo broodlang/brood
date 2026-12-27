@@ -728,7 +728,7 @@ fn check_named_call(
                 .then(|| ctx.inferred_fn_sig(s))
                 .flatten()
         });
-    // The real callable's arity is authoritative when known (a `sig!` wrapper
+    // The real callable's arity is authoritative when known (an `:enforced` sig wrapper
     // preserves the wrapped fn's arity); fall back to the declared param count
     // for a file-local defn the read-only checker can't inspect. A declared
     // sig with a `&` rest type uses `Arity::at_least`; `&optional` params widen

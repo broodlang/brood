@@ -2443,7 +2443,7 @@ binds nothing at run time.
 function to (see [type-properties.md](type-properties.md)): `:pure` (no effect: no
 message, no I/O, no table, no clock or randomness, through every function it calls) and
 `:total` (every self-call decreases an argument, and no `match` in the body can fall
-through). `(sig area (number -> number) :pure)`; `(sig walk :total)`. A `ui-memo` thunk is
+through). `(defn area (r:number -> number) :pure …)`; `(sig walk :total)`. A `ui-memo` thunk is
 held to `:pure` without being asked.
 
 A type-expression the checker cannot read is **reported**, not guessed: a
@@ -2465,24 +2465,26 @@ fires on any hand-written same-symbol `%eq`-literal `if`-chain too, not just
 `match`-generated ones; see
 [type-match-redundancy.md](type-match-redundancy.md)).
 
-`(sig! name (params… -> ret))` declares the **same** signature *and enforces it at
-run time*, whatever the mode: each argument and the result are checked on every call,
-and a mismatch throws a **blamed** contract error (an opt-in "strong arrow"). The error
+**`:enforced`** has the declared types checked *at run time*, whatever the mode (ADR-1021):
+each argument and the result are checked on every call, the module's own included, and a
+mismatch throws a **blamed** contract error (an opt-in "strong arrow"). The error
 is a map — `{:kind :contract :blame :caller :function 'area :argument 1 :expected number
 :got "circle" :message …}` for an argument (the caller's fault), `:blame :callee` for a
 result (the callee's) — so `(get e :blame)` names the party and `error-message` reads it.
 Caught, it also has `:code "E0080"`, `:file`/`:line`/`:col` and `:trace`, like a built-in
-error.
+error. It is written straight after the parameters, where `:pure` and `:total` go too, or on a
+`sig`: `(sig area (number -> number) :enforced)`. A word there that is none of the three, or
+`:enforced` on a name with no declared type, is an error.
 
 ```clojure
-(defn area (r) (* 3.14159 r r))
-(sig! area (number -> number))
+(defn area (r:number -> number) :enforced
+  (* 3.14159 r r))
 (area "circle")   ;=> RAISED area: argument 1 expected number, got :string ("circle")
 ```
 
 **Enforcement is a property of the binding, not of the declaring form** (ADR-381). The
 kernel offers a name's binding to the contract policy when the binding comes to exist — at
-its `def`, at a `sig`/`sig!` landing on an already-defined name, and when a std module's
+its `def`, at a `sig` landing on an already-defined name, and when a std module's
 bindings arrive (from source or from the stdlib image) — and binds a checking shim in its
 place when the declaration is armed. So placement is free (above the definition, where
 documentation goes, or below), a hot reload re-wraps the new definition, and a shim keeps
@@ -2496,7 +2498,7 @@ every declaration in the project and in std is enforced while you develop and te
 sixteen declarations (`nth`, `conj`, `assoc`, …) are enforced only under
 `BROOD_CONTRACTS=all` — they are the hottest names in the language, each a thin wrapper
 over a native that already raises the precise error. `sig` alone is checker-only (zero
-runtime cost) in a release; `sig!` adds the runtime guarantee everywhere.
+runtime cost) in a release; `:enforced` adds the runtime guarantee everywhere.
 
 **The prelude carries signatures too**, ~16 of them, enforced per runtime at boot under
 `all` (the shared prelude is frozen; a shim is an ordinary runtime rebinding).
@@ -2505,7 +2507,7 @@ Adoption is broad — **over 800 declarations, `sig`s and typed parameters, acro
 90 std modules** (ADR-153 started it in
 `std/path`, `std/json` and `std/set`). The checker enforces them at every call site, in
 any module, and result types flow (a `bool` result handed to `string/upper` is caught).
-The checker treats `sig` and `sig!` identically. Writing a *type* never changes
+The checker reads a declaration the same way with `:enforced` and without. Writing a *type* never changes
 behaviour; opting into *enforcement* does. Full design:
 [type-annotations.md](type-annotations.md) (ADR-082).
 

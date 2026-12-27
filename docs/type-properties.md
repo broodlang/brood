@@ -103,5 +103,5 @@ ADR-350's parameter relation to be sayable at all.
 - A runtime contract for either property — decided 2026-09-17: both stay STATIC-ONLY.
   `:total` has nothing to check at a call boundary (termination is not an event); `:pure`
   could be checked (an effect during the call) at a cost every call would pay, for a
-  property the walk already proves where it can see the body. A `sig!` with a property
-  installs the type's contract and none for the property, and says nothing about it.
+  property the walk already proves where it can see the body. `:enforced` (ADR-1021) sits
+  beside them and is a switch, not a claim: it checks the types and neither property.

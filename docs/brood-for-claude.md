@@ -270,8 +270,7 @@ processes were rare enough that they simply stay public.
 
 A trailing `!` is **rare and not a mutation warning** — nothing mutates, so the
 Scheme/Clojure reading is vacuous here and `!` is per-context by decision (ADR-163):
-`sig!` = a signature *enforced* in every mode (a plain `sig` is enforced only while
-contracts are armed), `(! pid payload)` = a cast in `gen`.
+`(! pid payload)` = a cast in `gen`.
 **Don't add a `!` to a name of your own.**
 
 **Names come from whichever language named the thing best** — `seq/partition` (Clojure)
@@ -1380,7 +1379,7 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   — an argument failing its type blames the caller, a result failing blames the callee,
   and an ability op's `:->` is checked the same way. A module's calls to its **own**
   contracted functions are unchecked (the contract guards the module boundary), plain
-  `brood file` and a released binary don't check at all, and `sig!` is enforced in every
+  `brood file` and a released binary don't check at all, and `:enforced` holds in every
   mode. Placement is free — above or below the `defn`. The consequence to plan for: a
   `sig` that says *less* than the code does (`bool` where `nil` arrives, `(list T)` where
   a vector is passed, a record alias whose required key a caller omits) now fails tests,
@@ -1403,7 +1402,7 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   deleted 323 `sig`s it inferred verbatim. Write one where a *leaf* knows a fact nothing
   above it can prove (a kernel boundary, a callback's contract, a constant's type:
   `(def *budget* 4000) (sig *budget* int)`), not on a function whose type is derived from
-  what it calls. Properties ride on a sig too: `(sig f (int -> int) :pure :total)` has the
+  what it calls. Properties follow the parameters, `(defn f (x:int -> int) :pure :total …)`, or a sig, `(sig f (int -> int) :pure :total)`: that has the
   checker verify no effect is reachable and every self-call decreases (ADR-351).
 - **A wrong `(sig …)` is a warning, not a shrug** (ADR-259). A misspelled type or
   constructor (`strng`, `(tupel int)`), a sig whose arity contradicts its `defn`,

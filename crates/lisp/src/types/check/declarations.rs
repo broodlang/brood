@@ -201,6 +201,18 @@ fn collect_register_sig_forms_inner(heap: &mut Heap, form: Value, out: &mut Vec<
             out.push(rebuilt);
         }
     }
+    // The properties a `defn` writes after its parameters: `(sig name :pure)`.
+    if crate::symbol_is!(head, "%register-sig-props")
+        && items.len() == 3
+        && let (Some(name), Some(properties)) =
+            (walk::unquote(heap, items[1]), walk::unquote(heap, items[2]))
+        && let Some(properties) = heap.list_items(properties)
+    {
+        let mut rebuilt = vec![crate::core::value::sym("sig"), name];
+        rebuilt.extend(properties);
+        let rebuilt = heap.list(rebuilt);
+        out.push(rebuilt);
+    }
 }
 
 /// The type vocabulary a `sig` may name, installed before any sig is parsed: sealed

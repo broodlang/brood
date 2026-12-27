@@ -418,7 +418,8 @@ pub(super) fn strip_defmacro(heap: &mut Heap, items: &[Value]) -> Result<Option<
 /// `(def NAME (fn PARAMS body…))` with typed parameters →
 /// `(do (def NAME (fn PLAIN body…)) (%register-sig 'NAME '(T… -> R)))` — the declaration
 /// `(sig NAME …)` would make, through the primitive so it works anywhere, the prelude
-/// included. `None` for any other `def`.
+/// included. Properties after the list (`:pure`, `:enforced`) add a `%register-sig-props`.
+/// `None` for any other `def`.
 pub(super) fn typed_def(heap: &mut Heap, items: &[Value]) -> Result<Option<Value>, LispError> {
     let [_, name, rhs] = items else {
         return Ok(None);
@@ -442,18 +443,84 @@ pub(super) fn typed_def(heap: &mut Heap, items: &[Value]) -> Result<Option<Value
         return Ok(None);
     };
     let who = format!("defn {}", crate::syntax::printer::print(heap, *name));
-    let Some((plain, sig)) = strip_param_list(heap, &who, params)? else {
+    let properties = leading_properties(heap, &who, &fn_items)?;
+    let typed = strip_param_list(heap, &who, params)?;
+    if typed.is_none() && properties.is_empty() {
         return Ok(None);
+    }
+    let (plain, sig) = match typed {
+        Some((plain, sig)) => (plain, Some(sig)),
+        None => (params, None),
     };
-    let mut new_fn = fn_items.clone();
-    new_fn[1] = plain;
+    let mut new_fn = vec![fn_items[0], plain];
+    new_fn.extend_from_slice(&fn_items[2 + properties.len()..]);
     let new_fn = heap.list(new_fn);
     let def = heap.list(vec![value::sym(kw::DEF), *name, new_fn]);
     let quote = value::sym(kw::QUOTE);
     let quoted_name = heap.list(vec![quote, *name]);
-    let quoted_sig = heap.list(vec![quote, sig]);
-    let register = heap.list(vec![value::sym("%register-sig"), quoted_name, quoted_sig]);
-    Ok(Some(heap.list(vec![value::sym(kw::DO), def, register])))
+    let mut forms = vec![value::sym(kw::DO), def];
+    if let Some(sig) = sig {
+        let quoted_sig = heap.list(vec![quote, sig]);
+        forms.push(heap.list(vec![value::sym("%register-sig"), quoted_name, quoted_sig]));
+    }
+    if !properties.is_empty() {
+        let listed = heap.list(properties);
+        let quoted_properties = heap.list(vec![quote, listed]);
+        forms.push(heap.list(vec![
+            value::sym("%register-sig-props"),
+            quoted_name,
+            quoted_properties,
+        ]));
+    }
+    Ok(Some(heap.list(forms)))
+}
+
+/// What a function can be declared to be, beside its types: `:pure` and `:total` are claims
+/// the checker holds it to (ADR-351), `:enforced` has its types checked at every call
+/// whatever the mode (ADR-1021).
+pub(crate) const PROPERTIES: [&str; 3] = ["pure", "total", "enforced"];
+
+/// The property keywords written between a definition's parameters and its body —
+/// `(defn f (x:int -> int) :enforced "doc" body…)`. The last form is always the body, so
+/// `(defn f () :pure)` still answers a keyword. Any other keyword there, or a property
+/// written after the docstring, would be evaluated and thrown away: both are refused.
+fn leading_properties(heap: &Heap, who: &str, fn_items: &[Value]) -> Result<Vec<Value>, LispError> {
+    // `:when` opens a clause's guard, `(defn f (x) :when (> x 0) body)`, and is no property.
+    let keyword = |form: &Value| matches!(form.unpack(), ValueRef::Keyword(named) if !value::symbol_is(named, kw::WHEN));
+    let body = fn_items.get(2..).unwrap_or_default();
+    let candidates = &body[..body.len().saturating_sub(1)];
+    let properties: Vec<Value> = candidates
+        .iter()
+        .copied()
+        .take_while(|f| keyword(f))
+        .collect();
+    for &property in &properties {
+        let ValueRef::Keyword(named) = property.unpack() else {
+            continue;
+        };
+        if !PROPERTIES
+            .iter()
+            .any(|known| value::symbol_is(named, known))
+        {
+            return Err(LispError::runtime(format!(
+                "{who}: {} is not a property of a function — :pure, :total or :enforced",
+                crate::syntax::printer::print(heap, property)
+            )));
+        }
+    }
+    if let [doc, after, ..] = &candidates[properties.len()..]
+        && matches!(doc.unpack(), ValueRef::Str(_))
+        && let ValueRef::Keyword(named) = after.unpack()
+        && PROPERTIES
+            .iter()
+            .any(|known| value::symbol_is(named, known))
+    {
+        return Err(LispError::runtime(format!(
+            "{who}: {} goes before the docstring, straight after the parameters",
+            crate::syntax::printer::print(heap, *after)
+        )));
+    }
+    Ok(properties)
 }
 
 /// Refuse a typed binder in `let`/`letrec`: the type would declare nothing, and the binder

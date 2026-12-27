@@ -8,14 +8,14 @@
 //! 1. a global `def` of a closure (`eval.rs`'s `def` arm — every `def` routes through it,
 //!    both engines, `load`, `eval`, the REPL);
 //! 2. a `%register-sig` that lands on a name already bound to a closure (the `sig` written
-//!    below its definition), and `sig!`'s explicit `%contract-force!`;
+//!    below its definition), and `:enforced` landing on a bound name (`enforce_bound`);
 //! 3. an embedded std module's bindings arriving as a batch — from source or materialised
 //!    from the stdlib image — and the prelude's own bindings at runtime boot: the
 //!    [`sweep`] over every declaration a module (or the root) owns.
 //!
 //! The hook is given the qualified name, the closure and the type-form, and returns the
 //! value to bind: the closure itself when nothing is to be enforced (contracts unarmed and
-//! the name not `sig!`-forced, or the name exempt), or a checking shim. The kernel then
+//! the name not `:enforced`, or the name exempt), or a checking shim. The kernel then
 //! binds what it returned, keeping what a `def` records beside a binding — the closure's
 //! name and docstring, the `defn-` privacy mark, the `(meta …)` facts — so a contracted
 //! name introspects like the plain one. `arglist`/`arity-of` read the shim's own
@@ -25,7 +25,7 @@
 //! **A shim is recognisable by construction**, not by a table: the prelude's shim
 //! templates close over the original under the lexical name `%contract-orig`, so the
 //! closure carries its own evidence ([`shim_original`]). That is what keeps re-wrapping
-//! from stacking — a `sig!` after a `sig`, a changed declaration, a sweep over a module
+//! from stacking — an `:enforced` sig after a `sig`, a changed declaration, a sweep over a module
 //! whose defs already fired the hook — and it survives an `%isolate` restore and a
 //! compaction, which a side table of handles would not.
 //!
@@ -61,6 +61,7 @@ use crate::error::{LispError, LispResult};
 use crate::eval::compile::apply_engine;
 
 use super::args::{arg, expect_string, expect_symbol};
+use super::modules::is_enforced;
 
 /// Every primitive this file contributes: name, arity, signature, arglist, docstring.
 pub(super) fn register(primitives: &mut super::Primitives) {
@@ -76,20 +77,12 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         contracts_armed_p,
     );
     primitives.def(
-        "%contract-force!",
-        Arity::exact(1),
-        Sig::new(vec![sym], sym),
-        &[],
-        "",
-        contract_force_prim,
-    );
-    primitives.def(
-        "%contract-forced?",
+        "%contract-enforced?",
         Arity::exact(1),
         Sig::new(vec![sym], bool_ty),
         &[],
         "",
-        contract_forced_p,
+        contract_enforced_p,
     );
     primitives.def(
         "%contracts-sweep!",
@@ -413,12 +406,12 @@ pub(crate) fn contract_apply(
     if heap.global() != EnvId::GLOBAL {
         return Ok(false);
     }
-    // Unarmed and not `sig!`-forced, the hook can only decline — that is its own first test
+    // Unarmed and not `:enforced`, the hook can only decline — that is its own first test
     // (`%contract-wrap`) — so it is not consulted. This is a load-time hot loop, not a
     // nicety: the offer runs at every declared `def`, and a Brood call per definition put
     // `not` past the JIT's tier threshold while `io` materialised, so every short
     // `brood file` run instantiated Cranelift at boot to compile it (KI-182: `startup` +6%).
-    if !contracts_armed() && !heap.is_contract_forced(name) {
+    if !contracts_armed() && !is_enforced(heap, name) {
         return Ok(false);
     }
     let Some(hook) = heap.env_get(EnvId::GLOBAL, value::intern(HOOK)) else {
@@ -496,12 +489,12 @@ fn contract_bind(heap: &mut Heap, name: Symbol, shim: Value) {
         heap.set_name_meta(name, meta);
     }
     // The boundary (ADR-383): the ORIGINAL stays reachable under the private alias for
-    // the module's own code — unless `sig!` forced the name, which has no boundary: the
+    // the module's own code — unless the name is `:enforced`, which has no boundary: the
     // alias then IS the shim, so a same-module site compiled against it checks too.
     // Reserved with its public name, so a same-module call site keeps the un-staged
     // head a reserved callee earns (`lower.rs`, KI-19).
     if let (Some(alias), Some(original)) = (uncontracted_alias(name), previous) {
-        let original = if heap.is_contract_forced(name) {
+        let original = if is_enforced(heap, name) {
             shim
         } else {
             shim_original(heap, original).unwrap_or(original)
@@ -583,8 +576,8 @@ pub(crate) fn uncontracted_sibling(heap: &Heap, module: Symbol, sym: Symbol) -> 
 /// the function's name to ask "is this still us?", and the PUBLIC name holds the shim. Read
 /// there, every contracted self-recursive loop answered "redefined", fell out through its
 /// own shim, and paid a full argument check per iteration: `std/vt`'s grapheme loop checked
-/// the whole terminal grid once per character, ~5000× slower under `nest run`. A `sig!`
-/// name's alias IS its shim, so a forced loop still checks every iteration, as `sig!` says.
+/// the whole terminal grid once per character, ~5000× slower under `nest run`. An `:enforced` sig
+/// name's alias IS its shim, so a forced loop still checks every iteration, as `:enforced` says.
 pub(crate) fn self_call_binding(heap: &Heap, name: Symbol) -> Symbol {
     if !boundary_active() {
         return name;
@@ -608,7 +601,7 @@ fn closure_module(heap: &Heap, id: value::ClosureId) -> Option<Symbol> {
 /// the dispatcher forwards the call to the inner head resolved by NAME, so the compile-time
 /// alias never applies to it. When that resolution lands on a contract shim of the
 /// wrapper's OWN module, this is the binding the wrapper's code meant: the original
-/// (`Some`), unless the name was `sig!`-forced. `None` leaves the redirect alone. Costs a
+/// (`Some`), unless the name was `:enforced`. `None` leaves the redirect alone. Costs a
 /// static load when no boundary is bound; otherwise the shim test on the resolved value,
 /// which is a frame probe, and a module comparison only when it IS a shim.
 pub(crate) fn boundary_redirect(
@@ -624,7 +617,7 @@ pub(crate) fn boundary_redirect(
         return None;
     };
     let name = heap.closure(shim_id).name?;
-    if heap.is_contract_forced(name) {
+    if is_enforced(heap, name) {
         return None;
     }
     let module = closure_module(heap, wrapper)?;
@@ -665,7 +658,7 @@ pub(crate) fn frame_module(heap: &Heap, env: EnvId) -> Option<Symbol> {
 
 /// The tree-walker's half of the boundary: `resolved` is what the name a tree-walked
 /// body evaluated resolves to. When that is a contract shim of the module the frame
-/// chain `env` runs under — and the name was not `sig!`-forced — the original is the
+/// chain `env` runs under — and the name was not `:enforced` — the original is the
 /// binding the body meant, exactly as a compiled arm's alias reference reads it.
 /// Anything else passes through, a LOCAL holding the shim too: its value came from
 /// somewhere, and a compiled arm reads a local as it is. A static load when no boundary is
@@ -683,7 +676,7 @@ pub(crate) fn boundary_resolve(heap: &Heap, env: EnvId, sym: Symbol, resolved: V
     let Some(name) = heap.closure(shim_id).name else {
         return resolved;
     };
-    if heap.is_contract_forced(name) {
+    if is_enforced(heap, name) {
         return resolved;
     }
     match (frame_module(heap, env), module_of_qualified_cached(name)) {
@@ -727,16 +720,11 @@ pub(crate) fn mirror_alias(heap: &mut Heap, root: EnvId, name: Symbol, val: Valu
     }
 }
 
-/// `(%contract-force! 'name)` — `sig!`'s runtime half: enforce `name`'s declared signature
-/// whatever the mode and at every call. Marks the name forced (so a later or re-`def`inition
-/// is wrapped when it lands), offers its binding to the policy now, and points the
-/// uncontracted alias at the shim: `%register-sig` may already have installed the shim
-/// under the armed default, with the alias on the original, and a forced name has no
-/// boundary — its own module calls the shim too. Returns the qualified name.
-fn contract_force_prim(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
-    let name = expect_symbol(heap, "%contract-force!", arg(args, 0))?;
-    let name = crate::eval::macros::resolve_reference(heap, name);
-    heap.force_contract(name);
+/// `name` has just been declared `:enforced`: offer its binding to the policy now, and point
+/// the uncontracted alias at the shim. `%register-sig` may already have installed the shim
+/// under the armed default, with the alias on the original, and an enforced name has no
+/// boundary — its own module calls the shim too.
+pub(super) fn enforce_bound(heap: &mut Heap, name: Symbol) -> Result<(), LispError> {
     contract_apply(heap, name, OnShim::Keep)?;
     if let (Some(alias), Some(current)) =
         (uncontracted_alias(name), heap.env_get(EnvId::GLOBAL, name))
@@ -745,13 +733,13 @@ fn contract_force_prim(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
     {
         heap.env_define(EnvId::GLOBAL, alias, current);
     }
-    Ok(Value::symbol(name))
+    Ok(())
 }
 
-/// `(%contract-forced? 'name)` — was `name`'s contract forced by a `sig!`?
-fn contract_forced_p(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
-    let name = expect_symbol(heap, "%contract-forced?", arg(args, 0))?;
-    Ok(Value::boolean(heap.is_contract_forced(name)))
+/// `(%contract-enforced? 'name)` — was `name` declared `:enforced`?
+fn contract_enforced_p(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let name = expect_symbol(heap, "%contract-enforced?", arg(args, 0))?;
+    Ok(Value::boolean(is_enforced(heap, name)))
 }
 
 /// The declared signatures owned by `owner` — the module whose qualified names are
@@ -1152,7 +1140,7 @@ mod tests {
         );
     }
 
-    /// The other side of the same gate: `sig!` forces the name, and a forced name consults
+    /// The other side of the same gate: `:enforced` forces the name, and a forced name consults
     /// the policy whatever the mode — so the tripwire fires.
     #[test]
     fn a_forced_name_still_consults_the_policy_unarmed() {
@@ -1162,8 +1150,8 @@ mod tests {
         let mut interp = Interp::new();
         arm_tripwire(&mut interp);
         let err = interp
-            .eval_str("(defn ki182-h (x) x) (sig! ki182-h (int -> int))")
-            .expect_err("sig! must reach the policy unarmed");
+            .eval_str("(defn ki182-h (x) x) (sig ki182-h (int -> int) :enforced)")
+            .expect_err(":enforced must reach the policy unarmed");
         assert!(
             format!("{err:?}").contains("contract-hook-consulted"),
             "the policy was not what raised: {err:?}"

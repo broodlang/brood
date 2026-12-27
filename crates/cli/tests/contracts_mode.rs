@@ -5,7 +5,7 @@
 //! causes, both invisible warm, because a warm cache replays an already-expanded prelude and
 //! never runs the macro bodies below.
 //!
-//! 1. `sig!`'s expansion-time code called `take`/`nth`/`map`/`range`/`count`, which the
+//! 1. `:enforced`'s expansion-time code called `take`/`nth`/`map`/`range`/`count`, which the
 //!    prelude does not have that early — `take` had left the bare namespace entirely
 //!    (ADR-290/291) and nothing noticed, because nothing expanded that path.
 //! 2. The contract shim was `(let (orig name) (fn …))`, a closure over a **let-bound local**,
@@ -176,7 +176,7 @@ fn without_the_flag_nothing_is_enforced() {
 /// present a materialised module never evaluates its `(sig …)` forms, so the only runs that
 /// reached them were ones with no current image, which nothing in CI is. Two shapes were
 /// hiding there (2026-09-06): a `(sig *name* int)` on a VALUE — a bare type, not an arrow —
-/// which `sig!`'s position helper answered by calling `first` on the symbol; and a `sig`
+/// which `:enforced`'s position helper answered by calling `first` on the symbol; and a `sig`
 /// indented inside a `(check-allow …)` above its own `defn-`, whose deferred contract lands
 /// at `provide`, after the loader's reserved-name exemption ends, and is refused. A fresh
 /// `XDG_CACHE_HOME` plus `BROOD_NO_STDIMAGE=1` is the configuration in which both are
@@ -203,7 +203,7 @@ fn every_baked_in_module_loads_under_contracts_from_source() {
         .env("BROOD_CONTRACTS", "1")
         // Pin the ENGINE, as this child already pins its cache, its image and its contract
         // mode. The question here is "does every module load under contracts from source?",
-        // and both causes it exists for (KI-81) are `sig!`'s expansion-time calls and the
+        // and both causes it exists for (KI-81) are `:enforced`'s expansion-time calls and the
         // prelude freeze rejecting a closure over a let-bound local — neither has anything to
         // do with which engine runs the code.
         //

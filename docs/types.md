@@ -637,8 +637,8 @@ item's landing; later ADRs refined several (see
   (`string/join`/`string/capitalize`/`string/split` → `string`/`list`).
   Catches `(+ 1 (number? x))`, `(+ 1 (string/join …))`, etc.
 - ✅ **Rest/variadic in `(sig …)` annotations** — shipped: `(sig f (int & number -> int))`
-  wires `Sig::rest` and the `sig!` macro generates a rest-checking wrapper.
-- ✅ **`sig!` runtime enforcement** — shipped: `sig!` wraps the target function with a
+  wires `Sig::rest` and the `:enforced` macro generates a rest-checking wrapper.
+- ✅ **`:enforced` runtime enforcement** — shipped: `:enforced` wraps the target function with a
   per-argument and per-result runtime check; `BROOD_CONTRACTS=1` enforces every
   `(sig …)` the same way, and `nest run`/`nest test` set it by default (ADR-381). See
   `docs/type-annotations.md`.

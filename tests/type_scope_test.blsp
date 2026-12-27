@@ -1,7 +1,7 @@
 ;; A bare type name in a `sig` or a `type-alias` body means what it means in the module that
 ;; wrote it — its own `type-alias` / `defrecord`, then a `(:use …)`d module's, then the global
 ;; meaning — wherever the contract checks the value (builtins/type_scope.rs). The fixtures
-;; declare with `sig!` so the contracts hold whatever the mode.
+;; declare with `:enforced` so the contracts hold whatever the mode.
 (defmodule type-scope-test (:use test))
 
 ;; Two modules declare `conn` differently: one as an open record SHAPE, one as a record.
@@ -10,31 +10,31 @@
 (type-alias conn (record &open :buf bytes :off int))
 (type-alias pt (record :x int))
 (type-alias box (record :p pt))
-(sig! take-pt (pt -> int))
+(sig take-pt (pt -> int) :enforced)
 (defn take-pt (p) (:x p))
-(sig! take-box (box -> int))
+(sig take-box (box -> int) :enforced)
 (defn take-box (b) (:x (:p b)))")
 
 (%load-string
   "(defmodule type-scope-web)
 (defrecord conn [path])
 (type-alias pt (record :x string))
-(sig! parse-body (conn -> conn))
+(sig parse-body (conn -> conn) :enforced)
 (defn parse-body (c) c)
-(sig! take-pt (pt -> string))
+(sig take-pt (pt -> string) :enforced)
 (defn take-pt (p) (:x p))")
 
 ;; The `sig` stands ABOVE the `defrecord` it names: scoped again when the record arrives.
 (%load-string
   "(defmodule type-scope-late)
-(sig! open-conn (conn -> conn))
+(sig open-conn (conn -> conn) :enforced)
 (defn open-conn (c) c)
 (defrecord conn [fd])")
 
 ;; No `pt` of its own: the one it `:use`s answers.
 (%load-string
   "(defmodule type-scope-user (:use type-scope-pg))
-(sig! via-used (pt -> int))
+(sig via-used (pt -> int) :enforced)
 (defn via-used (p) (:x p))")
 
 (defn- contract-error? (thunk)

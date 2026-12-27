@@ -5,7 +5,7 @@
 > element) and `fields` (record) refinements; a `[ ]` vector *literal* infers
 > its exact positional shape instead of widening to a uniform element type;
 > `(get)`-style positional sinks (`first`/`second`/`third`/`last`/`nth` with a
-> literal index) resolve to the exact per-position type; `sig!`/
+> literal index) resolve to the exact per-position type; `:enforced`/
 > `BROOD_CONTRACTS=1` enforce it at the runtime-contract boundary.
 
 ## Problem
@@ -106,7 +106,7 @@ is the exact type with no `nil` union; a provably out-of-range literal index
 resolves to exactly `nil` (matching the runtime, which returns `nil` rather
 than erroring).
 
-## Runtime contract (`sig!` / `BROOD_CONTRACTS=1`)
+## Runtime contract (`:enforced` / `BROOD_CONTRACTS=1`)
 
 `type-matches?` (`std/prelude/core.blsp`) gained a `tuple` case alongside `record`:
 checks the value is a vector, checks the arity matches exactly, then checks
@@ -146,7 +146,7 @@ shape never admits it).
 - **What reads it**: `first`/`second`/`third`/`last`/`nth <literal>` answer the position
   exactly (past the end: `nil`), `count` the arity, `elem_ty` the union of the positions,
   destructuring `(a b)` / `((a b) xs)` each binder by position, the soundness oracle each
-  element against its position, and `sig!` under `BROOD_CONTRACTS=1` the same (exact
+  element against its position, and `:enforced` under `BROOD_CONTRACTS=1` the same (exact
   arity, each position — `type-matches?`'s `list` case with two or more types).
 - **The lattice**: the same rules as tuples, through the same functions — union merges
   two shapes of one arity by position (exact when one position differs, a widening past

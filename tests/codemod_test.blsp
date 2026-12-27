@@ -244,12 +244,12 @@
                   ["m"]))
       (is (includes? (:destination moved) "`(a/helper ~x)"))))
 
-  (test "a sig! goes with its definition"
-    (let (moved (move-text "(defmodule a)\n(sig! f (int -> int))\n(defn f (x) x)\n"
+  (test "an :enforced sig goes with its definition"
+    (let (moved (move-text "(defmodule a)\n(sig f (int -> int) :enforced)\n(defn f (x) x)\n"
                   "(defmodule b)"
                   ["f"]))
-      (is (includes? (:destination moved) "(sig! f (int -> int))"))
-      (refute (includes? (:source moved) "sig!"))))
+      (is (includes? (:destination moved) "(sig f (int -> int) :enforced)"))
+      (refute (includes? (:source moved) "(sig "))))
 
   (test "a definition sharing a check-allow is named, not moved blind"
     (let (moved (move-text "(defmodule a)\n(check-allow :t (defn x () 1) (defn y () (x)))\n"

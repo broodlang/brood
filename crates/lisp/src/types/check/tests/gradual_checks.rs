@@ -458,7 +458,7 @@ fn record_arg_missing_optional_field_does_not_warn() {
 fn check_allow_type_mismatch_suppresses_call_and_return_lints() {
     // `(check-allow :type-mismatch …)` opts a deliberately-wrong subtree out
     // of BOTH the call-site argument lint and the declared-return lint —
-    // the negative-test escape hatch (a `sig!` runtime contract is what the
+    // the negative-test escape hatch (an `:enforced` sig runtime contract is what the
     // wrapped code actually exercises).
     let w = file_warnings(
         r#"(sig f (int -> int)) (defn f (x) x) (check-allow :type-mismatch (f "hello"))"#,

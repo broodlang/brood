@@ -2,7 +2,7 @@
 ;; -----------------------------------------------------------
 ;; A `(sig …)` is a declaration; whether it is ENFORCED is decided when the name's binding
 ;; comes to exist (ADR-381), by the kernel offering the binding to the prelude's
-;; `%contract-wrap`. That hook decides WHETHER — armed, or `sig!`-forced, and not exempt —
+;; `%contract-wrap`. That hook decides WHETHER — armed, or `:enforced`, and not exempt —
 ;; and this module is WHAT: the spec parsing, the argument/result checks and the shim
 ;; templates a contracted binding is built from.
 ;;
@@ -16,7 +16,7 @@
 ;;
 ;; Nothing here is reached unarmed, so nothing here needs to be cheap when contracts are off.
 ;; What still lives in the prelude is what the kernel or the expander needs whatever the
-;; mode: `%contract-wrap` (the hook), `%contract-exempt?`, `sig!`, and
+;; mode: `%contract-wrap` (the hook), `%contract-exempt?`, `:enforced`, and
 ;; `%contract-check-op-result` (an ability op's declared return — `defability` names it in
 ;; generated code that the prelude's own abilities compile, so it cannot be a qualified
 ;; reference into a module that is not loaded yet).
@@ -92,7 +92,7 @@ type; `i` is the position of the first rest argument."
 ;; declared arrow comes to hold a closure — a `def`, a `%register-sig` landing on a bound
 ;; name, the sweep after a module's bindings arrive (source or image) and over the
 ;; prelude's root names at runtime boot — and binds what it returns. Everything decided
-;; here is policy: WHETHER to enforce (armed, or forced by `sig!`, and not exempt), and
+;; here is policy: WHETHER to enforce (armed, or declared `:enforced`, and not exempt), and
 ;; WHAT a checking shim is. The kernel keeps the closure's name, docstring, privacy and
 ;; `meta` across the rebind, and recognises a shim by the lexical name `%contract-orig` its
 ;; captured frame binds — the convention the templates below and

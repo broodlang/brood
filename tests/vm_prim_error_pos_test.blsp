@@ -25,10 +25,10 @@
 (defn pep-probe (k)
   (%table-has? pep-t k))
 
-;; A contracted wrapper (`sig!` forces the shim whatever the mode) and a probe that calls
+;; A contracted wrapper (`:enforced` forces the shim whatever the mode) and a probe that calls
 ;; it in NON-tail position, so the probe's own frame — and its call site — survive.
 (defn pep-wrapped (t k) (table/contains? t k))
-(sig! pep-wrapped (table any -> bool))
+(sig pep-wrapped (table any -> bool) :enforced)
 (defn pep-through-shim (k)
   (let (r (pep-wrapped pep-t k)) r))
 
