@@ -92,13 +92,10 @@ impl StructureHasher {
 
 impl std::hash::Hasher for StructureHasher {
     fn write(&mut self, bytes: &[u8]) {
-        let mut words = bytes.chunks_exact(8);
-        for word in &mut words {
-            let mut whole = [0u8; 8];
-            whole.copy_from_slice(word);
-            self.take(u64::from_le_bytes(whole), 8);
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.take(u64::from_le_bytes(*word), 8);
         }
-        let rest = words.remainder();
         if !rest.is_empty() {
             let mut partial = [0u8; 8];
             partial[..rest.len()].copy_from_slice(rest);

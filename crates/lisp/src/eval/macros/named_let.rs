@@ -46,8 +46,7 @@ pub(super) fn named_let(heap: &mut Heap, items: &[Value]) -> Result<Option<Value
     let mut params = Vec::with_capacity(bindings.len() / 2);
     let mut inits = Vec::with_capacity(bindings.len() / 2);
     let mut taken_apart = Vec::new();
-    for binding in bindings.chunks_exact(2) {
-        let (target, init) = (binding[0], binding[1]);
+    for &[target, init] in bindings.as_chunks::<2>().0 {
         if let Value::Sym(symbol) = target {
             if value::symbol_name_ref(symbol).starts_with('&') {
                 return Err(LispError::runtime(format!(
