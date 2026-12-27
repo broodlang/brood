@@ -920,7 +920,7 @@ search would raise — a group the dialect does not have, a repetition past `*ma
     "incomplete input"
     (try
       (do (regex-search-src pattern) nil)
-      (catch refusal :when (= (:kind refusal) :parse) (error-message refusal)))))
+      (catch refusal :when (= (:kind refusal) :parse) (str (error-message refusal))))))
 
 ;; ---- lexing: a rule table, and a line rule ----------------------------------------
 
