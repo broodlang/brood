@@ -369,6 +369,22 @@ fn a_changeable_global_of_a_module_is_not_typed_by_what_it_starts_as() {
 }
 
 #[test]
+fn a_call_of_a_local_is_not_typed_by_the_global_of_its_name() {
+    // `send` answers nil and `count` an int; these are the caller's own functions (KI-459).
+    for source in [
+        "(defn f (send) (= (send \"x\") \"s\"))",
+        "(defn f (options) (let (count (get options :count) reply (count \"x\")) (= reply \"s\")))",
+        "(defn f (options) (let (send (or options (fn (_text) 7))) (= (send \"x\") \"s\")))",
+    ] {
+        let w = file_warnings(source);
+        assert_eq!(count_containing(&w, NEVER_EQUAL), 0, "{source}: {w:?}");
+    }
+    // The global itself keeps its type.
+    let w = file_warnings("(defn f (xs) (= (count xs) \"s\"))");
+    assert_eq!(count_containing(&w, NEVER_EQUAL), 1, "{w:?}");
+}
+
+#[test]
 fn what_a_changeable_global_of_a_module_starts_as_is_no_verdict() {
     // Set to a string elsewhere; read directly, and through a local (KI-458).
     for read in ["(= *mode* \"b\")", "(let (mode *mode*) (= mode \"b\"))"] {

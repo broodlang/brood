@@ -5,6 +5,17 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-459 — A call of a local was typed as the global of the same name ✅ fixed 2026-12-27
+
+**Symptom.** In mur-forge, `(let (send (or (get options :send) (fn …)) reply (send url)) (= (get reply :status) 200))` drew
+"these can never be equal: status is 0 | nil". `send` there is the caller's function, not the builtin that answers nil.
+
+**Cause.** `expr_ty` asks a local's own type first, and skips the file's declarations and the by-name rules for one. The
+last readers, which look the name up in the loaded image, were skipped for a name the file defines and not for a local.
+Older than ADR-1014's lint, which is the first to make a claim of it.
+
+**Fix.** Both are skipped there. A local bound to a function literal still answers with that literal's result.
+
 ## KI-458 — A module's `*name*` lost its type in every check, and two builds did not compile ✅ fixed 2026-12-27
 
 **Symptom.** CI on cafcde3e8: bedit's strict ratchet read 32 findings where it had none (`(+ *margin* 1)` "got number"),

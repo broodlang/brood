@@ -777,8 +777,10 @@ fn expr_ty_inner(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
                     // this file redefines — the image's binding (a builtin like
                     // `check`, a prelude closure) is the OLD value; using its
                     // signature manufactured false positives (the bintree bench's
-                    // own `defn check` typed as the `check` builtin's list return).
-                    if ctx.is_file_global(s) {
+                    // own `defn check` typed as the `check` builtin's list return). And for a
+                    // local, which is not that global at all: a parameter named `send` read
+                    // as the builtin's nil (KI-459).
+                    if ctx.is_file_global(s) || ctx.is_lexical_local(s) {
                         return None;
                     }
                     // A sig a LOADED module declared with type variables (the live image:
