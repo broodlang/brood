@@ -33,8 +33,8 @@ A small, dynamic Lisp implemented in Rust.
   list *comprehension* that returns a value). Iterate with recursion — proper
   tail calls are guaranteed (including calls to *other* functions), so it's O(1)
   stack — or the combinators `fold` / `reduce` / `map` / `seq/filter`. A *local*,
-  self-contained loop is a named `fn` (`(fn go (n acc) … (go …))`, ADR-785) or a `letrec`-bound
-  closure, called by name.
+  self-contained loop is a named `let`: `(let go (index 0 acc nil) … (go (inc index) …))`
+  (ADR-1017).
 - **Truthy / falsy**: only `nil` and `false` are falsy. `0`, `""`, `[]`, `{}`,
   `#{}` are *truthy*. **The one trap: an empty *list* is falsy**, because `()` ≡
   `nil` — so `(if [] …)`/`(if "" …)`/`(if {} …)` take the `then` branch but
@@ -516,11 +516,12 @@ x                bind x; a repeated x is an equality constraint (non-linear)
     (sum-to (- n 1) (+ acc n))))         ; tail-recursive: O(1) stack
 ```
 
-For a *self-contained* loop, use a named `fn` (ADR-785) or a `letrec`-bound closure, called by
-name — it stays inline instead of forcing a top-level helper, and threads only the *changing*
-state (it closes over the rest):
+For a *self-contained* loop, use a named `let` (ADR-1017): the first values in the list, the
+next ones in the call. It stays inline instead of forcing a top-level helper, and threads only
+the *changing* state (it closes over the rest). A named `fn` or a `letrec` closure says the same:
 
 ```lisp
+(let go (n 100000 acc 0) (if (= n 0) acc (go (- n 1) (+ acc n))))    ;=> 5000050000
 ((fn go (n acc) (if (= n 0) acc (go (- n 1) (+ acc n)))) 100000 0)   ;=> 5000050000
 (letrec (go (fn (n acc)
               (if (= n 0) acc (go (- n 1) (+ acc n)))))

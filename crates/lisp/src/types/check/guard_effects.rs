@@ -127,7 +127,15 @@ fn walk(heap: &Heap, form: Value, scope: &HashSet<String>, out: &mut Vec<Finding
         let mut inner = scope.clone();
         match head_name {
             Some(name) if LET_LIKE.contains(&name) => {
-                if let Some(&bindings) = items.get(1) {
+                // `(let go (index 0) …)` binds `go` too, ahead of its list (ADR-1017).
+                let list_at = match items.get(1) {
+                    Some(&loop_name @ Value::Sym(_)) => {
+                        collect_symbols(heap, loop_name, &mut inner);
+                        2
+                    }
+                    _ => 1,
+                };
+                if let Some(&bindings) = items.get(list_at) {
                     for target in binding_targets(heap, bindings) {
                         collect_symbols(heap, target, &mut inner);
                     }

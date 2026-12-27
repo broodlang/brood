@@ -1,0 +1,97 @@
+;; A named let (ADR-1017): `(let go (index 0) body…)` is a loop that calls itself as `(go …)`.
+(defmodule named-let-test (:use test))
+
+(defmacro count-up-to (limit)
+  "A loop inside a template: its names must not meet the caller's."
+  `(let go (index 0 total 0)
+     (if (= index ~limit) total (go (inc index) (+ total index)))))
+
+(defmacro run-with (bindings & body)
+  "A named let whose bindings are spliced in."
+  `(let go ~bindings ~@body))
+
+(defmacro run-spliced (pairs & body)
+  "A named let with some of its bindings spliced in."
+  `(let go (~@pairs total 0) ~@body))
+
+(defmacro run-named (name start & body)
+  "A named let the caller names; the counter is the macro's own."
+  `(let ~name (index ~start) (if (> index 9) index (do ~@body (~name (inc index))))))
+
+(defn- error-of (source) (try (reflect/eval-string source) (catch failure (error-message failure))))
+
+(describe "a named let"
+  (test "loops by calling its name"
+    (assert= (let go (index 0 total 0) (if (= index 5) total (go (inc index) (+ total index))))
+      10))
+  (test "a tail call holds no stack"
+    (assert= (let go (index 0) (if (= index 1000000) index (go (inc index)))) 1000000))
+  (test "it is a function: called outside tail position, and passed on"
+    (assert= (let factorial (n 5) (if (= n 0) 1 (* n (factorial (dec n))))) 120)
+    (assert= (let go (item [1 2]) (if (vector? item) (map item go) (inc item))) (list 2 3)))
+  (test "no bindings, and an empty body"
+    (assert= (let go () 7) 7)
+    (assert= (let go (_index 0)) nil))
+  (test "loops nest, each called by its own name"
+    (assert= (let outer (row 0 seen 0)
+               (if (= row 3)
+                 seen
+                 (let inner (column 0 seen seen)
+                   (if (= column 3) (outer (inc row) seen) (inner (inc column) (inc seen))))))
+      9))
+  (test "the first values are outside the loop"
+    (let (go (fn (n) (* n 10)) index 4)
+      (assert= (let go (total (go 4)) total) 40)
+      (assert= (let go (index 1 before index) [index before]) [1 4])))
+  (test "a binding may be a pattern, matched on every round"
+    (assert= (let go ((item & others) '(3 4 5) total 0)
+               (if (empty? others) (+ total item) (go others (+ total item))))
+      12)
+    (assert= (let go ((left right) '(1 2)) (if (= left 0) right (go (list (dec left) (inc right)))))
+      3)
+    (assert= (let go ({:left left} {:left 3} total 0)
+               (if (= left 0) total (go {:left (dec left)} (+ total left))))
+      6)))
+
+(describe "a named let under the tools"
+  (test "debug/spy traces it as one step and returns its value"
+    (let (steps (table/new))
+      (assert= (binding (*spy-sink* (fn (step) (table/put steps :last step)))
+                 (debug/spy (let go (index 0) (if (= index 2) index (go (inc index))))))
+        2)
+      (assert (table/get steps :last)))))
+
+(describe "a named let in a macro"
+  (test "its names do not capture the caller's"
+    (let (go 4 index 5 total 6)
+      (assert= (count-up-to go) 6)
+      (assert= (count-up-to index) 10)
+      (assert= (count-up-to total) 15)))
+  (test "bindings spliced in from the caller"
+    (assert= (run-with (index 3) (if (= index 0) index (go (dec index)))) 0)
+    (assert= (run-spliced (index 3) (if (= index 0) total (go (dec index) (inc total)))) 3))
+  (test "named by the caller, whose own names stay the caller's"
+    (let (index 100 again (fn (n) (+ n 1)))
+      (assert= (run-named again (again 1) (assert= index 100)) 10))))
+
+(describe "a named let written wrongly"
+  (test "says what is missing"
+    (assert (includes? (error-of "(let go)") "a loop named go needs its bindings"))
+    (assert (includes? (error-of "(let go 5 1)") "a loop named go needs its bindings"))
+    (assert (includes? (error-of "(let go (index) 1)") "name/value pairs"))
+    (assert (includes? (error-of "(let go (& 1) 1)") "by position"))
+    (assert (includes? (error-of "(let if (index 0) 1)") "if"))))
+
+(describe "named lets across processes"
+  :isolated (test "workers each run a loop and send the result back"
+    (let (parent (self))
+      (doseq (limit [10 100 1000])
+        (spawn (send parent
+                 [:sum
+                   limit
+                   (let go (index 0 total 0)
+                     (if (= index limit) total (go (inc index) (+ total index))))])))
+      (assert= (into []
+                 (map [10 100 1000]
+                   (fn (limit) (receive ([:sum ^limit total] total) (after 5000 :timeout)))))
+        [45 4950 499500]))))

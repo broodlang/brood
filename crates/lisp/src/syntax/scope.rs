@@ -317,6 +317,14 @@ impl ScopeTree {
 /// Pass 2: descend, opening a child scope at each binding form.
 fn build(node: &Node, src: &str, current: usize, tree: &mut ScopeTree) {
     let params_at = match node.head_symbol(src) {
+        Some(kw::LET)
+            if node
+                .forms()
+                .nth(1)
+                .is_some_and(|name| name.kind == NodeKind::Symbol) =>
+        {
+            return build_named_let(node, src, current, tree);
+        }
         Some(kw::LET | "if-let" | "when-let" | "doseq" | "for") => {
             return build_let(node, src, current, tree);
         }
@@ -565,6 +573,37 @@ fn build_let(node: &Node, src: &str, current: usize, tree: &mut ScopeTree) {
                 let span = Span::new(target.span.start as usize, node.span.end as usize);
                 scope = tree.open(span, init.map(|init| init.span), scope, binders);
             }
+        }
+    }
+}
+
+/// `(let go (target init …) body…)` (ADR-1017): one scope over the form holds the loop's name
+/// and its targets, and each init is outside it, in a scope of its own that sees `current`.
+fn build_named_let(node: &Node, src: &str, current: usize, tree: &mut ScopeTree) {
+    let list = node
+        .forms()
+        .nth(2)
+        .filter(|list| matches!(list.kind, NodeKind::List | NodeKind::Vector));
+    let items: Vec<&Node> = list.map_or_default(|list| list.forms().collect());
+    let mut binders: Vec<Binding> = node
+        .forms()
+        .nth(1)
+        .map_or_default(|name| pattern_binders(name, src));
+    for target in items.iter().step_by(2) {
+        binders.extend(pattern_binders(target, src));
+    }
+    let scope = tree.open(node.span, None, current, binders);
+    for child in &node.children {
+        if !list.is_some_and(|list| std::ptr::eq(list, child)) {
+            build(child, src, scope, tree);
+        }
+    }
+    for (position, item) in items.iter().enumerate() {
+        if position % 2 == 0 {
+            build(item, src, scope, tree);
+        } else {
+            let outside = tree.open(item.span, None, current, Vec::new());
+            build(item, src, outside, tree);
         }
     }
 }
@@ -915,6 +954,25 @@ mod tests {
         let binder = src.find("go (fn").unwrap();
         let recursive = src.find("go (dec").unwrap();
         assert_eq!(local_def_at(src, recursive), Some(binder));
+    }
+
+    #[test]
+    fn a_named_let_binds_its_name_and_targets_but_not_in_its_inits() {
+        let src = "(defn go (n) n)\n(let go (n (go 3) m n) (if (= n m) n (go (dec n) m)))";
+        let root = cst::parse(src);
+        let tree = analyze(&root, src);
+        // the definition and the call in the init, which is outside the loop
+        assert_eq!(tree.references_to_global(&root, src, "go").len(), 2);
+        let recursive = src.find("go (dec").unwrap();
+        assert_eq!(
+            local_def_at(src, recursive),
+            Some(src.find("go (n (go").unwrap())
+        );
+        let body_use = src.find("n m) n").unwrap();
+        assert_eq!(
+            local_def_at(src, body_use),
+            Some(src.find("n (go 3)").unwrap())
+        );
     }
 
     #[test]

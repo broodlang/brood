@@ -35,8 +35,9 @@ and the file no longer reads. So:
 
 2. **No loops** — no `while`, `loop`/`recur`. Iterate with **tail recursion + an
    accumulator** (proper tail calls, O(1) stack) or `fold` / `reduce` / `map` /
-   `seq/filter`. A local loop is a named `fn`, called by its name (ADR-785):
-   `((fn go (i acc) … (go …)) 0 0)`, or a `letrec` closure. Non-tail recursion is as deep as memory
+   `seq/filter`. A local loop is a named `let` (ADR-1017):
+   `(let go (index 0 acc nil) … (go (inc index) …))`, the first values in the list and
+   the next ones in the call. Non-tail recursion is as deep as memory
    allows (a tail call holds no frame, a non-tail one holds its frame until it returns);
    past the process's call-stack ceiling it raises a catchable `recursion too deep`
    (`E0044`). `for` exists, but it is a comprehension.

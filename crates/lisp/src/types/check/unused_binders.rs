@@ -113,6 +113,7 @@ enum BinderList {
 /// reported the expression after the name as an unused binder.
 fn binder_list(heap: &Heap, head: Symbol, items: &[Value]) -> Option<(usize, BinderList)> {
     match value::symbol_name_ref(head) {
+        "let" if matches!(items.get(1), Some(Value::Sym(_))) => Some((2, BinderList::Bindings)),
         "let" | "letrec" | "with" | "if-let" | "when-let" | "if-some" | "when-some" | "doseq"
         | "for" | "fold-for" => Some((1, BinderList::Bindings)),
         _ if walk::is_fn_head(head) => {
@@ -378,6 +379,17 @@ fn lint_binding_form(
     }
     let name = value::symbol_name_ref(head);
     match name {
+        // a named let (ADR-1017): its targets are the loop's parameters, read by the body
+        "let" if matches!(items.get(1), Some(Value::Sym(_))) => {
+            let targets = items
+                .get(2)
+                .and_then(|&bindings| heap.list_or_vector_items(bindings))
+                .unwrap_or_default();
+            let body = items.get(3..).unwrap_or_default();
+            for &target in targets.iter().step_by(2) {
+                report_unused_binders(heap, form, target, body, "unused loop binding", out);
+            }
+        }
         "let" | "letrec" | "with" | "if-let" | "when-let" | "if-some" | "when-some" => {
             let noun = "unused let binding";
             lint_sequential_binders(heap, form, items, name == "letrec", name, noun, out);

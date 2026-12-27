@@ -176,6 +176,8 @@ the bound for a run with `(binding (*print-string-length* nil) …)`."
             (or (= head 'fn) (= head 'quote) (= head 'quasiquote)) form
             (= head 'if) (%spy-walk-if form depth)
             (= head 'do) `(do ~@(%spy-walk-seq (rest form) (inc depth)))
+            ; a named let is one step: its body is a function, as opaque as any `fn`'s
+            (and (= head 'let) (symbol? (second form))) `(%spy-node '~form ~form ~depth)
             (or (= head 'let) (= head 'letrec)) (%spy-walk-let form depth)
             (contains? %spy-special-forms head) `(%spy-node '~form ~form ~depth)
             else (%spy-walk-call form depth)))))))

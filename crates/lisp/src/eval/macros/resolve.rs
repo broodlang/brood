@@ -1757,7 +1757,7 @@ fn same_value(before: Value, after: Value) -> bool {
 }
 
 /// Did the walk leave every item as it was? Equal length and each the same value.
-fn all_unchanged(before: &[Value], after: &[Value]) -> bool {
+pub(super) fn all_unchanged(before: &[Value], after: &[Value]) -> bool {
     before.len() == after.len()
         && before
             .iter()
@@ -1774,7 +1774,12 @@ fn all_unchanged(before: &[Value], after: &[Value]) -> bool {
 /// where it was, so the output keeps that property — a pair unchanged here is one the VM
 /// body cache, the closure-template cache and the position tables already knew at that
 /// one position, with the same contents.
-fn reuse_or_rebuild(heap: &mut Heap, form: Value, items: &[Value], out: Vec<Value>) -> Value {
+pub(super) fn reuse_or_rebuild(
+    heap: &mut Heap,
+    form: Value,
+    items: &[Value],
+    out: Vec<Value>,
+) -> Value {
     if all_unchanged(items, &out) {
         return form;
     }

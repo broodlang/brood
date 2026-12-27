@@ -5578,3 +5578,7 @@ through a computed value; fixed for this lint and the older one for type predica
 **2026-12-27 — a map is written out in key order (ADR-1016).** `pr-str`, `str`, the REPL and `json/encode`, for maps, sets
 and records alike. `keys`, `vals` and every other walk keep the unspecified order they had. The hash of a string key is now
 the kernel's own code, the same function as before.
+
+**2026-12-27 — a named `let` (ADR-1017).** `(let go (index 0 acc nil) … (go (inc index) …))` is a local loop, rewritten to
+`letrec` in the expander. The formatter, the language server's scopes and the guard lint read the form as written and
+learned it; everything else sees the rewrite.

@@ -23,6 +23,7 @@ mod escape_capture;
 mod hygiene;
 mod linmap;
 mod local_heads;
+mod named_let;
 mod patterns;
 mod pipeline;
 mod resolve;
@@ -33,6 +34,7 @@ use escape_capture::*;
 use hygiene::*;
 use linmap::*;
 pub(crate) use local_heads::ExpansionScope;
+use named_let::*;
 pub(crate) use patterns::*;
 use pipeline::*;
 pub use resolve::*;
@@ -782,6 +784,17 @@ fn macroexpand_all_depth_step_inner(
                     let rewritten = heap.list(vec![value::sym(kw::LETREC), binding, items[1]]);
                     heap.copy_form_pos(original, rewritten);
                     heap.copy_form_pos(original, anonymous);
+                    return macroexpand_all_depth(heap, rewritten, env, depth + 1);
+                }
+                // A NAMED let (ADR-1017), first in the templates of a macro being defined.
+                if value::symbol_name_ref(s) == "%make-macro" {
+                    let rewritten = named_lets_in_templates(heap, form, false);
+                    if rewritten.as_pair() != form.as_pair() {
+                        return macroexpand_all_depth(heap, rewritten, env, depth + 1);
+                    }
+                }
+                if let Some(rewritten) = named_let(heap, &items)? {
+                    heap.copy_form_pos(original, rewritten);
                     return macroexpand_all_depth(heap, rewritten, env, depth + 1);
                 }
                 if crate::symbol_is!(s, kw::DEF) {

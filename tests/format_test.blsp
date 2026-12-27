@@ -63,6 +63,9 @@
   ;; behaviour; the new behaviour pins the preservation.
   (test "a single-line let stays a single line"
     (assert= (source "(let (a 1     b 2) (+ a b))") "(let (a 1 b 2) (+ a b))\n"))
+  (test "a named let keeps its name and bindings on the head line"
+    (assert= (source "(let go (index 0\n total 0)\n (if (= index 5) total\n (go (inc index) total)))")
+      "(let go (index 0\n         total 0)\n  (if (= index 5)\n    total\n    (go (inc index) total)))\n"))
   (test "an already-multi-line let stays multi-line"
     (assert= (source "(let (a 1\n      b 2)\n  (+ a b))")
       "(let (a 1\n      b 2)\n  (+ a b))\n"))

@@ -255,6 +255,13 @@ the name on the head line so every arm lands on its own line.
         (let (lead (first-structural-child slot))
           (and lead (or (= (node-kind lead) :list) (= (node-kind lead) :vector))))))))
 
+;; `(let go (index 0) body…)`: a name where the bindings go (ADR-1017).
+(defn- named-let? (head-node args)
+  (and (= (node-kind head-node) :symbol)
+    (= (node-text head-node) "let")
+    (not (nil? args))
+    (= (node-kind (first args)) :symbol)))
+
 ;; ---- the inlineability check ------------------------------------------------
 ;; Every LEAF node kind that re-emits as exactly its own source text. ONE
 ;; definition, because `single-line` and `render` both need this set and the two
@@ -502,6 +509,8 @@ keyword (`:next`) is not one.
                         ;; a labelled body (an asm listing): nothing rides the head line
                         labelled 0
                         (multi-arity-defn? head args) 1
+                        ;; a named let: the name and the bindings both ride (ADR-1017)
+                        (named-let? head args) (math/min 2 (count args))
                         (>= hdr-count 0) (math/min hdr-count (count args))
                         (nil? args) 0
                         ;; a clause's guard rides with its pattern, `(pattern :when guard` — unless a
@@ -696,6 +705,15 @@ if you are reintroducing hoisting, they are what you have to write back.
   ;; starts at `:rest`.
   (cond
     (nil? items) acc
+    ;; the name of a named let, ahead of the bindings
+    (and pair-bind-first? (= (node-kind (first items)) :symbol))
+      (let (name (node-text (first items)))
+        (render-head-line-build (rest items)
+          true
+          slot
+          indent
+          (str acc " " name)
+          (+ col 1 (count name))))
     pair-bind-first?
       (let (item (first items)
             at (+ col 1)

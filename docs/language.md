@@ -1101,6 +1101,7 @@ highlighter-facing list that also names the core macros.)
 | `(fn (params) body...)` | A lexical closure. `fn` is the only spelling — the `lambda` alias was retired (ADR-162), so `(lambda …)` is an unbound symbol whose error hints at `fn`. |
 | `(fn name (params) body...)` | A **named** closure that can call itself by `name` (ADR-785): `((fn fact (n) (if (= n 0) 1 (* n (fact (dec n))))) 5)` is 120. The name is bound inside the body only; it is `(letrec (name (fn (params) body...)) name)`. |
 | `(let (a 1 b 2) body...)` | Sequential local bindings (each sees the previous). Brood's `let` is already sequential, so there is no separate `let*`. |
+| `(let name (a 1 b 2) body...)` | A **local loop** (ADR-1017): `body` calls `(name ...)` with the next values, by position. `(let go (index 0 total 0) (if (= index 5) total (go (inc index) (+ total index))))` is 10. The first values are worked out before the loop, so none of them sees another or `name`. |
 | `(letrec (f (fn ...) g (fn ...)) body...)` | Local **mutually recursive** bindings — every name is visible in every RHS (and to itself). Plain-symbol targets only; meant for fn definitions. |
 | `` (quasiquote tmpl) `` / `` `tmpl `` | Template: literal except `~x` inserts a value and `~@xs` splices a sequence. |
 
@@ -1496,11 +1497,17 @@ section re-matches the shapes that did not. Brood has a failure kind, so both ar
 always a failure, and `if`/`match`/`failure?` handle it at the call site.
 
 **Local loops** — there is **no `loop`/`recur`**; Brood has proper tail calls, so a
-self-contained loop is a named `fn` you call by its name, or a `letrec`-bound closure (it closes
-over the enclosing scope, so you thread only the *changing* state, and the tail call is O(1)
-stack):
+self-contained loop is a **named `let`** (ADR-1017): a name, the first values, and a body that
+calls the name with the next ones. It closes over the enclosing scope, so you thread only the
+*changing* state, and the tail call is O(1) stack. A binding may be a pattern, matched on every
+round. The loop is an ordinary function: it can be passed on, or called where it is not a tail
+call. A named `fn` or a `letrec`-bound closure writes the same loop:
 
 ```clojure
+(let go (n 100000 acc 0)
+  (if (= n 0) acc (go (- n 1) (+ acc n))))      ;=> 5000050000
+(let go ((first-item & others) '(3 4 5) total 0)
+  (if (empty? others) (+ total first-item) (go others (+ total first-item))))   ;=> 12
 ((fn go (n acc) (if (= n 0) acc (go (- n 1) (+ acc n)))) 100000 0)   ;=> 5000050000
 (letrec (go (fn (n acc) (if (= n 0) acc (go (- n 1) (+ acc n)))))
   (go 100000 0))                                ;=> 5000050000   ; O(1) stack

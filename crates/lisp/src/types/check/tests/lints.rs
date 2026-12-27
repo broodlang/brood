@@ -3,6 +3,31 @@
 use super::*;
 
 #[test]
+fn a_named_let_is_linted_as_the_loop_it_is() {
+    // a target no round reads, reported once
+    assert_eq!(
+        file_warnings("(let go (index 0 other 1) (if (= index 3) 1 (go (inc index) 2)))"),
+        ["unused loop binding: other"],
+    );
+    // a target spelled like a form is a binder, not that form's head
+    assert_eq!(
+        file_warnings("(let go (match 0) (if (= match 3) match (go (inc match))))"),
+        [""; 0],
+    );
+    // the loop's own name, and a target's, are locals to the guard lint
+    for loop_form in [
+        "(let send (index 0) (match index (seen :when (send seen) seen) (_ 1)))",
+        "(let go (send 0) (match send (seen :when (send seen) seen) (_ 1)))",
+    ] {
+        let warnings = file_warnings(loop_form);
+        assert!(
+            warnings.iter().all(|warning| !warning.contains("guard")),
+            "{loop_form} gave {warnings:?}"
+        );
+    }
+}
+
+#[test]
 fn unused_let_binding_lint() {
     // Basic unused binding — warned.
     let w = file_warnings("(let (x 1) 2)");
