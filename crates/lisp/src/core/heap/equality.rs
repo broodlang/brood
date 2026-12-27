@@ -1,5 +1,6 @@
 //! Value equality, comparison, hashing (child of heap).
 use super::*;
+use crate::core::hashing::StructureHasher;
 
 /// How many leading elements of a list (or a range) feed its hash; past this only
 /// the length does. Bounds hashing a range — which must agree with the equal list —
@@ -268,7 +269,7 @@ impl Heap {
     ///   leaf where it'll fail the `equal` check anyway.
     /// - Maps are insertion-order-independent: the hash XORs each entry's
     ///   `(k, v)` hash so order doesn't matter (XOR is commutative).
-    /// - Pair / Vector hashes feed children into a `DefaultHasher` so
+    /// - Pair / Vector hashes feed children into a `StructureHasher` so
     ///   structure matters; lists with the same `equal` shape hash the same
     ///   regardless of which `Cons` cells they're built from.
     /// - Region bits in handles are ignored — `hash_value` works on
@@ -278,13 +279,13 @@ impl Heap {
         use std::hash::Hasher;
         // Fast path for immediate scalars — the overwhelmingly common table/map key
         // (a `sieve` int, a counter, an id, a `persistent-map` key). Building a fresh
-        // SipHash `DefaultHasher` (128-bit init + finalize) to hash one integer is
+        // SipHash `StructureHasher` (128-bit init + finalize) to hash one integer is
         // ~40 ns of pure overhead paid on *every* table/map op; a splitmix64 finalize
         // is a handful of cycles. The hash is internal (buckets/trie slots resolve
         // exact equality with `equal`), so any well-distributed deterministic function
         // is correct — this only re-distributes, and equal scalars still hash equal.
         // A distinct per-type salt keeps `Int(0)`/`Bool(false)`/`Nil` from colliding.
-        // Compound values fall through to the unchanged `DefaultHasher` path.
+        // Compound values fall through to the unchanged `StructureHasher` path.
         match v.unpack() {
             ValueRef::Int(i) => return Self::hash_int(i),
             ValueRef::Bool(b) => return Self::mix64(b as u64 ^ 0xD1B5_4A32_D192_ED03),
@@ -301,7 +302,7 @@ impl Heap {
             }
             _ => {}
         }
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = StructureHasher::new();
         self.hash_value_into(v, &mut h);
         h.finish()
     }
@@ -533,7 +534,7 @@ impl Heap {
                 let acc = self.collection_hash(id, || {
                     let mut acc: u64 = 0;
                     self.fold_entries(id, &mut |k, vv| {
-                        let mut sub = std::collections::hash_map::DefaultHasher::new();
+                        let mut sub = StructureHasher::new();
                         self.hash_value_into(k, &mut sub);
                         self.hash_value_into(vv, &mut sub);
                         acc ^= sub.finish();
@@ -551,7 +552,7 @@ impl Heap {
                 let mut size = 0usize;
                 self.fold_entries(id, &mut |k, val| {
                     size += 1;
-                    let mut e = std::collections::hash_map::DefaultHasher::new();
+                    let mut e = StructureHasher::new();
                     self.hash_value_into_grown(k, &mut e);
                     self.hash_value_into_grown(val, &mut e);
                     acc ^= e.finish();
@@ -572,7 +573,7 @@ impl Heap {
                 let mut size = 0usize;
                 self.fold_entries(id, &mut |k, val| {
                     size += 1;
-                    let mut e = std::collections::hash_map::DefaultHasher::new();
+                    let mut e = StructureHasher::new();
                     self.hash_value_into_grown(k, &mut e);
                     self.hash_value_into_grown(val, &mut e);
                     acc ^= e.finish();
@@ -593,7 +594,7 @@ impl Heap {
                 let acc = self.collection_hash(id, || {
                     let mut acc: u64 = 0;
                     self.fold_entries(id, &mut |k, _vv| {
-                        let mut sub = std::collections::hash_map::DefaultHasher::new();
+                        let mut sub = StructureHasher::new();
                         self.hash_value_into(k, &mut sub);
                         acc ^= sub.finish();
                     });

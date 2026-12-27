@@ -285,14 +285,21 @@ Any value can be a key — keywords, strings, numbers, even vectors or maps — 
 keys are compared by **structural equality** (so `{[1 2] :v}` can be looked up
 with `[1 2]`). Duplicate keys keep the **last** value.
 
-**Iteration order is unspecified — do not rely on it.** `keys`, `vals`, printing,
-and seqing a map yield entries in the **CHAMP trie's hash-derived order**
+**Iteration order is unspecified — do not rely on it.** `keys`, `vals` and seqing a map
+yield entries in the **CHAMP trie's hash-derived order**
 (ADR-040), which is *neither* insertion order *nor* sorted, and may differ across
 runtimes or versions. (It is a function of the keys' hashes, not of how you built
 the map — so two `=` maps iterate alike — but treat the specific order as an
 implementation detail.) When you need a defined order, **sort the keys**
 (`(sort (keys m))`) or compare via `seq/frequencies`. Map equality (`=`) is itself
 **order-independent**: `{:a 1 :b 2}` equals `{:b 2 :a 1}`.
+
+**A map is written out in key order** (ADR-1016): `pr-str`, `str`, the REPL and `json/encode` put the keys
+of a map, the items of a set and the fields of a record in the order `sort` gives them, at every depth.
+
+```lisp
+(pr-str {:b 1 :a {"y" 2 "x" 3}})   ;=> "{:a {\"x\" 3, \"y\" 2}, :b 1}"
+```
 
 Maps are immutable — every operation returns a **fresh** map:
 

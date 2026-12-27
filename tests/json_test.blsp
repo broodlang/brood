@@ -150,6 +150,11 @@
   (test "a single-key object (order is deterministic for one key)"
     (assert= (encode {"a" 1}) "{\"a\":1}")
     (assert= (encode {:b [true nil]}) "{\"b\":[true,null]}"))
+  (test "keys come in order, on the native path and on the Brood one (ADR-1016)"
+    (assert= (encode {:c 1 :a {"z" 1 "y" 2} :b 3}) "{\"a\":{\"y\":2,\"z\":1},\"b\":3,\"c\":1}")
+    ;; a record anywhere in the value takes the Brood encoder
+    (assert= (encode {:c (point 5 6) :a 2 :b {:z 1 :y 2}})
+      "{\"a\":2,\"b\":{\"y\":2,\"z\":1},\"c\":{\"x\":5,\"y\":6}}"))
   ;; A fn, not a pid: the JsonEncode block below deliberately impls `:pid` to show a
   ;; built-in kind being opened, so the "no rule for this kind" case is a fn here.
   (test "cannot encode a non-JSON value"

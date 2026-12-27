@@ -101,7 +101,7 @@ fn encode(
         Value::Record { .. } => return Ok(false),
         Value::Map(id) => {
             out.push('{');
-            for (i, (key, item)) in heap.map_entries(id).into_iter().enumerate() {
+            for (i, (key, item)) in heap.map_entries_in_key_order(id).into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }

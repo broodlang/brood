@@ -732,6 +732,15 @@ impl Heap {
         out
     }
 
+    /// [`map_entries`](Self::map_entries) sorted by key, in the order `sort` gives: how a map,
+    /// a set and a record are written out (ADR-1016). Keys that order the same and are not
+    /// equal (`1` and `1.0`, two functions) keep the trie's order between them.
+    pub fn map_entries_in_key_order(&self, id: MapId) -> Vec<(Value, Value)> {
+        let mut entries = self.map_entries(id);
+        entries.sort_by(|(one, _), (other, _)| self.value_cmp(*one, *other));
+        entries
+    }
+
     fn collect_entries_into(&self, id: MapId, out: &mut Vec<(Value, Value)>) {
         let node = self.map_node(id);
         for &kv in &node.data {

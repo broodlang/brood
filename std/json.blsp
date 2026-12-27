@@ -390,6 +390,9 @@ the named escapes + every C0 control) that would each find nothing."
 ;; The encoder EMITS into a reversed fragment list threaded through the recursion
 ;; (a string builder), assembled with one `(apply str (reverse …))` at the top, so each
 ;; fragment is emitted once and concatenated once.
+;; By key, as a map prints (ADR-1016), so the same value is the same text on every run.
+(defn- sorted-pairs (entries) (seq/sort-by (%map-pairs entries) first))
+
 (defn- emit-pairs (pairs acc first?)
   (if (empty? pairs)
     acc
@@ -446,7 +449,7 @@ default is its FIELDS — the internal `:__id__` identity must never reach the w
   (let (custom (custom v))
     (if custom
       (emit (custom v) acc)
-      (cons "}" (emit-pairs (%map-pairs (fields v)) (cons "{" acc) true)))))
+      (cons "}" (emit-pairs (sorted-pairs (fields v)) (cons "{" acc) true)))))
 
 (defn- emit (v acc)
   "Emit `v`'s JSON fragments onto `acc` (reversed); returns the new acc."
@@ -470,7 +473,7 @@ default is its FIELDS — the internal `:__id__` identity must never reach the w
     (keyword? v) (cons (enc-string (->string v)) acc)
     (symbol? v) (cons (enc-string (->string v)) acc)
     (record? v) (emit-record v acc)
-    (map? v) (cons "}" (emit-pairs (%map-pairs v) (cons "{" acc) true))
+    (map? v) (cons "}" (emit-pairs (sorted-pairs v) (cons "{" acc) true))
     (vector? v) (cons "]" (emit-items v 0 (count v) (cons "[" acc)))
     (list? v) (cons "]" (emit-list v (cons "[" acc) true))
     else

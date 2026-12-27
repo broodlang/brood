@@ -192,7 +192,7 @@ fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u
         }
         ValueRef::Map(id) => {
             out.push('{');
-            for (i, (k, v)) in heap.map_entries(id).iter().enumerate() {
+            for (i, (k, v)) in heap.map_entries_in_key_order(id).iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");
                 }
@@ -208,7 +208,7 @@ fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u
         ValueRef::Failure(id) => {
             out.push_str("#failure{");
             let mut first = true;
-            for (k, val) in heap.map_entries(id) {
+            for (k, val) in heap.map_entries_in_key_order(id) {
                 if !first {
                     out.push_str(", ");
                 }
@@ -227,7 +227,7 @@ fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u
             out.push_str(&crate::core::value::symbol_name(rid));
             out.push('{');
             let mut first = true;
-            for (k, val) in heap.map_entries(fields) {
+            for (k, val) in heap.map_entries_in_key_order(fields) {
                 if !first {
                     out.push_str(", ");
                 }
@@ -239,10 +239,10 @@ fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u
             out.push('}');
         }
         ValueRef::Set(id) => {
-            // `#{a b c}` — elements only (the backing values are all `true`), in the
-            // CHAMP's insertion order. Reads back as a set literal.
+            // `#{a b c}` — elements only (the backing values are all `true`), sorted
+            // as a map's keys are. Reads back as a set literal.
             out.push_str("#{");
-            for (i, (k, _v)) in heap.map_entries(id).iter().enumerate() {
+            for (i, (k, _v)) in heap.map_entries_in_key_order(id).iter().enumerate() {
                 if i > 0 {
                     out.push(' ');
                 }

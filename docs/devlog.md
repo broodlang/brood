@@ -5575,3 +5575,6 @@ through a computed value; fixed for this lint and the older one for type predica
 **2026-12-27 — a search that finds nothing answers nil (ADR-1015).** `index-of`, `string/last-index-of`,
 `bytes/index-of` and `seq/index-where` answered -1, which is true. **Breaking**: `(< i 0)` is `(nil? i)`, `(>= i 0)` is
 `i`, `(= i -1)` is `(nil? i)`, which `nest check` points at.
+**2026-12-27 — a map is written out in key order (ADR-1016).** `pr-str`, `str`, the REPL and `json/encode`, for maps, sets
+and records alike. `keys`, `vals` and every other walk keep the unspecified order they had. The hash of a string key is now
+the kernel's own code, the same function as before.
