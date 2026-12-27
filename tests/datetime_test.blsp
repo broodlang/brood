@@ -132,9 +132,11 @@
         (is (not (datetime/time-of-day? d))))))
   (test "a look-alike map is none of them"
     (is (not (datetime/date? {:year 2026 :month 6 :day 7})))
-    (check-allow :type-mismatch (is (not (= (datetime/date 2026 6 7) {:year 2026 :month 6 :day 7})))))
+    (check-allow :type-mismatch
+      (is (not (= (datetime/date 2026 6 7) {:year 2026 :month 6 :day 7})))))
   (test "a date and a datetime for the same day are different values"
-    (check-allow :type-mismatch (is (not (= (datetime/date 2026 6 7) (datetime/datetime 2026 6 7 0 0 0 0))))))
+    (check-allow :type-mismatch
+      (is (not (= (datetime/date 2026 6 7) (datetime/datetime 2026 6 7 0 0 0 0))))))
   (test "each displays as its ISO 8601 form, not its field map"
     (assert= (->string (datetime/date 2026 6 7)) "2026-06-07")
     (assert= (->string (datetime/time-of-day 10 30 5 750)) "10:30:05.750")
