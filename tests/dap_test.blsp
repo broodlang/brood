@@ -25,7 +25,7 @@
 
 (defn- parse-frames (buf acc)
   (let (marker (bytes/index-of buf (string/->bytes "\r\n\r\n")))
-    (if (< marker 0)
+    (if (nil? marker)
       [(reverse acc) buf]
       (let (head (string/bytes-> (bytes/slice buf 0 marker))
             length (string/->number (string/trim (or (second (string/split head ":")) "0")))
@@ -42,7 +42,7 @@
   ;; dropped. [nil inbox] when none arrives in time.
   (let (queue (:queue inbox)
         hit-at (index-of (into [] (map queue pred)) true))
-    (if (>= hit-at 0)
+    (if hit-at
       [(nth queue hit-at) (assoc inbox :queue (seq/subvec queue (inc hit-at) (count queue)))]
       (receive
         ([:tcp ^sock d]

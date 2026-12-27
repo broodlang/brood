@@ -390,9 +390,8 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
 
 (defn- split-eq (word)
   "`--out=DIR` → `[\"--out\" \"DIR\"]`; anything else → `[word nil]`."
-  ;; `index-of` answers -1 for a miss, not nil.
   (let (i (index-of word "="))
-    (if (and (>= i 0) (string/starts-with? word "--"))
+    (if (and i (string/starts-with? word "--"))
       [(string/substring word 0 i) (string/substring word (+ i 1))]
       [word nil])))
 
@@ -889,7 +888,7 @@ for any other file, a payload without one, or one that is not JSON.
   "`FILE:LINE` → `[FILE LINE]`; anything else → `[arg nil]`. A trailing `:N` is a line
 selector; a name that merely contains a colon still loads."
   (let (i (string/last-index-of arg ":"))
-    (if (and (int? i) (> i 0))
+    (if (and i (> i 0))
       (let (n (string/->number (string/substring arg (+ i 1) (count arg))))
         (if (int? n) [(string/substring arg 0 i) n] [arg nil]))
       [arg nil])))
@@ -1569,7 +1568,7 @@ one from its mirror in `*rust-commands*`. Never raises.
                 (fn (word) (and (not (string/starts-with? word "-")) (contains? known word)))))
       (if (nil? cmd)
         (print-matching (all-subcommands) current)
-        (complete cmd (rest (drop prior (index-of prior cmd))) current)))
+        (complete cmd (rest (drop prior (or (index-of prior cmd) 0))) current)))
     (catch _ (check-allow :discarded-catch nil))))
 
 (defn- run-complete (options)

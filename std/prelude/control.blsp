@@ -149,8 +149,8 @@ REPL form, an `eval`) or the file is in no project.
 
 ;; The directory of `path`; a root (`/`, and on Windows `C:/`) is its own.
 (defn- %include-dirname (path)
-  (let (slash (%str-last-index-of path "/")
-        backslash (if (= (%os-type) :windows) (%str-last-index-of path "\\") -1)
+  (let (slash (or (%str-last-index-of path "/") -1)
+        backslash (or (and (= (%os-type) :windows) (%str-last-index-of path "\\")) -1)
         at (if (> backslash slash) backslash slash))
     (cond
       (and (%include-drive-rooted? path) (<= at 2)) (string/substring path 0 3)

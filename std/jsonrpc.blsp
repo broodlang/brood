@@ -93,11 +93,11 @@ the honest answer to a request the receiver does not implement.
   "The `Content-Length` value in a frame's `header` block (the text before the blank
 line), or nil when it is absent, not a number, negative or past [[max-frame-bytes]]."
   (let (i (index-of header "Content-Length:"))
-    (if (< i 0)
+    (if (nil? i)
       nil
       (let (after (string/substring header (+ i 15) (count header))
             eol (index-of after "\r")
-            token (string/trim (if (< eol 0) after (string/substring after 0 eol)))
+            token (string/trim (if (nil? eol) after (string/substring after 0 eol)))
             n (string/->number token))
         (if (and (int? n) (>= n 0) (<= n max-frame-bytes)) n nil)))))
 
@@ -109,7 +109,7 @@ the start of one."
         at (index-of tail "Content-Length:")
         keep (math/min (count tail) header-tail-chars))
     (log/warn (str "jsonrpc: " why "; skipped to the next header"))
-    (if (>= at 0)
+    (if at
       (string/substring tail at (count tail))
       (string/substring tail (- (count tail) keep) (count tail)))))
 
@@ -117,10 +117,10 @@ the start of one."
   (let (separator (index-of buf "\r\n\r\n"))
     (cond
       ;; no blank line in a front too long to be a header: not a header — resync past it
-      (and (< separator 0) (> (count buf) max-header-chars))
+      (and (nil? separator) (> (count buf) max-header-chars))
         (decode-acc (resync buf 1 "a header with no end") acc)
       ; no complete header yet
-      (< separator 0) [(reverse acc) buf]
+      (nil? separator) [(reverse acc) buf]
       else
         (let (body-length (content-length (string/substring buf 0 separator)))
           (if (nil? body-length)

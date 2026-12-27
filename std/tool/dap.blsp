@@ -28,7 +28,7 @@ debugger breaks at (`debug/break-fn`); stepping is not supported.")
 (defn- take-messages (buf acc)
   ;; [messages-in-order rest]: every complete message in `buf`
   (let (marker (bytes/index-of buf (string/->bytes "\r\n\r\n")))
-    (if (< marker 0)
+    (if (nil? marker)
       [(reverse acc) buf]
       (let (n (frame-length (bytes/slice buf 0 marker))
             start (+ marker 4))

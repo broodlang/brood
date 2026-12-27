@@ -43,7 +43,7 @@ in autumn) are resolved by `->utc`'s `prefer` (see there).")
 (defn- abbreviation (b start end)
   ;; the NUL-terminated designation starting at `start`, within `[start, end)`
   (let (nul (bytes/index-of b (bytes/int-> 0 1) start))
-    (string/bytes-> (bytes/slice b start (if (and (>= nul 0) (< nul end)) nul end)) :lossy)))
+    (string/bytes-> (bytes/slice b start (if (and nul (< nul end)) nul end)) :lossy)))
 
 (defn- tzif-data (b at c time-size)
   ;; the transitions and local time types of the data block at `at`
@@ -68,7 +68,7 @@ in autumn) are resolved by `->utc`'s `prefer` (see there).")
   (if (or (>= at (count b)) (not (= 10 (bytes/at b at))))
     nil
     (let (end (bytes/index-of b (bytes/int-> 10 1) (inc at)))
-      (if (< end 0) nil (string/bytes-> (bytes/slice b (inc at) end) :lossy)))))
+      (if (nil? end) nil (string/bytes-> (bytes/slice b (inc at) end) :lossy)))))
 
 (defn parse-tzif (b name)
   "A zone from the bytes `b` of a TZif file (RFC 8536), named `name` — or a failure when `b`
@@ -103,7 +103,7 @@ embedded copy, a bundle).
 (defn- scan-name (s i)
   ;; [name next-index]: <quoted> or a run of letters
   (if (= (string/substring s i (inc i)) "<")
-    (let (close (index-of s ">" i))
+    (let (close (or (index-of s ">" i) (count s)))
       [(string/substring s (inc i) close) (inc close)])
     (let (end (letrec (go (fn (j)
                             (if (and (< j (count s)) (letter? (string/char-at s j)))
@@ -276,7 +276,7 @@ the rule applied to every year. A failure when the rule does not parse.
         (let (real (or (os/canonicalize "/etc/localtime") "")
               at (index-of real "/zoneinfo/"))
           (parse-tzif (file/slurp-bytes "/etc/localtime")
-            (if (>= at 0) (string/substring real (+ at 10) (count real)) "localtime")))
+            (if at (string/substring real (+ at 10) (count real)) "localtime")))
       else (rule-zone "UTC0"))))
 
 (defn- last-at-or-before (times seconds)

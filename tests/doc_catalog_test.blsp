@@ -11,7 +11,7 @@
   (seq/keep (reflect/global-names)
     (fn (s)
       (let (name (->string s) slash (index-of name "/"))
-        (when (and (< slash 1)
+        (when (and (or (nil? slash) (= slash 0))
                 (not (includes? name "--"))
                 (not (string/starts-with? name "%"))
                 (not (reflect/private? s))

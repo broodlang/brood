@@ -198,7 +198,7 @@ silencing them fixes the runner rather than the case: a test is still free to pr
     (:ready (eval-server/evsrv-decode-reply \"progress{:ready true}\"))   ;=> true"
   (or (evsrv-read-map line)
     (let (i (index-of line "{"))
-      (when (> i 0) (evsrv-read-map (string/substring line i (count line)))))))
+      (when (and i (> i 0)) (evsrv-read-map (string/substring line i (count line)))))))
 
 ;; ---- the evaluation core ------------------------------------------------------
 

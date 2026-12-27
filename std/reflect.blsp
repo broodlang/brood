@@ -194,10 +194,10 @@ IS a module (a header's `(:use b)`), or whose qualifier is one (`b/f`, `b/mac`).
                   (fn (used)
                     (cond
                       (contains? modules used) used
-                      (includes? used "/")
-                        (let (qualifier (string/substring used 0 (string/last-index-of used "/")))
-                          (when (contains? modules qualifier) qualifier))
-                      else nil)))))
+                      else
+                        (let (slash (string/last-index-of used "/")
+                              qualifier (when slash (string/substring used 0 slash)))
+                          (when (contains? modules qualifier) qualifier)))))))
 
 (defn source-load-order (files)
   "`files` (paths of `.blsp` sources) reordered so each comes after the files whose modules it
@@ -339,8 +339,8 @@ cannot load is a citation that does not work."
   ;; SECOND time under another name, redefining every function in it.
   (cond
     (bound? name) true
-    ;; bare (or the `/` operator itself), and unbound — `index-of` answers -1, never nil
-    (< (index-of (->string name) "/") 1) false
+    ;; bare (or the `/` operator itself), and unbound 
+    (= (or (index-of (->string name) "/") 0) 0) false
     else
       (check-allow :discarded-catch
         (or (try (do (reflect/eval name) true) (catch _ false)) (bound? name)))))

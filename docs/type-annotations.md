@@ -586,9 +586,9 @@ purpose), **`:shadowed-local`** (ADR-956 — a `let` binder that rebinds an encl
 name to a value of another kind, the old value meant to be gone below it; renaming one of the
 two is usually the better answer), and
 **`:constant-condition`** (2026-09-20 — a test the checker can prove is always true,
-because its type admits neither `nil` nor `false`. The class it exists for is the
-SENTINEL return: `index-of` answers `-1` for "not found", `-1` is truthy, and
-`(when (index-of hay x) …)` reads as "when it is there" while meaning "always". Suppress it
+because its type admits neither `nil` nor `false`. The class it exists for is a
+number tested for its truth: `(if (count xs) …)`, or a function of yours that answers `-1` for
+"not found", which is truthy. Suppress it
 only where the constancy IS the assertion — a test pinning that an empty record or a
 non-empty list is truthy). An unrecognised
 category suppresses nothing — a typo is a

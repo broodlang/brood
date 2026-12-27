@@ -158,8 +158,8 @@
           lines (string/split text "\n"))
       (is (string/starts-with? (first lines) "profile: 10.0 ms of running time in 10.0 ms"))
       ;; the first row under each heading is that ranking's leader
-      (let (self-at (index-of lines "   self ms   self %   total ms  function")
-            total-at (index-of lines "  total ms  total %    self ms  function"))
+      (let (self-at (or (index-of lines "   self ms   self %   total ms  function") -1)
+            total-at (or (index-of lines "  total ms  total %    self ms  function") -1))
         (is (string/ends-with? (str (nth lines (+ self-at 1))) "  hot"))
         (is (string/ends-with? (str (nth lines (+ total-at 1))) "  main")))))
   (test "folded stacks are root first, one line a stack"

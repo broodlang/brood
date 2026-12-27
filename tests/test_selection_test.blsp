@@ -356,7 +356,7 @@
 ;; their output. The end-to-end wiring is exercised by `nest test --formatter tap`.
 (defn- tsel-pass (name) (list "grp" name nil 5 false ""))
 (defn- tsel-fail (name) (list "grp" name (list (list nil (list "boom"))) 3 false ""))
-(defn- tsel-has? (haystack needle) (>= (index-of haystack needle) 0))
+(defn- tsel-has? (haystack needle) (includes? haystack needle))
 
 (describe "test formatters: registry"
   (test "the built-ins are registered and register-test-formatter adds more"

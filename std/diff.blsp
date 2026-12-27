@@ -257,14 +257,14 @@ order); the output is built from `:keep` and `:insert` ops.
            :old-count oc
            :new-start ns
            :new-count nc
-           :context (string/trim (string/substring line (+ close 4) (count line)))})))))
+           :context (string/trim (string/substring line (+ (or close 0) 4) (count line)))})))))
 
 (defn- strip-prefix-path (s)
   "A path from a `--- a/x` / `+++ b/x` line: the `a/` or `b/` dropped, nil for /dev/null."
   (let (p (string/trim-right (string/substring s 4 (count s)))
         ;; `diff -u` appends a tab and a timestamp to the path
         tab (index-of p "\t")
-        p (if (< tab 0) p (string/substring p 0 tab)))
+        p (if (nil? tab) p (string/substring p 0 tab)))
     (match p
       ("/dev/null" nil)
       ((or (str "a/" path) (str "b/" path)) path)
@@ -275,7 +275,7 @@ order); the output is built from `:keep` and `:insert` ops.
 space survives when the two sides are equal, which is every case but a rename)."
   (let (body (string/substring line 11 (count line))
         i (index-of body " b/"))
-    (if (< i 0)
+    (if (nil? i)
       [nil nil]
       [(string/substring body 0 i) (string/substring body (+ i 3) (count body))])))
 

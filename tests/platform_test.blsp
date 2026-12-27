@@ -102,7 +102,7 @@
       (assert= (file/chmod file 0o444) nil)
       (if (windows?)
         (let (listed (os/cmd-out (os/cmd "attrib" [(backslashed file)])))
-          (is (includes? (string/substring listed 0 (index-of listed ":")) "R")))
+          (is (includes? (string/substring listed 0 (or (index-of listed ":") -1)) "R")))
         (assert= (:mode (file/stat file)) 0o444))
       (assert= (file/chmod file 0o755) nil)
       ;; writable again on every OS

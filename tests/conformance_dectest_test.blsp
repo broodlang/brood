@@ -50,7 +50,7 @@
 ;; exponents into plain digits, so guard the expansion regardless of how we got here.
 (defn- dt-in-range? (s:string)
   (let (i (index-of (string/lower s) "e"))
-    (or (< i 0)
+    (or (nil? i)
       (< (abs (let (n (string/->number (string/substring s (inc i)))) (if (failure? n) 0 n))) 400))))
 
 (defn- dt-unquote (w:string -> string)
@@ -62,7 +62,7 @@
 (defn- dt-words (line)
   (let (s (string/replace line "\t" " ")
         i (index-of s "--"))
-    (seq/reject (string/split (if (< i 0) s (string/substring s 0 i)) " ") string/blank?)))
+    (seq/reject (string/split (if (nil? i) s (string/substring s 0 i)) " ") string/blank?)))
 
 ;; The computed result as a canonical decimal string, or nil when the case does not
 ;; apply to Brood's decimal. `compare` answers -1/0/1, so it renders as an int.
@@ -101,7 +101,7 @@
 (defn- dt-case (words: (seqable string))
   (let (n (count words)
         arrow (index-of words "->"))
-    (if (or (< n 4) (< arrow 2))
+    (if (or (< n 4) (nil? arrow) (< arrow 2))
       nil
       (let (id (nth words 0)
             op (string/lower (nth words 1))

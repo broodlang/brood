@@ -59,8 +59,8 @@ and the file no longer reads. So:
 
 6. **Truthiness:** only `nil` and `false` are falsy, so `0`, `""`, `[]`, `{}` are truthy —
    but the empty **list** is `nil`; test with `(empty? x)`. `cond`'s catch-all is `else`
-   (never `:else`/`t`/`true`). `index-of` answers **-1** when absent, so
-   `(when (index-of s "x") …)` is always true: use `(includes? s "x")`.
+   (never `:else`/`t`/`true`). `index-of` answers nil when absent, so
+   `(if (index-of s "x") …)` asks whether it is there (an index, 0 included, is true).
 
 7. **A known failure is a returned VALUE.** `(string/->number "abc")`, the decoders and
    `datetime/parse-*` return a `failure`, which is **neither true nor false** — `(or (string/->number s) 0)`

@@ -460,7 +460,7 @@
     (assert= "2026-06" (->string (tempo/parse! "2026-06"))))
   (test "a set displays as its spans"
     (assert= "" (->string (tempo/set-of [])))
-    (is (>= (index-of (->string (tempo/set-of [(tempo/parse! "2026-06")])) "/") 0)))
+    (is (includes? (->string (tempo/set-of [(tempo/parse! "2026-06")])) "/")))
   ;; `Temporal` is `datetime`'s ISO-rendering ability, `:sealed [datetime date time-of-day]`.
   ;; Sealing is an exhaustiveness checklist, not access control, so a tempo joins from its own
   ;; module with the dependency still pointing one way — and one op then covers all four.
@@ -477,8 +477,8 @@
             (tempo/new! {:year -44 :month 3})]
       (fn (t) (assert= (tempo/->iso t) (datetime/->iso t)))))
   (test "explain names the unit and the span"
-    (is (>= (index-of (tempo/explain (tempo/parse! "2026-06")) "A month") 0))
-    (is (>= (index-of (tempo/explain (tempo/parse! "2026-06")) "30 days") 0))))
+    (is (includes? (tempo/explain (tempo/parse! "2026-06")) "A month"))
+    (is (includes? (tempo/explain (tempo/parse! "2026-06")) "30 days"))))
 
 ;; ---- across processes -------------------------------------------------------
 ;;

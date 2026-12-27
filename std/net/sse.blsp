@@ -102,8 +102,8 @@ data) …))` from an `http` handler to push events to a browser `EventSource`."
 are ignored. One optional space after the colon is stripped."
   ;; A blank line and a `:` comment both have the empty field name, so they fall to `else`.
   (let (i (index-of line ":")
-        field (if (< i 0) line (string/substring line 0 i))
-        raw (if (< i 0) "" (string/substring line (+ i 1) (count line)))
+        field (if (nil? i) line (string/substring line 0 i))
+        raw (if (nil? i) "" (string/substring line (+ i 1) (count line)))
         val (string/drop-prefix raw " "))
     (cond
       (= field "data")
@@ -141,9 +141,9 @@ line, which ends an event in the middle."
   (let (crlf (index-of text "\r\n\r\n")
         lf (index-of text "\n\n"))
     (cond
-      (and (>= crlf 0) (or (< lf 0) (< crlf lf)))
+      (and crlf (or (nil? lf) (< crlf lf)))
         [(string/substring text 0 crlf) (string/substring text (+ crlf 4) (count text))]
-      (>= lf 0) [(string/substring text 0 lf) (string/substring text (+ lf 2) (count text))]
+      lf [(string/substring text 0 lf) (string/substring text (+ lf 2) (count text))]
       else nil)))
 
 (defn- parse-head (head)
@@ -160,7 +160,7 @@ lower-cased. Pure."
                 {}
                 (fn (headers line)
                   (let (i (index-of line ":"))
-                    (if (< i 0)
+                    (if (nil? i)
                       headers
                       (assoc headers
                         (string/lower (string/trim (string/substring line 0 i)))

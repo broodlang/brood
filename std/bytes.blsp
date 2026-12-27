@@ -44,8 +44,8 @@ binary format's float array is written as (a glTF's vertex positions).
     (bytes/append #b\"a\" #b\"b\") ;=> #b\"ab\""
   (apply %bytes-concat more))
 
-(defn index-of (haystack:bytes needle:bytes & more:int -> int)
-  "The first index of the needle bytes within haystack at or after from (default 0), or -1 if absent. The byte-protocol workhorse (locate a \\r\\n\\r\\n, a frame delimiter, …).
+(defn index-of (haystack:bytes needle:bytes & more:int -> (or nil (int 0 _)))
+  "The first index of the needle bytes within haystack at or after from (default 0), or nil if absent. The byte-protocol workhorse (locate a \\r\\n\\r\\n, a frame delimiter, …).
 
     (bytes/index-of #b\"abc\" #b\"b\")   ;=> 1"
   (if (empty? more)

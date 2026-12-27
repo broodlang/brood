@@ -462,7 +462,7 @@ last snapshot) until the user quits. Pure."
 selection follows the same process across re-sorts, and recovers if it dies).
 Clamped to a valid row."
   (let (idx (index-of (map procs :id) sel-id))
-    (math/max 0 (math/min (math/max 0 (dec (count procs))) (if (< idx 0) 0 idx)))))
+    (math/max 0 (math/min (math/max 0 (dec (count procs))) (if (nil? idx) 0 idx)))))
 
 (defn- observe-select (state procs idx)
   "Return `state` with the selection pinned to the `:id` at row `idx` of `procs`."

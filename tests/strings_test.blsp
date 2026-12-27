@@ -339,7 +339,7 @@
   (test "index-of finds the first occurrence"
     (assert= (index-of "hello world" "o") 4)
     (assert= (index-of "hello world" "world") 6))
-  (test "index-of is -1 when absent" (assert= (index-of "hello" "z") -1))
+  (test "index-of is nil when absent" (assert= (index-of "hello" "z") nil))
   (test "the empty needle is found at 0" (assert= (index-of "hello" "") 0))
   (test "includes?"
     (is (includes? "hello" "ell"))
@@ -347,19 +347,19 @@
   ;; index-of — index-of with a start offset (the incremental-search primitive)
   (test "index-of defaults to the whole string (from 0)"
     (assert= (index-of "hello world" "o") 4)
-    (assert= (index-of "hello" "z") -1))
+    (assert= (index-of "hello" "z") nil))
   ; from == length: no more
   (test "index-of finds the first occurrence at or after `from`"
     ; skips the o at 4
     (assert= (index-of "hello world" "o" 5) 7)
     (assert= (index-of "aaa" "a" 1) 1)
-    (assert= (index-of "aaa" "a" 3) -1))
+    (assert= (index-of "aaa" "a" 3) nil))
   ; past end: clamped, absent
   (test "index-of clamps `from` and matches the empty needle at `from`"
     ; negative clamps to 0
     (assert= (index-of "hello" "l" -5) 2)
     (assert= (index-of "hello" "" 3) 3)
-    (assert= (index-of "hello" "x" 99) -1))
+    (assert= (index-of "hello" "x" 99) nil))
   ;; last-index-of — the backward counterpart (reverse incremental search)
   (test "last-index-of finds the last occurrence before `before`"
     ; default before = length
@@ -368,9 +368,9 @@
     (assert= (string/last-index-of "hello world" "o" 7) 4)
     (assert= (string/last-index-of "abcabc" "bc") 4)
     (assert= (string/last-index-of "abcabc" "bc" 4) 1))
-  (test "last-index-of is -1 when absent or nothing is before `before`"
-    (assert= (string/last-index-of "hello" "z") -1)
-    (assert= (string/last-index-of "hello" "h" 0) -1))
+  (test "last-index-of is nil when absent or nothing is before `before`"
+    (assert= (string/last-index-of "hello" "z") nil)
+    (assert= (string/last-index-of "hello" "h" 0) nil))
   ;; Overlapping occurrences. The native pass enumerated NON-overlapping matches
   ;; (`match_indices`) and reported the last of those, so an occurrence overlapping the
   ;; one before it was never seen: `"xaaay" "aa"` answered 1, not 2. Found by the strings
@@ -378,7 +378,7 @@
   ;; checks is the one pinned here — nothing after the reported position matches.
   (test "last-index-of sees an occurrence that overlaps the previous one"
     (assert= (string/last-index-of "xaaay" "aa") 2)
-    (assert= (index-of "xaaay" "aa" 3) -1)
+    (assert= (index-of "xaaay" "aa" 3) nil)
     (assert= (string/last-index-of "ab\n\n\ncd" "\n\n") 3)
     (assert= (string/last-index-of "aaaa" "aa") 2)
     ; `before` bounds the START; the match at 2 is out, the overlapping one at 1 is in
@@ -388,7 +388,7 @@
     (assert= (string/last-index-of "abcabc" "abc" 4) 3)
     (assert= (string/last-index-of "héhé" "hé" 2) 0)
     ; a needle longer than the string
-    (assert= (string/last-index-of "ab" "abc") -1))
+    (assert= (string/last-index-of "ab" "abc") nil))
 
   ;; `index-of`'s `from` and `last-index-of` both moved into the kernel: `from` no longer
   ;; builds `(string/substring coll from n)` first, and `last-index-of` is one native pass instead
@@ -409,11 +409,11 @@
     (assert= (string/last-index-of "abcabc" "bc" 5) 4))
   (test "last-index-of clamps `before` at both ends"
     (assert= (string/last-index-of "abcabc" "b" 99) 4)
-    (assert= (string/last-index-of "abcabc" "b" 0) -1)
-    (assert= (string/last-index-of "abcabc" "b" -7) -1))
+    (assert= (string/last-index-of "abcabc" "b" 0) nil)
+    (assert= (string/last-index-of "abcabc" "b" -7) nil))
   (test "last-index-of on an empty haystack"
-    (assert= (string/last-index-of "" "a") -1)
-    (assert= (string/last-index-of "" "") -1))
+    (assert= (string/last-index-of "" "a") nil)
+    (assert= (string/last-index-of "" "") nil))
   ;; A string's `count` reads a char count cached on the heap slot (it used to be a full
   ;; `chars().count()` scan). The cache is written at construction and must survive every
   ;; way a string can move: GC promotion to the old generation, `def` into the shared
@@ -495,16 +495,16 @@
     ;; `before` is before-1 (clamped). A `before` past the length must not loop.
     (assert= (string/last-index-of "abc" "") 2)
     (assert= (string/last-index-of "abc" "" 2) 1)
-    (assert= (string/last-index-of "abc" "" 0) -1)
+    (assert= (string/last-index-of "abc" "" 0) nil)
     (assert= (string/last-index-of "abc" "" 99) 3))
   ;; index-of also works on lists and vectors (linear scan; structural `=`).
   (test "index-of on a list/vector finds the element index"
     (assert= (index-of (list 10 20 30) 20) 1)
     (assert= (index-of [10 20 30] 30) 2)
     (assert= (index-of (list :a :b :c) :b) 1))
-  (test "index-of is -1 for a missing element on lists/vectors"
-    (assert= (index-of (list 1 2 3) 99) -1)
-    (assert= (index-of [] :anything) -1))
+  (test "index-of is nil for a missing element on lists/vectors"
+    (assert= (index-of (list 1 2 3) 99) nil)
+    (assert= (index-of [] :anything) nil))
   ;; includes? wraps the common membership test for any collection.
   (test "includes? works on lists, vectors, strings and sets, and refuses a map"
     (is (includes? (list 1 2 3) 2))
@@ -760,7 +760,7 @@
 ;; `from`, which is the shape whose conversion cost the index removes.
 (defn- mb-scan (s needle i acc)
   (let (j (index-of s needle i))
-    (if (< j 0) (reverse acc) (mb-scan s needle (inc j) (cons j acc)))))
+    (if (nil? j) (reverse acc) (mb-scan s needle (inc j) (cons j acc)))))
 
 (describe "long multi-byte strings (indexed char<->byte conversion)"
   (test "every char index agrees with the code-point reference"
@@ -780,7 +780,7 @@
     (assert= (string/last-index-of mb-text "🙂") 498)
     (assert= (string/last-index-of mb-text "🙂" 498) 493)
     (assert= (string/last-index-of mb-text "漢" 3) 2)
-    (assert= (string/last-index-of mb-text "zz") -1))
+    (assert= (string/last-index-of mb-text "zz") nil))
   (test "char-class scans start from a converted offset"
     (assert= (string/span-until mb-text 100 "🙂") 103)
     (assert= (string/span mb-tail 0 "x") 400)

@@ -112,7 +112,7 @@ that a megabyte of it costs seconds; doubling costs milliseconds."
               r (%os-cmd "/bin/sh" ["-c" cmd])
               _ (file/rm probe))
           (assert= 0 (get r :exit))
-          (is (>= (index-of (get r :stdout) "true") 0)))))))
+          (is (includes? (get r :stdout) "true")))))))
 
 ;;
 ;; --- %file-swap: the temp file is not hijackable ----------------------------
@@ -148,7 +148,7 @@ that a megabyte of it costs seconds; doubling costs milliseconds."
           data (str dir "/data")
           _ (file/spit data "old")
           _ (%file-swap (str dir "/lock") data "old" "new")
-          left (seq/filter (file/ls dir) (fn (n) (>= (index-of n ".swap.") 0))))
+          left (seq/filter (file/ls dir) (fn (n) (includes? n ".swap."))))
       (assert= '() (seq left))
       (file/rmdir dir))))
 

@@ -365,7 +365,8 @@ that is missing or fails says nothing, and so does any error. Needs no window an
     (fn (keys line)
       (let (text (string/trim line)
             at (index-of text "="))
-        (if (or (<= at 0)
+        (if (or (nil? at)
+              (= at 0)
               (string/starts-with? text "[")
               (contains? keys (string/substring text 0 at)))
           keys

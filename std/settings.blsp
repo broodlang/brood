@@ -147,7 +147,7 @@ empty or comment-only file included. `warnings` then checks the keys it did take
            ;; after a form that applies, that form is the context: the reader's own account of
            ;; what the stray closer falls after (ADR-789) would say it twice
            (let (message (get failure :message "does not read") cut (index-of message " — "))
-             (if (and applies? (>= cut 0)) (string/substring message 0 cut) message))
+             (if (and applies? cut) (string/substring message 0 cut) message))
            (if applies?
              (str " — after the " form-text ", which still applies")
              " — the file does not read, so none of it applies"))]
@@ -291,7 +291,7 @@ not computed its directories yet can still declare). An editor then checks that 
                       [1 1]
                       (let (line (first (string/split (nth lines row) ";"))
                             at (index-of line needle))
-                        (if (and (>= at 0)
+                        (if (and at
                               (let (after (+ at (count needle)))
                                 (or (>= after (count line))
                                   (contains? #{" " "\t" ")" "]" "}"}

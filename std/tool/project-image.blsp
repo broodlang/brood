@@ -233,7 +233,7 @@ come from `*module-files*`).
   ;; `/` alone (division) has its slash at 0: root, as the split made it.
   (let (s (->string n)
         i (%str-last-index-of s "/"))
-    (if (> i 0) (string/substring s 0 i) nil)))
+    (if (and i (> i 0)) (string/substring s 0 i) nil)))
 
 ;; Whether module key `k` belongs to a DEPENDENCY rather than to this project. A project
 ;; roots its own modules under its `:name` (ADR-070) exactly as a dep's are rooted under

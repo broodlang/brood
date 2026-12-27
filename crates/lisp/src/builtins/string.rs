@@ -53,7 +53,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         // Optional 3rd arg: the char index to start at, so `index-of`'s `from` can search
         // a suffix WITHOUT allocating one (see the fn's comment).
         Arity::range(2, 3),
-        Sig::new(vec![string, string, int], int),
+        Sig::new(vec![string, string, int], index_or_nil()),
         &[],
         "",
         str_index_of,
@@ -64,7 +64,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     primitives.def(
         "%str-last-index-of",
         Arity::range(2, 3),
-        Sig::new(vec![string, string, int], int),
+        Sig::new(vec![string, string, int], index_or_nil()),
         &[],
         "",
         str_last_index_of,
@@ -662,8 +662,14 @@ fn rfind_polled(hay: &str, needle: &str) -> Result<Option<usize>, LispError> {
     }
 }
 
+/// What a search answers: an index, or nil when there is none.
+pub(super) fn index_or_nil() -> crate::types::Ty {
+    use crate::types::{Range, Ty};
+    Ty::int_in(Range::at_least(0)).union(Ty::of(crate::core::value::Tag::Nil))
+}
+
 /// `(%str-index-of s needle)` — the 0-based **char** index of the first
-/// occurrence of `needle` in `s`, or -1 if absent. Linear: Rust's byte-level
+/// occurrence of `needle` in `s`, or nil if absent. Linear: Rust's byte-level
 /// `str::find`, then a one-pass byte→char-index conversion of the prefix. The
 /// empty needle matches at 0 (matching `index-of`'s contract). The search
 /// primitive the Brood `index-of`/`includes?` ride on; see the
@@ -699,15 +705,14 @@ pub(super) fn str_index_of(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
     } else {
         a.char_to_byte(h, start)
     };
-    let idx = match find_polled(&a.s[byte_start..], needle)? {
-        Some(rel) => a.byte_to_char(h, byte_start + rel) as i64,
-        None => -1,
-    };
-    Ok(Value::int(idx))
+    Ok(match find_polled(&a.s[byte_start..], needle)? {
+        Some(rel) => Value::int(a.byte_to_char(h, byte_start + rel) as i64),
+        None => Value::Nil,
+    })
 }
 
 /// `(%str-last-index-of s needle before)` — the char index of the **last** occurrence of
-/// `needle` in `s` starting strictly before char index `before`, or -1.
+/// `needle` in `s` starting strictly before char index `before`, or nil.
 ///
 /// Genuinely needs Rust, for the same reason as `string-split` and the `from` offset above:
 /// walking forward with `(index-of s needle i)` per match re-derives a char offset every
@@ -742,16 +747,16 @@ pub(super) fn str_last_index_of(args: &[Value], _: EnvId, heap: &mut Heap) -> Li
     // `before` is `before - 1` (clamped). Kept as an explicit branch, exactly as the Brood
     // version had it: the general scan below would loop forever on a zero-width match.
     if needle.is_empty() {
-        return Ok(Value::int(if before <= 0 {
-            -1
+        return Ok(if before <= 0 {
+            Value::Nil
         } else if before > char_len as i64 {
-            char_len as i64
+            Value::int(char_len as i64)
         } else {
-            before - 1
-        }));
+            Value::int(before - 1)
+        });
     }
     if before <= 0 {
-        return Ok(Value::int(-1));
+        return Ok(Value::Nil);
     }
     // The bound is on a match's START (strictly before `before`); the match itself may
     // extend past it. A needle of `k` chars starting at char `c < before` lies within the
@@ -768,10 +773,10 @@ pub(super) fn str_last_index_of(args: &[Value], _: EnvId, heap: &mut Heap) -> Li
     } else {
         a.char_to_byte(h, end_char)
     };
-    Ok(Value::int(match rfind_polled(&a.s[..end], needle)? {
-        Some(b) => a.byte_to_char(h, b) as i64,
-        None => -1,
-    }))
+    Ok(match rfind_polled(&a.s[..end], needle)? {
+        Some(at) => Value::int(a.byte_to_char(h, at) as i64),
+        None => Value::Nil,
+    })
 }
 
 /// `(%str-splice-diff old new)` — the minimal single splice `[lo hi repl]` that

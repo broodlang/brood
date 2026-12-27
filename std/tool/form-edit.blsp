@@ -61,7 +61,7 @@ four spaces — empty when the complaint has no position.
   ;; the character offset of every line break in `text`, ascending
   (letrec (walk (fn (from found)
                   (let (at (index-of text "\n" from))
-                    (if (< at 0) found (walk (inc at) (conj found at))))))
+                    (if (nil? at) found (walk (inc at) (conj found at))))))
     (walk 0 [])))
 
 (defn- line-of (newlines offset)
@@ -152,7 +152,7 @@ listing the definitions. A bare name defined by a `sig` and a `defn` means the d
         whole (string/trim wanted)
         space (index-of whole " ")
         ;; the whole text as a name first (`describe "parser tests"`), then `KIND NAME`
-        [kind name] (if (or (< space 0) (any? all (fn (entry) (name-matches? entry whole))))
+        [kind name] (if (or (nil? space) (any? all (fn (entry) (name-matches? entry whole))))
                       [nil whole]
                       [(string/substring whole 0 space)
                         (string/trim (string/substring whole space (count whole)))])
@@ -270,7 +270,7 @@ which must read as exactly one form; it is formatted. `{:ok true :text :line :en
   ;; past the end of the line `offset` is on when only spaces or a comment follow it there,
   ;; else `offset`: a trailing `; why` stays with the form it follows
   (let (line-break (index-of text "\n" offset)
-        stop (if (< line-break 0) (count text) line-break)
+        stop (if (nil? line-break) (count text) line-break)
         rest-of-line (string/trim (string/substring text offset stop)))
     (if (or (= rest-of-line "") (string/starts-with? rest-of-line ";")) stop offset)))
 

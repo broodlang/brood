@@ -5572,3 +5572,6 @@ broke working code in three projects. `(str nil)` is `"nil"`, on purpose and now
 **2026-12-27 — the checker reports a `=` that can never be true (ADR-1014, KI-457).** Two types that share no value:
 `(= [1 2] (map xs f))`, `(= n "1")`. Its first run showed that such verdicts could rest on what one file's callers pass,
 through a computed value; fixed for this lint and the older one for type predicates.
+**2026-12-27 — a search that finds nothing answers nil (ADR-1015).** `index-of`, `string/last-index-of`,
+`bytes/index-of` and `seq/index-where` answered -1, which is true. **Breaking**: `(< i 0)` is `(nil? i)`, `(>= i 0)` is
+`i`, `(= i -1)` is `(nil? i)`, which `nest check` points at.

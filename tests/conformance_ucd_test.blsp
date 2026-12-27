@@ -31,7 +31,7 @@
 ;; A line's payload: everything before the `#` comment, tabs folded to spaces.
 (defn- ucd-payload (line)
   (let (i (index-of line "#"))
-    (string/replace (if (< i 0) line (string/substring line 0 i)) "\t" " ")))
+    (string/replace (if (nil? i) line (string/substring line 0 i)) "\t" " ")))
 
 (defn- ucd-codes->string (codes) (apply str (map codes string/int->char)))
 

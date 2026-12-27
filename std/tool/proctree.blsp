@@ -45,6 +45,6 @@ its descendants (DFS by id), every map `:depth`-tagged. Children appear under th
 parent."
   (let (ids (map procs :id)
         limit (count procs)
-        root? (fn (p) (let (pa (get p :parent)) (or (nil? pa) (< (index-of ids pa) 0))))
+        root? (fn (p) (let (pa (get p :parent)) (or (nil? pa) (not (includes? ids pa)))))
         roots (by-id (seq/filter procs root?)))
     (mapcat roots (fn (r) (tree-walk r procs 0 limit)))))

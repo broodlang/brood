@@ -213,7 +213,14 @@ static CURATED_SIGS: LazyLock<SymbolMap<Sig>> = LazyLock::new(|| {
     //   includes? — polymorphic membership over list/vector/string and map (values).
     put("includes?", Sig::new(vec![any, any], bool_ty));
     put("string/list->", Sig::new(vec![seq], str_ty));
-    put("seq/index-where", Sig::new(vec![seq, cb1], int));
+    put(
+        "seq/index-where",
+        Sig::new(
+            vec![seq, cb1],
+            Ty::int_in(crate::types::Range::at_least(0))
+                .union(Ty::of(crate::core::value::Tag::Nil)),
+        ),
+    );
     m
 });
 

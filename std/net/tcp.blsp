@@ -300,7 +300,7 @@ The bytes are queued and written as the peer takes them, so a write failure show
 (defn- read-until-step (sock sep acc have tail ms maxb end d)
   (let (probe (bytes/append tail d)
         i (bytes/index-of probe sep))
-    (if (>= i 0)
+    (if i
       ;; probe byte 0 sits at absolute (have - |tail|); a match must
       ;; include a byte of `d` (|tail| < |sep|), so it is never one
       ;; we already reported past.

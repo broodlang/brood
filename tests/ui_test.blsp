@@ -483,7 +483,7 @@
   (receive ([:rendered] (lane-count-renders (inc n))) (after 0 n)))
 
 (defn- lane-position (seen input)
-  (index-of seen input))
+  (or (index-of seen input) -1))
 
 (describe "display-poll-tagged — a wrapper that replaces :poll"
   (test "a display's own :poll-tagged answers while its :poll is the one it was made with"

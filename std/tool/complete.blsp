@@ -155,21 +155,21 @@ suggestions\", never to an error on the user's command line."
 ;; the worst case is one spurious suggestion.
 (defn- complete-tags-in (text:string acc:any from:int -> any)
   (let (i (index-of-from text ":tags" from))
-    (if (< i 0)
+    (if (nil? i)
       acc
       (let (open (index-of-from text "[" i)
-            close (if (< open 0) -1 (index-of-from text "]" open))
+            close (when open (index-of-from text "]" open))
             newline (index-of-from text "\n" i))
         (cond
           ;; No bracket at all, or no closing bracket anywhere after it: nothing
           ;; addressable here, and nothing further to find.
-          (or (< open 0) (< close 0)) acc
+          (or (nil? open) (nil? close)) acc
           ;; The `]` is on a LATER line, so this `[` never closes on this line —
           ;; almost certainly not a tag vector (an unclosed bracket, or a `:tags`
           ;; mentioned in prose). Capturing to the far-away `]` would swallow the
           ;; rest of the file and offer every keyword in it as a "tag". Skip past
           ;; this occurrence and keep looking.
-          (and (>= newline 0) (< newline close)) (complete-tags-in text acc (+ i 5))
+          (and newline (< newline close)) (complete-tags-in text acc (+ i 5))
           ;; Inside a string literal — prose or a test fixture, not a declaration.
           (complete-in-string? text i) (complete-tags-in text acc (+ i 5))
           else
@@ -178,11 +178,8 @@ suggestions\", never to an error on the user's command line."
               (+ close 1)))))))
 
 ;; `index-of` has no start offset, so scan a suffix and re-base the result.
-(defn- index-of-from (text:string needle:string from:int -> int)
-  (if (>= from (count text))
-    -1
-    (let (i (index-of (string/substring text from (count text)) needle))
-      (if (< i 0) -1 (+ from i)))))
+(defn- index-of-from (text:string needle:string from:int -> (or nil int))
+  (when (< from (count text)) (index-of text needle from)))
 
 ;; Is index `i` inside a string literal? Checked within `i`'s own LINE, using native
 ;; string ops only (this runs per `:tags` occurrence, on a keypress budget).
@@ -191,7 +188,7 @@ suggestions\", never to an error on the user's command line."
 ;; which is exactly what this module's own tests are full of — was being harvested as
 ;; real tags, offering names like `a` and `unit` that no test actually carries. A
 ;; multi-line string could fool the line-local check; that costs one wrong hint.
-(defn- complete-line-start (text i) (inc (string/last-index-of text "\n" i)))
+(defn- complete-line-start (text i) (inc (or (string/last-index-of text "\n" i) -1)))
 
 (defn- complete-in-string? (text:string i:int -> bool)
   (let (prefix (string/substring text (complete-line-start text i) i)

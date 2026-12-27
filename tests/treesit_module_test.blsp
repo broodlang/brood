@@ -109,29 +109,29 @@
 
     (test "restarts at the previous column-0 line"
       (let (src "defmodule A do\n  def a do\n    1\n  end\nend\n"
-            pos (index-of src "    1"))
+            pos (or (index-of src "    1") -1))
         ;; the enclosing top-level form, not the indented line the viewport starts on
         (assert= (editor/treesit/column0-restart src pos rs-delims) 0)))
 
     (test "a column-0 line IS its own restart point"
       (let (src "defmodule A do\nend\ndefmodule B do\nend\n"
-            pos (index-of src "defmodule B"))
+            pos (or (index-of src "defmodule B") -1))
         (assert= (editor/treesit/column0-restart src pos rs-delims) pos)))
 
     ;; the whole reason for the guard: prose in a heredoc that looks like code
     (test "declines a candidate inside an open heredoc"
       (let (src "defmodule A do\n  @moduledoc \"\"\"\ndef not_code(x) do\nmore prose\n"
-            pos (index-of src "more prose"))
+            pos (or (index-of src "more prose") -1))
         ;; one delimiter seen and not closed -> fall back to the top of the window
         (assert= (editor/treesit/column0-restart src pos rs-delims) 0)))
 
     (test "accepts again once the heredoc has closed"
       (let (src "defmodule A do\n  @moduledoc \"\"\"\nprose\n  \"\"\"\nend\ndefmodule B do\n"
-            pos (index-of src "defmodule B"))
+            pos (or (index-of src "defmodule B") -1))
         (assert= (editor/treesit/column0-restart src pos rs-delims) pos)))
 
     (test "no delimiters to count means every column-0 line is taken"
-      (let (src "a\n  b\nc\n" pos (index-of src "c"))
+      (let (src "a\n  b\nc\n" pos (or (index-of src "c") -1))
         (assert= (editor/treesit/column0-restart src pos []) pos)))
 
     (test "the top of the window is always a valid answer"
@@ -404,7 +404,7 @@
           (editor/treesit/point-up ts-held-src :elixir inside))))
 
     (test "a tree updated with the buffer's own splices answers for the new text"
-      (let (at (index-of ts-held-src "1]")
+      (let (at (or (index-of ts-held-src "1]") -1)
             before (editor/buffer/goto-char (editor/buffer/make-buffer ts-held-src) at)
             after (editor/buffer/insert (editor/buffer/delete-char before) "2, 3")
             edits (into []
@@ -786,7 +786,7 @@
   ;; the ambient tab width (ADR-537) — not the count of its tab characters
   (test "a heredoc line indented with tabs keeps its column, not its character count"
     (let (src "x = <<EOT\n\t\techo hi\n\t\t\nEOT\n"
-          echo-bol (index-of src "\t\techo")
+          echo-bol (or (index-of src "\t\techo") -1)
           blank-bol (+ echo-bol (count "\t\techo hi\n")))
       (assert= (editor/treesit/indent-column src :hcl echo-bol tsm-hcl-indent) 16)
       (assert= (binding (*tab-width* 4)
@@ -1589,7 +1589,7 @@
   ;; the column `text`'s last line is indented to
   (editor/treesit/indent-column text
     lang
-    (inc (string/last-index-of text "\n" (dec (count text))))
+    (inc (or (string/last-index-of text "\n" (dec (count text))) -1))
     spec))
 
 (def tsm-c-indent

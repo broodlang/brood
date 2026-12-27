@@ -26,7 +26,7 @@
   (if (map? d)
     (get d :message)
     (let (i (index-of d ": warning: "))
-      (if (< i 0) d (string/substring d (+ i 11) (count d))))))
+      (if (nil? i) d (string/substring d (+ i 11) (count d))))))
 
 (defn- messages (diags)
   (sort (seq/mapv (or diags []) message-of)))

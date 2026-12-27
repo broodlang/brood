@@ -315,7 +315,7 @@ fn a_same_file_number_function_specializes_under_int_arguments() {
     let src = "(defn my-inc (n) (+ n 1))\n\
                (defn g () (my-inc 1.5))\n\
                (defn f (s) (let (slash (%str-last-index-of s \"/\")) \
-                 (if (%eq slash -1) s (string/substring s (my-inc slash) 3))))";
+                 (if (nil? slash) s (string/substring s (my-inc slash) 3))))";
     let w = file_warnings_mode(src, true);
     assert!(w.is_empty(), "{w:?}");
     // …and spelled as the prelude spells it, over the binary kernel primitive.

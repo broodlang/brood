@@ -1494,12 +1494,11 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   for strings/symbols/keywords (so `(sort [[1 0] [2 1]])` works, no comparator
   needed). For custom orderings use `(sort coll less?)` or `(seq/sort-by coll key-fn)`.
 - **`index-of` works on strings *and* on lists/vectors.** Strings → substring
-  search; lists/vectors → linear element search (structural `=`). Returns **`-1`**
-  if absent — which is truthy, so `(when (index-of s "x") …)` runs every time; test
-  `(>= (index-of s "x") 0)`. `nest check` reports a condition it can prove is always
-  true (ADR-373). The general "is `x` in `coll`?" predicate is `(includes? coll x)`
-  — handles lists, vectors, strings (substring), and maps (looks at values; use
-  `contains?` for keys).
+  search; lists/vectors → linear element search (structural `=`). Returns
+  **nil** if absent (ADR-1015); an index is true, 0 included, so `(if (index-of s "x") …)`
+  asks whether it is there. The general "is `x` in `coll`?" predicate is `(includes? coll x)`,
+  over lists, vectors, sets and strings (substring). Both refuse a map: `(contains? m k)` asks
+  about its keys, `(includes? (vals m) x)` about its values.
 - **`nest check` is the loop's other half.** It reports unbound names (and `nest run`
   refuses to start over one), provable type misuse, a
   `(catch e nil)` that discards an error unread, and always-true conditions; `nest check

@@ -611,7 +611,7 @@ imaged (a `table` global) raises, and the release ships without one.
                    (fn (name)
                      (let (spelling (->string name)
                            slash (%str-last-index-of spelling "/"))
-                       (and (> slash 0) (std-loaded? (string/substring spelling 0 slash)))))))
+                       (and slash (> slash 0) (std-loaded? (string/substring spelling 0 slash)))))))
       ;; The prune runs inside the isolate, so it is rolled back once the image is written.
       (%isolate (fn ()
                   (project-image/image-prune-foreign-registrations (stdimage/registrations-by-module)

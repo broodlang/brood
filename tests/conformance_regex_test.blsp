@@ -39,7 +39,7 @@
                (let (i (index-of line " = "))
                  (cond
                    (= line "[[test]]") (cons {} cases)
-                   (or (< i 0) (empty? cases)) cases
+                   (or (nil? i) (empty? cases)) cases
                    else
                      (cons (assoc (first cases)
                              (string/substring line 0 i)

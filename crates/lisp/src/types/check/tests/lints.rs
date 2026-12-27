@@ -185,7 +185,7 @@ fn curated_equality_and_string_sigs() {
     );
     // format returns a string.
     assert!(warnings("(%string-length (string/format \"hi %s\" x))").is_empty());
-    // index-of/index-where/string/last-index-of return int — safe to add.
+    // index-of and string/last-index-of return an int or nil: adding to one may be right.
     // (The curated `last-index-of` entry is keyed qualified; the bare name is unbound.)
     assert!(warnings("(+ 1 (index-of coll x))").is_empty());
     assert!(warnings("(+ 1 (string/last-index-of s needle))").is_empty());
@@ -548,23 +548,27 @@ fn the_duplicate_lint_stays_silent_where_a_second_binding_is_legitimate() {
 //
 // Brood's falsy set is exactly `nil` and `false`. A test whose type admits neither is
 // therefore true every time it runs, and the branch is not a branch. The class this
-// exists for is the SENTINEL return: `index-of` answers -1 for "not found", -1 is
-// truthy, and `(when (index-of hay needle) …)` reads as "when it is there" while meaning
-// "always". Five files in std carried a prose comment warning about that one function,
-// which is what a trap looks like when only documentation guards it.
+// exists for is a number tested for its truth, among them the SENTINEL: a function that
+// answers -1 for "not found". `index-of` was one, until it answered nil (ADR-1015).
 
 #[test]
-fn a_sentinel_returning_call_used_as_a_condition_is_warned_about() {
-    let w = warnings("(defn f (hay needle) (if (index-of hay needle) :found :missing))");
-    assert!(
-        w.iter().any(|m| m.contains("always true")),
-        "expected a constant-condition warning for `index-of`, got {w:?}"
-    );
+fn a_search_is_a_test_of_whether_it_found_anything() {
+    for search in [
+        "(index-of hay needle)",
+        "(string/last-index-of hay needle)",
+        "(bytes/index-of hay needle)",
+        "(seq/index-where hay needle)",
+    ] {
+        let w = warnings(&format!(
+            "(defn f (hay needle) (if {search} :found :missing))"
+        ));
+        assert!(w.is_empty(), "{search}: {w:?}");
+    }
 }
 
 #[test]
-fn any_never_falsy_call_counts_not_just_index_of() {
-    // `count` is the same shape: an int is never falsy, so the test cannot fail.
+fn a_call_that_is_never_falsy_is_warned_about_as_a_condition() {
+    // An int is never falsy, so the test cannot fail.
     let w = warnings("(defn f (xs) (if (count xs) :yes :no))");
     assert!(
         w.iter().any(|m| m.contains("always true")),
@@ -573,15 +577,17 @@ fn any_never_falsy_call_counts_not_just_index_of() {
 }
 
 #[test]
-fn testing_the_sentinel_silences_it() {
-    // The fix the message names must actually work, or the warning is unactionable.
-    let w = warnings(
-        "(defn f (hay needle) (let (i (index-of hay needle)) (if (>= i 0) :found :missing)))",
-    );
-    assert!(
-        !w.iter().any(|m| m.contains("always true")),
-        "comparing against the sentinel must silence it: {w:?}"
-    );
+fn comparing_a_search_with_the_old_sentinel_is_reported() {
+    // (each of these was the way to ask before ADR-1015, and would now be wrong in silence)
+    for test in ["(= i -1)", "(= -1 i)", "(not= i -1)"] {
+        let w = warnings(&format!(
+            "(defn f (hay needle) (let (i (index-of hay needle)) (if {test} :missing :found)))"
+        ));
+        assert!(
+            w.iter().any(|m| m.contains("can never be equal")),
+            "{test}: {w:?}"
+        );
+    }
 }
 
 #[test]
@@ -755,13 +761,19 @@ fn a_data_shaped_line_about_to_be_evaluated_is_still_checked() {
 
 #[test]
 fn an_or_whose_first_value_is_a_number_never_falls_back() {
-    // `(or (index-of xs 3) 0)`: index-of answers -1 for "not found", a number is never
-    // falsy, so the default is dead and the -1 flows on — the bedit bug ADR-373 cites. The
-    // `if` lint cannot see it (`or` tests its binding); this half reports the numeric case.
-    let w = file_warnings("(defn g (xs) (or (index-of xs 3) 0))");
+    // `(or (count xs) 0)`: a number is never falsy, so the default is dead — the shape a
+    // search answering -1 for "not found" had (ADR-373, until ADR-1015). The `if` lint
+    // cannot see it (`or` tests its binding); this half reports the numeric case.
+    let w = file_warnings("(defn g (xs) (or (count xs) 0))");
     assert!(
         w.iter().any(|m| m.contains("this `or` never falls back")),
         "{w:?}"
+    );
+    // A search answers nil for "not found", so its default is the point of it.
+    let search = file_warnings("(defn g (xs) (or (index-of xs 3) 0))");
+    assert!(
+        search.iter().all(|m| !m.contains("never falls back")),
+        "{search:?}"
     );
     // A defensive fallback over a value that may be absent, or over a bare symbol, is not
     // the trap: both stay silent.

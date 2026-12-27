@@ -125,9 +125,9 @@ where a decoded query stops being decodable is the query, not one field."
       ;; `with`, not a `cond` of two `failure?` arms (ADR-315): "the first component that
       ;; cannot be decoded is the answer" is what this says, and the guards were four lines
       ;; spelling it out. Either key or value may fail; whichever does falls out.
-      (with (k (url-qdecode-str (if (< eq 0) part (string/substring part 0 eq)))
+      (with (k (url-qdecode-str (if (nil? eq) part (string/substring part 0 eq)))
               v
-              (if (< eq 0)
+              (if (nil? eq)
                 ""
                 (url-qdecode-str (string/substring part (+ eq 1) (count part)))))
         (url-parse-query-pairs (rest parts) (assoc acc k v))))))
@@ -151,7 +151,7 @@ invalid %XX sequence (the failure propagates rather than landing in the map).
   "Split `s` on the first occurrence of `sep`; return `[before after]` or nil if
 `sep` is absent."
   (let (i (index-of s sep))
-    (if (< i 0)
+    (if (nil? i)
       nil
       [(string/substring s 0 i) (string/substring s (+ i (count sep)) (count s))])))
 
@@ -165,7 +165,7 @@ invalid %XX sequence (the failure propagates rather than landing in the map).
 a bracketed IPv6 literal. `port-str` is nil when no `:port` is present."
   (if (string/starts-with? hostport "[")
     (let (close (index-of hostport "]"))
-      (if (< close 0)
+      (if (nil? close)
         (error "url: unterminated IPv6 literal in authority: " (pr-str hostport))
         (let (host (string/substring hostport 0 (+ close 1))
               tail (string/substring hostport (+ close 1) (count hostport)))
@@ -174,7 +174,7 @@ a bracketed IPv6 literal. `port-str` is nil when no `:port` is present."
             (string/starts-with? tail ":") [host (string/substring tail 1 (count tail))]
             else (error "url: junk after the IPv6 literal in authority: " (pr-str hostport))))))
     (let (colon (index-of hostport ":"))
-      (if (< colon 0)
+      (if (nil? colon)
         [hostport nil]
         [(string/substring hostport 0 colon)
           (string/substring hostport (+ colon 1) (count hostport))]))))
@@ -217,8 +217,8 @@ header and a `build` round-trip both need); `:userinfo` is nil when absent and
 `:port` is an int or nil. An unparseable port raises."
   (let (at (string/last-index-of auth "@")
         ;; the LAST `@` — userinfo may itself contain an encoded one
-        userinfo (if (< at 0) nil (string/substring auth 0 at))
-        hostport (if (< at 0) auth (string/substring auth (+ at 1) (count auth)))
+        userinfo (if (nil? at) nil (string/substring auth 0 at))
+        hostport (if (nil? at) auth (string/substring auth (+ at 1) (count auth)))
         [host port-str] (url-authority-split hostport))
     {:userinfo userinfo :host host :port (url-parse-port port-str)}))
 
@@ -262,11 +262,11 @@ well-formed (a letter, then letters, digits, `+`, `-`, `.`), so `/r/https://x/` 
         (let (slash (index-of rest-url "/")
               authority (cond
                           (not has-authority?) ""
-                          (< slash 0) rest-url
+                          (nil? slash) rest-url
                           else (string/substring rest-url 0 slash))
               path (cond
                      (not has-authority?) rest-url
-                     (< slash 0) "/"
+                     (nil? slash) "/"
                      else (string/substring rest-url slash (count rest-url)))
               auth-map (if (= authority "")
                          {:host nil :port nil}
@@ -349,7 +349,7 @@ or the length of `text` when there is none."
 (defn- url-drop-last-segment (output:string -> string)
   "`output` without its last segment and the `/` before it (RFC 3986 §5.2.4 step 2C)."
   (let (slash (string/last-index-of output "/"))
-    (if (< slash 0) "" (string/substring output 0 slash))))
+    (if (nil? slash) "" (string/substring output 0 slash))))
 
 (defn- url-dot-segments-loop (input:string output:string -> string)
   ;; RFC 3986 §5.2.4's steps, one clause each: A drops a leading `../` or `./`, B turns a
@@ -378,7 +378,7 @@ root stays at the root."
   (if (and (not (nil? (:authority base))) (= (:path base) ""))
     (str "/" reference-path)
     (let (slash (string/last-index-of (:path base) "/"))
-      (if (< slash 0)
+      (if (nil? slash)
         reference-path
         (str (string/substring (:path base) 0 (inc slash)) reference-path)))))
 

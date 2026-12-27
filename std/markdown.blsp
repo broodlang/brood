@@ -51,7 +51,7 @@ both as element text and inside a double-quoted attribute.
 (defn- md-url-scheme (url)
   (let (colon (index-of url ":")
         cut (string/span-until url 0 "/?#"))
-    (if (and (>= colon 0) (< colon cut)) (string/lower (string/substring url 0 colon)) nil)))
+    (if (and colon (< colon cut)) (string/lower (string/substring url 0 colon)) nil)))
 
 ;; Escape a URL for an `href="…"` attribute and neutralise a link
 ;; whose scheme is not allowed, so a guide's Markdown can't break out of the attribute or
@@ -116,7 +116,7 @@ both as element text and inside a double-quoted attribute.
 ;; first and the two `**` fall into different runs and never meet.
 (defn- md-code (text)
   (let (close (index-of text "`" 1))
-    (when (> close 0)
+    (when (and close (> close 0))
       [(str "<code>" (escape (string/substring text 1 close)) "</code>")
         (string/substring text (+ close 1) (count text))])))
 
@@ -125,11 +125,12 @@ both as element text and inside a double-quoted attribute.
 (defn- md-link (text)
   (let (close-bracket (index-of text "]")
         end (count text))
-    (when (and (> close-bracket 0)
+    (when (and close-bracket
+            (> close-bracket 0)
             (= (string/substring text (+ close-bracket 1) (math/min (+ close-bracket 2) end)) "("))
       (let (rest (string/substring text (+ close-bracket 2) end)
             close-paren (index-of rest ")"))
-        (when (>= close-paren 0)
+        (when close-paren
           [(str "<a href=\""
              (md-attr (string/substring rest 0 close-paren))
              "\">"
@@ -144,7 +145,7 @@ both as element text and inside a double-quoted attribute.
 (defn- md-autolink (text)
   (let (close (index-of text ">")
         end (count text))
-    (when (> close 1)
+    (when (and close (> close 1))
       (let (url (string/substring text 1 close))
         (when (and (any? *md-autolink-schemes* (fn (scheme) (string/starts-with? url scheme)))
                 (= (string/span-until url 0 " \t") (count url)))
@@ -158,7 +159,9 @@ both as element text and inside a double-quoted attribute.
   (let (width (count marker)
         end (count text)
         close (index-of text marker width))
-    (when (and (> close width) (not (string/starts-with? (string/substring text width end) " ")))
+    (when (and close
+            (> close width)
+            (not (string/starts-with? (string/substring text width end) " ")))
       (let (content (string/substring text width close))
         [(str "<" tag ">" (md-run content) "</" tag ">")
           (string/substring text (+ close width) end)]))))

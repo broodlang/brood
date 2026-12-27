@@ -98,7 +98,7 @@
 ;; index-of with a rising `from` must find occurrences in order, each one really there
 (defn chk-scan (from acc)
   (let (j (index-of s needle from))
-    (if (< j 0)
+    (if (nil? j)
       acc
       (chk-scan (+ j 1)
         (+ acc (chk \"index-of-at\" (string/substring s j (math/min n (+ j (count needle))))
@@ -109,11 +109,11 @@
 ;; last-index-of: the reported position holds the needle, and nothing after it does
 (def errs2
   (let (last (string/last-index-of s needle))
-    (if (< last 0)
-      (chk \"no-needle\" (index-of s needle 0) -1)
+    (if (nil? last)
+      (chk \"no-needle\" (index-of s needle 0) nil)
       (+ (chk \"last-index-of-at\" (string/substring s last (math/min n (+ last (count needle))))
            (if (<= (+ last (count needle)) n) needle (string/substring s last n)))
-         (chk \"nothing-after-last\" (index-of s needle (+ last 1)) -1)))))
+         (chk \"nothing-after-last\" (index-of s needle (+ last 1)) nil)))))
 
 ;; string/span: `e` is just PAST the maximal run of set members from `i`, so every char in
 ;; [i, e) is in the set and the char AT `e` (if any) is not.

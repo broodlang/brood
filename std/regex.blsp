@@ -982,10 +982,10 @@ template."
     acc
     (let (c (string/substring template i (inc i))
           d (when (< (inc i) (count template)) (string/substring template (inc i) (+ i 2)))
-          close (if (and (= c "$") (= d "{")) (index-of template "}" (+ i 2)) -1))
+          close (if (and (= c "$") (= d "{")) (index-of template "}" (+ i 2)) nil))
       (cond
         (and (= c "$") (= d "$")) (regex-expand-loop template m (+ i 2) (str acc "$"))
-        (> close (+ i 2))
+        (and close (> close (+ i 2)))
           (regex-expand-loop template
             m
             (inc close)

@@ -55,7 +55,7 @@ otherwise, so it does not depend on an author's choice of spelling.")
   ;; something this process made up after boot.
   (let (text (->string name)
         slash (string/last-index-of text "/"))
-    (if (< slash 0)
+    (if (nil? slash)
       (or (not (nil? (reflect/source-location name)))
         (= (type-of (reflect/eval name)) :native))
       (contains? builtin-module-names (string/substring text 0 slash)))))

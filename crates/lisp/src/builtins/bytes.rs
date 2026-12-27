@@ -92,9 +92,9 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     primitives.def(
         "%bytes-index-of",
         Arity::range(2, 3),
-        Sig::new(vec![bytes_ty, bytes_ty], int),
+        Sig::new(vec![bytes_ty, bytes_ty], super::string::index_or_nil()),
         &["haystack", "needle", "&optional", "from"],
-        "The first index of the needle bytes within haystack at or after from (default 0), or -1 if absent. The byte-protocol workhorse (locate a \\r\\n\\r\\n, a frame delimiter, …).",
+        "The first index of the needle bytes within haystack at or after from (default 0), or nil if absent. The byte-protocol workhorse (locate a \\r\\n\\r\\n, a frame delimiter, …).",
         bytes_index_of);
     primitives.def(
         "%bytes-scatter",
@@ -434,7 +434,7 @@ pub(super) fn bytes_concat(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
 
 /// `(bytes-index-of haystack needle)` / `(bytes-index-of haystack needle from)` —
 /// the first index of the `needle` bytes in `haystack` at or after `from` (default
-/// 0), or -1 if not present. The byte-protocol workhorse (find a `\r\n\r\n`, a frame
+/// 0), or nil if not present. The byte-protocol workhorse (find a `\r\n\r\n`, a frame
 /// delimiter, …).
 pub(super) fn bytes_index_of(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let from = if args.len() >= 3 {
@@ -444,18 +444,17 @@ pub(super) fn bytes_index_of(args: &[Value], _: EnvId, heap: &mut Heap) -> LispR
     };
     let hay = as_bytes(heap, "bytes/index-of", arg(args, 0))?;
     let needle = as_bytes(heap, "bytes/index-of", arg(args, 1))?;
-    let idx = if needle.is_empty() {
-        from.min(hay.len()) as i64
+    let found = if needle.is_empty() {
+        Some(from.min(hay.len()))
     } else if from >= hay.len() {
-        -1
+        None
     } else {
         hay[from..]
             .windows(needle.len())
-            .position(|w| w == &*needle)
-            .map(|p| (p + from) as i64)
-            .unwrap_or(-1)
+            .position(|window| window == &*needle)
+            .map(|offset| offset + from)
     };
-    Ok(Value::int(idx))
+    Ok(found.map_or(Value::Nil, |index| Value::int(index as i64)))
 }
 
 /// `(%bytes-scatter dense indices index-width values)` — `dense` with `values` written over

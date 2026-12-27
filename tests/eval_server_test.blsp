@@ -18,7 +18,7 @@
   (test "multi-line source with strings and quotes stays one physical line"
     (let (src "(defn f (x)\n  (str \"a\\\"b\" x))\n(f \"\\n\")"
           line (evsrv-encode-request 1 src nil))
-      (is (= (index-of line "\n") -1))
+      (refute (includes? line "\n"))
       (assert= (get (evsrv-decode-request line) :src) src)))
 
   (test "a nil timeout-ms survives the round-trip"

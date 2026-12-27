@@ -1649,7 +1649,7 @@ reads the same in the human report, TAP, JSON and the eval server.
 ;; `actual:`/`expect:`/`assert:` are scaffolding, the values are the information.
 (defn- test-dim-label (line)
   (let (i (index-of line ": "))
-    (if (< i 0)
+    (if (nil? i)
       line
       (str (test-dim (string/substring line 0 (+ i 1)))
         (string/substring line (+ i 1) (count line))))))

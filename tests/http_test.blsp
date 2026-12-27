@@ -76,7 +76,7 @@
   (test "a CRLF in the request TARGET is rejected (parse-url happily keeps it)"
     ;; url parsing does not sanitise, so the render must: this used to inject a
     ;; header into the outgoing request line.
-    (is (>= (index-of (get (parse-url "http://h/a\r\nInjected: 1") :path) "\r") 0))
+    (is (includes? (get (parse-url "http://h/a\r\nInjected: 1") :path) "\r"))
     (assert-error (http/http-crlf-free "request target"
                     (get (parse-url "http://h/a\r\nInjected: 1") :path)))
     (assert-error (request "GET" "http://127.0.0.1:1/a\r\nInjected: 1")))

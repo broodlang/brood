@@ -83,7 +83,7 @@ Brood."
     (receive
       ([:tcp ^sock d]
         (let (probe (bytes/append tail d) k (math/max 0 (- (count marker) 1)) pn (count probe))
-          (if (>= (bytes/index-of probe marker) 0)
+          (if (bytes/index-of probe marker)
             (apply bytes/append (reverse (cons d chunks)))
             (http-read-until sock
               (cons d chunks)
@@ -133,7 +133,7 @@ Brood."
   ;; refusal `response` to answer with.
   (let (head (or (http-read-until sock nil 0 #b"" #b"\r\n\r\n") #b"")
         marker (bytes/index-of head #b"\r\n\r\n"))
-    (if (< marker 0)
+    (if (nil? marker)
       nil
       (let (head-text (http-decode-head (bytes/slice head 0 marker)))
         (cond
@@ -178,7 +178,7 @@ exactly. There is no mode flip-back — outbound writes are mode-independent
 (defn- http-split-first (s sep)
   "Split `s` on the first occurrence of `sep` into a `(before after)` list."
   (let (i (index-of s sep))
-    (if (< i 0)
+    (if (nil? i)
       (list s "")
       (list (string/substring s 0 i)
         (string/substring s (+ i (count sep)) (count s))))))
@@ -188,7 +188,7 @@ exactly. There is no mode flip-back — outbound writes are mode-independent
     {}
     (fn (m line)
       (let (i (index-of line ":"))
-        (if (< i 0)
+        (if (nil? i)
           m
           (assoc m
             (string/lower (string/trim (string/substring line 0 i)))
@@ -201,7 +201,7 @@ exactly. There is no mode flip-back — outbound writes are mode-independent
     nil
     (fn (values line)
       (let (i (index-of line ":"))
-        (if (and (>= i 0) (= (string/lower (string/trim (string/substring line 0 i))) name))
+        (if (and i (= (string/lower (string/trim (string/substring line 0 i))) name))
           (cons (string/trim (string/substring line (+ i 1) (count line))) values)
           values)))))
 
@@ -253,9 +253,9 @@ exactly. There is no mode flip-back — outbound writes are mode-independent
         ;; No blank-line terminator (a bare request line, or truncated): the
         ;; whole thing is the head and the body is empty — never `(subbytes raw
         ;; 0 -1)`, which throws. Mirrors `parse-response`'s guard.
-        head-end (if (< marker 0) (count raw) marker)
+        head-end (if (nil? marker) (count raw) marker)
         head (string/bytes-> (bytes/slice raw 0 head-end))
-        body (if (< marker 0)
+        body (if (nil? marker)
                #b""
                (let (start (+ marker 4)
                      declared (match (http-body-framing head)
@@ -392,7 +392,7 @@ exactly. There is no mode flip-back — outbound writes are mode-independent
 ;; (and a legitimate multi-line value is a bug at the call site either way).
 (defn- http-crlf-free (what s)
   (let (t (str s))
-    (if (or (>= (index-of t "\r") 0) (>= (index-of t "\n") 0))
+    (if (or (includes? t "\r") (includes? t "\n"))
       (error "http: illegal CR/LF in " what ": " (pr-str t))
       t)))
 
@@ -537,7 +537,7 @@ missing. The body is the file's raw bytes, so an image or an archive is served a
   "The host of a `Host` header value, without its port — `[::1]` keeps its brackets."
   (if (string/starts-with? hostport "[")
     (let (close (index-of hostport "]"))
-      (if (< close 0) hostport (string/substring hostport 0 (inc close))))
+      (if (nil? close) hostport (string/substring hostport 0 (inc close))))
     (first (http-split-first hostport ":"))))
 
 (defn loopback-host? (hostport: (or string nil) -> bool)
@@ -694,7 +694,7 @@ network-path reference `//host/path` takes the scheme alone.
 
     (http/parse-url \"https://example.com/a\")   ;=> {:scheme \"https\" :host \"example.com\" :port 443 :path \"/a\" :query nil}"
   (let (with-scheme (cond
-                      (>= (index-of url "://") 0) url
+                      (includes? url "://") url
                       (string/starts-with? url "//") (str "http:" url)
                       else (str "http://" url))
         u (url/parse with-scheme)
@@ -712,9 +712,9 @@ keys lower-cased); `:body` stays a `bytes` value, byte-faithful — use
     (http/parse-response \"HTTP/1.0 200 OK\\r\\n\\r\\nhi\")   ;~> a `response` record: status 200, body #b\"hi\""
   (let (raw (if (string? raw) (string/->bytes raw) raw)
         marker (bytes/index-of raw #b"\r\n\r\n")
-        head-end (if (< marker 0) (count raw) marker)
+        head-end (if (nil? marker) (count raw) marker)
         head (string/bytes-> (bytes/slice raw 0 head-end))
-        body (if (< marker 0) #b"" (bytes/slice raw (+ marker 4) (count raw)))
+        body (if (nil? marker) #b"" (bytes/slice raw (+ marker 4) (count raw)))
         lines (string/split head "\r\n")
         status (string/split (first lines) " "))
     ;; `or`, not `(if (nil? n) …)`: since ADR-310 an unparsable status token comes back

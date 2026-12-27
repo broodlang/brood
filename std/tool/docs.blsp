@@ -72,7 +72,7 @@ bare-surface (prelude) name, whose references are bare already. Up to the LAST s
 nested module's name has slashes of its own."
   (let (name (->string sym)
         slash (string/last-index-of name "/"))
-    (if (< slash 0) nil (string/substring name 0 (inc slash)))))
+    (if (nil? slash) nil (string/substring name 0 (inc slash)))))
 
 (defn- docs-links (text &optional prefix)
   "Render `[[name]]` cross-references in `text` as code spans, qualifying bare ones with
@@ -85,7 +85,7 @@ nested module's name has slashes of its own."
       ;; reader gets — and for a namespaced module the bare spelling is one they cannot
       ;; type. `seq/filter`'s docstring citing [[reject]] must print `seq/reject`, not
       ;; `reject`, which is unbound.
-      (str "`" (if (or (nil? prefix) (>= (index-of raw "/") 0)) raw (str prefix raw)) "`"))))
+      (str "`" (if (or (nil? prefix) (includes? raw "/")) raw (str prefix raw)) "`"))))
 
 ;; A value worth a full entry (signature + docstring): a function or a macro.
 (defn- docs-documentable? (v) (or (fn? v) (= (type-of v) :macro)))
@@ -397,7 +397,7 @@ nested module's name has slashes of its own."
   ;; exclude any name whose `/` has a non-empty prefix. A bare operator like `/` (its `/`
   ;; is at position 0) stays in. (Source-location can't tell them apart: an image-restored
   ;; module binding has no def-site, ADR-218.)
-  (let (namespaced? (fn (nm) (let (i (index-of nm "/")) (and i (> i 0))))
+  (let (namespaced? (fn (nm) (let (i (index-of nm "/")) (and (not (nil? i)) (> i 0))))
         language? (fn (s) (and (docs-public? s) (not (namespaced? (->string s)))))
         by-category (seq/group-by (seq/filter (reflect/global-names) language?)
                       (fn (s) (doc-catalog/category-of (docs-bare s)))))

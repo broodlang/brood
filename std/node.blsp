@@ -140,14 +140,14 @@ on this machine share one cookie; set `$BROOD_COOKIE` to override."
 ;; identity only, not part of the path.
 (defn- node-name-part (s)
   (let (at (index-of s "@"))
-    (if (>= at 0) (string/substring s 0 at) s)))
+    (if at (string/substring s 0 at) s)))
 
 ;; The host part of a "host:port" address (everything before the last colon),
 ;; IPv6-safe. So a TCP node's name host == the host peers dial, keeping
 ;; `connect`/`reconnect` name-derivation consistent with the node's identity.
 (defn- node-addr-host (addr)
   (let (lc (%str-last-index-of addr ":"))
-    (if (>= lc 0) (string/substring addr 0 lc) addr)))
+    (if lc (string/substring addr 0 lc) addr)))
 
 ;; Qualify a node name to `name@host` (ADR-073):
 ;;   - already `name@host` → verbatim (an explicit long/FQDN name);
@@ -158,7 +158,7 @@ on this machine share one cookie; set `$BROOD_COOKIE` to override."
 (defn- node-qualify (nm addr)
   (let (s (->string nm))
     (cond
-      (>= (index-of s "@") 0) (keyword s)
+      (includes? s "@") (keyword s)
       (nil? addr) (keyword (str s "@" (os/hostname)))
       else (keyword (str s "@" (node-addr-host addr))))))
 
@@ -195,7 +195,7 @@ node — call `(node/start …)` first.
     (error "node/connect: this runtime is not a node yet — call (node/start name) first"))
   (let (n (count spec)
         at (index-of spec "@"))
-    (if (< at 0)
+    (if (nil? at)
       ;; Bare name → local Unix node. The peer's real name is `name@thishost`;
       ;; pass that as the claimed name (the handshake confirms it).
       (%node-connect (keyword (str spec "@" (os/hostname)))
@@ -203,7 +203,7 @@ node — call `(node/start …)` first.
       ;; Qualified → remote TCP: "name@host:port". The node name is everything
       ;; before the (last) port colon; the dial address is everything after `@`.
       (let (lc (%str-last-index-of spec ":"))
-        (when (<= lc at)
+        (when (or (nil? lc) (<= lc at))
           (error "node/connect: a remote node needs \"name@host:port\" (a bare name is local), got "
             spec))
         (%node-connect (keyword (string/substring spec 0 lc))

@@ -505,13 +505,13 @@
 (describe "closer scans in a later top-level form"
   (test "a closer that closes the innermost form is redundant"
     ;; `(foo (bar 1|))`: the `)` at point closes `(bar`
-    (let (pos (+ (index-of hl-later-form-text "1))") 1))
+    (let (pos (+ (or (index-of hl-later-form-text "1))") -1) 1))
       (is (closer-redundant? hl-later-form-text pos ")"))))
   (test "a mismatched closer is not"
-    (let (pos (+ (index-of hl-later-form-text "1))") 1))
+    (let (pos (+ (or (index-of hl-later-form-text "1))") -1) 1))
       (refute (closer-redundant? hl-later-form-text pos "]"))))
   (test "bracket-match pairs a closer with its opener in the later form"
-    (let (close (+ (index-of hl-later-form-text "1))") 2)
+    (let (close (+ (or (index-of hl-later-form-text "1))") -1) 2)
           open (index-of hl-later-form-text "(foo"))
       (assert= [open close] (bracket-match hl-later-form-text (inc close))))))
 

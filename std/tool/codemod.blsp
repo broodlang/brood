@@ -25,7 +25,7 @@
 
 (defn- tr-loop (text:string old:any new:any olen:int from:int parts:any -> any)
   (let (i (index-of text old from))
-    (if (< i 0)
+    (if (nil? i)
       (cons (string/substring text from (count text)) parts)
       (if (and (boundary? text (dec i)) (boundary? text (+ i olen)))
         (tr-loop text
@@ -67,7 +67,7 @@ path component: a `.gitignore` or a `.gitkeep` does not make its directory a che
                   (fn (file)
                     (let (components (string/split file "/")
                           at (index-of components ".git")
-                          directory (string/join (take components (math/max at 0)) "/"))
+                          directory (string/join (take components (or at 0)) "/"))
                       (when (not (includes? ["" "."] directory)) (str directory "/")))))))
 
 (defn- project-blsp ()
@@ -1204,10 +1204,10 @@ project's .blsp files ([[rename-global-text]]). Prints each changed file; return
 
     (codemod/rename-global \"linkview/old\" \"linkview/fresh\")   ;~> 0"
   (let (cut (string/last-index-of qualified "/")
-        module (string/substring qualified 0 cut)
-        old (string/substring qualified (inc cut))
+        module (if cut (string/substring qualified 0 cut) "")
+        old (if cut (string/substring qualified (inc cut)) qualified)
         new-name (if (string/starts-with? new (str module "/"))
-                   (string/substring new (inc cut))
+                   (string/substring new (inc (count module)))
                    new)
         files (project-blsp))
     (cond

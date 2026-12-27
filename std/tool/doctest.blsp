@@ -162,7 +162,7 @@ whose callee must exist, but that are not evaluated.
   ;; A nil `name-str` is an example with no owning name — a markdown block — so no hint.
   (let (owner (or name-str "")
         slash (string/last-index-of owner "/")
-        qualified (if (< slash 0) nil (str (string/substring owner 0 slash) "/" bare)))
+        qualified (if (nil? slash) nil (str (string/substring owner 0 slash) "/" bare)))
     (if (and qualified (bound? (symbol qualified)))
       (str " — examples run at the top level: write `" qualified "`")
       "")))
@@ -380,7 +380,9 @@ whether that is a failure, so this is usable as a report as well as a gate.
 
 (defn- bare-name (qualified)
   (let (slash (string/last-index-of qualified "/"))
-    (if (> slash 0) (string/substring qualified (+ slash 1) (count qualified)) qualified)))
+    (if (and slash (> slash 0))
+      (string/substring qualified (+ slash 1) (count qualified))
+      qualified)))
 
 (defn- defines? (line bare)
   ;; Does the source line open a top-level def form for `bare`?

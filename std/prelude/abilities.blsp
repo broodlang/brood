@@ -91,7 +91,7 @@
   (if (keyword? key)
     (let (nm (->string key)
           cut (%str-last-index-of nm "/"))
-      (if (< cut 0) nil (string/substring nm 0 cut)))
+      (if (nil? cut) nil (string/substring nm 0 cut)))
     nil))
 
 ; True if module `from` belongs to the current project's OWN package (ADR-172): its
@@ -180,7 +180,7 @@ resolution; `%impl-for` is what picks the winner."
 (defn- %ability-name (aname)
   (let (nm (str aname)
         cut (%str-last-index-of nm "/"))
-    (if (< cut 0) aname (symbol (string/substring nm (inc cut) (count nm))))))
+    (if (nil? cut) aname (symbol (string/substring nm (inc cut) (count nm))))))
 
 (defn %register-impl (aname op key f from)
   "Register impl `f` of `aname`'s `op` for dispatch id `key`, tagged with the registering
@@ -393,7 +393,7 @@ which is meaningless for a rope, so falling through unconditionally would swap a
     ;; wrapper.
     (let (nm (->string m)
           cut (%str-last-index-of nm "/" (%string-length nm)))
-      (if (< cut 0)
+      (if (nil? cut)
         (%defrecord-qualify nm)
         (keyword (str (->string (%root-module-name (symbol (string/substring nm 0 cut))))
                    "/"

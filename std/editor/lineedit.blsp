@@ -111,12 +111,12 @@ component's start in `:path` mode."
 (defn- lineedit-line-start (text:string p:int -> int)
   "Offset of the first char of the line containing point `p` (just after the previous
 newline, or 0)."
-  (inc (string/last-index-of text "\n" p)))
+  (inc (or (string/last-index-of text "\n" p) -1)))
 
 (defn- lineedit-line-end (text:string p:int -> int)
   "Offset of the end of the line containing point `p` (the next newline, or the end)."
   (let (j (index-of text "\n" p))
-    (if (< j 0) (count text) j)))
+    (if (nil? j) (count text) j)))
 
 (defn- lineedit-count-nl (s)
   "How many newlines are in `s` (deleting them and measuring the length drop)."
@@ -496,7 +496,7 @@ by path component in `:path` mode.
   "Where the path component ending at `p` (just after its `/`) starts: just after the `/`
 before it, or 0."
   (let (before (string/last-index-of (string/substring text 0 (dec p)) "/"))
-    (if (< before 0) 0 (inc before))))
+    (if (nil? before) 0 (inc before))))
 
 (defn lineedit-delete-backward (state _)
   "Delete the character before point (Backspace / C-h). In `:path` mode, at the end of the

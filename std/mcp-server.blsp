@@ -85,7 +85,7 @@ otherwise, so any handler may call it. Returns true if a report was sent.
   "A pid as the tagged object `{\"$type\" \"pid\" \"node\" … \"id\" …}`: recognisable to an
 agent, never something it could turn back into a live mailbox."
   (let (spelling (handle-spelling pid "pid")
-        slash (string/last-index-of spelling "/"))
+        slash (or (string/last-index-of spelling "/") 0))
     {"$type" "pid"
      "node" (string/substring spelling 0 slash)
      "id" (string/->number (string/substring spelling (+ slash 1)))}))

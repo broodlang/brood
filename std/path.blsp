@@ -45,7 +45,7 @@ ignored so `(basename \"/usr/bin/\")` returns `\"bin\"`. `(basename \"/\")` retu
         e (if (and (> n 1) (= (string/char-at p (- n 1)) "/")) (- n 1) n)
         i (string/last-index-of p "/" e))
     (cond
-      (< i 0) (string/substring p 0 e)
+      (nil? i) (string/substring p 0 e)
       (= e 1) "/"
       ;; path is exactly "/"
       else (string/substring p (+ i 1) e))))
@@ -64,8 +64,8 @@ Windows that includes a drive's `C:/` (and a bare `C:`) and a UNC share's
         i (string/last-index-of p "/" e))
     (cond
       (bare-drive? p) p
-      (and root (<= i (dec (count root)))) root
-      (< i 0) "."
+      (and root (or (nil? i) (< i (count root)))) root
+      (nil? i) "."
       (= i 0) "/"
       else (string/substring p 0 i))))
 
@@ -76,7 +76,7 @@ Windows that includes a drive's `C:/` (and a bare `C:`) and a UNC share's
   (let (b (basename p)
         n (count b)
         i (string/last-index-of b "."))
-    (if (<= i 0) "" (string/substring b i n))))
+    (if (or (nil? i) (= i 0)) "" (string/substring b i n))))
 
 (defn stem (p)
   "The basename of `p` without its extension (`\"foo.tar.gz\"` → `\"foo.tar\"`).
@@ -84,7 +84,7 @@ Windows that includes a drive's `C:/` (and a bare `C:`) and a UNC share's
     (path/stem \"/a/b/c.txt\")       ;=> \"c\""
   (let (b (basename p)
         i (string/last-index-of b "."))
-    (if (<= i 0) b (string/substring b 0 i))))
+    (if (or (nil? i) (= i 0)) b (string/substring b 0 i))))
 
 (defn with-extension (p:string ext:string -> string)
   "Return `p` with its extension replaced by `ext` (which should include the dot,
@@ -222,12 +222,12 @@ divergent pair still yields a valid relative path (`/x/y` from `/a/b` → `../..
     (let (text (string/replace p "\\" "/")
           n (count text)
           server-end (index-of text "/" 2)
-          share-end (if (< server-end 0) -1 (index-of text "/" (inc server-end))))
+          share-end (when server-end (index-of text "/" (inc server-end))))
       (cond
         (= n 2) text
-        (< server-end 0) (str text "/")
+        (nil? server-end) (str text "/")
         (= server-end (dec n)) text
-        (< share-end 0) (str text "/")
+        (nil? share-end) (str text "/")
         else (string/substring text 0 (inc share-end))))))
 
 (defn- root-of (p)
@@ -307,7 +307,7 @@ the current drive is usually not there.
   "`path`, which starts `~name`, with that prefix replaced by the home of the user `name`
 (`%user-home`) — or nil when `name` is no user."
   (let (slash (index-of path "/")
-        end (if (< slash 0) (count path) slash)
+        end (if (nil? slash) (count path) slash)
         home (%user-home (string/substring path 1 end)))
     (when home (str home (string/substring path end (count path))))))
 
@@ -405,7 +405,7 @@ that `keep?` does not claim as an entry of the directory before it."
       (drive-start? text i n)
       (and (= (string/char-at text i) "~")
         (let (slash (index-of text "/" i)
-              component (string/substring text i (if (< slash 0) n slash)))
+              component (string/substring text i (if (nil? slash) n slash)))
           (and (names-a-home? component)
             (not (keep? (directory-of (string/substring text start i)) component))))))))
 
@@ -490,7 +490,7 @@ space is `%20`): `file:///a/b`. On Windows a drive path `C:/x` (or `C:\\x`) is
 (defn- uri-authority (text)
   ;; `//host/x` → [host "/x"]; `//host` → [host "/"]
   (let (slash (index-of text "/" 2))
-    (if (< slash 0)
+    (if (nil? slash)
       [(string/substring text 2 (count text)) "/"]
       [(string/substring text 2 slash) (string/substring text slash (count text))])))
 

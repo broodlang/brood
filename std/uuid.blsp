@@ -25,7 +25,7 @@ always — useful for content-based IDs and idempotent generation.")
 
 (defn- layout (hex version)
   (let (variant (string/char-at "89ab"
-                  (math/rem (index-of "0123456789abcdef" (string/char-at hex 16)) 4)))
+                  (math/rem (or (index-of "0123456789abcdef" (string/char-at hex 16)) 0) 4)))
     (str (string/substring hex 0 8)
       "-"
       (string/substring hex 8 12)

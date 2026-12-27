@@ -201,16 +201,16 @@ leaves `s` unchanged.
 
 ;; String-only, so it lives here (ADR-230); its forward partner `index-of` stays bare
 ;; because that one is polymorphic over strings, lists and vectors.
-(defn last-index-of (s:any needle:any &optional before:any -> int)
+(defn last-index-of (s:any needle:any &optional before:any -> (or nil (int 0 _)))
   "The 0-based char index of the **last** occurrence of `needle` in string `s` whose
-start is strictly **before** `before` (default `(count s)`), or -1 if there is
+start is strictly **before** `before` (default `(count s)`), or nil if there is
 none. The backward counterpart of `(index-of s needle from)` — what reverse
 incremental search rides on.
 
     (string/last-index-of \"a.b.c\" \".\")   ;=> 3
     (string/last-index-of \"a.b.c\" \".\" 3)   ;=> 1
     (string/last-index-of \"xaaay\" \"aa\")   ;=> 2
-    (string/last-index-of \"abc\" \"z\")   ;=> -1"
+    (string/last-index-of \"abc\" \"z\")   ;=> nil"
   ;; One native pass: a forward walk over `index-of` is O(matches × length), and this is
   ;; an editor hot path (reverse search, finding a line's start per keystroke).
   (%str-last-index-of s needle (or before (count s))))

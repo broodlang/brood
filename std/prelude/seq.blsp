@@ -84,7 +84,7 @@ refuses it (walk `(string/->list s)`)."
 (defn- %every-loop (coll pred)
   (cond (empty? coll) true (pred (first coll)) (%every-loop (rest coll) pred) else false))
 
-;; (index-of coll x [from]) -> the 0-based index of `x`, or -1. The index-returning
+;; (index-of coll x [from]) -> the 0-based index of `x`, or nil. The index-returning
 ;; sibling of `includes?`, and BARE rather than `string/index-of` for the reason ADR-230
 ;; draws the boundary on: a module name claims the ops whose *subject* is that type, and
 ;; this one's subject is any collection — it dispatches on `(string? coll)` and falls
@@ -95,7 +95,7 @@ refuses it (walk `(string/->list s)`)."
 (defn- %index-of-seq-from (coll x i from)
   ;; scan from the head; only start matching once the running index reaches `from`
   (cond
-    (empty? coll) -1
+    (empty? coll) nil
     (and (>= i from) (= (first coll) x)) i
     else (%index-of-seq-from (rest coll) x (inc i) from)))
 (defn- %refuse-map (who m hint)
@@ -103,22 +103,20 @@ refuses it (walk `(string/->list s)`)."
            :code "E0030"
            :message (str who ": expected a string, list, vector or set, got map (" (pr-str m) ")")
            :hint hint}))
-(defn index-of (coll: (or nil string seqable) x:any &optional from: (or nil int) -> int)
-  "The 0-based index of `x` in `coll` at or after `from` (default 0), or -1 if absent.
+(defn index-of
+  (coll: (or nil string seqable) x:any &optional from: (or nil int) -> (or nil (int 0 _)))
+  "The 0-based index of `x` in `coll` at or after `from` (default 0), or nil if absent.
 For a string, `x` is a substring (multi-char ok; the empty string matches at `from`);
 for a list or vector, `x` is an element compared structurally. The `from` offset is
 what incremental search rides on (formerly the separate `index-of`).
 
     (index-of \"hello\" \"ll\")     ;=> 2
-    (index-of \"hello\" \"zz\")     ;=> -1
+    (index-of \"hello\" \"zz\")     ;=> nil
     (index-of [:a :b :c] :b)     ;=> 1
     (index-of \"abab\" \"ab\" 1)    ;=> 2   ; search resumes at `from`
 
-**-1 is TRUTHY.** Only `nil` and `false` are falsy in Brood, so `(when (index-of hay x) …)`
-runs its body every time, including when `x` is absent — test the sentinel, as
-`(>= (index-of hay x) 0)` or `(includes? hay x)`, and never the value. `nest check` reports
-the shape (`this test is always true`); this line is here because the checker is advisory
-and the reader is not."
+An index is always true as a test, 0 included, so `(when (index-of hay x) …)` asks whether
+`x` is there, and `(or (index-of hay x) (count hay))` gives what to use when it is not."
   (let (start (or from 0))
     (cond
       ;; Strings ride on the `%str-index-of` kernel primitive — linear; a pure-Brood
@@ -134,10 +132,10 @@ and the reader is not."
 
 ;; `includes?` follows it for the same reason — the membership question over any
 ;; collection, string included, not a string op that happens to accept a vector.
-;; The RETURN is an index or -1, never anything else: inferred, it would be `number`, and
+;; The RETURN is an index or nil, never anything else: inferred, it would be `number`, and
 ;; that width would travel into every caller's arithmetic (`string/substring` and `bytes/at`
 ;; want an int). The collection is what the body accepts: a string, or anything
-;; `first`/`rest` walk — every seqable, a bytes value included — or nil (-1). An int or a
+;; `first`/`rest` walk — every seqable, a bytes value included — or nil. An int or a
 ;; keyword raises inside `%index-of-seq-from`; declaring `any` here would infer every
 ;; caller's parameter handed to `index-of` as `any`.
 (defn includes? (coll x)
@@ -158,7 +156,7 @@ A map is refused: the question may be about its keys (`contains?`) or its values
     (map? coll)
       (%refuse-map "includes?"
         coll "`(contains? m k)` asks about keys, `(includes? (vals m) x)` about values")
-    else (>= (index-of coll x) 0)))
+    else (not (nil? (index-of coll x)))))
 
 ;; (%zip a b) -> a list of [x y] vectors, stopping at the shorter input.
 ;; Internal: `zipmap` below builds on it and the prelude cannot `require` a module.
@@ -445,7 +443,7 @@ import (and so `(:use set)` can't shadow them).
   (if (symbol? f)
     (let (text (->string f)
           at (%str-index-of text ":"))
-      (if (> at 0)
+      (if (and at (> at 0))
         (if (= at (- (count text) 1))
           (error "defrecord: field `"
             text

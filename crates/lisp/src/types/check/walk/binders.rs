@@ -923,11 +923,8 @@ pub(super) fn check_if(
     // **Constant-condition lint** (ADR-373). Brood's falsy set is exactly `nil` and `false`, so a test
     // whose type admits NEITHER is true every time it runs — the branch is not a branch.
     //
-    // The class this exists for is the sentinel return: `index-of` answers -1 for "not
-    // found", and -1 is truthy, so `(when (index-of hay needle) …)` reads as "when it is
-    // there" and means "always". Five files in std carry a comment warning about that one
-    // function, which is what a trap looks like when only prose guards it. The same shape
-    // catches `(if (count xs) …)` and `(when (str a b) …)`.
+    // The class this exists for is `(if (count xs) …)` and `(when (str a b) …)`, and a function
+    // that answers -1 for "not found", which is truthy. (`index-of` was one until ADR-1015.)
     //
     // Positively-known types only, the ADR-310 rule the failure-as-condition lint above follows:
     // a bound known merely by exclusion (`any`, or a guard's `(not nil)`) is exactly the
@@ -1234,8 +1231,8 @@ pub(in crate::types::check) fn let_bind_scope(
 /// Quietly skips a malformed bindings shape (a pattern-target `let`, an
 /// improper list, an odd number of binding items): those are evaluator-level
 /// errors and aren't this checker's job.
-/// **The sentinel `or`** (the constant-condition lint's `or` half, ADR-373). `(or (index-of
-/// s "x") 0)` never falls back: `index-of` answers -1 for "not found", and a number is never
+/// **The sentinel `or`** (the constant-condition lint's `or` half, ADR-373). `(or (position
+/// s "x") 0)` never falls back when `position` answers -1 for "not found": a number is never
 /// nil or false, so the default is dead and the -1 flows on. The `if` lint above cannot see
 /// it — `or` lowers to `(let (g E) (if g g REST))`, which tests the binding — and it leaves
 /// `or` alone on purpose, since a defensive `(or x "")` over a value already known present is

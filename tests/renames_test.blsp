@@ -11,7 +11,7 @@
 ;; load it first: `bound?` does not trigger the `mod/name` load a call would.
 (defn- module-of (qualified)
   (let (slash (string/last-index-of qualified "/"))
-    (if (< slash 0) nil (string/substring qualified 0 slash))))
+    (if (nil? slash) nil (string/substring qualified 0 slash))))
 
 ;; A name that left for an application (ADR-417) has a ledger entry and no binding here.
 (def- *modules-outside-brood* #{"bufferops"})

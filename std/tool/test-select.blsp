@@ -37,7 +37,7 @@
 (defn- test-parse-selector (selector-string)
   "Parse an `--only`/`--exclude`/`--include` selector into `[key value]` — `tag`, `tag:value`, `test:substring`, or `describe:substring`."
   (let (i (index-of selector-string ":"))
-    (if (< i 0)
+    (if (nil? i)
       [selector-string ""]
       [(string/substring selector-string 0 i)
         (string/substring selector-string

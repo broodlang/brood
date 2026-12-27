@@ -638,7 +638,7 @@ their own sequences rather than flags on `h`, `c` and `q`."
   ;; `0`/`2` set the title; `8;params;uri` opens a hyperlink (an empty uri closes it), which
   ;; the cells printed meanwhile carry in their attribute as `:link`
   (let (sep (index-of body ";"))
-    (if (< sep 0)
+    (if (nil? sep)
       vt
       (let (code (string/substring body 0 sep)
             arg (string/substring body (inc sep) (count body)))
@@ -646,7 +646,7 @@ their own sequences rather than flags on `h`, `c` and `q`."
           (includes? ["0" "2"] code) (assoc vt :title arg)
           (= code "8")
             (let (uri-at (index-of arg ";"))
-              (if (< uri-at 0)
+              (if (nil? uri-at)
                 vt
                 (assoc vt
                   :attr (with-link (:attr vt) (string/substring arg (inc uri-at) (count arg))))))

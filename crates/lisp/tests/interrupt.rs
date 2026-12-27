@@ -243,7 +243,7 @@ fn a_windowed_string_search_finds_a_match_across_a_window_edge() {
         );
         assert_eq!(
             run_at(Tier::Bytecode, src),
-            format!("[{expected} {expected} -1 -1]"),
+            format!("[{expected} {expected} nil nil]"),
             "pad {pad}"
         );
     }

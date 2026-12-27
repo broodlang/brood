@@ -75,7 +75,7 @@
   "The module a qualified name belongs to (`seq/shuffle` → `seq`), or nil for a bare one."
   (let (s (->string name)
         i (index-of s "/"))
-    (when (> i 0) (symbol (string/substring s 0 i)))))
+    (when (and i (> i 0)) (symbol (string/substring s 0 i)))))
 
 (defn- load-owners! (names)
   "Load every module the qualified names in `names` belong to; returns nil. A name whose
@@ -120,4 +120,4 @@ with the name attached, which a raise here would not have."
             ;; example of a plausible-but-wrong guess, which is exactly right. The
             ;; *retired* list above is what holds that name to account.
             (seq/filter (list "`(print " "`string->list`" "`string->graphemes`" "`(private? ")
-              (fn (bad) (>= (index-of text bad) 0)))))))))
+              (fn (bad) (includes? text bad)))))))))

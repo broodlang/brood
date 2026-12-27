@@ -115,8 +115,8 @@
   ;; directly rather than trusting that the rewrite was complete.
   (test "no colour literal survives in the rules, only in the declarations"
     (let (css (docsite/render-css)
-          decls (string/substring css 0 (index-of css "}"))
-          rules (string/substring css (+ 1 (index-of css "}"))))
+          decls (string/substring css 0 (or (index-of css "}") -1))
+          rules (string/substring css (+ 1 (or (index-of css "}") -1))))
       (is (includes? decls "#2563eb"))
       (refute (includes? rules "#2563eb"))
       (refute (includes? rules "#f8fafc"))

@@ -182,7 +182,7 @@ behind an Emacs-style `display-buffer`).
     (editor/pane/pane-selected-payload (editor/pane/pane-other (editor/pane/pane-other (editor/pane/pane-split (editor/pane/pane-single :a) :col :b))))   ;=> :a"
   (let (paths (pane-leaf-paths tree)
         i (index-of paths (pane-selected-path tree)))
-    (pane-select-path tree (nth paths (math/mod (inc i) (count paths))))))
+    (pane-select-path tree (nth paths (math/mod (inc (or i -1)) (count paths))))))
 
 ;; ---- structure (split / delete) ---------------------------------------------
 

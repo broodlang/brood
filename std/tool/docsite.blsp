@@ -47,14 +47,14 @@
 (defn- doc-link-target (module-name raw)
   "The anchor `[[raw]]` names, read from `module-name` when `raw` is bare."
   (let (slash (index-of raw "/"))
-    (if (< slash 0)
+    (if (nil? slash)
       (def-anchor module-name raw)
       (def-anchor (string/substring raw 0 slash) (string/substring raw (inc slash) (count raw))))))
 
 (defn- ref-part (part render)
   "One `[[`-split segment: its rendered reference, then whatever followed the `]]`."
   (let (end (index-of part "]]"))
-    (if (< end 0)
+    (if (nil? end)
       ;; An unclosed `[[` is prose, not a broken link — leave it exactly as written.
       (str "[[" part)
       (let (raw (string/substring part 0 end)
@@ -86,7 +86,7 @@ result and the cited name stays escaped."
       ;; A bare name with no module to resolve it against would build `d-nil-<name>` — an
       ;; anchor to nothing. Leave it as written instead: a visible `[[name]]` is a missing
       ;; renderer argument the reader can report, a dead link is not.
-      (if (and (nil? module-name) (< (index-of raw "/") 0))
+      (if (and (nil? module-name) (not (includes? raw "/")))
         nil
         (str "<a class=\"doc-link\" href=\"#"
           (markdown/escape (doc-link-target module-name raw))
@@ -104,7 +104,7 @@ result and the cited name stays escaped."
         (map (rest pieces)
           (fn (piece)
             (let (close (index-of piece "</code>"))
-              (if (< close 0)
+              (if (nil? close)
                 (str "<code>" piece)
                 (str "<code>"
                   (string/substring piece 0 (+ close 7))

@@ -33,10 +33,9 @@ message may carry a trailing ` — hint`, so the name is the first word after th
   (let (prefix "unbound symbol: "
         msg (get d :message))
     (when (string/starts-with? msg prefix)
-      ;; `index-of` answers -1, not nil, when the needle is absent.
       (let (tail (string/substring msg (count prefix))
             space (index-of tail " ")
-            nm (if (< space 0) tail (string/substring tail 0 space)))
+            nm (if (nil? space) tail (string/substring tail 0 space)))
         (if (string/blank? nm) nil nm)))))
 
 (defn- unbound-names (diags)
@@ -95,9 +94,8 @@ the global table. A scan per name would be O(names × globals) against a table o
     {}
     (fn (acc sym)
       (let (spelling (->string sym)
-            ;; -1, not nil, for an unqualified name — see `index-of`.
             slash (string/last-index-of spelling "/"))
-        (if (< slash 0)
+        (if (nil? slash)
           acc
           (let (bare (string/substring spelling (+ slash 1))
                 modname (string/substring spelling 0 slash))
@@ -296,7 +294,7 @@ wrapper — `(check-allow :kw (defn f …) (sig f …))` — and mean something 
 tail (see `sig-defn-spelling`), or nil. The tail is what follows the LAST slash: a nested
 module's name has slashes of its own (`a/b/parse`)."
   (let (slash (string/last-index-of name "/")
-        bare (string/substring name (inc slash) (count name)))
+        bare (if slash (string/substring name (inc slash)) name))
     (seq/find sites (fn (s) (or (= (first s) name) (= (first s) bare))))))
 
 (defn- sig-insertions (path text)

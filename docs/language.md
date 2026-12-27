@@ -3531,9 +3531,10 @@ In the `math` module: `math/mod`  `math/rem`  `math/quot`  `math/floor`  `math/m
   rest — in a single pass (the fused `take`+`drop`).
 - `any?`/`every?` return booleans (`every?` is vacuously true on the empty
   list); `seq/find` returns the first matching element, or `nil`.
-- `index-of` returns the 0-based index of an element (by structural `=`), or -1;
+- `index-of` returns the 0-based index of an element (by structural `=`), or nil (ADR-1015);
   `seq/index-where` is its predicate counterpart — the index of the first item for
-  which `(pred x)` holds, or -1.
+  which `(pred x)` holds, or nil. An index is true as a test, 0 included, so
+  `(if (index-of xs x) …)` asks whether it is there.
 - `seq/subvec` slices a vector, returning a **vector**: `(seq/subvec v start)` to the end
   or `(seq/subvec v start end)` for the half-open range `[start, end)` (the
   vector-preserving counterpart of `take`/`drop`, which return lists).
@@ -3832,7 +3833,7 @@ Defined in the prelude but still qualified: `string/->number`  `string/->symbol`
   (the textual form of a number). An optional **radix** reads hex/octal/binary:
   `(string/->number "1F" 16)` → `31`. See [Text → number](#text--number) for the
   whole conversion story, including decimals.
-- `index-of` returns the first char index of a substring or `-1`;
+- `index-of` returns the first char index of a substring or `nil`;
   `includes?` is the boolean form. Both refuse a map: ask `contains?` about its keys, or
   `(includes? (vals m) x)` about its values. `string/join` puts a separator between strings;
   `string/split` is its inverse (an empty separator splits into characters).

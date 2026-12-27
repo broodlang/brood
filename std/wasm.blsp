@@ -125,7 +125,7 @@ is `T-new`, `[method]T.f` and `[static]T.f` are `T-f`.
     (wasm/native-name \"brood:sqlite/db#[method]connection.query\")   ;=> \"connection-query\"
     (wasm/native-name \"db#[constructor]connection\")            ;=> \"connection-new\""
   (let (at (index-of export "#")
-        bare (if (< at 0) export (string/substring export (inc at) (count export))))
+        bare (if (nil? at) export (string/substring export (inc at) (count export))))
     (match bare
       ((str "[constructor]" type-name) (str type-name "-new"))
       ((or (str "[method]" function-name) (str "[static]" function-name))

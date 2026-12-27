@@ -45,7 +45,7 @@
                        (and (empty? early) (= (count late) 1) (= remaining "")))))
       ;; inside the header, just past the blank line, and one byte short of the end
       (is (split-at 5))
-      (is (split-at (+ 4 (index-of whole "\r\n\r\n"))))
+      (is (split-at (+ 4 (or (index-of whole "\r\n\r\n") -1))))
       (is (split-at (dec (count whole))))))
   (test "a multi-byte body is not waited on forever"
     ;; measured in characters it is short of its byte length, and would never complete

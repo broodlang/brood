@@ -647,7 +647,7 @@ earlier loop `deaths`: fewer than `max` of them inside the last `window-ms`."
 (defn- serve-pending-handled (pending message)
   "The hand-overs `pending` without the first that equals `message`, which a loop handled."
   (let (at (index-of pending message))
-    (if (< at 0) pending (into (into [] (take pending at)) (drop pending (inc at))))))
+    (if (nil? at) pending (into (into [] (take pending at)) (drop pending (inc at))))))
 
 (defn- serve-session (client cols rows identity resume app)
   "One attached client's SESSION (ADR-593): this process supervises the app's loop

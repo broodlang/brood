@@ -40,7 +40,7 @@
                (fn (l) (string/starts-with? l "- `")))
           (fn (l)
             (let (rest (string/substring l 3 (count l))
-                  end (index-of rest "`"))
+                  end (or (index-of rest "`") -1))
               (string/substring rest 0 end))))))
 
 (defn- missing-from (a b)

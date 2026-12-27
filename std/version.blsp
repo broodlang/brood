@@ -85,13 +85,10 @@ nil when there is none. Everything after the first `-` (and before any `+build`)
 
     (version/prerelease \"1.0.0-rc1\")   ;=> (\"rc1\")"
   (let (no-build (first (string/split v "+"))
-        dash (index-of-str no-build "-"))
+        dash (index-of no-build "-"))
     (if (nil? dash)
       nil
       (string/split (string/substring no-build (+ dash 1) (count no-build)) "."))))
-
-(defn- index-of-str (s sub)
-  (let (i (index-of s sub)) (if (< i 0) nil i)))
 
 (defn- compare-prerelease (a b)
   ;; a, b are identifier lists or nil. A release (nil) outranks any pre-release.
@@ -207,7 +204,7 @@ everything (the \"no release yet\" placeholder a registry starts from).
   (let (nonzero (seq/index-where parts (fn (p) (not (= p 0)))))
     (cond
       (not (= op "^")) (math/max 0 (- (count parts) 2))
-      (>= nonzero 0) nonzero
+      nonzero nonzero
       else (math/max 0 (dec (count parts))))))
 
 (defn- upper-bound (parts bump-index)

@@ -354,7 +354,7 @@ resumes at `end`), `[:string]` (an OSC-like string still open at the piece's end
           ;; `]` OSC, `P` DCS, `X` SOS, `^` PM, `_` APC
           (includes? [0x5d 0x50 0x58 0x5e 0x5f] k)
             (let (bel (index-of piece "\x07"))
-              (if (>= bel 0) [:skip (inc bel)] [:string]))
+              (if bel [:skip (inc bel)] [:string]))
           ;; intermediates then one final byte: charset selection (`ESC ( B`), `ESC # 8`
           (<= 0x20 k 0x2f) (intermediate-scan piece 1 n)
           ;; a two-character escape: `ESC 7`, `ESC =`, `ESC M`, `ESC c`
@@ -372,7 +372,7 @@ here, else nil and the text after it. A string ends at a BEL (an `ESC \\\\` is i
 piece's); a CSI at its final byte, or at a control character, which is text again."
   (if (= inside :string)
     (let (bel (index-of piece "\x07"))
-      (if (>= bel 0) [nil (tail-from piece (inc bel))] [:string nil]))
+      (if bel [nil (tail-from piece (inc bel))] [:string nil]))
     (let (scan (csi-scan piece 0 (count piece)))
       (if (= (first scan) :incomplete) [:csi nil] [nil (tail-from piece (second scan))]))))
 

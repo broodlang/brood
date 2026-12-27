@@ -42,7 +42,7 @@ tried. Unknown keys render as empty string. Nested `{{` are not supported.
 ;; nested inside a marker is unsupported, as the docstring says.
 (defn- template-marker (p data)
   (let (close (index-of p "}}"))
-    (if (< close 0)
+    (if (nil? close)
       (str "{{" p)
       (str (template-lookup data (string/trim (string/substring p 0 close)))
         (string/substring p (+ close 2) (count p))))))

@@ -227,12 +227,12 @@ input. `(zip-with '(1 2) '(3 4) +)` → `(4 6)`.
 
 (defn- index-where-from (pred coll i)
   (cond
-    (empty? coll) -1
+    (empty? coll) nil
     (pred (first coll)) i
     else (index-where-from pred (rest coll) (inc i))))
 (defn index-where (coll pred)
   "The 0-based index of the first item of `coll` for which `(pred x)` holds, or
--1 if none does. The predicate counterpart of `index-of` (which matches by
+nil if none does. The predicate counterpart of `index-of` (which matches by
 equality); recover the item itself with `find`.
 
     (seq/index-where [1 3 4] math/even?)   ;=> 2"

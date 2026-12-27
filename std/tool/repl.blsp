@@ -174,7 +174,7 @@ highlights. Used to colour a printed result on an interactive TTY."
   "Split a `,cmd arg…` line (sans the leading `,`) into `[cmd rest]`, `rest` trimmed."
   (let (t (string/trim line)
         sp (index-of t " "))
-    (if (< sp 0)
+    (if (nil? sp)
       [t ""]
       [(string/substring t 0 sp) (string/trim (string/substring t sp))])))
 

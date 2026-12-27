@@ -229,7 +229,7 @@ would cost too much: `index-of` is the native scan, so this is linear in the can
                 (if (>= qi (count qchars))
                   [score (reverse positions)]
                   (let (pos (index-of hay-string (nth qchars qi) from))
-                    (if (< pos 0)
+                    (if (nil? pos)
                       nil
                       (go (inc qi)
                         (inc pos)
@@ -249,7 +249,7 @@ matters because the greedy walk cannot backtrack: `limits.ex` against
       nil
       (let (at (index-of hay-string (:text term)))
         (fuzzy-better greedy
-          (if (< at 0) nil (fuzzy-walk (:chars term) hay-string (:bonus ctx) at)))))))
+          (if (nil? at) nil (fuzzy-walk (:chars term) hay-string (:bonus ctx) at)))))))
 
 ;; ---- the optimal alignment --------------------------------------------------
 ;; Row i of the table holds, for each candidate position j, the best score of an alignment
@@ -340,7 +340,7 @@ first, on a tie), then each row's predecessor back to the first char."
                           j
                           (or (nth (nth rows i) j) 0))
                         (cons j positions)))))
-        (go (dec (count rows)) (index-of last-row score) '())))))
+        (go (dec (count rows)) (or (index-of last-row score) 0) '())))))
 
 (defn- fuzzy-optimal (term ctx)
   "`[score positions]` for the best alignment of a fuzzy `term` in `ctx`, or nil."
@@ -376,7 +376,7 @@ file name's, for a path) and/or the end — else the best-scoring place it occur
       else
         (letrec (go (fn (from best)
                       (let (at (index-of hay-string text from))
-                        (if (< at 0)
+                        (if (nil? at)
                           best
                           (go (inc at) (fuzzy-better best (fuzzy-run-at bonuses at length)))))))
           (go 0 nil)))))
@@ -494,7 +494,7 @@ still `:default`. The one place the sentinel is resolved."
 (defn- fuzzy-basename (cand)
   "`cand` past its last `/` — the file name `fuzzy-basename-start` measures."
   (let (at (string/last-index-of cand "/"))
-    (if (< at 0) cand (string/substring cand (inc at) (count cand)))))
+    (if (nil? at) cand (string/substring cand (inc at) (count cand)))))
 
 (defn- fuzzy-exact-of (query file?)
   "A `(cand) -> bool`: whether `cand` (or its file name, for a path) is the query itself —

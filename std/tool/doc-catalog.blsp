@@ -200,7 +200,7 @@
 
     (doc-catalog/derived-category \"string/join\")  ;=> :strings"
   (let (slash (string/last-index-of name "/"))
-    (if (> slash 0)
+    (if (and slash (> slash 0))
       (get *module-categories* (string/substring name 0 slash))
       (or (section-category (section-of name)) (get *kernel-categories* name)))))
 

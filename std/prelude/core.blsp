@@ -1026,12 +1026,12 @@ since its clause either always runs or never does. `else` must be the last test.
 (defn- %record-id-named? (id t)
   (let (ts (->string t)
         ids (->string id))
-    (if (%eq (%str-last-index-of ts "/") -1)
+    (if (nil? (%str-last-index-of ts "/"))
       (%eq (get *record-ids* id) t)
       (or (= ids ts)
         (let (needle (str "/" ts)
               i (%str-last-index-of ids needle))
-          (and (%le 0 i) (= (+ i (count needle)) (count ids))))))))
+          (and i (= (+ i (count needle)) (count ids))))))))
 
 ;; The NOMINAL reading of a type name that is not a base name and not a `deftype` alias —
 ;; what the checker means by it (ADR-186): a SEALED ability is the union of its member
@@ -1046,7 +1046,7 @@ since its clause either always runs or never does. `else` must be the last test.
     (if (or (= (string/substring ts 0 1) "?") (not (bound? '%sealed-members)))
       true
       (let (slash (%str-last-index-of ts "/")
-            leaf (if (%eq slash -1)
+            leaf (if (nil? slash)
                    t
                    (symbol (string/substring ts (inc slash) (%string-length ts))))
             members (or (%sealed-members t) (%sealed-members leaf))

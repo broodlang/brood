@@ -277,7 +277,7 @@
 (defn doc-of (k)
   (str utf8-lead (apply str (seq/repeat k "lorem ipsum dolor NEEDLE sit amet consectetur "))))
 (defn scan-all (s needle i n)
-  (let (j (index-of s needle i)) (if (< j 0) n (scan-all s needle (inc j) (inc n)))))
+  (let (j (index-of s needle i)) (if (nil? j) n (scan-all s needle (inc j) (inc n)))))
 ;; Linear in BOTH encoding regimes since ADR-213 (was 16.85x under UTF8=1, and effectively
 ;; free in ASCII the whole time — see the header's correction and its FIXED note).
 (defn inc-scan (k) (let (d (doc-of k)) (scan-all d "NEEDLE" 0 0)))

@@ -773,7 +773,7 @@ to test it for nil.
 ends)."
   (if (rope? src)
     (text/line->char src (text/char->line src at))
-    (inc (string/last-index-of src "\n" at))))
+    (inc (or (string/last-index-of src "\n" at) -1))))
 
 (defn- ts-line-end (src at)
   "The offset of the newline ending the line containing `at`, or the end of `src`."
@@ -782,7 +782,7 @@ ends)."
       (if (< (inc line) (text/line-count src))
         (dec (text/line->char src (inc line)))
         (count src)))
-    (let (i (index-of src "\n" at)) (if (< i 0) (count src) i))))
+    (let (i (index-of src "\n" at)) (if (nil? i) (count src) i))))
 
 (defn- ts-string (src)
   ;; the text-keyed kernel queries parse a string
@@ -839,11 +839,11 @@ children, so the pair is read from it rather than found by scanning the text bet
 
 (defn- ts-back-to-col0 (src at)
   (let (nl (string/last-index-of src "\n" at))
-    (if (< nl 0) 0 (if (ts-col0? src (inc nl)) (inc nl) (ts-back-to-col0 src nl)))))
+    (if (nil? nl) 0 (if (ts-col0? src (inc nl)) (inc nl) (ts-back-to-col0 src nl)))))
 
 (defn- ts-count-upto (src:string needle:string upto:int acc:int from:int -> int)
   (let (i (index-of src needle from))
-    (if (or (< i 0) (>= i upto))
+    (if (or (nil? i) (>= i upto))
       acc
       (ts-count-upto src needle upto (inc acc) (+ i (count needle))))))
 ;; Declared because the body is SELF-RECURSIVE, and the checker deliberately does not
