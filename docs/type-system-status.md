@@ -35,7 +35,7 @@ below:
   `__id__` survives only as a checker-internal slot in a shape.
 - **`failure` carries fields** (ADR-617): `failure/with` and `fields`; the HTTP clients and the
   registry answer with one.
-- **Lints:** a `defmulti` that is single dispatch (ADR-523, `:single-dispatch`); a truthiness
+- **Lints:** a truthiness
   test on a value that may be an empty list or another collection (ADR-620,
   `:list-truthiness`).
 - **`fn` heads** (ADR-619): clauses run in order, first match; a clause an earlier one shadows
@@ -249,7 +249,7 @@ requires a new special form to declare what its body is for.
 | Guard narrowing / occurrence typing | `crates/lisp/src/types/check/guards.rs`, `guard_effects.rs` |
 | Type-annotation grammar + its validation (`sig`, `record`, `tuple`, `not`, ability-as-type) | `crates/lisp/src/types/check/annot.rs` |
 | The reach gate (`REACH_CASES`) and the lattice/checker tests | `crates/lisp/src/types/check/tests/reach_gate.rs`, `check/tests/`, `types/tests.rs` |
-| Ability/multimethod checks | `crates/lisp/src/types/check/protocol.rs` |
+| Ability checks | `crates/lisp/src/types/check/protocol.rs` |
 | Record-pattern exhaustiveness | `crates/lisp/src/types/check/exhaustive.rs` |
 | `:pure` / `:total` | `crates/lisp/src/types/check/properties.rs` |
 | Runtime contracts | `std/prelude/contracts.blsp`, `type-matches?` in `std/prelude/core.blsp` |
@@ -268,7 +268,7 @@ declaration that cannot be read is reported · **260** the walk's totality is ga
 parameter domains · **262** a union keeps its terms · **263** `(not T)` · **264** closed
 records · **298** strict mode · **327** `type-alias` · **348** list shapes · **349** recursive
 types · **350** intervals · **351** `:pure`/`:total` · **381** contracts by default · **420**
-typed parameters · **523** single-dispatch lint · **542** the `record` kind · **620** list
+typed parameters · **542** the `record` kind · **620** list
 truthiness.
 
 ---
@@ -592,10 +592,10 @@ The one output the review kept tripping over: `(defn foo (x) (+ 1 x 1/2))` hover
 `((or map number) -> (or map number))`. It was the `Num`-record widening — `+` accepts a
 record with a `num/add` method, and a record is a map — stated as the widest thing that
 was true. ADR-299 states it as the exact thing that is true: an operator's domain is
-`number` plus the cover of the multimethods it routes to, read off the registry at the root
+`number` plus the cover of the abilities it routes to, read off the registry at the root
 of each check. No record loaded → `number`; `usd` loaded → `number | t/usd`, rendered by
 name (a record inside a wider term now prints its identity, not the tag `map`). The rule is
-general — `MultiInfo::domain_ty` is any multimethod's parameter type — the operators are
+general — `JointDispatch::domain_ty` is any such op's parameter type — the operators are
 just its first consumer.
 
 ## What was left, measured (2026-08-29)
@@ -890,7 +890,7 @@ hover: `map`/`filter`/`mapcat`/`seq/keep`/`seq/remove` answer a `list` exactly, 
 the element or nil, `seq/remove` with a type predicate keeps what it rejects, a field read
 over `nil | record` is `nil | field`, `update`/`assoc-in`/`update-in` keep a record shape,
 a fold over a provably non-empty sequence is its step result, an impl's `self` is the
-record it dispatches on, a multimethod's params are seeded from its dispatch key. Two
+record it dispatches on, an impl on several arguments has each seeded from its key. Two
 strict sweeps took `tests/` from 269 findings to the nine KI-116 records as the checker
 being right, and bedit from 461 to **zero** — where it now holds itself with a hard gate
 of its own (`tests/strict_ratchet_test.blsp`).

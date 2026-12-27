@@ -592,7 +592,7 @@ pub(super) struct AbilityInfo {
     /// `(ability, op)` → its declared **parameter types**, one entry per position (the
     /// `(name T)` sibling of `:-> RET`, ADR-180). `None` at a position = untyped there (the
     /// common case — `self` is untyped, and most params are bare). Drives call-site argument
-    /// checking (`op_params_of`) and precise impl-body param binding. Same two sources as
+    /// checking (`op_params_by_name`) and precise impl-body param binding. Same two sources as
     /// `op_ret`, so a param type declared in another module is visible here too.
     op_params: HashMap<(String, String), Vec<Option<crate::types::Ty>>>,
     /// ability name → its SEALED member id names (closed set), if declared sealed.
@@ -634,15 +634,6 @@ impl AbilityInfo {
     pub(super) fn op_ret_by_name(&self, ability: &str, op: &str) -> Option<&crate::types::Ty> {
         self.op_ret.get(&(ability.to_string(), op.to_string()))
     }
-    /// The declared per-position parameter types of the ability op `sym` denotes, if the op
-    /// declares any — for call-site argument checking.
-    pub(super) fn op_params_of(
-        &self,
-        sym: value::Symbol,
-    ) -> Option<&Vec<Option<crate::types::Ty>>> {
-        let (a, op) = self.op_fns.get(&sym)?;
-        self.op_params.get(&(a.clone(), op.clone()))
-    }
     /// The declared per-position parameter types of `(ability, op)` — the by-name path used
     /// by the impl-body param binding.
     pub(super) fn op_params_by_name(
@@ -666,7 +657,7 @@ impl AbilityInfo {
 /// Gather the ability facts for a file from its expanded tree + the runtime registry, with
 /// the registry's sealed and `:requires` declarations restricted
 /// to the abilities the file can SEE — `visible` is its require closure, the same world
-/// [`read_methods_registry`] reads (B8). The registry is process state: checking
+/// [`JointForms::read_registries`] reads (B8). The registry is process state: checking
 /// `user.blsp other.blsp` in one process left `user`'s imported module's abilities
 /// registered, and `other.blsp` — with no path to that module — was told about its sealed
 /// gaps. An ability's namespace is its `*ability-owner*` entry; a root-namespace ability
@@ -1247,7 +1238,7 @@ pub(super) fn ty_record_id(ty: &crate::types::Ty) -> Option<String> {
 /// The syntactic dispatch-coverage pass: warn on a call whose dispatch identity is known
 /// from *syntax alone* — every relevant argument a literal or a direct `defrecord`
 /// constructor call — and that nothing covers: an ability op with no impl for its first
-/// argument's identity, or a multimethod generic with no method (and no `:default`) for
+/// argument's identity, or an op of several with no impl (and no `:default`) for
 /// its argument tuple (ADR-179). The inference hooks in `check_into` complement it for
 /// record-typed *variables*.
 ///
@@ -1258,13 +1249,13 @@ pub(super) fn check_dispatch_calls(
     heap: &Heap,
     expanded: &[Value],
     abilities: &AbilityInfo,
-    multis: &MultiInfo,
+    joint: &JointDispatch,
     out: &mut Vec<Finding>,
 ) {
-    if abilities.is_empty() && multis.is_empty() {
+    if abilities.is_empty() && joint.is_empty() {
         return;
     }
-    let facts = DispatchFacts { abilities, multis };
+    let facts = DispatchFacts { abilities, joint };
     for &form in expanded {
         facts.walk(heap, form, &HashSet::new(), out);
     }
@@ -1272,7 +1263,7 @@ pub(super) fn check_dispatch_calls(
 
 struct DispatchFacts<'a> {
     abilities: &'a AbilityInfo,
-    multis: &'a MultiInfo,
+    joint: &'a JointDispatch,
 }
 
 impl DispatchFacts<'_> {
@@ -1375,24 +1366,22 @@ impl DispatchFacts<'_> {
                 format!("ability {ability}: no impl of `{op}` for :{id}"),
             ));
         }
-        if let Some(name) = self.multis.generics.get(&head) {
-            let args = items.get(1..).unwrap_or(&[]);
-            // Only a call every one of whose args has a certain identity is judged — one
-            // unknown arg (a variable, a call result) leaves the tuple unknown.
-            if args.is_empty() {
-                return;
-            }
-            let tuple: Option<Vec<String>> = args
+        if let Some((ability, op)) = self.joint.ops.get(&head)
+            && let Some(args) = self.joint.dispatched_args(ability, items)
+        {
+            // Only a call whose every dispatched argument has a certain identity is judged —
+            // one unknown one (a variable, a call result) leaves the key unknown.
+            let key: Option<Vec<String>> = args
                 .iter()
-                .map(|&arg| arg_identity(heap, arg, &self.multis.ctors))
+                .map(|&arg| arg_identity(heap, arg, &self.joint.ctors))
                 .collect();
-            if let Some(tuple) = tuple
-                && self.multis.missing(name, &tuple)
+            if let Some(key) = key
+                && self.joint.missing(op, &key)
             {
                 out.push(Finding::new(
                     Lint::TypeMismatch,
                     heap.form_pos_only(form),
-                    multi_missing_warning(name, &tuple),
+                    joint_missing_warning(ability, op, &key),
                 ));
             }
         }
@@ -1409,7 +1398,7 @@ fn fn_binders(heap: &Heap, items: &[Value]) -> HashSet<value::Symbol> {
 }
 
 /// The file's definitions dispatch coverage reads, collected in one walk: ability op
-/// functions (`def sym → (ability, op)`), multimethod generics (`def sym → name`) and
+/// functions (`def sym → (ability, op)`), those that dispatch on several arguments, and
 /// record constructors (`def sym → id`). Recurses — a `def` can nest inside a macro's `do`.
 ///
 /// `ambiguous` records an op-fn symbol two DIFFERENT abilities bind (two abilities in one
@@ -1421,7 +1410,7 @@ struct DispatchDefs {
     op_fns: HashMap<value::Symbol, (String, String)>,
     ambiguous: HashSet<value::Symbol>,
     collisions: Vec<Finding>,
-    generics: HashMap<value::Symbol, String>,
+    joint_ops: HashMap<value::Symbol, (String, String)>,
     ctors: HashMap<value::Symbol, String>,
 }
 
@@ -1481,8 +1470,8 @@ impl DispatchDefs {
                 }
             }
         }
-        if let Some(generic) = find_multi_name(heap, body) {
-            self.generics.insert(name, generic);
+        if let Some(joint) = find_joint_op(heap, body) {
+            self.joint_ops.insert(name, joint);
         }
         if let Some(id) = record_ctor_id(heap, body) {
             self.ctors.insert(name, id);
@@ -1514,65 +1503,69 @@ pub(super) fn check_ability_call_inferred(
     }
 }
 
-// ---- multimethod missing-method at call sites (ADR-179) ------------------------------
+// ---- abilities that dispatch on several arguments, at call sites (ADR-1022) ----------
 //
-// `check_dispatch_calls` warns on a direct call to a multimethod generic whose FULL
-// argument tuple has a statically-known identity — every arg a literal or a direct
-// `defrecord` constructor call — for which no exact method and no `:default` is
-// registered. Sound like the ability check: a generic is recognised only by the exact def
-// symbol whose body fingerprints as `(multi-resolve (quote NAME) …)`, so a same-named plain
-// function is never mistaken for one, and a call whose generic is defined in another file is
-// simply not checked. Only warns when *every* argument's identity is certain — one unknown
-// arg defers. Methods union this file's `register-method` forms with the runtime `*methods*`
-// registry (cross-file/reachable methods), so a method in either place suppresses the warning.
+// `check_dispatch_calls` warns on a direct call to such an op when EVERY argument it
+// dispatches on has a statically-known identity — a literal or a direct `defrecord`
+// constructor call — and no impl, mirror or `:default` covers the vector of them. Sound like
+// the one-argument check: an op is recognised only by the exact def symbol whose body looks
+// its impl up with `(%pair-impl-for '[A op] …)`, and one unknown argument defers.
 
-/// Precomputed multimethod facts for a file: which globals are `defmulti` generics, which
-/// record constructors exist, and which identity-tuples (plus `:default`) each multimethod
-/// covers (this file's `register-method` forms + the runtime `*methods*` registry).
-pub(super) struct MultiInfo {
-    /// generic-fn global symbol → the multimethod's name.
-    generics: HashMap<value::Symbol, String>,
+/// How an ability with a `:dispatch` clause chooses an impl.
+#[derive(Clone, Default)]
+struct JointClause {
+    /// The argument positions whose identities make the key, in order.
+    positions: Vec<usize>,
+    /// Does an impl for `[a b]` answer for `[b a]` too (`:mirror`)?
+    mirrored: bool,
+}
+
+/// The facts of a file's jointly-dispatching abilities: which globals are their ops, which
+/// record constructors exist, and which identity vectors each op covers (this file's
+/// `%register-impl` forms and the runtime `*impls*` registry).
+pub(super) struct JointDispatch {
+    /// op-fn global symbol → its `(ability, op)`.
+    ops: HashMap<value::Symbol, (String, String)>,
     /// record constructor symbol → its `:module/name` id-name (`(circle …)` → circle's id).
     ctors: HashMap<value::Symbol, String>,
-    /// multimethod name → the set of exact identity-tuples it has a method for.
-    methods: HashMap<String, HashSet<Vec<String>>>,
-    /// multimethod names that have a `:default` catch-all method.
+    /// op name → the identity vectors it has an impl for, mirrors included.
+    impls: HashMap<String, HashSet<Vec<String>>>,
+    /// op names with a `:default` impl.
     defaults: HashSet<String>,
+    /// ability name → its `:dispatch` clause.
+    clauses: HashMap<String, JointClause>,
     /// id-names that are genuine `defrecord` identities (this file's ctors + the runtime
     /// `*record-ids*` registry). Lets the operator-sugar check tell a record operand from a
     /// plain number, so `(+ 1 2)` is never checked but `(+ (usd 1) 2.5)` is.
     record_ids: HashSet<String>,
-    /// multimethod name → its declared `:-> RET` type. A multimethod's own body is the
-    /// dispatch machinery, so its inferred type is opaque; the declaration is the only
-    /// static handle on what a call yields — the role `AbilityInfo::op_ret` plays for an
-    /// ability op, and sound for the same reason (`check_method_returns` verifies every
-    /// method body against it, so it is a contract rather than a guess).
+    /// op name → its declared `:-> RET`. The prelude's own ops (`compare-to`) are called by
+    /// every file and declared by none, so they are read here from the registry by name.
     rets: HashMap<String, crate::types::Ty>,
 }
 
-impl MultiInfo {
+impl JointDispatch {
     fn is_empty(&self) -> bool {
-        self.generics.is_empty()
+        self.ops.is_empty()
     }
 
-    /// The type multimethod `name`'s methods COVER at parameter `position` — the union of
-    /// the nominal shape of every identity with a method there. `any` when the multimethod
-    /// has a `:default` (any value may dispatch); `never` when no method exists at all
-    /// (every call would raise `no-method`, so no value is in its domain).
+    /// The type op `name`'s impls COVER at dispatch position `position` — the union of the
+    /// nominal shape of every identity with an impl there. `any` when it has a `:default`
+    /// (any value may dispatch); `never` when no impl exists at all (every call would raise
+    /// `no-impl`, so no value is in its domain).
     ///
-    /// This is a multimethod's parameter type read off the registry rather than declared:
-    /// what `+` accepts beyond numbers is exactly what `num/add` has methods for.
+    /// This is a parameter type read off the registry rather than declared: what `+` accepts
+    /// beyond numbers is exactly what `Add` has impls for.
     pub(super) fn domain_ty(&self, name: &str, position: usize) -> crate::types::Ty {
         if self.defaults.contains(name) {
             return crate::types::Ty::ANY;
         }
         let ids: Vec<String> = self
-            .methods
+            .impls
             .get(name)
-            .map(|tuples| {
-                let mut ids: Vec<String> = tuples
+            .map(|keys| {
+                let mut ids: Vec<String> = keys
                     .iter()
-                    .filter_map(|t| t.get(position).cloned())
+                    .filter_map(|key| key.get(position).cloned())
                     .collect();
                 ids.sort();
                 ids.dedup();
@@ -1584,391 +1577,285 @@ impl MultiInfo {
         }
         super::annot::sealed_members_ty(&ids).unwrap_or(crate::types::Ty::ANY)
     }
-    /// The multimethod name a generic global symbol denotes, if any.
-    pub(super) fn generic_of(&self, sym: value::Symbol) -> Option<&String> {
-        self.generics.get(&sym)
-    }
-    /// The declared return type of the multimethod a generic symbol denotes — the call-site
-    /// path, mirroring `AbilityInfo::op_ret_of`.
+
+    /// The declared return type of the op a global symbol denotes: one this file declares, or
+    /// one of the prelude's, whose ops are root globals of exactly their own name.
     pub(super) fn ret_of(&self, sym: value::Symbol) -> Option<&crate::types::Ty> {
-        if let Some(ty) = self.generics.get(&sym).and_then(|m| self.rets.get(m)) {
-            return Some(ty);
+        match self.ops.get(&sym) {
+            Some((_, op)) => self.rets.get(op),
+            None => self.rets.get(value::symbol_name_ref(sym)),
         }
-        // Fall back to the symbol's own spelling. `generics` is built from the FILE's
-        // expanded forms, so it only knows multimethods this file declares; a prelude or
-        // cross-module one (`compare-to`, `num/add`) is absent and its call sites would go
-        // untyped. A `defmulti` at root defines a global of exactly its own name, so for
-        // those the symbol *is* the multimethod name.
-        self.rets.get(value::symbol_name_ref(sym))
     }
-    /// The declared return type of `mname` — the by-name path the method-return check uses
-    /// (a `register-method` form carries the multimethod's name, not the generic symbol).
-    pub(super) fn ret_by_name(&self, mname: &str) -> Option<&crate::types::Ty> {
-        self.rets.get(mname)
-    }
-    /// True when neither an exact method nor a `:default` covers `mname`'s identity `tuple`.
-    fn missing(&self, mname: &str, tuple: &[String]) -> bool {
-        !self.defaults.contains(mname)
-            && !self.methods.get(mname).is_some_and(|s| s.contains(tuple))
-    }
-}
 
-/// A `defmulti` this file declares whose methods all agree past the first position — a
-/// one-argument multimethod, or several methods that differ only in the first argument's
-/// identity — is single dispatch: an ability op written the long way (ADR-523). Abilities are
-/// the single-dispatch mechanism; `defmulti` is for a choice that depends on more than the
-/// first argument (a symmetric binary operator, ADR-179). A `:commutative` or
-/// `:antisymmetric` multimethod's mirrored tuples vary the second position, so it never fires.
-/// `(check-allow :single-dispatch …)` around the `defmulti` opts out.
-pub(super) fn lint_single_dispatch_multis(
-    heap: &Heap,
-    expanded: &[Value],
-    info: &MultiInfo,
-    out: &mut Vec<Finding>,
-) {
-    for &form in expanded {
-        scan_single_dispatch(heap, form, info, out);
+    /// The `(ability, op)` a global symbol denotes, when the op dispatches on several arguments.
+    pub(super) fn op_of(&self, sym: value::Symbol) -> Option<&(String, String)> {
+        self.ops.get(&sym)
+    }
+
+    /// The argument positions `ability` dispatches on, when it has a `:dispatch` clause.
+    pub(super) fn positions_of(&self, ability: &str) -> Option<&[usize]> {
+        self.clauses
+            .get(ability)
+            .map(|clause| clause.positions.as_slice())
+    }
+
+    /// The arguments of a call `items` to an op of `ability` that choose its impl, or `None`
+    /// when the call does not pass them all.
+    fn dispatched_args(&self, ability: &str, items: &[Value]) -> Option<Vec<Value>> {
+        self.positions_of(ability)?
+            .iter()
+            .map(|position| items.get(position + 1).copied())
+            .collect()
+    }
+
+    /// True when neither an impl nor a `:default` covers `op` for the identity vector `key`.
+    fn missing(&self, op: &str, key: &[String]) -> bool {
+        !self.defaults.contains(op) && !self.impls.get(op).is_some_and(|keys| keys.contains(key))
     }
 }
 
-fn scan_single_dispatch(heap: &Heap, form: Value, info: &MultiInfo, out: &mut Vec<Finding>) {
-    crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
-        let Some(items) = list_items(heap, form) else {
-            return;
-        };
-        let Some(&Value::Sym(head)) = items.first() else {
-            return;
-        };
-        if crate::symbol_is!(head, kw::QUOTE) || crate::symbol_is!(head, kw::QUASIQUOTE) {
-            return;
-        }
-        if crate::symbol_is!(head, "%lint-allow")
-            && matches!(items.get(1), Some(&Value::Keyword(k)) if crate::symbol_is!(k, "single-dispatch"))
-        {
-            return;
-        }
-        if crate::symbol_is!(head, kw::DEF)
-            && let Some(&Value::Sym(name)) = items.get(1)
-            && let Some(mname) = info.generic_of(name)
-        {
-            if let Some(tuples) = info.methods.get(mname)
-                && let Some(first) = tuples.iter().next()
-                && (first.len() == 1 || tuples.len() >= 2)
-                && tuples
-                    .iter()
-                    .all(|t| t.len() == first.len() && t[1..] == first[1..])
-            {
-                out.push(Finding::new(
-                    Lint::SingleDispatch,
-                    heap.form_pos_only(form),
-                    format!(
-                        "multimethod {mname}: every method dispatches on the first argument \
-                         alone, which is single dispatch — define an ability instead; \
-                         `defmulti` is for a choice that depends on more than the first \
-                         argument (ADR-523)"
-                    ),
-                ));
-            }
-            return;
-        }
-        for &item in &items[1..] {
-            scan_single_dispatch(heap, item, info, out);
-        }
-    })
+/// The diagnostic for a call no impl covers.
+fn joint_missing_warning(ability: &str, op: &str, key: &[String]) -> String {
+    format!(
+        "ability {ability}: no impl of `{op}` for {}",
+        spelled_key(key)
+    )
 }
 
-/// The diagnostic for a multimethod call whose identity tuple has no method.
-fn multi_missing_warning(mname: &str, tuple: &[String]) -> String {
-    let key = tuple
-        .iter()
-        .map(|s| format!(":{}", s))
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("multimethod {}: no method for [{}]", mname, key)
+/// `[:int :shop/usd]`, as an `impl`'s key is written.
+fn spelled_key(key: &[String]) -> String {
+    let ids: Vec<String> = key.iter().map(|id| format!(":{id}")).collect();
+    format!("[{}]", ids.join(" "))
 }
 
-/// Search `form` for a multimethod generic's dispatch call → the multimethod name. `defmulti`
-/// emits `(defn NAME (& args) (let (… (multi-resolve (quote NAME) key)) …))`, so the body
-/// carries a `(multi-resolve (quote NAME) …)` — the fingerprint, mirroring `find_op_key`.
-fn find_multi_name(heap: &Heap, form: Value) -> Option<String> {
+/// Search `form` for a jointly-dispatching op's lookup → `(ability, op)`: `defability` emits
+/// `(%pair-impl-for (quote [A op]) key mirror)`. The counterpart of [`find_op_key`].
+fn find_joint_op(heap: &Heap, form: Value) -> Option<(String, String)> {
     crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
         let items = list_items(heap, form)?;
-        if let Some(&Value::Sym(h)) = items.first()
-            && crate::symbol_is!(h, kw::MULTI_RESOLVE)
-            && let Some(name) = items
-                .get(1)
-                .and_then(|&v| unquote(heap, v))
-                .and_then(sym_name)
+        if let Some(&Value::Sym(head)) = items.first()
+            && crate::symbol_is!(head, kw::PAIR_IMPL_FOR)
+            && let Some([ability, op]) =
+                key_ids(heap, items.get(1).and_then(|&v| unquote(heap, v))).as_deref()
         {
-            return Some(name);
+            return Some((ability.clone(), op.clone()));
         }
-        items.iter().find_map(|&item| find_multi_name(heap, item))
+        items.iter().find_map(|&item| find_joint_op(heap, item))
     })
 }
 
-/// Collect `(register-method (quote NAME) KEY …)` forms — KEY is `(quote [id …])` for a
-/// tuple method or a bare `:default` keyword for the catch-all.
-fn collect_register_methods(
-    heap: &Heap,
-    form: Value,
-    methods: &mut HashMap<String, HashSet<Vec<String>>>,
-    defaults: &mut HashSet<String>,
-) {
+/// A vector of symbols/keywords → their names, or `None` for anything else.
+fn key_ids(heap: &Heap, key: Option<Value>) -> Option<Vec<String>> {
+    let Some(Value::Vector(vector)) = key else {
+        return None;
+    };
+    heap.vector(vector).iter().map(|&id| sym_name(id)).collect()
+}
+
+/// What this file's forms say about joint dispatch: `(%register-impl 'A 'op [id …] …)` and
+/// `(%register-ability-dispatch 'A [position …] mirror)`.
+fn collect_joint_forms(heap: &Heap, form: Value, found: &mut JointForms) {
     crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
         let Some(items) = list_items(heap, form) else {
             return;
         };
-        if let Some(&Value::Sym(h)) = items.first()
-            && crate::symbol_is!(h, kw::REGISTER_METHOD)
-            && let Some(mname) = items
-                .get(1)
+        let quoted = |index: usize| {
+            items
+                .get(index)
                 .and_then(|&v| unquote(heap, v))
                 .and_then(sym_name)
-        {
-            match items.get(2).copied() {
-                Some(Value::Keyword(k)) if crate::symbol_is!(k, "default") => {
-                    defaults.insert(mname);
-                }
-                Some(key) => {
-                    if let Some(tuple) = key_tuple(heap, unquote(heap, key)) {
-                        methods.entry(mname).or_default().insert(tuple);
-                    }
-                }
-                None => {}
+        };
+        if let Some(&Value::Sym(head)) = items.first() {
+            if crate::symbol_is!(head, kw::REGISTER_IMPL)
+                && let (Some(ability), Some(op)) = (quoted(1), quoted(2))
+            {
+                found.note_impl(heap, ability, op, items.get(3).copied());
+            }
+            if crate::symbol_is!(head, kw::REGISTER_ABILITY_DISPATCH)
+                && let Some(ability) = quoted(1)
+                && let Some(clause) =
+                    joint_clause(heap, items.get(2).copied(), items.get(3).copied())
+            {
+                found.clauses.insert(ability, clause);
             }
         }
         for &item in items.get(1..).unwrap_or(&[]) {
-            collect_register_methods(heap, item, methods, defaults);
+            collect_joint_forms(heap, item, found);
         }
     })
 }
 
-/// A dispatch key vector `[id …]` → the tuple of id-name strings, or `None` if it isn't a
-/// vector of symbols/keywords.
-fn key_tuple(heap: &Heap, key: Option<Value>) -> Option<Vec<String>> {
-    let Some(Value::Vector(vid)) = key else {
+/// A `:dispatch` clause as its registration carries it: the positions, and the mirror.
+fn joint_clause(
+    heap: &Heap,
+    positions: Option<Value>,
+    mirror: Option<Value>,
+) -> Option<JointClause> {
+    let Some(Value::Vector(vector)) = positions else {
         return None;
     };
-    heap.vector(vid).iter().map(|&e| sym_name(e)).collect()
+    let positions = heap
+        .vector(vector)
+        .iter()
+        .map(|&position| match position {
+            Value::Int(position) => usize::try_from(position).ok(),
+            _ => None,
+        })
+        .collect::<Option<Vec<usize>>>()?;
+    Some(JointClause {
+        positions,
+        mirrored: matches!(mirror, Some(Value::Keyword(_))),
+    })
 }
 
-/// Union in the runtime `*methods*` registry — `NAME → {tuple|:default → fn}` — so a method
-/// reachable through a required module (not a form in this file) counts — restricted to
-/// what the file being checked can SEE (B8). The registry is process state: a method a
-/// module registers stays after that module's load, so read whole, the domain of `<` —
-/// `number` plus every record `compare-to` has a method for — would depend on which files
-/// were checked earlier. `visible` is the file's require closure (its own namespaces,
-/// what it requires, transitively through std); a method registered by a namespace outside
-/// it is a value the file cannot construct, so it is not in the file's world. `None` reads
-/// everything (a bare fragment, the registry-only fallback).
-///
-/// Provenance is `*method-from*` (`[mname key] → registering ns`), written by
-/// `%register-method`. A derived mirror (`[B A]` for an authored `[A B]` under a
-/// `:commutative`/`:antisymmetric` algebra) has no entry and takes its authored key's; the
-/// prelude registers from the root namespace (`nil`) and is visible to everyone; a key
-/// with no provenance at all is kept — unknown is the sound direction here, since this
-/// filter can only narrow a domain.
-fn read_methods_registry(
-    heap: &Heap,
-    methods: &mut HashMap<String, HashSet<Vec<String>>>,
-    defaults: &mut HashSet<String>,
-    visible: Option<&HashSet<String>>,
-) {
-    let Some(Value::Map(mid)) = obs_registry(heap, reg::METHODS) else {
-        return;
-    };
-    // `[mname key] → Some(ns)` for a registration made inside a namespace, `None` for one
-    // made at the root (the prelude's).
-    let mut from: HashMap<(String, Vec<String>), Option<String>> = HashMap::new();
-    if visible.is_some()
-        && let Some(Value::Map(fid)) = obs_registry(heap, reg::METHOD_FROM)
-    {
-        for (prov, ns) in heap.map_entries(fid) {
-            let Value::Vector(pid) = prov else {
-                continue;
-            };
-            let parts = heap.vector(pid);
-            let (Some(&mname_v), Some(&Value::Vector(kid))) = (parts.first(), parts.get(1)) else {
-                continue;
-            };
-            let Some(mname) = sym_name(mname_v) else {
-                continue;
-            };
-            let Some(key) = heap
-                .vector(kid)
-                .iter()
-                .map(|&e| sym_name(e))
-                .collect::<Option<Vec<String>>>()
+#[derive(Default)]
+struct JointForms {
+    impls: HashMap<(String, String), HashSet<Vec<String>>>,
+    defaults: HashSet<String>,
+    clauses: HashMap<String, JointClause>,
+}
+
+impl JointForms {
+    fn note_impl(&mut self, heap: &Heap, ability: String, op: String, key: Option<Value>) {
+        match key {
+            Some(Value::Keyword(id)) if crate::symbol_is!(id, "default") => {
+                self.defaults.insert(op);
+            }
+            key => {
+                if let Some(ids) = key_ids(heap, key) {
+                    self.impls.entry((ability, op)).or_default().insert(ids);
+                }
+            }
+        }
+    }
+
+    /// Union in the runtime registries, so an impl reachable through a required module (not a
+    /// form in this file) counts — restricted to what the file being checked can SEE (B8).
+    /// They are process state: an impl a module registers stays after that module's load, so
+    /// read whole, the domain of `<` — `number` plus every record `Comparable` has an impl
+    /// for — would depend on which files were checked earlier. `visible` is the file's
+    /// require closure (its own namespaces, what it requires, transitively through std); an
+    /// impl registered by a namespace outside it is for a value the file cannot construct.
+    /// `None` reads everything (a bare fragment, the registry-only fallback).
+    ///
+    /// Provenance is `*impl-from*` (`[ability op key] → registering ns`). The prelude and a
+    /// root file register from no namespace and are visible to everyone; a key with no
+    /// provenance at all is kept — unknown is the sound direction here, since this filter can
+    /// only narrow a domain.
+    fn read_registries(&mut self, heap: &Heap, visible: Option<&HashSet<String>>) {
+        if let Some(Value::Map(declared)) = obs_registry(heap, reg::ABILITY_DISPATCH) {
+            for (ability, clause) in heap.map_entries(declared) {
+                let Value::Vector(parts) = clause else {
+                    continue;
+                };
+                let parts = heap.vector(parts);
+                if let (Some(ability), Some(clause)) = (
+                    sym_name(ability),
+                    joint_clause(heap, parts.first().copied(), parts.get(1).copied()),
+                ) {
+                    self.clauses.entry(ability).or_insert(clause);
+                }
+            }
+        }
+        let mut hidden: HashSet<(String, String, Vec<String>)> = HashSet::new();
+        if let Some(visible) = visible
+            && let Some(Value::Map(provenance)) = obs_registry(heap, reg::IMPL_FROM)
+        {
+            for (slot, namespace) in heap.map_entries(provenance) {
+                let Value::Vector(parts) = slot else { continue };
+                let parts = heap.vector(parts);
+                if let (Some(ability), Some(op), Some(ids), Some(namespace)) = (
+                    parts.first().copied().and_then(sym_name),
+                    parts.get(1).copied().and_then(sym_name),
+                    key_ids(heap, parts.get(2).copied()),
+                    sym_name(namespace),
+                ) && !visible.contains(&namespace)
+                {
+                    hidden.insert((ability, op, ids));
+                }
+            }
+        }
+        let Some(Value::Map(registry)) = obs_registry(heap, reg::IMPLS) else {
+            return;
+        };
+        for (op_key, by_id) in heap.map_entries(registry) {
+            let Some([ability, op]) =
+                key_ids(heap, Some(op_key)).and_then(|names| <[String; 2]>::try_from(names).ok())
             else {
                 continue;
             };
-            from.insert((mname, key), sym_name(ns));
-        }
-    }
-    let registered_by = |mname: &str, key: &[String]| -> Option<Option<String>> {
-        if let Some(ns) = from.get(&(mname.to_string(), key.to_vec())) {
-            return Some(ns.clone());
-        }
-        if let [a, b] = key {
-            return from
-                .get(&(mname.to_string(), vec![b.clone(), a.clone()]))
-                .cloned();
-        }
-        None
-    };
-    for (name_v, inner) in heap.map_entries(mid) {
-        let Some(mname) = sym_name(name_v) else {
-            continue;
-        };
-        let Value::Map(inner_id) = inner else {
-            continue;
-        };
-        for (key, _fn) in heap.map_entries(inner_id) {
-            match key {
-                Value::Keyword(k) if crate::symbol_is!(k, "default") => {
-                    defaults.insert(mname.clone());
+            let Value::Map(by_id) = by_id else { continue };
+            for (key, _) in heap.map_entries(by_id) {
+                let unseen = key_ids(heap, Some(key))
+                    .is_some_and(|ids| hidden.contains(&(ability.clone(), op.clone(), ids)));
+                if !unseen {
+                    self.note_impl(heap, ability.clone(), op.clone(), Some(key));
                 }
-                Value::Vector(vid) => {
-                    let tuple: Option<Vec<String>> =
-                        heap.vector(vid).iter().map(|&e| sym_name(e)).collect();
-                    if let Some(tuple) = tuple {
-                        if let (Some(visible), Some(Some(ns))) =
-                            (visible, registered_by(&mname, &tuple))
-                            && !visible.contains(&ns)
-                        {
-                            continue;
-                        }
-                        methods.entry(mname.clone()).or_default().insert(tuple);
-                    }
-                }
-                _ => {}
             }
         }
     }
 }
 
-/// Collect `(register-multi (quote NAME) ALGEBRA)` → NAME's closure-algebra name
-/// (`commutative`/`antisymmetric`); a nil algebra is skipped.
-fn collect_register_multi(
-    heap: &Heap,
-    form: Value,
-    algebras: &mut HashMap<String, String>,
-    rets: &mut HashMap<String, crate::types::Ty>,
-) {
-    crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
-        let Some(items) = list_items(heap, form) else {
-            return;
-        };
-        if let Some(&Value::Sym(h)) = items.first()
-            && crate::symbol_is!(h, kw::REGISTER_MULTI)
-            && let Some(mname) = items
-                .get(1)
-                .and_then(|&v| unquote(heap, v))
-                .and_then(sym_name)
-        {
-            if let Some(alg) = items.get(2).and_then(|&v| sym_name(v)) {
-                algebras.insert(mname.clone(), alg);
-            }
-            // arg 3 is the quoted `:-> RET` form, and it is ABSENT — not nil —
-            // when none was declared: `defmulti` emits a two-argument call in that
-            // case, so `get(3)` answers the question on its own. Treating a nil
-            // *value* as "undeclared" here would make `:-> nil` unenforceable, and
-            // `nil` is a legal return type (`parse_type` maps it to `Tag::Nil`,
-            // and both `sig` and `defability` accept it).
-            if let Some(form) = items.get(3).and_then(|&v| unquote(heap, v))
-                && let Some(ty) = super::annot::parse_type(heap, form)
-            {
-                rets.insert(mname, ty);
-            }
-        }
-        for &item in items.get(1..).unwrap_or(&[]) {
-            collect_register_multi(heap, item, algebras, rets);
-        }
-    })
-}
-
-/// Union in the runtime `*multi-algebra*` registry — NAME → algebra keyword (or nil).
-fn read_multi_algebra_registry(heap: &Heap, algebras: &mut HashMap<String, String>) {
-    let Some(Value::Map(mid)) = obs_registry(heap, reg::MULTI_ALGEBRA) else {
-        return;
-    };
-    for (name_v, alg_v) in heap.map_entries(mid) {
-        if let (Some(mname), Some(alg)) = (sym_name(name_v), sym_name(alg_v)) {
-            algebras.entry(mname).or_insert(alg);
-        }
-    }
-}
-
-/// Union in the runtime `*multi-ret*` registry — multimethod name → its declared `:-> RET`
-/// form — so a multimethod declared in another module is typed here too. The file's own
-/// `%register-multi` forms win, matching how the algebra registry is merged.
-fn read_multi_ret_registry(heap: &Heap, rets: &mut HashMap<String, crate::types::Ty>) {
-    let Some(Value::Map(mid)) = obs_registry(heap, reg::MULTI_RET) else {
-        return;
-    };
-    for (name_v, form) in heap.map_entries(mid) {
-        let Some(mname) = sym_name(name_v) else {
-            continue;
-        };
-        // A nil VALUE here is a declared `:-> nil`, not an absent declaration — `defmulti`
-        // only registers the key when a return type was actually given (`%register-multi`
-        // takes it as a variadic tail for exactly this reason), so absence is the key
-        // missing, never a nil under it.
-        if rets.contains_key(&mname) {
-            continue;
-        }
-        if let Some(ty) = super::annot::parse_type(heap, form) {
-            rets.insert(mname, ty);
-        }
-    }
-}
-
-/// Gather the multimethod facts for a file from its expanded tree + the runtime registry.
+/// Gather the joint-dispatch facts for a file from its expanded tree + the runtime registry.
 /// `visible`: the namespaces whose registry entries the file can see (its require
-/// closure) — see [`read_methods_registry`]; `None` reads the whole registry.
-pub(super) fn build_multi_info(
+/// closure) — see [`JointForms::read_registries`]; `None` reads the whole registry.
+pub(super) fn build_joint_dispatch(
     heap: &Heap,
     expanded: &[Value],
     visible: Option<&HashSet<String>>,
-) -> MultiInfo {
+) -> JointDispatch {
     let DispatchDefs {
-        generics, ctors, ..
+        joint_ops, ctors, ..
     } = DispatchDefs::collect(heap, expanded);
-    let mut methods = HashMap::new();
-    let mut defaults = HashSet::new();
+    let mut found = JointForms::default();
     for &form in expanded {
-        collect_register_methods(heap, form, &mut methods, &mut defaults);
+        collect_joint_forms(heap, form, &mut found);
     }
-    read_methods_registry(heap, &mut methods, &mut defaults, visible);
-    // Account for the closure mirror the runtime derives: a `:commutative`/`:antisymmetric`
-    // multimethod's authored `[A B]` (A ≠ B) also covers `[B A]`. Without this, a call in the
-    // mirror order (`(scale 3 money)` for a `[money :int]` method) would false-warn when the
-    // file's own methods are read from forms (not yet in the runtime registry).
-    let mut algebras = HashMap::new();
-    let mut rets = HashMap::new();
-    for &form in expanded {
-        collect_register_multi(heap, form, &mut algebras, &mut rets);
-    }
-    read_multi_algebra_registry(heap, &mut algebras);
-    read_multi_ret_registry(heap, &mut rets);
-    for (mname, set) in methods.iter_mut() {
-        if algebras.contains_key(mname) {
-            let mirrors: Vec<Vec<String>> = set
-                .iter()
-                .filter(|t| t.len() == 2 && t[0] != t[1])
-                .map(|t| vec![t[1].clone(), t[0].clone()])
-                .collect();
-            set.extend(mirrors);
+    found.read_registries(heap, visible);
+    let JointForms {
+        impls: by_ability,
+        defaults,
+        clauses,
+    } = found;
+    let mut impls: HashMap<String, HashSet<Vec<String>>> = HashMap::new();
+    for ((ability, op), keys) in by_ability {
+        let mirrored = clauses.get(&ability).is_some_and(|clause| clause.mirrored);
+        let covered = impls.entry(op).or_default();
+        for key in keys {
+            if mirrored && let [first, second] = key.as_slice() {
+                covered.insert(vec![second.clone(), first.clone()]);
+            }
+            covered.insert(key);
         }
     }
+    let mut specs = HashMap::new();
+    let mut ret_forms = HashMap::new();
+    let (mut params, mut provided) = (HashMap::new(), HashSet::new());
+    for &form in expanded {
+        collect_register_ability(
+            heap,
+            form,
+            &mut specs,
+            &mut ret_forms,
+            &mut params,
+            &mut provided,
+        );
+    }
+    read_abilities_registry(heap, &mut specs, &mut ret_forms, &mut params, &mut provided);
+    let rets = ret_forms
+        .into_iter()
+        .filter(|((ability, _), _)| clauses.contains_key(ability))
+        .filter_map(|((_, op), form)| super::annot::parse_type(heap, form).map(|ty| (op, ty)))
+        .collect();
     // Record ids: this file's own ctors' ids, plus the runtime `*record-ids*` registry.
     let mut record_ids: HashSet<String> = ctors.values().cloned().collect();
     read_record_ids_registry(heap, &mut record_ids);
-    MultiInfo {
-        generics,
+    JointDispatch {
+        ops: joint_ops,
         ctors,
-        methods,
+        impls,
         defaults,
+        clauses,
         record_ids,
         rets,
     }
@@ -1987,10 +1874,10 @@ fn read_record_ids_registry(heap: &Heap, out: &mut HashSet<String>) {
     }
 }
 
-/// The multimethod an arithmetic/comparison operator routes to on a record operand (ADR-179):
+/// The op an arithmetic/comparison operator routes to on a record operand (ADR-179):
 /// `+`/`-`/`*`/`/` → `num-*`, and `<`/`<=`/`>`/`>=` → `compare-to` (the antisymmetric mirror
 /// makes the direction irrelevant). `None` for a non-operator head.
-fn operator_multimethod(head: value::Symbol) -> Option<&'static str> {
+fn operator_op(head: value::Symbol) -> Option<&'static str> {
     Some(if crate::symbol_is!(head, "+") {
         "num/add"
     } else if crate::symbol_is!(head, "-") {
@@ -2010,15 +1897,15 @@ fn operator_multimethod(head: value::Symbol) -> Option<&'static str> {
     })
 }
 
-/// Operator-sugar coverage (ADR-179): a 2-arg `(+ a b)` / `(< a b)` etc. routes to a `Num`/`Ord`
-/// multimethod when a record is an operand. Warn when both operand identities are known, at
-/// least one is a record (so pure `(+ 1 2)` is never touched), and the routed multimethod has
-/// no method for the pair. Only the 2-arg form — a variadic fold's intermediate type is unknown.
+/// Operator-sugar coverage (ADR-179): a 2-arg `(+ a b)` / `(< a b)` etc. routes to an ability's op
+/// when a record is an operand. Warn when both operand identities are known, at
+/// least one is a record (so pure `(+ 1 2)` is never touched), and the routed op has
+/// no impl for the pair. Only the 2-arg form — a variadic fold's intermediate type is unknown.
 pub(super) fn check_operator_sugar(
     heap: &Heap,
     head: value::Symbol,
     items: &[Value],
-    info: &MultiInfo,
+    info: &JointDispatch,
     ctx: &super::ctx::Ctx,
     pos: Option<Pos>,
     out: &mut Vec<Finding>,
@@ -2026,7 +1913,7 @@ pub(super) fn check_operator_sugar(
     if info.record_ids.is_empty() {
         return;
     }
-    let Some(mname) = operator_multimethod(head) else {
+    let Some(op) = operator_op(head) else {
         return;
     };
     let args = items.get(1..).unwrap_or(&[]);
@@ -2034,8 +1921,8 @@ pub(super) fn check_operator_sugar(
         return;
     }
     let (Some(a), Some(b)) = (
-        multi_arg_identity(heap, args[0], info, ctx),
-        multi_arg_identity(heap, args[1], info, ctx),
+        joint_arg_identity(heap, args[0], info, ctx),
+        joint_arg_identity(heap, args[1], info, ctx),
     ) else {
         return;
     };
@@ -2045,33 +1932,28 @@ pub(super) fn check_operator_sugar(
         return;
     }
     let tuple = vec![a, b];
-    if info.missing(mname, &tuple) {
-        let key = tuple
-            .iter()
-            .map(|s| format!(":{}", s))
-            .collect::<Vec<_>>()
-            .join(" ");
+    if info.missing(op, &tuple) {
         out.push(Finding::new(
             Lint::TypeMismatch,
             pos,
             format!(
-                "{}: no `{}` method for [{}]",
+                "{}: no impl of `{}` for {}",
                 value::symbol_name(head),
-                mname,
-                key
+                op,
+                spelled_key(&tuple)
             ),
         ));
     }
 }
 
-/// An argument's dispatch identity for a multimethod call: syntactic (a literal or a direct
+/// An argument's dispatch identity for a call to a jointly-dispatching op: syntactic (a literal or a direct
 /// `defrecord` ctor call) first, else the record id of its *inferred* type (a record-typed
 /// variable). `None` when neither is certain — the tuple then stays unknown and the call is
 /// not judged (sound: no false positive on an unknown operand).
-pub(super) fn multi_arg_identity(
+pub(super) fn joint_arg_identity(
     heap: &Heap,
     arg: Value,
-    info: &MultiInfo,
+    info: &JointDispatch,
     ctx: &super::ctx::Ctx,
 ) -> Option<String> {
     if let Some(id) = arg_identity(heap, arg, &info.ctors) {
@@ -2081,49 +1963,51 @@ pub(super) fn multi_arg_identity(
     ty_record_id(&ty)
 }
 
-/// The inference hook: at a `defmulti` generic call at least one of whose args is a *symbol*
+/// The inference hook: at a call to such an op at least one of whose dispatched args is a *symbol*
 /// (so the syntactic pass deferred — a symbol never resolves syntactically), resolve every
 /// arg's identity syntactically-or-by-inferred-record-type and warn when the full tuple has no
-/// method and no `:default`. Complements `check_dispatch_calls`; the symbol gate prevents a
+/// impl and no `:default`. Complements `check_dispatch_calls`; the symbol gate prevents a
 /// double warning (a call the syntactic pass could fully resolve has no symbol arg).
-pub(super) fn check_multi_call_inferred(
+pub(super) fn check_joint_call_inferred(
     heap: &Heap,
     head: value::Symbol,
     items: &[Value],
-    info: &MultiInfo,
+    info: &JointDispatch,
     ctx: &super::ctx::Ctx,
     pos: Option<Pos>,
     out: &mut Vec<Finding>,
 ) {
-    let Some(mname) = info.generics.get(&head) else {
+    let Some((ability, op)) = info.ops.get(&head) else {
         return;
     };
-    let args = items.get(1..).unwrap_or(&[]);
-    if args.is_empty() || !args.iter().any(|a| matches!(a, Value::Sym(_))) {
+    let Some(args) = info.dispatched_args(ability, items) else {
+        return;
+    };
+    if !args.iter().any(|a| matches!(a, Value::Sym(_))) {
         return;
     }
     let tuple: Option<Vec<String>> = args
         .iter()
-        .map(|&a| multi_arg_identity(heap, a, info, ctx))
+        .map(|&a| joint_arg_identity(heap, a, info, ctx))
         .collect();
     if let Some(tuple) = tuple
-        && info.missing(mname, &tuple)
+        && info.missing(op, &tuple)
     {
         out.push(Finding::new(
             Lint::TypeMismatch,
             pos,
-            multi_missing_warning(mname, &tuple),
+            joint_missing_warning(ability, op, &tuple),
         ));
     }
 }
 
-/// The domains of the **operator sugar** over the numeric multimethods, derived from what
-/// the registry covers (ADR-299): `+ - * /` accept a number or any record with a method on
+/// The domains of the **operator sugar** over the arithmetic abilities, derived from what
+/// the registry covers (ADR-299): `+ - * /` accept a number or any record with an impl of
 /// `num/add`/`num/sub`/`num/mul`/`num/div` (either position); `< <= > >=` a number or any
-/// record `compare-to` has a method for. With no such record loaded, an operator's domain is
+/// record `compare-to` has an impl for. With no such record loaded, an operator's domain is
 /// exactly `number` — the `number | map` the natives declare was the widest reading of the
 /// same fact, and it read as noise (`(or map number)`) in every inferred signature.
-pub(super) fn operator_domains(info: &MultiInfo) -> HashMap<value::Symbol, crate::types::Ty> {
+pub(super) fn operator_domains(info: &JointDispatch) -> HashMap<value::Symbol, crate::types::Ty> {
     let mut out = HashMap::new();
     let mut arithmetic = crate::types::Ty::NUMBER;
     for op in ["num/add", "num/sub", "num/mul", "num/div"] {

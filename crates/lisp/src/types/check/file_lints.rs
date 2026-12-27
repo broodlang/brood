@@ -113,20 +113,20 @@ fn lint_duplicate_defs_in_inner(
 }
 
 /// The declaration and definition conformance passes: protocol and behaviour impls,
-/// ability call sites and their `:requires` and op collisions, multimethod calls with no
+/// ability call sites and their `:requires` and op collisions, calls dispatched on several arguments with no
 /// method (ADR-179), and each ability impl's return against the op's declared `:-> RET`.
 pub(super) fn check_conformance(
     heap: &Heap,
     forms: &[Value],
     expanded: &[Value],
     ability_info: &protocol::AbilityInfo,
-    multi_info: &protocol::MultiInfo,
+    joint_info: &protocol::JointDispatch,
     ctx: &Ctx,
     out: &mut Vec<Finding>,
 ) {
     let protocols = protocol::collect(heap, forms);
     protocol::check_impls(heap, forms, expanded, &protocols, ability_info, out);
-    protocol::check_dispatch_calls(heap, expanded, ability_info, multi_info, out);
+    protocol::check_dispatch_calls(heap, expanded, ability_info, joint_info, out);
     protocol::check_sealed(ability_info, out);
     protocol::check_requires(ability_info, out);
     // Two abilities declaring the same op name would clobber each other's generic

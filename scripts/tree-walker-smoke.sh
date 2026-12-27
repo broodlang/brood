@@ -28,7 +28,7 @@ files=(
   tests/dynamic_test.blsp
   tests/fn_heads_test.blsp
   tests/let_capture_shadow_test.blsp
-  tests/multimethod_test.blsp
+  tests/joint_dispatch_test.blsp
   tests/prelude_capture_test.blsp
   tests/quasiquote_dotted_tail_test.blsp
   tests/try_catch_test.blsp

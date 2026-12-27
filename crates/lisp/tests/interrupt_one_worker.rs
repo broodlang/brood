@@ -167,17 +167,17 @@ fn a_window_under_a_kernel_dispatch_parks() {
     for open in [
         // a record's `num/add` under `+`, the case ADR-502 pinned as blocking
         "(do (defrecord knock (ceiling thunk))
-             (defmethod num/add [knock knock] (a b) (proc/interruptible (get a :ceiling) (get a :thunk)))
+             (impl Add [knock knock] (num/add (a b) (proc/interruptible (get a :ceiling) (get a :thunk))))
              (fn (ceiling thunk) (+ (knock ceiling thunk) (knock ceiling thunk))))",
         // through a function of two arguments: the operator's operands are its locals
         "(do (defrecord knock (ceiling thunk))
-             (defmethod num/sub [knock knock] (a b) (proc/interruptible (get a :ceiling) (get a :thunk)))
+             (impl Sub [knock knock] (num/sub (a b) (proc/interruptible (get a :ceiling) (get a :thunk))))
              (defn minus (a b) (- a b))
              (fn (ceiling thunk) (minus (knock ceiling thunk) (knock ceiling thunk))))",
         // `compare-to` under `<`
         "(do (defrecord knock (ceiling thunk))
-             (defmethod compare-to [knock knock] (a b)
-               (do (send (self) [:window (proc/interruptible (get a :ceiling) (get a :thunk))]) 0))
+             (impl Comparable [knock knock] (compare-to (a b)
+               (do (send (self) [:window (proc/interruptible (get a :ceiling) (get a :thunk))]) 0)))
              (fn (ceiling thunk)
                (do (< (knock ceiling thunk) (knock ceiling thunk)) (receive ([:window r] r)))))",
         // a record's `->seq` under `first`

@@ -210,10 +210,8 @@ fn is_registry(sym: Symbol) -> bool {
         reg::IMPLS,
         reg::OP_ABILITY,
         reg::SEALED,
-        reg::METHODS,
-        reg::METHOD_FROM,
-        reg::MULTI_ALGEBRA,
-        reg::MULTI_RET,
+        reg::IMPL_FROM,
+        reg::ABILITY_DISPATCH,
     ]
     .contains(&value::symbol_name_ref(sym))
 }

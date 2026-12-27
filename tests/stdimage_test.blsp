@@ -210,7 +210,7 @@
   (test "the image carries the registration tables, not just bindings"
     ;; `%std-impls` holds ability impls (an `impl` form is a top-level CALL, so
     ;; materialising skips it); `%std-regs` holds the rest — ability declarations,
-    ;; record ids, multimethods, module docs. Without them a restored `datetime` is
+    ;; record ids, impls, module docs. Without them a restored `datetime` is
     ;; bound and dispatches nothing.
     (let (p (image-path))
       (when (and p (file/exists? p))

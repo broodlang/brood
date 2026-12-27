@@ -527,9 +527,6 @@ never a false positive.
   `cond` clause whose guard narrows that binding to the empty type (`NEVER`) is provably
   unreachable and flagged. Sound because it only fires on a declared or precise type
   intersected to `⊥` — never on an unknown one.
-- ✅ **`defmulti` that is single dispatch** (ADR-523). A `defmulti` this file declares
-  whose methods all agree past the first position is single dispatch without an ability's
-  provided ops, so it is reported. `(check-allow :single-dispatch …)` opts out.
 - ✅ **Narrowing read off function types** (ADR-725). A predicate's guard is INFERRED from
   its body's tail — what a truthy and a falsy result prove of the first argument
   (`Sig.guard` / `Sig.guard_else`), so `(defn str-ish? (x) (string? x))` narrows like
@@ -861,7 +858,7 @@ marked **(enforced)** are compile errors if violated; the rest are review rules.
   - `check/ctx.rs` — the `Ctx` threaded through the walk (narrowings, aliases,
     file-globals, `SigWithVars` type-variable unification).
   - `check/annot.rs` — `(sig …)` declaration parsing (un-expanded tree).
-  - `check/protocol.rs` — ability / multimethod / behaviour conformance.
+  - `check/protocol.rs` — ability / behaviour conformance.
   - `check/exhaustive.rs` — record-pattern exhaustiveness.
   - `check/properties.rs` — `:pure` and `:total` (ADR-351).
   - `check/recursion.rs` — the non-tail self-recursion lint.

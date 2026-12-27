@@ -5612,3 +5612,11 @@ typed `fn` in one failed at the call.
 
 **2026-12-27 — `:enforced` replaces `sig!`, and properties follow a function's parameters (ADR-1021). BREAKING.**
 `(defn port (text:string -> int) :enforced …)`; `:pure` and `:total` go there too. A misspelled property is an error.
+
+### 2026-12-27 — One way to dispatch (ADR-1022)
+
+`defmulti`/`defmethod` are gone. An ability with `:dispatch [0 1]` chooses its impl by several arguments together, and
+`:mirror :same`/`:negated` lets one impl answer for the swapped pair. `+ - * /` on a record go to `Add`, `Sub`, `Mul`, `Div`;
+`<` and `sort` to `Comparable`. **Breaking:** `(defmethod num/add [usd usd] (a b) …)` is
+`(impl Add [usd usd] (num/add (a b) …))`, `(defmethod compare-to [ver ver] (a b) …)` is
+`(impl Comparable [ver ver] (compare-to (a b) …))`, and a missing one raises `:%no-impl`, not `:%no-method`.

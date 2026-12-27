@@ -13,7 +13,7 @@ when a zone shifts, from the system's zoneinfo. Here, `parse-iso8601` reads a nu
 (`+02:00`, `-05:30`, `+0200`, `+02`) and applies it, so a timestamp from an API becomes the
 UTC instant it denotes, and rendering is UTC.
 
-**Ordering** is the `compare-to` multimethod, so `<`, `<=`, `>`, `>=`, `sort` and `compare`
+**Ordering** is the `Comparable` ability, so `<`, `<=`, `>`, `>=`, `sort` and `compare`
 work on these values directly — same type only, since a date and a datetime are not two
 spellings of one instant.")
 
@@ -446,17 +446,17 @@ produces is UTC.
 
 ;; ---- comparison -------------------------------------------------------------
 ;;
-;; Ordering is the `compare-to` multimethod, not a private family of predicates. Registering
+;; Ordering is the `Comparable` ability, not a private family of predicates. Registering
 ;; it is what makes `<`, `<=`, `>`, `>=`, `sort`, `compare` and `math/min`/`math/max` work on
 ;; a temporal value — record ordering is STRICT (see `std/prelude/seq.blsp`: no structural
-;; default), so until this existed `(sort dates)` raised `compare-to: no method for
+;; default), so until this existed `(sort dates)` raised `compare-to: no impl for
 ;; [:datetime/date :datetime/date]` while the module carried five hand-written comparisons
 ;; that none of those operators could see. `before?`/`after?`/`not-before?`/`not-after?`/
 ;; `same?` are gone with it: they were `<`/`>`/`>=`/`<=`/`=` spelled a second way.
 ;;
 ;; **Same-type only, deliberately.** A `date` and a `datetime` are not two spellings of one
 ;; instant — ordering them would have to invent a time of day — so a mixed pair raises the
-;; loud `%no-method` rather than silently assuming midnight. That is the same rule the
+;; loud `%no-impl` rather than silently assuming midnight. That is the same rule the
 ;; cross-type arithmetic review settled on: a coercion the user did not ask for is a wrong
 ;; answer that looks like a right one.
 
@@ -468,9 +468,9 @@ produces is UTC.
     (* (get t :second 0) 1000)
     (get t :ms 0)))
 
-(defmethod compare-to [datetime datetime] (a b) (compare (->epoch-ms a) (->epoch-ms b)))
-(defmethod compare-to [date date] (a b) (compare (->epoch-ms a) (->epoch-ms b)))
-(defmethod compare-to [time-of-day time-of-day] (a b) (compare (dt-tod-ms a) (dt-tod-ms b)))
+(impl Comparable [datetime datetime] (compare-to (a b) (compare (->epoch-ms a) (->epoch-ms b))))
+(impl Comparable [date date] (compare-to (a b) (compare (->epoch-ms a) (->epoch-ms b))))
+(impl Comparable [time-of-day time-of-day] (compare-to (a b) (compare (dt-tod-ms a) (dt-tod-ms b))))
 
 ;; ---- calendar ---------------------------------------------------------------
 

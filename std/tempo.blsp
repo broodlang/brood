@@ -552,20 +552,20 @@ Either argument may be anything implementing `Spanning`.
 ;; mixed-resolution list sorts into timeline order, and where two values begin together the
 ;; **shorter** one sorts first (`2026-01` before `2026`).
 ;;
-;; A `defmethod` on the prelude's `compare-to` multimethod, not a plain `tempo/compare-to`
-;; function: `sort`, `<`, `<=`, `>`, `>=` and `compare` all route a RECORD through the
-;; multimethod (`%ord-compare`), so only a method makes tempo values orderable by them.
-(defmethod compare-to
+;; An `impl` of the prelude's `Comparable`, not a plain `tempo/compare-to`
+;; function: `sort`, `<`, `<=`, `>`, `>=` and `compare` all route a RECORD through its
+;; `compare-to` (`%ord-compare`), so only an impl makes tempo values orderable by them.
+(impl Comparable
   [tempo tempo]
-  (a b)
-  (let (sa (->span a)
-        sb (->span b))
-    (cond
-      (< (span-from sa) (span-from sb)) -1
-      (> (span-from sa) (span-from sb)) 1
-      (< (span-to sa) (span-to sb)) -1
-      (> (span-to sa) (span-to sb)) 1
-      else 0)))
+  (compare-to (a b)
+    (let (sa (->span a)
+          sb (->span b))
+      (cond
+        (< (span-from sa) (span-from sb)) -1
+        (> (span-from sa) (span-from sb)) 1
+        (< (span-to sa) (span-to sb)) -1
+        (> (span-to sa) (span-to sb)) 1
+        else 0))))
 
 ;; ---- interval sets ----------------------------------------------------------
 ;;

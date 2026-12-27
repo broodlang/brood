@@ -255,7 +255,7 @@ fn operator_domain_unlogged(heap: Option<&Heap>, op: &str) -> Option<Ty> {
         let mut slot = d.borrow_mut();
         if slot.is_none() {
             let heap = heap?;
-            let info = super::protocol::build_multi_info(heap, &[], None);
+            let info = super::protocol::build_joint_dispatch(heap, &[], None);
             *slot = Some(super::protocol::operator_domains(&info));
         }
         slot.as_ref()
@@ -295,7 +295,7 @@ pub(crate) fn cover_name_of(ty: &Ty) -> Option<(&'static str, usize)> {
     None
 }
 
-/// The signature of an arithmetic/comparison operator, its domain read off the multimethod
+/// The signature of an arithmetic/comparison operator, its domain read off the ability
 /// registry (ADR-299) — `number` plus exactly the records `num/*` / `compare-to` have
 /// methods for — rather than the `number | map` the native declares. `None` for any
 /// other symbol.
@@ -1601,7 +1601,7 @@ pub(super) fn declared_heap_value_ty(heap: &Heap, sym: Symbol) -> Option<Ty> {
 /// the precedence is stated:
 ///
 /// 1. **operator** ([`operator_sig`]) — `+ - * / < <= > >=` and the extrema, their domain
-///    read off the multimethod registry (ADR-299) rather than the native's widest reading;
+///    read off the ability registry (ADR-299) rather than the native's widest reading;
 /// 2. **declared** ([`declared_heap_sig`]) — a loaded module's `(sig …)`, authoritative
 ///    over everything below (a body inferring `number` the author declared `int`);
 /// 3. **primitive** ([`primitive_sig`]) — a native's own `Sig`;

@@ -226,9 +226,7 @@ const NO_PRECISION_CASE: &[(&str, &str)] = &[
     ),
     ("defdelegate", "a definer that forwards a call"),
     ("defdyn", "a definer of a dynamic name"),
-    ("defmethod", "a definer of a multimethod arm"),
     ("defmodule", "a module header"),
-    ("defmulti", "a definer of dispatch"),
     (
         "defonce",
         "a definer: the value it binds is checked as a def's",

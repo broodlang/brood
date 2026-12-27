@@ -271,7 +271,7 @@
 ;;
 ;; The module used to carry `before?`/`after?`/`not-before?`/`not-after?`/`same?` — five
 ;; functions that were `<`/`>`/`>=`/`<=`/`=` over `->epoch-ms`, and that none of the real
-;; operators could see: record ordering routes through the `compare-to` multimethod, so with
+;; operators could see: record ordering routes through the `Comparable` ability, so with
 ;; no method registered `(sort dates)` raised while `datetime/before?` worked. Registering
 ;; `compare-to` replaced all five and made the operators, `sort` and `compare` work.
 
@@ -290,7 +290,7 @@
       (assert= -1 (compare-to a b))
       (assert= 1 (compare-to b a))
       (assert= 0 (compare-to a a)))
-    (test "sort orders datetimes — it raised %no-method before"
+    (test "sort orders datetimes — it raised an error before"
       (assert= (list a b) (sort (list b a))))
     (test "dates sort too"
       (let (d1 (datetime/date 2026 6 7) d2 (datetime/date 2026 6 8))

@@ -510,8 +510,8 @@ fn check_into_inner(heap: &Heap, form: Value, ctx: &Ctx, out: &mut Vec<Finding>)
 ///   (size c))` when `Size` has none for circle), and each argument against the op's
 ///   declared `(name T)` parameter type (ADR-180) — the gradual relation the sig-param
 ///   check uses, so a precise arg is checked `⊆`, a dynamic one `∩ ≠ ⊥`;
-/// - a **multimethod generic** applied with at least one symbol argument, each argument's
-///   identity resolved syntactically or from its inferred record type (ADR-179);
+/// - an **op that dispatches on several arguments** with at least one of them a symbol, each
+///   one's identity resolved syntactically or from its inferred record type (ADR-1022);
 /// - the **operator sugar** on a record operand — `(+ (usd 1) 2.5)` routes to `num/add`.
 ///
 /// A lexical local named like an op or a generic shadows it.
@@ -525,21 +525,27 @@ fn check_dispatch_hooks(
 ) {
     let shadowed = ctx.is_lexical_local(head);
     if let (Some(info), false) = (ctx.ability(), shadowed)
-        && let Some((ability, op)) = info.op_of(head)
+        && info.op_of(head).is_some()
+        && let Some(&Value::Sym(_)) = items.get(1)
+        && let Some(ty) = super::infer::expr_ty(heap, items[1], ctx)
     {
-        if let Some(&Value::Sym(_)) = items.get(1)
-            && let Some(ty) = super::infer::expr_ty(heap, items[1], ctx)
-        {
-            super::protocol::check_ability_call_inferred(
-                info,
-                head,
-                &ty,
-                heap.form_pos_only(form),
-                out,
-            );
-        }
+        super::protocol::check_ability_call_inferred(
+            info,
+            head,
+            &ty,
+            heap.form_pos_only(form),
+            out,
+        );
+    }
+    // Each argument against the op's declared `(name T)`, however the op dispatches.
+    if let (Some(info), false) = (ctx.ability(), shadowed)
+        && let Some((ability, op)) = info
+            .op_of(head)
+            .or_else(|| ctx.joint().and_then(|joint| joint.op_of(head)))
+    {
+        let param_tys = info.op_params_by_name(ability, op);
         // Param `i` corresponds to argument `items[i + 1]` (`self` is param 0).
-        for (i, param_ty) in info.op_params_of(head).into_iter().flatten().enumerate() {
+        for (i, param_ty) in param_tys.into_iter().flatten().enumerate() {
             let Some(param_ty) = param_ty else { continue };
             let Some(&arg) = items.get(i + 1) else { break };
             let gradual = gradual_of(heap, arg, ctx);
@@ -567,11 +573,11 @@ fn check_dispatch_hooks(
     }
     // An argument tuple no method accepts is a type finding: `:type-mismatch` silences it.
     if let (Some(info), false) = (
-        ctx.multi(),
+        ctx.joint(),
         ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH),
     ) {
-        if info.generic_of(head).is_some() && !shadowed {
-            super::protocol::check_multi_call_inferred(
+        if !shadowed {
+            super::protocol::check_joint_call_inferred(
                 heap,
                 head,
                 items,

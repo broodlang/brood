@@ -111,7 +111,7 @@ pub(super) fn obs_known_ns(heap: &Heap, prefix: &str) {
 }
 
 /// Record + read one of the dispatch registries the protocol passes consult (`*impls*`,
-/// `*abilities*`, `*sealed*`, `*methods*`, …). Recorded as a dependency on the registry's
+/// `*abilities*`, `*sealed*`, `*impls*`, …). Recorded as a dependency on the registry's
 /// global, whose fact (see [`registry_fact`]) is the registry's PROJECT content: an
 /// `impl` added in another file changes the verdict of a file that never mentions it,
 /// and no def site or mtime of the checked file can see that.
@@ -1039,10 +1039,8 @@ const OBSERVED_REGISTRIES: &[&str] = &[
     reg::ABILITIES,
     reg::SEALED,
     reg::ABILITY_REQUIRES,
-    reg::METHODS,
-    reg::METHOD_FROM,
-    reg::MULTI_ALGEBRA,
-    reg::MULTI_RET,
+    reg::IMPL_FROM,
+    reg::ABILITY_DISPATCH,
     reg::RECORD_IDS,
     "*ability-owner*",
 ];
@@ -1077,7 +1075,6 @@ fn registry_fact(heap: &Heap, sym: Symbol) -> Option<String> {
         };
     let owners = provenance("*ability-owner*");
     let impl_from = provenance("*impl-from*");
-    let method_from = provenance("*method-from*");
     let owner_of = |ability: Value| -> Option<String> {
         owners
             .and_then(|id| heap.map_get(id, ability))
@@ -1088,28 +1085,24 @@ fn registry_fact(heap: &Heap, sym: Symbol) -> Option<String> {
     for (key, entry) in heap.map_entries(registry) {
         match name.as_str() {
             // `[ability op] → {id → fn}`: each id's impl carries its own provenance.
-            n if n == reg::IMPLS || n == reg::METHODS => {
+            n if n == reg::IMPLS => {
                 let Value::Map(inner) = entry else { continue };
-                let from = if n == reg::IMPLS {
-                    impl_from
-                } else {
-                    method_from
-                };
                 let index = provenance_index.get_or_insert_with(|| {
-                    from.map(|from| {
-                        heap.map_entries(from)
-                            .into_iter()
-                            .map(|(provenance, namespace)| {
-                                (canonical(heap, provenance), namespace_name(namespace))
-                            })
-                            .collect::<std::collections::HashMap<_, _>>()
-                    })
-                    .unwrap_or_default()
+                    impl_from
+                        .map(|from| {
+                            heap.map_entries(from)
+                                .into_iter()
+                                .map(|(provenance, namespace)| {
+                                    (canonical(heap, provenance), namespace_name(namespace))
+                                })
+                                .collect::<std::collections::HashMap<_, _>>()
+                        })
+                        .unwrap_or_default()
                 });
                 for (inner_key, _) in heap.map_entries(inner) {
-                    // `*impl-from*` keys `[ability op id]`, `*method-from*` `[mname key]`.
+                    // `*impl-from*` keys `[ability op id]`.
                     let wanted = match key {
-                        Value::Vector(outer_id) if n == reg::IMPLS => {
+                        Value::Vector(outer_id) => {
                             let mut parts: Vec<String> = heap
                                 .vector(outer_id)
                                 .iter()
@@ -1146,6 +1139,7 @@ fn registry_fact(heap: &Heap, sym: Symbol) -> Option<String> {
             n if n == reg::ABILITIES
                 || n == reg::SEALED
                 || n == reg::ABILITY_REQUIRES
+                || n == reg::ABILITY_DISPATCH
                 || n == "*ability-owner*" =>
             {
                 if !is_std_namespace(owner_of(key).as_deref()) {
@@ -1156,11 +1150,11 @@ fn registry_fact(heap: &Heap, sym: Symbol) -> Option<String> {
                     ));
                 }
             }
-            // `*method-from*`, `*multi-algebra*`, `*multi-ret*`, `*record-ids*`: keyed by a
-            // qualified name (or a `[name key]` whose name is), so the key says whose it is.
+            // `*impl-from*` says who registered each entry; `*record-ids*` is keyed by a
+            // qualified name, which says whose it is.
             _ => {
                 let namespace = match name.as_str() {
-                    n if n == reg::METHOD_FROM => namespace_name(entry),
+                    n if n == reg::IMPL_FROM => namespace_name(entry),
                     _ => qualifier_of(heap, key),
                 };
                 if !is_std_namespace(namespace.as_deref()) {

@@ -92,9 +92,9 @@ dispatch space is reserved, which keeps every future literal additive (ADR-169).
   `&key`** (ADR-163): a trailing options map plus `{:keys …}` does the same job.
 - **Abilities** dispatch on the identity of the first argument, open and replaceable live,
   which puts them in the same role as Clojure protocols or Racket generics.
-  **`defmulti`/`defmethod`** dispatch on the exact tuple of argument identities (ADR-179). That
-  is narrower than CLOS: no class precedence, no method combination, no `:around`. ADR-523
-  gives the rule for choosing between them.
+  A **`:dispatch [0 1]`** clause makes one dispatch on the exact identities of several arguments
+  (ADR-1022). That is narrower than CLOS: no class precedence, no method combination, no
+  `:around`.
 - **No nominal types.** A record identity is for dispatch. Subtyping in the checker is set
   inclusion.
 
@@ -175,7 +175,7 @@ Every row is a decision with an ADR, not a gap. ADR-713 is the ratified list, as
 | Scheme | `call/cc`, prompts | processes |
 | CL, Clojure, Racket | reader macros, metadata, `#lang` | macros over the fixed reader (ADR-150/169) |
 | CL | `&key` | a trailing options map (ADR-163) |
-| CL | CLOS method combination, class hierarchies | abilities, `defmulti`, records (ADR-168/179/542) |
+| CL | CLOS method combination, class hierarchies | abilities, records (ADR-168/542/1022) |
 | Clojure | `lazy-seq`, infinite lazy sequences | seq-views, processes |
 | Scheme, CL | a character type | one-character strings, graphemes (ADR-159) |
 | CL, Janet, Clojure | a C FFI or host interop | WASM components, subprocesses (`interop.md`) |

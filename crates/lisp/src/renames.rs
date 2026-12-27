@@ -559,7 +559,6 @@ pub const RENAMES: &[(&str, &str, &str)] = &[
         "reflect/reserved-package-name?",
         "ADR-506",
     ),
-    ("multi-return-type", "reflect/multi-return-type", "ADR-506"),
     ("gensym", "reflect/gensym", "ADR-506"),
     ("macroexpand-1", "reflect/macroexpand-1", "ADR-506"),
     ("macroexpand", "reflect/macroexpand", "ADR-506"),

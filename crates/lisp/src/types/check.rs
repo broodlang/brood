@@ -643,14 +643,17 @@ fn check_file_passes(
         collect_file_scope(heap, &forms, &expanded, extra_required, strict, file_ns);
     ctx.set_absent_ns(absent_ns);
     let file_ns_name: Option<String> = file_ns.map(value::symbol_name);
-    let multi_info =
-        std::sync::Arc::new(protocol::build_multi_info(heap, &expanded, Some(&visible)));
+    let joint_info = std::sync::Arc::new(protocol::build_joint_dispatch(
+        heap,
+        &expanded,
+        Some(&visible),
+    ));
     install_type_vocabulary(
         heap,
         &expanded,
         file_ns_name.as_deref(),
         import_scope,
-        &multi_info,
+        &joint_info,
         out,
     );
     let ability_info = register_declarations(
@@ -680,17 +683,16 @@ fn check_file_passes(
     lint_duplicate_defs(heap, &forms, out);
     // With the signatures settled, hand them to a `file_signatures` capture if armed.
     capture_file_signatures(heap, &expanded, &ctx);
-    ctx.set_multi(multi_info.clone());
+    ctx.set_joint(joint_info.clone());
     check_conformance(
         heap,
         &forms,
         &expanded,
         &ability_info,
-        &multi_info,
+        &joint_info,
         &ctx,
         out,
     );
-    protocol::lint_single_dispatch_multis(heap, &expanded, &multi_info, out);
     // The body walk, with the names each form guards with `(bound? 'name)` — a
     // deliberately conditional reference to an ambient another module defines, which
     // must not read as unbound. The exemption is per form.

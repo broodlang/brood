@@ -85,14 +85,7 @@ fn collect_defined(heap: &Heap, form: Value, out: &mut HashSet<String>) {
         if let (Some(&Value::Sym(head)), Some(&Value::Sym(name))) = (items.first(), items.get(1))
             && matches!(
                 value::symbol_name_ref(head),
-                "def"
-                    | "def-"
-                    | "defn"
-                    | "defn-"
-                    | "defmacro"
-                    | "defmacro-"
-                    | "defdyn"
-                    | "defmulti"
+                "def" | "def-" | "defn" | "defn-" | "defmacro" | "defmacro-" | "defdyn"
             )
         {
             out.insert(value::symbol_name(name));

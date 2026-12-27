@@ -777,7 +777,7 @@ ROOT global the stdlib image carries a load's non-impl REGISTRATIONS in, and ret
 
 The registries a module load writes are enumerable — every one is reached through
 `%registry-update!` — and apart from `*impls*` they hold plain data keyed by an ability
-name, a record id, a multimethod name or a module name. Each of those keys names its owner,
+name, a record id or a module name. Each of those keys names its owner,
 so a registration can be attributed to the module that made it exactly, rather than by
 watching what a probe load happened to introduce.
 
@@ -1914,6 +1914,8 @@ has finished — `%lazy-bound?`'s twin for the one-lookup read (ADR-743)."
 ; an impl's precedence tier — an impl from this ns is the ability-owner tier, and only this
 ; ns may impl the ability for a built-in id (`:int`, `:default`).
 (def- *ability-owner* {})
+;; ability name → `[positions mirror]`, for one with a `:dispatch` clause (ADR-1022)
+(def- *ability-dispatch* {})
 ; [ability op] → {id → fn} (runtime dispatch — the fn stored directly, no wrapper)
 (def- *impls* {})
 ; [ability op id] → registering ns (provenance for conflict detection; read only at
@@ -1949,6 +1951,10 @@ has finished — `%lazy-bound?`'s twin for the one-lookup read (ADR-743)."
   would otherwise be silently clobbered (only the last-defined ability's op survives)."
   (%registry-update! '*abilities* :assoc [aname] specs)
   (when owner (%registry-update! '*ability-owner* :assoc [aname] owner))
+  ;; a re-declaration without a `:dispatch` clause is an ordinary ability again; one that
+  ;; still has it registers it straight after this
+  (when (contains? *ability-dispatch* aname)
+    (%registry-update! '*ability-dispatch* :dissoc [aname] nil))
   ;; Record op-name ownership and warn on a same-ns cross-ability collision. A re-declaration
   ;; of the SAME ability (hot reload) re-registers its own ops — same owner → no warning.
   (for (spec specs)

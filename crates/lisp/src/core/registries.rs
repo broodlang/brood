@@ -2,8 +2,7 @@
 //! lives in exactly one place on the Rust side.
 //!
 //! Most are registries the prelude defines and Brood code writes (`provide`, `defrecord`,
-//! `impl`, `defmulti` …) and the kernel only READS: the checker resolving abilities and
-//! multimethods, the optimiser devirtualising an ability call, the load machinery asking
+//! `impl` …) and the kernel only READS: the checker resolving abilities, the optimiser devirtualising an ability call, the load machinery asking
 //! what is loaded or loading. Before this module each site re-typed `"*features*"` or
 //! `"*impls*"` as a bare string, so a rename meant a grep across the kernel and a typo was
 //! a silent miss (the lookup returns nothing, and every reader treats nothing as "empty").
@@ -30,7 +29,7 @@ pub const LOAD_PATH: &str = "*load-path*";
 /// Whether a hot reload's `def` diagnostics print (`[reload] arity changed …`).
 pub const RELOAD_DIAGNOSTICS: &str = "*reload-diagnostics*";
 
-// ---- records, abilities, multimethods --------------------------------------------------
+// ---- records, abilities --------------------------------------------------
 
 /// Record constructors' identities (`std/prelude/seq.blsp`).
 pub const RECORD_IDS: &str = "*record-ids*";
@@ -44,9 +43,7 @@ pub const IMPLS: &str = "*impls*";
 pub const OP_ABILITY: &str = "*op-ability*";
 /// Sealed abilities.
 pub const SEALED: &str = "*sealed*";
-/// Multimethod methods, and the module each was defined from.
-pub const METHODS: &str = "*methods*";
-pub const METHOD_FROM: &str = "*method-from*";
-/// Multimethod dispatch algebra and declared return types.
-pub const MULTI_ALGEBRA: &str = "*multi-algebra*";
-pub const MULTI_RET: &str = "*multi-ret*";
+/// The module each implementation was registered from.
+pub const IMPL_FROM: &str = "*impl-from*";
+/// Abilities that dispatch on several arguments: ability → `[positions mirror]` (ADR-1022).
+pub const ABILITY_DISPATCH: &str = "*ability-dispatch*";

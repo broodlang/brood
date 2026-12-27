@@ -1,4 +1,4 @@
-;; std/num.blsp — arithmetic for a RECORD, as multimethods (ADR-179).
+;; std/num.blsp — arithmetic for a RECORD, as abilities (ADR-1022).
 ;;
 ;; A namespace in the ADR-251 shape: the module declares and documents the surface, while
 ;; the ops themselves are defined in the PRELUDE (`std/prelude/abilities.blsp`) — the same
@@ -9,19 +9,19 @@
 ;; A real namespace rather than a `num-` hyphen prefix, which (ADR-251) groups the names for
 ;; a reader but not for the language while still spending bare vocabulary.
 (defmodule num
-  "Arithmetic for record types — the `+`/`-`/`*`/`/` extension point (ADR-179).
+  "Arithmetic for record types — the `+`/`-`/`*`/`/` extension point (ADR-1022).
 
-A record operand to an arithmetic operator dispatches to one of these multimethods on
-**both** operand identities, so a money type, a complex number, a 2-D vector or a bignum
+A record operand to an arithmetic operator dispatches to one of these ops on **both** operand
+identities, so a money type, a complex number, a 2-D vector or a bignum
 can answer arithmetic without the kernel knowing about it:
 
     (defrecord usd (cents))
-    (defmethod num/add [usd usd] (a b) (usd (+ (get a :cents) (get b :cents))))
+    (impl Add [usd usd] (num/add (a b) (usd (+ (get a :cents) (get b :cents)))))
     (+ (usd 300) (usd 400))          ; => a usd of 700
 
-`num/add` and `num/mul` are `:commutative`, so authoring `[usd :int]` derives `[:int usd]`;
-`num/sub` and `num/div` are not. There is deliberately **no** `:default` — an operand pair
-with no method raises the loud `%no-method` error rather than being silently coerced.
+Each operator is an ability of its own: `Add` (`num/add`), `Sub`, `Mul` and `Div`. `Add` and
+`Mul` mirror, so an impl for `[usd :int]` answers for `[:int usd]`; `Sub` and `Div` do not. There is deliberately **no** `:default` — an operand pair
+with no impl raises the loud `%no-impl` error rather than being silently coerced.
 
 The operators do NOT branch on record-ness themselves: a Brood `(record? a)` test inside
 `+` defeated the JIT's arithmetic specialization by ~195x. The kernel builtins call these

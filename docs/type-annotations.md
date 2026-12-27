@@ -162,8 +162,8 @@ the test named> is T, which can never be U`, and only `:unreachable-clause` sile
 it — including when the dead test is a type predicate (`(cond (string? port) …)`).
 A never-true type predicate *outside* a dead clause (`(refute (keyword? 'k))`) is a
 `:type-mismatch` finding. `:type-mismatch` also covers a `=` that can never be true (`(= n "1")` on an int), and a non-exhaustive literal
-`match`, a multimethod or operator-sugar call with no method for its argument
-tuple, and a call with the wrong number of arguments (a named callee or an
+`match`, an ability or operator call with no impl for its
+arguments, and a call with the wrong number of arguments (a named callee or an
 immediately-applied `fn`) — none of which had a category before, so none could be
 silenced. That mattered once `try` bodies were checked (KI-67): a test that provokes
 an arity error inside a `try` on purpose now says so with `check-allow`.
@@ -579,8 +579,7 @@ the return check runs at the definition, not inside the body. Narrower than
 `:type-mismatch`, which also silences a body that provably contradicts its declaration —
 prefer fixing the leaf where one exists: a record's field types, a `(map K V)` where a
 bare `map` stood, a value sig on a `defdyn`), **`:pure`** and **`:total`** (ADR-351, see
-[type-properties.md](type-properties.md)), **`:single-dispatch`** (ADR-523 — a `defmulti`
-whose methods vary only the first argument, kept on purpose), **`:list-truthiness`** (ADR-620
+[type-properties.md](type-properties.md)), **`:list-truthiness`** (ADR-620
 — a truthiness test on a value that may be an empty list or another collection, kept on
 purpose), **`:shadowed-local`** (ADR-956 — a `let` binder that rebinds an enclosing local's
 name to a value of another kind, the old value meant to be gone below it; renaming one of the

@@ -22,22 +22,22 @@
 use std::process::Command;
 
 #[test]
-fn a_directly_loaded_file_sees_its_second_defmulti_and_does_not_leak_into_the_next_file() {
+fn a_directly_loaded_file_sees_its_second_ability_and_does_not_leak_into_the_next_file() {
     let dir = std::env::temp_dir().join(format!("brood-direct-load-frame-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // File A: two multimethods, a method registered between them — the epoch shape — and
+    // File A: two abilities, an impl registered between them — the epoch shape — and
     // a top-level def that must NOT reach file B.
     std::fs::write(
         dir.join("aa_multi_test.blsp"),
         "(defmodule aa-multi-test (:use test))\n\
-         (defmulti dlf-a :commutative)\n\
-         (defmethod dlf-a [:int :string] (n s) (str n s))\n\
-         (defmulti dlf-b :antisymmetric)\n\
-         (defmethod dlf-b [:int :string] (n s) 1)\n\
+         (defability DlfA :dispatch [0 1] :mirror :same (dlf-a (left right)))\n\
+         (impl DlfA [:int :string] (dlf-a (n s) (str n s)))\n\
+         (defability DlfB :dispatch [0 1] :mirror :negated (dlf-b (left right)))\n\
+         (impl DlfB [:int :string] (dlf-b (n s) 1))\n\
          (def dlf-leak-probe 1)\n\
          (describe \"a\"\n\
-           (test \"both multimethods dispatch\"\n\
+           (test \"both abilities dispatch\"\n\
              (assert= \"1x\" (dlf-a 1 \"x\"))\n\
              (assert= -1 (dlf-b \"x\" 1))))\n",
     )

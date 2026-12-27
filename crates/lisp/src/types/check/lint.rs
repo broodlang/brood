@@ -71,8 +71,6 @@ lints! {
     DiscardedCatch => "discarded-catch",
     /// A module re-binding another module's global while it loads.
     CrossModuleDef => "cross-module-def",
-    /// A multimethod every method of which dispatches on the first argument alone.
-    SingleDispatch => "single-dispatch",
     /// A name defined twice in one file (and, from `nest check`, across a project).
     DuplicateDef => "duplicate-def",
     /// A module-private definition nothing references — the whole-project lint

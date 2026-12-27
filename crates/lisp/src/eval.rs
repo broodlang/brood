@@ -1032,15 +1032,19 @@ pub(crate) fn foreign_construct_hint(name: &str) -> Option<&'static str> {
         // Polymorphism/type constructs from other languages → point at `ability`
         // (`defprotocol`/`defimpl` were retired in its favour). `deftype` is NOT here: the
         // rename ledger points it at `type-alias`, Brood's own structural alias (ADR-327),
-        // not Clojure's nominal class. Nor are
-        // `defmulti`/`defmethod`, which are Brood's own (ADR-179), so never unbound.
+        // not Clojure's nominal class.
+        "defmulti" | "defmethod" => {
+            "An operation that chooses by several of its arguments is an ability with a \
+             `:dispatch` clause: `(defability Blend :dispatch [0 1] (blend (one other)))`, \
+             and `(impl Blend [ink water] (blend (one other) …))` for each pair (ADR-1022)."
+        }
         "definterface" | "reify" | "defprotocol" | "defimpl" => {
             "For a named data type use `defrecord`: a record is its own kind of value \
              with a nominal id (ADR-542), read with keyword accessors like a map. For \
              polymorphism, `defability`/`impl` are built in (core, no import) — open \
              generic functions dispatching on the first argument's identity (its \
              `type-of` kind, or a record's id), extensible from any module; \
-             `defmulti`/`defmethod` dispatch on any function of the arguments. Or \
+             `:dispatch [0 1]` on the ability chooses by several arguments together. Or \
              dispatch with `match`/`cond`; multi-clause `defn` dispatches on arity or \
              pattern. (`defprotocol`/`defimpl` were retired in favour of `ability`.)"
         }

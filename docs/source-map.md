@@ -244,7 +244,7 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
 - `net/tls.blsp` (`tls`) — TLS sockets over the kernel's `%tls-*` primitives.
 - `net/udp.blsp` (`udp`) — UDP sockets (ADR-449): `open` binds one, `send` sends a datagram, `recv` waits for the next, `close` closes it.
 - `node.blsp` (`node`) — Distributed nodes: start a node, connect to a peer, spawn a process on one, and monitor for `[:nodedown …]`.
-- `num.blsp` (`num`) — Arithmetic for record types — the `+`/`-`/`*`/`/` extension point (ADR-179).
+- `num.blsp` (`num`) — Arithmetic for record types — the `+`/`-`/`*`/`/` extension point (ADR-1022).
 - `os.blsp` (`os`) — The OPERATING SYSTEM: environment, external commands, child processes, machine and terminal facts.
 - `path.blsp` (`path`) — Path string manipulation: join, split, basename, dirname, extension, stem, normalize.
 - `pq.blsp` (`pq`) — Purely functional min-priority queue (min priority pops first).

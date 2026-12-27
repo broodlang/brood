@@ -999,11 +999,11 @@ pub(super) struct Ctx {
     /// to a record-typed value with no impl. `None` in a file with no `defability`.
     /// Shared (`Arc`) so cloning `Ctx` as the walk descends stays cheap.
     ability: Option<std::sync::Arc<super::protocol::AbilityInfo>>,
-    /// Multimethod facts for the file (`defmulti` generic symbols + covered tuples) — set
+    /// The file's facts about abilities that dispatch on several arguments — set
     /// once at the file level so `check_into` can flag a generic call whose args' identities
     /// come from *inference* (a record-typed variable), complementing the syntactic pass.
-    /// `None` in a file with no `defmulti`. Shared (`Arc`) so cloning `Ctx` stays cheap.
-    multi: Option<std::sync::Arc<super::protocol::MultiInfo>>,
+    /// `None` in a file with no such op. Shared (`Arc`) so cloning `Ctx` stays cheap.
+    joint: Option<std::sync::Arc<super::protocol::JointDispatch>>,
     /// The function whose signature is being **inferred** (`sigs::infer_sig`), if any. A call
     /// to it with no result worked out yet is ⊥, and each round of the ascent reads the last
     /// one's answer. `None` outside return inference. (Set only on the return-inference
@@ -1159,7 +1159,7 @@ impl Ctx {
     }
     /// A scope for typing a NAMED function's body for one call (call-site specialization):
     /// this file's facts and the walk's settings — strict mode, suppressed lints, ability
-    /// and multimethod facts, operand checks — and none of this scope's bindings,
+    /// and joint-dispatch facts, operand checks — and none of this scope's bindings,
     /// narrowings or demands. The body sees its own parameters and the globals, as it does
     /// when it runs, never its caller's locals: a caller's parameter named `first` turned
     /// the callee's `(first xs)` into a call of that parameter. Its answer is memoized by
@@ -1169,7 +1169,7 @@ impl Ctx {
             strict_mode: self.strict_mode,
             suppressed: self.suppressed,
             ability: self.ability.clone(),
-            multi: self.multi.clone(),
+            joint: self.joint.clone(),
             check_operands: self.check_operands,
             file: self.file.clone(),
             ..Ctx::default()
@@ -1236,15 +1236,15 @@ impl Ctx {
         self.ability = Some(info);
     }
 
-    /// The file's multimethod facts, if any (`None` unless `set_multi` ran at file level).
-    pub(super) fn multi(&self) -> Option<&super::protocol::MultiInfo> {
-        self.multi.as_deref()
+    /// The file's joint-dispatch facts, if any (`None` unless `set_joint` ran at file level).
+    pub(super) fn joint(&self) -> Option<&super::protocol::JointDispatch> {
+        self.joint.as_deref()
     }
 
-    /// Install the file's multimethod facts (once, at the top of file checking).
-    pub(super) fn set_multi(&mut self, info: std::sync::Arc<super::protocol::MultiInfo>) {
+    /// Install the file's joint-dispatch facts (once, at the top of file checking).
+    pub(super) fn set_joint(&mut self, info: std::sync::Arc<super::protocol::JointDispatch>) {
         self.id = CtxId::fresh();
-        self.multi = Some(info);
+        self.joint = Some(info);
     }
 
     /// This object's identity (see [`CtxId`]).

@@ -31,8 +31,8 @@ const PROGRAM: &str = r#"
 /// on a record, `->seq` under `first`), a `receive` matcher, and `%eval-in`'s forms.
 const DOORS: &str = r#"
 (defrecord usd (cents))
-(defmethod num/add [usd usd] (a b) (usd (+ (get a :cents) (get b :cents))))
-(defmethod compare-to [usd usd] (a b) (compare (get a :cents) (get b :cents)))
+(impl Add [usd usd] (num/add (a b) (usd (+ (get a :cents) (get b :cents)))))
+(impl Comparable [usd usd] (compare-to (a b) (compare (get a :cents) (get b :cents))))
 (defrecord stack (items))
 (impl Seqable stack (->seq (s) (get s :items)))
 (io/puts (str "add = " (get (+ (usd 3) (usd 4)) :cents)))

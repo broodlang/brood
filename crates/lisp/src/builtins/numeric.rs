@@ -67,7 +67,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         prim_le,
     );
     // `min`/`max` accept a number OR an `Ord` record — they route through the `compare-to`
-    // multimethod on the record cold path (ADR-179), returning the same domain.
+    // ability on the record cold path (ADR-1022), returning the same domain.
     let num_or_record = num.union(map_ty);
     primitives.def(
         "%max",
@@ -550,12 +550,12 @@ pub(super) fn num_bin(
             };
             Ok(heap.alloc_decimal(dec_op(x, y).with_scale(scale)))
         }
-        // A record operand (a map with a truthy __id__) routes to the `Num` multimethod,
+        // A record operand (a map with a truthy __id__) routes to the operator's ability,
         // dispatching on both operands. Gating on the Map *tag* keeps the record check off
         // the numeric path — a float/decimal operand falls straight to the float arm. A pair
-        // with no method raises `no-method`; a plain (non-record) map errors in `num_to_f64`.
+        // with no impl raises `no-impl`; a plain (non-record) map errors in `num_to_f64`.
         (Value::Record { .. }, _) | (_, Value::Record { .. }) => {
-            num_multi_dispatch(heap, who, args, a, b)
+            arithmetic_ability_call(heap, who, args, a, b)
         }
         // A float operand anywhere: the float path (a BigInt/Decimal coerces via `f64` —
         // float contagion, like Clojure's double contagion). A plain non-numeric operand
@@ -572,18 +572,18 @@ fn is_record(_heap: &Heap, v: Value) -> bool {
     matches!(v, Value::Record { .. })
 }
 
-/// Dispatch an arithmetic operator to the `Num` MULTIMETHOD (ADR-179) when a record is an
+/// Dispatch an arithmetic operator to the operator's ABILITY (`Add`, `Sub`, `Mul`, `Div`, ADR-1022) when a record is an
 /// operand: `+`/`-`/`*`/`/` → `num/add`/`num/sub`/`num/mul`/`num/div`, each dispatching on
 /// BOTH operand identities. Reached ONLY on the cold fallback — the JIT/VM inlines int+int
 /// and float+float and never calls `%add` for them, so the numeric hot path is byte-for-byte
 /// untouched (a Brood `(record? a)` branch in `+` would cost orders of magnitude). A pair
-/// with no method raises the multimethod's loud `no-method` error, so mixed types are
+/// with no impl raises the ability's loud `no-impl` error, so mixed types are
 /// explicit, never silently coerced.
 ///
 /// Called by an engine that offered to make the call itself (ADR-505), it hands the
-/// multimethod back instead of running it under this builtin's frame, so a `receive` in the
+/// op back instead of running it under this builtin's frame, so a `receive` in the
 /// method parks; called from Rust (`add_values`), it runs it nested as before.
-fn num_multi_dispatch(
+fn arithmetic_ability_call(
     heap: &mut Heap,
     who: &str,
     args: &[Value],
@@ -595,14 +595,12 @@ fn num_multi_dispatch(
         "-" => "num/sub",
         "*" => "num/mul",
         "/" => "num/div",
-        _ => unreachable!("num_multi_dispatch: {who} is not a Num operator"),
+        _ => unreachable!("arithmetic_ability_call: {who} is not an arithmetic operator"),
     };
     let genv = heap.global();
     let callee = heap
         .env_get(genv, crate::core::value::intern(op))
-        .ok_or_else(|| {
-            LispError::runtime(format!("{who}: the `{op}` multimethod is not loaded"))
-        })?;
+        .ok_or_else(|| LispError::runtime(format!("{who}: the `{op}` ability is not loaded")))?;
     if heap.redirect_offered(args) {
         return Err(heap.redirect(callee, &[a, b]));
     }
@@ -611,7 +609,7 @@ fn num_multi_dispatch(
 
 /// `<` or `<=` on a record, handed back to the engine that offered to make the call
 /// (ADR-505): `shim` is the prelude's `%ord-lt` / `%ord-le`, which calls `compare-to` and reads
-/// its sign as [`compare_multi_dispatch`] does. `None` when the call was not offered, an
+/// its sign as [`compare_ability_call`] does. `None` when the call was not offered, an
 /// operand is no record, or the prelude has not defined the shim yet — the caller then
 /// compares here, nested.
 fn ordering_redirect(
@@ -632,11 +630,11 @@ fn ordering_redirect(
     Some(heap.redirect(callee, &[a, b]))
 }
 
-/// Dispatch a comparison operator to the `Ord` MULTIMETHOD (`compare-to`, ADR-179) when a
+/// Dispatch a comparison operator to the `Comparable` ABILITY (`compare-to`, ADR-1022) when a
 /// record is an operand, returning the sign as an `Ordering`. `compare-to` dispatches on both
 /// operands and returns an int (<0 before, 0 equal, >0 after). Cold path only — pure numeric
 /// comparison never reaches here.
-fn compare_multi_dispatch(
+fn compare_ability_call(
     heap: &mut Heap,
     who: &str,
     a: Value,
@@ -646,7 +644,7 @@ fn compare_multi_dispatch(
     let callee = heap
         .env_get(genv, crate::core::value::intern("compare-to"))
         .ok_or_else(|| {
-            LispError::runtime(format!("{who}: the `compare-to` multimethod is not loaded"))
+            LispError::runtime(format!("{who}: the `compare-to` ability is not loaded"))
         })?;
     match crate::eval::compile::apply_engine(heap, callee, &[a, b], genv)? {
         Value::Int(n) => Ok(n.cmp(&0)),
@@ -715,11 +713,11 @@ pub(super) fn prim_mul(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
 
 pub(super) fn prim_div(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let (a, b) = two(args, "/")?;
-    // A record operand (either position) dispatches the `Num` multimethod (`num/div`, on both
+    // A record operand (either position) dispatches the `Div` ability (`num/div`, on both
     // operands); the `is_record` check is cheap, and int/float division is JIT-inlined and
     // never reaches here.
     if is_record(heap, a) || is_record(heap, b) {
-        return num_multi_dispatch(heap, "/", args, a, b);
+        return arithmetic_ability_call(heap, "/", args, a, b);
     }
     // ---- Exact rational division (ADR-196) ----
     // `/` on two integers is EXACT: `(/ 6 3)` → `2` (an Int, divides evenly), but
@@ -809,14 +807,14 @@ fn div_by_zero() -> LispError {
 /// Two integers compare directly; coercing to f64 first loses precision past 2^53
 /// (`(< 9007199254740992 9007199254740993)` would wrongly be false). `value_cmp` handles
 /// Int/BigInt exactly and the mixed int/float and BigInt/float cases. A record operand
-/// (a map with a truthy `__id__`) routes to the `Ord` multimethod; gating on the Map
+/// (a map with a truthy `__id__`) routes to the `Comparable` ability; gating on the Map
 /// *tag* keeps the record check off the numeric path.
 fn ordering(heap: &mut Heap, who: &str, a: Value, b: Value) -> Result<Option<Ordering>, LispError> {
     Ok(match (a, b) {
         (Value::Int(x), Value::Int(y)) => Some(x.cmp(&y)),
         _ if both_exact(a, b) => Some(heap.value_cmp(a, b)),
         (Value::Record { .. }, _) | (_, Value::Record { .. }) => {
-            Some(compare_multi_dispatch(heap, who, a, b)?)
+            Some(compare_ability_call(heap, who, a, b)?)
         }
         _ => num_to_f64(heap, who, a)?.partial_cmp(&num_to_f64(heap, who, b)?),
     })

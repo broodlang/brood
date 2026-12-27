@@ -1,0 +1,129 @@
+;; An ability with a `:dispatch` clause chooses its impl by the identities of several
+;; arguments together (ADR-1022): exact match, then the mirror of a `:mirror`ed one, then
+;; `:default`, else the loud `%no-impl` — never a nearest guess.
+(defmodule joint-dispatch-test (:use test) (:use suite-helpers))
+
+(defability Combine :dispatch [0 1] :mirror :same (combine (left right)))
+(impl Combine [:int :string] (combine (number text) (str number text)))
+(impl Combine [:int :int] (combine (left right) (+ left right)))
+;; read backwards from the `[:keyword :int]` one below, unless written itself
+(impl Combine [:int :keyword] (combine (_number _name) :written))
+(impl Combine [:keyword :int] (combine (_name _number) :other-way))
+
+(defability Rank :dispatch [0 1] :mirror :negated (rank-of (left right) :-> int))
+(impl Rank [:int :string] (rank-of (_number _text) 1))
+(impl Rank [:string :keyword] (rank-of (text _name) (count text)))
+
+(defability Outcome :dispatch [0 2] (outcome (left note right)))
+(impl Outcome :default (outcome (_left note _right) [:other note]))
+(impl Outcome [:int :string] (outcome (_left note _right) [:int-string note]))
+
+(defrecord ink (hue))
+(defrecord water (depth))
+(defability Blend :dispatch [0 1] :mirror :same (blend (one other)))
+(impl Blend [ink water] (blend (one other) [(get one :hue) (get other :depth)]))
+
+(describe "dispatch on several arguments"
+  (test "an exact pair dispatches to its impl"
+    (assert= (combine 2 3) 5)
+    (assert= (combine 1 "x") "1x"))
+  (test ":mirror :same answers for the swapped pair, with the arguments swapped back"
+    (assert= (combine "x" 1) "1x")
+    (assert= (blend (ink :red) (water 3)) [:red 3])
+    (assert= (blend (water 3) (ink :red)) [:red 3]))
+  (test ":mirror :negated turns the sign"
+    (assert= (rank-of 5 "a") 1)
+    (assert= (rank-of "a" 5) -1)
+    (assert= (rank-of :k "abc") -3))
+  (test "an impl written for a pair comes before one read backwards, whichever loaded first"
+    (assert= (combine 1 :a) :written)
+    (assert= (combine :a 1) :other-way))
+  (test "positions need not be neighbours, and :default takes the rest"
+    (assert= (outcome 1 :note "x") [:int-string :note])
+    (assert= (outcome "x" :note 1) [:other :note]))
+  (test "no impl is the structured :%no-impl error, naming the pair"
+    ;; variables, so the checker's own report of the same call has nothing to judge
+    (let (left (reflect/eval 1.5)
+          right (reflect/eval :kw)
+          problem (try (combine left right) (catch error error)))
+      (assert= (get problem :kind) :%no-impl)
+      (assert= (get problem :ability) 'Combine)
+      (assert= (get problem :op) 'combine)
+      (assert= (get problem :id) [:float :keyword])
+      (is (includes? (get problem :have) [:int :int]))
+      (is (includes? (error-message problem) "no impl for [:float :keyword]"))))
+  (test "satisfies? asks about a value beside its own kind"
+    (is (satisfies? 'Combine 1))
+    (is (not (satisfies? 'Combine 1.5))))
+  (test "%unimpl takes one back, and its mirror with it"
+    (%load-string "(defmodule joint-undo) (impl joint-dispatch-test/Combine [:float :string] (combine (n s) :float))")
+    (assert= (combine (reflect/eval "x") (reflect/eval 1.5)) :float)
+    (%load-string "(defmodule joint-undo) (%unimpl Combine [:float :string])")
+    (assert-error (combine (reflect/eval "x") (reflect/eval 1.5)))))
+
+(describe "the prelude's own"
+  (test "each arithmetic operator and the comparisons go to an ability"
+    (is (every? ['Add 'Sub 'Mul 'Div 'Comparable]
+          (fn (ability) (contains? *ability-dispatch* ability))))))
+
+(defn- refusal (source)
+  (try (do (reflect/eval-string source) nil) (catch problem (error-message problem))))
+
+(describe "what cannot be right is refused where it is written"
+  (test "a :dispatch clause that names nothing usable"
+    (each ["(defability Wrong1 :dispatch 0 (wrong1 (a b)))"
+            "(defability Wrong1 :dispatch [0] (wrong1 (a b)))"
+            "(defability Wrong1 :dispatch [0 0] (wrong1 (a b)))"]
+      (fn (source) (is (includes? (or (refusal source) "") "two or more argument positions")))))
+  (test "a position an op does not take"
+    (is (includes? (refusal "(defability Wrong2 :dispatch [0 2] (wrong2 (a b)))")
+          "every op must take")))
+  (test "a mirror without a pair to swap"
+    (is (includes? (refusal "(defability Wrong3 :mirror :same (wrong3 (a b)))") "needs `:dispatch"))
+    (is (includes? (refusal "(defability Wrong3 :dispatch [0 1] :mirror :same (wrong3 (a b c)))")
+          "ops of exactly two"))
+    (is (includes? (refusal "(defability Wrong3 :dispatch [0 1] :mirror :other (wrong3 (a b)))")
+          "`:same` or `:negated`")))
+  (test "an impl whose key is not the shape the ability dispatches on"
+    (is (includes? (refusal "(impl Combine :int (combine (a b) a))") "dispatches on 2 arguments"))
+    (is (includes? (refusal "(impl Combine [:int :int :int] (combine (a b) a))")
+          "dispatches on 2 arguments"))
+    (is (includes? (refusal "(impl Display [:int :int] (->string (a) \"\"))")
+          "dispatches on its first argument"))
+    (is (includes? (refusal "(impl Combine [:int :default] (combine (a b) a))") "each position is")))
+  (test "defmulti and defmethod say where they went"
+    (each ["(defmulti gone)" "(defmethod gone [:int :int] (a b) a)"]
+      (fn (source)
+        (let (problem (try (reflect/eval-string source) (catch problem problem)))
+          (is (includes? (get problem :hint) ":dispatch")))))))
+
+(describe "what the checker says"
+  (test "an impl that breaks the op's declared return, naming the pair"
+    (let (messages (checker-messages "(defability Ka :dispatch [0 1] (ka (a b) :-> int)) (impl Ka [:string :int] (ka (s n) \"nope\"))"))
+      (is (any? messages
+            (fn (message) (includes? message "Ka/ka for [:string :int]: declared return type int"))))))
+  (test "one that keeps it is silent, its arguments known from the key"
+    (assert= (checker-messages "(defability Kb :dispatch [0 1] (kb (a b) :-> int)) (impl Kb [:string :int] (kb (s n) (+ n (count s))))")
+      (list)))
+  (test "a call's result has the declared type"
+    (is (any? (checker-messages "(defability Kc :dispatch [0 1] (kc (a b) :-> nil)) (impl Kc [:int :int] (kc (a b) nil)) (defn use-it () (+ 1 (kc 5 6)))")
+          (fn (message) (includes? message "got nil")))))
+  (test "an argument is checked against the type its op declares"
+    (is (any? (checker-messages "(defability Ke :dispatch [0 1] (ke (a b (note int)))) (impl Ke [:int :int] (ke (a b note) note)) (defn use-it () (ke 1 2 \"three\"))")
+          (fn (message) (includes? message "ability Ke/ke: argument 3 expects int")))))
+  (test "only the arguments it dispatches on have to be known"
+    (is (any? (checker-messages "(defability Kd :dispatch [0 2] (kd (a b c))) (impl Kd [:int :int] (kd (a b c) a)) (defn use-it (x) (kd 5 x \"s\"))")
+          (fn (message) (includes? message "no impl of `kd` for [:int :string]"))))))
+
+(defn- answer-in-workers (parent pairs)
+  (each pairs
+    (fn (pair) (spawn (fn () (send parent [:answer pair (combine (nth pair 0) (nth pair 1))]))))))
+
+(describe "across processes"
+  :isolated (test "spawned processes resolve pairs, mirrors included"
+    (let (pairs [[2 3] [1 "x"] ["y" 4]])
+      (answer-in-workers (self) pairs)
+      (let (answers (into {}
+                      (for (_ (range 3))
+                        (receive ([:answer pair answer] [pair answer]) (after 5000 [:timeout nil])))))
+        (assert= answers {[2 3] 5 [1 "x"] "1x" ["y" 4] "4y"})))))

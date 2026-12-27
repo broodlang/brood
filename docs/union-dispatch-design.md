@@ -1,5 +1,9 @@
 # Union dispatch positions + typed multimethods — design
 
+> **Since 2026-12-27 (ADR-1022)** `defmulti`/`defmethod` below are an ability with a
+> `:dispatch` clause: `(defability Mix :dispatch [0 1] :mirror :same (mix (a b)))` and
+> `(impl Mix [usd eur] (mix (a b) …))`. The design here is otherwise as it was written.
+
 > Status: **partly built.** Written 2026-08-28. The roadmap entry
 > ("Union dispatch positions — and why the type system is the easy half") points here.
 > **Typed multimethods shipped** (ADR-278): `defmulti … :-> RET`, `check_method_returns`, and

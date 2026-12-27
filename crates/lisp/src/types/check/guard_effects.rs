@@ -245,7 +245,7 @@ fn collect_defined_names(heap: &Heap, form: Value, out: &mut HashSet<String>) {
             let head = value::symbol_name(head);
             if matches!(
                 head.as_str(),
-                "def" | "def-" | "defn" | "defn-" | "defmacro" | "defdyn" | "defmulti"
+                "def" | "def-" | "defn" | "defn-" | "defmacro" | "defdyn"
             ) {
                 out.insert(value::symbol_name(name));
             }

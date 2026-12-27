@@ -608,7 +608,7 @@ fn scan_def_form(heap: &Heap, form: Value, names: &mut HashSet<Symbol>) {
 /// Does a top-level form headed by `hn` **define** its second element as a name in the
 /// current namespace? True for the literal `def…` special forms (handled by the caller)
 /// and, by CONVENTION, for any other head spelled `def…` — which is every definition
-/// macro in the tree: `defonce`, `defrecord`, `defmulti`, `defmethod`, `defability`,
+/// macro in the tree: `defonce`, `defrecord`, `defability`,
 /// `defevent`, and third-party ones like hatch's `defhtml`/`deflive`.
 ///
 /// The pre-scan reads UNEXPANDED forms, so it cannot ask a macro what it binds: at scan

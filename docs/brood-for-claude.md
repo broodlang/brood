@@ -166,13 +166,13 @@ Two rules that keep Brood code uniform and unambiguous. The first is
 alternative spelling (ADR-149); the second is idiom.
 
 **1. Code uses `( )`; vectors `[ ]` are for data.** Every parameter list is a
-*list* — `defn`, `fn`, a `defmethod`, an ability op spec, an `impl` method
+*list* — `defn`, `fn`, an ability op spec, an `impl` method
 (ADR-512) — and so are the binding forms of `let` / `letrec` /
 `binding` / `for` / `doseq` / `when-let` / `if-let`. Writing the vector is a clean
 error with a hint. Vectors are reserved for data: tuple values (`[x y]`), sequence
 literals (`[1 2 3]`), tuple **patterns** that match against tuple values inside
 `match` / `let` / `receive` heads, and lists of names that are data rather than
-parameters — a `defmethod` dispatch tuple `[money money]`, the names a
+parameters — the ids of an `impl` on several arguments `[money money]`, the names a
 `{:keys [a b]}` pattern binds, `:sealed [circle rect]` and `:requires [Eq]`. Code is
 cons-lists so the editor and macros manipulate one structure uniformly (ADR-010).
 
@@ -185,7 +185,7 @@ cons-lists so the editor and macros manipulate one structure uniformly (ADR-010)
 (defn g ((x) …) ((x y) …))           (defn g ([x] …) ([x y] …))   ; Clojure multi-arity
 (defability Shape (area (self)))     (defability Shape (area [self]))
 (impl Shape circle (area (c) …))     (impl Shape circle (area [c] …))
-(defmethod add [money money] (a b) …)   ; the tuple is data, the params a list
+(impl Add [money money] (num/add (a b) …))   ; the ids are data, the params a list
 ```
 
 A vector *inside* a binding position is still destructuring — `(let ([x y] p) …)`
@@ -1505,8 +1505,7 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   --strict` adds values merely wider than the parameter. A finding you mean — a
   catch whose nothing is the answer — is acknowledged in code with
   `(check-allow :category form…)`: `:discarded-catch`, `:cross-module-def`, `:constant-condition`, `:unreachable-clause`,
-  `:type-mismatch`, `:unbound`, `:deprecated`, `:trusted`, `:list-truthiness`,
-  `:single-dispatch` (see `docs/type-annotations.md`).
+  `:type-mismatch`, `:unbound`, `:deprecated`, `:trusted`, `:list-truthiness` (see `docs/type-annotations.md`).
 
 ## Module skeleton (what `nest new` scaffolds)
 

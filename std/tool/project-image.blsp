@@ -69,7 +69,7 @@ takes; everything else is the mechanism behind it.")
   (check-allow :discarded-catch (try (file/set-mtime (image-path root) (os/now)) (catch _ nil))))
 
 ;; A registry global is one that LOADING mutates rather than creates — `*impls*`,
-;; `*methods*`, `*module-docs*`, … They already exist after the prelude, so the "names that
+;; `*module-docs*`, … They already exist after the prelude, so the "names that
 ;; appeared" diff below cannot see them, and an image without them is silently wrong.
 ;;
 ;; Never NAME them here: a hand-maintained inclusion list fails in the silent direction,
@@ -411,7 +411,7 @@ its own entries when it loads, from source or from its image. Root-level registr
 (an unqualified key, no owner) and project/dependency-owned ones are kept.
 
 Ownership is the WRITER the kernel journalled (KI-136), not a key's qualifier: the prelude's
-`(defmulti num/mul :commutative)` has no writer, so it is never a module's registration and
+`(defability Mul …)` has no writer, so it is never a module's registration and
 never pruned (KI-106, which an exemption for everything registered before the project
 loaded used to cover). That exemption is gone (ADR-604): a std module the BUILD loaded
 before the project — `nest`'s own toolchain from source, when no stdlib image existed yet —
@@ -754,7 +754,7 @@ the record the next partial rebuild reads.
   (map (%registry-names) (fn (r) [r (reflect/eval r)])))
 
 ;; Union of two registry values, `live` winning on a key both hold; a two-level registry
-;; (`*impls*` `{[ability op] {id f}}`, `*methods*`) unions its inner maps too.
+;; (`*impls*` `{[ability op] {id f}}`) unions its inner maps too.
 (defn- project-registry-merge-values (image live)
   (cond
     (nil? live) image

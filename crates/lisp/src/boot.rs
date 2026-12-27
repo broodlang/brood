@@ -667,7 +667,6 @@ mod prelude_hygiene {
             "defdyn",
             "defability",
             "defrecord",
-            "defmulti",
         ];
         let mut out = std::collections::HashSet::new();
         for &form in forms {
@@ -831,17 +830,17 @@ mod prelude_hygiene {
         );
     }
 
-    /// `builtins::numeric::num_multi_dispatch` maps an operator to a multimethod NAME as a
+    /// `builtins::numeric::arithmetic_ability_call` maps an operator to an ability op's NAME as a
     /// bare string — `"+" => "num/add"` — and looks it up in the global table. That is
     /// ADR-251's recorded rename hazard in its purest form: a rename that updates the
-    /// `defmulti` but not the table does not fail to compile and does not fail a test. It
+    /// `defability` but not the table does not fail to compile and does not fail a test. It
     /// fails at a *user's* call site, the first time someone adds a record to a record, with
-    /// "the `num/add` multimethod is not loaded" — for an operator that works fine on ints.
+    /// "the `num/add` ability is not loaded" — for an operator that works fine on ints.
     ///
     /// This was one string table away from happening when the family moved off its `num-`
     /// hyphen prefix, so pin the two together.
     #[test]
-    fn the_num_multimethods_the_kernel_names_all_exist() {
+    fn the_arithmetic_ops_the_kernel_names_all_exist() {
         let mut interp = Interp::new();
         for op in ["num/add", "num/sub", "num/mul", "num/div"] {
             let v = interp
@@ -851,7 +850,7 @@ mod prelude_hygiene {
                 interp.print(v),
                 "true",
                 "`{op}` is named by numeric.rs's operator table but is not bound — the \
-                 `defmulti` in std/prelude/abilities.blsp and that table have drifted apart"
+                 `defability` in std/prelude/abilities.blsp and that table have drifted apart"
             );
         }
         // And the table really is the source of those names, so a future edit to it is

@@ -260,7 +260,7 @@ fn a_dependency_module_named_by_its_short_name_is_imaged() {
     let _ = std::fs::remove_dir_all(&dep);
 }
 
-/// Loading MUTATES registries (`*impls*`, `*methods*`, `*method-from*`, `*module-docs*`, …)
+/// Loading MUTATES registries (`*impls*`, `*impl-from*`, `*module-docs*`, …)
 /// rather than creating them, so the `(reflect/global-names)` diff an image is built from cannot
 /// see them and each has to be carried deliberately. They were named by hand and the list
 /// went stale repeatedly — silently, because a lost registry is a wrong answer with no
@@ -279,15 +279,15 @@ fn an_imaged_start_keeps_what_loading_registered() {
         "src/shapes.blsp",
         "(defmodule shapes \"Docstring for the module registry.\")\n\
          (io/puts \"SOURCE-LOAD: shapes\")\n\
-         (defmulti combine)\n\
-         (defmethod combine [:int :int] (a b) (+ a b))\n\
+         (defability Combine :dispatch [0 1] (combine (left right)))\n\
+         (impl Combine [:int :int] (combine (a b) (+ a b)))\n\
          (defability Sized (size (self) :-> int))\n\
          (defrecord box (w h))\n\
          (impl Sized shapes/box (size (s) (* (get s :w) (get s :h))))\n",
     );
-    // Each line reads a different registry: dispatch through `*methods*`, ability dispatch
+    // Each line reads a different registry: dispatch on two arguments and on one
     // through `*impls*`/`*abilities*`, the record's nominal id through `*record-ids*`,
-    // conflict provenance through `*method-from*`, and the docstring through `*module-docs*`.
+    // conflict provenance through `*impl-from*`, and the docstring through `*module-docs*`.
     write(
         &dir,
         "src/app.blsp",
@@ -295,7 +295,7 @@ fn an_imaged_start_keeps_what_loading_registered() {
          (defn main ()\n\
         \x20 (io/puts (str \"multi: \" (combine 2 3)))\n\
         \x20 (io/puts (str \"ability: \" (size (box 3 4))))\n\
-        \x20 (io/puts (str \"provenance: \" (count (seq/filter (vals *method-from*) (fn (ns) (= (->string ns) \"demo/shapes\"))))))\n\
+        \x20 (io/puts (str \"provenance: \" (count (seq/filter (vals *impl-from*) (fn (ns) (= (->string ns) \"demo/shapes\"))))))\n\
         \x20 (io/puts (str \"docs: \" (contains? *module-docs* \"demo/shapes\"))))\n",
     );
 
@@ -316,10 +316,10 @@ fn an_imaged_start_keeps_what_loading_registered() {
         );
     }
 
-    // `*method-from*` is counted for `demo/shapes`'s own entries only, and asserted as cold ==
-    // warm. The registry is GLOBAL: it also holds the stdlib's methods, and WHEN those arrive
+    // `*impl-from*` is counted for `demo/shapes`'s own entries only, and asserted as cold ==
+    // warm. The registry is GLOBAL: it also holds the stdlib's impls, and WHEN those arrive
     // depends on the boot path, not on the image keeping anything — a source load of `file`
-    // loads `datetime` (three `compare-to` methods) when a macro expands a qualified head, an
+    // loads `datetime` (three `Comparable` impls) when a macro expands a qualified head, an
     // imaged one defers it to first call (ADR-335), so the whole registry read 4 cold and 1
     // warm with nothing lost. What this checks is that an imaged start does not LOSE the
     // app's provenance — the two runs agreeing on the app's entries states exactly that.

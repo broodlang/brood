@@ -37,7 +37,7 @@ use crate::syntax::pattern::ListForm;
 //   left literal: its names ARE the keys looked up, so a renamed `a` would read `:a__12`.
 // - the standard library's binding macros, by shape (`binding_shape`): binding pairs
 //   (`when-let`, `for`, `doseq`, `with`, …), pattern clauses (`match`, `%match`,
-//   `receive`), `try`'s `catch`, `as->`, and the params of `defn`/`defmethod`/`impl` — a
+//   `receive`), `try`'s `catch`, `as->`, and the params of `defn`/`impl` — a
 //   renamed param still reads as written wherever a parameter list is shown
 //   (`value::source_symbol`).
 // - a typed binder `x:int` renames its name and keeps its annotation: `x__12:int`.
@@ -236,8 +236,6 @@ enum Shape {
     AsArrow,
     /// `(defn name doc? params body…)` / `(defn name doc? (params body…)…)`.
     Defn,
-    /// `(defmethod name ids params body…)`.
-    Defmethod,
     /// `(impl ability key (op params body…)…)`.
     Impl,
 }
@@ -253,7 +251,6 @@ fn binding_shape(head: value::Symbol) -> Option<Shape> {
         "try" => Some(Shape::Try),
         "as->" => Some(Shape::AsArrow),
         "defn" | "defn-" => Some(Shape::Defn),
-        "defmethod" => Some(Shape::Defmethod),
         "impl" => Some(Shape::Impl),
         _ => None,
     }
@@ -692,14 +689,6 @@ fn hyg_shaped(
             out.extend(hyg_fn_parts(heap, &items[2..], scope));
             rebuild_list(heap, form, out)
         }
-        Shape::Defmethod => {
-            if items.len() < 4 {
-                return hyg_generic(heap, form, items, scope);
-            }
-            let mut out = vec![items[0], hyg_walk(heap, items[1], scope), items[2]];
-            out.extend(hyg_fn_parts(heap, &items[3..], scope));
-            rebuild_list(heap, form, out)
-        }
         Shape::Impl => {
             if items.len() < 3 {
                 return hyg_generic(heap, form, items, scope);
@@ -778,7 +767,6 @@ pub(super) fn shaped_binders(heap: &Heap, items: &[Value]) -> Option<Vec<ShapedB
             }
         }
         Shape::Defn => fn_part_params(heap, items.get(2..).unwrap_or(&[]), &mut binders),
-        Shape::Defmethod => fn_part_params(heap, items.get(3..).unwrap_or(&[]), &mut binders),
         Shape::Impl => {
             for &method in items.get(3..).unwrap_or(&[]) {
                 if hyg_is_unquote(heap, method) {

@@ -615,9 +615,9 @@ const CORE_MODULES: &[EmbeddedModule] = &[
     // `decimal/*`, this module declares the namespace. `decimal?` stays bare with the
     // other type predicates.
     embedded_module!("decimal", "std/decimal.blsp"),
-    // Arithmetic for RECORD types — the `+`/`-`/`*`/`/` extension point (ADR-179). The
+    // Arithmetic for RECORD types — the `+`/`-`/`*`/`/` extension point (ADR-1022). The
     // `bit`/`decimal` story with one twist: the ops are neither Rust nor loadable, they are
-    // prelude MULTIMETHODS, because `%add`'s cold fallback calls them before any module can
+    // prelude ABILITIES, because `%add`'s cold fallback calls them before any module can
     // load. This module declares the namespace and documents them — a four-name hyphen
     // prefix would be a namespace spelled by hand (ADR-251).
     embedded_module!("num", "std/num.blsp"),

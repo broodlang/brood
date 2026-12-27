@@ -32,8 +32,8 @@ import. This module adds the rest: `quot`, `mod`, `rem`, `sqrt`, `pow`, `ceil`, 
 ;; answered `false` for `"a"` and for `nil`: a WRONG VALUE for a question that has no
 ;; meaning, rather than a refusal.
 ;;
-;; There is deliberately **NO `:default`**. A type with no impl gets the loud `%no-method`
-;; error naming the ability, exactly as `Num` and `Ord` do — a question about a type nobody
+;; There is deliberately **NO `:default`**. A type with no impl gets the loud `%no-impl`
+;; error naming the ability, exactly as `Add` and `Comparable` do — a question about a type nobody
 ;; has answered must SAY nobody has answered it, not pick a value. That is the whole
 ;; distinction between "false" and "not applicable", and defaulting erases it.
 ;;

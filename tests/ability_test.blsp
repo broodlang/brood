@@ -430,8 +430,11 @@
     (is (abt-warns-about? "(defability S (sz (self) :-> int)) (impl S :int (sz (n) \"hi\"))"
           "declared return type int")))
   (test "a conforming or unknown impl body stays silent"
-    (is (not (abt-warns-about? "(defability S (sz (self) :-> int)) (impl S :int (sz (n) 5)) (impl S :float (sz (n) n))"
+    (is (not (abt-warns-about? "(defability S (sz (self) :-> int)) (impl S :int (sz (n) 5)) (impl S :float (sz (n) (reflect/eval n)))"
                "declared return type"))))
+  (test "an impl for a built-in kind knows what its first argument is (ADR-1022)"
+    (is (abt-warns-about? "(defability S (sz (self) :-> int)) (impl S :float (sz (n) n))"
+          "for :float: declared return type int")))
   (test "a `:-> any` op imposes no return constraint"
     (is (not (abt-warns-about? "(defability B (bl (self) :-> any)) (impl B :int (bl (n) \"whatever\"))"
                "declared return type")))))

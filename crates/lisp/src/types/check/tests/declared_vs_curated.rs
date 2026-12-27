@@ -442,12 +442,12 @@ fn sets_carry_their_element_type() {
     );
 }
 
-// An operator's domain is what the multimethod registry covers (ADR-299): a number, plus
+// An operator's domain is what the ability registry covers (ADR-299): a number, plus
 // exactly the records `num/*` (or `compare-to`) have methods for. With none loaded, `+`
 // accepts `number` and nothing else — no more `number | map`, which read as "a map can be
-// added" when it meant "a record with a `num/add` method can".
+// added" when it meant "a record with an `Add` impl can".
 #[test]
-fn an_operator_accepts_a_number_or_exactly_the_records_its_multimethod_covers() {
+fn an_operator_accepts_a_number_or_exactly_the_records_its_ability_covers() {
     let ws = file_warnings("(defmodule t)\n(sig g (string -> int))\n(defn g (s) (+ 1 s))");
     assert!(
         ws.iter()
@@ -460,12 +460,12 @@ fn an_operator_accepts_a_number_or_exactly_the_records_its_multimethod_covers() 
             .any(|w| w.contains("<: argument 2 expects number, got string")),
         "{ws:?}"
     );
-    // …and a record with a `num/add` method is in the domain, BY NAME.
+    // …and a record with an `Add` impl is in the domain, BY NAME.
     let ws = file_warnings(
         "\
          (defmodule t)\n\
          (defrecord usd (cents))\n\
-         (defmethod num/add [usd usd] (a b) (usd (+ (get a :cents) (get b :cents))))\n\
+         (impl Add [usd usd] (num/add (a b) (usd (+ (get a :cents) (get b :cents)))))\n\
          (sig g (string -> int))\n\
          (defn g (s) (+ (usd 1) s))",
     );
@@ -478,7 +478,7 @@ fn an_operator_accepts_a_number_or_exactly_the_records_its_multimethod_covers() 
         "\
          (defmodule t)\n\
          (defrecord usd (cents))\n\
-         (defmethod num/add [usd usd] (a b) (usd (+ (get a :cents) (get b :cents))))\n\
+         (impl Add [usd usd] (num/add (a b) (usd (+ (get a :cents) (get b :cents)))))\n\
          (defn total (a b) (+ a b))",
     );
     assert!(ws.is_empty(), "{ws:?}");
@@ -584,8 +584,8 @@ fn ordered_and_numeric_are_named_covers() {
          (defmodule t)\n\
          (defrecord date (d))\n\
          (defrecord time (t))\n\
-         (defmethod compare-to [date date] (a b) 0)\n\
-         (defmethod compare-to [time time] (a b) 0)\n\
+         (impl Comparable [date date] (compare-to (a b) 0))\n\
+         (impl Comparable [time time] (compare-to (a b) 0))\n\
          (sig before? (ordered ordered -> bool))\n\
          (defn before? (a b) (< a b))\n\
          (defn bad () (before? \"x\" 1))",
@@ -600,7 +600,7 @@ fn ordered_and_numeric_are_named_covers() {
         "\
          (defmodule t)\n\
          (defrecord date (d))\n\
-         (defmethod compare-to [date date] (a b) 0)\n\
+         (impl Comparable [date date] (compare-to (a b) 0))\n\
          (defn bad () (< \"x\" 1))",
     );
     assert!(
@@ -620,7 +620,7 @@ fn a_cover_return_is_specialized_under_the_call_like_a_number_return() {
     let src = "\
          (defmodule t)\n\
          (defrecord date (d))\n\
-         (defmethod compare-to [date date] (a b) 0)\n\
+         (impl Comparable [date date] (compare-to (a b) 0))\n\
          (defn digits (xs i n) (if (< i n) (digits xs (+ i 1) n) i))\n\
          (def keep-it (fn () digits))\n\
          (defn run (acc) (+ acc (digits [1 2] 0 9)))\n\
@@ -739,7 +739,7 @@ fn a_modules_own_qualified_definition_is_the_function_the_rule_names() {
         "\
          (defmodule math)\n\
          (defrecord date (d))\n\
-         (defmethod compare-to [date date] (a b) 0)\n\
+         (impl Comparable [date date] (compare-to (a b) 0))\n\
          (defn max ((a b) (%max a b)) ((& xs) (apply %max xs)))\n\
          (defn min ((a b) (%min a b)) ((& xs) (apply %min xs)))\n\
          (sig clamp (number number number -> number))\n\

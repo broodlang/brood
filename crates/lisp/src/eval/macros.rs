@@ -1427,7 +1427,7 @@ mod resolve_tests {
     #[test]
     fn scan_regions_collects_names_a_definition_macro_binds() {
         // KI-118. The pre-scan reads UNEXPANDED forms, so a name bound by a MACRO —
-        // std's own `defonce`/`defrecord`/`defmulti`, or hatch's `defhtml` — must be in the
+        // std's own `defonce`/`defrecord`/`defability`, or hatch's `defhtml` — must be in the
         // region's known names, or a reference from a function written ABOVE the
         // definition fails to qualify to `ns/name` and is UNBOUND at runtime.
         let mut interp = Interp::new();

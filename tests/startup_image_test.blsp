@@ -347,14 +347,14 @@
         (is (contains? *record-ids* :zz-imgproj/shapes/circle))
         (is (contains? *record-ids* :zz-preexisting/thing)))))
 
-  ;; KI-106, the real shape rather than a stand-in: `num/mul`'s qualifier is `num`, and
-  ;; `std/num.blsp` IS a module the project image does not carry — but the `defmulti` that
-  ;; registers the algebra lives in the PRELUDE, so loading `num` never puts it back. The
+  ;; KI-106, the real shape rather than a stand-in: `Mul` declares `num/mul`, whose qualifier is `num`, and
+  ;; `std/num.blsp` IS a module the project image does not carry — but the `defability` that
+  ;; registers it lives in the PRELUDE, so loading `num` never puts it back. The
   ;; prune used to remove it and bake the loss into the image; an imaged boot then restored
-  ;; a `*multi-algebra*` short by every `num/*` entry, and the checker lost every commutative
+  ;; a registry short by every such entry, and the checker lost every commutative
   ;; mirror derived from them.
   :isolated (test "a prelude-registered entry whose qualifier names a module is kept"
     (do
-      (is (contains? *multi-algebra* 'num/mul))
+      (is (contains? *op-ability* 'num/mul))
       (project-image/image-prune-foreign-registrations (stdimage/registrations-by-module))
-      (is (contains? *multi-algebra* 'num/mul)))))
+      (is (contains? *op-ability* 'num/mul)))))

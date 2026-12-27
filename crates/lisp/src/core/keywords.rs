@@ -81,18 +81,17 @@ pub const MAP_COUNT: &str = "%map-count";
 pub const MAP_INT_ADD: &str = "%map-int-add";
 pub const MAP_DISSOC: &str = "%map-dissoc";
 
-// The ability / multimethod registry (ADR-241 §3, ADR-240's constant rule). These are
-// prelude functions the `defability`/`impl`/`defmulti`/`defrecord` expansions EMIT, and the
+// The ability registry (ADR-241 §3, ADR-240's constant rule). These are
+// prelude functions the `defability`/`impl`/`defrecord` expansions EMIT, and the
 // checker recognises them by name to track which impls exist. So the name is shared between
 // the prelude that emits it and the Rust that reads it — exactly the split that desyncs
 // silently. `%`-prefixed because nobody calls them by hand and the reference hides `%` names.
 pub const REGISTER_ABILITY: &str = "%register-ability";
 pub const REGISTER_ABILITY_REQUIRES: &str = "%register-ability-requires";
 pub const REGISTER_IMPL: &str = "%register-impl";
-pub const REGISTER_METHOD: &str = "%register-method";
-pub const REGISTER_MULTI: &str = "%register-multi";
+pub const REGISTER_ABILITY_DISPATCH: &str = "%register-ability-dispatch";
 pub const REGISTER_SEALED: &str = "%register-sealed";
-pub const MULTI_RESOLVE: &str = "%multi-resolve";
+pub const PAIR_IMPL_FOR: &str = "%pair-impl-for";
 pub const DERIVE_INTO: &str = "%derive-into";
 /// `(%scope)` — the debugger locals intrinsic (ADR-174 path B). The VM
 /// compiles a call to it into a map of every in-scope local `{name → value}` read

@@ -32,7 +32,7 @@ write Clojure here, these are the ones to unlearn:
 | `{:a 1}` map literal | **Supported.** Immutable; `get`/`assoc`/`dissoc`/`keys`/`vals`/`contains?` (see [Maps](#maps)). Iteration order is **hash-derived, not insertion order** (unlike Clojure's array-map — see [Maps](#maps)). | Works as you'd expect, except don't rely on key order. |
 | `{:keys [a b]}` / `:or` map destructuring | **Supported** — a map literal in pattern position binds each `:keys` symbol to the same-named keyword's value (nil if absent, or the `:or` default): `(let ({:keys [a b] :or {b 0}} m) …)`, works in `let`/`fn`/`match`. `{:key subpattern}` requires the key present and matches its value. There is no `:as`: write `(and m {:keys [a]})`. | `:as` in a map pattern is an error naming `and`. |
 | `(defn f [x y] …)`, `(let [a 1 b 2] …)` | Param lists and `let` bindings are **lists** — `(x y)` / `(a 1 b 2)`. A vector *inside* one is still destructuring: `(let ([x y] p) …)`. | A clean error with a hint (ADR-149). The vector spelling was once accepted as an alias; that is what turned every Clojure binding shape into a silent misread — `(let [[a 1] [b 2]] …)` destructured `[a 1]` against `[b 2]` and reported `unbound symbol: b`. |
-| `(defprotocol P (area [this]))`, `(extend-type T P (area [c] …))` | `defability` and `impl`, and their parameter lists are **lists** like every other: `(defability Shape (area (self)))`, `(impl Shape circle (area (c) …))` (ADR-512). A vector stays data — `defmethod`'s dispatch tuple `[money money]`, `:sealed [circle rect]`. | A clean error whose hint is the list spelling: `write (area (c) …), not [c]`. |
+| `(defprotocol P (area [this]))`, `(extend-type T P (area [c] …))` | `defability` and `impl`, and their parameter lists are **lists** like every other: `(defability Shape (area (self)))`, `(impl Shape circle (area (c) …))` (ADR-512). A vector stays data — the ids an `impl` is for when an ability has `:dispatch`, `[money money]`, `:sealed [circle rect]`. | A clean error whose hint is the list spelling: `write (area (c) …), not [c]`. |
 | `(let [[a 1] [b 2]] …)` / Scheme's `(let ((a 1)) …)` | Bindings are **flat**: `(let (a 1 b 2) …)`. | A clean error **with a hint** to flatten (was accepted-then-confusing). |
 | `^:kw` / `^{:doc "…"}` metadata | Brood has **no metadata**. `^` is the pattern **pin**: `^expr` matches the current value of `expr` (ADR-150). | `^:kw` reads as a pin of the keyword — a pattern where you meant an annotation. Docstrings go in the body (see [Docstrings](#docstrings)). |
 | `#{1 2 3}` set literal | A first-class set (`Value::Set`, ADR-060): `set?` true, prints `#{…}`, never `=` to a map. Evaluates its elements and dedups. | Reads as a kernel set; the `set` library (`(:use set)`) adds `union`/`intersection`/… |
@@ -194,7 +194,7 @@ a binding is made, it never changes. Concretely:
   | `(def *load-path* …)`, a dynamic variable (`/*out*` inside a module) | redefines: shipped *data* and dynamic variables are not reserved |
   | `(defn get …)` inside `(defmodule app/x …)` | defines `app/x/get`, a new name of yours |
   | `(let (get …) …)`, a `fn` parameter named `get` | a local; nothing global changes |
-  | redefine a `defmethod` / `impl` | ordinary hot reload into the dispatch registry |
+  | redefine an `impl` | ordinary hot reload into the dispatch registry |
   | redefine your own **macro** | later expansions use it; code already expanded keeps the old expansion until it is re-evaluated |
   | `(reflect/undef 'mine)` / `(reflect/undef 'map)` | removes yours / refused for a shipped name |
 - **No imperative loop.** There is no `while` (and nothing to make it progress
@@ -435,14 +435,10 @@ kind — from any module, at any time, without editing the dispatcher.
 `defability`/`impl`/`defrecord` are built in — always available, no import, no
 `(:use ability)`.
 
-> **Which one: an ability or `defmulti`?** Brood has two dispatch mechanisms, each for one
-> job (ADR-523). Use an **ability** — almost always — when the implementation depends on the
-> first argument's type: `display`, `seq`, a storage port. Use **`defmulti`** only when it
-> depends on more than the first argument, the case first-argument dispatch cannot express:
-> a symmetric binary operator, where `(+ money 5)` and `(+ 5 money)` must reach the same
-> method ([below](#polymorphism-multiple-dispatch-defmulti), ADR-179). `nest check` reports a
-> `defmulti` whose methods vary only the first argument — it is an ability written the long
-> way, without the ability's provided ops, `:requires` or checker support.
+> An ability chooses its impl by the **first** argument's type, which is almost always what
+> is wanted: `display`, `seq`, a storage port. When the choice depends on more than that —
+> `(+ money 5)` and `(+ 5 money)` are different cases of one operation — the ability says so
+> with a [`:dispatch` clause](#dispatch-on-several-arguments-dispatch) (ADR-1022).
 
 An argument's **dispatch identity** is one of two things:
 
@@ -538,8 +534,8 @@ implement `priority`, get the rest free:
 (more-urgent? (task "deploy" 3) (task "lunch" 1))    ;=> true   ; via the provided default
 ```
 
-(Ordering itself is not an ability: `compare-to` is a `defmulti` over the operand pair —
-see [Multiple dispatch](#polymorphism-multiple-dispatch-defmulti).)
+(Ordering itself is `Comparable`, which dispatches on both operands —
+see [Dispatch on several arguments](#dispatch-on-several-arguments-dispatch).)
 
 To **override** a provided op for a type, add its method to that type's `impl` (the same
 form as the required ops). `nest check` holds each id to the ability's required ops: an
@@ -572,18 +568,15 @@ loaded before the record is used. Deriving an ability that declares no `:derive-
 clean error; the checker treats a derived record as implementing every op of the ability, so
 it satisfies call-site and `:sealed` checks.
 
-**Single dispatch — and its multiple-dispatch sibling.** An *ability* op dispatches on the
+**First argument, or several.** Without a `:dispatch` clause an op dispatches on its
 **first argument only** (Rust-trait / Clojure-protocol style). For a unary op (`->string`,
-`->seq`) that is all there is to it. An op that *combines two values* — arithmetic and
-ordering — needs to see **both** operand types, which single dispatch cannot express
-symmetrically (`(+ money 5)` could dispatch on `money`, but `(+ 5 money)` cannot). So those
-live in the **`defmulti` multiple-dispatch seam**, not in an ability: `Num`
-(`num/add`/`num/sub`/`num/mul`/`num/div`) and `Ord` (`compare-to`) are **multimethods**
-dispatching on the operand *pair* (see [Multiple dispatch](#polymorphism-multiple-dispatch-defmulti)
-below, [ADR-179](decisions.md)). Author `(defmethod num/add [money money] …)` and
-`(defmethod num/mul [money :int] …)`; `+`/`*` are commutative, so the mirror is derived and
+`->seq`) that is all there is to it. An op that *combines two values* needs to see **both**,
+so the arithmetic operators and the ordering are abilities with `:dispatch [0 1]`: `Add`
+(`num/add`), `Sub`, `Mul`, `Div` and `Comparable` (`compare-to`); see
+[Dispatch on several arguments](#dispatch-on-several-arguments-dispatch). Write
+`(impl Add [money money] …)` and `(impl Mul [money :int] …)`; `+` and `*` mirror, so
 `(+ 5 (money 50))` and `(+ (money 50) 5)` agree. There is **no implicit coercion** — a pair
-with no method is a loud `no-method`, never a silent conversion.
+with no impl is a loud `no-impl`, never a silent conversion.
 
 **Op names are unique per module.** Each op becomes a generic function bound in the
 declaring module, so two abilities in *one* module declaring the same op name (`size`)
@@ -962,77 +955,65 @@ its internals. Where a library renders a *user-supplied* value into text —
 `template/render`, `csv/encode`, `url/query-encode` — it goes through `->string`, so your
 record's `Display` impl decides how it appears there too.
 
-#### Polymorphism: multiple dispatch (`defmulti`)
+#### Dispatch on several arguments (`:dispatch`)
 
-An ability dispatches on one argument. When the choice of method depends on **more than one**
-argument — the classic case is a binary operator, where `int + money` and `money + int` are
-different situations — that is `defmulti`'s job ([ADR-179](decisions.md)). `defmulti` declares
-a generic that dispatches on the **identity-tuple** of its arguments; `defmethod` registers a
-method for an exact tuple of ids (a built-in id keyword `:int`, or a record name written like
-`impl`'s):
+When the choice of impl depends on **more than one** argument — the classic case is a binary
+operator, where `int + money` and `money + int` are different situations — the ability names
+the argument positions it looks at ([ADR-1022](decisions.md)), and an `impl` is for a
+**vector** of ids, one for each:
 
 ```clojure
 (defrecord money (cents))
-;; `num/add` ships declared — `(defmulti num/add :commutative)`, the seam `+` consults for a
-;; record — so you only add methods:
-(defmethod num/add [money money] (a b) (money (+ (money-cents a) (money-cents b))))
-(defmethod num/add [money :int]  (m n) (money (+ (money-cents m) n)))   ; scalar mixing, if you want it
+;; `Add` ships declared, the ability `+` consults for a record:
+;;   (defability Add :dispatch [0 1] :mirror :same (num/add (a b)))
+(impl Add [money money] (num/add (a b) (money (+ (money-cents a) (money-cents b)))))
+(impl Add [money :int]  (num/add (m n) (money (+ (money-cents m) n))))   ; scalar mixing, if you want it
 
 (= (+ (money 100) (money 50)) (money 150))   ;=> true
 (= (+ (money 100) 5) (money 105))            ;=> true
-(= (+ 5 (money 100)) (money 105))            ;=> true   ; commutative: the [:int money] mirror is derived
+(= (+ 5 (money 100)) (money 105))            ;=> true   ; the [money :int] impl, mirrored
 ```
 
-**Resolution is total and unambiguous by construction.** A call resolves by (1) an **exact**
-tuple match, else (2) a single declared **`:default`** method, else (3) a loud, structured
-`no-method` error (`{:kind :%no-method :code "E0090" :message … :multi :key :have}`). There are **no partial wildcards**
-and therefore **no ambiguity** — a key hits exactly one method or the default, never a
-"nearest" guess. (Partial patterns + a specificity order are deliberately deferred; they are
-where ambiguity lives, and Brood's flat record ids give no basis to break a tie — ADR-179.)
+Everything else is an ordinary ability: provided bodies, docstrings, `:-> RET`,
+`satisfies?`, and which module's impl wins. The two clauses that speak of one id, `:sealed`
+and `:requires`, do not go with `:dispatch`.
 
-**Closure algebra — authoring a binary op as its upper triangle.** A `defmulti` may declare an
-algebraic property that *derives* each off-diagonal method's mirror, so you write N(N+1)/2
-methods instead of N² and never hit a diagonal ambiguity:
+**A call finds exactly one impl.** It looks for (1) the **exact** vector, then (2) with a
+`:mirror`, the swapped pair, then (3) `:default`, else it raises the `no-impl` error every
+ability raises (`{:kind :%no-impl :ability :op :id :have …}`, with the vector as `:id`).
+There are **no partial wildcards**, so never two that both fit. That order holds whatever
+loaded first: an impl written for a pair always comes before one read backwards.
 
-- **`:commutative`** (`+`, `*`) — registering `[A B]` also registers `[B A]` as
-  `(f y x)`. Sound because `a⊕b = b⊕a`.
-- **`:antisymmetric`** (`compare-to`) — the mirror is `(- 0 (f y x))`. Sound because
+**`:mirror` — writing one of each pair.** For two-argument ops with `:dispatch [0 1]`:
+
+- **`:mirror :same`** (`Add`, `Mul`) — an impl for `[A B]` answers for `[B A]`, called with
+  the arguments swapped back. Right when `a⊕b = b⊕a`.
+- **`:mirror :negated`** (`Comparable`) — the same, and the answer is negated. Right when
   `cmp(a,b) = −cmp(b,a)`.
-- **none** (`-`, `/`) — no mirror; `(- 5 money)` is a `no-method`, because subtraction is
-  genuinely asymmetric and the system won't fabricate a mirror the math doesn't license.
+- **neither** (`Sub`, `Div`) — `(- 5 money)` is a `no-impl`: subtraction is not symmetric, so
+  an impl for `[money :int]` says nothing about it.
 
-There is **no implicit coercion**: a closure derives the mirror of a method *you authored*, it
-never invents a conversion — so cross-type arithmetic is explicit-per-method yet symmetric.
+**The operators.** `+`/`-`/`*`/`/` route to `Add`/`Sub`/`Mul`/`Div`, and
+`<`/`<=`/`>`/`>=`/`math/min`/`math/max` to `Comparable`, **only when a record is an operand** —
+pure `int`/`float`/`decimal` arithmetic stays on the kernel's fast path. Each operator is an
+ability of its own because a type has some and not others: a date has a difference and no sum.
+All are **strict**, with no `:default`: `(+ (money 1) 2.5)` with no matching impl is a
+`no-impl`, and so are `(< (money 1) 2.5)` and `(sort some-records)` until the record has a
+`Comparable` impl. A record is never silently ordered by its underlying map layout. The
+stdlib does this for its own temporal types: a datetime, date, time-of-day or tempo value
+works with `<`, `sort` and `compare` directly (same type only — a date and a datetime do not
+compare, since that would have to invent a time of day).
 
-**`Num` and `Ord` are the built-in multimethods.** `+`/`-`/`*`/`/` route to
-`num/add`/`num/sub`/`num/mul`/`num/div`, and `<`/`<=`/`>`/`>=`/`math/min`/`math/max` route to
-`compare-to`, **only when a record is an operand** — pure `int`/`float`/`decimal` arithmetic
-stays byte-for-byte on the kernel's fast path (records never touch it). Both are **strict**:
-neither has a `:default`, so a record type must define the methods it means. `(+ (money 1)
-2.5)` with no matching method is a hard `no-method`, and likewise `(< (money 1) 2.5)` — and
-`(sort some-records)` — is a `no-method` until you give the record a `compare-to`. A record is
-never silently ordered by its underlying map layout; define `compare-to`/`num/*` for the pairs
-you actually mean. The stdlib does this for its own temporal types: `std/datetime` and
-`std/tempo` register `compare-to`, so a datetime, date, time-of-day or tempo value works with
-`<`, `sort` and `compare` directly (same type only — a date and a datetime do not compare,
-since that would have to invent a time of day).
+**What cannot be right is refused where it is written.** Positions an op does not take, a
+`:mirror` that is not between two arguments, an `impl` whose vector is the wrong length (or
+one id where a vector belongs, or the reverse) and `:default` inside a vector are errors at
+load. A **missing impl is caught by `nest check`**: a call whose dispatched arguments are all
+known and which no impl, mirror or `:default` covers is reported. An argument is known from a
+literal, a `defrecord` constructor or its inferred type — `(let (m (usd 1)) (scale m 2.5))` —
+and the operators are covered too, so `(+ (money 1) 2.5)` is flagged while `(+ 1 2)` is never
+touched.
 
-**Strict declarations (fail at load, and `nest check`).** A `defmethod` whose arg count differs
-from its pattern length, a closure on a non-binary pattern, an unknown algebra keyword, a
-method for an undeclared `defmulti`, or `:default` used as a tuple position are all **hard
-errors at load** — nothing unclear is silently accepted. Redefining a `defmethod` is ordinary
-hot reload (a `def` into the `*methods*` registry), visible on the next dispatch. And a
-**missing method is caught statically**: `nest check` warns on a call whose argument tuple is
-known but has no method and no `:default` — accounting for the closure mirror, so a
-`:commutative` call in either order stays silent. An arg's identity is known from a literal, a
-`defrecord` constructor, **or its inferred type** (a record-typed variable — `(let (m (usd 1))
-(scale m 2.5))` is flagged). This covers **direct generic calls** *and* the **operator sugar**:
-`(+ (money 1) 2.5)` and `(< money 5)` route to `num/add`/`compare-to`, so an uncovered record
-operand is flagged there too (a pure-number call like `(+ 1 2)` is never touched). So an
-unclear dispatch fails at type-check, not only at runtime.
-
-Prefer an **ability** when dispatch is on one value; reach for **`defmulti`** when it depends on
-a combination. `=` is deliberately *not* a multimethod — equality stays a kernel guarantee so
+`=` is deliberately *not* an ability — equality stays a kernel guarantee so
 `hash`/sets/map-keys never desynchronise.
 
 ## Sets
@@ -1304,8 +1285,7 @@ capture nor be captured by caller code spliced in with `~`/`~@` — no `reflect/
 That holds at every binding site of the one pattern grammar: `let`/`letrec`/`fn` binders
 and their destructuring patterns, `match`/`receive` clauses (guards, `or` alternatives,
 pins), and the standard binding macros — `when-let`, `if-let`, `for`, `fold-for`, `doseq`,
-`with`, `as->`, `try`'s `catch`, and the params of `defn`, `defmethod` and
-`impl`. A typed binder keeps its annotation (`x:int` becomes `x__12:int`), and a renamed
+`with`, `as->`, `try`'s `catch`, and the params of `defn` and `impl`. A typed binder keeps its annotation (`x:int` becomes `x__12:int`), and a renamed
 parameter still reads as written wherever a parameter list is shown — an arglist, a doc,
 an arity error say `(a)`, not `(a__12)`:
 
@@ -3486,9 +3466,9 @@ In the `math` module: `math/mod`  `math/rem`  `math/quot`  `math/floor`  `math/m
   lexicographically, maps and sets by size and then by entries in key order. That last part
   is why `(sort maps)` sorts — until 2026-08-28 every map compared *equal* to every other,
   so the sort silently returned its input (ADR-285).
-- A **record** is the exception, and deliberately so: it orders through its `compare-to`
-  method or not at all — never by its underlying map layout. See
-  [Multiple dispatch](#polymorphism-multiple-dispatch-defmulti) above.
+- A **record** is the exception, and deliberately so: it orders through its `Comparable`
+  impl or not at all — never by its underlying map layout. See
+  [Dispatch on several arguments](#dispatch-on-several-arguments-dispatch) above.
 
 ### Lists & sequences
 `cons`  `first`  `rest`  `second`  `third`  `last`

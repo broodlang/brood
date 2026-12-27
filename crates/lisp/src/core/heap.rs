@@ -259,12 +259,12 @@ pub struct SharedCode {
     /// checker fell back to the body's inferred `ordered` — weaker advice, silently.
     declared_sigs: SymbolMap<Value>,
     /// The registries the PRELUDE build wrote (`%registry-update!` during the build —
-    /// `defmulti num/add` alone touches `*multi-algebra*` and `*multi-ret*`). The build heap's name set lived in its `RuntimeCode`, which the
+    /// `(defability Add …)` alone touches `*ability-dispatch*`). The build heap's name set lived in its `RuntimeCode`, which the
     /// freeze discards, so a fresh runtime's [`Heap::registry_names`] listed only what THIS
     /// process had written since boot and omitted every prelude-declared registry. A
     /// startup-image install that snapshots "the registries" by that list to merge them back
     /// after loading the root section could therefore not protect `num/add`'s declaration,
-    /// and an imaged `nest test` failed to load any file with a `defmethod num/add` (KI-89).
+    /// and an imaged `nest test` failed to load any file with an `impl` of `Add` (KI-89).
     /// Carried here and unioned in, like `declared_sigs`.
     registry_names: Vec<Symbol>,
     /// Every global the prelude bound at the freeze — its own definitions, the natives

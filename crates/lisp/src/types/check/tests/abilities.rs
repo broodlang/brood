@@ -108,11 +108,11 @@ fn a_local_named_like_an_op_shadows_it() {
 fn a_local_named_like_a_generic_shadows_it() {
     let ws = file_warnings(
         "\
-         (defmulti mm)\n\
-         (defmethod mm [:int :int] (a b) a)\n\
+         (defability Mm :dispatch [0 1] (mm (left right)))\n\
+         (impl Mm [:int :int] (mm (a b) a))\n\
          (defn by-let () (let (mm (fn (a b) a)) (mm 1 \"x\")))",
     );
-    assert!(!ws.iter().any(|w| w.contains("no method for")), "{ws:?}");
+    assert!(!ws.iter().any(|w| w.contains("no impl of `mm`")), "{ws:?}");
 }
 
 #[test]
@@ -121,14 +121,14 @@ fn a_dispatch_call_inside_a_vector_or_under_a_computed_head_is_checked() {
         "\
          (defability Size (size (self) :-> int))\n\
          (impl Size :int (size (n) n))\n\
-         (defmulti mm)\n\
-         (defmethod mm [:int :int] (a b) a)\n\
+         (defability Mm :dispatch [0 1] (mm (left right)))\n\
+         (impl Mm [:int :int] (mm (a b) a))\n\
          (defn in-vector () [(size \"hi\") (mm 1 \"x\")])\n\
          (defn under-computed-head () ((fn (x) x) (size :k)))",
     );
     for needle in [
         "no impl of `size` for :string",
-        "no method for [:int :string]",
+        "no impl of `mm` for [:int :string]",
         "no impl of `size` for :keyword",
     ] {
         assert!(ws.iter().any(|w| w.contains(needle)), "{needle}: {ws:?}");
@@ -254,15 +254,30 @@ fn ability_impl_return_mismatch_is_flagged() {
 
 #[test]
 fn ability_impl_return_consistent_is_silent() {
-    // An `int` literal body conforms; an unknown (`n`) body defers (gradual) — neither warns.
+    // An `int` literal body conforms; a body of unknown type defers (gradual) — neither warns.
     let ws = file_warnings(
         "\
          (defability Size (size (self) :-> int))\n\
          (impl Size :int (size (n) 5))\n\
-         (impl Size :float (size (n) n))",
+         (impl Size :float (size (n) (reflect/eval n)))",
     );
     assert!(
         !ws.iter().any(|w| w.contains("declared return type")),
+        "{ws:?}"
+    );
+}
+
+#[test]
+fn an_impl_for_a_built_in_kind_knows_its_first_argument() {
+    // The key says what `n` is, so handing it back where an int is declared is a finding.
+    let ws = file_warnings(
+        "\
+         (defability Size (size (self) :-> int))\n\
+         (impl Size :float (size (n) n))",
+    );
+    assert!(
+        ws.iter()
+            .any(|w| w.contains("for :float: declared return type int")),
         "{ws:?}"
     );
 }

@@ -137,11 +137,11 @@
 
 ;; ---- Ord: a record defines its own sort order ----
 (defrecord ver (major minor))
-(defmethod compare-to
+(impl Comparable
   [ver ver]
-  (a b)
-  (let (c (compare (get a :major) (get b :major)))
-    (if (= c 0) (compare (get a :minor) (get b :minor)) c)))
+  (compare-to (a b)
+    (let (c (compare (get a :major) (get b :major)))
+      (if (= c 0) (compare (get a :minor) (get b :minor)) c))))
 
 (describe "defrecord: custom Ord"
   (test "sort/sort-by use a record's Ord (semantic-version order, not map order)"
@@ -154,14 +154,14 @@
     (assert= (sort (list 3 1 2)) (list 1 2 3))
     (assert= (sort (list "b" "a" "c")) (list "a" "b" "c"))))
 
-;; ---- Num: a record does arithmetic via +/-/*// (multimethods on both operands, ADR-179;
+;; ---- Num: a record does arithmetic via +/-/*// (an ability per operator, on both operands, ADR-1022;
 ;; kernel-dispatched, no hot-path cost). Same-type add/sub; scale by an int scalar for mul/div
 ;; (`*` is commutative, so `(* 3 (usd …))` works via the derived mirror; `/` is not). ----
 (defrecord usd (cents))
-(defmethod num/add [usd usd] (a b) (usd (+ (get a :cents) (get b :cents))))
-(defmethod num/sub [usd usd] (a b) (usd (- (get a :cents) (get b :cents))))
-(defmethod num/mul [usd :int] (m n) (usd (* (get m :cents) n))) ; scale by a scalar
-(defmethod num/div [usd :int] (m n) (usd (math/quot (get m :cents) n)))
+(impl Add [usd usd] (num/add (a b) (usd (+ (get a :cents) (get b :cents)))))
+(impl Sub [usd usd] (num/sub (a b) (usd (- (get a :cents) (get b :cents)))))
+(impl Mul [usd :int] (num/mul (m n) (usd (* (get m :cents) n)))) ; scale by a scalar
+(impl Div [usd :int] (num/div (m n) (usd (math/quot (get m :cents) n))))
 
 (defn- cents (x)
   "`x`'s `:cents`, where `x` must be a record.
@@ -181,16 +181,16 @@
     (assert= (cents (/ (usd 900) 3)) 300)
     ;; variadic + folds through the same dispatch
     (assert= (cents (+ (usd 100) (usd 200) (usd 300))) 600))
-  (test "a pair with no method is a loud :%no-method error, not a silent coercion"
-    ;; `usd` has no `[usd usd]` mul method — mixing errors instead of silently coercing.
-    ;; check-allow: the missing method is the failure under test.
+  (test "a pair with no impl is a loud :%no-impl error, not a silent coercion"
+    ;; `usd` has no `[usd usd]` mul impl — mixing errors instead of silently coercing.
+    ;; check-allow: the missing impl is the failure under test.
     (check-allow :type-mismatch
       (let (e (try (* (usd 5) (usd 5)) (catch e e)))
-        (assert= (get e :kind) :%no-method)
-        (assert= (get e :multi) 'num/mul))))
+        (assert= (get e :kind) :%no-impl)
+        (assert= (get e :op) 'num/mul))))
   (test "a hand-written {:__id__ nil} is a plain map, not a record (truthy-id rule)"
     ;; matches `record?`/`%identity-of`: a nil id dispatches as :map, so arithmetic gives the
-    ;; ordinary number error rather than routing to the Num multimethod.
+    ;; ordinary number error rather than routing to an arithmetic ability.
     (let (e (try (apply + (list 5 {:__id__ nil})) (catch e (error-message e))))
       (is (includes? e "got map"))))
   (test "int/float arithmetic is untouched by the Num seam"

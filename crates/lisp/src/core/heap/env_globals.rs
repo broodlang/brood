@@ -754,7 +754,7 @@ impl Heap {
 
     /// **Atomically** update a global that holds a registry (KI-22).
     ///
-    /// Every load-time registry — `*impls*`, `*features*`, `*abilities*`, `*methods*`,
+    /// Every load-time registry — `*impls*`, `*features*`, `*abilities*`, `*ability-dispatch*`,
     /// `*record-ids*`, … — is one global holding a whole map or list, and Brood updates it
     /// as `(def *X* (assoc *X* …))`. That reads, computes and writes as three separate
     /// steps, so two processes registering at the same time each read the old value and each
@@ -768,7 +768,7 @@ impl Heap {
     /// either burns CPU busy-waiting or desynchronises when a bounded wait times out.
     ///
     /// `op` selects the update; `path` is `[k]` or `[k1 k2]` (nested one level, for
-    /// `*impls*`/`*methods*`, whose shape is `ability -> id -> fn`):
+    /// `*impls*`, whose shape is `ability -> id -> fn`):
     /// - `:assoc` — set `path` to `val`, creating the intermediate map if absent.
     /// - `:assoc-new` — the same, but only when `path` is currently **absent**. The
     ///   presence test has to be inside the lock too: a derived method mirror that checks
@@ -1230,10 +1230,10 @@ impl Heap {
             // And `code_epoch`, as the staged DEFINE branch of `env_define` does for a
             // rebind: a registry op is always a rebind of a live name, and a compiled arm
             // that read the registry through a `GlobalIc` before this op keys that cache on
-            // the epoch, not on `version`. Without the bump `%register-method`'s
-            // `(contains? *multi-algebra* mname)` served the map from the FIRST `defmulti`
-            // of a file to every later `defmethod` — "no `(defmulti mm-cmp …)` is in
-            // scope" for the second multimethod of `multimethod_test.blsp`, deterministic,
+            // the epoch, not on `version`. Without the bump `%register-impl`'s
+            // `(contains? *abilities* aname)` served the map from the FIRST `defability`
+            // of a file to every later `impl` — "no `(defmulti mm-cmp …)` is in
+            // scope" for the second one of the multimethod tests of the time, deterministic,
             // once KI-170 put a directly loaded file in this frame (a `require`d module of
             // that shape had the same latent bug).
             self.runtime.code_epoch.fetch_add(1, Ordering::Relaxed);
@@ -1379,8 +1379,8 @@ impl Heap {
     /// A startup image is built from the `(reflect/global-names)` diff across a load (ADR-218), which
     /// by construction cannot see a global that already existed and was only updated. Those
     /// were named by hand and the list went stale three times, silently: `declared_sigs`
-    /// weakened the checker, seven ability/multimethod registries governed dispatch with no
-    /// error when lost, and `*method-from*` stopped cross-module `defmethod` conflicts being
+    /// weakened the checker, seven ability registries governed dispatch with no
+    /// error when lost, and `*impl-from*` stopped cross-module `impl` conflicts being
     /// reported. Both funnels record here instead, so the set is a consequence of the writes
     /// rather than of anyone's memory. Which of them an image should *carry* stays policy, in
     /// `std/tool/project.blsp`.
@@ -1390,7 +1390,7 @@ impl Heap {
     /// Record `names` as registries without writing them — the prelude-image loader's
     /// counterpart of the insert `registry_update` does on every write. A materialised
     /// prelude never calls `%registry-update!`, so the set the source boot built by
-    /// evaluating `(defmulti num/add :commutative)` and friends has to be carried in the
+    /// evaluating `(defability Add …)` and friends has to be carried in the
     /// image and re-marked here; `freeze_as_shared_code` then reads it into
     /// `SharedCode::registry_names` exactly as it does after a source boot. Without this the
     /// imaged boot's set was 10 names to the source boot's 12 — missing `*multi-algebra*` and

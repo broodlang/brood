@@ -76,6 +76,10 @@
 
 ;; ---- ability impl registration and dispatch -----------------------------------
 
+(defn- %ability-positions (aname)
+  "The argument positions `aname` dispatches on together, or nil when it dispatches on its first."
+  (first (get *ability-dispatch* aname)))
+
 ; The owning module of a record id keyword `:mod/name` (as a string), or nil for a
 ; built-in id (`:int`, `:default` — no `/`). The record NAME is the final `/`-segment, so
 ; the module is everything BEFORE the last `/` — a nested module keeps all its segments
@@ -117,10 +121,12 @@ resolution; `%impl-for` is what picks the winner."
   (if (or (nil? from) (%impl-app? from))
     4
     (let (from-name (->string from)
-          id-owner (%impl-id-owner key)
+          owns? (if (vector? key)
+                  (any? key (fn (id) (= from-name (%impl-id-owner id))))
+                  (= from-name (%impl-id-owner key)))
           abl-owner (let (o (%ability-owner-ns aname)) (if o (->string o) nil)))
       (cond
-        (= from-name id-owner) 3
+        owns? 3
         (= from-name abl-owner) 2
         else 1))))
 
@@ -190,8 +196,34 @@ resolution; `%impl-for` is what picks the winner."
   `from` is a genuine cross-module conflict (warned; last wins); from the SAME `from` it is
   hot-reload (silent); a strictly lower-tier registration is ignored (a higher tier holds the
   slot). Read-modify-write of `*impls*` — register at load time, as top-level `impl` does."
+  (%register-impl-check-key aname key)
   (%register-impl-check-arity aname op f)
   (%install-impl aname op key f from))
+
+(defn- %register-impl-check-key (aname key)
+  "Refuse an impl whose key is not of the shape its ability dispatches on: one id for an
+ordinary ability, a vector of as many ids as `:dispatch` names positions for the others
+(ADR-1022). It could never be reached. An ability not yet declared is not judged, as in
+`%register-impl-check-arity`."
+  (when (and (contains? *abilities* aname) (not (= key :default)))
+    (let (positions (%ability-positions aname))
+      (cond
+        (and positions (not (and (vector? key) (= (count key) (count positions)))))
+          (error "impl "
+            aname
+            ": it dispatches on "
+            (count positions)
+            " arguments, so an impl is for a "
+            "vector of "
+            (count positions)
+            " ids or `:default`, got "
+            (pr-str key))
+        (and (nil? positions) (vector? key))
+          (error "impl "
+            aname
+            ": it dispatches on its first argument, so an impl is for one id, got "
+            (pr-str key))
+        else nil))))
 
 (defn- %install-impl (aname op key f from)
   "The registration itself — precedence, the cross-module conflict warning, the two registry
@@ -239,6 +271,40 @@ the image was written."
   `:default` impl, or nil. One map fetch for the op's method set, then one by id."
   (let (methods (get *impls* op-key))
     (or (get methods key) (get methods :default))))
+
+;; Dispatch on several arguments (ADR-1022).
+;; `:dispatch [0 1]` makes an ability's ops choose by the identities of those arguments
+;; together. The key is the vector of them, matched exactly, then `:default`, else the loud
+;; `%no-impl`: never a nearest guess, so no two impls can both fit.
+
+(defn %register-ability-dispatch (aname positions mirror)
+  "Record that `aname` dispatches on the arguments at `positions`, and how an impl for `[a b]`
+answers for `[b a]` (`mirror`: nil, `:same` or `:negated`)."
+  (%registry-update! '*ability-dispatch* :assoc [aname] [positions mirror])
+  nil)
+
+(defn- %ability-own-key (aname id)
+  "The dispatch key `aname` uses for values of id `id` alone: the id, or for an ability that
+dispatches on several arguments that id in every position."
+  (let (positions (%ability-positions aname))
+    (if positions (seq/mapv positions (fn (_position) id)) id)))
+
+(defn %pair-impl-for (op-key key mirror)
+  "The impl fn of op `op-key` for the id vector `key`: an exact one; for a mirrored ability
+the impl of the swapped pair, with its arguments swapped back (and its answer negated for
+`:negated`); a `:default`; or nil. Looked for in that order at the call, so an impl written
+for a pair always comes before one read backwards, whatever order they loaded in."
+  (let (methods (get *impls* op-key)
+        exact (get methods key))
+    (cond
+      exact exact
+      (nil? mirror) (get methods :default)
+      else
+        (let (swapped (get methods [(nth key 1) (nth key 0)]))
+          (cond
+            (nil? swapped) (get methods :default)
+            (= mirror :negated) (fn (left right) (- 0 (swapped right left)))
+            else (fn (left right) (swapped right left)))))))
 
 (defn %next-impl (aname op key from args)
   "Call the impl of `aname`'s `op` for id `key` one precedence tier below the one `from`
@@ -329,7 +395,7 @@ which is meaningless for a rope, so falling through unconditionally would swap a
       ;; a method form is `(op (args) body…)`, `impl`'s spelling
       (%register-impl aname
         (first m)
-        id
+        (%ability-own-key aname id)
         (reflect/eval (cons 'fn (cons (%method-params aname (first m) (second m)) (rest (rest m)))))
         from))))
 
@@ -358,11 +424,12 @@ which is meaningless for a rope, so falling through unconditionally would swap a
 (defn satisfies? (aname x)
   "True if ability `aname` is implemented for `x`'s identity — every declared op
   resolves (directly or via `:default`). Lets a caller branch instead of letting the op
-  raise the missing-impl error. False for an unknown ability.
+  raise the missing-impl error. False for an unknown ability. For an ability that dispatches
+  on several arguments the question is whether it is implemented for `x` with its own kind.
 
     (satisfies? 'Display 1)       ;=> true
     (satisfies? 'NoSuchThing 1)   ;=> false"
-  (let (key (%identity-of x)
+  (let (key (%ability-own-key aname (%identity-of x))
         ops (%ability-ops aname))
     (if ops
       (every? ops (fn (spec) (%impl-for [aname (first spec)] key)))
@@ -399,6 +466,24 @@ which is meaningless for a rope, so falling through unconditionally would swap a
                    "/"
                    (string/substring nm (inc cut) (%string-length nm))))))
     m))
+
+(defn- %impl-key-kw (aname key)
+  "An `impl`'s key as dispatch spells it: one id, or a vector of ids for an ability with
+`:dispatch`. `:default` is the whole key, never one position of it."
+  (if (vector? key)
+    (seq/mapv key
+      (fn (id)
+        (if (or (= id :default) (not (or (symbol? id) (keyword? id))))
+          (error "impl "
+            aname
+            " "
+            (pr-str key)
+            ": each position is a record name or a built-in id keyword; "
+            "the catch-all is `(impl "
+            aname
+            " :default …)`")
+          (%ability-id-kw id))))
+    (%ability-id-kw key)))
 
 (defn- %defability-op-call (impl-sym arg-syms)
   "The dispatch call an op emits once its impl `impl-sym` is resolved. A fixed-arity op
@@ -444,7 +529,7 @@ which is meaningless for a rope, so falling through unconditionally would swap a
     (go (if (string? (first specs)) (rest specs) specs) nil)))
 
 ;; An op spec is `(op (args…) …)`: its parameter list is a LIST, as in `defn`, `fn` and
-;; `defmethod` (ADR-512). A vector there is an error naming the list spelling — it used to
+;; `impl` (ADR-512). A vector there is an error naming the list spelling — it used to
 ;; be the spelling, and a vector in a parameter position destructures, so it reads as
 ;; something else (ADR-149). A duplicated op name is an error too: the second `defn` would
 ;; shadow the first.
@@ -503,6 +588,15 @@ which is meaningless for a rope, so falling through unconditionally would swap a
   maps a record's field names to a list of `impl` method forms, which `defrecord`'s
   `:derives` splices in (see `defrecord`).
 
+  An optional `:dispatch [0 1]` clause chooses the impl by the identities of the arguments at
+  those positions together, for an operation that depends on more than its first (ADR-1022).
+  An impl is then for a vector of ids. `:mirror :same` lets an impl for `[a b]` answer for
+  `[b a]` with the arguments swapped (`+`), and `:mirror :negated` with the answer negated too
+  (a comparison); an impl written for the pair itself always comes first.
+
+    (defability Blend :dispatch [0 1] :mirror :same (blend (one other) :-> color))
+    (impl Blend [ink water] (blend (ink water) …))     ; (blend water ink) too
+
     (defability Size  (size (self) :-> int))
     (defability Store (fetch (self k)) (put (self k v)))
     (defability Shape :sealed [circle rect] (area (self) :-> float))"
@@ -521,6 +615,8 @@ which is meaningless for a rope, so falling through unconditionally would swap a
         sealed-ids (if sealed-vec (map sealed-vec %ability-id-kw) nil)
         derive-fn (%form-after specs :derive-record)
         requires-vec (%form-after specs :requires)
+        positions (%defability-dispatch aname specs ops)
+        mirror (%form-after specs :mirror)
         ; pass `(reflect/current-ns)` as the owner — evaluated at load in the DEFINING module, so
         ; `*ability-owner*` records where the ability was declared (ADR-172 precedence).
         ; The specs are stored WITH their bodies so the checker can tell a provided op from
@@ -535,6 +631,9 @@ which is meaningless for a rope, so falling through unconditionally would swap a
                                   (list 'quote aname)
                                   (cons '/list sealed-ids)))
                           nil))
+                (if positions
+                  (list (list '%register-ability-dispatch (list 'quote aname) positions mirror))
+                  nil)
                 ; the `:derive-record` recipe is emitted UNQUOTED — evaluated to a closure at
                 ; load, so `defrecord`'s `:derives` can call it at expansion (ADR-185).
                 (if derive-fn
@@ -614,16 +713,25 @@ which is meaningless for a rope, so falling through unconditionally would swap a
                           (->string op-name)
                           "` — an operation of ability `"
                           (->string aname)
-                          "`, dispatching on its first argument."
+                          (if positions
+                            "`, dispatching on several of its arguments together."
+                            "`, dispatching on its first argument.")
                           (if ability-doc (str "\n\n" ability-doc) ""))
                         (list 'let
                           ; `%dispatch` is `%impl-for` through the per-op inline cache (ADR-172
                           ; §7): the op passes `*impls*` so the kernel stays decoupled from the
                           ; global's name; a hit skips the two CHAMP lookups. Cache-transparent.
-                          (list id-sym
-                            (list '%identity-of first-arg)
-                            impl-sym
-                            (list '%dispatch '*impls* op-key id-sym))
+                          (if positions
+                            (list id-sym
+                              (cons '/vector
+                                (map positions
+                                  (fn (position) (list '%identity-of (nth arg-syms position)))))
+                              impl-sym
+                              (list '%pair-impl-for op-key id-sym mirror))
+                            (list id-sym
+                              (list '%identity-of first-arg)
+                              impl-sym
+                              (list '%dispatch '*impls* op-key id-sym)))
                           (list 'if
                             impl-sym
                             ; the resolved call — direct for a fixed arity, `apply` for a
@@ -632,6 +740,43 @@ which is meaningless for a rope, so falling through unconditionally would swap a
                             checked-call
                             (list '%no-impl op-key id-sym))))))))
     (cons 'do (append reg (append op-defs provided-defs)))))
+
+(defn- %defability-dispatch (aname specs ops)
+  "The `:dispatch` positions of a `defability`, checked, or nil for one that dispatches on its
+first argument. Refused: positions some op does not take, a `:mirror` that is not between two
+arguments, and `:sealed`/`:requires` beside it, which speak of one id."
+  (let (positions (%form-after specs :dispatch)
+        mirror (%form-after specs :mirror)
+        fixed-count (fn (op) (count (seq/take-while (second op) (fn (param) (not (= param '&)))))))
+    (cond
+      (and (nil? positions) mirror)
+        (error "defability " aname ": `:mirror` needs `:dispatch [0 1]` beside it")
+      (nil? positions) nil
+      (not (and (vector? positions)
+             (> (count positions) 1)
+             (every? positions (fn (position) (and (int? position) (>= position 0))))
+             (= (count (into #{} positions)) (count positions))))
+        (error "defability "
+          aname
+          ": `:dispatch` takes a vector of two or more argument positions, like [0 1], got "
+          (pr-str positions))
+      (or (%form-after specs :sealed) (%form-after specs :requires))
+        (error "defability "
+          aname ": `:sealed` and `:requires` name one id each, so they do not go with `:dispatch`")
+      (not (every? ops (fn (op) (every? positions (fn (position) (< position (fixed-count op)))))))
+        (error "defability "
+          aname
+          ": every op must take the arguments `:dispatch` names, "
+          (pr-str positions))
+      (nil? mirror) positions
+      (not (includes? [:same :negated] mirror))
+        (error "defability " aname ": `:mirror` is `:same` or `:negated`, got " (pr-str mirror))
+      (not (and (= positions [0 1])
+             (every? ops (fn (op) (and (= (count (second op)) 2) (= (fixed-count op) 2))))))
+        (error "defability "
+          aname ": `:mirror` swaps the two arguments of a two-argument op, so it needs "
+          "`:dispatch [0 1]` and ops of exactly two")
+      else positions)))
 
 (defn- %op-declared-ret (specs op-name)
   "The `:-> RET` form `defability` declared for `op-name` among `specs`, or nil when the op
@@ -758,6 +903,7 @@ error is a `:blame :callee` contract error, like a function's own result mismatc
 
     (impl Size :int             (size (n) n))
     (impl Size geometry/circle  (size (c) (get c :r)))
+    (impl Add [money :int]      (num/add (sum extra) …))   ; an ability with `:dispatch`
 
   Inside a method body, `(next-impl)` calls the impl this one shadows — the next
   precedence tier down, else the ability's `:default` — with the same arguments, or with
@@ -770,7 +916,7 @@ error is a `:blame :callee` contract error, like a function's own result mismatc
   ; never by a wrapper around each method body here, which would make every impl a real
   ; activation and stop `(impl Port :native (write (p s) (%port-write p s)))` being elided
   ; to its primitive (KI-182).
-  (let (id-kw (%ability-id-kw key)
+  (let (id-kw (%impl-key-kw aname key)
         aname (%ability-name aname))
     (cons 'do
       (map methods
@@ -797,7 +943,7 @@ error is a `:blame :callee` contract error, like a function's own result mismatc
 
   Returns the number of impls actually removed, so a caller can tell a retraction from a
   no-op. A `key` that never had an impl is a quiet zero."
-  (let (id-kw (%ability-id-kw key)
+  (let (id-kw (%impl-key-kw aname key)
         aname (%ability-name aname))
     (list '%unimpl-do
       (list 'quote aname)
@@ -811,240 +957,6 @@ error is a `:blame :callee` contract error, like a function's own result mismatc
   there. Separate from the macro so the op list can come from the ability's own declaration
   at expansion time or from a caller's list at runtime."
   (fold ops 0 (fn (n op) (if (%unregister-impl aname op key) (inc n) n))))
-
-;; The position of `:->` in a `defmulti`'s opts, or nil. `:->` is the same marker an
-;; ability op spec uses for its return (`(compare-to (self other) :-> int)`), so a reader
-;; meets one spelling for "and it returns" across both dispatch forms.
-(defn- %index-of-arrow (opts)
-  (%arrow-at opts 0))
-(defn- %arrow-at (opts i)
-  (cond
-    (empty? opts) nil
-    (%eq (first opts) :->) i
-    else (%arrow-at (rest opts) (inc i))))
-
-;; ── Multiple dispatch: `defmulti` / `defmethod` (ADR-179) ──────────────────────
-;; Dispatch on the IDENTITY-TUPLE of the arguments, resolved by EXACT match, then a declared
-;; `:default`, else a loud `%no-method` error — never a nearest-neighbour guess. Ambiguity is
-;; impossible by construction (no partial wildcards). A `defmulti` may declare a closure
-;; algebra — `:commutative` or `:antisymmetric` — that derives each off-diagonal binary
-;; method's mirror, so a binary operator is authored as the upper triangle of its type matrix.
-;; The single-dispatch seam is still `defability`/`impl`; this is its multi-arg sibling.
-
-(def- *methods* {}) ; multimethod name → { [id …] → fn, :default → fn }
-(def- *multi-algebra* {}) ; multimethod name → :commutative | :antisymmetric | nil (declared)
-(def- *multi-ret* {}) ; multimethod name → its declared `:-> RET` type form, or nil
-(def- *method-from* {}) ; [mname key] → registering ns, for cross-module conflict detection
-(defn %register-multi (mname algebra & more)
-  "Declare multimethod `mname` with optional closure `algebra` (nil, :commutative, or
-  :antisymmetric) and optional declared return type `ret` (the `:-> RET` tail). Records the
-  algebra so `%register-method` can derive each mirror, and the return so the checker can
-  type a CALL — a multimethod's own body is the dispatch machinery, so its inferred type is
-  opaque and the declaration is the only static handle, exactly as an ability op's `:-> RET`
-  is (`types/check/infer.rs`).
-
-  `& more` rather than a fixed `ret` parameter: absent must be distinguishable from an
-  explicitly declared nil, and a variadic tail is how that is spelled."
-  (%registry-update! '*multi-algebra* :assoc [mname] algebra)
-  (when (not (empty? more))
-    (%registry-update! '*multi-ret* :assoc [mname] (first more)))
-  nil)
-
-(defn reflect/multi-return-type (mname)
-  "The declared `:-> RET` type form of multimethod `mname`, or nil when it declares none.
-  The multimethod counterpart of `%op-declared-ret`, which reads an ability op's declared
-  return out of its `defability` specs. The Rust checker does not call this — it reads the
-  `*multi-ret*` registry from the heap directly (`types/check/protocol.rs`) — so this is the
-  in-language accessor: introspection, and the way a test asserts what a `:->` recorded.
-
-      (reflect/multi-return-type 'compare-to)   ;=> int"
-  (get *multi-ret* mname))
-
-(defn %multi-resolve (mname key)
-  "The method fn of multimethod `mname` for identity-tuple `key` (a vector), else the declared
-  `:default` method, else nil. Exact match or declared fallback — never a nearest guess."
-  (let (methods (get *methods* mname))
-    (or (get methods key) (get methods :default))))
-
-(defn %no-method (mname key)
-  "The loud, structured error a multimethod raises when neither an exact method nor a
-  `:default` covers identity-tuple `key`: `{:kind :%no-method :message … :multi :key :have}`
-  (the multiple-dispatch sibling of `%no-impl`). `error-message` returns the human text."
-  (let (known (keys (or (get *methods* mname) {}))
-        message (if (empty? known)
-                  (str "multimethod " mname ": no method for " key)
-                  (str "multimethod " mname ": no method for " key " — have " known)))
-    (%raise {:kind :%no-method :code "E0090" :message message :multi mname :key key :have known})))
-
-(defn- %register-method-store (mname key f)
-  "Store method `f` at EXACT `key` for `mname` (overwrites — an authored method always wins)."
-  (%registry-update! '*methods* :assoc [mname key] f)
-  nil)
-
-(defn- %register-method-derive (mname key f)
-  "Fill the CLOSURE-derived mirror at `key` only if ABSENT — an explicitly authored method of
-  the same key must never be clobbered by a derived one, whatever the load order."
-  ;; `:assoc-new` does the absent-check INSIDE the lock — checking out here would let a
-  ;; derived mirror clobber an authored method registered in between.
-  (%registry-update! '*methods* :assoc-new [mname key] f)
-  nil)
-
-(defn %register-method (mname key f from)
-  "Register method `f` of multimethod `mname` for identity-tuple `key` (a vector), tagged with
-  ns `from`. Derives the mirror per the declared algebra for a BINARY off-diagonal key
-  (:commutative → `(f y x)`; :antisymmetric → `(- 0 (f y x))`). STRICT: the multimethod must
-  be declared first, a closure needs a binary key, and a same-key re-register from a DIFFERENT
-  module is a loud conflict (last wins) — nothing is left unclear."
-  ; The multimethod must be declared (so its algebra/shape is known). Unclear otherwise —
-  ; fail at load, not silently at a later dispatch.
-  (when (not (contains? *multi-algebra* mname))
-    (error "defmethod "
-      mname " " key ": no `(defmulti " mname " …)` is in scope — "
-      "declare the multimethod before adding methods"))
-  (let (prov [mname key]
-        has-prev (contains? *method-from* prov)
-        prev-from (get *method-from* prov))
-    (when (and has-prev (not (= prev-from from)))
-      (%write-out (str "warning: multimethod "
-                    mname " method for " key " — redefined from " prev-from " by " from
-                    " (last wins)" "\n")))
-    (%register-method-store mname key f)
-    (%registry-update! '*method-from* :assoc [prov] from))
-  (let (algebra (get *multi-algebra* mname))
-    ; the `:default` catch-all is a keyword sentinel, not a tuple — never a closure target.
-    (when (and algebra (vector? key))
-      ; a closure encodes a BINARY-operator law; refuse to derive on a non-binary key.
-      (when (not (= (count key) 2))
-        (error "defmethod "
-          mname
-          " "
-          key
-          ": a "
-          algebra
-          " closure needs a binary (2-arg) "
-          "method, but this key has "
-          (count key)
-          " position(s)"))
-      (let (left (nth key 0) right (nth key 1))
-        ; skip the diagonal (key = its own mirror — it would wrap itself)
-        (when (not (= left right))
-          (let (mirror [right left])
-            (cond
-              (= algebra :commutative) (%register-method-derive mname mirror (fn (x y) (f y x)))
-              (= algebra :antisymmetric)
-                (%register-method-derive mname
-                  mirror
-                  (fn (x y) (- 0 (f y x))))
-              else
-                (error "defmulti "
-                  mname ": unknown algebra " algebra
-                  " (expected :commutative, :antisymmetric, or none)")))))))
-  nil)
-
-(defmacro defmulti (mname & opts)
-  "Declare multimethod `mname`, dispatching on the IDENTITY-TUPLE of its arguments: an EXACT
-  method, then a `:default` method, else a loud `%no-method` error — never a nearest guess.
-  An optional algebra keyword derives each off-diagonal binary method's mirror — `:commutative`
-  (`+`/`*`/`min`/`max`) or `:antisymmetric` (`compare-to`) — so a binary op is authored as the
-  UPPER TRIANGLE of its type-pair matrix. See [[decisions]] ADR-179.
-
-An optional leading docstring is carried onto the generated function.
-
-    (defmulti num/add :commutative)
-    (defmulti compare-to :antisymmetric)
-    (defmulti render)"
-  (let (
-        ;; An optional LEADING docstring, like `defn`/`defability`, so a multimethod has a
-        ;; `(doc …)` for `nest doc`, the LSP and `(audit/undocumented)`.
-        multi-doc (if (and (seq opts) (string? (first opts))) (first opts) nil)
-        opts (if multi-doc (rest opts) opts)
-        ret-pos (%index-of-arrow opts)
-        ret (if ret-pos (nth opts (inc ret-pos)) nil)
-        ; ABSENT is not `nil`. `nil` is a legal return type — `sig` and `defability` both
-        ; accept `:-> nil` — so "was a type given?" is a question about POSITION, never about
-        ; the value read: a `(nil? ret)` test would reject a legal `:-> nil`, and a DANGLING
-        ; `:->` (`(defmulti f :commutative :->)`) must be an error, not silently dropped.
-        ret-missing? (and ret-pos (>= (inc ret-pos) (count opts)))
-        opts (if ret-pos (take opts ret-pos) opts)
-        algebra (if (empty? opts) nil (first opts)))
-    ; STRICT: an unknown algebra keyword is a clear declaration error — fail at expansion.
-    (when (and algebra (not (includes? (list :commutative :antisymmetric) algebra)))
-      (error "defmulti "
-        mname ": unknown algebra " algebra " (expected :commutative, :antisymmetric, or none)"))
-    (when ret-missing?
-      (error "defmulti " mname ": `:->` must be followed by a return type"))
-    (list 'do
-      ; Pass the return ONLY when one was declared. `%register-multi` takes it as a variadic
-      ; tail precisely so absent stays distinguishable from a declared `nil` (see its
-      ; docstring); always passing a third argument would defeat that.
-      (if ret-pos
-        (list '%register-multi (list 'quote mname) algebra (list 'quote ret))
-        (list '%register-multi (list 'quote mname) algebra))
-      (list 'defn
-        mname
-        '(& args)
-        (str "`"
-          (->string mname)
-          "` — a multimethod, dispatching on the identity tuple "
-          "of its arguments."
-          (if multi-doc (str "\n\n" multi-doc) ""))
-        (list 'let
-          (list 'key
-            (list 'seq/mapv 'args '%identity-of)
-            'f
-            (list '%multi-resolve (list 'quote mname) 'key))
-          (list 'if
-            'f
-            (list '/apply 'f 'args)
-            (list '%no-method (list 'quote mname) 'key)))))))
-
-(defmacro defmethod (mname pattern arglist & body)
-  "Register a method of multimethod `mname` for identity `pattern` — a vector whose positions
-  are a built-in id keyword (`:int`) or a record name (`money`, `geo/circle`), the same
-  spelling `impl` uses. STRICT (no guessing): the pattern must be a vector of ids and the
-  method's arg count must match the pattern length — a mismatch fails at load.
-
-    (defmethod num/add [money money] (a b) (money (+ (cents a) (cents b))))
-    (defmethod num/add [money :int]  (m n) (money (+ (cents m) n)))    ; + is commutative
-    (defmethod render   :default     (x) (str x))                      ; the catch-all"
-  (cond
-    ; the catch-all: consulted only when no exact identity-tuple matches. A keyword sentinel,
-    ; not a tuple — so it is arity-agnostic and never a closure target.
-    (= pattern :default)
-      (list '%register-method
-        (list 'quote mname)
-        :default (cons 'fn (cons arglist body))
-        (list '/reflect/current-ns))
-    (vector? pattern)
-      (do
-        (when (not (every? pattern (fn (p) (or (symbol? p) (keyword? p)))))
-          (error "defmethod "
-            mname " " pattern ": each position must be a record name or a " "built-in id keyword"))
-        ; `:default` is the whole-pattern catch-all, never a single position — reject the mix.
-        (when (any? pattern (fn (p) (= p :default)))
-          (error "defmethod "
-            mname " " pattern ": `:default` is the catch-all, not a dispatch "
-            "position — write `(defmethod " mname " :default …)`"))
-        (when (not (= (count pattern) (count arglist)))
-          (error "defmethod "
-            mname
-            " "
-            pattern
-            ": the method takes "
-            (count arglist)
-            " arg(s) but the pattern has "
-            (count pattern)
-            " position(s)"))
-        ; resolve each position to the id keyword a value presents (records qualified, `impl`).
-        (let (key (seq/mapv pattern %ability-id-kw))
-          (list '%register-method
-            (list 'quote mname)
-            (list 'quote key)
-            (cons 'fn (cons arglist body))
-            (list '/reflect/current-ns))))
-    else
-      (error "defmethod "
-        mname ": the dispatch pattern must be a vector of ids or " "`:default`, got " pattern)))
 
 ;; ── Display / Inspect: the print protocol (always on) ──────────────────────────
 (defability Display
@@ -1175,34 +1087,33 @@ field lookup, so these are called only for a custom-collection record — see
 ;; Total ordering for a RECORD: the seam `sort`/`sort-by` (and any `%ord-compare` caller)
 ;; consult. `compare-to` returns -1 / 0 / 1.
 ;;
-;; `compare-to` is a multimethod (ADR-179): `:antisymmetric`, so a `[ver :int]` method
-;; derives `[:int ver]` as its negation. STRICT like `Num` — there is NO `:default`: a record
-;; type must define `compare-to` to be ordered (`<`/`<=`/`>`/`>=`/`sort`), else the pair is a
-;; loud `%no-method` (a record is not silently ordered by its map layout). `(compare-to a b)`
-;; → -1 / 0 / 1.
+;; It dispatches on both arguments (ADR-1022) with `:mirror :negated`, so an impl for
+;; `[ver :int]` answers for `[:int ver]` with the sign turned. STRICT like the arithmetic
+;; abilities — there is NO `:default`: a record type must implement `Comparable` to be ordered
+;; (`<`/`<=`/`>`/`>=`/`sort`), else the pair is a loud `%no-impl` (a record is not silently
+;; ordered by its map layout). `(compare-to a b)` → -1 / 0 / 1.
 ;;
-;; There is no `Ord` ability: ordering is this multimethod plus `%ord-compare`, so
-;; `:derives [Ord]` is an expansion error.
-;;
-;; The `:-> int` machine-checks the return: otherwise a method handing back a string or nil
+;; The `:-> int` machine-checks the return: otherwise an impl handing back a string or nil
 ;; would be caught by nothing, and `sort` would compare on garbage. Declaring it types
-;; every `(compare-to a b)` call site and makes each method body checkable.
-(defmulti compare-to
+;; every `(compare-to a b)` call site and makes each impl's body checkable.
+(defability Comparable
   "Three-way comparison: negative when `a` sorts before `b`, zero when they tie,
 positive when `a` sorts after. The seam `compare`/`<`/`sort` consult for a record.
 
     (compare-to (datetime/parse-date \"2026-01-01\") (datetime/parse-date \"2026-08-27\"))   ;=> -1"
-  :antisymmetric :-> int)
+  :dispatch [0 1]
+  :mirror :negated
+  (compare-to (a b) :-> int))
 
-;; Record-aware compare: a record uses its `compare-to` (a type with no such method is a loud
-;; %no-method — strict), everything else the kernel `compare`. This is the comparator
+;; Record-aware compare: a record uses its `compare-to` (a type with no such impl is a loud
+;; %no-impl — strict), everything else the kernel `compare`. This is the comparator
 ;; `sort`/`sort-by` use, so a record type that defines one orders itself while built-ins keep the native
 ;; path.
 (defn %ord-compare (a b)
   "Record-aware three-way comparison returning -1 / 0 / 1: a record defers to its `compare-to`
 method, everything else to the kernel `compare`. This is the comparator `sort`/`sort-by`
 use, so a record type that defines one orders itself while built-ins keep the native path. A record type
-with no `compare-to` method is a loud `%no-method` error — never a silent order by map layout."
+with no `compare-to` impl is a loud `%no-impl` error — never a silent order by map layout."
   (if (record? a) (compare-to a b) (compare a b)))
 
 ;; `<` and `<=` on a RECORD as the kernel's `%lt` / `%le` hand them back to the engine (ADR-505):
@@ -1221,32 +1132,40 @@ with no `compare-to` method is a loud `%no-method` error — never a silent orde
 as the kernel `<=` hands it back to the engine (ADR-505)."
   (<= (%ord-sign "<=" (compare-to a b)) 0))
 
-;; Num — arithmetic for a RECORD (a money value, complex number, 2-D vector, bignum), as
-;; multimethods (ADR-179) dispatching on BOTH operands. A record operand to `+`/`-`/`*`/`/`
-;; dispatches here — but NOT from the operators themselves (a Brood branch in `+` defeats the
-;; JIT's arithmetic specialization); the kernel `%add`/`%sub`/`%mul`/`%div`
-;; builtins call the matching `num-*` multimethod only on their COLD fallback, when EITHER
-;; operand is a record, so int/float arithmetic is byte-for-byte untouched. `+`/`*` are
-;; `:commutative` (author `[usd :int]` and `[:int usd]` is derived); `-`/`/` are not. There is
-;; NO `:default` — a pair with no method gets the loud `%no-method` error.
-(defmulti num/add
+;; Arithmetic for a RECORD (a money value, complex number, 2-D vector, bignum): an ability
+;; per operator, each dispatching on BOTH operands (ADR-1022). One each because a type has
+;; some and not others — a date has a difference and no sum — and an impl must supply every op
+;; of its ability. A record operand to `+`/`-`/`*`/`/` dispatches here — but NOT from the
+;; operators themselves (a Brood branch in `+` defeats the JIT's arithmetic specialization);
+;; the kernel `%add`/`%sub`/`%mul`/`%div` builtins call the matching op only on their COLD
+;; fallback, when EITHER operand is a record, so int/float arithmetic is byte-for-byte
+;; untouched. There is NO `:default` — a pair with no impl gets the loud `%no-impl` error.
+(defability Add
   "Addition for a type `+` does not know natively — the seam `+` consults for a record.
 
-    (num/add (usd 300) (usd 400))   ;~> …whatever the `[usd usd]` method registered for it returns…"
-  :commutative)
-(defmulti num/sub
+    (num/add (usd 300) (usd 400))   ;~> …whatever the `[usd usd]` impl returns…"
+  :dispatch [0 1]
+  :mirror :same
+  (num/add (a b)))
+(defability Sub
   "Subtraction for a type `-` does not know natively — the seam `-` consults for a record.
 
-    (num/sub (usd 700) (usd 300))   ;~> …whatever the `[usd usd]` method registered for it returns…")
-(defmulti num/mul
+    (num/sub (usd 700) (usd 300))   ;~> …whatever the `[usd usd]` impl returns…"
+  :dispatch [0 1]
+  (num/sub (a b)))
+(defability Mul
   "Multiplication for a type `*` does not know natively — the seam `*` consults for a record.
 
-    (num/mul (usd 300) 2)   ;~> …whatever the `[usd :int]` method registered for it returns…"
-  :commutative)
-(defmulti num/div
+    (num/mul (usd 300) 2)   ;~> …whatever the `[usd :int]` impl returns…"
+  :dispatch [0 1]
+  :mirror :same
+  (num/mul (a b)))
+(defability Div
   "Division for a type `/` does not know natively — the seam `/` consults for a record.
 
-    (num/div (usd 700) 2)   ;~> …whatever the `[usd :int]` method registered for it returns…")
+    (num/div (usd 700) 2)   ;~> …whatever the `[usd :int]` impl returns…"
+  :dispatch [0 1]
+  (num/div (a b)))
 
 ;; The per-print-argument hook the prelude installs into `*show*` at the end of boot
 ;; (Display is core, ADR-172 §8 — no activation step). Only a RECORD is routed through

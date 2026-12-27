@@ -121,25 +121,25 @@ const SHOULD_WARN: &[(&str, &str)] = &[
         "(defability Shape (area (self))) (defability Sizer (area (thing)))",
         "unique per module",
     ),
-    // ---- multimethod missing-method: a fully-known tuple with no method (ADR-179) ----
+    // ---- several arguments dispatched together: a fully-known pair with no impl (ADR-1022) ----
     (
-        "(defmulti mm) (defmethod mm [:int :int] (a b) a) (defn f () (mm 1 \"x\"))",
-        "no method for",
+        "(defability Mm :dispatch [0 1] (mm (left right))) (impl Mm [:int :int] (mm (a b) a)) (defn f () (mm 1 \"x\"))",
+        "no impl of",
     ),
-    // inference hook: a record-typed *variable* arg with no method (ADR-179).
+    // inference hook: a record-typed *variable* arg with no impl.
     (
-        "(defrecord usd (cents)) (defmulti scale) (defmethod scale [usd :int] (m n) m) \
+        "(defrecord usd (cents)) (defability Scale :dispatch [0 1] (scale (left right))) (impl Scale [usd :int] (scale (m n) m)) \
          (defn f () (let (x (usd 1)) (scale x 2.5)))",
-        "no method for",
+        "no impl of",
     ),
-    // operator sugar: `(+ record scalar)` routes to num/add; no method → warn (ADR-179).
+    // operator sugar: `(+ record scalar)` routes to num/add; no impl → warn.
     (
-        "(defrecord usd (cents)) (defmethod num/add [usd usd] (a b) a) (defn f () (+ (usd 1) 2.5))",
+        "(defrecord usd (cents)) (impl Add [usd usd] (num/add (a b) a)) (defn f () (+ (usd 1) 2.5))",
         "num/add",
     ),
     // operator sugar: `(< record scalar)` routes to compare-to.
     (
-        "(defrecord usd (cents)) (defmethod compare-to [usd usd] (a b) 0) (defn f () (< (usd 1) 5))",
+        "(defrecord usd (cents)) (impl Comparable [usd usd] (compare-to (a b) 0)) (defn f () (< (usd 1) 5))",
         "compare-to",
     ),
 ];
@@ -202,24 +202,24 @@ const SHOULD_NOT_WARN: &[&str] = &[
     "(defability Shape (area (self))) (defability Boxer (volume (self)))",
     // redeclaring the SAME ability (hot reload) re-binds the same op — not a collision.
     "(defability Shape (area (self))) (defability Shape (area (self)))",
-    // ---- multimethod coverage: a covered tuple, a derived mirror, and :default stay silent ----
+    // ---- joint dispatch: a covered pair, a mirrored one, and :default stay silent ----
     // an exact method covers the call.
-    "(defmulti mm) (defmethod mm [:int :int] (a b) a) (defn f () (mm 1 2))",
+    "(defability Mm :dispatch [0 1] (mm (left right))) (impl Mm [:int :int] (mm (a b) a)) (defn f () (mm 1 2))",
     // a :commutative op's [A B] method also covers the mirror order [B A] — must NOT warn.
-    "(defmulti mm :commutative) (defmethod mm [:int :string] (a b) a) (defn f () (mm \"x\" 1))",
+    "(defability Mm :dispatch [0 1] :mirror :same (mm (left right))) (impl Mm [:int :string] (mm (a b) a)) (defn f () (mm \"x\" 1))",
     // a :default method catches any tuple.
-    "(defmulti mm) (defmethod mm :default (a b) a) (defn f () (mm 1 \"x\"))",
+    "(defability Mm :dispatch [0 1] (mm (left right))) (impl Mm :default (mm (a b) a)) (defn f () (mm 1 \"x\"))",
     // an arg of unknown identity (a variable) leaves the tuple uncertain — defer, don't warn.
-    "(defmulti mm) (defmethod mm [:int :int] (a b) a) (defn f (x) (mm x 2))",
+    "(defability Mm :dispatch [0 1] (mm (left right))) (impl Mm [:int :int] (mm (a b) a)) (defn f (x) (mm x 2))",
     // ---- operator sugar: only a record operand is checked, and a covered pair stays silent ----
-    // pure numbers never route to a multimethod — `(+ 1 2)` must NOT warn.
-    "(defrecord usd (cents)) (defmethod num/add [usd usd] (a b) a) (defn f () (+ 1 2))",
+    // pure numbers never route to an ability — `(+ 1 2)` must NOT warn.
+    "(defrecord usd (cents)) (impl Add [usd usd] (num/add (a b) a)) (defn f () (+ 1 2))",
     // a covered record pair (`num/add [usd usd]`) stays silent.
-    "(defrecord usd (cents)) (defmethod num/add [usd usd] (a b) a) (defn f () (+ (usd 1) (usd 2)))",
+    "(defrecord usd (cents)) (impl Add [usd usd] (num/add (a b) a)) (defn f () (+ (usd 1) (usd 2)))",
     // a covered comparison pair (`compare-to [usd usd]`) stays silent.
-    "(defrecord usd (cents)) (defmethod compare-to [usd usd] (a b) 0) (defn f () (< (usd 1) (usd 2)))",
+    "(defrecord usd (cents)) (impl Comparable [usd usd] (compare-to (a b) 0)) (defn f () (< (usd 1) (usd 2)))",
     // inference: a covered record-variable call stays silent.
-    "(defrecord usd (cents)) (defmulti scale) (defmethod scale [usd :int] (m n) m) \
+    "(defrecord usd (cents)) (defability Scale :dispatch [0 1] (scale (left right))) (impl Scale [usd :int] (scale (m n) m)) \
      (defn f () (let (x (usd 1)) (scale x 3)))",
     // ---- string patterns (ADR-770): a value past a refutable `(str …)` clause is still the value.
     // The pattern once lowered with an exit for "not a string" apart from one for "a string

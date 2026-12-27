@@ -744,13 +744,9 @@ fn expr_ty_inner(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
                         {
                             return Some(ret.clone());
                         }
-                        // The same handle for a MULTIMETHOD's declared `:-> RET`. A
-                        // `defmulti` generic is a `defn` whose body is the dispatch
-                        // machinery, so its inferred type is just as opaque as an ability
-                        // op's, and the declaration is the only thing that can type
-                        // `(compare-to a b)` at a call site. Sound for the same reason:
-                        // `check_method_returns` warns when a method body does not conform.
-                        if let Some(info) = ctx.multi()
+                        // The same for an op that dispatches on several arguments
+                        // (`(compare-to a b)`), checked the same way.
+                        if let Some(info) = ctx.joint()
                             && let Some(ret) = info.ret_of(s)
                         {
                             return Some(ret.clone());
