@@ -5,6 +5,38 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-466 — A length was not read in two places in the type relations ✅ fixed 2026-12-27
+
+`{}` was found inside `{a?: bool, …}` of at least two entries once that type stood in a union: the rule
+for a record covered by several alternatives compared the fields and not the length. And
+`(or 7 "")` of length two or more kept its list of strings after the last string had gone, so its
+complement left `""` out.
+
+**Fix.** An alternative whose length the record may not have does not help cover it; a term with no
+strings keeps no list of them.
+
+**Guard.** `types::tests::a_record_too_short_for_an_alternative_is_not_covered_by_it`,
+`…a_length_no_listed_string_has_leaves_no_string_behind`.
+
+## KI-465 — Values were lost from types that hold themselves ✅ fixed 2026-12-27
+
+Four ways to one symptom, a value the checker calls impossible where it is not:
+
+- `μX.(vector | list<X | int>)` unrolled for a comparison kept `X` and dropped `int`:
+  `from_terms_as_written` returned at the first recursive term, without the ones after it.
+- A length written into the body of a recursive type bound every value inside it too.
+- A recursive type was compared with a union tag by tag. Its `X`, out of its binder, read as the `X` of
+  the alternative beside it, so one was absorbed by the other.
+- The same from the other side, a plain term against a recursive alternative.
+
+**Fix.** The terms are all kept; a length goes on the unrolled type; a recursive type is compared whole,
+and that several alternatives cover it together is not proven.
+
+**Guard.** `tests/type_relations_have_a_model.rs` found all of these and KI-466: random types, each with a
+description that says by itself which values it holds, and every relation held against them. Each has a
+test of its own in `types/tests.rs`: `what_stands_beside_a_reference_…`, `the_length_of_a_recursive_type_…`,
+`two_recursive_types_in_a_union_…`.
+
 ## KI-464 — The checker took any value to fit some types that hold themselves ✅ fixed 2026-12-27
 
 `μX.(int | [(inner | X)])`, where `inner` is itself recursive (`μY.(string | [Y Y])`), was found to

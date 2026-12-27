@@ -250,11 +250,10 @@ impl Ty {
     /// operand: a binder over a union, or binders alone.
     fn from_terms_as_written(terms: Vec<Ty>) -> Ty {
         let mut kept: Vec<Ty> = Vec::with_capacity(terms.len());
+        if terms.iter().any(|term| term.alts.is_some() && term.mu) {
+            return Ty::from_terms(terms);
+        }
         for term in terms {
-            if term.alts.is_some() && term.mu {
-                kept.push(term);
-                return Ty::from_terms(kept);
-            }
             for inner in term.terms_vec() {
                 if !inner.is_never() && !kept.contains(&inner) {
                     kept.push(inner);

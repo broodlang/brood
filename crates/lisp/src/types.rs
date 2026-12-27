@@ -728,6 +728,9 @@ impl Ty {
             self.arrow = None;
             self.overload = None;
         }
+        if self.tags & STR_BIT == 0 {
+            self.lit_str = None;
+        }
         // (the stored slot kept when canonical already, so a normalisation allocates nothing)
         if let Some(len) = self.len_slot() {
             let canonical = canon_len(self.tags, Some(len));

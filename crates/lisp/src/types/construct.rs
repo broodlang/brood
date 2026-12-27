@@ -629,6 +629,11 @@ impl Ty {
     /// of length 3, a non-empty list. A term with no countable member is unchanged; a
     /// length of exactly 0 drops the `pair` member (a list of length 0 is `nil`).
     pub fn with_len(self, range: Range) -> Ty {
+        // The length is of the value, not of the ones inside it that have the same type: written
+        // into the body of a recursive type it would bind them all.
+        if self.mu {
+            return self.unroll().with_len(range);
+        }
         let terms: Vec<Ty> = self
             .terms_vec()
             .into_iter()
@@ -647,18 +652,12 @@ impl Ty {
                             term.tags &= !PAIR_BIT;
                         }
                         term.len = canon_len(term.tags, Some(r));
-                        term = term.normalise_len();
                     }
                 }
-                term
+                term.normalise_len()
             })
             .collect();
-        let mu = self.mu;
-        let mut out = Ty::from_terms(terms);
-        if mu {
-            out.mu = true;
-        }
-        out
+        Ty::from_terms(terms)
     }
 
     /// This type with its int member OPENED — no literal set, no interval — for a result

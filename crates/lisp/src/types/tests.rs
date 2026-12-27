@@ -2899,3 +2899,86 @@ fn a_reference_beside_a_closed_recursive_type_stays_its_own_binders() {
         );
     }
 }
+
+#[test]
+fn what_stands_beside_a_reference_in_a_recursive_type_is_in_it() {
+    // μX.(vector | list<X | int[0..]>): unrolled for a relation, `X | int[0..]` kept the first
+    // alternative and lost the second, so `(list 0)` was found to have no place in the type.
+    let element = Ty::rec_ref().union(Ty::int_in(Range::at_least(0)));
+    let nested = Ty::mu(Ty::of(Tag::Vector).union(Ty::list_of(element)));
+    let numbers = Ty::list_shape_of(vec![Ty::int_lit(0)]);
+    assert!(!numbers.is_disjoint(&nested), "{numbers} is in {nested}");
+    assert!(numbers.is_subtype(&nested), "{numbers} is in {nested}");
+}
+
+#[test]
+fn a_length_no_listed_string_has_leaves_no_string_behind() {
+    // The strings went and their list stayed, so the complement still left them out.
+    let at_least_two = Range {
+        lo: Some(2),
+        hi: None,
+    };
+    let sized = Ty::int_lit(7).union(Ty::str_lit("")).with_len(at_least_two);
+    assert_eq!(sized, Ty::int_lit(7));
+    assert!(!Ty::str_lit("").is_disjoint(&sized.negate()));
+}
+
+#[test]
+fn a_record_too_short_for_an_alternative_is_not_covered_by_it() {
+    let field = |ty: Ty| BTreeMap::from([(value::intern("a"), (ty, false))]);
+    let two_entries = Ty::record_of_open(field(Ty::of(Tag::Bool))).with_len(Range {
+        lo: Some(2),
+        hi: None,
+    });
+    let empty = Ty::record_of(BTreeMap::new());
+    assert!(!empty.is_subtype(&two_entries));
+    let wider = two_entries
+        .union(Ty::tuple_of(vec![Ty::int_lit(1)]))
+        .union(Ty::tuple_of(vec![Ty::str_lit("x"), Ty::int_lit(1)]));
+    assert!(!empty.is_subtype(&wider), "{empty} is in none of {wider}");
+}
+
+#[test]
+fn the_length_of_a_recursive_type_is_not_that_of_what_is_inside_it() {
+    // μX.(pair | vector<X>) of one element holds `[(1 2)]`; written into the body, the length
+    // bound the inner list too.
+    let nested = Ty::mu(Ty::of(Tag::Pair).union(Ty::vector_of(Ty::rec_ref())));
+    let one = nested.with_len(Range::point(1));
+    let pair = Ty::list_shape_of(vec![Ty::int_lit(1), Ty::int_lit(2)]);
+    let holds_a_pair = Ty::tuple_of(vec![pair.clone()]);
+    assert!(
+        !holds_a_pair.is_disjoint(&one),
+        "{holds_a_pair} is in {one}"
+    );
+    assert!(pair.is_disjoint(&one), "{pair} has two elements");
+}
+
+#[test]
+fn two_recursive_types_in_a_union_keep_their_references_apart() {
+    // Each side has a `vector<X>` (`list<X>`) of its own `X`. Compared tag by tag the two were one
+    // spelling, so a side was absorbed and its values were lost.
+    let of = |base: Ty| Ty::mu(base.union(Ty::vector_of(Ty::rec_ref())));
+    let numbers = of(Ty::int_in(Range::at_least(1)));
+    let bits = of(Ty::int_in(Range {
+        lo: Some(0),
+        hi: Some(1),
+    }));
+    let two = Ty::tuple_of(vec![Ty::int_lit(2)]);
+    let ints = Ty::of(Tag::Int).union(Ty::of(Tag::Bool));
+    let joined = ints.union(numbers).union(bits);
+    assert!(!two.is_disjoint(&joined), "{two} is in {joined}");
+
+    let left = Ty::mu(
+        Ty::keyword_lit(value::intern("a"))
+            .union(Ty::of(Tag::Set))
+            .union(Ty::list_of(Ty::rec_ref())),
+    );
+    let right = Ty::mu(
+        Ty::keyword_lit(value::intern("b"))
+            .union(Ty::of(Tag::Map))
+            .union(Ty::list_of(Ty::rec_ref())),
+    );
+    let of_a = Ty::list_shape_of(vec![Ty::keyword_lit(value::intern("a"))]);
+    let joined = left.union(right);
+    assert!(!of_a.is_disjoint(&joined), "{of_a} is in {joined}");
+}

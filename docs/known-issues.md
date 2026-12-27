@@ -125,6 +125,8 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-466 | **The checker took a map with too few entries for one that must have more, and "not one of these strings" left out strings it should hold** — where a length was one of several alternatives, or ruled out every string listed | ✅ **fixed** 2026-12-27: found by `tests/type_relations_have_a_model.rs`, which holds every relation on types against real values |
+| KI-465 | **The checker could say a right value does not fit a type that holds itself** — `(list 0)` in a list of numbers or lists of the same, a nested value under a length, a value of one of two such types joined | ✅ **fixed** 2026-12-27: found by the same test |
 | KI-464 | **The checker took any value to fit some types that hold themselves** — where a recursive type was joined with a reference to the type around it, the reference went to the wrong one, and the result fitted everything: a wrong value there was not reported, and b3d's box tree had no known type | ✅ **fixed** 2026-12-27: the inner type is unrolled a level first; `types::tests::a_reference_beside_a_closed_recursive_type_stays_its_own_binders` |
 | KI-463 | **A typed parameter of an ability's op, `(scale (self factor:float))`, was reported as an unbound name** — an op had its own spelling for types, `(factor float)`; it now has the one every parameter list has | ✅ **fixed** 2026-12-27 |
 | KI-462 | **A named `fn` or a named `let` in a parameter's default failed when the function was called** — `parameter list must be a list` — as did a typed `fn` there | ✅ **fixed** 2026-12-27: a default is expanded like the rest of the function |

@@ -374,14 +374,24 @@ pub(super) fn term_is_subtype_of_union(a: &Ty, others: &[Ty]) -> bool {
     }
     // A term that is itself a binder (a recursive type kept as one alternative) is
     // compared through the coinductive `is_subtype`, never slot by slot.
-    if others.iter().any(|b| {
-        if a.mu || b.mu {
-            a.is_subtype(b)
-        } else {
-            a.is_subtype_term(b)
-        }
-    }) {
+    let inside_one = |part: &Ty| {
+        others.iter().any(|b| {
+            if part.mu || b.mu {
+                part.is_subtype(b)
+            } else {
+                part.is_subtype_term(b)
+            }
+        })
+    };
+    if inside_one(a) {
         return true;
+    }
+    // Taken apart tag by tag, a recursive type's references would lose their binder and be read
+    // as those of the alternative they are compared with: `μX.(int | vector<X>)` was found inside
+    // `int | μX.(string | vector<X>)`. No alternative holds it whole, and that several do together
+    // is not proven.
+    if a.mu {
+        return false;
     }
     // Iterate the tag table rather than isolating set bits: `x & x.wrapping_neg()` draws a
     // clippy lint whose suggested replacement (`isolate_lowest_one`) is unstable below
@@ -394,7 +404,7 @@ pub(super) fn term_is_subtype_of_union(a: &Ty, others: &[Ty]) -> bool {
             continue;
         }
         let part = a.project_tag(tag_bit);
-        if others.iter().any(|b| part.is_subtype_term(b)) {
+        if inside_one(&part) {
             continue;
         }
         // No single alternative covers this tag's projection. For a **tuple** that is not
@@ -444,10 +454,15 @@ pub(super) fn term_is_subtype_of_union(a: &Ty, others: &[Ty]) -> bool {
             // over-accepted — `{a: int, b: string}` read as covered by `(and (record
             // &open :a int) (map keyword int))`, so a union absorbed that record into a
             // term whose values cannot be strings, and a read of `:b` lost its string.
-            // Left out, it can only fail to help cover (incomplete, never unsound).
+            // Left out, it can only fail to help cover (incomplete, never unsound). So is one
+            // whose length this part may not have: `{}` is in no `{a?: int, …}` of two entries.
             let candidates: Vec<&RecordShape> = others
                 .iter()
-                .filter(|b| b.tags & tag_bit != 0 && b.map_kv.is_none())
+                .filter(|b| b.tags & tag_bit != 0 && b.map_kv.is_none() && !b.mu)
+                .filter(|b| {
+                    b.len_slot()
+                        .is_none_or(|len| Range::subset(part.len_eff(), len))
+                })
                 .filter_map(|b| b.fields.as_deref())
                 .collect();
             if record_covered_by(shape, &candidates) {

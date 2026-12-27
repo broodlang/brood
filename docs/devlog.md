@@ -5639,3 +5639,8 @@ b3d the strict check finds four more places a value may be nil. A `match` clause
 looked for however many shapes there are.
 
 **2026-12-27 — a type that holds itself no longer accepts every value (KI-464).** Found by the note above that was left in b3d.
+
+**2026-12-27 — every type relation is held against real values (KI-465, KI-466).** `tests/type_relations_have_a_model.rs`
+makes random types, each beside a description that says by itself which values it holds, and checks what the relations claim.
+It found six wrong answers, four of which could call right code wrong. `BROOD_MODEL_ROUNDS` and `BROOD_MODEL_SEED` search
+further; 900 000 pairs over six seeds find nothing now.
