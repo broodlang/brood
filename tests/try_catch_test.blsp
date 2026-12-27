@@ -494,10 +494,12 @@
 ;; a falsy failure silently defaulted by `(or … d)` (v0.22), and a `(refute (nil? …))`
 ;; assertion that went vacuous when the miss stopped being nil.
 
-(defn count-truthy (items index total)
-  (if (= index (count items))
-    total
-    (count-truthy items (inc index) (if (nth items index) (inc total) total))))
+;; (branching on a failure is what these tests are for, so the checker is told to allow it)
+(check-allow :type-mismatch
+  (defn count-truthy (items index total)
+    (if (= index (count items))
+      total
+      (count-truthy items (inc index) (if (nth items index) (inc total) total)))))
 
 (defn- fc-bad-inputs ()
   [["string/->number" (fn () (string/->number "x"))]
@@ -539,8 +541,9 @@
   (test "asking what a failure is, or handing it on, decides nothing"
     (let (r (string/->number "zz"))
       (is (failure? r))
-      (is (not (nil? r)))
-      (assert= (if (int? r) r 0) 0)
+      (check-allow :type-mismatch
+        (is (not (nil? r)))
+        (assert= (if (int? r) r 0) 0))
       (assert= (or nil r) r)
       (assert= (and true r) r)))
   (test "the same in a loop hot enough for native code, and in other processes"

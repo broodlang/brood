@@ -899,6 +899,7 @@ response map (`:body` is `bytes`; see `body-text`).
 ;; request. A socket the server closed while idle is replaced, and a request it was sent
 ;; on is tried once more on the new one.
 
+(sig *connection-timeout-ms* int)
 (def *connection-timeout-ms* 30000)
 ;; The idle wait for each part of a response on a `connection` (the head, a chunk, a body).
 

@@ -751,7 +751,7 @@ pub(in crate::types::check) fn list_upto(
 }
 
 /// Does `form` name any of `names` anywhere — as a call head or an operand, at any depth
-/// (inside lists and vectors)? Conservative on purpose: quoted data counts too.
+/// (inside lists, vectors and maps)? Conservative on purpose: quoted data counts too.
 pub(in crate::types::check) fn form_mentions_any(
     heap: &Heap,
     form: Value,
@@ -778,6 +778,12 @@ pub(in crate::types::check) fn form_mentions_any(
                 }
             }
             Value::Vector(id) => work.extend(heap.vector(id).iter().copied()),
+            Value::Map(id) => {
+                for (key, entry) in heap.map_entries(id) {
+                    work.push(key);
+                    work.push(entry);
+                }
+            }
             _ => {}
         }
     }

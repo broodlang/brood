@@ -24,9 +24,10 @@
     (is (string? (error-of (%record-fields {:x 1})))))
   (test "equal records: same id and same fields; never equal to a map"
     (assert= (pt 1 2) (pt 1 2))
-    (is (not (= (pt 1 2) (pt 1 3))))
-    (is (not (= (pt 1 2) (%record :other {:x 1 :y 2}))))
-    (is (not (= (pt 1 2) {:x 1 :y 2}))))
+    (check-allow :type-mismatch
+      (is (not (= (pt 1 2) (pt 1 3))))
+      (is (not (= (pt 1 2) (%record :other {:x 1 :y 2}))))
+      (is (not (= (pt 1 2) {:x 1 :y 2})))))
   (test "a record keys a map and a set by its value"
     (assert= :found (get {(pt 1 2) :found} (pt 1 2)))
     (assert= 1 (count (conj #{(pt 1 2)} (pt 1 2))))

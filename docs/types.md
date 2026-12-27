@@ -127,7 +127,8 @@ A `Ty` **is a set of values**, and the type operations *are* set operations:
   can fail on its input has the plain union `(or number failure)` — no parametric
   `(result T)`, which is what sank the tagged-tuple design. Write it in a sig the same way:
   `(sig parse (string -> (or int failure)))`. The checker narrows on `failure?` like any
-  type predicate; reports a `failure?` test that can never be true (ADR-315); and reports
+  type predicate; reports a `failure?` test that can never be true (ADR-315), as it does a `=`
+  between two types that share no value (ADR-1014); and reports
   a failure that reaches a parameter which cannot take one (ADR-316) — but only when the
   failure arm is *positively* known, since `any` admits a failure the way it admits
   everything. Stopping on a failure is a form you reach for (`ok->`, `with`), not

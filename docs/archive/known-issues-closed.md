@@ -5,6 +5,26 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-457 — The checker's "never true" rested on this file's callers, through a computed value ✅ fixed 2026-12-27
+
+**Symptom.** Found by the first run of ADR-1014's lint. `diff/seq` and `stats/mean` were told that a count is never 0,
+since the calls in the same file pass lists that are never empty. The lint for type predicates had the same hole.
+
+**Cause.** A name holding what this file's callers pass is marked, and such a lint judges again without the marked
+names. Only a name bound to a field or an element of one was marked with it; `(count xs)` was not. A second case, in the
+REPL: `(let (free (nil? *owner*)) …)` recorded that `*owner*` is nil, and `(when free …)` applied it after the global
+had been set. And the rule that a `*name*` is never typed by its first value looked for the `*` at the start of the
+whole name, so it missed every one in a module (`repl/*owner*`).
+
+**Fix.** A name bound to anything that mentions a marked one is typed twice, and where the two types differ it is marked
+with the one that holds for any caller, so what is true of every caller is still reported. What a stored test proved
+of a dynamic variable or a `*name*` is not kept, and `*name*` is recognised in a module.
+
+**Guard.** In `types/check/tests/review_lints.rs`: `what_one_caller_passes_does_not_reach_a_computed_value`,
+`a_computed_value_no_caller_could_make_equal_is_still_reported`,
+`a_stored_test_of_a_rebound_global_proves_nothing_later`,
+`a_changeable_global_of_a_module_is_not_typed_by_what_it_starts_as`.
+
 ## KI-456 — A death on another node went unheard when its reason could not be sent ✅ fixed 2026-12-27
 
 **Symptom.** Found by reading. A process monitored or linked from another node died with a reason holding a socket,

@@ -248,7 +248,7 @@ pub(super) fn check_fn_handed(
                     .iter()
                     .flat_map(|&head| pattern_bindings(heap, head, None))
                 {
-                    scope.mark_derived(leaf);
+                    scope.mark_derived(leaf, None);
                 }
             }
             let scope = handed.relate_heads(heap, scope, &heads);
@@ -1134,12 +1134,13 @@ pub(in crate::types::check) fn let_bind_scope(
     rhs: Value,
     rhs_ty: Option<Ty>,
 ) -> Ctx {
-    let derived = crate::types::check::guards::reads_derived_local(heap, rhs, &scope);
+    let for_any_caller =
+        crate::types::check::guards::type_for_any_caller(heap, rhs, rhs_ty.as_ref(), &scope);
     let Value::Sym(name) = pat else {
         let mut scope = bind_pattern(heap, scope, pat, rhs, rhs_ty.as_ref());
-        if derived {
-            for (leaf, _) in pattern_bindings(heap, pat, None) {
-                scope.mark_derived(leaf);
+        if let Some(known) = for_any_caller {
+            for (leaf, leaf_ty) in pattern_bindings(heap, pat, known.as_ref()) {
+                scope.mark_derived(leaf, leaf_ty);
             }
         }
         return scope;
@@ -1152,8 +1153,8 @@ pub(in crate::types::check) fn let_bind_scope(
     // was bound to prove reaches `z` only this way.
     let test_facts = crate::types::check::guards::bound_test_facts(heap, rhs, &scope);
     let mut scope = scope.bind(name, rhs_ty.clone());
-    if derived {
-        scope.mark_derived(name);
+    if let Some(known) = for_any_caller {
+        scope.mark_derived(name, known);
     }
     if let Some(facts) = test_facts {
         scope = scope.add_cond_facts(name, facts);
@@ -1170,6 +1171,7 @@ pub(in crate::types::check) fn let_bind_scope(
     if let Some(guard) = rhs_guard
         && !guard.then_only
         && !guard.else_only
+        && !crate::types::check::guards::is_rebound_global(heap, guard.sym)
     {
         scope = scope.add_guard(name, guard);
     }

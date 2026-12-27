@@ -5569,3 +5569,6 @@ a failure: a trial build found none in the suites of bedit and b3d.
 `index-of` and `includes?` on a map, and a `let` that names a dynamic variable. **Breaking** for code
 that relied on them. `(cons 1 [2 3])` is now the list `(1 2 3)`; it was `(1 . [2 3])`. Refusing it was tried first and
 broke working code in three projects. `(str nil)` is `"nil"`, on purpose and now tested.
+**2026-12-27 — the checker reports a `=` that can never be true (ADR-1014, KI-457).** Two types that share no value:
+`(= [1 2] (map xs f))`, `(= n "1")`. Its first run showed that such verdicts could rest on what one file's callers pass,
+through a computed value; fixed for this lint and the older one for type predicates.

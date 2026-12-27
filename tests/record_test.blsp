@@ -93,11 +93,11 @@
     (assert= (fields (point 1 2)) {:x 1 :y 2}))
   (test "two records with the same fields ARE equal"
     (is (= (point 1 2) (point 1 2)))
-    (refute (= (point 1 2) (point 1 3))))
+    (check-allow :type-mismatch (refute (= (point 1 2) (point 1 3)))))
   (test "a record is NOT = to a bare map with the same fields (nominal, not structural)"
-    (refute (= (point 1 2) {:x 1 :y 2})))
+    (check-allow :type-mismatch (refute (= (point 1 2) {:x 1 :y 2}))))
   (test "records of different shapes are never equal"
-    (refute (= (point 1 2) (vec3 1 2 0)))))
+    (check-allow :type-mismatch (refute (= (point 1 2) (vec3 1 2 0))))))
 
 (describe "defrecord: typed fields"
   (test "typed constructor and accessors work at runtime"

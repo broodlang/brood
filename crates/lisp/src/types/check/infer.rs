@@ -25,7 +25,11 @@ use std::cell::{Cell, RefCell};
 /// rebound over its lifetime — so the checker types a use of it as unknown rather
 /// than pinning it to its current (usually default) heap value.
 pub(super) fn is_earmuffed(s: Symbol) -> bool {
-    let name = value::symbol_name_ref(s);
+    let qualified = value::symbol_name_ref(s);
+    // (`project/*root*` as much as `*root*`)
+    let name = qualified
+        .rsplit_once('/')
+        .map_or(qualified, |(_module, name)| name);
     name.len() > 2 && name.starts_with('*') && name.ends_with('*')
 }
 

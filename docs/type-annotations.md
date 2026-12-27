@@ -161,7 +161,7 @@ A dead clause is reported **once** (2026-10-02), as `unreachable clause: <the sy
 the test named> is T, which can never be U`, and only `:unreachable-clause` silences
 it — including when the dead test is a type predicate (`(cond (string? port) …)`).
 A never-true type predicate *outside* a dead clause (`(refute (keyword? 'k))`) is a
-`:type-mismatch` finding. `:type-mismatch` also covers a non-exhaustive literal
+`:type-mismatch` finding. `:type-mismatch` also covers a `=` that can never be true (`(= n "1")` on an int), and a non-exhaustive literal
 `match`, a multimethod or operator-sugar call with no method for its argument
 tuple, and a call with the wrong number of arguments (a named callee or an
 immediately-applied `fn`) — none of which had a category before, so none could be

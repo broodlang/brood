@@ -262,3 +262,108 @@ fn a_file_is_not_told_about_abilities_it_cannot_see() {
         .collect();
     assert_eq!(count_containing(&w, "ability"), 0, "{w:?}");
 }
+
+// ---- a comparison that can never be true (ADR-1014) --------------------------------------
+// Different kinds are never `=`: `(= [1 2] (map xs f))` is false for every list, and an index
+// is never the `-1` a miss used to be.
+
+const NEVER_EQUAL: &str = "can never be equal";
+
+#[test]
+fn a_comparison_of_two_kinds_is_reported() {
+    for source in [
+        "(defn f (xs) (= [1 2] (map xs inc)))",
+        "(defn f (n:int -> bool) (= n 1.0))",
+        "(defn f (n:int -> bool) (= n \"1\"))",
+        "(defn f (name:string -> bool) (= name :admin))",
+    ] {
+        let w = file_warnings(source);
+        assert_eq!(count_containing(&w, NEVER_EQUAL), 1, "{source}: {w:?}");
+    }
+    let w = file_warnings("(defn f (n:int -> bool) (not= n \"1\"))");
+    assert_eq!(count_containing(&w, "always true"), 1, "{w:?}");
+}
+
+#[test]
+fn a_comparison_that_may_hold_is_not() {
+    for source in [
+        "(defn f (a b) (= a b))",
+        "(defn f (a) (= a 1))",
+        "(defn f (n:int -> bool) (= n 1))",
+        "(defn f (n:(or nil int) -> bool) (= n nil))",
+        "(defn f (xs) (= (list 1 2) (map xs inc)))",
+        "(defn f () (= [1 2] (quote (1 2))))",
+        "(defn f (= n:int) (= n \"1\"))",
+    ] {
+        let w = file_warnings(source);
+        assert_eq!(count_containing(&w, NEVER_EQUAL), 0, "{source}: {w:?}");
+    }
+}
+
+#[test]
+fn a_dead_branch_on_a_comparison_is_reported_once() {
+    let w = file_warnings("(defn f (n:int -> int) (if (= n \"1\") 0 n))");
+    assert_eq!(w.len(), 1, "{w:?}");
+}
+
+#[test]
+fn what_one_caller_passes_does_not_make_a_comparison_dead() {
+    let w = file_warnings("(defn- f (n) (= n \"1\")) (defn g () (f 1))");
+    assert_eq!(count_containing(&w, NEVER_EQUAL), 0, "{w:?}");
+}
+
+#[test]
+fn what_one_caller_passes_does_not_reach_a_computed_value() {
+    // `(string/split …)` is never empty, but another caller's list may be (KI-457).
+    for source in [
+        "(defn size (xs) (let (n (count xs)) (cond (= n 0) :none else n))) \
+         (defn g (text:string) (size (string/split text \"/\")))",
+        "(defn- size (xs) (let (items (into [] xs) n (count items)) (cond (= n 0) :none else n))) \
+         (defn g (text:string) (size (string/split text \"/\")))",
+        "(defn- shown (n) (let (text (if (int? n) :number n)) (string? text))) (defn g () (shown 1))",
+    ] {
+        let w = file_warnings(source);
+        assert_eq!(count_containing(&w, NEVER_EQUAL), 0, "{source}: {w:?}");
+        assert_eq!(count_containing(&w, "never be true"), 0, "{source}: {w:?}");
+    }
+}
+
+#[test]
+fn a_computed_value_no_caller_could_make_equal_is_still_reported() {
+    let w = file_warnings(
+        "(defn- absent? (xs) (let (n (count xs)) (= n \"\"))) (defn g () (absent? [1 2]))",
+    );
+    assert_eq!(count_containing(&w, NEVER_EQUAL), 1, "{w:?}");
+}
+
+#[test]
+fn a_stored_test_of_a_rebound_global_proves_nothing_later() {
+    // `free` was true when it was asked; the global has been set since (KI-457).
+    for (header, test) in [
+        ("", "(nil? *owner*)"),
+        ("", "(and armed (nil? *owner*))"),
+        ("(defmodule lender)", "(and armed (nil? *owner*))"),
+    ] {
+        let w = file_warnings(&format!(
+            "{header} (def *owner* nil) \
+             (defn f (armed) (let (free {test} _set (when free (def *owner* 7))) \
+               (when free (= *owner* 7))))"
+        ));
+        assert_eq!(
+            count_containing(&w, NEVER_EQUAL),
+            0,
+            "{header} {test}: {w:?}"
+        );
+    }
+}
+
+#[test]
+fn a_changeable_global_of_a_module_is_not_typed_by_what_it_starts_as() {
+    // The `*name*` rule read the whole `lender/*owner*`, which does not start with a `*` (KI-457).
+    let w = file_warnings(
+        "(defmodule lender) (def- *owner* nil) \
+         (defn take (token:int) (def- *owner* token)) \
+         (defn mine? (token:int -> bool) (= *owner* token))",
+    );
+    assert_eq!(count_containing(&w, NEVER_EQUAL), 0, "{w:?}");
+}

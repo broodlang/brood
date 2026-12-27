@@ -29,6 +29,7 @@ are derived on demand from the buffer's snapshot history by a line and character
 ;; Granularity is the LINE (that is the unit a line diff — and the user's "these
 ;; lines" — speaks in); a whole-buffer region reproduces a plain undo exactly.
 
+(sig *char-budget* int)
 (def- *char-budget* 4000)
 ;; The largest changed SPAN (in chars) a region undo will diff character-by-character.
 ;; The LCS diff is O(n²) in time and space, so an unbounded char diff on a huge rewrite

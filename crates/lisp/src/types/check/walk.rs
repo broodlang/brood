@@ -1022,6 +1022,22 @@ fn check_named_call(
         }
     }
 
+    // **A comparison that can never be true** (ADR-1014). Two values of different kinds are
+    // never `=`: `1` and `1.0`, a list and a vector of the same items, an index and the `-1` it
+    // never is. The test then decides nothing, in silence. Same rules as the predicate above.
+    if !ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH)
+        && let Some((left, right)) = judged_comparison(heap, items, ctx)
+    {
+        match never_equal_verdict(heap, s, left, right, ctx) {
+            PredicateVerdict::Unreachable => {}
+            PredicateVerdict::Possible => every_copy::report(heap, form, None, out),
+            PredicateVerdict::Never(message) => {
+                let finding = Finding::new(Lint::TypeMismatch, arg_pos(heap, left, form), message);
+                every_copy::report(heap, form, Some(finding), out);
+            }
+        }
+    }
+
     if let Some(sig) = sig {
         check_args_against_sig(heap, form, s, &sig, items, ctx, out);
     }
@@ -1309,7 +1325,14 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
                         // Handed the elements of what this file's callers pass, its
                         // parameters are as derived as that is.
                         let derived = items.iter().any(|&argument| {
-                            super::guards::reads_derived_local(heap, argument, item_ctx)
+                            let known = expr_ty(heap, argument, item_ctx);
+                            super::guards::type_for_any_caller(
+                                heap,
+                                argument,
+                                known.as_ref(),
+                                item_ctx,
+                            )
+                            .is_some()
                         });
                         check_fn_handed(heap, &fn_items, item_ctx, out, handed, derived);
                     }
@@ -1333,6 +1356,14 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
 /// `check_if`'s dead-clause lint ([`drop_unwanted_dead_clause`]) so that one dead
 /// clause is reported once.
 fn never_true_predicate(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<String> {
+    if let Some((left, right)) = judged_comparison(heap, items, ctx)
+        && let Some(&Value::Sym(operator)) = items.first()
+    {
+        return match never_equal_verdict(heap, operator, left, right, ctx) {
+            PredicateVerdict::Never(message) => Some(message),
+            PredicateVerdict::Unreachable | PredicateVerdict::Possible => None,
+        };
+    }
     let (predicate, argument, tested) = judged_predicate_call(heap, items, ctx)?;
     match never_true_verdict(heap, predicate, argument, &tested, ctx) {
         PredicateVerdict::Never(message) => Some(message),
@@ -1405,6 +1436,66 @@ fn never_true_verdict(
         elide(&crate::syntax::printer::print(heap, argument), 60),
         elide(&bound.to_string(), 80),
         tested,
+    ))
+}
+
+/// The comparison the never-equal lint judges — `(= left right)` or `(not= left right)`, at
+/// least one side a name the author wrote or a computed expression. Two literals are a
+/// deliberate statement, and a macro's own gensym is its business: `assert=` compares two.
+fn judged_comparison(heap: &Heap, items: &[Value], ctx: &Ctx) -> Option<(Value, Value)> {
+    let &[Value::Sym(operator), left, right] = items else {
+        return None;
+    };
+    if !(crate::symbol_is!(operator, "=") || crate::symbol_is!(operator, "not="))
+        || ctx.is_local(operator)
+    {
+        return None;
+    }
+    let is_gensym = |side: Value| matches!(side, Value::Sym(name) if is_gensym_sym(name));
+    let quoted = |side: Value| {
+        matches!(side, Value::Pair(pair)
+            if matches!(heap.car(pair), Value::Sym(head) if crate::symbol_is!(head, kw::QUOTE)))
+    };
+    let computed = |side: Value| matches!(side, Value::Sym(_) | Value::Pair(_)) && !quoted(side);
+    (!is_gensym(left) && !is_gensym(right) && (computed(left) || computed(right)))
+        .then_some((left, right))
+}
+
+/// The verdict on a judged comparison: never equal when the two sides share no value.
+fn never_equal_verdict(
+    heap: &Heap,
+    operator: Symbol,
+    left: Value,
+    right: Value,
+    ctx: &Ctx,
+) -> PredicateVerdict {
+    let bounds = |scope: &Ctx| {
+        (
+            gradual_of(heap, left, scope).bound,
+            gradual_of(heap, right, scope).bound,
+        )
+    };
+    let share_a_value =
+        |(one, other): &(Ty, Ty)| *one == Ty::ANY || *other == Ty::ANY || !one.is_disjoint(other);
+    let here = bounds(ctx);
+    if here.0.is_never() || here.1.is_never() {
+        return PredicateVerdict::Unreachable;
+    }
+    // (as for a predicate, what this file's callers pass proves nothing about another's)
+    if share_a_value(&here)
+        || (ctx.has_derived_locals() && share_a_value(&bounds(&ctx.without_derived_types())))
+    {
+        return PredicateVerdict::Possible;
+    }
+    let shown = |side: Value| elide(&crate::syntax::printer::print(heap, side), 60);
+    PredicateVerdict::Never(format!(
+        "{}: these can never be equal, so this is always {} — {} is {}, and {} is {}",
+        name_of(operator),
+        crate::symbol_is!(operator, "not="),
+        shown(left),
+        elide(&here.0.to_string(), 80),
+        shown(right),
+        elide(&here.1.to_string(), 80),
     ))
 }
 

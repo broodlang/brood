@@ -126,7 +126,7 @@
     (is (not (queue/queue? {:front nil :back nil :size 0})))
     (check-allow :type-mismatch
       (is (not (pq/pq? (list [1 :a])))))
-    (is (not (= (queue/empty) {:front nil :back nil :size 0}))))
+    (check-allow :type-mismatch (is (not (= (queue/empty) {:front nil :back nil :size 0})))))
   (test "each carries its record id"
     (assert= (record-id (queue/empty)) :queue/queue)
     (assert= (record-id (pq/empty)) :pq/pq))

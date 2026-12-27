@@ -139,9 +139,9 @@
     (assert= (fields (circle 3)) {:r 3}))
   (test "a record is NOT = to a bare map with the same fields (nominal identity)"
     ;; the identity intentionally distinguishes it — this is correct, not a leak
-    (refute (= (circle 3) {:r 3})))
+    (check-allow :type-mismatch (refute (= (circle 3) {:r 3}))))
   (test "two records of different shape are never ="
-    (refute (= (circle 3) (rect 3 3)))))
+    (check-allow :type-mismatch (refute (= (circle 3) (rect 3 3))))))
 
 ;; ---- slice 4: sealed abilities record their closed member set (checker uses it) ----
 ;; The impls return what the op DECLARES (`:-> float`): under BROOD_CONTRACTS=1 the declared

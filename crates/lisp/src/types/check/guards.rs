@@ -207,14 +207,21 @@ pub(in crate::types::check) fn path_of(heap: &Heap, expr: Value) -> Option<(Symb
     }
 }
 
-/// Does `expr` read a caller-derived local, or a field or element of one? Its type is then what
-/// this file's callers pass (ADR-341). A path whose last step is a call is not such a read: a
-/// decoder answers the same type whoever calls.
-pub(in crate::types::check) fn reads_derived_local(heap: &Heap, expr: Value, ctx: &Ctx) -> bool {
-    ctx.has_derived_locals()
-        && path_of(heap, expr).is_some_and(|(base, keys)| {
-            ctx.is_derived_local(base) && !matches!(keys.last(), Some(PathKey::Call(_)))
-        })
+/// The type of `expr` for ANY caller, when knowing this file's callers makes it another one
+/// (`known`, its type in `ctx`): `expr` is read or computed from a caller-derived local
+/// (ADR-341). `None` when the callers make no difference, as for a decoder that answers the
+/// same type whoever calls it.
+pub(in crate::types::check) fn type_for_any_caller(
+    heap: &Heap,
+    expr: Value,
+    known: Option<&Ty>,
+    ctx: &Ctx,
+) -> Option<Option<Ty>> {
+    if !ctx.has_derived_locals() || !form_mentions_any(heap, expr, &ctx.derived_names()) {
+        return None;
+    }
+    let for_any_caller = expr_ty(heap, expr, &ctx.without_derived_types());
+    (for_any_caller.as_ref() != known).then_some(for_any_caller)
 }
 
 /// The longest access path [`path_of`] will describe. Anything deeper is machine-made.
@@ -1070,11 +1077,23 @@ pub(super) fn bound_test_facts(
         return None;
     }
     let (then_ctx, else_ctx) = branch_scopes(heap, rhs, ctx);
+    let kept = |branch: Ctx| {
+        let mut facts = branch.narrowed_since(ctx);
+        facts.retain(|(name, _)| !is_rebound_global(heap, *name));
+        facts
+    };
     let facts = super::ctx::CondFacts {
-        then: then_ctx.narrowed_since(ctx),
-        else_: else_ctx.narrowed_since(ctx),
+        then: kept(then_ctx),
+        else_: kept(else_ctx),
     };
     (!facts.is_empty()).then_some(facts)
+}
+
+/// Is `name` a global the program rebinds as it runs — a `*name*` or a dynamic variable? What a
+/// test proved of one holds where the test is, and not later, through a name the answer was
+/// bound to: the global may have been set in between (KI-457).
+pub(super) fn is_rebound_global(heap: &Heap, name: Symbol) -> bool {
+    super::infer::is_earmuffed(name) || heap.is_dynamic(name)
 }
 
 /// Whether a form is shaped like a test worth reading branch scopes for — a predicate or

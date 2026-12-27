@@ -263,8 +263,9 @@
       (check-allow :type-mismatch
         (is (not (map? t))))
       (assert= (type-of t) :table)
-      (is (not (= t {})))
-      (is (not (= t nil)))))
+      (check-allow :type-mismatch
+        (is (not (= t {})))
+        (is (not (= t nil))))))
 
   (test "pr-str shows an opaque handle"
     (is (includes? (pr-str (table/new)) "#<table"))))

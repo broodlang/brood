@@ -113,7 +113,7 @@
     (let (r (text/string-> "ab"))
       (is (= (text/delete (text/insert r 2 "Xc") 2 3) (text/string-> "abc")))))
   (test "a rope is not = to the equivalent string (distinct types)"
-    (refute (= (text/string-> "abc") "abc"))))
+    (check-allow :type-mismatch (refute (= (text/string-> "abc") "abc")))))
 
 (describe "rope out-of-bounds errors"
   (test "insert past the end raises" (assert-error (text/insert (text/string-> "ab") 99 "x")))

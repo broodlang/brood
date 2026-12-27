@@ -356,7 +356,8 @@
   (test "(not …) is rejected — a negative match binds nothing, so it's a guard"
     (assert-error (reflect/macroexpand '(match 2 ((not 1) :hit) (_ :miss))))
     ;; the spelling it points at
-    (assert= (match 2 (x :when (not (= x 1)) :hit) (_ :miss)) :hit))
+    (check-allow :type-mismatch
+      (assert= (match 2 (x :when (not (= x 1)) :hit) (_ :miss)) :hit)))
   (test "a map pattern's :as is rejected — it would test for an :as KEY"
     (assert-error (reflect/macroexpand '(match {:a 1} ({:keys [a] :as m} a))))
     ;; the `and` spelling it points at
