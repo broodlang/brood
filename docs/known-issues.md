@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-474 | **Three deep-recursion tests died on the suite's memory limit, once, on the tree-walker** (`jit_deep_recursion_test.blsp`, `make test-both`): the limit is 2 GB for the whole process, the rest of the suite holds about 1 GB there and this file up to 1.1 GB, and the two peaks met | ✅ **fixed** 2026-12-28: both groups are `:isolated`, so nothing runs beside them. Not a growth: the file peaks at 1.1 GB on `a681ec70e` too |
 | KI-473 | **In a named project, `nest check` never reported a `match` that misses a case of a sealed ability**: it looked the function's signature up as `mod/name`, where a project keeps it as `project/mod/name`, so the value's type was unknown. A file checked alone was right | ✅ **fixed** 2026-12-28: found reviewing ADR-1026 |
 | KI-472 | **A private name inside a map or set literal was not refused**: `{:run other/secret}` handed another module's private function out, where `[other/secret]` was an error | ✅ **fixed** 2026-12-28: found writing the tests of ADR-1026 |
 | KI-471 | **A guest node's message was not looked into past a record**, so a function or an unknown pid held in a record's field crossed a link that refuses both | ✅ **fixed** 2026-12-28: found adding a message kind for ADR-1026 |

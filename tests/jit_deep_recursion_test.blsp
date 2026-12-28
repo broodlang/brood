@@ -53,7 +53,7 @@
 ;; error (→ `jdr-parse` returns `:rejected`) instead of aborting, so the worker is *slow*,
 ;; never dead — it just needs a generous net. The parse costs ~36 s of CPU at
 ;; `BROOD_RT_GC_FLOOR=1` and far more under the whole suite's drain + core contention
-;; (`:serial` serialises only within this group; all units still run together). At 850 s it
+;; (it ran beside the other units until it was made `:isolated`). At 850 s it
 ;; clears any realistic contended run yet still sits under the `:slow` batch ceiling, so a
 ;; genuinely stuck worker is caught with a clean `:TIMED-OUT` rather than the hard kill.
 (defn- jdr-in-spawn (path)
@@ -62,9 +62,10 @@
     (receive ([:r r] r) (after 850000 :TIMED-OUT))))
 
 (describe "KI-14: deep JIT'd recursion drains instead of overflowing"
-  ;; :serial — each case warms globals and leans on the whole worker stack; running them
-  ;; against other tests' allocation would make a failure hard to attribute.
-  ;;
+  ;; :isolated — each case holds the memory of a very deep recursion (about 600 MB on the
+  ;; tree-walker), and the 2 GB soft limit counts the whole process: beside the rest of the
+  ;; suite, which holds about 1 GB, the peaks met and the runtime stopped this one, being the
+  ;; largest holder (KI-474). Alone, the two groups here peak at 1.1 GB.
   ;;
   ;; This file was briefly tagged `:conformance` and quarantined: it used to pass in 2.7 s
   ;; alone and hard-kill at the 120 s cap inside the full suite. That was KI-14 — the
@@ -79,7 +80,7 @@
   ;; run that finishes fine given room. `:slow` buys the `test/*slow-timeout-ms*` (900 s)
   ;; batch budget — the same lever the conformance corpora use for work that is long, not
   ;; stuck. The underlying drain cost is left for an ADR-gated collector-perf pass.
-  :serial :tags
+  :isolated :tags
   [:slow]
   (test "a 100k-deep document parses in a spawned process after warming"
     (let (p "tests/corpus/json/data/n_structure_100000_opening_arrays.json")
@@ -142,7 +143,7 @@
     (receive ([:r r] r) (after 850000 :TIMED-OUT))))
 
 (describe "deep recursion through a computed-head call"
-  :serial (test "completes however deep, and raises at the ceiling when runaway, after warming"
+  :isolated (test "completes however deep, and raises at the ceiling when runaway, after warming"
     (jdr-via-warm 2000)
     (assert= [:ok 200000] (jdr-via-in-spawn 200000 nil))
     ;; past the VM's old 1 048 576-frame cap, and within the call-stack ceiling of a runtime
