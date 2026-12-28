@@ -26,6 +26,7 @@ mod keyboard;
 mod main_thread;
 mod offscreen;
 mod paint;
+mod present_log;
 #[cfg(test)]
 mod present_tests;
 mod primitives;
@@ -52,6 +53,7 @@ use input::*;
 use keyboard::*;
 use main_thread::*;
 use paint::*;
+use present_log::*;
 pub(crate) use render::Renderer;
 pub use render::TextAa;
 use render::*;
@@ -75,15 +77,15 @@ pub use primitives::{
     bg, busy, capture, cell_size, close, drag_move, drag_resize, draw, fg, focus, font, font_info,
     fullscreen, grab, held_key, icon, input_mode, inset, kernel, kernel_refusal, key_repeat,
     key_repeats, latency, latency_histograms, ligatures, line_height, maximize, minimize,
-    next_texture_id, open, refresh_hz, register_family, register_installed_family, render_frame,
-    settle, size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture,
-    texture_free, title, window_ids,
+    next_texture_id, open, presents, refresh_hz, register_family, register_installed_family,
+    render_frame, settle, size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting,
+    texture, texture_free, title, window_ids,
 };
 
 use super::{
     CursorShape, InputKind, Key, KeyRepeat, Keystroke, LatencyHistogram, LatencyLog, LatencySample,
-    Mouse, MouseAction, MouseButton, Op, OptionMeta, PAINT_PHASES, RepeatCounts, TextureFilter,
-    WheelMode, WindowSpec,
+    Mouse, MouseAction, MouseButton, Op, OptionMeta, PAINT_PHASES, PaintSplit, PresentLog,
+    PresentSample, RepeatCounts, TextureFilter, WheelMode, WindowSpec,
 };
 
 use crate::core::sync::lock;
@@ -236,8 +238,12 @@ enum UserEvent {
         spec: WindowSpec,
         reply: Sender<Result<OpenReply, String>>,
     },
-    /// Replace window `id`'s frame and repaint it.
-    Draw { id: u64, ops: Vec<Op> },
+    /// Replace window `id`'s frame and repaint it. `handed`: when the app called `gui-draw`.
+    Draw {
+        id: u64,
+        ops: Vec<Op>,
+        handed: Instant,
+    },
     /// Window `id`'s app finished a turn with nothing new to draw (ADR-444): what a Draw
     /// would have told the window about the app's progress, without the frame.
     Settle { id: u64 },
@@ -410,6 +416,7 @@ struct OpenReply {
     keys: Arc<Mutex<KeyReport>>,
     key_repeat: Arc<AtomicBool>,
     latency: Arc<Mutex<LatencyLog>>,
+    presents: Arc<Mutex<PresentLog>>,
     refresh_millihertz: Arc<AtomicU32>,
     /// Why the window paints with the CPU painter, `None` when the GPU paints it ([`WinHandle`]).
     cpu_painter: Option<String>,
@@ -437,6 +444,8 @@ struct WinHandle {
     /// `gui-latency` (ADR-440), and the session's distribution per kind of input, for
     /// `gui-latency-histogram` (ADR-612).
     latency: Arc<Mutex<LatencyLog>>,
+    /// Where the window's last paints spent their time, for `gui-presents` (ADR-1028).
+    presents: Arc<Mutex<PresentLog>>,
     /// The monitor's refresh in millihertz, 0 when unknown (`Win::refresh_millihertz`),
     /// for `gui-refresh-hz`.
     refresh_millihertz: Arc<AtomicU32>,
@@ -704,6 +713,8 @@ struct Win {
     /// The last `LATENCY_SAMPLES` input-to-present samples and the session's distribution,
     /// shared with `gui-latency` and `gui-latency-histogram`.
     latency: Arc<Mutex<LatencyLog>>,
+    /// Where each paint spent its time, kept while `present_events` (`gui-presents`, ADR-1028).
+    present_clock: PresentClock,
     /// The frame's blinking caret and its clock (ADR-469), `None` when the frame on screen
     /// has no `[:cursor … blink]`: the window toggles it itself, between frames.
     caret_blink: Option<CaretBlink>,
@@ -818,6 +829,7 @@ impl GuiApp {
                     keys: win.keyboard.report(),
                     key_repeat: win.keyboard.received_repeat(),
                     latency: win.latency.clone(),
+                    presents: win.present_clock.log(),
                     refresh_millihertz: win.refresh_millihertz.clone(),
                     cpu_painter: matches!(win.backend, Backend::Cpu { .. })
                         .then(cpu_painter_reason),

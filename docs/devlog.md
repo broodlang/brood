@@ -5662,3 +5662,6 @@ without the package, and a definer written with its module (`gen/defserver`) was
 
 **2026-12-28 — `nest deploy NAME` (ADR-1025).** Checks the project, then has the program running under that name load the changed files
 in one step, its servers paused and their state changed. A warning, or a file saved since the check, and nothing is loaded.
+
+**2026-12-28 — `gui/presents` says where each paint's time went (ADR-1028).** For a window with `:present-events`: from `gui/draw` to
+the present returning, stage by stage, and how long the GUI thread was without a core. Always on, asked for when wanted.

@@ -148,8 +148,14 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     win.sounds.remove(&snd);
                 }
             }
-            UserEvent::Draw { id, ops } => {
+            UserEvent::Draw { id, ops, handed } => {
                 if let Some(w) = self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
+                    if w.present_events {
+                        w.present_clock.frame_arrived(Handed {
+                            at: handed,
+                            taken: Instant::now(),
+                        });
+                    }
                     // Brood finished rendering; the next momentum step may fire.
                     w.scroll_pending = false;
                     // The first frame to arrive after an input is taken as the one that
@@ -1034,19 +1040,37 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     w.frame_period_at = paint_start;
                 }
                 // `reached_compositor`: whether a frame went out, what `[:presented t-ns]` reports.
-                let (painted, reached_compositor): (Option<Option<[u64; 5]>>, bool) =
-                    match &mut w.backend {
-                        Backend::Cpu { surface, .. } => {
-                            let presented = paint(surface, &w.window, &mut w.renderer, frame);
-                            (Some(None), presented)
-                        }
-                        #[cfg(feature = "gui-gpu")]
-                        Backend::Gpu(gpu) => {
-                            let times = gpu.paint(frame, &mut w.renderer);
-                            (times.map(|times| Some(times.phases())), times.is_some())
-                        }
-                    };
+                // `split`: the GPU paint's phases, a skipped paint's too.
+                let (painted, reached_compositor, split): (
+                    Option<Option<[u64; 5]>>,
+                    bool,
+                    Option<PaintSplit>,
+                ) = match &mut w.backend {
+                    Backend::Cpu { surface, .. } => {
+                        let presented = paint(surface, &w.window, &mut w.renderer, frame);
+                        (Some(None), presented, None)
+                    }
+                    #[cfg(feature = "gui-gpu")]
+                    Backend::Gpu(gpu) => {
+                        let times = gpu.paint(frame, &mut w.renderer);
+                        let split = times.or_else(|| gpu.take_skipped());
+                        (
+                            times.map(|times| Some(times.phases())),
+                            times.is_some(),
+                            split.map(crate::host::gui::gpu::PaintTimes::present_phases),
+                        )
+                    }
+                };
                 let presented = Instant::now();
+                if w.present_events {
+                    w.present_clock.painted(
+                        paint_start,
+                        presented,
+                        split,
+                        reached_compositor,
+                        run_delay_ns(),
+                    );
+                }
                 // The app that asked hears of every present, the clock it paces its frames by.
                 if let Some(message) =
                     present_event(w.present_events, reached_compositor.then_some(presented))

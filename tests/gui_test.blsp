@@ -450,6 +450,16 @@ each — detail two pixels a cell (the half blocks a terminal shows) cannot keep
   (test "a window that is not open is an error, not an empty picture"
     (assert-error (gui/capture 987654321))))
 
+;; ADR-1028: only a paint is an entry, so a window nothing painted has none; what an entry holds is
+;; tested where it is made (host/gui/backend/present_log.rs)
+(describe "gui/presents"
+  (test "a window that is not open is an error, not an empty list"
+    (assert-error (gui/presents 987654321))
+    (assert-error (gui/presents 987654321 0)))
+
+  (test "since is nanoseconds or nothing"
+    (assert-error (gui/presents 987654321 "yesterday"))))
+
 ;; ADR-612: input→present as a distribution, read off plain histograms — synthetic data
 ;; only; nothing here measures anything
 (describe "gui/latency-percentiles — the tail typing feels"

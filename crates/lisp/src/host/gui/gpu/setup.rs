@@ -494,6 +494,7 @@ impl GpuWindow {
             in_flight: None,
             retry: false,
             timeouts: 0,
+            skipped: None,
             viewport_buffer,
             viewport_bind_group,
             solid_pipeline,
