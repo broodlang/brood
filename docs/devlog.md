@@ -5669,7 +5669,7 @@ without being told. Reading one costs what reading a record does. Two old faults
 into past a record (KI-471), and the privacy check skipped map and set literals (KI-472). And `defrecord` declares the accessors' types for
 `field:type` fields as it did for `(field type)` ones.
 
-**2026-12-28 — what the review of it changed.** `account-with` checks every pair, not the first alone, and two pairs take 270 ns where they
+**2026-12-28 — what the review of it changed.** `account-with` checks every pair, not the first alone, and two pairs take 183 ns where they
 took 716. `sort-by` on opaque keys raises without a `Comparable`, as `sort` does. A method that waits, called by an operator on opaque values,
 parks. `(impl Seqable …)` for an opaque record is refused, since nothing would call it. And `nest check` names mistakes with any value that
 run without a word: a changed copy thrown away (`(do (assoc m :a 1) m)`), a `(record x)` clause for a record the value never is, a `match` over

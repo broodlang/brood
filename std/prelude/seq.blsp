@@ -688,17 +688,24 @@ prelude declares one, so `:derives` always names an ability from your own code."
               rec ": an `:opaque` record's updater is `" with
               "`, which is what the accessor of a field `with` would be called too — name the "
               "field something else"))
+        ;; whether the field named by `picked` is one of the record's
+        declares (fn (picked) (cons 'or (map fkws (fn (field) (list '/%eq picked field)))))
         updater (when (and opaque (not (empty? fields)))
                   (list `(/defn- ~with
                            ~(str "The `"
                               (->string rec)
                               "` record `r` with `field` set to `value`, and so on for each pair after it.")
                            ((r field value)
-                             (if (or ~@(map fkws (fn (field) `(/%eq field ~field))))
+                             (if ~(declares 'field)
                                (/%opaque ~id (/assoc (/%opaque-open r ~id) field value))
                                (/%opaque-no-field ~id [~@fkws] field)))
                            ((r field value field-2 value-2)
-                             (~with (~with r field value) field-2 value-2))
+                             (if (and ~(declares 'field) ~(declares 'field-2))
+                               (/%opaque ~id
+                                 (/assoc (/%opaque-open r ~id) field value field-2 value-2))
+                               (/%opaque-no-field ~id
+                                 [~@fkws]
+                                 (if ~(declares 'field) field-2 field))))
                            ((r field value field-2 value-2 & more)
                              (/apply ~with (~with (~with r field value) field-2 value-2) more)))
                     (let (arrows (map fields
