@@ -227,7 +227,7 @@ usual caller, once per affected child after a reload.
 (def- *pause-ms* 1000)
 (def- *migrate-ms* 5000)
 
-(defn upgrade (server?: (symbol -> any) publish: (-> any) -> map)
+(defn upgrade (server?: (symbol -> any) publish: (-> any))
   "Replace the code of running servers without a message in between: every server whose
 name `server?` holds of is paused, `publish` is called, a zero-argument function that
 defines the new code (`system/reload-defs`), and each server then goes on in the new
@@ -339,7 +339,7 @@ expands to; answers the token `gen/%migrate` takes.
   "The state a paused server goes on with: `state`, or what `migration` makes of it when the
 code changed and `text`, the clause's, is not the one from before. Internal.
 
-    (gen/%migrate 1 [:same (self) nil nil] nil nil)   ;=> 1"
+    (gen/%migrate 1 [:same upgrader ref nil] nil nil)   ;~> 1, and `upgrader` is told"
   (let ([how from ref old-text] token
         [next problem] (if (and migration (= how :changed) (not (= text old-text)))
                          (try [(migration state) nil] (catch e [state (error-message e)]))
