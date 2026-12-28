@@ -896,6 +896,7 @@ const DEV_MODULES: &[EmbeddedModule] = &[
     // The process viewer / debug tooling (`nest observe`, `(observe)`).
     embedded_module!("observer", "std/tool/observer.blsp"),
     // The hot-reload file watcher — a dev-loop convenience.
+    embedded_module!("deploy", "std/tool/deploy.blsp"),
     embedded_module!("reload", "std/tool/reload.blsp"),
     // The Model Context Protocol tool surface — `(mcp-tools)` returns the
     // catalogue the `nest mcp` dispatcher reads (ADR-036, docs/mcp.md, step 3).

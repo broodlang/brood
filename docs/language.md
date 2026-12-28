@@ -2793,6 +2793,14 @@ A server is found by its **label**, `(proc/label pid)`, set by `gen/start` and t
 process of another kind can say what it runs with `(proc/set-label! 'name)`; `proc/info` shows it.
 A hand-written `receive` loop is never paused.
 
+**A checked upgrade of a running program: `nest deploy NAME`** (ADR-1025). A save loads whatever was saved.
+For a program that must not take a mistake, start it with `nest run --name shop` and, in the project's
+directory on the same machine, run `nest deploy shop`. It checks the project as `nest check` does (the
+sources, not the tests) and loads nothing when there is a warning. Then the program loads every file changed
+since it last loaded it, all of them or none, with the servers they define paused as above. A file saved
+after the check is refused too. The exit code is 1 when nothing was deployed, or when a `code-change`
+raised: that server is in the new code with its old state.
+
 **A call that times out leaves nothing behind.** `gen/call-timeout` mints a fresh
 `(ref)` for the reply and, on the deadline path, **deactivates** it with
 `(%ref-deactivate r)` — the kernel then *drops a later reply carrying that ref at

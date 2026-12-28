@@ -5659,3 +5659,6 @@ go on in the new code, its state through the `code-change` clause if that is new
 
 **2026-12-28 — `nest run --watch src` reaches the program again in a named project (KI-470).** The save was loaded under the name
 without the package, and a definer written with its module (`gen/defserver`) was skipped. `reload/publish` is the one way in now.
+
+**2026-12-28 — `nest deploy NAME` (ADR-1025).** Checks the project, then has the program running under that name load the changed files
+in one step, its servers paused and their state changed. A warning, or a file saved since the check, and nothing is loaded.

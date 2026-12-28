@@ -344,7 +344,7 @@ Brood where supervision already lives.
 reload by migrating on `[:code-change]`. Suite green.
 
 **→ Since 2026-12-28 (ADR-1024)** a reload runs the clause itself, for the servers the file defines
-(`gen/upgrade`).
+(`gen/upgrade`). `nest deploy NAME` does it for all changed files at once, after a check (ADR-1025).
 
 **→ Shipped 2026-08-06.** `defserver` gained an optional `(code-change old-state
 body…)` lifecycle clause (sibling of `init`/`terminate`) that runs on a

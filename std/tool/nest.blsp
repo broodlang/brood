@@ -252,6 +252,11 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
            ;; `--` and hyphens inside it are never read as flags
            :trailing true
            :run (fn (options) (run-eval options))}
+   "deploy" {:about "Load the project's changed files into a program that is running under NAME (see `nest run`), once they pass `nest check`: any warning, or a file saved since the check, and nothing is loaded. Its `defserver` servers are paused for it and go on with their state put through `code-change`. Exits 1 when it did not deploy or a `code-change` raised."
+             :flags {}
+             :positional ["name" nil]
+             :arity 1
+             :run (fn (options) (run-deploy options))}
    "observe" {:about "Open a live process observer — a full-screen TUI of processes, status, mailbox and memory (ADR-046). With no `--connect`, a standalone demo over a fresh runtime's own processes; with `--connect name@host:port`, attach to a RUNNING program over the node link (it must have called `node-start` + `observe-serve`). `q`/Esc/Ctrl-C quits."
               :flags {"--connect" "NODE" "--cookie" "COOKIE"}
               :run (fn (options) (run-observe options))}
@@ -1116,7 +1121,9 @@ parsed command line."
               (doseq (warning (%check-file file)) (io/puts warning :to *err*)))
             ;; `--name`: a local Unix-socket node before the program runs (the Emacs
             ;; `--daemon` model), so the file is pure app logic.
-            (when node-name (node/start (keyword node-name)))
+            (when node-name
+              (node/start (keyword node-name))
+              (when in-project (deploy/serve root)))
             ;; `--watch`: re-`load` on save; inside a project also re-check the sources (the
             ;; live trigger for ADR-123's soundness-under-reload).
             (when (not (empty? watch))
@@ -1372,6 +1379,12 @@ and nil means the connect function falls back to the shared cookie file itself (
 so a matching local setup needs no flag."
   (let (env (os/env "BROOD_COOKIE"))
     (or flag (if (and env (not (= env ""))) env nil))))
+
+(defn- run-deploy (options)
+  (let (root (project/find-root (file/cwd)))
+    (if (and (require-project "deploy" nil) root)
+      (deploy/run (first (get options :positionals)) root)
+      2)))
 
 (defn- run-observe (options)
   (let (flags (get options :flags)

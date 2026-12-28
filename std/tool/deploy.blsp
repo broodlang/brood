@@ -1,0 +1,110 @@
+;; std/tool/deploy.blsp — `nest deploy NAME`: the changed files of a project, checked and then
+;; loaded into the program that is running them (ADR-1025).
+;;
+;; Two processes on one machine. The one the person starts checks the files, from an image of its
+;; own, so the verdict is about the new code and the running program is not touched by it. Then it
+;; asks the program (`nest run --name NAME`, which starts `serve`) to load what changed. The file
+;; times it checked go along: a file saved in between is refused, not loaded unchecked.
+
+(defmodule deploy
+  "Checked upgrades of a running program: `serve` answers for the program, `run` is what
+`nest deploy` calls. See `reload/publish` for the upgrade itself.")
+
+;; How long the program may take over the whole upgrade: the servers' own limits are inside it.
+(def- *answer-ms* 60000)
+
+(defn- file-times (root)
+  (into {} (map (project/source-files root) (fn (path) [path (or (file/mtime path) 0)]))))
+
+(defn- refusal (root asked-root checked)
+  "Why this program will not load what `asked-root`'s check passed, or nil."
+  (let (unchecked (seq/filter (project/changed-sources root)
+                    (fn (path) (not (= (get checked path) (or (file/mtime path) 0))))))
+    (cond
+      (not (= root asked-root)) (str "it runs the project in " root ", not " asked-root)
+      (= project/*loaded-mtimes* {}) "it is still starting"
+      (not (empty? unchecked)) (str "changed since the check: " (string/join ", " unchecked))
+      else nil)))
+
+(defn- answer (root asked-root checked)
+  (try
+    (let (why-not (refusal root asked-root checked))
+      (if why-not
+        [:refused why-not]
+        (let (files (project/changed-sources root)
+              report (if (empty? files)
+                       {:failed [] :late [] :upgraded []}
+                       (reload/publish files (fn () (project/reload-changed root))))
+              label-of (fn (pid) (->string (or (proc/label pid) pid))))
+          [:deployed
+            {:files files
+             :upgraded (count (get report :upgraded))
+             :late (map (get report :late) label-of)
+             :failed (map (get report :failed) (fn ([pid problem]) [(label-of pid) problem]))}])))
+    (catch failure [:refused (error-message failure)])))
+
+(defn- serve-loop (root)
+  (receive
+    ([:deploy from token asked-root checked]
+      (send from [:deploy-answer token (answer root asked-root checked)]))
+    (_ nil))
+  (serve-loop root))
+
+(defn serve (root)
+  "Answer `nest deploy` for the project at `root` from this runtime, which must be a node
+(`node/start`). `nest run --name NAME` calls it.
+
+    (deploy/serve \"/path/to/proj\")   ;~> the serving process's pid"
+  (let (pid (spawn (serve-loop root)))
+    (proc/register :deploy pid)
+    pid))
+
+(defn- ask (spec root checked)
+  (node/start (str "deploy-" (rand/token 6)))
+  (let (peer (try (node/connect spec) (catch failure [:unreached (error-message failure)])))
+    (match peer
+      ([:unreached problem]
+        [:refused
+          (str "cannot reach " spec " (" problem "); is `nest run --name " spec "` running?")])
+      (_ (ask-peer peer root checked)))))
+
+(defn- ask-peer (peer root checked)
+  (let (token (ref))
+    (node/monitor peer)
+    (send {:name :deploy :node peer} [:deploy (self) token root checked])
+    (receive
+      ([:deploy-answer ^token reply] reply)
+      ([:nodedown _] [:refused "the program ended"])
+      (after *answer-ms* [:refused "no answer; was it started with `nest run --name`?"]))))
+
+(defn- print-report (spec report)
+  (let (files (get report :files))
+    (if (empty? files)
+      (io/puts "nest deploy:" spec "already runs the current files")
+      (io/puts "nest deploy:"
+        (count files)
+        "file(s) loaded into"
+        (str spec ",")
+        (get report :upgraded)
+        "server(s) on the new code"))
+    (doseq (path files) (io/puts " " path))
+    (doseq (label (get report :late))
+      (io/puts "  busy, on the new code when it is done:" label))
+    (doseq ([label problem] (get report :failed))
+      (io/puts "  code-change failed, state kept:" label "—" problem :to *err*))))
+
+(defn run (spec root)
+  "Check the project at `root` and, when nothing gates, load its changed files into the program
+running as node `spec`. Prints what happened and answers the exit code: 0, or 1 when the check
+or the program refused or a server's `code-change` raised.
+
+    (deploy/run \"shop\" \"/path/to/proj\")   ;~> 0"
+  (let (checked (file-times root)
+        warnings (project-check/check-sources))
+    (if (< 0 warnings)
+      (do
+        (io/puts "nest deploy: not deployed:" warnings "warning(s)" :to *err*)
+        1)
+      (match (ask spec root checked)
+        ([:refused reason] (do (io/puts "nest deploy: not deployed:" reason :to *err*) 1))
+        ([:deployed report] (do (print-report spec report) (if (empty? (get report :failed)) 0 1)))))))

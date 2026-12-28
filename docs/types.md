@@ -28,7 +28,9 @@ The checker has **two roles, and they are different promises**:
 
 - **In the live image it is advisory.** The REPL, the LSP, a hot reload and the pre-check
   of `nest run`/`nest test` report what they find and never block: a `def` or a reload
-  always wins (contract #5 below). This is what keeps live editing free.
+  always wins (contract #5 below). This is what keeps live editing free. `nest deploy` (ADR-1025)
+  is a batch check in front of a reload: it refuses before it asks the program for anything, and
+  the reload it then asks for is the ordinary one.
 - **In a batch check it is a gate.** `nest check` exits non-zero on every finding outside
   the advisory categories (`:gave-up`, `:deprecated`, `:beta`, plus any a project moves
   there itself), and `--strict` adds a value merely wider than its parameter.

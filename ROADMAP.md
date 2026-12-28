@@ -3464,11 +3464,10 @@ both, but the untrusted path is necessarily thinner; document the gap. Versioned
   Tested inline + cross-process in `tests/gen_test.blsp`. This is also the hand-off a running
   server needs for a **dispatch-logic** upgrade: since 2026-07-30 a top-level `defn` self-loop
   picks up its own redefinition (commit `4bbef7d9`), but an inner `letrec` loop — the shape
-  `defprocess` expands to — still runs old code until it re-enters through a global. ⬜ Full
-  release-upgrade orchestration (coordinated suspend/upgrade/resume/rollback across
-  a supervision tree) stays deferred: Brood's immutable-map data removes the hardest upgrade
-  case (nominal schema migration — "a map has the keys it has"), leaving only loop-state drift,
-  which this covers.
+  `defprocess` expands to — still runs old code until it re-enters through a global. Full
+  release-upgrade orchestration: ✅ pause, publish, change state and resume across the servers a
+  reload touches (`gen/upgrade`, ADR-1024) and ✅ a checked deploy into a running program
+  (`nest deploy NAME`, ADR-1025), both 2026-12-28; ⬜ undoing a reload.
 - 🟡 **Dist refinements** (ADR-011): ✅ exact propagated exit reason for a
   *non-trapping* linked peer (fixed 2026-07-18 — hardness split from the reason,
   see the survey housekeeping item above; the shared `deliver_exit_to` covers

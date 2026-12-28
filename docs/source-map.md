@@ -300,6 +300,7 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
 - `tool/coverage.blsp` (`coverage`) — Function-level test coverage for a Brood project.
 - `tool/dap.blsp` (`dap`) — A Debug Adapter Protocol server over Brood's process-native debugger (`debug`), so any editor that speaks DAP — VS Code, Emacs (`dape`, `dap-mode`), Neovim (`nvim-dap`), Zed — can debug a Brood program: function and line breakpoints, the paused processes as threads, their locals as variables, evaluate in a paused scope, continue (ADR-452).
 - `tool/debug.blsp` (`debug`) — A process-native tracing debugger — the actor-model answer to a breakpoint.
+- `tool/deploy.blsp` (`deploy`) — Checked upgrades of a running program: `serve` answers for the program, `run` is what `nest deploy` calls.
 - `tool/dev.blsp` (`dev`) — Runtime diagnostics: memory, GC, the scheduler, the sampling profiler and the VM's work-attribution counters.
 - `tool/doc-catalog.blsp` (`doc-catalog`) — The language reference's categories (math, strings, filesystem, processes, and so on), their order and display titles, and `category-of` — the category of any name, DERIVED from where the name is defined rather than listed per name.
 - `tool/docs.blsp` (`docs`) — Generate Markdown documentation for a module by loading it and introspecting the definitions it adds to the global table.

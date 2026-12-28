@@ -274,6 +274,7 @@ const BLSP_SUBCOMMANDS: &[&str] = &[
     "ws",
     "repl",
     "eval",
+    "deploy",
     "observe",
     "attach",
     "mcp",
