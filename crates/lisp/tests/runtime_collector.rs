@@ -822,6 +822,114 @@ fn an_old_generation_string_pins_the_drain() {
     );
 }
 
+/// A map a process made by changing one entry of a large shared map **pins what it still
+/// shares with it** (KI-475). The changed map is the process's own at its root and along the
+/// changed path; every other branch is still the shared map's node, by handle. The probe
+/// read such a node's entries and not its child nodes, so the process reported clean, the
+/// generation was freed and the next `get` panicked on "runtime map node".
+#[test]
+fn a_changed_map_pins_the_nodes_it_shares_with_a_shared_map() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.heap.set_rt_auto_collect(false);
+
+    interp
+        .eval_str("(def table (into {} (map (range 500) (fn (i) [i (* i 10)]))))")
+        .expect("define a map of several levels in gen 0");
+    let table_gen0 = interp.eval_str("table").expect("resolve table");
+    let brood::core::value::Value::Map(table_id) = table_gen0 else {
+        panic!("table is a map");
+    };
+
+    let mut child = Heap::with_regions(interp.heap.prelude_arc(), interp.heap.runtime_arc());
+    let int = brood::core::value::Value::Int;
+    let changed = child.map_assoc(table_id, int(7), int(-1));
+    child.push_root(changed);
+
+    assert!(interp.heap.age_runtime(), "age to gen 1");
+    interp.heap.migrate_live_globals(0);
+    interp.heap.collect(&mut [], &mut []);
+    assert!(
+        child.runtime_gen_referenced(0),
+        "the changed map still reads gen-0 nodes: it pins the generation",
+    );
+
+    const MAIN: u64 = 1;
+    const CHILD: u64 = 2;
+    interp.heap.begin_gen_drain(0);
+    interp.heap.report_gen_liveness(MAIN);
+    child.report_gen_liveness(CHILD);
+    assert!(
+        !interp.heap.gen_drained(&[MAIN, CHILD]),
+        "the drain waits for the process that holds the changed map",
+    );
+
+    // Its next collection copies the shared nodes out; then the generation can go.
+    child.collect(&mut [], &mut []);
+    child.report_gen_liveness(CHILD);
+    assert!(
+        interp.heap.gen_drained(&[MAIN, CHILD]),
+        "after its collection the map holds no gen-0 node and the drain completes",
+    );
+    let (epoch, generation) = interp.heap.drain_identity();
+    assert!(
+        interp.heap.free_runtime_gen(generation, epoch),
+        "the drained generation is freed",
+    );
+
+    let brood::core::value::Value::Map(kept) = child.root_at(0) else {
+        panic!("the root is still a map");
+    };
+    for key in 0..500 {
+        let expected = if key == 7 { -1 } else { key * 10 };
+        assert!(
+            matches!(child.map_get(kept, int(key)), Some(brood::core::value::Value::Int(value)) if value == expected),
+            "entry {key} reads the same after the free",
+        );
+    }
+}
+
+/// The same map through the single-process path: a compaction moves the shared map's nodes,
+/// and the process's changed map must follow them (KI-475). It kept its old handles, which
+/// then named other nodes, or none.
+#[test]
+fn a_changed_map_follows_the_nodes_it_shares_through_a_compaction() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.heap.set_rt_auto_collect(false);
+    // Maps that die first, so the compaction renumbers every node after them.
+    interp
+        .eval_str(
+            "(def table (into {} (map (range 300) (fn (i) [i :old])))) \
+             (def table (into {} (map (range 500) (fn (i) [i (* i 10)]))))",
+        )
+        .expect("define the map over a dead one");
+    let brood::core::value::Value::Map(table_id) = interp.eval_str("table").expect("table") else {
+        panic!("table is a map");
+    };
+    let int = brood::core::value::Value::Int;
+    let changed = interp.heap.map_assoc(table_id, int(7), int(-1));
+    let base = interp.heap.roots_len();
+    interp.heap.push_root(changed);
+
+    interp
+        .heap
+        .runtime_collect()
+        .expect("the only process may compact");
+
+    let brood::core::value::Value::Map(kept) = interp.heap.root_at(base) else {
+        panic!("the root is still a map");
+    };
+    for key in 0..500 {
+        let expected = if key == 7 { -1 } else { key * 10 };
+        assert!(
+            matches!(interp.heap.map_get(kept, int(key)), Some(brood::core::value::Value::Int(value)) if value == expected),
+            "entry {key} reads the same after the compaction",
+        );
+    }
+    interp.heap.truncate_roots(base);
+}
+
 /// Whether the current drain completes (`process::old_gen_drained`, which drives the
 /// parked-process inspector) within a few seconds — polled, since a spawned process
 /// reaches its `receive` and parks a hair after the message that says it is ready.

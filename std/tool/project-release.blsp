@@ -159,6 +159,17 @@ paths resolve the way they do when that dep is the project being built."
       ;; has to come off before the parent can be taken.
       (path/dirname (string/drop-suffix dir "/")))))
 
+;; `{file name}` for the source files under `dir` that declare a module: the first name each
+;; declares, which is what a reference asks for. A project may keep `(defmodule wheels)` in
+;; `src/cars/wheels.blsp`: from disk the module index finds it, and a bundle has only its keys,
+;; so one keyed `cars/wheels` was never found on demand and loaded, if at all, in key order.
+(defn- bundle-declared-names (dir)
+  (fold (package-roots/module-files dir)
+    {}
+    (fn (names pair)
+      (let (name (first pair) file (second pair))
+        (if (contains? names file) names (assoc names file (->string name)))))))
+
 (defn- project-bundle-name (dir path)
   (let (prefix (if (string/ends-with? dir "/") dir (str dir "/"))
         rel (if (string/starts-with? path prefix)
@@ -213,11 +224,13 @@ dev/release parity for package-rooting (ADR-070). Errors if `root` is nil (not i
       (let (project-pairs (fold src-dirs
                             nil
                             (fn (acc d)
-                              (fold (project/collect-sources d)
-                                acc
-                                (fn (a f)
-                                  (cons (list (project-bundle-name d f) (bundle-source f root))
-                                    a)))))
+                              (let (declared (bundle-declared-names d))
+                                (fold (project/collect-sources d)
+                                  acc
+                                  (fn (a f)
+                                    (cons (list (or (get declared f) (project-bundle-name d f))
+                                            (bundle-source f root))
+                                      a))))))
             ;; DEPENDENCY modules are embedded by their ROOTED name (`foo/parser`) so two deps
             ;; each providing a `parser` coexist in one flat bundle — dev/release parity for
             ;; package-rooting (ADR-070). The rooted-name → path entries are what `ensure-deps`

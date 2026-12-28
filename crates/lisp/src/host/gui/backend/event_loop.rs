@@ -148,8 +148,14 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     win.sounds.remove(&snd);
                 }
             }
-            UserEvent::Draw { id, ops } => {
+            UserEvent::Draw { id, ops, handed } => {
                 if let Some(w) = self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
+                    if w.present_events {
+                        w.present_clock.frame_arrived(Handed {
+                            at: handed,
+                            taken: Instant::now(),
+                        });
+                    }
                     // Brood finished rendering; the next momentum step may fire.
                     w.scroll_pending = false;
                     // The first frame to arrive after an input is taken as the one that
@@ -1032,24 +1038,58 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     w.refresh_millihertz
                         .store(millihertz.unwrap_or(0), Ordering::Relaxed);
                     w.frame_period_at = paint_start;
+                    #[cfg(windows)]
+                    if w.present_events {
+                        w.screen_beat = screen_beat::beat_of(&w.window, w.screen_beat.take());
+                    }
                 }
                 // `reached_compositor`: whether a frame went out, what `[:presented t-ns]` reports.
-                let (painted, reached_compositor): (Option<Option<[u64; 5]>>, bool) =
-                    match &mut w.backend {
-                        Backend::Cpu { surface, .. } => {
-                            let presented = paint(surface, &w.window, &mut w.renderer, frame);
-                            (Some(None), presented)
-                        }
-                        #[cfg(feature = "gui-gpu")]
-                        Backend::Gpu(gpu) => {
-                            let times = gpu.paint(frame, &mut w.renderer);
-                            (times.map(|times| Some(times.phases())), times.is_some())
-                        }
-                    };
+                // `split`: the GPU paint's phases, a skipped paint's too.
+                let (painted, reached_compositor, split): (
+                    Option<Option<[u64; 5]>>,
+                    bool,
+                    Option<PaintSplit>,
+                ) = match &mut w.backend {
+                    Backend::Cpu { surface, .. } => {
+                        let presented = paint(surface, &w.window, &mut w.renderer, frame);
+                        (Some(None), presented, None)
+                    }
+                    #[cfg(feature = "gui-gpu")]
+                    Backend::Gpu(gpu) => {
+                        let times = gpu.paint(frame, &mut w.renderer);
+                        let split = times.or_else(|| gpu.take_skipped());
+                        (
+                            times.map(|times| Some(times.phases())),
+                            times.is_some(),
+                            split.map(crate::host::gui::gpu::PaintTimes::present_phases),
+                        )
+                    }
+                };
                 let presented = Instant::now();
-                // The app that asked hears of every present, the clock it paces its frames by.
+                if w.present_events {
+                    w.present_clock.painted(
+                        paint_start,
+                        presented,
+                        split,
+                        reached_compositor,
+                        run_delay_ns(),
+                    );
+                }
+                // The app that asked hears of every present, the clock it paces its frames by:
+                // where the swapchain does not keep to the window's own screen, at that
+                // screen's next refresh.
+                #[cfg(windows)]
+                let told = match &mut w.screen_beat {
+                    Some(beat) if reached_compositor => {
+                        beat.next(w.frame_period * 2);
+                        Instant::now()
+                    }
+                    _ => presented,
+                };
+                #[cfg(not(windows))]
+                let told = presented;
                 if let Some(message) =
-                    present_event(w.present_events, reached_compositor.then_some(presented))
+                    present_event(w.present_events, reached_compositor.then_some(told))
                 {
                     deliver(w.subscriber, message);
                 }
@@ -1192,11 +1232,28 @@ impl ApplicationHandler<UserEvent> for GuiApp {
     }
 }
 
+/// Asks Windows for a 1 ms timer while this program has a window. Its own is 15.6 ms, and every
+/// timed wait shorter than that (a game's step, a `receive` with an `after`) runs up to one long:
+/// frames meant 16.7 ms apart came 12 to 18 ms apart. It lasts as long as the process.
+#[cfg(windows)]
+fn sharpen_timer() {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(milliseconds: u32) -> u32;
+    }
+    // SAFETY: takes a number and returns a status; a refusal leaves the timer as it was.
+    unsafe {
+        timeBeginPeriod(1);
+    }
+}
+
 /// The GUI thread body: build the one event loop, hand its proxy back to
 /// `start_thread`, then run winit's loop forever — opening / closing / painting
 /// windows from a registry as `UserEvent`s arrive. It never exits (winit can't
 /// restart an event loop), so it idles harmlessly when no windows are open.
 pub(super) fn run_gui(ready: Sender<Result<EventLoopProxy<UserEvent>, String>>) {
+    #[cfg(windows)]
+    sharpen_timer();
     // Two hosting modes, decided by `main_thread_hosting_required()`:
     //
     //   * Wayland/X11 — this runs on the dedicated `brood-gui` thread, and

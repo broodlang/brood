@@ -164,6 +164,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "Window id's recent input-to-present samples, oldest first (at most 64), each a map of milliseconds, with :input (:key or :pointer, ADR-612): :total — from the GUI thread receiving an input (a key press, a mouse button, a wheel step) to the paint of the first frame that arrived after it returning from its present — and :paint, that paint's share; a frame drawn by the GPU render target adds its phases :encode :upload :acquire :submit :present. Which frame answers an input cannot be known across the app's mailbox, so the next frame drawn is taken as the answer; a present returning means the compositor has the frame, not that the panel shows it (up to one refresh more). Empty headless. BROOD_GUI_TRACE=1 prints each sample as it is taken. ADR-440.",
         gui_latency);
     primitives.def(
+        "%gui-presents",
+        Arity::exact(2),
+        Sig::new(vec![int, int.union(nil_ty)], vec_ty),
+        &["id", "since-ns"],
+        "Where window id's last paints spent their time (at most 1024, oldest first; since-ns nil), or those that ended after since-ns, for a window opened with {:present-events true}: a map each, :at the nanoseconds its [:presented t-ns] carries, the rest in milliseconds, one stage after the other — :taken (gui-draw called to the GUI thread taking the frame), :begun (to its paint beginning; both absent for a repaint of a frame already shown), :paint in all and, on the GPU target, its phases :encode :upload :acquire (waiting for a swapchain image) :scene (recording the [:kernel …] ops) :submit :present — with :starved, how long the GUI thread was ready to run without a core since the entry before (absent where the system does not say), :replaced, the frames handed over since the last present that were never shown, and :skipped true where the swapchain had no image and nothing was presented. Empty without present events, and headless. ADR-1028.",
+        gui_presents);
+    primitives.def(
         "%gui-latency-histogram",
         Arity::exact(1),
         Sig::new(vec![int], map_ty),

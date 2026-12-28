@@ -55,13 +55,28 @@ pub(super) fn pick_present_mode(
         .unwrap_or(Fifo)
 }
 
+/// How a window's pictures are made and shown. On Windows they are drawn with Vulkan and shown
+/// through DXGI, the system's own way: the drivers' Vulkan swapchain did not keep step with the
+/// compositor in a window. A game with 10 ms of work a frame missed five refreshes a second of a
+/// 60 Hz screen beside a 144 Hz one, and now and then a frame stood for most of a second (an NVIDIA
+/// laptop, 2026-12-28). Where DXGI cannot be had, wgpu goes back to the native one by itself;
+/// `WGPU_VULKAN_SWAPCHAIN_KIND=native` asks for it. Elsewhere the setting means nothing.
+fn window_instance() -> wgpu::InstanceDescriptor {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backend_options.vulkan.swapchain_kind =
+            wgpu::VulkanSwapchainKind::DxgiFromHwnd.with_env();
+    }
+    descriptor
+}
+
 impl GpuWindow {
     pub fn new(
         window: Rc<Window>,
         vsync: Option<bool>,
         frames_in_flight: u32,
     ) -> Result<GpuWindow, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::Instance::new(window_instance());
         let raw_display_handle = window
             .display_handle()
             .map_err(|e| format!("display handle: {e}"))?
@@ -91,6 +106,14 @@ impl GpuWindow {
         refuse_software(&adapter)?;
         let (device, queue) = request_device(&adapter)?;
         super::pipeline_cache::open(&adapter, &device);
+        if std::env::var_os("BROOD_GUI_STALL_MS").is_some() {
+            // What a program that keeps its own output ran on: the first thing asked of a slow or broken one.
+            let info = adapter.get_info();
+            eprintln!(
+                "[gui-gpu] {} ({:?}, {:?}), driver {} {}",
+                info.name, info.device_type, info.backend, info.driver, info.driver_info
+            );
+        }
         // The driver is loaded now: shut the GUI thread's gate before its exit handler runs.
         crate::host::gui::backend::close_at_exit();
 
@@ -494,6 +517,7 @@ impl GpuWindow {
             in_flight: None,
             retry: false,
             timeouts: 0,
+            skipped: None,
             viewport_buffer,
             viewport_bind_group,
             solid_pipeline,

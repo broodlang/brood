@@ -105,6 +105,8 @@ fn main() {
         brood::cli_support::exit(70);
     }
     if brood::bundle::is_bundled() {
+        #[cfg(windows)]
+        packed_output::kept();
         // Lossy, not `std::env::args()`: this runs *before* clap, and a bundled app must
         // not die on a filename its own OS allows.
         let args = brood::cli_support::args_lossy();
@@ -487,4 +489,60 @@ fn nest_subcommand_misuse(files: &[String]) -> Option<String> {
 /// rare case a caller wants raw eval (e.g. timing a hot path). Default: on.
 fn no_check_env() -> bool {
     std::env::var_os("BROOD_NO_CHECK").is_some()
+}
+
+/// What a packed program says when it has nobody to say it to. A program for Windows' desktop has no
+/// console, so what it prints, its last error included, would go nowhere: it goes to
+/// `%LOCALAPPDATA%\<program>\output.log`, and that of the start before is `output-before.log`.
+#[cfg(windows)]
+mod packed_output {
+    use std::ffi::c_void;
+    use std::os::windows::io::IntoRawHandle;
+
+    const STANDARD_OUTPUT: u32 = -11i32 as u32;
+    const STANDARD_ERROR: u32 = -12i32 as u32;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetStdHandle(which: u32, handle: *mut c_void) -> i32;
+    }
+
+    /// Sends the output to the file, unless whoever started the program is listening.
+    pub fn kept() {
+        // SAFETY: takes a constant and returns a handle or null; nothing is dereferenced.
+        let listening = unsafe { GetStdHandle(STANDARD_ERROR) };
+        if !listening.is_null() && listening as isize != -1 {
+            return;
+        }
+        let Some(folder) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let Some(name) = std::env::current_exe()
+            .ok()
+            .and_then(|program| program.file_stem().map(|stem| stem.to_owned()))
+        else {
+            return;
+        };
+        let folder = std::path::PathBuf::from(folder).join(name);
+        let file = folder.join("output.log");
+        let _ = std::fs::create_dir_all(&folder);
+        let _ = std::fs::rename(&file, folder.join("output-before.log"));
+        // A picture that took long to reach the screen says so there, and what of it took long.
+        if std::env::var_os("BROOD_GUI_STALL_MS").is_none() {
+            // SAFETY: called first thing in `main`, before any other thread is started.
+            unsafe { std::env::set_var("BROOD_GUI_STALL_MS", "100") };
+        }
+        for which in [STANDARD_OUTPUT, STANDARD_ERROR] {
+            // Appended to, so that the two do not write over each other.
+            let opened = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file);
+            if let Ok(opened) = opened {
+                // SAFETY: the handle is open and given away here, so it stays so while the program runs.
+                unsafe { SetStdHandle(which, opened.into_raw_handle()) };
+            }
+        }
+    }
 }

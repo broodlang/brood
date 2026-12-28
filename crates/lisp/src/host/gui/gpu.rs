@@ -219,6 +219,9 @@ pub struct GpuWindow {
     /// otherwise hold every other window up a second at a time. The next frame the app draws
     /// tries again; a successful acquire resets the count.
     timeouts: u32,
+    /// The phases of the last paint that found no swapchain image, until taken: where its
+    /// time went is worth as much as a shown one's (`take_skipped`, ADR-1028).
+    skipped: Option<PaintTimes>,
     viewport_buffer: wgpu::Buffer,
     viewport_bind_group: wgpu::BindGroup,
     solid_pipeline: wgpu::RenderPipeline,
@@ -337,6 +340,11 @@ impl GpuWindow {
     /// old one until something else draws.
     pub(crate) fn take_retry(&mut self) -> bool {
         std::mem::take(&mut self.retry)
+    }
+
+    /// The phases of the paint just skipped, if it was: only up to the acquire that gave nothing.
+    pub(crate) fn take_skipped(&mut self) -> Option<PaintTimes> {
+        self.skipped.take()
     }
 
     /// The size the next frame is drawn at: the window's, or the offscreen texture's.
@@ -691,7 +699,19 @@ impl GpuWindow {
         }
         let t_upload = std::time::Instant::now();
 
-        let (frame_texture, surface_texture) = self.acquire()?;
+        let micros =
+            |a: std::time::Instant, b: std::time::Instant| b.duration_since(a).as_micros() as u64;
+        let Some((frame_texture, surface_texture)) = self.acquire() else {
+            self.skipped = Some(PaintTimes {
+                encode_us: micros(t0, t_expand),
+                upload_us: micros(t_expand, t_upload),
+                acquire_us: micros(t_upload, std::time::Instant::now()),
+                scene_us: 0,
+                submit_us: 0,
+                present_us: 0,
+            });
+            return None;
+        };
         // acquiring the next swapchain image is where a vsync'd present waits for the display
         let t_acquire = std::time::Instant::now();
         let view = frame_texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -714,7 +734,9 @@ impl GpuWindow {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        let before_scene = std::time::Instant::now();
         self.draw_kernels(&fb.kernels);
+        let scene_us = micros(before_scene, std::time::Instant::now());
         if let Some(particles) = &self.particles {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("particle step"),
@@ -851,13 +873,12 @@ impl GpuWindow {
             self.queue.present(surface_texture);
         }
         let t_present = std::time::Instant::now();
-        let micros =
-            |a: std::time::Instant, b: std::time::Instant| b.duration_since(a).as_micros() as u64;
         let times = PaintTimes {
             encode_us: micros(t0, t_expand),
             upload_us: micros(t_expand, t_upload),
             acquire_us: micros(t_upload, t_acquire),
-            submit_us: micros(t_acquire, t_submit),
+            scene_us,
+            submit_us: micros(t_acquire, t_submit).saturating_sub(scene_us),
             present_us: micros(t_submit, t_present),
         };
         if let Some(ms) = trace
@@ -884,7 +905,7 @@ impl GpuWindow {
                 times.encode_us,
                 times.upload_us,
                 times.acquire_us,
-                times.submit_us,
+                times.scene_us + times.submit_us,
                 times.present_us,
             );
         }
@@ -895,25 +916,39 @@ impl GpuWindow {
 /// Where one GPU paint's time went, in microseconds —
 /// what the input-to-present trace splits a latency sample by (ADR-440). `encode` is the
 /// op walk (shaping the runs that changed), `upload` the instance writes, `acquire`
-/// waiting for a swapchain image (where a FIFO present blocks), `submit` recording and
-/// submitting the passes, `present` handing the image to the compositor.
+/// waiting for a swapchain image (where a FIFO present blocks), `scene` recording the
+/// `[:kernel …]` ops, `submit` recording and submitting the other passes, `present` handing
+/// the image to the compositor.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PaintTimes {
     pub(crate) encode_us: u64,
     pub(crate) upload_us: u64,
     pub(crate) acquire_us: u64,
+    pub(crate) scene_us: u64,
     pub(crate) submit_us: u64,
     pub(crate) present_us: u64,
 }
 
 impl PaintTimes {
-    /// The phases in `gui::PAINT_PHASES` order.
+    /// The phases in `gui::PRESENT_PHASES` order.
+    pub(crate) fn present_phases(self) -> crate::host::gui::PaintSplit {
+        [
+            self.encode_us,
+            self.upload_us,
+            self.acquire_us,
+            self.scene_us,
+            self.submit_us,
+            self.present_us,
+        ]
+    }
+
+    /// The phases in `gui::PAINT_PHASES` order, the kernels in `submit`.
     pub(crate) fn phases(self) -> [u64; 5] {
         [
             self.encode_us,
             self.upload_us,
             self.acquire_us,
-            self.submit_us,
+            self.scene_us + self.submit_us,
             self.present_us,
         ]
     }

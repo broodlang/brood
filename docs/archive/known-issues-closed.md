@@ -5,6 +5,27 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-475 — A changed map lost the branches it shared with a global map ✅ fixed 2026-12-28
+
+**Symptom.** `panicked at crates/lisp/src/core/heap.rs:2997:5: runtime map node`, from `map_get_inline` in a program's main process,
+minutes into a run. A packaged game on Windows died of it at the end of a race, more than once; it was never seen on Linux.
+
+**Cause.** `assoc` on a map of several levels copies the nodes on the changed path and keeps every other child node by handle. When the
+map was a global's, the copy is a LOCAL node whose `children` are RUNTIME handles. Three places read a node's entries (`data`) and passed
+over its `children`: the drain probe's walk of the LOCAL heap (`seed_phase2_and_walk`), its transitive walk (`walk_reaches_gen`, which
+used `fold_entries`), and the rewrite of private handles (`rewrite_local_rt_handles`). So a process holding such a map reported clean, the
+generation was freed, and the next `get` down a shared branch found no node. A compaction (one process) left the same handles behind.
+
+**Why it survived.** The tests held closures, strings, vectors and pairs of the old generation, never a map changed from a shared one. The
+entries of such a map often pin the generation by themselves; it takes a large map whose shared entries are numbers or keywords. And a
+generation is reclaimed only after thousands of closures, which few programs reach.
+
+**Fix.** All three read `children` as well.
+
+**Guard.** `runtime_collector::a_changed_map_pins_the_nodes_it_shares_with_a_shared_map` and
+`…a_changed_map_follows_the_nodes_it_shares_through_a_compaction`. Without the fix the first says "the changed map still reads gen-0 nodes:
+it pins the generation", the second panics with "runtime map node".
+
 ## KI-474 — The shared region never frees large data; the suite reached its memory limit ✅ fixed 2026-12-28
 
 **Symptom.** `make test-both`, tree-walker half: three tests of `jit_deep_recursion_test.blsp` stopped with `E0043`, and passed on the

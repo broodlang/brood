@@ -377,6 +377,64 @@ pub struct LatencySample {
     pub input: InputKind,
 }
 
+/// A GPU paint's phases in microseconds, `PRESENT_PHASES` names them.
+pub type PaintSplit = [u64; 6];
+
+/// The names of `PresentSample::split`'s phases, in order.
+pub const PRESENT_PHASES: [&str; 6] = ["encode", "upload", "acquire", "scene", "submit", "present"];
+
+/// Where one paint of a window went (`gui-presents`, ADR-1028), for a window that reports its
+/// presents: the stages follow each other from the app handing the frame over to the present
+/// returning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresentSample {
+    /// when the paint ended, the number its `[:presented t-ns]` carries
+    pub at_ns: i64,
+    /// `gui-draw` called -> the GUI thread took the frame; `None` for a repaint of a frame
+    /// already shown
+    pub taken_us: Option<u64>,
+    /// taken -> its paint began; `None` as above
+    pub begun_us: Option<u64>,
+    /// the paint, op walk to present
+    pub paint_us: u64,
+    /// the GPU paint's phases; `None` on the CPU painter
+    pub split: Option<PaintSplit>,
+    /// how long the GUI thread was ready to run without a core since the entry before;
+    /// `None` where the system does not say
+    pub starved_us: Option<u64>,
+    /// frames handed over since the last present that were never shown
+    pub replaced: u32,
+    /// the swapchain had no image: nothing was presented
+    pub skipped: bool,
+}
+
+/// A window's last [`PresentLog::KEPT`] paints, newest last. Empty, and without a buffer, for
+/// a window that does not report its presents.
+#[derive(Debug, Default)]
+pub struct PresentLog {
+    samples: std::collections::VecDeque<PresentSample>,
+}
+
+impl PresentLog {
+    /// Seven seconds at 144 Hz: a reader that looks every five misses none.
+    pub const KEPT: usize = 1024;
+
+    pub fn record(&mut self, sample: PresentSample) {
+        if self.samples.len() == Self::KEPT {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(sample);
+    }
+
+    /// The paints that ended after `since_ns` (`None`: every one kept), oldest first.
+    pub fn since(&self, since_ns: Option<i64>) -> Vec<PresentSample> {
+        let first = since_ns.map_or(0, |since| {
+            self.samples.partition_point(|sample| sample.at_ns <= since)
+        });
+        self.samples.range(first..).copied().collect()
+    }
+}
+
 /// How a window's held keys have repeated since it opened (`gui-key-repeats`, ADR-441):
 /// the OS repeats delivered to the app and those dropped because one was still waiting
 /// (the app fell behind the repeat rate), and, from the last key that repeated, the
@@ -1651,9 +1709,9 @@ pub use disabled::{
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
     input_mode, inset, kernel, kernel_refusal, key_repeat, key_repeats, latency,
     latency_histograms, ligatures, line_height, lose_display, maximize, minimize, next_texture_id,
-    open, refresh_hz, register_family, register_installed_family, render_frame, settle, size,
-    size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free, title,
-    window_ids,
+    open, presents, refresh_hz, register_family, register_installed_family, render_frame, settle,
+    size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
+    title, window_ids,
 };
 
 #[cfg(feature = "gui")]
@@ -1662,7 +1720,7 @@ pub use backend::{
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
     input_mode, inset, kernel, kernel_refusal, key_repeat, key_repeats, latency,
     latency_histograms, ligatures, line_height, lose_display, maximize, minimize, next_texture_id,
-    open, refresh_hz, register_family, register_installed_family, render_frame, settle, size,
-    size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free, title,
-    window_ids,
+    open, presents, refresh_hz, register_family, register_installed_family, render_frame, settle,
+    size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
+    title, window_ids,
 };
