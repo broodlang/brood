@@ -140,9 +140,9 @@ checkout ([[nested-checkouts]])."
 (defn- node-kind (node) (first node))
 (defn- node-payload (node) (second node))
 
-(defn- rename-kids (container kids old new mode in-quote?)
+(defn- rename-kids (container kids old new mode in-quote? is-def-name?)
   "Rewrite a vector of sibling CST nodes, the children of a `container` node; returns the
-rewritten text."
+rewritten text. `is-def-name?`: these are a definition's name with its parameters, `(tree ?A)`."
   ;; A definition head is the SECOND significant (non-whitespace, non-comment) item of a
   ;; form whose first significant item is a def-head symbol.
   (let (significant (seq/filter kids
@@ -156,7 +156,10 @@ rewritten text."
         ;; Index (within `kids`, not `significant`) of the definition's NAME node — the
         ;; 2nd significant item of a def form. Positional, since CST nodes are plain
         ;; immutable vectors with no identity to compare.
-        name-index (if (and def-form? (> (count significant) 1)) (nth positions 1) nil)
+        name-index (cond
+                     is-def-name? (first positions)
+                     (and def-form? (> (count significant) 1)) (nth positions 1)
+                     else nil)
         quoted-kids? (or in-quote? quote-form?)
         ;; `:swap` — a two-argument CALL `(old a b)` becomes `(new b a)`: the head renamed
         ;; and the two argument nodes exchanged, the whitespace and comments between them
@@ -212,7 +215,7 @@ rewritten text."
       ;; they have to be re-emitted around the rewritten kids to stay lossless.
       (includes? *container-kinds* kind)
         (str (open-delim kind)
-          (rename-kids kind payload old new mode in-quote?)
+          (rename-kids kind payload old new mode in-quote? is-def-name?)
           (close-delim kind))
       ;; Any other LEAF (string, comment, whitespace, number, keyword…): unchanged.
       ;; Checked before the wrapper case, since a leaf's payload is a string.
@@ -265,7 +268,7 @@ byte-identical.
     (codemod/cst-rename-text \"(foo x) ; foo\" \"foo\" \"bar\")  ;=> \"(bar x) ; foo\"
     (codemod/cst-rename-text \"(defn foo (x) (foo x))\" \"foo\" \"bar\" :refs-only)  ;=> \"(defn foo (x) (bar x))\"
     (codemod/cst-rename-text \"(old a b)\" \"old\" \"new\" :swap)  ;=> \"(new b a)\""
-  (rename-kids :root (node-payload (reflect/parse-source text)) old new (or mode :all) false))
+  (rename-kids :root (node-payload (reflect/parse-source text)) old new (or mode :all) false false))
 
 (defn cst-rename (old new &optional mode)
   "Apply `cst-rename-text` across the project's own .blsp sources — the context-aware
@@ -591,7 +594,13 @@ everything else byte for byte."
   (when (= (node-kind node) :list)
     (let (kids (significant-kids (node-payload node))
           head (first kids)
-          named (second kids))
+          ;; `(type-alias (tree ?A) …)` defines `tree`
+          second-kid (second kids)
+          named (if (and second-kid
+                      (= (node-kind second-kid) :list)
+                      (= (node-text head) "type-alias"))
+                  (first (significant-kids (node-payload second-kid)))
+                  second-kid))
       (when (and head (= (node-kind head) :symbol))
         (let (head-name (node-payload head)
               ;; a definer reached qualified, `(theme/defchrome face …)`, defines as a bare one does

@@ -153,7 +153,10 @@ thread_local! {
 /// loaded `row` (`editor/section`'s) made it ambiguous (KI-187).
 pub(super) fn in_declaring_scope<R>(sym: Symbol, f: impl FnOnce() -> R) -> R {
     DECLARING.with(|d| d.borrow_mut().push(value::symbol_name(sym)));
+    // A signature's `?A` is its own, also when it is read for a name in an alias's body.
+    ALIAS_FRAMES.with(|frames| frames.borrow_mut().push(AliasFrame::default()));
     let out = f();
+    ALIAS_FRAMES.with(|frames| frames.borrow_mut().pop());
     DECLARING.with(|d| {
         d.borrow_mut().pop();
     });
@@ -180,7 +183,17 @@ pub(super) fn set_type_aliases(
 /// candidates at any step decline, as a record name's `record_id_for` does, so an
 /// ambiguous bare name is reported as unknown rather than silently picking a module.
 fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
-    let (qualified, form) = TYPE_ALIASES.with(|m| {
+    let (qualified, form) = find_alias(heap, name)?;
+    // A generic alias is a type only once it is applied: `(tree int)`.
+    if generic_alias(heap, form).is_some() {
+        return None;
+    }
+    expand_alias(heap, name, qualified, form, AliasFrame::default())
+}
+
+/// The alias `name` denotes and its body, resolved in [`alias_ty`]'s order.
+fn find_alias(heap: &Heap, name: &str) -> Option<(String, Value)> {
+    let found = TYPE_ALIASES.with(|m| {
         let aliases = m.borrow();
         // Inside an alias's own body, a bare name means what it meant where the alias was
         // DECLARED: `vt`'s `(type-alias terminal (record … :grid (vector row)))` names `vt/row`
@@ -238,7 +251,124 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
         }
         Some(first)
     })?;
-    super::deps::obs_type_alias(heap, &qualified);
+    super::deps::obs_type_alias(heap, &found.0);
+    Some(found)
+}
+
+/// What a generic alias's body is read with: its parameters and the types they stand for.
+/// Empty for a plain alias, whose body has none.
+#[derive(Default)]
+struct AliasFrame {
+    alias: String,
+    params: Vec<Symbol>,
+    args: Vec<Ty>,
+    /// The application is the outermost expansion, so the same one inside it is the
+    /// recursive reference.
+    binds_self: bool,
+}
+
+thread_local! {
+    /// The [`AliasFrame`] of each alias body being read, innermost last. A `?A` in a body is
+    /// its own alias's parameter, never an outer one's.
+    static ALIAS_FRAMES: RefCell<Vec<AliasFrame>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The name and the body of a written `(type-alias name T)` or `(type-alias (name ?A) T)`.
+pub(super) fn alias_decl_parts(heap: &Heap, form: Value) -> Option<(String, Value)> {
+    let items = list_items(heap, form)?;
+    let [Value::Sym(head), named, body] = items.as_slice() else {
+        return None;
+    };
+    if !crate::symbol_is!(*head, "type-alias") {
+        return None;
+    }
+    let name = match named {
+        Value::Pair(_) => *list_items(heap, *named)?.first()?,
+        name => *name,
+    };
+    match name {
+        Value::Sym(name) => Some((value::symbol_name(name), *body)),
+        _ => None,
+    }
+}
+
+/// A generic alias's parameters and body — `(type-alias (tree ?A) T)` is stored as
+/// `(%forall (?A) T)` — or `None` for a plain alias.
+pub(super) fn generic_alias(heap: &Heap, form: Value) -> Option<(Vec<Symbol>, Value)> {
+    let items = list_items(heap, form)?;
+    let [Value::Sym(head), params, body] = items.as_slice() else {
+        return None;
+    };
+    if !crate::symbol_is!(*head, crate::builtins::modules::GENERIC_ALIAS_MARKER) {
+        return None;
+    }
+    let params = list_items(heap, *params)?
+        .into_iter()
+        .filter_map(|param| match param {
+            Value::Sym(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    Some((params, *body))
+}
+
+/// `(name T …)`, a generic alias applied to types — `None` when `name` is no generic alias, or
+/// takes another number of them.
+fn applied_alias_ty(heap: &Heap, name: &str, args: &[Value]) -> Option<Ty> {
+    let (qualified, form) = find_alias(heap, name)?;
+    let (params, body) = generic_alias(heap, form)?;
+    if params.len() != args.len() {
+        return None;
+    }
+    let args: Vec<Ty> = args
+        .iter()
+        .map(|&arg| parse_type(heap, arg))
+        .collect::<Option<_>>()?;
+    let is_self = ALIAS_FRAMES.with(|frames| {
+        frames
+            .borrow()
+            .first()
+            .is_some_and(|frame| frame.binds_self && frame.alias == qualified && frame.args == args)
+    });
+    if is_self {
+        return Some(Ty::rec_ref());
+    }
+    // Types with a recursion of their own stay out of another's binder (one `mu` flag).
+    let binds_self = nothing_expanding()
+        && !form_mentions_rec(heap, body)
+        && !args.iter().any(Ty::holds_recursion);
+    let frame = AliasFrame {
+        alias: qualified.clone(),
+        params,
+        args,
+        binds_self,
+    };
+    expand_alias(heap, name, qualified, body, frame)
+}
+
+/// Is no alias being expanded and no `(rec X …)` being read?
+fn nothing_expanding() -> bool {
+    ALIASES_EXPANDING.with(|v| v.borrow().is_empty()) && REC_BOUND.with(|b| b.borrow().is_empty())
+}
+
+/// The type `?A` stands for in the alias body being read; `None` outside one.
+fn alias_parameter(name: Symbol) -> Option<Ty> {
+    ALIAS_FRAMES.with(|frames| {
+        let frames = frames.borrow();
+        let frame = frames.last()?;
+        let at = frame.params.iter().position(|param| *param == name)?;
+        frame.args.get(at).cloned()
+    })
+}
+
+/// The type of `form`, the body of the alias `qualified` (written `name`), read with `frame`.
+fn expand_alias(
+    heap: &Heap,
+    name: &str,
+    qualified: String,
+    form: Value,
+    frame: AliasFrame,
+) -> Option<Ty> {
     let depth = ALIASES_EXPANDING.with(|v| v.borrow().iter().filter(|q| **q == qualified).count());
     if depth > RECURSIVE_UNROLL {
         return Some(Ty::ANY);
@@ -261,12 +391,15 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
     // expansion (nothing else holding a binder), and only when the body has no `(rec …)`
     // of its own. Anything nested keeps the old unrolling, which is sound. This is exactly
     // the "nested self-reference across binders stays out" the item reserved.
-    let bind_self = ALIASES_EXPANDING.with(|v| v.borrow().is_empty())
-        && REC_BOUND.with(|b| b.borrow().is_empty())
-        && !form_mentions_rec(heap, form);
+    let applied = !frame.params.is_empty();
+    let bind_self = if applied {
+        frame.binds_self
+    } else {
+        nothing_expanding() && !form_mentions_rec(heap, form)
+    };
     // The body writes the self-reference however the author spelled it — bare (`tree`)
     // inside a module whose alias is stored as `m/tree` — so bind both spellings.
-    let bound: Vec<Symbol> = if bind_self {
+    let bound: Vec<Symbol> = if bind_self && !applied {
         let bare = name.rsplit('/').next().unwrap_or(name);
         let mut syms = vec![value::intern(name)];
         if bare != name {
@@ -278,7 +411,9 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
     };
     REC_BOUND.with(|b| b.borrow_mut().extend(bound.iter().copied()));
     ALIASES_EXPANDING.with(|v| v.borrow_mut().push(qualified));
+    ALIAS_FRAMES.with(|frames| frames.borrow_mut().push(frame));
     let ty = crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || parse_type(heap, form));
+    let frame = ALIAS_FRAMES.with(|frames| frames.borrow_mut().pop());
     ALIASES_EXPANDING.with(|v| {
         v.borrow_mut().pop();
     });
@@ -297,9 +432,14 @@ fn alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
         // remembered under the name as WRITTEN (`model`, not `bedit/model/model`): that is
         // the spelling the reader of the diagnostic has in front of them
         ALIAS_DISPLAY.with(|m| {
-            m.borrow_mut()
-                .entry(t.to_string())
-                .or_insert_with(|| name.to_string());
+            m.borrow_mut().entry(t.to_string()).or_insert_with(|| {
+                let args = frame.map(|frame| frame.args).unwrap_or_default();
+                if args.is_empty() {
+                    return name.to_string();
+                }
+                let args: Vec<String> = args.iter().map(Ty::to_source_or_display).collect();
+                format!("({name} {})", args.join(" "))
+            });
         });
     }
     ty
@@ -738,8 +878,9 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
             // Unknown to `type-matches?` → accepts everything (correct: it's a
             // static constraint, not a runtime one). Resolve to ANY here so the
             // checker uses the widest safe type at positions it can't unify.
+            // In a generic alias's body it is the type the alias was applied to.
             if name.starts_with('?') {
-                return Some(Ty::ANY);
+                return Some(alias_parameter(s).unwrap_or(Ty::ANY));
             }
             // `_` — a position the declaration leaves open (ADR-420): an untyped parameter
             // in `(defn f (x:int y) …)` is `any`; an open RESULT is read off the form by
@@ -953,7 +1094,7 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
                     Ty::record_of(fields)
                 });
             }
-            None
+            applied_alias_ty(heap, value::symbol_name_ref(head), &items[1..])
         }
         _ => None,
     }
@@ -1012,6 +1153,13 @@ pub(super) const TYPE_HEADS: [&str; 13] = [
     "len",
 ];
 
+/// A generic alias `name` with the wrong number of types.
+fn takes_types(name: &str, takes: usize, given: usize) -> String {
+    let types = if takes == 1 { "type" } else { "types" };
+    let example = vec!["int"; takes].join(" ");
+    format!("`{name}` takes {takes} {types}, given {given}: `({name} {example})`")
+}
+
 /// Why this type-expression can't be read as a type, or `None` if it can.
 ///
 /// [`parse_type`] answers "did it parse", and its `None` is silently discarded —
@@ -1042,6 +1190,11 @@ pub(super) fn type_expr_problem(heap: &Heap, form: Value) -> Option<String> {
                 return Some(format!(
                     "unknown type `{name}` — no loaded ability, record or type-alias has that name"
                 ));
+            }
+            if let Some((params, _)) =
+                find_alias(heap, name).and_then(|(_, alias)| generic_alias(heap, alias))
+            {
+                return Some(takes_types(name, params.len(), 0));
             }
             Some(format!("unknown type `{name}`"))
         }
@@ -1076,6 +1229,25 @@ pub(super) fn type_expr_problem(heap: &Heap, form: Value) -> Option<String> {
                 return Some("malformed type expression".to_string());
             };
             let head_name = value::symbol_name(head);
+            if !TYPE_HEADS.contains(&head_name.as_str())
+                && let Some((_, alias)) = find_alias(heap, &head_name)
+            {
+                let args = items.len() - 1;
+                return Some(match generic_alias(heap, alias) {
+                    Some((params, _)) if params.len() == args => {
+                        let wrong = items[1..]
+                            .iter()
+                            .find_map(|&arg| type_expr_problem(heap, arg));
+                        return wrong.or_else(|| {
+                            Some(format!(
+                                "the body of the type-alias `{head_name}` is not a type"
+                            ))
+                        });
+                    }
+                    Some((params, _)) => takes_types(&head_name, params.len(), args),
+                    None => format!("the type-alias `{head_name}` takes no types"),
+                });
+            }
             if !TYPE_HEADS.contains(&head_name.as_str()) {
                 return Some(format!("unknown type constructor `{head_name}`"));
             }

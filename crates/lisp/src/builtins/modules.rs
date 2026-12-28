@@ -1589,8 +1589,11 @@ pub(super) fn register_type(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
     let type_value = arg(args, 1);
     let qualified = crate::eval::macros::resolve_reference(heap, name);
     // Its body names types as its module does (`type_scope`), wherever it is expanded.
+    // Under its own key: a name not declared yet (its own, when it is recursive) is waited
+    // for by the key the declaration is found by again.
+    let key = type_alias_key(qualified);
     let type_value =
-        super::type_scope::scope_form(heap, qualified, type_value, false).unwrap_or(type_value);
+        super::type_scope::scope_form(heap, key, type_value, false).unwrap_or(type_value);
     let wrapped = heap.list(vec![
         Value::symbol(value::intern(TYPE_ALIAS_MARKER)),
         type_value,
@@ -1598,8 +1601,8 @@ pub(super) fn register_type(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
     // Under the alias's OWN key: a type and a function may share a name (`parse-state` the
     // type, `parse-state` the function that returns one), as type and value positions are
     // separate. Under the bare name the later registration erased the earlier.
-    heap.set_declared_sig(type_alias_key(qualified), wrapped);
-    note_sig_declarer(heap, type_alias_key(qualified));
+    heap.set_declared_sig(key, wrapped);
+    note_sig_declarer(heap, key);
     // Declarations of this module that named it before it existed mean it now.
     super::type_scope::type_name_arrived(heap, qualified)?;
     Ok(Value::symbol(qualified))
@@ -1607,6 +1610,10 @@ pub(super) fn register_type(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
 
 /// The head that marks a declared-sig entry as a type ALIAS rather than a signature.
 pub const TYPE_ALIAS_MARKER: &str = "%type";
+
+/// The head of a generic alias's body: `(type-alias (tree ?A) T)` is stored as
+/// `(%forall (?A) T)`.
+pub const GENERIC_ALIAS_MARKER: &str = "%forall";
 
 /// The key a `type-alias` is stored under in the declared-sig store: its qualified name
 /// behind [`TYPE_ALIAS_KEY_PREFIX`], apart from any function signature of the same name.

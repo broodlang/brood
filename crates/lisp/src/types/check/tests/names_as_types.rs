@@ -337,6 +337,105 @@ fn type_alias_names_a_structural_type_for_sigs() {
     assert_eq!(strict.len(), 3, "{strict:?}");
 }
 
+// `(type-alias (tree ?A) T)` is a type for each type it is given (ADR-1023).
+#[test]
+fn a_generic_alias_is_the_type_its_arguments_make_it() {
+    let warnings = |body: &str| {
+        file_warnings(&format!(
+            "(defmodule t)\n\
+             (type-alias (tree ?A) (or nil (tuple ?A (list (tree ?A)))))\n\
+             (type-alias (entry ?K ?V) (tuple ?K ?V))\n\
+             (type-alias row (entry int string))\n\
+             (type-alias (rows ?V) (list (entry int ?V)))\n\
+             (type-alias (nest ?A) (or nil (tuple ?A (nest (list ?A)))))\n\
+             (sig depth ((tree int) -> int))\n(defn depth (t) 1)\n\
+             (sig take-row (row -> int))\n(defn take-row (r) 1)\n\
+             (sig take-rows ((rows keyword) -> int))\n(defn take-rows (r) 1)\n\
+             (sig take-nest ((nest int) -> int))\n(defn take-nest (n) 1)\n\
+             (sig root ((tree ?A) -> any))\n(defn root (t) (first t))\n\
+             {body}"
+        ))
+    };
+    for good in [
+        "(depth nil)",
+        "(depth [1 (list [2 (list [3 nil])])])",
+        "(take-row [1 \"a\"])",
+        "(take-rows (list [1 :a]))",
+        "(take-nest [1 [(list 1) nil]])",
+        "(root [1 nil])",
+        "(root [\"a\" nil])",
+    ] {
+        let found = warnings(&format!("(defn go () {good})"));
+        assert!(found.is_empty(), "{good}: {found:?}");
+    }
+    for (bad, expects) in [
+        ("(depth [\"x\" nil])", "expects (tree int)"),
+        (
+            "(depth [1 (list [2 (list [3 (list [\"x\" nil])])])])",
+            "expects (tree int)",
+        ),
+        ("(take-row [\"a\" 1])", "expects "),
+        ("(take-rows (list [1 2]))", "expects (rows keyword)"),
+        ("(take-nest [1 [1 nil]])", "expects (nest int)"),
+    ] {
+        let found = warnings(&format!("(defn go () {bad})"));
+        assert!(
+            found.len() == 1 && found[0].contains(expects),
+            "{bad}: {found:?}"
+        );
+    }
+    // Two applications of one alias are two types, each named as it was written.
+    let found = warnings("(sig other ((tree string) -> int))\n(defn other (t) (depth t))");
+    assert!(
+        found.len() == 1 && found[0].contains("expects (tree int), got (tree string)"),
+        "{found:?}"
+    );
+    let found = warnings("(sig other ((tree int) -> int))\n(defn other (t) (depth t))");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_generic_alias_applied_wrongly_is_reported() {
+    for (form, problem) in [
+        (
+            "(sig f ((tree int int) -> int))\n(defn f (t) 1)",
+            "`tree` takes 1 type, given 2",
+        ),
+        (
+            "(sig f (tree -> int))\n(defn f (t) 1)",
+            "`tree` takes 1 type, given 0",
+        ),
+        (
+            "(sig f ((tree strng) -> int))\n(defn f (t) 1)",
+            "unknown type `strng`",
+        ),
+        (
+            "(sig f ((cell int) -> int))\n(defn f (t) 1)",
+            "`cell` takes no types",
+        ),
+        (
+            "(type-alias bad (list strng))",
+            "type-alias bad: unknown type `strng`",
+        ),
+        (
+            "(type-alias (bad ?A) (list strng ?A))",
+            "type-alias bad: unknown type `strng`",
+        ),
+        (
+            "(type-alias bad (tree))",
+            "type-alias bad: `tree` takes 1 type, given 0",
+        ),
+    ] {
+        let found = file_warnings(&format!(
+            "(defmodule t)\n(type-alias (tree ?A) (tuple ?A))\n(type-alias cell (tuple int))\n{form}"
+        ));
+        assert!(
+            found.len() == 1 && found[0].contains(problem),
+            "{form}: {found:?}"
+        );
+    }
+}
+
 // A SELF-REFERENTIAL alias is a μ type (C14) — typed at EVERY depth, not one.
 //
 // `alias_ty` binds the alias's own name the way `(rec X …)` binds `X`, so the alias and

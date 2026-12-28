@@ -5648,3 +5648,7 @@ further; 900 000 pairs over six seeds find nothing now.
 **2026-12-27 — a random expression's type is held against its value (KI-467, KI-468).** `scripts/fuzz/run.sh expression_types 200`
 makes expressions, asks the checker for the type of each, runs it, and looks whether the value is in the type. It found
 five kinds of wrong type and one wrong answer from `dissoc`.
+
+**2026-12-28 — a type alias can have parameters (ADR-1023), and one that names itself is held to at every depth (KI-469).**
+`(type-alias (tree ?A) …)`, used as `(tree int)`. Its tests found the older fault: with two modules that each had a recursive
+alias of one name, a contract looked at the first level only. A misspelled type in an alias's body is reported at the alias.

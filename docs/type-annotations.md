@@ -270,6 +270,11 @@ doc` lists a module's aliases under **Types**, and `(reflect/type-aliases 'm)` a
 them as data. A self-referential alias is a recursive type, exact at every depth (ADR-369),
 and a contract enforces an alias like the type it names (KI-165).
 
+`(type-alias (tree ?A) T)` has parameters, and `(tree int)` is `T` with `int` for `?A` (ADR-1023).
+It is stored as `(%forall (?A) T)`. The checker reads the body with each parameter bound to a type,
+and `(tree int)` met inside `(tree int)` is the recursive reference; the contract substitutes the
+type-form, a level of the value at a time.
+
 Under the hood it is a declared-sig entry wrapped `(%type T)`, which is why it survives
 an image, is read through the checker's dep-tracked path, and costs no new store;
 `parse_type` declines the marker, so nothing reads an alias as a signature.

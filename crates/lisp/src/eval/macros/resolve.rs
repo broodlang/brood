@@ -590,7 +590,17 @@ fn scan_def_form(heap: &Heap, form: Value, names: &mut HashSet<Symbol>) {
         hn,
         kw::DEF | kw::DEF_PRIVATE | kw::DEFN | kw::DEFN_PRIVATE | kw::DEFMACRO | kw::DEFDYN
     ) || defines_by_convention(hn))
-        && let Some(ValueRef::Sym(name)) = items.get(1).map(|v| v.unpack())
+        && let Some(ValueRef::Sym(name)) = items
+            .get(1)
+            .map(|named| match named {
+                // `(type-alias (tree ?A) …)`
+                Value::Pair(_) if hn == kw::TYPE_ALIAS => heap
+                    .list_items(*named)
+                    .and_then(|parts| parts.first().copied())
+                    .unwrap_or(*named),
+                _ => *named,
+            })
+            .map(|v| v.unpack())
     {
         // Only bare names get pre-recorded; an already-qualified def head (or a `/name`
         // root one) needs no forward-ref help. A `defdyn` is no exception (ADR-722): in a

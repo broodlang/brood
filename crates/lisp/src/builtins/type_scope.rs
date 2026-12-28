@@ -56,8 +56,10 @@ pub(super) fn register(primitives: &mut super::Primitives) {
 
 /// The module a declaration key belongs to (`web/conn` for `web/conn/parse-body`), or
 /// `None` for a root name, which has no module to scope in.
+///
+/// An alias's key is prefixed (`%type:web/conn/conn`), which is no part of its module's name.
 fn namespace_of(key: Symbol) -> Option<Symbol> {
-    value::symbol_name_ref(key)
+    value::symbol_name_ref(super::modules::type_alias_name(key))
         .rsplit_once('/')
         .filter(|(ns, _)| !ns.is_empty())
         .map(|(ns, _)| value::intern(ns))
@@ -125,6 +127,21 @@ fn resolve(heap: &Heap, scope: &Scope, name: Symbol) -> Option<Symbol> {
     }
 }
 
+/// Is `head` a word of the type grammar, which no module's alias can stand for?
+fn is_constructor(head: Option<&Value>) -> bool {
+    const CONSTRUCTORS: [&str; 7] = ["or", "and", "not", "is", "tuple", "rec", "len"];
+    match head {
+        Some(Value::Sym(name)) => {
+            let spelled = value::symbol_name_ref(*name);
+            CONSTRUCTORS.contains(&spelled)
+                || spelled == "optional"
+                || spelled == super::modules::GENERIC_ALIAS_MARKER
+                || crate::core::heap::is_base_type_name(*name)
+        }
+        _ => true,
+    }
+}
+
 /// `form` with its bare type names scoped, or `None` when nothing changed (so an unchanged
 /// form keeps its identity). `bound` holds the `(rec X …)` binders in force.
 fn rewrite(
@@ -148,7 +165,8 @@ fn rewrite(
             let items = heap.list_to_vec(form).ok()?;
             let is = |item: Option<&Value>, spelled: &str| matches!(item, Some(Value::Sym(s)) if value::symbol_name_ref(*s) == spelled);
             // An arrow's every position is a type; any other list's head is the type
-            // constructor (`or`, `record`, `list`, `rec`), and a `(rec X …)` binds `X`.
+            // constructor (`or`, `record`, `list`, `rec`) or a generic alias, a name like
+            // any other, and a `(rec X …)` binds `X`.
             let arrow = items.iter().any(|item| is(Some(item), "->"));
             let binder = match items.as_slice() {
                 [Value::Sym(head), Value::Sym(x), ..]
@@ -162,8 +180,10 @@ fn rewrite(
                 0
             } else if binder.is_some() {
                 2
-            } else {
+            } else if is_constructor(items.first()) {
                 1
+            } else {
+                0
             };
             if let Some(x) = binder {
                 bound.push(x);
@@ -215,9 +235,7 @@ fn rescope(heap: &mut Heap, key: Symbol, settled: bool) -> Result<(), LispError>
     if super::modules::type_alias_name(key) != key
         && let Some(inner) = super::tooling::alias_form_at(heap, key)
     {
-        // Scoped in the module of the alias's own name, stored back under its own key.
-        let name = super::modules::type_alias_name(key);
-        if let Some(scoped) = scope_form(heap, name, inner, settled) {
+        if let Some(scoped) = scope_form(heap, key, inner, settled) {
             let marker = Value::symbol(value::intern(super::modules::TYPE_ALIAS_MARKER));
             let wrapped = heap.list(vec![marker, scoped]);
             heap.set_declared_sig(key, wrapped);

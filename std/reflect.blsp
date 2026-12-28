@@ -382,14 +382,22 @@ string arg; a `type-alias` is a type, not a signature, and answers nil.
 the qualified name and the type-expression as written, rendered — sorted by name. With
 `module` (a symbol or string), only that module's: `(type-aliases 'editor/pane)`. A
 `type-alias` binds no global, so this is the only way to enumerate them; `nest doc` renders
-a module's under a Types heading.
+a module's under a Types heading. A generic alias, `(type-alias (tree ?A) T)`, also has
+`:parameters`, here `[\"?A\"]`.
 
     (reflect/type-aliases 'editor/pane)   ;~> ({:name \"editor/pane/…\" :type \"…\"} …)"
   (let (prefix (if (nil? module) nil (str (->string module) "/"))
         entries (seq/filter (%type-aliases)
                   (fn (entry) (or (nil? prefix) (string/starts-with? (first entry) prefix)))))
-    (seq/sort-by (map entries (fn (entry) {:name (first entry) :type (pr-str (second entry))}))
+    (seq/sort-by (map entries type-alias-entry)
       :name)))
+
+(defn- type-alias-entry (entry)
+  ;; a generic alias is stored as `(%forall (?A …) T)`
+  (let ([name type] entry)
+    (if (and (pair? type) (= (first type) '%forall))
+      {:name name :parameters (into [] (map (second type) ->string)) :type (pr-str (third type))}
+      {:name name :type (pr-str type)})))
 
 (defn type-signature (name)
   "The checker's type signature for global `name` (declared/curated/inferred) as an arrow string like \"(int -> int)\", or nil if it can't be pinned. Symbol or string arg: (type-signature 'map).

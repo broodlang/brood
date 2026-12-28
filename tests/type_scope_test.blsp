@@ -31,6 +31,18 @@
 (defn open-conn (c) c)
 (defrecord conn [fd])")
 
+;; Two modules' recursive `twig`, and an alias above the one it names: each body means its own.
+(%load-string
+  "(defmodule type-scope-numbers)
+(type-alias twig (or nil (tuple int (list twig))))
+(type-alias pair-of (tuple half half))
+(type-alias half int)")
+(%load-string
+  "(defmodule type-scope-words)
+(type-alias twig (or nil (tuple string (list twig))))
+(type-alias pair-of (tuple half half))
+(type-alias half string)")
+
 ;; No `pt` of its own: the one it `:use`s answers.
 (%load-string
   "(defmodule type-scope-user (:use type-scope-pg))
@@ -63,3 +75,15 @@
     (assert= '(conn -> conn) (%declared-sig 'type-scope-web/parse-body))
     (assert= '(conn -> conn) (%declared-sig 'type-scope-late/open-conn))
     (assert= '(pt -> int) (%declared-sig 'type-scope-user/via-used))))
+
+(describe "an alias body that names a type declared with it or after it"
+  (test "a recursive alias means itself, also when another module has one of that name"
+    (is (type-matches? 'type-scope-numbers/twig [1 (list [2 (list [3 nil])])]))
+    (refute (type-matches? 'type-scope-numbers/twig [1 (list ["b" nil])]))
+    (is (type-matches? 'type-scope-words/twig ["a" (list ["b" nil])]))
+    (refute (type-matches? 'type-scope-words/twig ["a" (list ["b" (list [3 nil])])])))
+  (test "one declared later in the module is that module's"
+    (is (type-matches? 'type-scope-numbers/pair-of [1 2]))
+    (refute (type-matches? 'type-scope-numbers/pair-of ["a" "b"]))
+    (is (type-matches? 'type-scope-words/pair-of ["a" "b"]))
+    (refute (type-matches? 'type-scope-words/pair-of [1 2]))))

@@ -2418,6 +2418,20 @@ a name for signatures to use (ADR-327, ADR-1019). It makes no new type, as `defr
 `pane` is that shape, wherever it is written. It is known by its module like a function, and
 binds nothing at run time.
 
+A name can have parameters, and is then a type for each type it is given (ADR-1023):
+
+```lisp
+(type-alias (tree ?A) (or nil (tuple ?A (list (tree ?A)))))
+
+(defn total (node: (tree int) -> int) …)     ; [1 (list ["x" nil])] is refused, at any depth
+(defn longest (node: (tree string) -> int) …)
+```
+
+`tree` alone is no type, nor is `(tree int int)`: each is reported by the checker, and an error in a
+contract. A `?B` in the body that is no parameter is an error at the `type-alias`, since it would
+stand for any type unsaid. In a `sig`, `(tree ?A)` is a tree of anything: what ties one `?A` of a
+signature to another is not carried through an alias.
+
 **Properties.** Keywords after the type — or alone — declare what the checker holds the
 function to (see [type-properties.md](type-properties.md)): `:pure` (no effect: no
 message, no I/O, no table, no clock or randomness, through every function it calls) and
@@ -2428,9 +2442,7 @@ held to `:pure` without being asked.
 A type-expression the checker cannot read is **reported**, not guessed: a
 misspelled name (`strng`) or constructor (`(tupel int)`), a declaration whose
 arity contradicts the definition it annotates, and a declaration for a name the
-file never defines are all warnings. (An unknown *capitalised* name is taken to
-be an ability used as a type, whose module this check may not have loaded, and
-stays silent.) A union of two different structured types keeps both — `(or
+file never defines are all warnings. A `type-alias` body is read the same way. A union of two different structured types keeps both — `(or
 (tuple int) (tuple string))` rejects `[true]` and admits either shape.
 
 A `match` whose scrutinee's declared type is a *pure* enumerable literal type

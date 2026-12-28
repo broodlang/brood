@@ -5,6 +5,18 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-469 — An alias's own name was looked for in every module ✅ fixed 2026-12-28
+
+A declaration's type names are tied to its module when it is registered, and a name not declared yet is
+waited for. An alias waited under its bare key and is stored under a prefixed one (`%type:m/twig`), so
+when the name arrived there was nothing by that key to tie again. With one `twig` loaded the search
+across all modules found the right one. With two, `(type-alias twig (or nil (tuple int (list twig))))`
+was held to at its first level only, or stopped a contract with "unknown type `twig`".
+
+**Fix.** An alias waits under the key it is stored by.
+
+**Guard.** `tests/type_scope_test.blsp`, "an alias body that names a type declared with it or after it".
+
 ## KI-468 — `dissoc` handed a failure back ✅ fixed 2026-12-27
 
 `dissoc` is a `fold` of the keys over the map, and `fold` stops at a failure and answers it. So

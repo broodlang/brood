@@ -111,6 +111,16 @@ pub(super) fn check_sig_declarations(
             }
             continue;
         }
+        if let Some((spelling, body)) = annot::alias_decl_parts(heap, form) {
+            if let Some(problem) = annot::type_expr_problem(heap, body) {
+                out.push(Finding::new(
+                    Lint::Declaration,
+                    heap.form_pos_only(form),
+                    format!("type-alias {spelling}: {problem}"),
+                ));
+            }
+            continue;
+        }
         let Some((name, ty_form)) = annot::sig_decl_parts(heap, form) else {
             continue;
         };

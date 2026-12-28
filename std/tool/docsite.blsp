@@ -191,13 +191,18 @@ result and the cited name stays escaped."
 ;; One `type-alias` (ADR-327): the name as a signature-styled head, the type as
 ;; written where a definition shows its arrow. Reuses the definition's classes so the
 ;; stylesheet already covers it.
+(defn- type-spelling (module-name type-alias)
+  ;; `editor/pane/rect`, or `(shapes/tree ?A)` for one with parameters
+  (let (name (str module-name "/" (get type-alias :name))
+        parameters (get type-alias :parameters))
+    (if parameters (str "(" name " " (string/join parameters " ") ")") name)))
 (defn- type-html (module-name type-alias)
   (str "<div class=\"def\" id=\""
     (markdown/escape (def-anchor module-name (get type-alias :name)))
     "\">"
     "<div class=\"def-head\">"
     "<code class=\"sig\">"
-    (markdown/escape (str module-name "/" (get type-alias :name)))
+    (markdown/escape (type-spelling module-name type-alias))
     "</code>"
     " <span class=\"tag\">type</span>"
     "</div>"

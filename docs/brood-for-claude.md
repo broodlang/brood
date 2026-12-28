@@ -1414,6 +1414,8 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   `(record :k T)`, and bare literals (`:ok`, `5`, `true`, `"GET"`). **Name a shape once
   with `(type-alias pane (record &open :rect (tuple int int int int)))`** and write
   `(pane -> int)` — structural, module-scoped like a `sig`, not a runtime value (ADR-327).
+  With parameters it is a type per argument: `(type-alias (tree ?A) (or nil (tuple ?A (list (tree ?A)))))`,
+  used as `(tree int)` (ADR-1023).
 - **`nest check --strict` reads a known bound by inclusion.** Plain `nest check` warns only
   on a *provable* misuse (`∩ = ∅`); `--strict` also warns where a value is merely wider
   than the parameter — `number` where `int` is declared, `nil | string` from `nth`/`first`

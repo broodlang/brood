@@ -1,0 +1,67 @@
+;; `(type-alias (tree ?A) T)`: a named type with parameters, a type for each type it is given
+;; (ADR-1023) — at run time, where a contract checks a value against it. The checker's half is
+;; in crates/lisp/src/types/check/tests/names_as_types.rs.
+(defmodule type-parameters-test (:use test))
+
+(type-alias (tree ?A) (or nil (tuple ?A (list (tree ?A)))))
+(type-alias (entry ?K ?V) (tuple ?K ?V))
+(type-alias (rows ?V) (list (entry int ?V)))
+(type-alias (again ?A) (again ?A))
+
+(defn total (node: (tree int) -> int)
+  :enforced (if (nil? node) 0 (fold (second node) (first node) (fn (sum child) (+ sum (total child))))))
+
+(%load-string
+  "(defmodule type-parameters-shapes)
+(defrecord leaf [n:int])
+(type-alias (tree ?A) (record :node ?A))
+(defn leaf-of (node: (tree leaf) -> leaf) :enforced (:node node))")
+(%load-string
+  "(defmodule type-parameters-user (:use type-parameters-shapes))
+(defn node-of (node: (tree string) -> string) :enforced (:node node))")
+
+(defn- refusal (thunk)
+  (try (do (thunk) nil) (catch e (error-message e))))
+
+(describe "a value against an applied alias"
+  (test "every part is held to the argument, at every depth"
+    (is (type-matches? '(type-parameters-test/tree int) [1 (list [2 (list [3 nil])])]))
+    (refute (type-matches? '(type-parameters-test/tree int) [1 (list [2 (list ["x" nil])])]))
+    (is (type-matches? '(type-parameters-test/tree string) ["x" nil])))
+  (test "an alias may apply another"
+    (is (type-matches? '(type-parameters-test/rows keyword) (list [1 :a] [2 :b])))
+    (refute (type-matches? '(type-parameters-test/rows keyword) (list [1 :a] [2 "b"]))))
+  (test "one that is only itself ends"
+    (is (type-matches? '(type-parameters-test/again int) 1)))
+  (test "the wrong number of types is an error, not a yes"
+    (assert-error (type-matches? '(type-parameters-test/tree int int) nil))
+    (assert-error (type-matches? 'type-parameters-test/tree nil))))
+
+(describe "a contract over an applied alias"
+  (test "admits and refuses by the argument"
+    (assert= (total [1 (list [2 nil] [3 (list [4 nil])])]) 10)
+    (check-allow :type-mismatch
+      (is (includes? (refusal (fn () (total [1 (list ["x" nil])]))) "tree int"))))
+  (test "means the alias of the module that wrote it, and of the one it uses"
+    (assert= (type-parameters-user/node-of {:node "a"}) "a")
+    (is (refusal (fn () (type-parameters-user/node-of {:node 1}))))
+    (let (leaf (type-parameters-shapes/leaf 1))
+      (assert= (type-parameters-shapes/leaf-of {:node leaf}) leaf))
+    (is (refusal (fn () (type-parameters-shapes/leaf-of {:node 1})))))
+  (test "holds in every process"
+    (let (me (self)
+          node [1 (list [2 nil])])
+      (each (range 4) (fn (_) (spawn (send me (total node)))))
+      (assert= (map (range 4) (fn (_) (receive (answer answer) (after 5000 :late)))) (list 3 3 3 3)))))
+
+(describe "a declaration that says nothing is refused"
+  (test "a variable that is no parameter"
+    (is (includes? (refusal (fn () (reflect/eval '(type-alias boxed (list ?B)))))
+          "`?B` is not a parameter"))
+    (is (includes? (refusal (fn () (reflect/eval '(type-alias (boxed ?A) (list ?B)))))
+          "`?B` is not a parameter")))
+  (test "a parameter that is no variable, or is there twice"
+    (is (includes? (refusal (fn () (reflect/eval '(type-alias (boxed int) (list int)))))
+          "(tree ?A)"))
+    (is (includes? (refusal (fn () (reflect/eval '(type-alias (boxed ?A ?A) (list ?A)))))
+          "(tree ?A)"))))

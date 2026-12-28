@@ -179,6 +179,11 @@ nested module's name has slashes of its own."
 ;; bare name over the type as written. A `type-alias` binds no global, so the module's name
 ;; walk cannot see it — `reflect/type-aliases` enumerates the checker's store by module.
 ;; Nothing for a module whose namespace is unknown (the load-delta fallback).
+(defn- docs-type-name (type-alias)
+  ;; as a signature writes it: `pane`, `(tree ?A)`
+  (let (name (docs-bare (:name type-alias))
+        parameters (:parameters type-alias))
+    (if parameters (str "(" name " " (string/join parameters " ") ")") name)))
 (defn- docs-section-types (ns)
   (let (types (if (nil? ns) nil (reflect/type-aliases ns)))
     (if (empty? types)
@@ -186,7 +191,7 @@ nested module's name has slashes of its own."
       (str "## Types\n\n"
         (apply str
           (map types
-            (fn (t) (str "### `" (docs-bare (:name t)) "`\n\n`" (:type t) "`\n\n"))))))))
+            (fn (t) (str "### `" (docs-type-name t) "`\n\n`" (:type t) "`\n\n"))))))))
 
 ;; Assemble one module's Markdown from its title, module doc, and added names; `ns` is
 ;; the module's namespace when known, which is what its types are listed under.
@@ -330,7 +335,9 @@ nested module's name has slashes of its own."
    :doc mdoc
    :types (apply vector
             (map (if (nil? ns) nil (reflect/type-aliases ns))
-              (fn (t) {:name (docs-bare (:name t)) :type (:type t)})))
+              (fn (t)
+                (merge {:name (docs-bare (:name t)) :type (:type t)}
+                  (if (:parameters t) {:parameters (:parameters t)} {})))))
    :defs (docs-def-records syms)
    :qualified? true})
 

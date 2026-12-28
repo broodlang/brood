@@ -82,6 +82,21 @@
     (for (form ["'x" "`x" "`(a ~b)" "`(a ~@b)" "^:kw x" "#{a b}" "{:a 1}" "[1 2]"])
       (is (= form (cst-rename-text form "no-such-name" "zap"))))))
 
+(describe "a type-alias with parameters"
+  (test "is renamed at its definition and where it is applied"
+    (let (text "(type-alias (tree ?A) (tuple ?A (tree ?A)))")
+      (assert= (cst-rename-text text "tree" "bush" :all)
+        "(type-alias (bush ?A) (tuple ?A (bush ?A)))")
+      (assert= (cst-rename-text text "tree" "bush" :defs-only)
+        "(type-alias (bush ?A) (tuple ?A (tree ?A)))")
+      (assert= (cst-rename-text text "tree" "bush" :refs-only)
+        "(type-alias (tree ?A) (tuple ?A (bush ?A)))")))
+  (test "moves to another module by its name"
+    (assert= (:missing (move-text "(defmodule a)\n(type-alias (tree ?A) (tuple ?A))\n"
+                         "(defmodule b)"
+                         ["tree"]))
+      [])))
+
 (describe "cst-rename-text :swap — a reversed-arguments rename"
   (test "a two-argument call is renamed with its arguments exchanged, nested calls too"
     (assert= (cst-rename-text "(member? x (member? a b))" "member?" "includes?" :swap)

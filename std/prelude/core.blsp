@@ -822,10 +822,52 @@ shape, a union, a tuple, another alias. Module-scoped like a `sig`: declared in 
 `m`, it is `m/name` everywhere. A bare type name in a `sig` or an alias body means what it
 means in the module that wrote it — that module's own `type-alias` or `defrecord`, then the one
 `(:use …)`d module declaring it, then the one loaded module that does (ADR-633); the checker
-and the runtime contract agree. A base type name (`int`, `map`, …) is never rebound. A declaration only —
+and the runtime contract agree. A base type name (`int`, `map`, …) is never rebound.
+
+A name with parameters is a type for each type it is given:
+
+    (type-alias (tree ?A) (or nil (tuple ?A (list (tree ?A)))))
+    (defn depth (t: (tree int) -> int) …)
+
+A declaration only —
 `name` is not bound at runtime, and a bare reference to it is unbound as it should be
 (types are not values). Read by the advisory checker (ADR-327)."
-  `(%register-type '~name '~type))
+  (if (pair? name)
+    (do
+      (%check-type-parameters name type)
+      `(%register-type '~(first name) '(%forall ~(rest name) ~type)))
+    (do
+      (%check-type-variables name nil type)
+      `(%register-type '~name '~type))))
+
+(defn- %type-variable? (name)
+  (and (symbol? name) (%eq (string/substring (->string name) 0 1) "?")))
+(defn- %check-type-parameters (name type)
+  ;; `(tree ?A)`, the name of a generic `type-alias`: its parameters are distinct type variables
+  (let (params (rest name))
+    (if (and (symbol? (first name))
+          (pair? params)
+          (every? params %type-variable?)
+          (%eq (count params) (count (into #{} params))))
+      (%check-type-variables (first name) params type)
+      (%raise {:kind :error
+               :code "E0090"
+               :at name
+               :message (str "type-alias "
+                          (pr-str name)
+                          ": a type with parameters is written `(tree ?A)`, each a different name that starts with `?`")}))))
+(defn- %check-type-variables (name params type)
+  ;; a `?A` in the body that is no parameter would stand for any type, unsaid
+  (cond
+    (pair? type) (fold type nil (fn (_ part) (%check-type-variables name params part)))
+    (and (%type-variable? type) (not (includes? (or params []) type)))
+      (%raise {:kind :error
+               :code "E0090"
+               :at type
+               :message (str "type-alias "
+                          name ": `" type "` is not a parameter of it: write `(type-alias (" name
+                          " " type ") …)`")})
+    else nil))
 
 ;; ---- checker suppression: `(check-allow :category form…)` -------------------
 ;; A form-level opt-out for an advisory lint the author deliberately trips — a
@@ -1022,6 +1064,38 @@ since its clause either always runs or never does. `else` must be the last test.
     (and (pair? body) (%eq (first body) 'rec) (%eq (second body) name)) body
     (pair? body) (map body (fn (part) (%rec-unroll part name whole)))
     else body))
+
+;; `(tree int)`, a generic `type-alias` applied to types: its body with each parameter replaced
+;; by the type given for it. A head that names no such alias accepts, as an unknown compound does.
+(defn- %applied-type-matches? (t v seen)
+  (let (alias (%generic-alias (first t))
+        params (second alias)
+        args (rest t))
+    (cond
+      (nil? alias) true
+      (not (%eq (count params) (count args)))
+        (%raise {:kind :error
+                 :code "E0090"
+                 :message (str "`"
+                            (first t)
+                            "` takes "
+                            (count params)
+                            (if (%eq (count params) 1) " type, given " " types, given ")
+                            (count args)
+                            ": "
+                            (pr-str t))})
+      ;; asked again of the same value: the alias is nothing but itself
+      (includes? (or seen []) t) true
+      else (%type-match (%type-with-arguments (third alias) params args) v (conj (or seen []) t)))))
+(defn- %generic-alias (name)
+  (let (alias (when (symbol? name) (%type-alias name)))
+    (when (and (pair? alias) (%eq (first alias) '%forall)) alias)))
+(defn- %type-with-arguments (body params args)
+  (cond
+    (pair? body) (map body (fn (part) (%type-with-arguments part params args)))
+    (nil? params) body
+    (%eq body (first params)) (first args)
+    else (%type-with-arguments body (rest params) (rest args))))
 
 ;; Does the record identity `id` (`:point`, `:geo/point`, `:app/geo/point`) name the
 ;; record type `t` as a `sig` spells it — bare (`point`, the defining module's own
@@ -1276,8 +1350,7 @@ call therefore walks only what changed since the last check — the rest is one 
             (and (vector? v)
               (= (count v) (count (rest t)))
               (every? (range (count v)) (fn (i) (type-matches? (nth (rest t) i) (nth v i)))))
-          else true))
-    ; arrow param / unknown compound → accept
+          else (%applied-type-matches? t v seen)))
     (keyword? t) (= t v)
     ; a keyword type-expr is a literal: match it exactly
     (int? t) (= t v)
@@ -1348,6 +1421,14 @@ call therefore walks only what changed since the last check — the rest is one 
       (let (expansion (%type-alias t))
         (cond
           (nil? expansion) (%nominal-type-matches? t v)
+          (%generic-alias t)
+            (%raise {:kind :error
+                     :code "E0090"
+                     :message (str "`"
+                                t
+                                "` is a type only with its parameters: write `"
+                                (pr-str (cons t (second expansion)))
+                                "`")})
           (includes? (or seen []) t) true
           else (%type-match expansion v (conj (or seen []) t))))
     else true))

@@ -378,9 +378,14 @@ pub(super) fn reload_defs(args: &[Value], env: EnvId, heap: &mut Heap) -> LispRe
     };
     names_before.extend(loose.iter().filter_map(|&form| {
         let items = heap.list_items(form)?;
-        match (items.first()?, items.get(1)?) {
+        // `(type-alias name T)`, or a generic one, `(type-alias (name ?A) T)`
+        let name = match *items.get(1)? {
+            named @ Value::Pair(_) => *heap.list_items(named)?.first()?,
+            name => name,
+        };
+        match (items.first()?, name) {
             (Value::Sym(head), Value::Sym(name)) if crate::symbol_is!(*head, "type-alias") => {
-                Some(super::modules::type_alias_key(*name))
+                Some(super::modules::type_alias_key(name))
             }
             _ => None,
         }
