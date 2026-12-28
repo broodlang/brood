@@ -156,6 +156,9 @@ pub(super) struct Mailbox {
     /// sent to it, a sender that goes on working after its `send`. Read by the waker's
     /// worker at the wake, so it lives on the registry-reachable mailbox.
     pub(super) apart: AtomicBool,
+    /// `(proc/set-label! name)`: what this process runs, for whoever looks at it from outside
+    /// (`gen/upgrade`, the observer) — the symbol's id plus one, `0` for none.
+    pub(super) label: AtomicU64,
     /// `(proc/flag :max-mailbox n)` (ADR-307): this process's queue-length bound,
     /// `0` = unlimited (the default). Lives on the registry-reachable mailbox — like
     /// `trap_exit` — because it is the *senders* who observe it: every enqueue site
@@ -715,6 +718,7 @@ impl Mailbox {
             kill_pending: AtomicBool::new(false),
             trap_exit: AtomicBool::new(false),
             apart: AtomicBool::new(false),
+            label: AtomicU64::new(0),
             max_mailbox: AtomicUsize::new(0),
             overflow_hit: AtomicUsize::new(0),
             took_priority: AtomicBool::new(false),
@@ -2636,6 +2640,28 @@ pub fn set_apart(pid: u64, on: bool) -> bool {
 /// Whether `pid` runs apart from whoever wakes it — backs the `(proc/flag :apart)` read.
 pub fn apart(pid: u64) -> bool {
     with_mailbox(pid, |mb| mb.apart.load(Ordering::Relaxed)).unwrap_or(false)
+}
+
+/// Say what `pid` runs (`(proc/set-label! name)`); nothing for a dead/unknown pid.
+pub fn set_label(pid: u64, name: Option<crate::core::value::Symbol>) {
+    let held = name.map_or(0, |symbol| u64::from(symbol) + 1);
+    with_mailbox(pid, |mb| mb.label.store(held, Ordering::Relaxed));
+}
+
+/// Say what `pid` was started to run, unless it has said so itself.
+pub fn set_label_if_none(pid: u64, name: crate::core::value::Symbol) {
+    let held = u64::from(name) + 1;
+    with_mailbox(pid, |mb| {
+        let _ = mb
+            .label
+            .compare_exchange(0, held, Ordering::Relaxed, Ordering::Relaxed);
+    });
+}
+
+/// What `pid` says it runs, if it said.
+pub fn label(pid: u64) -> Option<crate::core::value::Symbol> {
+    let held = with_mailbox(pid, |mb| mb.label.load(Ordering::Relaxed)).unwrap_or(0);
+    held.checked_sub(1).map(|symbol| symbol as u32)
 }
 
 /// `pid`'s mailbox bound, if set — backs the `(proc/flag :max-mailbox)` read.

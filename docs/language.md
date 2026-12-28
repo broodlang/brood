@@ -2770,6 +2770,29 @@ options map: `{:link true}` links the server to the caller and
 `{:name :k}` registers it for `proc/whereis`, together or apart (ADR-433). A `defserver` server
 composes directly under `supervisor` (see `std/proc/supervisor.blsp`).
 
+**New code for a running server** (ADR-1024). A `defserver` calls itself through its global name, so it
+is in a new definition at its next message; its *state* needs the `code-change` clause:
+
+```clojure fragment
+(defserver cart (items)                      ; the state was a list of items
+  (cast [:add item] (update items :lines (fn (lines) (cons item lines))))
+  (code-change old {:lines old :total 0}))   ; from the shape before to this one
+```
+
+`(gen/upgrade server? publish)` pauses the servers whose name `server?` holds of, calls `publish`, which
+defines the new code, and lets each go on with its state put through the clause. Messages wait
+meanwhile. `reload/reload-file` does it for the servers its file defines, so a save under
+`nest run --watch` needs nothing more. When the new code does not load, they go on as they were.
+
+- The clause runs only when it is not the one the server had, so a second save does not change the
+  state twice. Leave it in the file until the next change of shape.
+- A server that is in a handler for more than a second is not waited for: it is in the report's `:late`,
+  and changes when the handler returns. One whose clause raised is in `:failed` and keeps its state.
+
+A server is found by its **label**, `(proc/label pid)`, set by `gen/start` and the server itself. A
+process of another kind can say what it runs with `(proc/set-label! 'name)`; `proc/info` shows it.
+A hand-written `receive` loop is never paused.
+
 **A call that times out leaves nothing behind.** `gen/call-timeout` mints a fresh
 `(ref)` for the reply and, on the deadline path, **deactivates** it with
 `(%ref-deactivate r)` — the kernel then *drops a later reply carrying that ref at

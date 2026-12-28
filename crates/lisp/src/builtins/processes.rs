@@ -6,7 +6,7 @@ use crate::core::heap::Heap;
 use crate::core::value::{self, EnvId, Value};
 use crate::error::{LispError, LispResult};
 
-use super::args::{arg, expect_keyword};
+use super::args::{arg, expect_keyword, expect_symbol};
 use super::nodes::expect_node_name;
 
 /// Every primitive this file contributes: name, arity, signature, arglist, docstring.
@@ -236,6 +236,27 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "Set the current process's trap_exit flag; returns the previous value. When on, a linked peer's death arrives as a trappable [:EXIT pid reason] message instead of killing this process.\n\n    (proc/trap-exit true)   ;~> false, the previous setting",
         trap_exit_proc);
     primitives.def(
+        "proc/set-label!",
+        Arity::exact(1),
+        Sig::new(vec![sym.union(nil_ty)], nil_ty),
+        &["name"],
+        "Say what the calling process runs: `name`, a symbol, or nil for nothing. A server started from `defserver` or `defstatem` carries its own name, which is how `gen/upgrade` finds it. Shown by `proc/info`, and gone with the process.\n\n    (proc/set-label! 'shop/checkout)   ;=> nil",
+        set_label_proc);
+    primitives.def(
+        "%label-started",
+        Arity::exact(2),
+        Sig::new(vec![pid_ty, any], nil_ty),
+        &["pid", "function"],
+        "Label the local process `pid`, just started to run `function`, with that function's name, unless it has a label already. `gen/start` calls it, so a server has its name before it first runs.",
+        label_started);
+    primitives.def(
+        "proc/label",
+        Arity::exact(1),
+        Sig::new(vec![pid_ty], sym.union(nil_ty)),
+        &["pid"],
+        "What the live local process `pid` says it runs (`proc/set-label!`), or nil.\n\n    (proc/label (self))   ;~> nil, or the name of the server this is",
+        label_proc);
+    primitives.def(
         "%process-flag",
         Arity::range(1, 2),
         Sig::new(vec![any, any], any),
@@ -350,7 +371,7 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         Arity::exact(1),
         Sig::new(vec![pid_ty], map_ty.union(nil_ty)),
         &["pid"],
-        "A snapshot map of a live local process: {:id :pid :node :name :status :mailbox :monitored-by :parent :memory :collections :reductions} (:pid the process's pid value, for acting on it with exit/send/monitor; :status is :running or :waiting; :name nil if unregistered; :parent the spawner's id, nil for the root; :memory the LOCAL heap bytes and :collections the cumulative GC count, both as of the process's last receive; :reductions the cumulative reduction count — the scheduling unit, updated every quantum; exact for spawned processes, coarse for the root). nil for a remote/dead pid. The introspection the observer reads; see std/tool/observer.blsp.",
+        "A snapshot map of a live local process: {:id :pid :node :name :label :status :mailbox :monitored-by :parent :memory :collections :reductions} (:pid the process's pid value, for acting on it with exit/send/monitor; :status is :running or :waiting; :name nil if unregistered; :parent the spawner's id, nil for the root; :memory the LOCAL heap bytes and :collections the cumulative GC count, both as of the process's last receive; :reductions the cumulative reduction count — the scheduling unit, updated every quantum; exact for spawned processes, coarse for the root). nil for a remote/dead pid. The introspection the observer reads; see std/tool/observer.blsp.",
         process_info);
     // `defmemo`'s store (ADR-670): per process, held without a copy.
     primitives.def(
@@ -682,6 +703,40 @@ pub(super) fn unlink_proc(args: &[Value], _: EnvId, _: &mut Heap) -> LispResult 
             Ok(Value::nil())
         }
         _ => Err(LispError::type_err("unlink: argument must be a pid")),
+    }
+}
+
+/// `(proc/set-label! name)` — what the calling process runs, for others to see.
+pub(super) fn set_label_proc(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let name = match arg(args, 0) {
+        Value::Nil => None,
+        name => Some(expect_symbol(heap, "proc/set-label!", name)?),
+    };
+    if let Some(pid) = crate::process::current_pid() {
+        crate::process::set_label(pid, name);
+    }
+    Ok(Value::nil())
+}
+
+/// `(%label-started pid function)` — `function`'s name as `pid`'s label, unless it has one.
+pub(super) fn label_started(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    if let (Value::Pid { node, id }, Value::Fn(function)) = (arg(args, 0), arg(args, 1))
+        && crate::dist::is_local(node)
+        && let Some(name) = heap.closure(function).name
+    {
+        crate::process::set_label_if_none(id, name);
+    }
+    Ok(Value::nil())
+}
+
+/// `(proc/label pid)` — what a live local process says it runs, or nil.
+pub(super) fn label_proc(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    match arg(args, 0) {
+        Value::Pid { node, id } if crate::dist::is_local(node) => {
+            Ok(crate::process::label(id).map_or(Value::nil(), Value::symbol))
+        }
+        Value::Pid { .. } => Ok(Value::nil()),
+        other => Err(LispError::wrong_type(heap, "proc/label", "pid", other)),
     }
 }
 
@@ -1326,6 +1381,10 @@ pub(super) fn process_info(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
                 (value::kw("pid"), Value::pid(node, id)),
                 (value::kw("node"), Value::keyword(node)),
                 (value::kw("name"), name),
+                (
+                    value::kw("label"),
+                    crate::process::label(id).map_or(Value::nil(), Value::symbol),
+                ),
                 (value::kw("status"), status),
                 (value::kw("mailbox"), mailbox),
                 (value::kw("monitored-by"), monitored),

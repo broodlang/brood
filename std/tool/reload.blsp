@@ -103,16 +103,28 @@ trigger, docs/type-soundness-reload.md).")
 
 (defn reload-file (path)
   "Re-evaluate the top-level definitions of `path` now (`system/reload-defs`) under its package
-context, and bump the code generation; returns `path`. Raises when the file does not load — a
-caller that keeps running (a watcher) catches and reports it.
+context, and bump the code generation. The running servers the file defines are paused for it
+and go on in the new code (`gen/upgrade`, whose report this answers). Raises when the file does
+not load — a caller that keeps running (a watcher) catches and reports it.
 
-    (reload/reload-file \"src/greeter.blsp\")   ;~> \"src/greeter.blsp\" — its definitions rebound"
-  (reload-in-package-context path (fn () (system/reload-defs path)))
-  ;; Bumped BEFORE any on-reload hook runs, so a hook (or a loop the hook wakes) that reads
-  ;; `*code-version*` already sees the new value. The push hand-off — `(gen/code-change pid)`
-  ;; per affected server — is the hook's job; this is the pull signal for loops that poll.
-  (def *code-version* (+ 1 *code-version*))
-  path)
+    (reload/reload-file \"src/greeter.blsp\")   ;~> {:failed [] :late [] :upgraded []}"
+  (let (file (path/absolute path))
+    (gen/upgrade (fn (name)
+                   (let (site (reflect/source-location name))
+                     (and site (= file (path/absolute (first site))))))
+      (fn ()
+        (reload-in-package-context path (fn () (system/reload-defs path)))
+        ;; Bumped before a server goes on and before any on-reload hook runs, so whoever
+        ;; reads `*code-version*` then sees the new value.
+        (def *code-version* (+ 1 *code-version*))))))
+
+(defn- print-upgrade (report)
+  ;; what the person at the terminal should know about the servers a save touched
+  (let (late (count (get report :late)) upgraded (count (get report :upgraded)))
+    (when (< 0 upgraded) (io/puts "[reload] servers on the new code:" upgraded))
+    (when (< 0 late) (io/puts "[reload] servers still busy, on the new code when done:" late))
+    (doseq ([pid problem] (get report :failed))
+      (io/puts "[reload] code-change failed, state kept:" (pr-str pid) "—" problem))))
 
 (defn- reload-loop (path last &optional on-reload)
   (let (now (file/mtime path))
@@ -130,8 +142,9 @@ caller that keeps running (a watcher) catches and reports it.
         (do
           (try
             (do
-              (reload-file path)
-              (io/puts "[reload]" path)
+              (let (report (reload-file path))
+                (io/puts "[reload]" path)
+                (print-upgrade report))
               (when on-reload
                 (try
                   (on-reload path)

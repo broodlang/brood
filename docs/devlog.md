@@ -5652,3 +5652,7 @@ five kinds of wrong type and one wrong answer from `dissoc`.
 **2026-12-28 — a type alias can have parameters (ADR-1023), and one that names itself is held to at every depth (KI-469).**
 `(type-alias (tree ?A) …)`, used as `(tree int)`. Its tests found the older fault: with two modules that each had a recursive
 alias of one name, a contract looked at the first level only. A misspelled type in an alias's body is reported at the alias.
+
+**2026-12-28 — a reload changes the state of the servers it touches (ADR-1024).** `gen/upgrade` pauses them, publishes, and lets each
+go on in the new code, its state through the `code-change` clause if that is new. `nest run --watch` does it at every save.
+`reload/reload-file` answers the report where it answered the path. `proc/set-label!` and `proc/label` say what a process runs.

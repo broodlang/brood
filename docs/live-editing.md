@@ -343,6 +343,9 @@ Brood where supervision already lives.
 **Done when.** A documented example loop survives a state-shape change across
 reload by migrating on `[:code-change]`. Suite green.
 
+**→ Since 2026-12-28 (ADR-1024)** a reload runs the clause itself, for the servers the file defines
+(`gen/upgrade`).
+
 **→ Shipped 2026-08-06.** `defserver` gained an optional `(code-change old-state
 body…)` lifecycle clause (sibling of `init`/`terminate`) that runs on a
 `[:$code-change]` envelope, binding the current state and returning the migrated

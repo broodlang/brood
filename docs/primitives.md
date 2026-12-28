@@ -650,6 +650,7 @@ docstring. `crates/lisp/src/` is the root of every path.
 | Primitive | Arity | Purpose |
 |---|---|---|
 | `%hibernate` | 0 | Tell the runtime this process is about to idle for a long time: collect, shrink its heap slabs and root vectors, and drop its inline caches and compiled-body cache. |
+| `%label-started` | 2 | Label the local process `pid`, just started to run `function`, with that function's name, unless it has a label already. |
 | `%receive-spec-key` | 1 | — |
 | `%ref-deactivate` | 1 | Deactivate ref as a one-shot reply alias on this process's mailbox: a later message addressed to it ([:tag ref ...]) is dropped at delivery and never queued. |
 | `%spawn-monitor` | 1 | Like %spawn but atomically monitors the child from the caller before it runs, returning [pid ref] — so the [:down ref pid reason] carries the child's REAL exit reason even for … |
@@ -659,10 +660,12 @@ docstring. `crates/lisp/src/` is the root of every path.
 | `proc/gc-us` | 0 | The calling process's cumulative GC pause time in µs (its LOCAL heap's collections). Two reads around a step say how much of it was GC — a UI loop's slow-turn `:gc-ms` (ADR-490). |
 | `proc/interrupt` | 1 | Interrupt pid at its next safepoint (ADR-491) — Emacs's quit, from outside: its running computation raises a catchable `{:kind :interrupted …}` there. |
 | `proc/interruptible` | 2 | Run `(thunk)` in an INTERRUPT WINDOW (ADR-491): `[:ok value]`, or `[:interrupted e]` when it was stopped mid-computation — by `proc/interrupt`, by the process's quit key … |
+| `proc/label` | 1 | What the live local process `pid` says it runs (`proc/set-label!`), or nil. |
 | `proc/priority-pending?` | 0–1 | Whether a PRIORITY-lane message (`proc/send-priority`: whatever a window delivers as input — keys, clicks, pointer motion, scroll steps) is queued in pid's mailbox — the calling process's when pid is omitted — without taking it. |
 | `proc/receive-lane` | 1 | Take the oldest message of any kind, waiting up to ms (nil: forever), and say which lane it came on: `[msg :priority]` for one sent with `proc/send-priority` (a window's … |
 | `proc/send-latest` | 3 | Send msg to target, REPLACING any message sent with the same key that target has not received yet — for state that only matters at its newest value (a file's diagnostics, a … |
 | `proc/send-priority` | 2 | Send msg to target on its mailbox's PRIORITY lane: `proc/take-priority` in the receiver takes it ahead of every ordinary message queued before it, oldest priority message first. |
+| `proc/set-label!` | 1 | Say what the calling process runs: `name`, a symbol, or nil for nothing. |
 | `proc/set-quit-key` | 2–3 | Declare the calling process's QUIT KEY (ADR-491), Emacs's `quit-char`: when key — a keyword, string or integer, the shape a frontend delivers a keystroke in (a window's C-g is … |
 | `proc/take-priority` | 0 | Take the calling process's oldest PRIORITY-lane message (`proc/send-priority`, a window's input) out of its mailbox, as `[msg]` — or nil at once when none is queued. |
 | `proc/unregister` | 1 | Release the name `name`, so nothing is registered under it; true if a process was bound to it, false if it was already free. |

@@ -1,0 +1,167 @@
+;; Replacing the code of running servers (ADR-1024): `gen/upgrade` pauses them, defines the new
+;; code, and lets each go on in it with its state put through a NEW `code-change` clause.
+(defmodule upgrade-test (:use test) (:use gen))
+
+(purge-stale-temp "brood-upgrade-")
+
+(defn- named (name) (fn (candidate) (= candidate name)))
+(defn- define (source) (fn () (reflect/eval-string source)))
+(defn- start-fresh (source name state)
+  (reflect/eval-string source)
+  (start (reflect/eval-string name) state))
+
+(describe "gen/upgrade"
+  :isolated (test "a server goes on in the new code with its state changed, and nothing sent meanwhile is lost"
+    (let (server (start-fresh "(gen/defserver up-a (n) (cast :inc (inc n)) (query :value n))"
+                   "up-a" 5)
+          report (upgrade (named 'up-a)
+                   (fn ()
+                     ;; sent while the server is paused: met by the new code, after the change
+                     (cast server :inc)
+                     (reflect/eval-string
+                       "(gen/defserver up-a (s) (cast :inc (update s :count inc)) (query :value s)
+                          (code-change old {:count old}))"))))
+      (assert= report {:failed [] :late [] :upgraded [server]})
+      (assert= (call server :value) {:count 6})
+      (stop server)))
+
+  (test "a code-change clause that is not new is not run again"
+    (let (source (fn (extra)
+                   (str "(gen/defserver up-b (s) (query :value s) "
+                     extra " (code-change old [old]))"))
+          server (start-fresh "(gen/defserver up-b (s) (query :value s))" "up-b" 1))
+      (upgrade (named 'up-b) (define (source "")))
+      (assert= (call server :value) [1])
+      ;; another save of the file, the clause as it was
+      (upgrade (named 'up-b) (define (source "(query :more :new)")))
+      (assert= (call server :value) [1])
+      (assert= (call server :more) :new)
+      (stop server)))
+
+  (test "a publish that raises leaves every server as it was, and the error is the caller's"
+    (let (server (start-fresh "(gen/defserver up-c (n) (query :value n))" "up-c" 1))
+      (assert-error "no such code" (upgrade (named 'up-c) (fn () (error "no such code"))))
+      (assert= (call server :value) 1)
+      (stop server)))
+
+  (test "a code-change that raises keeps the state and is reported"
+    (let (server (start-fresh "(gen/defserver up-d (n) (query :value n))" "up-d" 1)
+          report (upgrade (named 'up-d)
+                   (define "(gen/defserver up-d (n) (query :value n) (query :version 2) (code-change old (error \"cannot\")))")))
+      (assert= (map (get report :failed) first) (list server))
+      (is (includes? (second (first (get report :failed))) "cannot"))
+      (assert= (call server :value) 1)
+      (assert= (call server :version) 2)
+      (stop server)))
+
+  (test "a busy server is not waited for, and changes when it is done"
+    (let (me (self)
+          server (start-fresh "(gen/defserver up-e (n) (cast [:wait from] (do (send from :in) (receive (:go nil)) n)) (query :value n))"
+                   "up-e" 1))
+      (cast server [:wait me])
+      (receive (:in nil))
+      (let (report (upgrade (named 'up-e)
+                     (define "(gen/defserver up-e (n) (query :value n) (code-change old [:new old]))")))
+        (assert= report {:failed [] :late [server] :upgraded []})
+        (send server :go)
+        (assert= (call server :value) [:new 1])
+        ;; what it answered late went to the helper, not here
+        (assert= (receive (other other) (after 0 :empty)) :empty)
+        (stop server))))
+
+  (test "only the servers asked for are touched, and none at all is a plain publish"
+    (let (one (start-fresh "(gen/defserver up-f (n) (query :value n))" "up-f" 1)
+          other (start-fresh "(gen/defserver up-g (n) (query :value n))" "up-g" 2))
+      (assert= (get (upgrade (named 'up-f) (fn () nil)) :upgraded) [one])
+      (assert= (upgrade (named 'up-none) (fn () nil)) {:failed [] :late [] :upgraded []})
+      (assert= (call other :value) 2)
+      (each [one other] stop)))
+
+  (test "a server that upgrades itself is not paused by its own hand"
+    (let (server (start-fresh
+                   "(gen/defserver up-h (n)
+                      (call :upgrade [(gen/upgrade (fn (name) (= name 'up-h)) (fn () nil)) n]))"
+                   "up-h" 1))
+      (assert= (call server :upgrade) {:failed [] :late [] :upgraded []})
+      (stop server)))
+
+  (test "many servers of one name all change"
+    (reflect/eval-string "(gen/defserver up-i (n) (query :value n))")
+    (let (servers (into [] (map (range 50) (fn (n) (start (reflect/eval-string "up-i") n))))
+          report (upgrade (named 'up-i)
+                   (define "(gen/defserver up-i (n) (query :value n) (code-change old [old]))")))
+      (assert= (count (get report :upgraded)) 50)
+      (assert= (into [] (map servers (fn (server) (call server :value))))
+        (into [] (map (range 50) (fn (n) [n]))))
+      (each servers stop)))
+
+  (test "a state machine is paused too, and goes on in the new states"
+    (let (machine (start-fresh "(gen/defstatem up-j (d) (:idle (call :which (gen/reply reply :old) [:keep d])))"
+                    "up-j" nil)
+          report (upgrade (named 'up-j)
+                   (define "(gen/defstatem up-j (d) (:idle (call :which (gen/reply reply :new) [:keep d])))")))
+      (assert= (get report :upgraded) [machine])
+      (assert= (call machine :which) :new)
+      (stop machine)))
+
+  (test "a caller that dies while they are paused lets them go on"
+    (let (server (start-fresh "(gen/defserver up-k (n) (query :value n))" "up-k" 1)
+          me (self)
+          caller (spawn (upgrade (fn (name) (= name 'up-k))
+                          (fn () (send me :paused) (receive (:never nil))))))
+      (receive (:paused nil))
+      (exit caller :kill)
+      (assert= (call server :value) 1)
+      (stop server)))
+
+  (test "the process that paused them being killed lets them go on, unchanged"
+    (let (server (start-fresh "(gen/defserver up-l (n) (query :value n) (code-change old [old]))"
+                   "up-l" 1)
+          before (into #{} (proc/list))
+          helper? (fn (pid)
+                    (and (not (contains? before pid))
+                      (= (get (proc/info pid) :parent) (get (proc/info (self)) :id)))))
+      (assert-error "gen/upgrade"
+        (upgrade (named 'up-l)
+          (fn () (each (seq/filter (proc/list) helper?) (fn (pid) (exit pid :kill))))))
+      (assert= (call server :value) 1)
+      (stop server))))
+
+(describe "a server says what it is"
+  (test "proc/label and proc/info name the definition, by its module"
+    (let (server (start labelled 1))
+      (call server :value)
+      (assert= (proc/label server) 'upgrade-test/labelled)
+      (assert= (get (proc/info server) :label) 'upgrade-test/labelled)
+      (stop server)))
+  (test "a process may name itself, and take the name back"
+    (let (me (self)
+          worker (spawn (do
+                          (proc/set-label! 'job)
+                          (send me (proc/label (self)))
+                          (proc/set-label! nil)
+                          (send me [:none (proc/label (self))])))
+          named-as (receive (name :when (symbol? name) name)))
+      (assert= named-as 'job)
+      (assert= (receive ([:none name] name)) nil)
+      (refute (proc/alive? (do (proc/sleep 50) worker))))))
+
+(defserver labelled (n) (query :value n))
+
+(describe "reload/reload-file"
+  :isolated (test "takes the servers its file defines through the upgrade"
+    (let (dir (temp-dir "brood-upgrade-")
+          file (do (file/mkdir dir) (path/join dir "cart.blsp")))
+      (file/spit file "(defmodule up-cart (:use gen))\n(defserver cart (n) (query :value n))\n")
+      (reflect/load file)
+      (let (server (start (reflect/eval-string "up-cart/cart") 3))
+        (file/spit file
+          "(defmodule up-cart (:use gen))\n(defserver cart (s) (query :value s) (code-change old {:items old}))\n")
+        (assert= (reload/reload-file file) {:failed [] :late [] :upgraded [server]})
+        (assert= (call server :value) {:items 3})
+        ;; a file that does not load: the server is as it was
+        (file/spit file
+          "(defmodule up-cart (:use gen))\n(defserver cart (s) (query :value :broken))\n(def boom (error \"boom\"))\n")
+        (assert-error "boom" (reload/reload-file file))
+        (assert= (call server :value) {:items 3})
+        (stop server)))))

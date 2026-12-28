@@ -15,9 +15,9 @@
 
 (defn info (pid:pid -> (or (map keyword any) nil))
   "A snapshot map of a live local process:
-{:id :pid :node :name :status :mailbox :monitored-by :parent :memory :collections
+{:id :pid :node :name :label :status :mailbox :monitored-by :parent :memory :collections
 :reductions :cpu-us} (:pid the process's pid value, for acting on it with exit/send/monitor;
-:status is :running or :waiting; :name nil if unregistered; :parent the spawner's id,
+:status is :running or :waiting; :name nil if unregistered; :label what it runs (`proc/set-label!`), or nil; :parent the spawner's id,
 nil for the root; :memory the LOCAL heap bytes and :collections the cumulative GC count,
 both as of the process's last receive; :reductions the cumulative reduction count — the
 scheduling unit, updated every quantum; exact for spawned processes, coarse for the

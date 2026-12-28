@@ -222,6 +222,131 @@ usual caller, once per affected child after a reload.
     (gen/code-change server)   ;~> nil — the server migrates its state on its next message"
   (gen-send pid [:$code-change]))
 
+;; ---- upgrading running servers (ADR-1024) ----------------------------------
+
+(def- *pause-ms* 1000)
+(def- *migrate-ms* 5000)
+
+(defn upgrade (server?: (symbol -> any) publish: (-> any) -> map)
+  "Replace the code of running servers without a message in between: every server whose
+name `server?` holds of is paused, `publish` is called, a zero-argument function that
+defines the new code (`system/reload-defs`), and each server then goes on in the new
+definition, its state put through the `code-change` clause if that clause is not the one
+it had before. Messages sent meanwhile stay queued.
+
+Answers `{:upgraded pids :late pids :failed [[pid message]]}`. A server still in a handler
+after a second is `:late`: the new code is defined without waiting for it, and it changes
+its state when that handler is done. One whose `code-change` raised is `:failed` and keeps
+the state it had. When `publish` raises, every server goes on as it was and the error is
+the caller's.
+
+`reload/reload-file` does this for the servers its file defines.
+
+    (gen/upgrade (fn (name) (= name 'shop/cart)) (fn () (system/reload-defs \"src/cart.blsp\")))
+                                        ;~> {:failed [] :late [] :upgraded [#<pid …>]}"
+  (let (me (self)
+        servers (into []
+                  (seq/filter (proc/list)
+                    (fn (pid)
+                      (let (name (proc/label pid)) (and name (not (= pid me)) (server? name)))))))
+    (if (empty? servers)
+      (do (publish) {:failed [] :late [] :upgraded []})
+      (upgrade-paused servers publish))))
+
+;; A process of its own does the pausing, so what a late server answers goes to a process that
+;; has ended and not to the caller's mailbox. It watches the caller, and the servers watch it:
+;; whichever dies, they go on.
+(defn- upgrade-paused (servers publish)
+  (let (me (self)
+        texts (migration-texts servers)
+        [helper watch] (spawn-monitor (run-upgrade me servers texts)))
+    (receive
+      ([:$paused ^helper] nil)
+      ([:down ^watch _ reason] (error "gen/upgrade: " (pr-str reason))))
+    (try
+      (publish)
+      (catch failure
+        (do
+          (send helper [:$published :same])
+          (upgrade-report helper watch)
+          (throw failure))))
+    (send helper [:$published :changed])
+    (upgrade-report helper watch)))
+
+(defn- upgrade-report (helper watch)
+  (receive
+    ([:$report ^helper report] (demonitor watch)
+      (receive ([:down ^watch _ _] nil) (after 0 nil))
+      report)
+    ([:down ^watch _ reason] (error "gen/upgrade: " (pr-str reason)))))
+
+;; name -> the text of its `code-change` clause now, before the new code is defined.
+(defn- migration-texts (servers)
+  (into {}
+    (map (into #{} (map servers proc/label))
+      (fn (name) [name (when name ((reflect/eval name) :$migration nil))]))))
+
+(defn- run-upgrade (caller servers texts)
+  (let (caller-watch (monitor caller)
+        watched (into [] (map servers (fn (pid) [pid (monitor pid)])))
+        _ (doseq ([pid watch] watched) (send pid [:$suspend (self) watch]))
+        deadline (+ (os/now) *pause-ms*)
+        paused (seq/filter watched
+                 (fn ([_ watch])
+                   (receive
+                     ([:$suspended ^watch] true)
+                     ([:down ^watch _ _] false)
+                     (after (math/max 0 (- deadline (os/now))) false)))))
+    (send caller [:$paused (self)])
+    (let (how (receive
+                ([:$published how] how)
+                ([:down ^caller-watch _ _] :same)))
+      (doseq ([pid watch] watched)
+        (send pid [:$resume watch how (get texts (proc/label pid))]))
+      (send caller [:$report (self) (upgrade-answers paused watched)]))))
+
+(defn- upgrade-answers (paused watched)
+  (let (deadline (+ (os/now) *migrate-ms*)
+        late (seq/reject watched (fn (entry) (includes? paused entry))))
+    (fold paused
+      {:failed []
+       :late (into [] (map (seq/filter late (fn ([pid _]) (proc/alive? pid))) first))
+       :upgraded []}
+      (fn (report [pid watch])
+        (receive
+          ([:$resumed ^watch nil] (update report :upgraded (fn (pids) (conj pids pid))))
+          ([:$resumed ^watch problem]
+            (update report :failed (fn (found) (conj found [pid problem]))))
+          ([:down ^watch _ reason]
+            (update report :failed (fn (found) (conj found [pid (pr-str reason)]))))
+          (after (math/max 0 (- deadline (os/now)))
+            (update report :late (fn (pids) (conj pids pid)))))))))
+
+(defn %pause (from ref)
+  "Wait, in a server asked to, until the new code is defined. Internal: what a `defserver`
+expands to; answers the token `gen/%migrate` takes.
+
+    (gen/%pause upgrader ref)   ;~> [:changed upgrader ref nil]"
+  (let (watch (monitor from))
+    (send from [:$suspended ref])
+    (receive
+      ([:$resume ^ref how text] (demonitor watch)
+        (receive ([:down ^watch _ _] nil) (after 0 nil))
+        [how from ref text])
+      ([:down ^watch _ _] [:same from ref nil]))))
+
+(defn %migrate (state token text migration)
+  "The state a paused server goes on with: `state`, or what `migration` makes of it when the
+code changed and `text`, the clause's, is not the one from before. Internal.
+
+    (gen/%migrate 1 [:same (self) nil nil] nil nil)   ;=> 1"
+  (let ([how from ref old-text] token
+        [next problem] (if (and migration (= how :changed) (not (= text old-text)))
+                         (try [(migration state) nil] (catch e [state (error-message e)]))
+                         [state nil]))
+    (send from [:$resumed ref problem])
+    next))
+
 ;; One entry with options rather than a verb per combination (ADR-433): `start-link` and
 ;; `start-named` were one-line wrappers that did not compose, so a linked AND named server
 ;; had no spelling at all.
@@ -243,6 +368,7 @@ optional map:
     (when (not (empty? unknown))
       (error "gen/start: unknown option " (pr-str (first unknown)) " (expected :link or :name)"))
     (let (pid (if (get options :link) (spawn-link (f state)) (spawn (f state)))
+          _ (%label-started pid f)
           name (get options :name))
       (cond
         (nil? name) pid
@@ -355,7 +481,21 @@ clause is dropped (so the mailbox can't leak)."
         ;; the server waits in its OLD receive, so the message is matched by the old code —
         ;; but the migration it calls is the CURRENT definition's, which is the one that
         ;; knows the new state shape. A server with no `code-change` clause migrates nothing.
-        cc-receive (list `([:$code-change] (~name :$code-change ~state-sym)))
+        cc-receive (list `([:$code-change] (~name :$code-change ~state-sym))
+                     `([:$suspend ~from ~rf]
+                        (let (~res (gen/%pause ~from ~rf))
+                          ;; after the wait: a call's function is
+                          ;; looked up before its arguments run
+                          (~name :$resume ~state-sym ~res))))
+        ;; What an upgrade (ADR-1024) asks of the CURRENT definition: the text of its
+        ;; `code-change` clause, and to go on from a pause.
+        migration-text (when cc-clause (pr-str cc-clause))
+        upgrade-clauses (list `((:$migration _) ~migration-text)
+                          `((:$resume ~state-sym ~res)
+                             (~@loop (gen/%migrate ~state-sym
+                                       ~res ~migration-text
+                                       ~(when cc-clause
+                                          `(fn (~(second cc-clause)) ~@(rest (rest cc-clause))))))))
         cc-entry-clause (if cc-clause
                           `((:$code-change ~state-sym)
                              (~@loop (let (~(second cc-clause) ~state-sym)
@@ -371,13 +511,13 @@ clause is dropped (so the mailbox can't leak)."
         ;; The serve clause keeps init outside the per-message recursion; the clause
         ;; bodies tail-call it, so the receive loop stays O(1) stack.
         serve-clause `((:$serve ~state-sym) ~loop-body)
-        entry-clause `((~state-sym) (~@loop ~init-expr)))
+        entry-clause `((~state-sym) (proc/set-label! '~(%def-name name)) (~@loop ~init-expr)))
     ;; Guard typos: every message clause must be cast/call/query/info.
     (if (not (= (+ (count env-clauses) (count info-clauses)) (count msg-clauses)))
       (error "defserver: every clause must be cast/call/query/defer/info/init/terminate/code-change"))
     (if doc
-      `(defn ~name ~doc ~entry-clause ~serve-clause ~cc-entry-clause)
-      `(defn ~name ~entry-clause ~serve-clause ~cc-entry-clause))))
+      `(defn ~name ~doc ~entry-clause ~serve-clause ~cc-entry-clause ~@upgrade-clauses)
+      `(defn ~name ~entry-clause ~serve-clause ~cc-entry-clause ~@upgrade-clauses))))
 
 ;; ---- defstatem ---------------------------------------------------------------
 ;; A state machine (ADR-437): the server's state is a NAME plus data, and what a message
@@ -438,6 +578,7 @@ clause is dropped (so the mailbox can't leak)."
           ([:$cast payload] (statem-handle handler st [:cast payload]))
           ([:$call from r payload] (statem-handle handler st [:call payload [from r]]))
           ([:$stop] (assoc st :stopped true))
+          ([:$suspend from r] (%migrate st (%pause from r) nil nil))
           ([:$state-timeout ^generation] (statem-handle handler st [:timeout]))
           ;; A timeout armed in a state since left.
           ([:$state-timeout _] st)
@@ -538,7 +679,9 @@ with `gen/start`; drive it with `gen/cast`, `gen/call` and `gen/stop`.
         initial (if init-clause
                   `(do ~@(rest init-clause))
                   `[~(first (first state-blocks)) ~data-sym])
-        entry-clause `((~data-sym) (gen/run-statem ~handler ~terminate ~initial)))
+        migration-clause `((:$migration _) nil)
+        entry-clause `((~data-sym) (proc/set-label! '~(%def-name name))
+                        (gen/run-statem ~handler ~terminate ~initial)))
     (when (not (symbol? data-sym))
       (error "defstatem " name ": the parameter list must start with the data parameter"))
     (when (empty? state-blocks) (error "defstatem " name ": no states"))
@@ -546,5 +689,5 @@ with `gen/start`; drive it with `gen/cast`, `gen/call` and `gen/stop`.
       (error "defstatem "
         name ": every clause must be a state block (:name …), init, terminate or any"))
     (if doc
-      `(defn ~name ~doc ~entry-clause ~handle-clause ~terminate-clause)
-      `(defn ~name ~entry-clause ~handle-clause ~terminate-clause))))
+      `(defn ~name ~doc ~entry-clause ~handle-clause ~terminate-clause ~migration-clause)
+      `(defn ~name ~entry-clause ~handle-clause ~terminate-clause ~migration-clause))))

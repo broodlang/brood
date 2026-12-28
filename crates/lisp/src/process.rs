@@ -100,9 +100,10 @@ pub use timer::pending_timer_count;
 // A window's busy cursor, and `proc/busy?` for one across a link (ADR-491).
 pub(crate) use mailbox::interrupt_busy;
 pub use mailbox::{
-    apart, deactivate_alias, list_local_pids, mailbox_len, max_mailbox, priority_pending,
+    apart, deactivate_alias, label, list_local_pids, mailbox_len, max_mailbox, priority_pending,
     process_cpu_ns, process_gc_runs, process_mem, process_reductions, process_status, receive_lane,
-    receive_match, send, send_in_lane, set_apart, set_max_mailbox, take_priority,
+    receive_match, send, send_in_lane, set_apart, set_label, set_label_if_none, set_max_mailbox,
+    take_priority,
 };
 pub use mailbox::{close_interrupt_window, interrupt_process, open_interrupt_window};
 pub(crate) use mailbox::{

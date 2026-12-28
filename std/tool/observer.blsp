@@ -132,7 +132,7 @@ stands out at a glance (cumulative only tells you lifetime work). `mem` and
   "The table line for one `proc/info` map `p`. In tree view the map carries a
 `:depth`, which indents the NAME (clipped to its column so the rest stay aligned)."
   (let (depth (or (get p :depth) 0)
-        nm (observe-opt (get p :name) ->string)
+        nm (observe-opt (or (get p :name) (get p :label)) ->string)
         nm (if (> depth 0) (observe-fit (str (string/repeat "  " depth) nm) 12) nm))
     (observe-cells (get p :id)
       nm
@@ -160,7 +160,7 @@ the colours live in one place (`:observer/*`)."
 (`:name`/`:memory`/`:parent`) are omitted rather than shown as a placeholder."
   (str "  pid "
     (get p :id)
-    (let (nm (get p :name)) (if (nil? nm) "" (str " (" (->string nm) ")")))
+    (let (nm (or (get p :name) (get p :label))) (if (nil? nm) "" (str " (" (->string nm) ")")))
     " · "
     (let (s (get p :status)) (if (nil? s) "?" (->string s)))
     " · mailbox "
