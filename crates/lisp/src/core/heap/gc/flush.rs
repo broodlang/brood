@@ -389,6 +389,7 @@ pub(super) fn flush_value_grown(
         | ValueRef::Set(id)
         | ValueRef::Failure(id)
         | ValueRef::Record { fields: id, .. }
+        | ValueRef::Opaque { fields: id, .. }
             if forward.copies(id.region(), id.is_old()) =>
         {
             crate::core::value::champ_rewrap(v, flush_map(old, new, forward, id))

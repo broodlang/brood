@@ -238,7 +238,8 @@ this by implementing the `Display` ability, which takes over this name below.
 ;; the value, rather than dying later in the caller under another name. Everything else (a
 ;; set, a string, a socket handle, a kind a later impl may cover) passes through. `throw` + `str` only — this is line
 ;; ~230 of the prelude and `error` lives in control.blsp.
-;; A scalar's type tag — what no collection walker can take.
+;; A scalar's type tag — what no collection walker can take. An opaque record is one: what is in
+;; it is its module's (ADR-1026).
 (defn- %scalar-tag? (t)
   (if (%eq t :int)
     true
@@ -254,7 +255,9 @@ this by implementing the `Display` ability, which takes over this name below.
               true
               (if (%eq t :native)
                 true
-                (if (%eq t :macro) true (if (%eq t :ratio) true (%eq t :decimal)))))))))))
+                (if (%eq t :macro)
+                  true
+                  (if (%eq t :ratio) true (if (%eq t :decimal) true (%eq t :opaque))))))))))))
 
 ;; `who: expected a collection, got …`, raised. A raised error map, not a thrown string: it
 ;; carries a kind, a code and the position of the call that passed the scalar, so
@@ -1134,7 +1137,10 @@ since its clause either always runs or never does. `else` must be the last test.
           ;; The id says which record; the constructor's declared result says what its
           ;; fields hold. Checking only the id admitted `(assoc (user-id 7) :n "oops")`
           ;; where `user-id` declares `n:int` — a value the checker refuses.
-          (and id (%record-id-named? id t)) (%record-declared-fields-match? t v)
+          ;; An opaque record (ADR-1026) is held to its fields by its constructor and its
+          ;; updater, the only ways one is made: here it is a question of which one.
+          (and id (%record-id-named? id t))
+            (or (%eq (type-of v) :opaque) (%record-declared-fields-match? t v))
           ;; Does ANY record carry this name? The kernel answers that once per name and
           ;; remembers it (ADR-480): asked here per checked value, the scan of every id
           ;; through `->string` cost ~240 µs a check in an editor with 67 records.
@@ -1389,9 +1395,10 @@ call therefore walks only what changed since the last check — the rest is one 
     ;; `numeric` and `ordered` are the domains of `+` and `<`: a number, or a record with a
     ;; method for the operator (ADR-179) — which a record carries, so a record is let
     ;; through. `record` is the tag.
-    (%eq t 'numeric) (or (number? v) (%record? v))
-    (%eq t 'ordered) (or (number? v) (%record? v))
+    (%eq t 'numeric) (or (number? v) (if (%record-id v) true false))
+    (%eq t 'ordered) (or (number? v) (if (%record-id v) true false))
     (%eq t 'record) (%record? v)
+    (%eq t 'opaque) (%eq (type-of v) :opaque)
     (%eq t 'countable)
       (or (list? v) (vector? v) (set? v) (map? v) (bytes? v) (string? v) (rope? v) (table? v))
     (%eq t 'failure) (failure? v)

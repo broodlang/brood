@@ -709,7 +709,8 @@ fn seq_op_needs_evaluator(v: Value) -> bool {
         | Value::Decimal(_)
         | Value::Set(_)
         | Value::Ratio(_)
-        | Value::Failure(_) => false,
+        | Value::Failure(_)
+        | Value::Opaque { .. } => false,
     }
 }
 
@@ -1530,7 +1531,7 @@ fn row_digest_at_depth(heap: &Heap, v: Value, walk: &mut RowWalk) -> Option<u64>
             mix(acc, 1)
         }
         // A record is its type and its fields; a failure, its fields.
-        Value::Record { id, fields } => mix(
+        Value::Record { id, fields } | Value::Opaque { id, fields } => mix(
             heap.hash_value(Value::symbol(id)),
             row_digest(heap, Value::Map(fields), walk)?,
         ),

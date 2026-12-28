@@ -67,6 +67,36 @@ the scheduler, dist, GC or the JIT — run it repeatedly.
 
 (An open entry's `## KI-N` section goes here until it is resolved.)
 
+## KI-474 — The shared region never frees large data; the suite reached its memory limit 🔶 open 2026-12-28
+
+**Symptom.** `make test-both`, tree-walker half: three tests of `jit_deep_recursion_test.blsp` stopped with `E0043`, and passed on the
+retry. The suite peaks at 1.9 GB on `a681ec70e` and 2.0 to 2.1 GB with the tests added since, against the runner's 2 GiB soft limit
+(`TEST_DEFAULT_SOFT`), on a machine with many cores. What the run still holds after each file grows from 30 MB to about 750 MB.
+
+**Reproduction.** Each holds 930 MB after 2,000 rounds, idle or not, and `(dev/runtime-collect)` answers `:ran false`:
+
+    (def state (vec (map (range 20000) (fn (index) (* index 1.5)))))          ; a global, rebound each round
+    (let (state (vec …) me (self)) (spawn (send me (count state))) (receive …)) ; a large capture, each round
+
+A message of the same size leaves nothing. In the suite: `tcp_send_backpressure_test.blsp` keeps 96 MB a run (three 32 MiB payloads, each
+captured by a writer), `std_check_test.blsp` 50 to 90 MB, `audit_test.blsp` about 50 MB.
+
+**Cause.** Three parts, the first two measured and the third read from the code:
+
+1. The shared region's collector is run when its CLOSURE count passes a threshold (`rt_gc_due`), and the safepoint asks only after a closure
+   was added (`rt_dirty`). Data adds no closure, so the collector is never run for it.
+2. With the trigger counting data (a trial, kept out of the tree), a cycle starts and never ends: `aged 1, draining true` for the rest of
+   the run, in a driver loop and in a server that parks between requests. A process whose running code is in the old generation holds it
+   (the limit `runtime_drain_completes.rs` records), and a new cycle waits for the old one.
+3. Under `nest test` every file runs inside `%isolate`, and a generation does not age while a globals snapshot is out (KI-259): the suite's
+   run has `aged 0` at 17,000 closures. So the suite keeps everything whatever the trigger does.
+
+**So far.** The runner's limit is 4 GiB soft and 6 GiB hard, the margin KI-47 gave it when the suite last outgrew it. That is room for the
+suite, not a fix: a program that rebinds a large global or fans a large state out to workers each frame grows without bound.
+
+**Next.** Count data in the trigger and arm the safepoint for it; make a cycle end when the code that holds it is a loop that re-enters
+through its global; let the test runner age or compact between files.
+
 ## KI-413 — the mur forge's pool and connection processes stopped running, alive, for a week ⚠️ watching 2026-11-26
 
 **Symptom.** mur.fly.dev (Brood 1383f37, one shared vCPU, 512 MB with ~80 MB free, 2 workers,
@@ -126,6 +156,10 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 | # | What | Status |
 |---|---|---|
 | KI-475 | **A map changed by `assoc` could lose the branches it shares with a global map: "runtime map node"**, a panic at the next `get`, once superseded code had been reclaimed | ✅ **fixed** 2026-12-28: a game on Windows died of it at the end of a race. Guards: `runtime_collector::a_changed_map_pins_the_nodes_it_shares_with_a_shared_map`, `…follows_the_nodes_it_shares_through_a_compaction` |
+| KI-474 | **The shared region never frees large data, and the suite reached its memory limit** — a global rebound to a fresh large value, or a large value a `spawn` captures (ADR-908), stays for good: 2,000 of either with a 20,000-item vector hold 930 MB. The suite keeps about 750 MB by its end, and on the tree-walker peaked at 1.9 to 2.1 GB against the runner's 2 GiB, failing about one local run in four | 🔶 **open** 2026-12-28: the runner's limit is 4 GiB (6 hard) so the suite has room; the leak is not fixed |
+| KI-473 | **In a named project, `nest check` never reported a `match` that misses a case of a sealed ability**: it looked the function's signature up as `mod/name`, where a project keeps it as `project/mod/name`, so the value's type was unknown. A file checked alone was right | ✅ **fixed** 2026-12-28: found reviewing ADR-1026 |
+| KI-472 | **A private name inside a map or set literal was not refused**: `{:run other/secret}` handed another module's private function out, where `[other/secret]` was an error | ✅ **fixed** 2026-12-28: found writing the tests of ADR-1026 |
+| KI-471 | **A guest node's message was not looked into past a record**, so a function or an unknown pid held in a record's field crossed a link that refuses both | ✅ **fixed** 2026-12-28: found adding a message kind for ADR-1026 |
 | KI-470 | **In a named project, a save under `nest run --watch src` did not reach the program, and since ADR-1018 took its names away.** A definer written with its module, `(gen/defserver …)`, was skipped by every watched save, which said "reloaded" | ✅ **fixed** 2026-12-28: found by trying `nest deploy` (ADR-1025) by hand |
 | KI-469 | **A `type-alias` that names itself, or a type declared after it, checked nothing at run time when another module had a type of that name** (or called the name unknown) | ✅ **fixed** 2026-12-28: found by the tests of ADR-1023 |
 | KI-468 | **`(dissoc failure :key)` answered the failure instead of raising**, as `assoc`, `keys` and `merge` do | ✅ **fixed** 2026-12-27: found by the same fuzzer as KI-467 |

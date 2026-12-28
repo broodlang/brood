@@ -993,7 +993,7 @@ impl Heap {
     /// is the wrong impl, silently. So: one definition, and `identity_agreement.rs` pins it to
     /// the Brood one.
     pub fn dispatch_identity(&self, v: Value) -> Value {
-        if let Value::Record { id, .. } = v {
+        if let Value::Record { id, .. } | Value::Opaque { id, .. } = v {
             return Value::keyword(id);
         }
         Value::keyword(crate::core::value::tag(v).keyword())
@@ -1057,6 +1057,18 @@ impl Heap {
     pub fn set_has_inline(&self, coll: Value, x: Value) -> Option<Value> {
         match coll {
             Value::Set(id) => Some(Value::boolean(self.map_get(id, x).is_some())),
+            _ => None,
+        }
+    }
+
+    /// The inline `(%opaque-open x id)` (`PrimOp::OpaqueOpen`, ADR-1026): the field map of an
+    /// opaque record of that identity; anything else declines, so the native raises. The map
+    /// is the record's own, so nothing is copied or allocated.
+    pub fn opaque_open_inline(&self, value: Value, id: Value) -> Option<Value> {
+        match (value, id) {
+            (Value::Opaque { id: own, fields }, Value::Keyword(wanted)) if own == wanted => {
+                Some(Value::map(fields))
+            }
             _ => None,
         }
     }

@@ -613,6 +613,8 @@ pub(super) const M_BYTES_NEW: u8 = 23;
 /// A large bytes value sent BY REFERENCE (ADR-695): its digest alone, naming one the link
 /// carried before and both ends' ledgers still hold.
 pub(super) const M_BYTES_SEEN: u8 = 24;
+/// An opaque record (ADR-1026, [`Message::Opaque`]), encoded exactly like [`M_RECORD`].
+const M_OPAQUE: u8 = 25;
 
 pub(crate) fn encode_msg(w: &mut Vec<u8>, m: &Message) -> io::Result<()> {
     // A container step grows the native stack when it is near its end (see
@@ -732,8 +734,12 @@ fn encode_msg_inner(w: &mut Vec<u8>, m: &Message) -> io::Result<()> {
                 encode_msg(w, v)?;
             }
         }
-        Message::Record(id, entries) => {
-            w.push(M_RECORD);
+        Message::Record(id, entries) | Message::Opaque(id, entries) => {
+            w.push(if matches!(m, Message::Opaque(..)) {
+                M_OPAQUE
+            } else {
+                M_RECORD
+            });
             put_sym(w, *id);
             put_u32(w, entries.len() as u32);
             for (k, v) in entries {
@@ -960,7 +966,7 @@ fn decode_msg_at_inner(r: &mut Cursor<Vec<u8>>, depth: u32) -> io::Result<Messag
             }
             Message::Map(entries)
         }
-        M_RECORD => {
+        kind @ (M_RECORD | M_OPAQUE) => {
             let id = get_sym(r)?;
             let n = get_u32(r)? as usize;
             let mut entries = Vec::with_capacity(prealloc(r, n));
@@ -969,7 +975,11 @@ fn decode_msg_at_inner(r: &mut Cursor<Vec<u8>>, depth: u32) -> io::Result<Messag
                 let v = decode_msg_at(r, depth + 1)?;
                 entries.push((k, v));
             }
-            Message::Record(id, entries)
+            if kind == M_OPAQUE {
+                Message::Opaque(id, entries)
+            } else {
+                Message::Record(id, entries)
+            }
         }
         M_FAILURE => {
             let n = get_u32(r)? as usize;

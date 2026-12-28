@@ -107,9 +107,10 @@
     ;; once tiered, obs-top calls obs-middle calls obs-inner-loop natively; a sample in the
     ;; inner loop walks the callers through each activation's context
     (when (not (%tree-walker?))
-      (let (profile (profile/run (fn () (obs-top 300 0)) {:hz 999})
+      ;; 0.1 s of work: 300 rounds took 5 ms, which on a busy machine could pass between ticks
+      (let (profile (profile/run (fn () (obs-top 6000 0)) {:hz 999})
             inner (obs-stacks-with profile "observability-test/obs-inner-loop"))
-        (is (= 300 (- (:result profile) 6000000)))
+        (is (= 6000 (- (:result profile) 120000000)))
         (is (not (empty? inner)))
         (is (every? inner (fn (stack) (includes? stack "observability-test/obs-middle"))))
         (is (every? inner (fn (stack) (includes? stack "observability-test/obs-top")))))))

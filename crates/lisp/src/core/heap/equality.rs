@@ -240,6 +240,7 @@ fn tag_rank(v: Value) -> u8 {
         ValueRef::Failure(_) => 24,
         // A record is not a collection either (ADR-542); it sorts after a failure.
         ValueRef::Record { .. } => 25,
+        ValueRef::Opaque { .. } => 26,
         ValueRef::Fn(_) => 9,
         ValueRef::Native(_) => 10,
         ValueRef::Macro(_) => 11,
@@ -566,8 +567,17 @@ impl Heap {
             ValueRef::Record {
                 id: rid,
                 fields: id,
+            }
+            | ValueRef::Opaque {
+                id: rid,
+                fields: id,
             } => {
-                25u8.hash(h);
+                let kind: u8 = if matches!(v, Value::Record { .. }) {
+                    25
+                } else {
+                    26
+                };
+                kind.hash(h);
                 crate::core::value::symbol_hash(rid).hash(h);
                 let mut acc = 0u64;
                 let mut size = 0usize;
@@ -828,7 +838,8 @@ impl Heap {
             (Failure(x), Failure(y)) => self.map_equal(x, y),
             // Two records are equal iff they are the same record type with the same
             // fields; a record never equals a map (ADR-542).
-            (Record { id: a, fields: x }, Record { id: b, fields: y }) => {
+            (Record { id: a, fields: x }, Record { id: b, fields: y })
+            | (Opaque { id: a, fields: x }, Opaque { id: b, fields: y }) => {
                 a == b && self.map_equal(x, y)
             }
             (Fn(x), Fn(y)) => x == y,
@@ -1077,12 +1088,16 @@ impl Heap {
             // the two share the entry-walking CHAMP underneath.
             // Two records of different types order by their ids' spelling; of one type,
             // by their fields as maps do.
-            (Record { id: a, .. }, Record { id: b, .. }) if a != b => {
+            (Record { id: a, .. }, Record { id: b, .. })
+            | (Opaque { id: a, .. }, Opaque { id: b, .. })
+                if a != b =>
+            {
                 crate::core::value::symbol_name_ref(a).cmp(crate::core::value::symbol_name_ref(b))
             }
             (Map(x), Map(y))
             | (Failure(x), Failure(y))
-            | (Record { fields: x, .. }, Record { fields: y, .. }) => {
+            | (Record { fields: x, .. }, Record { fields: y, .. })
+            | (Opaque { fields: x, .. }, Opaque { fields: y, .. }) => {
                 let (sx, sy) = (self.map_size(x), self.map_size(y));
                 if sx != sy {
                     return sx.cmp(&sy);

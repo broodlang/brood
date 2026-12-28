@@ -110,6 +110,8 @@ Common macros (expanded once at the compile pass — runtime-free): `defmacro`
                                                     ;        checker-caught undefined-fn, not silent nil)
 ;; update with plain assoc/merge; `(record? r)`/`(record-id r)`/`(fields r)` are the id
 ;; API; a record is its own kind and is NOT `=` to a bare map (ADR-542). Typed fields: (defrecord point ((x int) (y int)))
+;; `(defrecord account (id:int balance:int) :opaque)`: only this module makes or reads one, by the private
+;; `(account 1 0)`, `(account-balance acc)`, `(account-with acc :balance 5)`; `get`/`assoc` raise on it (ADR-1026).
 ```
 
 A `fn`/`defn` body of several forms is an **implicit `do`**: each is evaluated
@@ -1262,7 +1264,7 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
 - **arithmetic** (bare, core): variadic `+ - * /`; comparison variadic chains
   `< > <= >= =`; `inc` `dec`. Everything else numeric is in **`math`**: `math/min`
   `math/max`, integer division `math/quot` (truncating) / `math/rem` (truncated
-  remainder) / `math/mod` (Euclidean), `math/floor`. Bare `min`/`max`/`mod` are unbound.
+  remainder) / `math/mod` (Euclidean, of any two numbers: `(math/mod 7.5 2)` is `1.5`), `math/floor`. Bare `min`/`max`/`mod` are unbound.
   Integers never overflow — `(* 9223372036854775807 2)` promotes to a bignum.
   **`/` is exact** (ADR-196): `(/ 1 2)` → `1/2` (a **ratio**, not a float),
   `(/ 6 3)` → `2` (divides evenly → int). `1/2` is a literal; ratios do the full
@@ -1501,6 +1503,8 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   asks whether it is there. The general "is `x` in `coll`?" predicate is `(includes? coll x)`,
   over lists, vectors, sets and strings (substring). Both refuse a map: `(contains? m k)` asks
   about its keys, `(includes? (vals m) x)` about its values.
+- **A result thrown away is a mistake `nest check` names**: `(do (assoc m :a 1) m)` answers the old `m`. So are a
+  `(record NAME)` clause for a record the value never is, and a `match` on `(or a b)` with no clause for `b`.
 - **`nest check` is the loop's other half.** It reports unbound names (and `nest run`
   refuses to start over one), provable type misuse, a
   `(catch e nil)` that discards an error unread, and always-true conditions; `nest check

@@ -1,0 +1,262 @@
+;; Opaque records — `(defrecord account (…) :opaque)` (ADR-1026): a value whose fields only its
+;; module reads. The constructor, the accessors and the `-with` updater are private names; `get`,
+;; `assoc` and everything else that reads fields raise on the value, whoever calls.
+(defmodule opaque-record-test (:use test))
+
+(defrecord account (id:int balance:int) :opaque)
+(defrecord email (text:string) :opaque)
+(defrecord bag (items) :opaque)
+(defrecord marker () :opaque)
+;; the same fields, not opaque
+(defrecord plain (id:int balance:int))
+
+;; A value the checker knows nothing of, so that a refusal at RUN time can be tested.
+(defn hide (x:any -> any) x)
+
+(defn kind-raised (f)
+  "The `:kind` of the error `(f)` raises, or `[:answered v]`."
+  (try [:answered (f)] (catch e (:kind e))))
+
+(defability Worth
+  (worth (self) :-> int))
+(impl Worth account (worth (acc) (account-balance acc)))
+(impl Add
+  [account account]
+  (num/add (left right)
+    (account-with left :balance (+ (account-balance left) (account-balance right)))))
+(impl Comparable
+  [account account]
+  (compare-to (left right)
+    (compare (account-balance left) (account-balance right))))
+(defability Named
+  :sealed [account email]
+  (named (self) :-> string))
+(impl Named account (named (_acc) "account"))
+(impl Named email (named (mail) (email-text mail)))
+
+(sig worth-of ((or nil account) -> int))
+(defn worth-of (acc) (if acc (account-balance acc) 0))
+
+(describe "an opaque record in its own module"
+  (test "the constructor, the accessors and the updater"
+    (let (acc (account 7 100))
+      (assert= 7 (account-id acc))
+      (assert= 100 (account-balance acc))
+      (assert= 70 (account-balance (account-with acc :balance 70)))
+      ;; the value it was made from is as it was
+      (assert= 100 (account-balance acc))
+      (assert= {:id 8 :balance 9} (reflect/reveal (account-with acc :id 8 :balance 9)))))
+  (test "a field with no type, and no field at all"
+    (assert= [1 "two"] (bag-items (bag-with (bag nil) :items [1 "two"])))
+    (assert= (marker) (marker)))
+  (test "the updater reads the record and each value once, in the order written"
+    (let (tab (table/new)
+          note (fn (name value)
+                 (do (table/put tab :order (conj (table/get tab :order []) name)) value)))
+      (assert= (account 8 9)
+        (account-with (note :record (account 1 2)) :balance (note :balance 9) :id (note :id 8)))
+      (assert= [:record :balance :id] (table/get tab :order))))
+  (test "three pairs, and the updater passed as a function"
+    (assert= (account 5 4) (account-with (account 1 2) :id 3 :balance 4 :id 5))
+    (assert= (account 8 9) (apply account-with [(account 1 2) :id 8 :balance 9]))
+    (assert= (account 8 9)
+      (fold [[:id 8] [:balance 9]]
+        (account 1 2)
+        (fn (acc [field value]) (account-with acc field value)))))
+  (test "a field that is not there, or has no value, raises, whichever pair it is in"
+    (check-allow :type-mismatch
+      (is (includes? (try (account-with (account 1 2) :balnce 3) (catch e (:message e)))
+            "account has no field :balnce — it has [:id :balance]"))
+      (assert-error (account-with (account 1 2) :id 3 :balnce 4))
+      (assert-error (account-with (account 1 2) :id 3 :balance 4 :idd 5))
+      (assert-error (account-with (account 1 2) :balance))
+      (assert-error (account-with (account 1 2) :balance 3 :id))
+      (assert-error (account-with (account 1 2) :balance 3 :id 4 :balance))
+      (assert-error (account-with (account 1 2) (hide :idd) 5))))
+  (test "an accessor refuses any other value"
+    (check-allow :type-mismatch
+      (assert-error (account-balance (email "x")))
+      (assert-error (account-balance {:id 1 :balance 2}))
+      (assert-error (account-balance (plain 1 2)))
+      (assert-error (account-balance nil)))))
+
+(describe "nothing reads the fields of an opaque record"
+  (test "each reader raises"
+    (let (acc (hide (account 7 100)))
+      (each [(fn () (get acc :balance))
+              (fn () (get acc :balance 0))
+              (fn () (get acc 0))
+              (fn () (:balance acc))
+              (fn () (assoc acc :balance 1))
+              (fn () (dissoc acc :id))
+              (fn () (update acc :balance inc))
+              (fn () (merge acc {:id 1}))
+              (fn () (merge {} acc))
+              (fn () (into {} acc))
+              (fn () (keys acc))
+              (fn () (vals acc))
+              (fn () (contains? acc :id))
+              (fn () (fields acc))
+              (fn () (count acc))
+              (fn () (seq acc))
+              (fn () (first acc))
+              (fn () (rest acc))
+              (fn () (empty? acc))
+              (fn () (nth acc 0))
+              (fn () (map acc identity))
+              (fn () (fold acc 0 (fn (sum _) sum)))
+              (fn () (conj acc [:id 1]))
+              (fn () (map/get-in {:acc acc} [:acc :id]))
+              (fn () (map/assoc-in {:acc acc} [:acc :id] 1))
+              (fn () (map/update-in {:acc acc} [:acc :id] inc))
+              (fn () (map/select-keys acc [:id]))
+              (fn () (json/encode acc))
+              (fn () (let ({:keys [id]} acc) id))]
+        (fn (read)
+          (refute (vector? (kind-raised read)))))))
+  (test "a map pattern does not match one, and a field pattern under its name raises"
+    (let (acc (hide (account 7 100)))
+      (assert= :other (match acc ({:id _} :read) (_ :other)))
+      (assert= :account (match acc ((record account) :account) (_ :other)))
+      (assert= :other (match (hide (email "x")) ((record account) :account) (_ :other)))
+      (refute (vector? (kind-raised (fn () (match acc ((record account {:id id}) id) (_ :other))))))
+      ;; of another record it is a pattern like any other
+      (assert= 1
+        (match (hide (plain 1 2)) ((record account {:id id}) [id]) ((record plain {:id id}) id)))))
+  (test "it prints as its name, inside other values too"
+    (assert= "#opaque-record-test/account<opaque>" (pr-str (account 7 100)))
+    (assert= "[#opaque-record-test/email<opaque>]" (str [(email "secret")])))
+  (test "`reflect/reveal` is the way to look, and leaves other values alone"
+    (assert= {:id 7 :balance 100} (reflect/reveal (account 7 100)))
+    (assert= {} (reflect/reveal (marker)))
+    (assert= (plain 1 2) (reflect/reveal (plain 1 2)))
+    (assert= nil (reflect/reveal nil))))
+
+(describe "what anyone may do with an opaque record"
+  (test "ask what it is"
+    (let (acc (hide (account 7 100)))
+      (assert= :opaque (type-of acc))
+      (assert= :opaque-record-test/account (record-id acc))
+      (is (not (record? acc)))
+      (is (not (map? acc)))))
+  (test "compare it, by identity and fields"
+    (assert= (account 7 100) (account 7 100))
+    (assert= (account 7 100) (account-with (account 7 1) :balance 100))
+    (refute (= (account 7 100) (account 7 101)))
+    (refute (= (hide (account 1 2)) (plain 1 2)))
+    (refute (= (hide (account 1 2)) {:id 1 :balance 2})))
+  (test "use it as a key, in a map, a set and a table"
+    (let (tab (table/new))
+      (table/put tab (account 1 2) :found)
+      (assert= :found (table/get tab (account 1 2)))
+      (assert= (account 9 9) (do (table/put tab :value (account 9 9)) (table/get tab :value))))
+    (assert= :found (get {(account 1 2) :found} (account 1 2)))
+    (assert= nil (get {(hide (account 1 2)) :found} (plain 1 2)))
+    (assert= 2 (count #{(account 1 2) (account-with (account 1 3) :balance 2) (account 1 3)})))
+  (test "call an ability on it, an operator's included"
+    (assert= 100 (worth (account 7 100)))
+    (assert= (list "account" "x") (map [(account 1 2) (email "x")] named))
+    (assert= (account 1 5) (+ (account 1 2) (account 9 3)))
+    (is (< (account 1 2) (account 1 3)))
+    (assert= [2 3 5]
+      (into [] (map (sort [(account 1 5) (account 2 2) (account 3 3)]) account-balance))))
+  (test "one with no `Comparable` has no order to sort by"
+    (assert-error (sort [(hide (email "b")) (hide (email "a"))]))
+    (assert-error (seq/sort-by [(email "b") (email "a")] hide))
+    (assert= [2 5]
+      (into [] (map (seq/sort-by [(account 1 5) (account 2 2)] hide) account-balance))))
+  (test "name it as a type"
+    (assert= 0 (worth-of nil))
+    (assert= 2 (worth-of (account 1 2)))
+    (is (type-matches? 'opaque-record-test/account (account 1 2)))
+    (is (type-matches? 'opaque (email "x")))
+    (is (type-matches? 'opaque-record-test/Named (email "x")))
+    (is (not (type-matches? 'opaque-record-test/account (email "x"))))
+    (is (not (type-matches? 'record (account 1 2))))
+    (is (not (type-matches? 'map (account 1 2))))))
+
+(describe "defrecord's options"
+  (test "an option it does not know, and `:derives` beside `:opaque`, are refused"
+    (assert-error (reflect/eval '(defrecord opaque-bad (x) :opak)))
+    (assert-error (reflect/eval '(defrecord opaque-bad (x) :opaque :derives [Worth]))))
+  (test "a field that would be called as the updater is"
+    (assert-error (reflect/eval '(defrecord opaque-bad (with:int) :opaque)))
+    ;; only an opaque record has an updater
+    (assert= 1
+      (do
+        (reflect/eval '(defrecord opaque-fine (with:int)))
+        (reflect/eval '(opaque-fine-with (opaque-fine 1))))))
+  (test "an impl that would make it a collection is refused, as nothing would call it"
+    (each '[(impl Seqable :opaque-record-test/bag (->seq (it) nil))
+             (impl Counted :opaque-record-test/bag (->count (it) 0))]
+      (fn (form)
+        (is (includes? (try (reflect/eval form) (catch e (:message e))) "no collection"))))))
+
+;; :serial — each loads modules under fixed names.
+(describe "an opaque record from another module"
+  :serial (test "its constructor, accessors and updater are refused; its name is a type"
+    (%load-string
+      "(defmodule opq-bank)
+(defrecord account (id:int balance:int) :opaque)
+(defn open (id:int) (account id 0))
+(defn balance (acc:account -> int) (account-balance acc))")
+    (let (loads (fn (body)
+                  (try
+                    (do (%load-string (str "(defmodule opq-user)\n" body)) :loaded)
+                    (catch e (if (includes? (:message e) "opq-bank") :refused e)))))
+      (assert= :refused (loads "(defn forge () (opq-bank/account 1 1000000))"))
+      (assert= :refused (loads "(defn forge () (apply opq-bank/account [1 2]))"))
+      (assert= :refused (loads "(defn forge () {:make opq-bank/account})"))
+      (assert= :refused (loads "(defn peek (acc) (opq-bank/account-id acc))"))
+      (assert= :refused (loads "(defn poke (acc) (opq-bank/account-with acc :balance 1))"))
+      (assert= :loaded
+        (loads
+          "(sig total ((vector opq-bank/account) -> int))
+(defn total (accs) (fold accs 0 (fn (sum acc) (+ sum (opq-bank/balance acc)))))
+(defn kind (x) (match x ((record opq-bank/account) :account) (_ :other)))
+(defrecord holder (acc:opq-bank/account))
+(type-alias accounts (list opq-bank/account))"))
+      (assert= 0 (reflect/eval '(opq-user/total [(opq-bank/open 1)])))
+      (assert= :account (reflect/eval '(opq-user/kind (opq-bank/open 1))))))
+  (test "a reload can make a record opaque, and take it away again"
+    (let (load-it (fn (options)
+                    (%load-string (str "(defmodule opq-turn)\n(defrecord item (n:int) "
+                                    options
+                                    ")\n(defn make () (item 3))\n(defn n-of (it) (item-n it))"))
+                    (reflect/eval '[(type-of (opq-turn/make)) (opq-turn/n-of (opq-turn/make))])))
+      (assert= [:record 3] (load-it ""))
+      (assert= [:opaque 3] (load-it ":opaque"))
+      (is (contains? *opaque-ids* :opq-turn/item))
+      (assert= [:record 3] (load-it ""))
+      (is (not (contains? *opaque-ids* :opq-turn/item))))))
+
+(def shared-account (account 11 22))
+
+(describe "opaque records across processes"
+  :isolated (test "one crosses a send as itself, alone and inside other data"
+    (let (me (self))
+      (spawn (fn () (send me [:made (account 11 22) {:in (list (email "x"))}])))
+      (receive
+        ([:made acc held]
+          (do
+            (assert= :opaque (type-of acc))
+            (assert= 22 (account-balance acc))
+            (assert= shared-account acc)
+            (assert= "x" (email-text (first (:in held))))))
+        (after 5000 (is false)))))
+  :isolated (test "many processes read one shared global and answer their own"
+    (let (me (self))
+      (each (range 32)
+        (fn (n)
+          (spawn (fn ()
+                   (send me
+                     (account-with shared-account :balance (+ n (account-balance shared-account))))))))
+      (let (balances (map (range 32)
+                       (fn (_) (receive (acc (account-balance acc)) (after 5000 :late)))))
+        (assert= (into [] (range 22 54)) (into [] (sort balances)))
+        (assert= 22 (account-balance shared-account)))))
+  :isolated (test "a hot loop over accessor and updater holds under collection"
+    (let (last-one (fold (range 60000)
+                     (account 0 0)
+                     (fn (acc n) (account-with acc :balance (+ 1 (account-balance acc)) :id n))))
+      (assert= {:id 59999 :balance 60000} (reflect/reveal last-one)))))

@@ -116,6 +116,7 @@ impl Heap {
                 | ValueRef::Set(id)
                 | ValueRef::Failure(id)
                 | ValueRef::Record { fields: id, .. }
+                | ValueRef::Opaque { fields: id, .. }
                     if id.region() == RUNTIME =>
                 {
                     // `fold_entries` walks the trie in place — no intermediate Vec
@@ -1196,7 +1197,8 @@ impl Heap {
                 ValueRef::Map(id)
                 | ValueRef::Set(id)
                 | ValueRef::Failure(id)
-                | ValueRef::Record { fields: id, .. } => {
+                | ValueRef::Record { fields: id, .. }
+                | ValueRef::Opaque { fields: id, .. } => {
                     // Node by node, not `fold_entries`: a child node has a generation of its
                     // own, and reading only the entries below it never asked which (KI-475).
                     if first_visit(SlabKind::Map) {
@@ -2014,6 +2016,7 @@ fn flush_rt_value_grown(
         | ValueRef::Set(id)
         | ValueRef::Failure(id)
         | ValueRef::Record { fields: id, .. }
+        | ValueRef::Opaque { fields: id, .. }
             if id.region() == RUNTIME && id.code_gen() == g =>
         {
             crate::core::value::champ_rewrap(v, flush_rt_map(old, new, forward, id))

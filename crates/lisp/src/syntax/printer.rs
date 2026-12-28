@@ -238,6 +238,12 @@ fn write_value(out: &mut String, heap: &Heap, v: Value, readable: bool, depth: u
             }
             out.push('}');
         }
+        // The fields are the module's (ADR-1026): the text says which kind it is and no more.
+        ValueRef::Opaque { id: rid, .. } => {
+            out.push('#');
+            out.push_str(&crate::core::value::symbol_name(rid));
+            out.push_str("<opaque>");
+        }
         ValueRef::Set(id) => {
             // `#{a b c}` — elements only (the backing values are all `true`), sorted
             // as a map's keys are. Reads back as a set literal.

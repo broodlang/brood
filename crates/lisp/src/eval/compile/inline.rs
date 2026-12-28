@@ -177,7 +177,7 @@ fn closure_constructs_record(heap: &Heap, cid: ClosureId, id: Value) -> bool {
     matches!(
         (items.first().copied(), items.get(1).copied(), id),
         (Some(head), Some(Value::Keyword(a)), Value::Keyword(b))
-            if is_symbol_named(head, "%record") && a == b
+            if (is_symbol_named(head, "%record") || is_symbol_named(head, "%opaque")) && a == b
     )
 }
 

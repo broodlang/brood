@@ -232,6 +232,7 @@ impl Heap {
             | ValueRef::Set(id)
             | ValueRef::Failure(id)
             | ValueRef::Record { fields: id, .. }
+            | ValueRef::Opaque { fields: id, .. }
                 if id.region() == LOCAL =>
             {
                 crate::core::value::champ_rewrap(v, self.promote_map_node(id, fwd))
@@ -639,6 +640,14 @@ impl Heap {
                 let pairs = self.build_shared_entries(entries, build);
                 let local = match self.map_from_pairs(pairs) {
                     Value::Map(id) => Value::record(*record, id),
+                    other => other,
+                };
+                self.promote_in(local, &mut build.forward)
+            }
+            Message::Opaque(record, entries) => {
+                let pairs = self.build_shared_entries(entries, build);
+                let local = match self.map_from_pairs(pairs) {
+                    Value::Map(id) => Value::opaque(*record, id),
                     other => other,
                 };
                 self.promote_in(local, &mut build.forward)

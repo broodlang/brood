@@ -1320,6 +1320,21 @@ fn literal_keyword_pairs(args: &[Value]) -> Option<Vec<(value::Symbol, Value)>> 
         })
         .collect()
 }
+
+/// The ids of the records a type admits, when it admits nothing else.
+fn record_id_ty(ty: &Ty) -> Option<Ty> {
+    ty.union_members()
+        .iter()
+        .map(|member| {
+            let is_record = member.is_subtype(&Ty::of_tags(&[Tag::Record, Tag::Opaque]));
+            let (id, _) = member.record_fields()?.get(&value::intern("__id__"))?;
+            (is_record && id.as_lit().is_some()).then(|| id.clone())
+        })
+        .collect::<Option<Vec<Ty>>>()?
+        .into_iter()
+        .reduce(Ty::union)
+}
+
 /// Element-aware result type for the sequence and map builtins — `None` falls through to
 /// the callee's flat signature. Each rule is sound: an element read widens with `nil`
 /// for the empty / out-of-range case, and a rule only refines what it can prove.
@@ -1328,6 +1343,21 @@ fn seq_aware_call_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> O
     match value::symbol_name_ref(head) {
         "list" => list_literal_ty(heap, items, ctx),
         "%record" if len == 3 => record_ctor_ty(heap, items, ctx),
+        // Which record a value is, where its type says: what makes `(= (record-id x) :m/other)`
+        // a comparison that is never true.
+        "record-id" | "%record-id" if len == 2 => record_id_ty(&expr_ty(heap, items[1], ctx)?),
+        "%opaque-fields" if len == 2 => {
+            let opaque = expr_ty(heap, items[1], ctx)?.is_subtype(&Ty::of(Tag::Opaque));
+            opaque.then(|| Ty::of(Tag::Map))
+        }
+        "%opaque-open" if len == 3 => match items[2] {
+            Value::Keyword(id) => super::annot::opaque_fields_ty(heap, &value::symbol_name(id)),
+            _ => None,
+        },
+        "%opaque" if len == 3 => match items[1] {
+            Value::Keyword(id) => Some(Ty::opaque_of(Ty::keyword_lit(id))),
+            _ => None,
+        },
         "vector" => element_union(heap, &items[1..], ctx).map(Ty::vector_of),
         "%vector-ref" if len == 3 => vector_ref_ty(heap, items, ctx),
         name @ ("first" | "second" | "third" | "last" | "nth") => {

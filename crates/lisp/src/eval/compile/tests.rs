@@ -1726,6 +1726,7 @@ fn every_inlinable_head_still_reaches_its_primitive() {
         // `contains?`'s whole set case: without it `contains?` still compiles (the call is in
         // tail position) but pays a native call per membership test.
         ("%set-has?", PrimOp::SetHas),
+        ("%opaque-open", PrimOp::OpaqueOpen),
     ] {
         assert_eq!(
             resolve_prim(&interp.heap, value::intern(head)).map(|(op, _)| op),

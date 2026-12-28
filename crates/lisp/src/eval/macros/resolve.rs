@@ -120,8 +120,11 @@ pub fn compile(heap: &mut Heap, form: Value, env: EnvId) -> LispResult {
     // live behind `quasiquote`, which the walk skips. Top-level / REPL code
     // (no namespace) stays unrestricted — the live-hacking hatch hot reload
     // depends on.
+    let mut opaque_names = Vec::new();
     if let Some(ns) = heap.compile_ns() {
-        enforce_private_refs(heap, form, &value::symbol_name(ns), None, 0)?;
+        let mut pass = PrivacyPass::AsWritten(Vec::new());
+        enforce_private_refs(heap, form, &value::symbol_name(ns), None, 0, &mut pass)?;
+        opaque_names = pass.into_names();
     }
     // The modules this form's qualified call heads name load BEFORE the expansion, which
     // blocks collection: loaded from inside it, a module (and all it loads in turn) keeps
@@ -138,6 +141,12 @@ pub fn compile(heap: &mut Heap, form: Value, env: EnvId) -> LispResult {
     heap.truncate_env_roots(env_base);
     loaded?;
     let expanded = macroexpand_all(heap, form, env)?;
+    if let Some(ns) = heap.compile_ns()
+        && !opaque_names.is_empty()
+    {
+        let mut pass = PrivacyPass::Expanded(opaque_names);
+        enforce_private_refs(heap, expanded, &value::symbol_name(ns), None, 0, &mut pass)?;
+    }
     // Inferred requires from qualified references (ADR-227 follow-up): arm recording so
     // `resolve` notes each qualified reference's module, then require them — before eval,
     // so `mod/name` is bound. At the root region (script/REPL) `resolve` is identity, so
@@ -216,6 +225,33 @@ fn refuse_undeclared_import_shadow(
     crate::eval::derive::record_undeclared_import_shadow(name, imported, value::intern(ns_name));
 }
 
+/// Which reading of a form [`enforce_private_refs`] is making. An opaque record's name
+/// (ADR-1026) is its private constructor AND a type anyone may write, and which one a
+/// mention is shows only in the expansion, where a type is quoted and a `(record NAME)`
+/// pattern is an id. So the source pass sets those names aside, and the expansion is read
+/// for them alone: a macro's own private helpers stay as free there as they were.
+enum PrivacyPass {
+    /// The source, collecting the opaque records' names it mentions.
+    AsWritten(Vec<(value::Symbol, Option<crate::error::Pos>)>),
+    /// The expansion, for the names the source mentioned.
+    Expanded(Vec<(value::Symbol, Option<crate::error::Pos>)>),
+}
+
+impl PrivacyPass {
+    fn into_names(self) -> Vec<(value::Symbol, Option<crate::error::Pos>)> {
+        match self {
+            PrivacyPass::AsWritten(names) | PrivacyPass::Expanded(names) => names,
+        }
+    }
+}
+
+/// Whether `name` is the constructor of an opaque record.
+fn names_opaque_record(heap: &Heap, name: value::Symbol) -> bool {
+    let registry = value::intern(crate::core::registries::OPAQUE_IDS);
+    matches!(heap.env_get(EnvId::GLOBAL, registry), Some(Value::Map(ids))
+        if heap.map_get(ids, Value::keyword(name)).is_some())
+}
+
 /// Enforce module privacy (ADR-146) over a resolved form: an error for any
 /// **evaluated** qualified reference `m/name` where `name` is recorded
 /// module-private in `m` (a `defn-`/`def-` definition) and `m` is neither the
@@ -238,6 +274,7 @@ fn enforce_private_refs(
     cur_ns: &str,
     pos: Option<crate::error::Pos>,
     level: u32,
+    pass: &mut PrivacyPass,
 ) -> Result<(), LispError> {
     match form.unpack() {
         ValueRef::Sym(s) if level == 0 => {
@@ -296,6 +333,31 @@ fn enforce_private_refs(
                 let resolved =
                     known_resolved.unwrap_or_else(|| value::intern(&format!("{m}/{bare}")));
                 if heap.is_private(resolved) {
+                    let opaque = names_opaque_record(heap, resolved);
+                    let pos = match pass {
+                        PrivacyPass::AsWritten(names) if opaque => {
+                            names.push((resolved, pos));
+                            return Ok(());
+                        }
+                        PrivacyPass::AsWritten(_) => pos,
+                        PrivacyPass::Expanded(names) => {
+                            match names.iter().find(|(name, _)| *name == resolved) {
+                                Some((_, written_at)) => pos.or(*written_at),
+                                None => return Ok(()),
+                            }
+                        }
+                    };
+                    if opaque {
+                        let error = LispError::runtime(format!(
+                            "`{m}/{bare}` makes an opaque record, which only `{m}` can do \
+                             (ADR-1026): call one of the functions `{m}` offers instead. \
+                             The name is yours to use as a type."
+                        ));
+                        return Err(match pos {
+                            Some(at) => error.with_pos(at),
+                            None => error,
+                        });
+                    }
                     let mut e = LispError::runtime(format!(
                         "`{m}/{bare}` is module-private to `{m}` (ADR-146). Call it from \
                          `{m}`, make it public (`defn`/`def` rather than `defn-`/`def-`), \
@@ -326,7 +388,7 @@ fn enforce_private_refs(
                     "quote" if level == 0 => return Ok(()),
                     // `` `(quasiquote X) `` — X is one level deeper (more data).
                     "quasiquote" => {
-                        return enforce_private_refs(heap, cdr, cur_ns, pos, level + 1);
+                        return enforce_private_refs(heap, cdr, cur_ns, pos, level + 1, pass);
                     }
                     // `~X` / `~@X` — one level shallower; at level 1 this returns
                     // to the evaluated context, so X's refs ARE checked.
@@ -337,19 +399,34 @@ fn enforce_private_refs(
                             cur_ns,
                             pos,
                             level.saturating_sub(1),
+                            pass,
                         );
                     }
                     _ => {}
                 }
             }
             let here = heap.form_pos_only(form).or(pos);
-            enforce_private_refs(heap, car, cur_ns, here, level)?;
-            enforce_private_refs(heap, cdr, cur_ns, here, level)
+            enforce_private_refs(heap, car, cur_ns, here, level, pass)?;
+            enforce_private_refs(heap, cdr, cur_ns, here, level, pass)
         }
         ValueRef::Vector(id) => {
             let here = heap.form_pos_only(form).or(pos);
             for &item in heap.vector(id).to_vec().iter() {
-                enforce_private_refs(heap, item, cur_ns, here, level)?;
+                enforce_private_refs(heap, item, cur_ns, here, level, pass)?;
+            }
+            Ok(())
+        }
+        // A map or set literal's items are evaluated as a vector's are (KI-472).
+        ValueRef::Map(id) => {
+            for (key, value) in heap.map_entries(id) {
+                enforce_private_refs(heap, key, cur_ns, pos, level, pass)?;
+                enforce_private_refs(heap, value, cur_ns, pos, level, pass)?;
+            }
+            Ok(())
+        }
+        ValueRef::Set(id) => {
+            for item in heap.set_elems(id) {
+                enforce_private_refs(heap, item, cur_ns, pos, level, pass)?;
             }
             Ok(())
         }
@@ -718,7 +795,11 @@ pub fn resolve_bound_global(heap: &Heap, s: value::Symbol, root: EnvId) -> Optio
                 return None;
             }
             let ns_name = value::symbol_name_ref(ns);
-            enforce_private_refs(heap, Value::Sym(s), ns_name, None, 0).ok()?;
+            let mut pass = PrivacyPass::AsWritten(Vec::new());
+            enforce_private_refs(heap, Value::Sym(s), ns_name, None, 0, &mut pass).ok()?;
+            if !pass.into_names().is_empty() {
+                return None;
+            }
             resolve_sym(heap, s, ns_name, &[])
         }
         None => {

@@ -261,6 +261,8 @@ pub(super) struct Funcs {
     /// `brood_rt_set_has` — the membership probe behind [`PrimOp::SetHas`], `mget`'s shape:
     /// status 0 answers a bool, 1 (not a set) deopts to the VM's native and its error.
     pub shas: FuncRef,
+    /// `brood_rt_opaque_open` — [`PrimOp::OpaqueOpen`], `mget`'s shape.
+    pub oopen: FuncRef,
     /// `brood_rt_tail_native(heap, out, argc, ctx) -> status` — a tail call to a builtin,
     /// called in place so the arm returns its value (ADR-811, `call::emit_call`).
     pub tailnat: FuncRef,
@@ -722,6 +724,7 @@ pub(super) fn emit_int_arith(
         | PrimOp::TableGet
         | PrimOp::MapGet
         | PrimOp::SetHas
+        | PrimOp::OpaqueOpen
         | PrimOp::ContractAwait => return None,
     })
 }
@@ -742,6 +745,7 @@ pub(super) fn emit_arith(
         PrimOp::TableHas | PrimOp::TableGet => return super::bail("prim-table-op-not-int-arith"),
         PrimOp::MapGet => return super::bail("prim-map-get-not-int-arith"),
         PrimOp::SetHas => return super::bail("prim-set-has-not-int-arith"),
+        PrimOp::OpaqueOpen => return super::bail("prim-opaque-open-not-int-arith"),
         // A contract shim's mark — out of the subset (`chunk_in_jit_subset`), never here.
         PrimOp::ContractAwait => return super::bail("prim-contract-await-vm-only"),
         _ => {}
@@ -820,6 +824,7 @@ pub(super) fn emit_float_arith(
         | PrimOp::TableGet
         | PrimOp::MapGet
         | PrimOp::SetHas
+        | PrimOp::OpaqueOpen
         | PrimOp::ContractAwait => return super::bail("float-path-not-arithmetic"),
     })
 }

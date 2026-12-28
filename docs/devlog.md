@@ -5670,3 +5670,17 @@ in one step, its servers paused and their state changed. A warning, or a file sa
 what it says in `%LOCALAPPDATA%\<name>\output.log`, and waits are as fine as elsewhere (`timeBeginPeriod`). Pictures are drawn with Vulkan and shown through DXGI, and a
 window on the slower of two screens is told of its presents at that screen's own refresh (`screen_beat.rs`): Windows hands them over on the faster one's beat,
 65 a second at 60 Hz. UDP sockets may broadcast. `BROOD_GUI_STALL_MS` says which paints took long.
+**2026-12-28 — opaque records (ADR-1026).** `(defrecord account (id:int balance:int) :opaque)` makes a value only its module can build, read or
+change; the last open question of the November design review. It is a new value kind and the 26th tag, so whatever reads fields refuses it
+without being told. Reading one costs what reading a record does. Two old faults were found on the way: a guest node's message was not looked
+into past a record (KI-471), and the privacy check skipped map and set literals (KI-472). And `defrecord` declares the accessors' types for
+`field:type` fields as it did for `(field type)` ones.
+
+**2026-12-28 — what the review of it changed.** `account-with` checks every pair, not the first alone, and two pairs take 183 ns where they
+took 716. `sort-by` on opaque keys raises without a `Comparable`, as `sort` does. A method that waits, called by an operator on opaque values,
+parks. `(impl Seqable …)` for an opaque record is refused, since nothing would call it. And `nest check` names mistakes with any value that
+run without a word: a changed copy thrown away (`(do (assoc m :a 1) m)`), a `(record x)` clause for a record the value never is, a `match` over
+`(or a b)` missing one, a `record-id` compared with an id it cannot be, `sort` of records with no order. A missing case was never reported in a
+named project (KI-473).
+
+**2026-12-28 — `math/mod` takes any two numbers (ADR-1027).** `(math/mod 7.5 2)` is `1.5`; two integers are as they were.
