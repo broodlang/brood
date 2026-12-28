@@ -61,12 +61,17 @@
 
 (defn- ask (spec root checked)
   (node/start (str "deploy-" (rand/token 6)))
-  (let (peer (try (node/connect spec) (catch failure [:unreached (error-message failure)])))
-    (match peer
-      ([:unreached problem]
-        [:refused
-          (str "cannot reach " spec " (" problem "); is `nest run --name " spec "` running?")])
-      (_ (ask-peer peer root checked)))))
+  (try
+    (ask-peer (node/connect spec) root checked)
+    (catch failure
+      [:refused
+        (str "cannot reach "
+          spec
+          " ("
+          (error-message failure)
+          "); is `nest run --name "
+          spec
+          "` running?")])))
 
 (defn- ask-peer (peer root checked)
   (let (token (ref))
