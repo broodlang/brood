@@ -1063,7 +1063,7 @@ fn check_named_call(
         check_args_against_sig(heap, form, s, &sig, items, ctx, out);
     }
     match crate::types::check::annot::opaque_updated_by(name_of(s)) {
-        Some(id) if !ctx.is_local(s) || ctx.is_file_global(s) => {
+        Some(id) if !ctx.is_lexical_local(s) => {
             check_opaque_update(heap, form, s, &id, items, ctx, out)
         }
         _ => check_overload_call(heap, form, s, items, ctx, out),

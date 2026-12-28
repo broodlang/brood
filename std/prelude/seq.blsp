@@ -563,7 +563,7 @@ it, and use what the module offers:
     (defn open (id:int) (account id 0))
     (defn deposit (acc:account amount:int)
       (account-with acc :balance (+ (account-balance acc) amount)))
-    (bank/open 7)                   ;=> #bank/account<opaque>
+    (bank/open 7)          ; prints as #bank/account<opaque>
 
 Note the example defines the ability *with* a `:derive-record` recipe: no ability in the
 prelude declares one, so `:derives` always names an ability from your own code."

@@ -488,7 +488,7 @@ fn lint_discarded_result(
     else {
         return;
     };
-    if ctx.is_local(head) {
+    if ctx.is_lexical_local(head) {
         return;
     }
     let name = name_of(head);
