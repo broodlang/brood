@@ -46,7 +46,10 @@ pub fn drag_move(_id: u64) -> Result<(), String> {
 pub fn drag_resize(_id: u64, _dir: &str) -> Result<(), String> {
     Err(NOT_COMPILED.into())
 }
-pub fn fullscreen(_id: u64, _on: bool) -> Result<(), String> {
+pub fn fullscreen(_id: u64, _on: bool, _screen: Option<usize>) -> Result<(), String> {
+    Err(NOT_COMPILED.into())
+}
+pub fn screens(_id: u64) -> Result<Vec<super::Screen>, String> {
     Err(NOT_COMPILED.into())
 }
 pub fn size(_id: u64) -> Result<(u16, u16), String> {

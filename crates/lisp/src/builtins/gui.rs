@@ -95,10 +95,10 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         gui_busy);
     primitives.def(
         "%gui-fullscreen!",
-        Arity::exact(2),
-        Sig::new(vec![int, bool_ty], nil_ty),
-        &["id", "on"],
-        "Make window id borderless-fullscreen while `on` is truthy (covering the whole monitor it's on, NO title bar / decorations — distraction-free), or restore it to a normal window otherwise. For a big-but-normal window that keeps its title bar, use gui-maximize! instead. The fullscreen/restore triggers a resize, so the consumer gets the usual [:resize cols rows] message and re-renders at the new size. Errors only if id isn't a live window. Needs --features gui. Returns nil.",
+        Arity::range(2, 3),
+        Sig::new(vec![int, bool_ty, int.union(nil_ty)], nil_ty),
+        &["id", "on", "&optional", "screen"],
+        "Make window id borderless-fullscreen while `on` is truthy (covering the whole monitor it's on, NO title bar / decorations — distraction-free), or restore it to a normal window otherwise. `screen`, a screen's place in what gui-screens answers, has it on that one (a window too, where the system lets a program place its windows: not on Wayland); nil, or a place no screen has, leaves it where it is. For a big-but-normal window that keeps its title bar, use gui-maximize! instead. The fullscreen/restore triggers a resize, so the consumer gets the usual [:resize cols rows] message and re-renders at the new size. Errors only if id isn't a live window. Needs --features gui. Returns nil.",
         gui_fullscreen);
     primitives.def(
         "%gui-maximize!",
@@ -149,6 +149,13 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         &["id"],
         "The refresh rate of the monitor window id is on, in hertz (59.951, 144.0) as the platform reports it, or nil when it does not say and headless — what a game pacing itself by `[:presented t-ns]` snaps its frame times to.",
         gui_refresh_hz);
+    primitives.def(
+        "%gui-screens",
+        Arity::exact(1),
+        Sig::new(vec![int], vec_ty),
+        &["id"],
+        "The screens there are, from left to right (then from the top): a vector of maps with :name (what the system calls it, \"\" when it does not say), :size [w h] in physical pixels, :refresh-hz (or nil) and :here, whether window id is on it. A place in it is what gui-fullscreen! takes. Asks the GUI thread. Empty headless. ADR-1028.",
+        gui_screens);
     primitives.def(
         "%gui-kernel-refusal",
         Arity::exact(1),

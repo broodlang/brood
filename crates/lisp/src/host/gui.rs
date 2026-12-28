@@ -358,6 +358,19 @@ impl Default for WindowSpec {
     }
 }
 
+/// A screen there is, for `gui-screens` (ADR-1028).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// What the system calls it, empty when it does not say.
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// Its refresh in millihertz, when the system says.
+    pub refresh_millihertz: Option<u32>,
+    /// Whether the window that was asked about is on it.
+    pub here: bool,
+}
+
 /// One input-to-present measurement of a window (ADR-440, `gui-latency`): from the GUI
 /// thread receiving an input (a key press, a mouse button, a wheel step) to the paint
 /// of the first frame that ARRIVED after it returning from its present. Which frame
@@ -1651,9 +1664,9 @@ pub use disabled::{
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
     input_mode, inset, kernel, kernel_refusal, key_repeat, key_repeats, latency,
     latency_histograms, ligatures, line_height, lose_display, maximize, minimize, next_texture_id,
-    open, refresh_hz, register_family, register_installed_family, render_frame, settle, size,
-    size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free, title,
-    window_ids,
+    open, refresh_hz, register_family, register_installed_family, render_frame, screens, settle,
+    size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
+    title, window_ids,
 };
 
 #[cfg(feature = "gui")]
@@ -1662,7 +1675,7 @@ pub use backend::{
     focus, font, font_info, fullscreen, grab, headless, held_key, host_main_thread, icon,
     input_mode, inset, kernel, kernel_refusal, key_repeat, key_repeats, latency,
     latency_histograms, ligatures, line_height, lose_display, maximize, minimize, next_texture_id,
-    open, refresh_hz, register_family, register_installed_family, render_frame, settle, size,
-    size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free, title,
-    window_ids,
+    open, refresh_hz, register_family, register_installed_family, render_frame, screens, settle,
+    size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture, texture_free,
+    title, window_ids,
 };

@@ -296,14 +296,48 @@ impl ApplicationHandler<UserEvent> for GuiApp {
             }
             // Borderless-fullscreen (`Borderless(None)` = the current monitor) or
             // restore. Like Maximize the resize that follows re-renders the grid.
-            UserEvent::Fullscreen { id, on } => {
+            UserEvent::Fullscreen { id, on, screen } => {
                 if let Some(w) = self.ids.get(&id).and_then(|wid| self.wins.get(wid)) {
-                    w.window.set_fullscreen(if on {
-                        Some(Fullscreen::Borderless(None))
+                    let named =
+                        screen.and_then(|place| screens_of(&w.window).into_iter().nth(place));
+                    if on {
+                        w.window.set_fullscreen(Some(Fullscreen::Borderless(named)));
                     } else {
-                        None
-                    });
+                        w.window.set_fullscreen(None);
+                        // A window goes to the middle of the screen that is named, where the
+                        // system lets a program say where its windows are (Wayland does not).
+                        if let Some(screen) = named
+                            && w.window.current_monitor().as_ref() != Some(&screen)
+                        {
+                            let (at, room) = (screen.position(), screen.size());
+                            let own = w.window.outer_size();
+                            let aside = |room: u32, own: u32| (room.saturating_sub(own) / 2) as i32;
+                            w.window.set_outer_position(PhysicalPosition::new(
+                                at.x + aside(room.width, own.width),
+                                at.y + aside(room.height, own.height),
+                            ));
+                        }
+                    }
                 }
+            }
+            UserEvent::Screens { id, reply } => {
+                let answer = match self.ids.get(&id).and_then(|wid| self.wins.get(wid)) {
+                    Some(w) => {
+                        let own = w.window.current_monitor();
+                        Ok(screens_of(&w.window)
+                            .into_iter()
+                            .map(|screen| crate::host::gui::Screen {
+                                name: screen.name().unwrap_or_default(),
+                                width: screen.size().width,
+                                height: screen.size().height,
+                                refresh_millihertz: screen.refresh_rate_millihertz(),
+                                here: own.as_ref() == Some(&screen),
+                            })
+                            .collect())
+                    }
+                    None => Err("gui window not open".to_string()),
+                };
+                let _ = reply.send(answer);
             }
             // Cell font. `id: Some(w)` retunes just that window, leaving the
             // global default alone (so two windows can differ). `id: None` is

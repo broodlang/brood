@@ -584,8 +584,38 @@ pub(in crate::builtins) fn gui_busy(args: &[Value], _: EnvId, heap: &mut Heap) -
 pub(in crate::builtins) fn gui_fullscreen(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let id = gui_window_id(heap, "%gui-fullscreen!", arg(args, 0))?;
     let on = crate::eval::truthy(arg(args, 1));
-    crate::host::gui::fullscreen(id, on).map_err(LispError::runtime)?;
+    // (a place no screen has is no error: one that was unplugged is asked for by its old place)
+    let screen = match arg(args, 2).unpack() {
+        value::ValueRef::Int(place) => usize::try_from(place).ok(),
+        _ => None,
+    };
+    crate::host::gui::fullscreen(id, on, screen).map_err(LispError::runtime)?;
     Ok(Value::nil())
+}
+
+/// `(%gui-screens id)` — the screens there are, left to right, and which window `id` is on
+/// (ADR-1028).
+pub(in crate::builtins) fn gui_screens(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let id = gui_window_id(heap, "%gui-screens", arg(args, 0))?;
+    let screens = crate::host::gui::screens(id).map_err(LispError::runtime)?;
+    let mut maps = Vec::with_capacity(screens.len());
+    for screen in screens {
+        let name = heap.alloc_string_owned(screen.name);
+        let size = heap.alloc_vector2(
+            Value::int(i64::from(screen.width)),
+            Value::int(i64::from(screen.height)),
+        );
+        let refresh = screen
+            .refresh_millihertz
+            .map_or(Value::Nil, |rate| Value::float(f64::from(rate) / 1000.0));
+        maps.push(heap.map_from_pairs(vec![
+            (value::kw("name"), name),
+            (value::kw("size"), size),
+            (value::kw("refresh-hz"), refresh),
+            (value::kw("here"), Value::boolean(screen.here)),
+        ]));
+    }
+    Ok(heap.alloc_vector(maps))
 }
 
 /// `(gui-minimize! id)` — iconify window `id`. The counterpart of `gui-maximize!`

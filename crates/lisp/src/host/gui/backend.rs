@@ -78,8 +78,8 @@ pub use primitives::{
     fullscreen, grab, held_key, icon, input_mode, inset, kernel, kernel_refusal, key_repeat,
     key_repeats, latency, latency_histograms, ligatures, line_height, maximize, minimize,
     next_texture_id, open, refresh_hz, register_family, register_installed_family, render_frame,
-    settle, size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting, texture,
-    texture_free, title, window_ids,
+    screens, settle, size, size_px, sound, sound_free, text_aa, text_contrast, text_hinting,
+    texture, texture_free, title, window_ids,
 };
 
 use super::{
@@ -326,8 +326,18 @@ enum UserEvent {
     },
     /// Make window `id` borderless-fullscreen (`on`) or restore it — fills the
     /// whole monitor with no title bar / decorations (distraction-free). Behind
-    /// `gui-fullscreen!`; the title-keeping sibling is `Maximize`.
-    Fullscreen { id: u64, on: bool },
+    /// `gui-fullscreen!`; the title-keeping sibling is `Maximize`. On `screen` when one is
+    /// named (its place in what `Screens` answers) and there: `None` is where the window is.
+    Fullscreen {
+        id: u64,
+        on: bool,
+        screen: Option<usize>,
+    },
+    /// The screens there are, for `gui-screens` (ADR-1028).
+    Screens {
+        id: u64,
+        reply: Sender<Result<Vec<crate::host::gui::Screen>, String>>,
+    },
     /// Set a cell font — family and/or pixel size; `None` fields are left
     /// unchanged. `id: None` is the **global default**: applied to every open
     /// window and remembered for windows opened later. `id: Some(w)` targets
@@ -1011,6 +1021,14 @@ pub(super) fn refresh_millihertz(window: &Window) -> Option<u32> {
     window
         .current_monitor()
         .and_then(|monitor| monitor.refresh_rate_millihertz())
+}
+
+/// The screens there are as `window` sees them, from left to right and then from the top: an
+/// order that holds while nobody moves them, whichever the system names first.
+pub(super) fn screens_of(window: &Window) -> Vec<winit::monitor::MonitorHandle> {
+    let mut screens: Vec<_> = window.available_monitors().collect();
+    screens.sort_by_key(|screen| (screen.position().x, screen.position().y));
+    screens
 }
 
 /// `instant` on `os/now-ns`'s clock (nanoseconds since the Unix epoch), kept monotonic:
