@@ -735,6 +735,10 @@ pub struct RuntimeCode {
     /// confirm the multi-generation collector aged, even when a full free is timing-
     /// dependent.
     pub(super) aged_count: AtomicU64,
+    /// The current generation's size right after the last aging cycle migrated the live
+    /// globals into it ([`CodeSlabs::size_units`]): what was live then, and what the next
+    /// cycle's trigger is measured against. Zero until a first cycle.
+    pub(super) migrated_units: AtomicUsize,
     /// How many times a process copied its data out of a draining generation
     /// ([`Heap::rehome_drain_pins`], ADR-720); surfaced via [`Heap::runtime_rehomed_count`]
     /// so a test can tell a drain that completed because a pinning process copied out from
@@ -782,7 +786,10 @@ pub struct SourceLoc {
 #[must_use = "a globals snapshot must be handed to heap.restore_globals — dropping it \
               leaves the globals table mutated and RUNTIME compaction suppressed (KI-6)"]
 pub struct GlobalsSnapshot {
-    pub(super) saved: SymbolMap<Value>,
+    /// How many saved tables the snapshotting process held once this one was pushed
+    /// ([`HeapExtras::globals_snapshots`](super::HeapExtras)): the table itself stays in
+    /// the process, where the RUNTIME collector can see and re-home it.
+    pub(super) saved_depth: usize,
     /// The load journal's `next_seq` when this snapshot was taken: every journalled
     /// module-load write at or past it landed after the table was read, and is replayed
     /// over the restored table (KI-134).
@@ -968,6 +975,7 @@ impl Default for RuntimeCode {
             stale_gen: AtomicU64::new(0),
             aging: AtomicBool::new(false),
             aged_count: AtomicU64::new(0),
+            migrated_units: AtomicUsize::new(0),
             rehomed_count: AtomicU64::new(0),
             drain_forward: Mutex::new(None),
             promote_lock: RwLock::new(()),
@@ -1006,10 +1014,17 @@ impl RuntimeCode {
     // with that generation, so a read later resolves the right slab (2-generation
     // collector, ADR-091). Centralised so every RUNTIME mint is gen-tagged the same
     // way — the push slab and the handle's `code_gen` can never disagree.
+    //
+    // A string, a blob and a vector count their bytes toward the generation's size and arm
+    // the safepoint's probe, as a closure does (`rt_dirty`): data is reclaimed by the same
+    // collector, which has to be told the region grew (KI-474).
     #[inline]
     pub(super) fn push_str(&self, v: String) -> StrId {
         let g = self.cur_gen();
-        StrId::runtime_gen(self.gens[g].load().strings.push(LocalString::inline(v)), g)
+        let code = self.gens[g].load();
+        code.note_payload(v.len());
+        self.rt_dirty.store(true, Ordering::Relaxed);
+        StrId::runtime_gen(code.strings.push(LocalString::inline(v)), g)
     }
     #[inline]
     pub(super) fn push_bigint(&self, v: num_bigint::BigInt) -> BigIntId {
@@ -1029,7 +1044,10 @@ impl RuntimeCode {
     #[inline]
     pub(super) fn push_bytes(&self, v: Arc<SharedBlob>) -> BytesId {
         let g = self.cur_gen();
-        BytesId::runtime_gen(self.gens[g].load().bytes.push(v), g)
+        let code = self.gens[g].load();
+        code.note_payload(v.len());
+        self.rt_dirty.store(true, Ordering::Relaxed);
+        BytesId::runtime_gen(code.bytes.push(v), g)
     }
     #[inline]
     pub(super) fn push_rope(&self, v: ropey::Rope) -> RopeId {
@@ -1039,7 +1057,10 @@ impl RuntimeCode {
     #[inline]
     pub(super) fn push_vec(&self, v: VecStore) -> VecId {
         let g = self.cur_gen();
-        VecId::runtime_gen(self.gens[g].load().vectors.push(v), g)
+        let code = self.gens[g].load();
+        code.note_payload(v.len() * std::mem::size_of::<Value>());
+        self.rt_dirty.store(true, Ordering::Relaxed);
+        VecId::runtime_gen(code.vectors.push(v), g)
     }
     /// A fresh runtime whose global table is seeded with the prelude bindings
     /// (`symbol -> prelude value`). The code slabs start empty — user `def`s
@@ -1145,6 +1166,7 @@ impl RuntimeCode {
             stale_gen: AtomicU64::new(0),
             aging: AtomicBool::new(false),
             aged_count: AtomicU64::new(0),
+            migrated_units: AtomicUsize::new(0),
             rehomed_count: AtomicU64::new(0),
             drain_forward: Mutex::new(None),
             promote_lock: RwLock::new(()),

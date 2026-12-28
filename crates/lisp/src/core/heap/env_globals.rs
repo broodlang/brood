@@ -532,11 +532,26 @@ impl Heap {
 
     /// Every value an open load of this process holds unpublished — collector roots for
     /// exactly the window they are not on the shared graph.
+    ///
+    /// The staged WRITES count as well as the bindings: a registry write carries its path
+    /// and its value until the frame publishes. Left out, a process partway through a load
+    /// answered a drain as holding nothing, the generation was freed, and the publish
+    /// applied a registry write whose path named a freed string (KI-474).
     pub(crate) fn staged_values(&self) -> impl Iterator<Item = Value> + '_ {
         self.cold()
             .into_iter()
             .flat_map(|c| c.load_stages.iter())
-            .flat_map(|st| st.bindings.values().copied())
+            .flat_map(|stage| {
+                let written = stage.writes.iter().flat_map(|write| {
+                    let (path, value): (&[Value], Option<Value>) = match write {
+                        LoadWrite::Define { val, .. } => (&[], Some(*val)),
+                        LoadWrite::Registry { path, val, .. } => (path.as_slice(), Some(*val)),
+                        LoadWrite::Undefine { .. } => (&[], None),
+                    };
+                    path.iter().copied().chain(value)
+                });
+                stage.bindings.values().copied().chain(written)
+            })
     }
 
     /// Is `sym` one of the registries loads coordinate THROUGH, written live even while a
@@ -642,11 +657,6 @@ impl Heap {
                 .unwrap_or_else(|e| e.into_inner());
             j.outstanding > 0
         };
-        if pre {
-            for (_, _, w) in &pending {
-                self.journal_load_write(w.clone(), direct);
-            }
-        }
         let mut rebind = false;
         {
             let _promote_guard = self
@@ -654,6 +664,13 @@ impl Heap {
                 .promote_lock
                 .read()
                 .unwrap_or_else(|e| e.into_inner());
+            // Journalled under the promote guard, as current-generation handles
+            // (`write_in_current_gen`), and before the table takes the writes (KI-134).
+            if pre {
+                for (_, _, write) in &pending {
+                    self.journal_load_write(self.write_in_current_gen(write), direct);
+                }
+            }
             #[cfg(test)]
             super::table_swap_probe::begin(&self.runtime.version, &self.runtime.code_epoch);
             let mut table = self.runtime.globals_write();
@@ -709,8 +726,13 @@ impl Heap {
             // A snapshot may have begun between the check above and the insert; its clone
             // may predate these writes. A replayed define is idempotent, so the rare double
             // entry costs nothing.
-            for (_, _, w) in &pending {
-                if !self.journal_load_write(w.clone(), direct) {
+            let _promote_guard = self
+                .runtime
+                .promote_lock
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            for (_, _, write) in &pending {
+                if !self.journal_load_write(self.write_in_current_gen(write), direct) {
                     break;
                 }
             }
@@ -730,6 +752,43 @@ impl Heap {
             self.refresh_registry_views(sym);
         }
         self.end_rt_collect_block();
+    }
+
+    /// `write` with every value it carries in the CURRENT generation of the shared region,
+    /// which is what the load journal may hold. **The caller holds `promote_lock` (read)**
+    /// from here to the journal append, so no cycle starts between the two.
+    ///
+    /// A load stages its writes when its forms run and journals them when it publishes. A
+    /// cycle in between leaves a staged path or value in the generation being drained; the
+    /// cycle's own pass over the journal has already run, so an entry appended as staged
+    /// stayed there after the generation was freed, and the next restore to replay it
+    /// hashed a freed string (KI-474).
+    fn write_in_current_gen(&self, write: &LoadWrite) -> LoadWrite {
+        match write {
+            LoadWrite::Define { sym, val } => LoadWrite::Define {
+                sym: *sym,
+                val: self.rehome_to_current_locked(*val),
+            },
+            LoadWrite::Registry {
+                sym,
+                op,
+                path,
+                val,
+                writer,
+                guard,
+            } => LoadWrite::Registry {
+                sym: *sym,
+                op: *op,
+                path: path
+                    .iter()
+                    .map(|key| self.rehome_to_current_locked(*key))
+                    .collect(),
+                val: self.rehome_to_current_locked(*val),
+                writer: *writer,
+                guard: *guard,
+            },
+            LoadWrite::Undefine { sym } => LoadWrite::Undefine { sym: *sym },
+        }
     }
 
     /// Append `w` to the runtime's load journal — only while a snapshot is outstanding, i.e.
@@ -1905,7 +1964,7 @@ impl Heap {
     /// then be rolled back (this is what the `%isolate` primitive does for
     /// `:isolated` tests). Only meaningful when no other process is writing the
     /// table concurrently.
-    pub fn snapshot_globals(&self) -> GlobalsSnapshot {
+    pub fn snapshot_globals(&mut self) -> GlobalsSnapshot {
         // The snapshot holds raw RUNTIME handles off the graph; suppress RUNTIME compaction
         // until the paired `restore_globals` reinstalls (or discards) it, so a relocation
         // can't strand those handles (KI-6). Structural — every caller of the protocol is
@@ -1929,12 +1988,10 @@ impl Heap {
             j.outstanding += 1;
             j.next_seq
         };
-        // KI-259: aging refuses once a snapshot is registered, but one may already be past
-        // that check — flipping the generation and migrating the live globals. Reading the
-        // table now could take handles it has not yet migrated, which the drain would then
-        // free under the snapshot. Wait it out: the registration above is ordered after the
-        // cycle's check by the journal lock, so a cycle that missed it is visible here as
-        // `aging`, and one that starts later sees the count and declines.
+        // An aging cycle may run beside this (KI-259, KI-474): whatever the copy below
+        // takes of a generation the cycle vacates is this process's own data from the push
+        // on, so the drain that follows finds this process holding it and waits for the
+        // copy-out. Let a cycle in flight finish first all the same; it is one less copy.
         while self.runtime.aging.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
@@ -1952,8 +2009,12 @@ impl Heap {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let saved = self.runtime.globals_read().clone();
+        drop(_registry);
+        let snapshots = &mut self.extras_mut().globals_snapshots;
+        snapshots.push(saved);
         GlobalsSnapshot {
-            saved: self.runtime.globals_read().clone(),
+            saved_depth: snapshots.len(),
             block_depth: self.rt_collect_block.get(),
             journal_mark,
             writers,
@@ -2562,7 +2623,19 @@ impl Heap {
         // `*impls*` table its record is not in. Copied out under the journal lock, applied after it
         // (the apply allocates and takes `promote_lock`); still under `registry_lock`, so no
         // registry read-modify-write interleaves with the rebuild.
-        let mut table = snapshot.saved;
+        // The saved table leaves the process's own data here and is in this function's
+        // hands until the swap below: the process answers no drain meanwhile
+        // (`restoring_globals`), so no generation the table names can be freed under it.
+        let mut table = {
+            let extras = self.extras_mut();
+            debug_assert_eq!(
+                extras.globals_snapshots.len(),
+                snapshot.saved_depth,
+                "restore_globals out of order — globals snapshots must be restored LIFO"
+            );
+            extras.restoring_globals = true;
+            extras.globals_snapshots.pop().unwrap_or_default()
+        };
         // The writer journal rolls back with the table (ADR-582): a write the isolate made,
         // or a load it discards, credited or retired a writer the restore must take back too.
         let mut writers = snapshot.writers;
@@ -2661,6 +2734,23 @@ impl Heap {
         // serve `*features*` from its cache at the old version, still listing the module:
         // `require-one` short-circuits on it, the `:use` imports nothing, and every bare use
         // in that file dies `unbound symbol`. That is the `[refer] imported NOTHING` shape.
+        // An aging cycle may have run since the snapshot (KI-474), and the table may still
+        // name the generation it vacated. Install only current-generation handles: wait out
+        // a cycle in flight, then, with `promote_lock` held so none can start before the
+        // swap, copy what the table holds of the draining generation through the drain's
+        // map, the copies the migrated globals already hold.
+        let promote_guard = loop {
+            let guard = crate::core::sync::read(&rt.promote_lock);
+            if !rt.aging.load(Ordering::Acquire) {
+                break guard;
+            }
+            drop(guard);
+            std::thread::yield_now();
+        };
+        if self.drain_active() {
+            let (_, generation) = self.drain_identity();
+            self.copy_table_out_of_gen_locked(generation, &mut table);
+        }
         #[cfg(test)]
         super::table_swap_probe::begin(&self.runtime.version, &self.runtime.code_epoch);
         {
@@ -2681,6 +2771,8 @@ impl Heap {
         }
         #[cfg(test)]
         super::table_swap_probe::end(&self.runtime.version, &self.runtime.code_epoch);
+        drop(promote_guard);
+        self.extras_mut().restoring_globals = false;
         // Release the compaction suppression `snapshot_globals` took: the snapshot is no
         // longer outstanding, so a relocation can no longer strand it (KI-6).
         self.end_rt_collect_block();

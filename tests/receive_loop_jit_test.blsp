@@ -14,6 +14,17 @@
       (do (proc/sleep 10) (tier-of f argc (- tries 1)))
       state)))
 
+;; The tier of an arm that was made hot earlier in the test. A collection cycle of the shared
+;; region returns every native arm to bytecode (ADR-1028), and one can fall anywhere, a test
+;; running alone included: the garbage that brings it on is the whole run's. So an arm read as
+;; `:untried` is warmed once more before it is judged. What these tests guard still fails
+;; them: an arm latched off native code does not come back however hot it runs.
+(defn tier-rewarmed (f argc warm)
+  (let (state (tier-of f argc 500))
+    (if (= state :untried)
+      (do (warm) (tier-of f argc 500))
+      state)))
+
 ;; An accumulating server: adds what it is sent, reports on :get, stops on :stop.
 (defn acc-loop (total)
   (receive
@@ -127,8 +138,11 @@
     (after 0 (pick-a acc))))
 (defn pick-a (acc) (receive ([:a x] (pick-a (cons x acc))) (after 0 (reverse acc))))
 
+;; The tests that assert `:native` run `:isolated`: a RUNTIME collection cycle anywhere in the
+;; runtime moves the code epoch and resets every native arm, as a rebind does (KI-303), and
+;; since the collector counts data (ADR-1028) the suite's other tests bring cycles on.
 (describe "receive loops in native code"
-  (test "a hot receive loop goes native and stays native across parks"
+  :isolated (test "a hot receive loop goes native and stays native across parks"
     (let (pid (spawn (acc-loop 0)))
       (doseq (_k (range 3000))
         (send pid [:add 1]))
@@ -139,7 +153,7 @@
         (proc/sleep 1))
       (assert= 3100 (ask-total pid))
       (when (%native-tier?)
-        (assert= :native (tier-of acc-loop 1 500)))
+        (assert= :native (tier-rewarmed acc-loop 1 warm-acc-loop)))
       (send pid :stop)))
   ;; `:isolated`: every rebind elsewhere in the runtime resets a native arm (KI-303), and the
   ;; suite's other tests rebind constantly, so beside them this read `:untried`.
@@ -164,7 +178,7 @@
         (one-at-a-time))
       (is (>= (ask-total pid) 100))
       (send pid :stop)))
-  (test "a native loop killed while parked dies, and its monitor hears of it"
+  :isolated (test "a native loop killed while parked dies, and its monitor hears of it"
     (warm-acc-loop)
     (let (pid-ref (spawn-monitor (acc-loop 0))
           pid (first pid-ref))
@@ -175,7 +189,7 @@
       (assert= :killed (receive ([:down _ _ reason] reason) (after 20000 :timeout)))
       (assert= nil (proc/info pid))
       (when (%native-tier?)
-        (assert= :native (tier-of acc-loop 1 500)))))
+        (assert= :native (tier-rewarmed acc-loop 1 warm-acc-loop)))))
   (test "a native loop parked when its linked peer dies exits too"
     (warm-acc-loop)
     (let (me (self)
@@ -219,7 +233,7 @@
     (assert= (list 7) (map (list 0) (fn (start) (acc-loop start))))))
 
 (describe "receive loops in native code, entered other ways"
-  (test "a loop called non-tail from a process body parks and resumes correctly"
+  :isolated (test "a loop called non-tail from a process body parks and resumes correctly"
     ;; The body calls the loop NON-tail (its result is sent on), so the interpreter reaches it
     ;; through its direct call path, not the driver; the loop must still park while it waits.
     ;; Warm the loop elsewhere FIRST, so it is native when this body reaches it.
@@ -239,8 +253,8 @@
       ;; Entered natively here, the `receive` would have blocked this worker instead of
       ;; parking — and the suspend-host latch would then have taken the loop off native code.
       (when (%native-tier?)
-        (assert= :native (tier-of acc-loop 1 500)))))
-  (test "a hot non-tail call site into a parking loop resumes each session"
+        (assert= :native (tier-rewarmed acc-loop 1 warm-acc-loop)))))
+  :isolated (test "a hot non-tail call site into a parking loop resumes each session"
     (warm-acc-loop)
     (let (me (self)
           pid (spawn (send me [:sessions (sessions 40 0)])))
@@ -252,8 +266,8 @@
         (send pid :stop))
       (assert= 120 (receive ([:sessions t] t) (after 20000 :timeout)))
       (when (%native-tier?)
-        (assert= :native (tier-of acc-loop 1 500)))))
-  (test "a native caller lowered before it saw the loop links to it and still parks"
+        (assert= :native (tier-rewarmed acc-loop 1 warm-acc-loop)))))
+  :isolated (test "a native caller lowered before it saw the loop links to it and still parks"
     (warm-acc-loop)
     (let (me (self)
           ;; The 300 000 are there to be lowered; with no native tier they only take time,
@@ -266,8 +280,8 @@
         (send pid :stop))
       (assert= 30 (receive ([:late t] t) (after 20000 :timeout)))
       (when (%native-tier?)
-        (assert= :native (tier-of acc-loop 1 500)))))
-  (test "a loop called through apply waits for its messages"
+        (assert= :native (tier-rewarmed acc-loop 1 warm-acc-loop)))))
+  :isolated (test "a loop called through apply waits for its messages"
     (warm-acc-loop)
     (let (me (self)
           pid (spawn (send me [:via (via-param acc-loop)])))
@@ -277,8 +291,8 @@
       (send pid :stop)
       (assert= 4 (receive ([:via t] t) (after 20000 :timeout)))
       (when (%native-tier?)
-        (assert= :native (tier-of acc-loop 1 500)))))
-  (test "a loop run as a builtin's callback waits for its messages"
+        (assert= :native (tier-rewarmed acc-loop 1 warm-acc-loop)))))
+  :isolated (test "a loop run as a builtin's callback waits for its messages"
     ;; Under a builtin (`map`) a `receive` blocks rather than parks; the loop's native code
     ;; must not be entered there.
     ;; `acc-loop` itself is the callback, one session per element, each waiting for its
@@ -292,10 +306,10 @@
         (send pid :stop))
       (assert= (map (range 30) (fn (k) (+ k 9))) (receive ([:result r] r) (after 20000 :timeout)))
       (when (%native-tier?)
-        (assert= :native (tier-of acc-loop 1 500))))))
+        (assert= :native (tier-rewarmed acc-loop 1 warm-acc-loop))))))
 
 (describe "receive loops in native code, under a builtin"
-  (test "a native receive loop used as a fold step waits per element and stays native"
+  :isolated (test "a native receive loop used as a fold step waits per element and stays native"
     ;; `fold` calls its step through the higher-order fast frame, which must not enter a
     ;; receive loop's native code.
     (warm-fold-step)
@@ -310,7 +324,7 @@
       ;; must not run natively there, or the suspend-host latch takes it off native code for
       ;; every process.
       (when (%native-tier?)
-        (assert= :native (tier-of fold-step 2 500))))))
+        (assert= :native (tier-rewarmed fold-step 2 warm-fold-step))))))
 
 (describe "receive loops in native code, across processes"
   :isolated (test "many native loops, many messages, exact totals"

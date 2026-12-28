@@ -5,6 +5,35 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-474 — The shared region never frees large data; the suite reached its memory limit ✅ fixed 2026-12-28
+
+**Symptom.** `make test-both`, tree-walker half: three tests of `jit_deep_recursion_test.blsp` stopped with `E0043`, and passed on the
+retry. The suite peaks at 1.9 GB on `a681ec70e` and 2.0 to 2.1 GB with the tests added since, against the runner's 2 GiB soft limit
+(`TEST_DEFAULT_SOFT`), on a machine with many cores. What the run still holds after each file grows from 30 MB to about 750 MB.
+
+**Reproduction.** Each holds 930 MB after 2,000 rounds, idle or not, and `(dev/runtime-collect)` answers `:ran false`:
+
+    (def state (vec (map (range 20000) (fn (index) (* index 1.5)))))          ; a global, rebound each round
+    (let (state (vec …) me (self)) (spawn (send me (count state))) (receive …)) ; a large capture, each round
+
+A message of the same size leaves nothing. In the suite: `tcp_send_backpressure_test.blsp` keeps 96 MB a run (three 32 MiB payloads, each
+captured by a writer), `std_check_test.blsp` 50 to 90 MB, `audit_test.blsp` about 50 MB.
+
+**Cause.** Three parts, the first two measured and the third read from the code:
+
+1. The shared region's collector is run when its CLOSURE count passes a threshold (`rt_gc_due`), and the safepoint asks only after a closure
+   was added (`rt_dirty`). Data adds no closure, so the collector is never run for it.
+2. With the trigger counting data (a trial, kept out of the tree), a cycle starts and never ends: `aged 1, draining true` for the rest of
+   the run, in a driver loop and in a server that parks between requests. A process whose running code is in the old generation holds it
+   (the limit `runtime_drain_completes.rs` records), and a new cycle waits for the old one.
+3. Under `nest test` every file runs inside `%isolate`, and a generation does not age while a globals snapshot is out (KI-259): the suite's
+   run has `aged 0` at 17,000 closures. So the suite keeps everything whatever the trigger does.
+
+**Fixed** 2026-12-28 (ADR-1028). The three parts above were seven in the end: the trigger, running code's literals, a prompt copy-out, the
+asking process and a new child unreported, each process keeping every replaced generation alive, the trigger's back-off, and the globals
+snapshot with a root thread that never answered. The reproductions hold 67 to 80 MB. The suite's 2 GB peak turned out to be two heavy tests
+side by side, so the runner's limit stays at 4 GiB.
+
 ## KI-473 — No missing-case report for a `match` in a named project ✅ fixed 2026-12-28
 
 `(defn half (x:shape) (match x ((record circle) …)))`, `shape` sealed over `circle` and `square`, was reported by `nest check FILE` and

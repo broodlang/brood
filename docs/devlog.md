@@ -5677,3 +5677,6 @@ run without a word: a changed copy thrown away (`(do (assoc m :a 1) m)`), a `(re
 named project (KI-473).
 
 **2026-12-28 — `math/mod` takes any two numbers (ADR-1027).** `(math/mod 7.5 2)` is `1.5`; two integers are as they were.
+
+**2026-12-28 — The shared region frees large data (ADR-1028, KI-474).** A global rebound to a large value, or a large value a `spawn`
+captures, is reclaimed: 2,000 of either held 930 MB and hold 67 to 80 MB. The collector now runs during a test file too.

@@ -60,7 +60,7 @@ impl Heap {
         if self.rt_gc_threshold == usize::MAX {
             return;
         }
-        let count = self.runtime.cur_code().closures.count();
+        let count = self.runtime.cur_code().size_units();
         self.rt_gc_threshold = self.floor().max(count.saturating_mul(2));
     }
 
@@ -146,17 +146,11 @@ impl Heap {
     /// multi-process reclamation primitive. Freeing the *old* generation once no
     /// live process references it is stage 4 (cooperative liveness).
     pub fn age_runtime(&self) -> bool {
-        // Never while a globals snapshot is outstanding ANYWHERE in the runtime (KI-259).
-        // The snapshot holds the table's handles off the graph, so migration cannot rewrite
-        // them: its restore would put back handles into the generation this vacates, which
-        // the drain then treats as dead. `rt_collect_block` only stops the snapshotting
-        // process itself; aging is run by whichever process reaches a safepoint, so it must
-        // ask the runtime. Checked, and the journal lock released, before `promote_lock` is
-        // taken — a definer holds `promote_lock` while it journals. A snapshot that begins
-        // after this check waits for the aging cycle to finish (`snapshot_globals`).
-        if self.globals_snapshot_outstanding() {
-            return false;
-        }
+        // A globals snapshot (`%isolate`) does not hold this off. The table it saved is
+        // its process's own data (`HeapExtras::globals_snapshots`): that process answers
+        // the drain as holding it and copies it out like the rest of what it holds, the
+        // load journal's values move with the globals (`migrate_live_globals`), and the
+        // restore installs nothing of the vacated generation (`restore_globals`).
         // Exclude every in-flight `promote` for the flip: the write lock waits for all
         // promote read-guards to drain, so no promote's slot reservation and fill can
         // straddle the `current_gen` change (ADR-091 — else the fill hits the wrong
@@ -178,15 +172,10 @@ impl Heap {
         true
     }
 
-    /// Is any process in this runtime holding a globals snapshot (`%isolate`) right now?
-    /// The runtime-wide count `snapshot_globals`/`restore_globals` keep in the load journal.
-    pub(crate) fn globals_snapshot_outstanding(&self) -> bool {
-        self.runtime
-            .load_journal
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .outstanding
-            > 0
+    /// Is this process inside [`restore_globals`](Self::restore_globals), holding a saved
+    /// table the drain probe cannot see?
+    pub(crate) fn restoring_globals(&self) -> bool {
+        self.extras().is_some_and(|extras| extras.restoring_globals)
     }
 
     /// How many times this runtime has aged ([`age_runtime`](Self::age_runtime))
@@ -325,6 +314,20 @@ impl Heap {
         .unwrap_or(node)
     }
 
+    /// Rewrite every value of `table` that lives in RUNTIME generation `generation` to its
+    /// copy in the current one. The caller holds `promote_lock` (read).
+    pub(crate) fn copy_table_out_of_gen_locked(
+        &self,
+        generation: usize,
+        table: &mut SymbolMap<Value>,
+    ) {
+        self.copy_out_of_gen_locked(generation, |old, new, forward| {
+            for value in table.values_mut() {
+                *value = flush_rt_value(old, new, forward, *value);
+            }
+        });
+    }
+
     /// Run `copy` from RUNTIME generation `generation` into the current one, or `None`
     /// when `generation` IS the current one (nothing to move). The caller holds
     /// `promote_lock` (read), so the generations cannot flip under the copy or between
@@ -381,19 +384,18 @@ impl Heap {
     /// collection's, so nothing it holds is missed) and by the parked-process inspector over
     /// a parked heap. At most once a drain.
     ///
-    /// **Not while the process runs draining-generation code** ([`runs_draining_code`]).
-    /// Its live compiled arms embed handles too, and on a shared runtime an arm can be
-    /// shared with other processes, so they are not rewritten here (compaction rewrites
-    /// them only because it owns the whole runtime). Such a process is left as it was and
-    /// asked again at its next collection — the code it runs is current once those calls
-    /// return, as before.
+    /// **The compiled arms live on its stack move too**
+    /// ([`rewrite_live_arm_handles`](Self::rewrite_live_arm_handles)). A program's top-level
+    /// form, or any loop that never returns, stays on the stack for the whole run with its
+    /// literals in the generation it was compiled in; left alone, such a process answered
+    /// every drain as holding it and the first drain never ended (KI-474). Only a binding
+    /// an open module load has staged is waited out
+    /// ([`stages_draining_values`](Self::stages_draining_values)).
     ///
     /// Sound for the free: the copy holds only current-generation handles, nothing is
     /// freed here, and the drain still frees only once every live process has reported clean
     /// by the same probe as before — this only makes that report come true. Returns whether
     /// it copied.
-    ///
-    /// [`runs_draining_code`]: Self::runs_draining_code
     pub(crate) fn rehome_drain_pins(
         &mut self,
         extra_roots: &mut [Value],
@@ -410,7 +412,8 @@ impl Heap {
         let old = runtime.gens[generation].load();
         let new = runtime.gens[dest_gen].load();
         let copied = runtime.copy_through_drain_map(generation, dest_gen, |forward| {
-            self.rewrite_private_rt_handles(&old, &new, forward, extra_roots, extra_envs)
+            self.rewrite_private_rt_handles(&old, &new, forward, extra_roots, extra_envs);
+            self.rewrite_live_arm_handles(&old, &new, forward);
         });
         // Once a drain, copied or not: with no map for this drain (one armed without a
         // migration) there is nothing to copy through, and the throttled re-walk stands.
@@ -432,18 +435,30 @@ impl Heap {
     /// The open drain's `(epoch, generation)` when this process should copy its data out of
     /// it now: the probe last found it dirty in this drain (`p1_dirty_epoch` /
     /// `p2_dirty_epoch` at the drain's epoch — the ask, kept in fields the probe already
-    /// has), it has not re-homed for this drain yet, and no draining-generation code runs
-    /// here ([`runs_draining_code`](Self::runs_draining_code)). Two field reads and an
-    /// atomic load for a process that pins nothing.
+    /// has), it has not re-homed for this drain yet, no open module load of it stages a
+    /// binding of that generation, and it is not mid-restore of a globals snapshot. Two
+    /// field reads and an atomic load for a process that pins nothing.
     fn rehome_due(&self) -> Option<(u64, usize)> {
         if !self.drain_active() {
+            return None;
+        }
+        if self.restoring_globals() {
             return None;
         }
         let (epoch, generation) = self.drain_identity();
         let asked = self.p1_dirty_epoch.get() == epoch || self.p2_dirty_epoch.get() == epoch;
         let rehomed = self.extras().and_then(|extras| extras.rehomed_epoch) == Some(epoch);
-        let due = asked && !rehomed && !self.runs_draining_code(generation);
+        let due = asked && !rehomed && !self.stages_draining_values(generation);
         due.then_some((epoch, generation))
+    }
+
+    /// Make the next safepoint collect when this process should copy its data out of the
+    /// open drain ([`rehome_due`](Self::rehome_due)): the copy-out runs at the end of a
+    /// collection, and this is what brings one on.
+    pub(crate) fn collect_soon_for_rehome(&mut self) {
+        if self.gc_enabled() && self.rehome_due().is_some() {
+            self.nursery_budget_left = 0;
+        }
     }
 
     /// Rewrite every RUNTIME handle this process holds PRIVATELY through `forward`, copying
@@ -489,6 +504,11 @@ impl Heap {
             }
             for store in extras.memo_stores.iter_mut() {
                 store.entries = flush_rt_value(old, new, forward, store.entries);
+            }
+            for saved in extras.globals_snapshots.iter_mut() {
+                for value in saved.values_mut() {
+                    *value = flush_rt_value(old, new, forward, *value);
+                }
             }
         }
         // ...and the caller's extra live roots (the auto path's `expr`/`env`).
@@ -575,6 +595,34 @@ impl Heap {
                 }
             }
         }
+        // (c2) The load journal's values, replayed by the restore of every open
+        // `%isolate`: shared roots like the globals, moved in place under the journal's
+        // lock. A definer journals under `promote_lock`, which the flip excluded, so no
+        // entry naming the vacated generation can be appended after this.
+        {
+            let mut journal = self
+                .runtime
+                .load_journal
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (_, _, _, write) in journal.entries.iter_mut() {
+                match write {
+                    LoadWrite::Define { val, .. } => {
+                        *val = flush_rt_value(old_slab, dst_slab, &mut forward, *val);
+                    }
+                    LoadWrite::Registry { path, val, .. } => {
+                        for key in path.iter_mut() {
+                            *key = flush_rt_value(old_slab, dst_slab, &mut forward, *key);
+                        }
+                        *val = flush_rt_value(old_slab, dst_slab, &mut forward, *val);
+                    }
+                    LoadWrite::Undefine { .. } => {}
+                }
+            }
+        }
+        self.runtime
+            .carry_positions(&forward.pair_log, old_gen, dest_gen);
+
         // (d) Keep the map for the drain that follows: whatever still holds an `old_gen`
         // value copies it through THIS map, so it lands on the handle the globals now
         // hold (`=` on functions is handle identity). See `RuntimeCode::drain_forward`.
@@ -691,8 +739,7 @@ impl Heap {
         let ok = (owns_drain || !drain_armed)
             && old_gen != self.runtime.cur_gen()
             && !self.runtime.gens[old_gen].load().is_empty()
-            && self.runtime.gen_inflight[old_gen].load(Ordering::Acquire) == 0
-            && !self.globals_snapshot_outstanding();
+            && self.runtime.gen_inflight[old_gen].load(Ordering::Acquire) == 0;
         if !ok {
             self.end_aging();
             return false;
@@ -994,6 +1041,13 @@ impl Heap {
             work.extend(extras.caught.iter().map(|o| o.payload));
             // `defmemo` stores (ADR-670) may hold a shared handle, a registry's table say.
             work.extend(extras.memo_stores.iter().map(|store| store.entries));
+            // The tables its open `%isolate`s saved: a restore puts them back.
+            work.extend(
+                extras
+                    .globals_snapshots
+                    .iter()
+                    .flat_map(|saved| saved.values().copied()),
+            );
         }
         // --- Live VM arms mid-execution: RUNTIME literals baked into Const/MakeClosure
         // (the one holder off the GC root graph, mirroring compaction's step 3b). Read
@@ -1014,6 +1068,46 @@ impl Heap {
         self.walk_reaches_gen(generation, work, env_work, visited, visited_env)
     }
 
+    /// Rewrite the RUNTIME literals of every compiled arm live on this process's stack
+    /// through `forward`, each distinct arm once. An arm can be shared with other
+    /// processes, and they may read a literal while this stores it: each literal is one
+    /// atomic cell ([`ConstVal`](crate::eval::compile::ConstVal)) read at its point of
+    /// use, both the old handle and its copy stay valid until the drain frees, and a
+    /// process that read the old one holds it in a root its own report still finds.
+    fn rewrite_live_arm_handles(
+        &self,
+        old: &CodeSlabs,
+        new: &CodeSlabs,
+        forward: &mut RuntimeForward,
+    ) {
+        let mut seen_arms: FastSet<*const crate::eval::compile::CompiledArm> = FastSet::default();
+        for arm in self.live_vm_arms.iter() {
+            if !seen_arms.insert(Arc::as_ptr(arm.arc())) {
+                continue;
+            }
+            crate::eval::compile::rewrite_arm_handles(arm, &mut |value| {
+                flush_rt_value(old, new, forward, value)
+            });
+        }
+    }
+
+    /// Does an open module load of this process stage a binding that reaches the
+    /// draining generation? A staged binding is published when its load commits, so a
+    /// drain re-home waits the load out.
+    fn stages_draining_values(&self, generation: usize) -> bool {
+        let mut work: Vec<Value> = self.staged_values().collect();
+        if work.is_empty() {
+            return false;
+        }
+        self.walk_reaches_gen(
+            generation,
+            &mut work,
+            &mut Vec::new(),
+            &mut Visited::default(),
+            &mut FastSet::default(),
+        )
+    }
+
     /// Queue every RUNTIME literal the compiled arms live on this process's stack embed,
     /// each distinct arm once.
     fn push_live_arm_handles(&self, work: &mut Vec<Value>) {
@@ -1027,22 +1121,6 @@ impl Heap {
                 v
             });
         }
-    }
-
-    /// Is this process RUNNING draining-generation code — a compiled arm live on its
-    /// stack, or an open module load's staged binding, reaches the generation? What a
-    /// drain re-home ([`rehome_drain_pins`](Self::rehome_drain_pins)) waits out: those are
-    /// not this process's alone to rewrite, and they end when the calls return.
-    fn runs_draining_code(&self, generation: usize) -> bool {
-        let mut work: Vec<Value> = self.staged_values().collect();
-        self.push_live_arm_handles(&mut work);
-        self.walk_reaches_gen(
-            generation,
-            &mut work,
-            &mut Vec::new(),
-            &mut Visited::default(),
-            &mut FastSet::default(),
-        )
     }
 
     /// **Phase 2** of the RUNTIME-generation reachability probe — the LOCAL heap (both
@@ -1283,6 +1361,35 @@ impl Heap {
         self.runtime.drain_acked.load(Ordering::Relaxed)
     }
 
+    /// Acknowledge the open drain for a child this process is spawning, when this process
+    /// has itself reported clean for it. A clean process holds nothing of the draining
+    /// generation, and a child starts with only what its spawner gives it (its body, whose
+    /// code is shared and whose captured values are copied), so it starts clean. Without
+    /// this a process that spawns one short-lived child after another, and asks for the
+    /// free after each spawn, finds the newest child unreported every time (KI-474).
+    pub(crate) fn drain_ack_spawned(&self, child: &Heap, pid: u64) {
+        let rt = &self.runtime;
+        if !rt.drain_active.load(Ordering::Acquire) {
+            return;
+        }
+        let epoch = rt.drain_epoch.load(Ordering::Relaxed);
+        if self.acked_drain_epoch.get() != epoch {
+            return;
+        }
+        let mut acks = rt.drain_acks.write().unwrap_or_else(|e| e.into_inner());
+        // Under the table's lock, which `begin_gen_drain` clears it under: still this drain.
+        if !rt.drain_active.load(Ordering::Acquire)
+            || rt.drain_epoch.load(Ordering::Relaxed) != epoch
+        {
+            return;
+        }
+        if acks.insert(pid, epoch) != Some(epoch) {
+            rt.drain_acked.fetch_add(1, Ordering::Relaxed);
+        }
+        child.acked_drain_epoch.set(epoch);
+        child.acked_drain_pid.set(pid);
+    }
+
     /// Account a process exit against the O(1) drain-completion gate: if the exiting
     /// process had acked the current epoch, drop its ack so `drain_acked` keeps
     /// meaning "distinct *live* processes that reported clean". Without this the count
@@ -1382,6 +1489,11 @@ impl Heap {
         // was what dominated a fan-out drain (the multi-process spawn regression). Dropping
         // it leaves only the private probe below, which is O(this process's own state).
         if self.acked_drain_epoch.get() == epoch {
+            return;
+        }
+        // Mid-restore, a saved table is in the restore's hands and not where the probe
+        // looks: no answer until it is installed (`restore_globals`).
+        if self.restoring_globals() {
             return;
         }
         let generation = rt.drain_gen.load(Ordering::Relaxed);
@@ -1690,7 +1802,7 @@ impl Heap {
     pub fn rt_gc_due(&self) -> bool {
         self.gc_enabled
             && self.rt_collect_block.get() == 0
-            && self.runtime.cur_code().closures.count() >= self.rt_gc_threshold
+            && self.runtime.cur_code().size_units() >= self.rt_gc_threshold
     }
 
     /// Enter a window in which RUNTIME compaction is suppressed (see
@@ -1758,12 +1870,12 @@ impl Heap {
             // self-report still runs every frame (so acks stay current) and the free is
             // attempted at each doubling (no lost wakeup — completion never needs the
             // free, and a completable drain frees at the next doubling).
-            let count = self.runtime.cur_code().closures.count();
-            self.rt_gc_threshold = self.floor().max(count.saturating_mul(2));
+            self.rt_gc_threshold = self.shared_cycle_threshold();
             return;
         }
         match self.runtime_collect_with(extra_roots, extra_envs) {
-            Some((_before, after)) => {
+            Some(_closures) => {
+                let after = self.runtime.cur_code().size_units();
                 self.rt_gc_threshold = self.floor().max(after.saturating_mul(2));
             }
             None => {
@@ -1772,17 +1884,27 @@ impl Heap {
                 // migrate + drain + free the aged-out generation. This is the shared-
                 // runtime reclaimer (compaction handles the single-process case above).
                 self.advance_runtime_multigen();
-                let count = self.runtime.cur_code().closures.count();
-                self.rt_gc_threshold = if self.drain_active() {
-                    // A drain is in flight — re-enter at the next safepoint to free it
-                    // promptly once every live process has reported clean.
-                    count.max(self.floor())
-                } else {
-                    self.rt_gc_threshold
-                        .max(count.saturating_mul(2))
-                        .max(self.floor())
-                };
+                self.rt_gc_threshold = self.shared_cycle_threshold();
             }
+        }
+    }
+
+    /// When this process next enters the shared-runtime collector. The next cycle is due
+    /// once the current generation is twice what the last cycle found live
+    /// ([`RuntimeCode::migrated_units`]). While a cycle cannot start yet (a drain is open,
+    /// or the region is already past that size and aging was refused) the process comes
+    /// back after one more floor's worth of growth: often enough that a drain frees
+    /// soon after its last process reports, and never every safepoint. Doubling from the
+    /// region's size at each entry let the region double between attempts, with what it
+    /// held being mostly garbage.
+    fn shared_cycle_threshold(&self) -> usize {
+        let count = self.runtime.cur_code().size_units();
+        let live = self.runtime.migrated_units.load(Ordering::Relaxed);
+        let next_cycle = self.floor().max(live.saturating_mul(2));
+        if self.drain_active() || count >= next_cycle {
+            count.saturating_add(self.floor())
+        } else {
+            next_cycle
         }
     }
 
@@ -1825,6 +1947,9 @@ impl Heap {
         let old = self.runtime.cur_gen();
         if self.age_runtime() {
             self.migrate_live_globals(old);
+            self.runtime
+                .migrated_units
+                .store(self.runtime.cur_code().size_units(), Ordering::Relaxed);
             self.begin_gen_drain(old);
         }
         self.end_aging();
@@ -2124,6 +2249,7 @@ fn flush_rt_vector(
     // here also does) is safe. `src` and `flush_rt_value` share `old`'s
     // immutable borrow; `new` is append-only via interior mutability.
     let store = VecStore::from_flushed(n, |i| flush_rt_value(old, new, forward, src[i]));
+    new.note_payload(n * std::mem::size_of::<Value>());
     let new_idx = new.vectors.push(store);
     forward.vectors.insert(key, new_idx as u32);
     VecId::runtime_gen(new_idx, dest)
@@ -2134,12 +2260,20 @@ fn flush_rt_vector(
 /// record the forwarding. The kinds differ only in their slab field and handle type.
 macro_rules! flush_rt_leaf {
     ($name:ident, $field:ident, $id:ty, $what:literal) => {
+        flush_rt_leaf!($name, $field, $id, $what, |_leaf| 0);
+    };
+    // `$bytes` is what the leaf adds to the generation's `payload_bytes`.
+    ($name:ident, $field:ident, $id:ty, $what:literal, |$leaf:ident| $bytes:expr) => {
         fn $name(old: &CodeSlabs, new: &CodeSlabs, forward: &mut RuntimeForward, id: $id) -> $id {
             let (key, dest) = (id.index() as u32, forward.dest_gen);
             if let Some(&index) = forward.$field.get(&key) {
                 return <$id>::runtime_gen(index as usize, dest);
             }
             let leaf = old.$field.get(id.index()).expect($what).clone();
+            new.note_payload({
+                let $leaf = &leaf;
+                $bytes
+            });
             let new_index = new.$field.push(leaf);
             forward.$field.insert(key, new_index as u32);
             <$id>::runtime_gen(new_index, dest)
@@ -2147,11 +2281,14 @@ macro_rules! flush_rt_leaf {
     };
 }
 
-flush_rt_leaf!(flush_rt_string, strings, StrId, "rt string");
+flush_rt_leaf!(flush_rt_string, strings, StrId, "rt string", |text| text
+    .as_str()
+    .len());
 flush_rt_leaf!(flush_rt_bigint, bigints, BigIntId, "rt bigint");
 flush_rt_leaf!(flush_rt_decimal, decimals, DecimalId, "rt decimal");
 flush_rt_leaf!(flush_rt_ratio, ratios, RatioId, "rt ratio");
-flush_rt_leaf!(flush_rt_bytes, bytes, BytesId, "rt bytes");
+flush_rt_leaf!(flush_rt_bytes, bytes, BytesId, "rt bytes", |blob| blob
+    .len());
 flush_rt_leaf!(flush_rt_rope, ropes, RopeId, "rt rope");
 
 fn flush_rt_map(

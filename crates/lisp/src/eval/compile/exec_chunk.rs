@@ -2029,7 +2029,7 @@ fn loop_safepoint(heap: &mut Heap, capture: bool) -> Result<Option<ChunkExit>, L
 /// The once-per-quantum half of [`loop_safepoint`] (and of the driver's loop top): the checks
 /// too costly to make per iteration, none of which needs finer latency.
 #[inline(never)]
-pub(super) fn quantum_checks(heap: &Heap) -> Result<(), LispError> {
+pub(super) fn quantum_checks(heap: &mut Heap) -> Result<(), LispError> {
     crate::core::alloc::refresh_container_limits();
     match crate::core::alloc::soft_limit_state() {
         crate::core::alloc::SoftLimit::Clear => {}
@@ -2053,6 +2053,7 @@ pub(super) fn quantum_checks(heap: &Heap) -> Result<(), LispError> {
     if heap.drain_active() {
         crate::process::report_drain_liveness(heap);
     }
+    heap.release_replaced_gens();
     Ok(())
 }
 
