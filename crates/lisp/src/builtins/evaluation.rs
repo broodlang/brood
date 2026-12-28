@@ -281,7 +281,12 @@ fn is_definition(heap: &Heap, form: Value, root: EnvId) -> bool {
                 .peekable();
             inner.peek().is_some() && inner.all(|&item| is_definition(heap, item, root))
         }
-        name if name.starts_with("def") || matches!(name, "impl" | "type-alias" | "sig") => {
+        name if {
+            // `(gen/defserver cart …)` is the same form as the bare one (KI-470).
+            let last = name.rsplit('/').next().unwrap_or(name);
+            last.starts_with("def") || matches!(last, "impl" | "type-alias" | "sig")
+        } =>
+        {
             // Resolved through the current namespace and imports, so a definer macro used
             // bare from its module (`deflive` from `(:use web/live)`) is recognised.
             let resolved = crate::eval::macros::resolve_reference(heap, head);

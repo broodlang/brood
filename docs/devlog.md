@@ -5656,3 +5656,6 @@ alias of one name, a contract looked at the first level only. A misspelled type 
 **2026-12-28 — a reload changes the state of the servers it touches (ADR-1024).** `gen/upgrade` pauses them, publishes, and lets each
 go on in the new code, its state through the `code-change` clause if that is new. `nest run --watch` does it at every save.
 `reload/reload-file` answers the report where it answered the path. `proc/set-label!` and `proc/label` say what a process runs.
+
+**2026-12-28 — `nest run --watch src` reaches the program again in a named project (KI-470).** The save was loaded under the name
+without the package, and a definer written with its module (`gen/defserver`) was skipped. `reload/publish` is the one way in now.

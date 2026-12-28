@@ -74,49 +74,48 @@ trigger, docs/type-soundness-reload.md).")
 ;;     globals didn't change). Its errors are caught separately so a broken
 ;;     callback (e.g. a checker hiccup) can't take the watcher down either.
 ;; ── package-rooted reload (ADR-070) ──────────────────────────────────────────
-;; Re-loading a DEPENDENCY file must re-establish its package context, or its
-;; `(defmodule b)` would drop from the rooted `foo/b` to a bare `b` on every reload
-;; (the flat model had no such hazard; rooting introduces it). We bracket the context
-;; in Brood here — the same pattern the loader's `%require-force-package` uses — so the
-;; Rust reload primitive stays package-agnostic. A root-project / std / loose file has
-;; no registered key and reloads exactly as before.
-(defn- reload-package-key (path)
-  ;; The rooted key (`"foo/b"`) whose file is `path`, or nil — reverse of
-  ;; `*module-files*` (a root registry the package manager fills).
-  (fold *module-files*
-    nil
-    (fn (found pair) (if found found (if (= (second pair) path) (first pair) nil)))))
+;; A module of a named project, or of a dependency, is loaded under its package: `(defmodule b)`
+;; is `foo/b`. The context belongs to a process, and the one that reloads (a watcher, the server
+;; `nest deploy` talks to) may have started before `project/setup` set it, so it is set here for
+;; the load, as the loader's `%require-force-package` does. A std or loose file has no package.
+(defn- package-of (files)
+  ;; The package (`"foo"`) one of `files` is registered under, or nil. The registry holds
+  ;; absolute paths; `--watch src` hands over relative ones (KI-470).
+  (let (wanted (into #{} (map files path/absolute))
+        entry (seq/find (seq *module-files*) (fn (pair) (contains? wanted (second pair)))))
+    (when entry (first (string/split (first entry) "/")))))
 
-(defn- reload-in-package-context (path thunk)
-  ;; Run `thunk` under `path`'s package context if it is a dep module, restoring the
-  ;; enclosing context on both the normal and error paths; else run it as-is.
-  (let (key (reload-package-key path))
-    (if (nil? key)
+(defn- in-package-of (files thunk)
+  (let (package (package-of files))
+    (if (nil? package)
       (thunk)
-      (let (prefix (symbol (first (string/split key "/")))
-            modules (get *package-modules-of* (->string prefix))
-            prev (%set-package-context prefix modules)
-            restore (fn () (%set-package-context (first prev) (second prev))))
-        (try
-          (let (result (thunk)) (restore) result)
-          (catch e (restore) (throw e)))))))
+      (let (before (%set-package-context (symbol package) (get *package-modules-of* package)))
+        (try (thunk) (finally (%set-package-context (first before) (second before))))))))
 
-(defn reload-file (path)
-  "Re-evaluate the top-level definitions of `path` now (`system/reload-defs`) under its package
-context, and bump the code generation. The running servers the file defines are paused for it
-and go on in the new code (`gen/upgrade`, whose report this answers). Raises when the file does
-not load — a caller that keeps running (a watcher) catches and reports it.
+(defn publish (files load)
+  "Call `load`, which loads the changed `files` again, under their package's context, and bump the
+code generation. The running servers the files define are paused for it and go on in the new code
+(`gen/upgrade`, whose report this answers). When `load` raises, so does this, and they go on as
+they were.
 
-    (reload/reload-file \"src/greeter.blsp\")   ;~> {:failed [] :late [] :upgraded []}"
-  (let (file (path/absolute path))
+    (reload/publish [\"src/greeter.blsp\"] (fn () (system/reload-defs \"src/greeter.blsp\")))
+                                             ;~> {:failed [] :late [] :upgraded []}"
+  (let (wanted (into #{} (map files path/absolute)))
     (gen/upgrade (fn (name)
                    (let (site (reflect/source-location name))
-                     (and site (= file (path/absolute (first site))))))
+                     (and site (contains? wanted (path/absolute (first site))))))
       (fn ()
-        (reload-in-package-context path (fn () (system/reload-defs path)))
+        (in-package-of files load)
         ;; Bumped before a server goes on and before any on-reload hook runs, so whoever
         ;; reads `*code-version*` then sees the new value.
         (def *code-version* (+ 1 *code-version*))))))
+
+(defn reload-file (path)
+  "Re-evaluate the top-level definitions of `path` now (`system/reload-defs`), as `publish` does.
+Raises when the file does not load — a caller that keeps running (a watcher) catches and reports it.
+
+    (reload/reload-file \"src/greeter.blsp\")   ;~> {:failed [] :late [] :upgraded []}"
+  (publish [path] (fn () (system/reload-defs path))))
 
 (defn- print-upgrade (report)
   ;; what the person at the terminal should know about the servers a save touched
@@ -196,7 +195,7 @@ not load — a caller that keeps running (a watcher) catches and reports it.
         (io/puts "[reload] +" p)
         (try
           (do
-            (reload-in-package-context p (fn () (reflect/load p)))
+            (in-package-of [p] (fn () (reflect/load p)))
             (when on-reload
               (try
                 (on-reload p)

@@ -5,6 +5,27 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-470 — A watched save loaded a named project's file under the wrong name ✅ fixed 2026-12-28
+
+Three faults on one path, each hidden by the one before it.
+
+1. The watcher finds a file's package by looking its path up in `*module-files*`, which holds absolute paths. `--watch src` hands
+   over `src/counter.blsp`, so the lookup missed and the file was loaded as `counter`, not `app/counter`. Before ADR-1018 that
+   printed "[reload]" and changed nothing. After it, the names the file "no longer defined" were removed, and the program died of an
+   unbound symbol.
+2. `system/reload-defs` ran a form when its head is spelled `def…`. `gen/defserver`, `memo/defmemo` and an application's own
+   `theme/defchrome` are not, so they were skipped without a word, and a paused server was reported as upgraded.
+3. `project/reload-changed` loaded under the package context of the calling process. One spawned before `project/setup` has none,
+   and a module added since `setup` was in no package's list.
+
+**Why it survived.** The reload tests call `reload-file` with an absolute path, in projects without a name, and use the bare
+`defserver`. `nest run --watch` in a scaffolded project was tested by nothing.
+
+**Fix.** `reload/publish` looks the absolute path up and sets the package for the load, and `nest deploy` goes through it. The last
+segment of a head decides whether it is a definer; it still has to name a macro. `reload-changed` lists new modules first.
+
+**Guard.** `crates/nest/tests/deploy.rs`: both tests run a real program in a named project.
+
 ## KI-469 — An alias's own name was looked for in every module ✅ fixed 2026-12-28
 
 A declaration's type names are tied to its module when it is registered, and a name not declared yet is

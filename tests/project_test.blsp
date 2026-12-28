@@ -1489,7 +1489,17 @@
       (let (added (path/join root "src/later.blsp"))
         (file/spit added "(defmodule later \"f\")\n(defn later-answer () 7)\n")
         (assert= (project/reload-changed root) [added])
-        (assert= (later/later-answer) 7)))))
+        (assert= (later/later-answer) 7))))
+  :isolated (test "…and is a module of a named project, as the ones it started with are"
+    (let (root (pt-fixture))
+      (file/spit (path/join root "project.blsp")
+        "(project :name \"namedapp\" :version \"0.1.0\")\n")
+      (project/setup root)
+      (project/load-sources root)
+      (file/spit (path/join root "src/later.blsp")
+        "(defmodule later \"f\")\n(defn later-answer () 7)\n")
+      (project/reload-changed root)
+      (assert= (bound? 'namedapp/later/later-answer) true))))
 
 ;; ---- an unknown manifest key: warned, with a "did you mean" (ADR-760) ----------
 (describe "project: an unknown manifest key"

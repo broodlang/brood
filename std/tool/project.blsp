@@ -1016,12 +1016,14 @@ reads every source as never loaded and reloads the whole project the first time 
     (project/note-image-current [])   ;=> nil"
   (doseq (path paths) (note-loaded path)))
 
-(defn- changed-sources (root)
+(defn changed-sources (root)
   "The project source files under `root` whose mtime has moved since this image loaded
 them — and every source file it has never loaded at all.
 
 Never-loaded counts as changed on purpose: a file added since boot is exactly the kind of
-thing a long-lived image is most likely to be wrong about."
+thing a long-lived image is most likely to be wrong about.
+
+    (project/changed-sources \"/nonexistent\")   ;=> []"
   (into []
     (seq/filter (source-files root)
       (fn (f) (not (= (get project/*loaded-mtimes* f) (or (file/mtime f) 0)))))))
@@ -1047,8 +1049,17 @@ machine: a root holding no project sources has nothing to reload.
   ;; in load order (`reflect/source-load-order`): a changed macro is defined again before
   ;; the changed file that expands it is, so one reload is enough
   (let (changed (reflect/source-load-order (changed-sources root)))
-    (when (not (empty? changed)) (reload-together changed))
+    (when (not (empty? changed))
+      (root-new-modules root changed)
+      (reload-together changed))
     changed))
+
+;; A file added since `setup` is a module no package lists yet, and would load as `later` and not
+;; `app/later`. The scan reads every source, so it is made only when there is such a file.
+(defn- root-new-modules (root files)
+  (let (known (into #{} (map (seq *module-files*) second)))
+    (when (and project/*name* (any? files (fn (file) (not (contains? known (path/absolute file))))))
+      (project-root-project-rooting root))))
 
 ;; Load `files` again as one load: published when the last is done, dropped if one throws. The
 ;; frame does not hold the recorded source positions, so they are put back by hand.

@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-470 | **In a named project, a save under `nest run --watch src` did not reach the program, and since ADR-1018 took its names away.** A definer written with its module, `(gen/defserver …)`, was skipped by every watched save, which said "reloaded" | ✅ **fixed** 2026-12-28: found by trying `nest deploy` (ADR-1025) by hand |
 | KI-469 | **A `type-alias` that names itself, or a type declared after it, checked nothing at run time when another module had a type of that name** (or called the name unknown) | ✅ **fixed** 2026-12-28: found by the tests of ADR-1023 |
 | KI-468 | **`(dissoc failure :key)` answered the failure instead of raising**, as `assoc`, `keys` and `merge` do | ✅ **fixed** 2026-12-27: found by the same fuzzer as KI-467 |
 | KI-467 | **The checker gave some expressions a type their value is not in**: `(drop #{} 0)` was a list, `(get m :k default)` and `(nth xs 0 default)` were nil when the default had no known type, `(count (if t {:a 1} (list 1 2)))` was 1, `(last …)` of a list or a map left the map's entries out, `(string/split "" "")` was never empty. And the REPL showed no type, or `never`, for an expression with a `match` in it | ✅ **fixed** 2026-12-27: found by `scripts/fuzz/generators/expression_types.blsp`, which holds the type of a random expression against its value |
