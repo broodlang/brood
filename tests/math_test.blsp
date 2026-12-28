@@ -294,6 +294,23 @@
     (is (int? (bit/shift-left 1 200)))
     (is (number? (bit/shift-left 1 200)))
     (assert= (type-of (bit/shift-left 1 200)) :int))
+  (test "mod takes any two numbers"
+    (assert= 1.5 (math/mod 7.5 2))
+    (assert= 0.5 (math/mod -1.5 2.0))
+    (assert= 0.5 (math/mod -1.5 -2.0))
+    (assert= 1.0 (math/mod 7 2.0))
+    (assert= 1.5M (math/mod 5.5M 2M))
+    (assert= 1/2 (math/mod 7/2 1))
+    (assert= 1/2 (math/mod -7/2 -1))
+    ;; the true remainder, where `a - b * floor(a / b)` answers 0.0
+    (assert= 1.0 (math/mod 1e300 7.0))
+    (is (math/nan? (math/mod nan 2)))
+    (is (math/nan? (math/mod 2 nan)))
+    (assert-error (math/mod 7.5 0))
+    (assert-error (math/mod 7.5 0.0))
+    (check-allow :type-mismatch (assert-error (math/mod "7" 2)))
+    ;; two integers answer an integer still
+    (is (int? (math/mod 7 2))))
   (test "quot / rem / mod on bignums"
     (assert= (math/quot (bit/shift-left 1 200) (bit/shift-left 1 100)) (bit/shift-left 1 100))
     (assert= (math/rem (bit/shift-left 1 200) (bit/shift-left 1 100)) 0)

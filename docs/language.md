@@ -3414,8 +3414,8 @@ In the `math` module: `math/mod`  `math/rem`  `math/quot`  `math/floor`  `math/m
   again when it fits.
 - `math/rem` is the truncated remainder (sign of the dividend); `math/quot` is truncated
   integer division; `mod` is the euclidean remainder (always non-negative, in
-  `[0, |b|)` — so `(math/mod 7 -3)` is `1`, not the floored `-2`). All three take integers;
-  `(math/wrap value span)` brings any number into `[0, span)`: an angle, a place on a lap.
+  `[0, |b|)` — so `(math/mod 7 -3)` is `1`, not the floored `-2`). `rem` and `quot` take integers, `mod` any
+  number: `(math/mod 7.5 2)` is `1.5`. `(math/wrap value span)` is `mod` for a span above 0, and brings any number into `[0, span)`: an angle, a place on a lap.
   Exact for exact numbers; with a float, the true remainder however far away `value` is
   (`-0.0` answers `0.0`), and NaN for a NaN or infinite value. Against an infinite span a
   value at or above 0 is itself and a negative one answers the limit, `inf` — the one answer

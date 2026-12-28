@@ -1264,7 +1264,7 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
 - **arithmetic** (bare, core): variadic `+ - * /`; comparison variadic chains
   `< > <= >= =`; `inc` `dec`. Everything else numeric is in **`math`**: `math/min`
   `math/max`, integer division `math/quot` (truncating) / `math/rem` (truncated
-  remainder) / `math/mod` (Euclidean), `math/floor`. Bare `min`/`max`/`mod` are unbound.
+  remainder) / `math/mod` (Euclidean, of any two numbers: `(math/mod 7.5 2)` is `1.5`), `math/floor`. Bare `min`/`max`/`mod` are unbound.
   Integers never overflow — `(* 9223372036854775807 2)` promotes to a bignum.
   **`/` is exact** (ADR-196): `(/ 1 2)` → `1/2` (a **ratio**, not a float),
   `(/ 6 3)` → `2` (divides evenly → int). `1/2` is a literal; ratios do the full

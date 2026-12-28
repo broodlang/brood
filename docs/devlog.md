@@ -5675,3 +5675,5 @@ parks. `(impl Seqable …)` for an opaque record is refused, since nothing would
 run without a word: a changed copy thrown away (`(do (assoc m :a 1) m)`), a `(record x)` clause for a record the value never is, a `match` over
 `(or a b)` missing one, a `record-id` compared with an id it cannot be, `sort` of records with no order. A missing case was never reported in a
 named project (KI-473).
+
+**2026-12-28 — `math/mod` takes any two numbers (ADR-1027).** `(math/mod 7.5 2)` is `1.5`; two integers are as they were.
