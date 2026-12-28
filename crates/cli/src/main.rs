@@ -262,6 +262,8 @@ fn run_bundle(args: Vec<String>) {
     brood::builtins::restore_terminal_on_exit();
     if let Err(e) = result {
         report_error(&e);
+        #[cfg(windows)]
+        packed_output::said(e.message());
         brood::cli_support::exit(1);
     }
 }
@@ -502,6 +504,39 @@ mod packed_output {
     const STANDARD_OUTPUT: u32 = -11i32 as u32;
     const STANDARD_ERROR: u32 = -12i32 as u32;
 
+    /// Where the output is kept, once it is: nobody listens, so a failure is said in a box.
+    static KEPT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+    const MESSAGE_ERROR: u32 = 0x10;
+    const MESSAGE_FOREGROUND: u32 = 0x1_0000;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
+    }
+
+    /// Says in a box why the program ends, when nobody reads its output: one that was
+    /// double-clicked vanished without a word. Until it is closed the program waits.
+    pub fn said(why: &str) {
+        let Some(file) = KEPT.get() else {
+            return;
+        };
+        let name = file.parent().and_then(|folder| folder.file_name());
+        let name = name.map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+        let text = wide(&format!("{why}\n\nWhat it wrote is in {}", file.display()));
+        let title = wide(&name);
+        // SAFETY: both strings end in a zero and live until the box is closed; no owner is allowed.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MESSAGE_ERROR | MESSAGE_FOREGROUND,
+            );
+        }
+    }
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetStdHandle(which: u32) -> *mut c_void;
@@ -533,6 +568,7 @@ mod packed_output {
             // SAFETY: called first thing in `main`, before any other thread is started.
             unsafe { std::env::set_var("BROOD_GUI_STALL_MS", "100") };
         }
+        let _ = KEPT.set(file.clone());
         for which in [STANDARD_OUTPUT, STANDARD_ERROR] {
             // Appended to, so that the two do not write over each other.
             let opened = std::fs::OpenOptions::new()

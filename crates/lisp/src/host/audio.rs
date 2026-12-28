@@ -174,6 +174,9 @@ mod backend {
         /// Nothing to play: the thread is started, and the device opened, ahead of the
         /// first sound (`warm`).
         Warm,
+        /// The device is gone, or is not the computer's own any more (headphones plugged in):
+        /// the one that is now is opened in its place.
+        Lost,
     }
 
     /// A sound played once, straight from its shared samples (no copy per play), each
@@ -283,6 +286,38 @@ mod backend {
             }
         }
     }
+
+    impl LoopSource {
+        /// The same track for another device, from where this one began, faded in again.
+        fn again(&self) -> LoopSource {
+            LoopSource {
+                samples: self.samples.clone(),
+                position: 0,
+                channels: self.channels,
+                rate: self.rate,
+                gain: 0.0,
+                step: self.step,
+                control: self.control.clone(),
+            }
+        }
+
+        fn stopped(&self) -> bool {
+            self.control.stopped.load(Ordering::Relaxed)
+        }
+    }
+
+    /// Whether after `error` the device plays nothing more: it was unplugged, or the computer's
+    /// own is another now, which a stream does not follow. A late buffer is not that.
+    fn is_the_end(error: &rodio::cpal::Error) -> bool {
+        use rodio::cpal::ErrorKind;
+        matches!(
+            error.kind(),
+            ErrorKind::StreamInvalidated | ErrorKind::DeviceNotAvailable
+        )
+    }
+
+    /// How long until a computer that had a device and has none is asked for one again.
+    const RETRY: Duration = Duration::from_secs(2);
 
     /// A sound played round and round, its gain ramped towards the control's target a
     /// sample at a time. It ends once stopped and faded to silence.
@@ -410,8 +445,19 @@ mod backend {
     /// The default output device, opened with a `BUFFER_MS` buffer — or, should the
     /// device refuse that, however rodio opens it by default (its own buffer, another
     /// configuration, another device).
-    fn open_sink() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
+    /// `lost` is told when it is gone.
+    fn open_sink(lost: &Sender<Cmd>) -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
         use rodio::cpal::traits::{DeviceTrait, HostTrait};
+        let watch = || {
+            let lost = lost.clone();
+            move |error: rodio::cpal::Error| {
+                if is_the_end(&error) {
+                    let _ = lost.send(Cmd::Lost);
+                } else {
+                    eprintln!("audio stream error: {error}");
+                }
+            }
+        };
         let low_latency = rodio::cpal::default_host()
             .default_output_device()
             .and_then(|device| {
@@ -420,12 +466,15 @@ mod backend {
                 DeviceSinkBuilder::from_device(device)
                     .ok()?
                     .with_buffer_size(rodio::cpal::BufferSize::Fixed(frames))
+                    .with_error_callback(watch())
                     .open_stream()
                     .ok()
             });
         match low_latency {
             Some(sink) => Ok(sink),
-            None => DeviceSinkBuilder::open_default_sink(),
+            None => DeviceSinkBuilder::from_default_device()?
+                .with_error_callback(watch())
+                .open_sink_or_fallback(),
         }
     }
 
@@ -443,16 +492,47 @@ mod backend {
             return Some(sender);
         }
         let (tx, rx) = mpsc::channel::<Cmd>();
+        let lost = tx.clone();
         let started = std::thread::Builder::new()
             .name("brood-audio".into())
             .spawn(move || {
                 // Own the device for the thread's life (the sink must stay alive).
-                let stream = match open_sink() {
-                    Ok(s) => s,
-                    Err(_) => return,
+                let Ok(first) = open_sink(&lost) else {
+                    return;
                 };
-                let mixer = stream.mixer();
-                while let Ok(cmd) = rx.recv() {
+                let mut stream = Some(first);
+                // The tracks that go round, to go on with on another device.
+                let mut loops: Vec<LoopSource> = Vec::new();
+                loop {
+                    let cmd = if stream.is_some() {
+                        rx.recv().ok()
+                    } else {
+                        match rx.recv_timeout(RETRY) {
+                            Ok(cmd) => Some(cmd),
+                            Err(mpsc::RecvTimeoutError::Timeout) => Some(Cmd::Lost),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                        }
+                    };
+                    let Some(cmd) = cmd else { return };
+                    if let Cmd::Loop(source) = &cmd {
+                        loops.retain(|track| !track.stopped());
+                        loops.push(source.again());
+                    }
+                    if matches!(cmd, Cmd::Lost) {
+                        // The old one is closed first: a device may be one program's alone.
+                        drop(stream.take());
+                        stream = open_sink(&lost).ok();
+                        loops.retain(|track| !track.stopped());
+                        if let Some(stream) = &stream {
+                            for track in &loops {
+                                stream.mixer().add(track.again());
+                            }
+                        }
+                        continue;
+                    }
+                    let Some(mixer) = stream.as_ref().map(|stream| stream.mixer()) else {
+                        continue;
+                    };
                     // `add` mixes concurrently, so overlapping sounds stack.
                     match cmd {
                         Cmd::Beep { freq, ms, vol } => {
@@ -463,7 +543,7 @@ mod backend {
                         }
                         Cmd::Play(source) => mixer.add(source),
                         Cmd::Loop(source) => mixer.add(source),
-                        Cmd::Warm => {}
+                        Cmd::Warm | Cmd::Lost => {}
                     }
                 }
             });
@@ -518,6 +598,28 @@ mod backend {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn a_track_goes_on_with_another_device_until_it_is_stopped() {
+            let sound = super::super::SoundData::from_pcm16(48_000, 1, &[0, 64, 0, 64]);
+            let (control, source) = super::looping(&sound, 0.5);
+            let track = source.expect("a source");
+            let mut again = track.again();
+            assert!(!track.stopped());
+            assert_eq!(again.next().map(|sample| sample > 0.0), Some(true));
+            control.stop();
+            assert!(track.stopped() && again.stopped());
+        }
+
+        #[test]
+        fn a_device_that_is_gone_is_the_end_and_a_late_buffer_is_not() {
+            use rodio::cpal::{Error, ErrorKind};
+            assert!(super::is_the_end(&Error::new(ErrorKind::StreamInvalidated)));
+            assert!(super::is_the_end(&Error::new(
+                ErrorKind::DeviceNotAvailable
+            )));
+            assert!(!super::is_the_end(&Error::new(ErrorKind::Xrun)));
+        }
+
         use super::*;
 
         fn constant(rate: u32, channels: u16, len: usize) -> super::super::SoundData {

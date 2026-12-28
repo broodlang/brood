@@ -254,9 +254,27 @@ pub fn drag_resize(id: u64, dir: &str) -> Result<(), String> {
 }
 
 /// `(gui-fullscreen! id on)` — make window `id` borderless-fullscreen (`on`
-/// true) or restore it. Dispatched to the GUI thread like `grab`.
-pub fn fullscreen(id: u64, on: bool) -> Result<(), String> {
-    dispatch(id, UserEvent::Fullscreen { id, on })
+/// true) or restore it, on `screen` when one is named. Dispatched to the GUI thread like `grab`.
+pub fn fullscreen(id: u64, on: bool, screen: Option<usize>) -> Result<(), String> {
+    dispatch(id, UserEvent::Fullscreen { id, on, screen })
+}
+
+/// `(gui-screens id)` — the screens there are, left to right, and which window `id` is on
+/// (ADR-1029). None headless.
+pub fn screens(id: u64) -> Result<Vec<crate::host::gui::Screen>, String> {
+    if !lock(windows()).contains_key(&id) {
+        return Err("gui window not open".into());
+    }
+    if headless() || display_lost() {
+        return Ok(Vec::new());
+    }
+    let (reply, answer) = mpsc::channel();
+    lock(gui()?)
+        .send_event(UserEvent::Screens { id, reply })
+        .map_err(|_| "gui thread is gone".to_string())?;
+    answer
+        .recv()
+        .map_err(|_| "gui thread did not reply".to_string())?
 }
 
 /// `(gui-size id)` — window `id`'s size in character cells.

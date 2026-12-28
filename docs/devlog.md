@@ -5691,3 +5691,9 @@ named project (KI-473).
 captures, is reclaimed: 2,000 of either held 930 MB and hold 67 to 80 MB. The collector now runs during a test file too.
 **2026-12-28 — a program on Windows ends without its libraries' teardown.** `_exit` there still tells every library that the process ends
 (`DllMain`), so it is `TerminateProcess` on itself once a GPU driver is loaded, as ADR-911 has it elsewhere. And a packed program says in its log which card it draws on.
+
+**2026-12-28 — `gui/screens`, and full screen on a chosen one (ADR-1029).** `(gui/fullscreen id true 1)` fills the second screen from the left.
+
+**2026-12-28 — sound goes on when the computer's speakers change.** A stream does not follow the default device: plugging in headphones ended it with
+an error nobody acted on, and the program was silent until it was started again. The audio thread opens the device that is there now, and its
+loops go on. A packed Windows program that ends with an error says so in a message box, as its output is only in a file.
