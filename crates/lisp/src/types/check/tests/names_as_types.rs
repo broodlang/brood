@@ -735,7 +735,7 @@ fn an_opaque_record_is_a_type_with_no_fields_to_read() {
         ),
         (
             "(defn f (acc:account) (do (account-with acc :id 1) acc))",
-            "the result of `account-with` is discarded",
+            "account-with` is discarded",
         ),
         (
             "(defn f (acc:account) (get acc :balance))",
