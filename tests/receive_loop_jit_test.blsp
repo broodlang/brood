@@ -15,7 +15,7 @@
       state)))
 
 ;; The tier of an arm that was made hot earlier in the test. A collection cycle of the shared
-;; region returns every native arm to bytecode (ADR-1028), and one can fall anywhere, a test
+;; region returns every native arm to bytecode (ADR-1029), and one can fall anywhere, a test
 ;; running alone included: the garbage that brings it on is the whole run's. So an arm read as
 ;; `:untried` is warmed once more before it is judged. What these tests guard still fails
 ;; them: an arm latched off native code does not come back however hot it runs.
@@ -140,7 +140,7 @@
 
 ;; The tests that assert `:native` run `:isolated`: a RUNTIME collection cycle anywhere in the
 ;; runtime moves the code epoch and resets every native arm, as a rebind does (KI-303), and
-;; since the collector counts data (ADR-1028) the suite's other tests bring cycles on.
+;; since the collector counts data (ADR-1029) the suite's other tests bring cycles on.
 (describe "receive loops in native code"
   :isolated (test "a hot receive loop goes native and stays native across parks"
     (let (pid (spawn (acc-loop 0)))
