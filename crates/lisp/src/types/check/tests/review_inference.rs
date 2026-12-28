@@ -254,6 +254,8 @@ fn rule_heads_are_bound() {
         "after",
         // the writers' trailing `:to port`, which the doubled-space lint leaves out
         "to",
+        // the value an `impl` or a `:dispatch` op falls back on (`:default`)
+        "default",
         "%contract-check-args",
         "%contract-check-rest",
     ];
