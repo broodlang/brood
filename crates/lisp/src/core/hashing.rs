@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn how_the_bytes_arrive_makes_no_difference() {
-        let text: Vec<u8> = (0..40).map(|index| index * 7).collect();
+        let text: Vec<u8> = (0..40u8).map(|index| index.wrapping_mul(7)).collect();
         let whole = hash_of(&[&text]);
         for first in 0..=text.len() {
             for second in first..=text.len() {
