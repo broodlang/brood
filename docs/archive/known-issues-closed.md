@@ -5,6 +5,57 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-475 — A changed map lost the branches it shared with a global map ✅ fixed 2026-12-28
+
+**Symptom.** `panicked at crates/lisp/src/core/heap.rs:2997:5: runtime map node`, from `map_get_inline` in a program's main process,
+minutes into a run. A packaged game on Windows died of it at the end of a race, more than once; it was never seen on Linux.
+
+**Cause.** `assoc` on a map of several levels copies the nodes on the changed path and keeps every other child node by handle. When the
+map was a global's, the copy is a LOCAL node whose `children` are RUNTIME handles. Three places read a node's entries (`data`) and passed
+over its `children`: the drain probe's walk of the LOCAL heap (`seed_phase2_and_walk`), its transitive walk (`walk_reaches_gen`, which
+used `fold_entries`), and the rewrite of private handles (`rewrite_local_rt_handles`). So a process holding such a map reported clean, the
+generation was freed, and the next `get` down a shared branch found no node. A compaction (one process) left the same handles behind.
+
+**Why it survived.** The tests held closures, strings, vectors and pairs of the old generation, never a map changed from a shared one. The
+entries of such a map often pin the generation by themselves; it takes a large map whose shared entries are numbers or keywords. And a
+generation is reclaimed only after thousands of closures, which few programs reach.
+
+**Fix.** All three read `children` as well.
+
+**Guard.** `runtime_collector::a_changed_map_pins_the_nodes_it_shares_with_a_shared_map` and
+`…a_changed_map_follows_the_nodes_it_shares_through_a_compaction`. Without the fix the first says "the changed map still reads gen-0 nodes:
+it pins the generation", the second panics with "runtime map node".
+
+## KI-473 — No missing-case report for a `match` in a named project ✅ fixed 2026-12-28
+
+`(defn half (x:shape) (match x ((record circle) …)))`, `shape` sealed over `circle` and `square`, was reported by `nest check FILE` and
+passed by `nest check` in a project. The pass over `match` reads the file's `(defmodule M)` to find each function's signature, and took
+`M` as written; in a project named `p` the signatures are kept under `p/M/…`. With no signature the parameter has no type, and an unknown
+type is not judged, so nothing was said. It now asks `root_module_name`, as every other pass does.
+
+The same review found that a name evaluated and thrown away was reported in a `do` and not in the body of a `defn` or a `let`.
+
+## KI-472 — The privacy walk skipped map and set literals ✅ fixed 2026-12-28
+
+`enforce_private_refs` walked lists and vectors, and answered "fine" for everything else. A map and a set literal are values the reader builds,
+and their items are evaluated like a vector's, so `{:run other/secret}` loaded and answered the function.
+
+**Why it survived.** The tests of ADR-146 write a private name in call position, behind an alias and in a quasiquote. None put one in a literal.
+
+**Fix.** The walk goes into both. Nothing in `std`, the tests or the examples relied on it.
+
+**Guard.** `tests/private_test.blsp`, "a map or set literal holding a private is refused as a vector is". Red without the two arms.
+
+## KI-471 — A guest link did not look inside a record ✅ fixed 2026-12-28
+
+A guest link admits a message only if it holds no function and names no pid the guest was not sent. Both questions walk the message through
+`dist::guest::children`, which listed the containers it knew and answered "no children" for the rest. Records became a kind of their own in
+ADR-542 and were not added, so `(send name (job (fn () …)))` from a guest passed.
+
+**Fix.** Records and opaque records are listed, and the last arm asserts, in a debug build, that the kind it was given holds nothing.
+
+**Guard.** `dist::guest::tests::a_record_hides_neither_code_nor_a_pid`. Red without the two kinds.
+
 ## KI-470 — A watched save loaded a named project's file under the wrong name ✅ fixed 2026-12-28
 
 Three faults on one path, each hidden by the one before it.

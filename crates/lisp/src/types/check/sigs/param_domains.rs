@@ -37,7 +37,7 @@ impl DomainScope {
     /// one in. A primitive like `string/upper` never takes a record, so its demand stands.
     fn demand(&self, heap: &Heap, callee: Symbol, t: Ty) -> Ty {
         if self.open_records && operator_domain(Some(heap), &value::symbol_name(callee)).is_some() {
-            t.union(Ty::of(Tag::Record))
+            t.union(Ty::of(Tag::Record)).union(Ty::of(Tag::Opaque))
         } else {
             t
         }

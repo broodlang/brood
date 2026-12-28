@@ -81,6 +81,7 @@ fn check_fn_forms(
     if let Some(params_form) = params_form {
         check_param_defaults(heap, params_form, anchor, outer, scope, out);
     }
+    lint_discarded(heap, body, anchor, scope, out);
     visit_body(heap, body, scope, |body_form, scope| {
         check_value_leaf(heap, body_form, anchor, scope, out);
         check_into(heap, body_form, scope, out);
@@ -279,7 +280,6 @@ pub(super) fn check_fn_handed(
         (Some(Value::Str(_)), Some(_)) => 3,
         _ => 2,
     };
-    lint_discarded_symbols(heap, &items[body_start..], items[0], &scope, out);
     check_fn_forms(
         heap,
         Some(params_form),
@@ -420,7 +420,6 @@ pub(super) fn check_fn_seeded(
         for &clause in forms {
             if let Some(citems) = list_items(heap, clause) {
                 let body = citems.get(1..).unwrap_or(&[]);
-                lint_discarded_symbols(heap, body, clause, &scope, out);
                 check_fn_forms(heap, citems.first().copied(), body, ctx, &scope, out);
             }
         }
@@ -1368,6 +1367,7 @@ pub(super) fn check_let(
     };
     // The body is a SEQUENCE, so a guard that diverges narrows every form after it — the
     // `(when (nil? root) (error …))` early-return idiom.
+    lint_discarded(heap, &items[2..], form, &scope, out);
     visit_body(heap, &items[2..], &scope, |body_form, scope| {
         check_into(heap, body_form, scope, out);
         true

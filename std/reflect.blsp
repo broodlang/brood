@@ -300,6 +300,15 @@ each file's text; does not evaluate it.
     (reflect/scan-tokens \"(f 1)\")   ;=> [[0 1 :open \"(\"] [1 2 :symbol \"f\"] [3 4 :number \"1\"] [4 5 :close \")\"]]"
   (%scan-tokens s))
 
+(defn reveal (x)
+  "The fields of an **opaque** record (`(defrecord … :opaque)`, ADR-1026) as a plain map; any other
+value as it is. For a person looking at a value, at the REPL or in a debugger. A module that
+reads another's fields this way is relying on what that module may change.
+
+    (reflect/reveal 5)   ;=> 5"
+  (or (%opaque-fields x) x))
+(sig reveal (any -> any))
+
 (defn internal-name? (name)
   "Whether `name` (a symbol or a string) is a `%`-name: a kernel primitive or a module's
 internal, bare (`%conj-one`) or qualified (`string/%orig%char-at`, the uncontracted copy a

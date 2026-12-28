@@ -7,15 +7,17 @@
     (if id id (type-of x))))
 
 (defn record? (x)
-  "True if `x` is a record (a `defrecord` value) — its own kind since ADR-542, never a map.
+  "True if `x` is a record (a `defrecord` value) whose fields can be read — its own kind since
+ADR-542, never a map. False for an **opaque** one (`:opaque`, ADR-1026), which has none to show;
+`record-id` answers for both.
 
     (record? 42) ;=> false
     (record? {:a 1}) ;=> false"
   (%record? x))
 
 (defn record-id (x)
-  "The nominal id (`module/name` keyword) of record `x`, or nil if `x` is not a record.
-  Unlike `%identity-of`, never falls back to `type-of`.
+  "The nominal id (`module/name` keyword) of record `x`, opaque or not, or nil if `x` is not a
+  record. Unlike `%identity-of`, never falls back to `type-of`.
 
     (record-id {:a 1}) ;=> nil"
   (%record-id x))
@@ -29,6 +31,8 @@
   (cond
     (%record? x) (%record-fields x)
     (failure? x) (%failure-fields x)
+    (%eq (type-of x) :opaque)
+      (error "fields: " (pr-str x) " is opaque — its fields are its module's")
     else x))
 
 ; ---- library type predicates ------------------------------------------------
@@ -197,6 +201,7 @@ resolution; `%impl-for` is what picks the winner."
   hot-reload (silent); a strictly lower-tier registration is ignored (a higher tier holds the
   slot). Read-modify-write of `*impls*` — register at load time, as top-level `impl` does."
   (%register-impl-check-key aname key)
+  (%register-impl-check-opaque aname key)
   (%register-impl-check-arity aname op f)
   (%install-impl aname op key f from))
 
@@ -224,6 +229,17 @@ ordinary ability, a vector of as many ids as `:dispatch` names positions for the
             ": it dispatches on its first argument, so an impl is for one id, got "
             (pr-str key))
         else nil))))
+
+(defn- %register-impl-check-opaque (aname key)
+  "Refuse to make an `:opaque` record (ADR-1026) a collection: `seq`, `count`, `get` and `conj`
+raise on one without asking for a method, so the impl would never run."
+  (when (and (includes? '(Seqable Counted Lookup Conjable) aname) (contains? *opaque-ids* key))
+    (error "impl "
+      aname
+      ": "
+      (->string key)
+      " is an `:opaque` record, which is no collection, so this would never be called — "
+      "give its module a function that answers the items instead")))
 
 (defn- %install-impl (aname op key f from)
   "The registration itself — precedence, the cross-module conflict warning, the two registry
@@ -1146,7 +1162,7 @@ positive when `a` sorts after. The seam `compare`/`<`/`sort` consult for a recor
 method, everything else to the kernel `compare`. This is the comparator `sort`/`sort-by`
 use, so a record type that defines one orders itself while built-ins keep the native path. A record type
 with no `compare-to` impl is a loud `%no-impl` error — never a silent order by map layout."
-  (if (record? a) (compare-to a b) (compare a b)))
+  (if (%record-id a) (compare-to a b) (compare a b)))
 
 ;; `<` and `<=` on a RECORD as the kernel's `%lt` / `%le` hand them back to the engine (ADR-505):
 ;; its `compare-to`, read by its sign. Called by the engine, a `receive` in a `compare-to`

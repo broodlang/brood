@@ -397,3 +397,28 @@ fn a_guard_dead_in_every_copy_is_still_reported() {
         "{ws:?}"
     );
 }
+
+/// KI-473: in a project named `app` a module's signatures are kept under `app/geo/…`, and the
+/// pass over `match` asked for `geo/…`, so no missing case was ever reported there.
+#[test]
+fn a_missing_case_is_reported_in_a_named_project() {
+    let interp = crate::Interp::new();
+    let mut heap =
+        crate::core::heap::Heap::with_regions(interp.heap.prelude_arc(), interp.heap.runtime_arc());
+    heap.set_global(crate::core::value::EnvId::GLOBAL);
+    let module = crate::core::value::intern("geo");
+    heap.set_package_context(
+        Some(crate::core::value::intern("app")),
+        std::iter::once(module).collect(),
+    );
+    let source = "(defmodule geo)\n(defrecord circle (r:int))\n(defrecord square (s:int))\n\
+                  (defn size (x:(or circle square)) (match x ((record circle {:r r}) r)))";
+    let forms = crate::syntax::reader::read_all(&mut heap, source).expect("parse");
+    let findings = check_file_mode(&mut heap, &forms, &[], false);
+    assert!(
+        findings
+            .iter()
+            .any(|(_, message)| message.contains("no clause handles") && message.contains("square")),
+        "{findings:?}"
+    );
+}

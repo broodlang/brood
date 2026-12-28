@@ -45,9 +45,11 @@ pub(crate) fn paint_stall_ms() -> Option<u128> {
         {
             return Some(0);
         }
-        std::env::var("BROOD_STALL_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
+        // `BROOD_GUI_STALL_MS=N` traces the paints of N ms or more and nothing else: cheap enough
+        // to leave on in a program that keeps what it says (a packed one on Windows).
+        ["BROOD_GUI_STALL_MS", "BROOD_STALL_MS"]
+            .iter()
+            .find_map(|name| std::env::var(name).ok()?.parse().ok())
     })
 }
 

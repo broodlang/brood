@@ -211,7 +211,7 @@
     (check-allow :type-mismatch
       ;; Under `nest test` the `sig` contract fires first, with its own message; either
       ;; way the error names `mod` and never the `rem` underneath.
-      (let (m (message (fn () (math/mod 5.5 2))))
+      (let (m (message (fn () (math/mod "x" 2))))
         (is (includes? m "mod"))
         (is (not (includes? m "rem:")))))
     (assert= (math/mod -7 3) 2))

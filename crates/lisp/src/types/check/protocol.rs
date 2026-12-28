@@ -137,6 +137,24 @@ pub(super) fn check_impls(
             .into_iter()
             .find(|(ability, _, _)| *ability == pname)
             .map(|(_, _, id)| id);
+        // The kernel's collection calls raise on an opaque record without asking for a method
+        // (ADR-1026), so `%register-impl` refuses one; said here before it is loaded.
+        if matches!(
+            pname.as_str(),
+            "Seqable" | "Counted" | "Lookup" | "Conjable"
+        ) && let Some(id) = impl_id.as_deref()
+            && super::annot::is_opaque_id(id)
+        {
+            out.push(Finding::new(
+                Lint::Conformance,
+                pos,
+                format!(
+                    "ability {pname}: {id} is an opaque record, which is no collection, so this \
+                     impl would never be called — give its module a function that answers the items"
+                ),
+            ));
+            continue;
+        }
         // Every declared *required* op must be implemented, at a compatible arity. A
         // provided op (ADR-185) is covered by its default when omitted, so its absence is
         // fine; when present it is an override and is still arity-checked below.
@@ -336,11 +354,13 @@ fn find_op_key(heap: &Heap, form: Value) -> Option<(String, String)> {
     })
 }
 
-/// The record id a `defrecord` constructor body carries: `(%record :ID {…})` (ADR-542). A map
+/// The record id a `defrecord` constructor body carries: `(%record :ID {…})` (ADR-542), or
+/// `(%opaque :ID {…})` for an opaque one (ADR-1026). A map
 /// literal is a plain map whatever keys it spells, so nothing else is a constructor body.
 fn record_ctor_id(heap: &Heap, form: Value) -> Option<String> {
     let items = list_items(heap, form)?;
-    if !matches!(items.first(), Some(&Value::Sym(h)) if head_name(h) == "%record") {
+    if !matches!(items.first(), Some(&Value::Sym(h)) if matches!(head_name(h).as_ref(), "%record" | "%opaque"))
+    {
         return None;
     }
     sym_name(*items.get(1)?)
@@ -992,6 +1012,14 @@ fn read_abilities_registry(
     }
 }
 
+/// The record identities a check knows ([`record_id_names`]).
+#[derive(Default)]
+pub(super) struct RecordIds {
+    pub(super) all: HashSet<String>,
+    /// Those defined `:opaque` (ADR-1026), each with the type of its fields as written.
+    pub(super) opaque: HashMap<String, Value>,
+}
+
 /// The record ids `defrecord` has registered (`*record-ids*`, the same ground truth the
 /// optimizer's constructor detection uses). Needed to disambiguate a sealed member: an
 /// UNQUALIFIED member that also spells a built-in kind (`ratio`, `map`, `int`, …) could be
@@ -999,17 +1027,19 @@ fn read_abilities_registry(
 /// `:ratio` — the very same dispatch key the built-in kind uses. The language itself
 /// conflates them (a real `1/2` dispatches to that record's impl), so the type has to pick
 /// the same side the runtime does, and only the registry can say which exists.
-pub(super) fn record_id_names(
-    heap: &Heap,
-    expanded: &[Value],
-) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
+pub(super) fn record_id_names(heap: &Heap, expanded: &[Value]) -> RecordIds {
+    let mut out = RecordIds::default();
     // Imported/already-loaded records: the runtime registry.
     if let Some(Value::Map(mid)) = obs_registry(heap, reg::RECORD_IDS) {
         for (id, _) in heap.map_entries(mid) {
             if let Some(name) = sym_name(id) {
-                out.insert(name);
+                out.all.insert(name);
             }
+        }
+    }
+    if let Some(Value::Map(mid)) = obs_registry(heap, reg::OPAQUE_IDS) {
+        for (id, fields) in heap.map_entries(mid) {
+            out.opaque.extend(sym_name(id).map(|id| (id, fields)));
         }
     }
     // THIS file's records, which the registry cannot know: `nest check` expands the file but
@@ -1110,7 +1140,7 @@ fn collect_register_types(
 /// Walk for `(%record-register :ns/name (quote name))` — what `defrecord` expands to. The id
 /// is a BARE keyword here, unlike `%register-sealed`'s quoted ability name, so it is read
 /// directly rather than through `unquote`.
-fn collect_record_registers(heap: &Heap, form: Value, out: &mut std::collections::HashSet<String>) {
+fn collect_record_registers(heap: &Heap, form: Value, out: &mut RecordIds) {
     crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
         let Some(items) = list_items(heap, form) else {
             return;
@@ -1119,7 +1149,13 @@ fn collect_record_registers(heap: &Heap, form: Value, out: &mut std::collections
             && crate::symbol_is!(h, "%record-register")
             && let Some(name) = items.get(1).copied().and_then(sym_name)
         {
-            out.insert(name);
+            // This file's word is the later one: it may have changed which kind a loaded
+            // record of the same name is.
+            match items.get(3).and_then(|&fields| unquote(heap, fields)) {
+                Some(fields) => out.opaque.insert(name.clone(), fields),
+                None => out.opaque.remove(&name),
+            };
+            out.all.insert(name);
         }
         for &item in items.get(1..).unwrap_or(&[]) {
             collect_record_registers(heap, item, out);
@@ -1930,10 +1966,32 @@ pub(super) fn check_operator_sugar(
     if info.record_ids.is_empty() {
         return;
     }
+    let args = items.get(1..).unwrap_or(&[]);
+    // `(sort xs)` compares the items with each other. With one item it compares nothing, so a
+    // missing `compare-to` waits for the first list of two.
+    if crate::symbol_is!(head, "sort") && args.len() == 1 {
+        let item = super::infer::expr_ty(heap, args[0], ctx)
+            .and_then(|items| items.elem_ty_union())
+            .and_then(|item| ty_record_id(&item));
+        if let Some(id) = item.filter(|id| info.record_ids.contains(id)) {
+            let key = vec![id.clone(), id];
+            if info.missing("compare-to", &key) {
+                out.push(Finding::new(
+                    Lint::TypeMismatch,
+                    pos,
+                    format!(
+                        "sort: no impl of `compare-to` for {} — implement `Comparable`, or \
+                         pass the order: `(sort xs less?)`, `(seq/sort-by xs f)`",
+                        spelled_key(&key)
+                    ),
+                ));
+            }
+        }
+        return;
+    }
     let Some(op) = operator_op(head) else {
         return;
     };
-    let args = items.get(1..).unwrap_or(&[]);
     if args.len() != 2 {
         return;
     }

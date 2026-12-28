@@ -116,6 +116,7 @@ impl Heap {
                 | ValueRef::Set(id)
                 | ValueRef::Failure(id)
                 | ValueRef::Record { fields: id, .. }
+                | ValueRef::Opaque { fields: id, .. }
                     if id.region() == RUNTIME =>
                 {
                     // `fold_entries` walks the trie in place — no intermediate Vec
@@ -1091,7 +1092,11 @@ impl Heap {
                 }
             }
             for node in slabs.maps.iter() {
-                if node.data.iter().any(|(k, v)| note(*k) || note(*v)) {
+                // Its child nodes too (KI-475): a map changed by `assoc` is LOCAL along the
+                // changed path and shares every other branch with the RUNTIME map by handle.
+                if node.data.iter().any(|(k, v)| note(*k) || note(*v))
+                    || node.children.iter().any(|child| note(Value::Map(*child)))
+                {
                     return true;
                 }
             }
@@ -1192,12 +1197,14 @@ impl Heap {
                 ValueRef::Map(id)
                 | ValueRef::Set(id)
                 | ValueRef::Failure(id)
-                | ValueRef::Record { fields: id, .. } => {
+                | ValueRef::Record { fields: id, .. }
+                | ValueRef::Opaque { fields: id, .. } => {
+                    // Node by node, not `fold_entries`: a child node has a generation of its
+                    // own, and reading only the entries below it never asked which (KI-475).
                     if first_visit(SlabKind::Map) {
-                        self.fold_entries(id, &mut |k, val| {
-                            work.push(k);
-                            work.push(val);
-                        });
+                        let node = self.map_node(id);
+                        work.extend(node.data.iter().flat_map(|(k, val)| [*k, *val]));
+                        work.extend(node.children.iter().map(|child| Value::Map(*child)));
                     }
                 }
                 // A string, number, bytes or rope holds no handle: only its own generation
@@ -2009,6 +2016,7 @@ fn flush_rt_value_grown(
         | ValueRef::Set(id)
         | ValueRef::Failure(id)
         | ValueRef::Record { fields: id, .. }
+        | ValueRef::Opaque { fields: id, .. }
             if id.region() == RUNTIME && id.code_gen() == g =>
         {
             crate::core::value::champ_rewrap(v, flush_rt_map(old, new, forward, id))
@@ -2407,6 +2415,12 @@ fn rewrite_local_rt_handles(
         for (k, v) in node.data.iter_mut() {
             *k = flush_rt_value(old, new, forward, *k);
             *v = flush_rt_value(old, new, forward, *v);
+        }
+        // The branches a changed map still shares with the RUNTIME map it was made from.
+        for child in node.children.iter_mut() {
+            if child.region() == RUNTIME && child.code_gen() == forward.old_gen {
+                *child = flush_rt_map(old, new, forward, *child);
+            }
         }
     }
     for cl in s.closures.iter_mut() {

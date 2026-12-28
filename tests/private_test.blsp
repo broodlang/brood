@@ -66,6 +66,14 @@
           :refused)))
   (test "top-level (no module) code may reach privates — the live-hacking hatch"
     (assert= (reflect/eval (reflect/read-string "(priv-vault/secret)")) 41))
+  (test "a map or set literal holding a private is refused as a vector is (KI-472)"
+    (each ["{:run priv-vault/secret}"
+            "{priv-vault/secret 1}" "#{priv-vault/secret}" "[{:deep #{priv-vault/secret}}]"]
+      (fn (literal)
+        (assert= :blocked
+          (try
+            (%load-string (str "(defmodule priv-literal) (defn f () " literal ")"))
+            (catch _e :blocked))))))
   (test "an unquoted private ref inside a quasiquote is still an evaluated ref — blocked"
     ;; `(x ~(other/priv)) — the ~ brings the ref back to the evaluated context,
     ;; so wrapping it in a quasiquote is not a bypass (ADR-146 level-aware walk).

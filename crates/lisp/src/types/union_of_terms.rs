@@ -27,6 +27,11 @@ impl Ty {
         }
     }
 
+    /// The members of this union, or the type alone when it is not one.
+    pub fn union_members(&self) -> Vec<Ty> {
+        self.terms_vec()
+    }
+
     /// This type's terms with ITS OWN binder stripped — the body of a recursive type
     /// (open: the references inside are this type's), where [`Ty::terms_vec`] keeps a
     /// single recursive type whole so that, pushed into a union, it stays a closed
@@ -823,7 +828,7 @@ impl Ty {
         // disjointness (the other side permits the extra field freely). This is
         // what lets a guard-refined base — `(record :age int)` from
         // `(if (int? (get r :age)) …)` — flag a call wanting `(record :age string)`.
-        if (shared == MAP_BIT || shared == RECORD_BIT)
+        if (shared == MAP_BIT || shared == RECORD_BIT || shared == OPAQUE_BIT)
             && let (Some(a), Some(b)) = (&self.fields, &other.fields)
             && records_are_disjoint(a, b)
         {

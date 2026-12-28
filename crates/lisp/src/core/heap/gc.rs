@@ -910,6 +910,7 @@ impl Heap {
                 | ValueRef::Set(id)
                 | ValueRef::Failure(id)
                 | ValueRef::Record { fields: id, .. }
+                | ValueRef::Opaque { fields: id, .. }
                     if id.region() == LOCAL =>
                 {
                     ("map", id.is_old(), id.generation(), id.index(), id.0, |s| {
@@ -1007,6 +1008,7 @@ impl Heap {
                 | ValueRef::Set(_)
                 | ValueRef::Failure(_)
                 | ValueRef::Record { .. }
+                | ValueRef::Opaque { .. }
                     if first_visit(&mut seen_maps, index) =>
                 {
                     let node = &young.maps[index];

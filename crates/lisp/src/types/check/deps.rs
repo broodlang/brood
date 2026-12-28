@@ -1042,6 +1042,7 @@ const OBSERVED_REGISTRIES: &[&str] = &[
     reg::IMPL_FROM,
     reg::ABILITY_DISPATCH,
     reg::RECORD_IDS,
+    reg::OPAQUE_IDS,
     "*ability-owner*",
 ];
 

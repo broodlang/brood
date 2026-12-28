@@ -353,7 +353,7 @@ fn base_type_tags() -> &'static HashMap<Symbol, u32, std::hash::BuildHasherDefau
     > = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let set = |tags: &[Tag]| tags.iter().fold(0u32, |set, &tag| set | (1 << tag as u32));
-        let names: [(&str, u32); 32] = [
+        let names: [(&str, u32); 33] = [
             ("any", u32::MAX),
             ("_", u32::MAX),
             ("never", 0),
@@ -407,13 +407,28 @@ fn base_type_tags() -> &'static HashMap<Symbol, u32, std::hash::BuildHasherDefau
             // operator) — the contract's reading; `record` is the tag.
             (
                 "numeric",
-                set(&[Tag::Int, Tag::Float, Tag::Decimal, Tag::Ratio, Tag::Record]),
+                set(&[
+                    Tag::Int,
+                    Tag::Float,
+                    Tag::Decimal,
+                    Tag::Ratio,
+                    Tag::Record,
+                    Tag::Opaque,
+                ]),
             ),
             (
                 "ordered",
-                set(&[Tag::Int, Tag::Float, Tag::Decimal, Tag::Ratio, Tag::Record]),
+                set(&[
+                    Tag::Int,
+                    Tag::Float,
+                    Tag::Decimal,
+                    Tag::Ratio,
+                    Tag::Record,
+                    Tag::Opaque,
+                ]),
             ),
             ("record", set(&[Tag::Record])),
+            ("opaque", set(&[Tag::Opaque])),
             ("failure", set(&[Tag::Failure])),
             ("rope", set(&[Tag::Rope])),
             ("pid", set(&[Tag::Pid])),
@@ -547,10 +562,15 @@ impl Heap {
             // A sealed ability over a value that is no record: its `type-of` identity is the
             // walk's to compare.
             NameKind::Sealed(members) => match value {
-                Value::Record { id, .. } => Some(members.contains(&id)),
+                Value::Record { id, .. } | Value::Opaque { id, .. } => Some(members.contains(&id)),
                 _ => None,
             },
             NameKind::Nominal { typed_fields } => {
+                // Which one it is is the whole of the type: its module made it, and its
+                // constructor and updater carry the field types (ADR-1026).
+                if let Value::Opaque { id, .. } = value {
+                    return Some(self.record_id_named(id, symbol));
+                }
                 if let Value::Record { id, .. } = value
                     && self.record_id_named(id, symbol)
                 {

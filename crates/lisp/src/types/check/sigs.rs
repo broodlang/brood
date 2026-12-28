@@ -747,7 +747,7 @@ fn domain_of(pattern: &Pattern) -> Ty {
         Pattern::List(_) => Ty::of(Tag::Pair),
         Pattern::Vector(_) => Ty::of(Tag::Vector),
         Pattern::Map(_) => Ty::of(Tag::Map).union(Ty::of(Tag::Record)),
-        Pattern::Record { .. } => Ty::of(Tag::Record),
+        Pattern::Record { .. } => Ty::of(Tag::Record).union(Ty::of(Tag::Opaque)),
         Pattern::Bytes(_) => Ty::of(Tag::Bytes),
         Pattern::Str { .. } => Ty::of(Tag::Str),
         Pattern::Or(alternatives) => alternatives

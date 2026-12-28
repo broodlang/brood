@@ -223,7 +223,7 @@ Always true for `n` <= 0.
     ;; a record element sorts by its `compare-to` method (STRICT — no structural default,
     ;; ADR-179: sorting records without an impl is a %no-impl error), so a type can
     ;; define its own order; every built-in keeps the native `%sort-cmp` path.
-    (record? (first coll)) (%merge-sort (fn (x y) (< (%ord-compare x y) 0)) coll)
+    (%record-id (first coll)) (%merge-sort (fn (x y) (< (%ord-compare x y) 0)) coll)
     else (%sort-cmp coll)))
 ;; The comparator goes LAST (ADR-308), like every other combinator.
 ;;
@@ -467,11 +467,17 @@ import (and so `(:use set)` can't shadow them).
     (= (first opts) kw) (second opts)
     else (%form-after (rest opts) kw)))
 (defn- %defrecord-check-opts (rec opts)
-  "Refuse anything after a `defrecord`'s field list but `:derives [Ability …]`. It used to
-  be ignored: `(defrecord pt (x int) (y int))` — typed fields written one list each —
+  "Refuse anything after a `defrecord`'s field list but `:opaque` and `:derives [Ability …]`,
+  and those two together. It used to be ignored: `(defrecord pt (x int) (y int))` — typed fields written one list each —
   defined a record with fields `x` and `int` and dropped `(y int)` without a word."
   (cond
     (empty? opts) nil
+    (and (includes? opts :opaque) (includes? opts :derives))
+      (error "defrecord "
+        rec
+        ": `:derives` writes methods that read the fields with `get`, which an `:opaque` record "
+        "refuses — write the `(impl …)` with its accessors instead")
+    (= (first opts) :opaque) (%defrecord-check-opts rec (rest opts))
     (and (= (first opts) :derives) (seq (rest opts))) (%defrecord-check-opts rec (rest (rest opts)))
     else
       (error "defrecord "
@@ -481,7 +487,7 @@ import (and so `(:use set)` can't shadow them).
         " after the field list — fields are ONE list, typed ones as `(name type)` pairs: "
         "(defrecord "
         rec
-        " ((x int) (y int))); the only option is `:derives [Ability …]`")))
+        " ((x int) (y int))); the options are `:opaque` and `:derives [Ability …]`")))
 (defn- %defrecord-qualify (nm)
   "Qualify bare name `nm` (a string) against the current ns → a `:<ns>/nm` keyword; at
 root/REPL (no ns) there is no prefix, so it is a bare `:nm`. Shared by `defrecord` (which
@@ -490,6 +496,11 @@ record built at root and an impl for it at root must land on the same dispatch i
   (let (ns (reflect/current-ns))
     (if ns (keyword (str (->string ns) "/" nm)) (keyword nm))))
 
+;; What `(account-with acc :balnce 70)` says.
+(defn %opaque-no-field (id names field)
+  "Raise that an opaque record `id`, whose fields are `names`, has no `field`."
+  (error (->string id) " has no field " (pr-str field) " — it has " (pr-str names)))
+
 ;; The `(sig …)` forms for an all-typed record: the constructor arrow, then one
 ;; accessor arrow per field. Built as plain data — `sig` reads the un-expanded type.
 ;; id-keyword → record name: the set of nominal ids that are GENUINE `defrecord`
@@ -497,9 +508,17 @@ record built at root and an impl for it at root must land on the same dispatch i
 ;; constructor call `(circle 2)` is devirtualized only when its baked id
 ;; (`:module/circle`) is registered here AND the head's closure builds that id.
 (def- *record-ids* {})
-(defn %record-register (id nm)
-  "Record that `id` (a `:module/name` keyword) is a `defrecord`'s nominal identity."
+;; The `:opaque` ones (ADR-1026): id → the type of the map `%opaque-open` answers, as a
+;; `(record …)` type. The checker reads a type name, and an accessor's result, by it.
+(def- *opaque-ids* {})
+(defn %record-register (id nm & opaque)
+  "Record that `id` (a `:module/name` keyword) is a `defrecord`'s nominal identity;
+`opaque` is the type of its fields, for an opaque one."
   (%registry-update! '*record-ids* :assoc [id] nm)
+  (cond
+    (first opaque) (%registry-update! '*opaque-ids* :assoc [id] (first opaque))
+    ;; a reload that took `:opaque` away
+    (contains? *opaque-ids* id) (%registry-update! '*opaque-ids* :dissoc [id] nil))
   ;; A `sig` of its module that named it before it existed means it now (`type_scope`).
   (%type-name-arrived! id)
   nil)
@@ -534,6 +553,18 @@ and it must be loaded before this `defrecord`.
         (list `(columns (r) [~@(map flds (fn (f) `(get r ~(keyword (->string f)))))]))))
     (defrecord point (x y) :derives [Columns])   ; columns synthesised field-wise
 
+**`:opaque`** keeps the inside of the record to its module (ADR-1026). The constructor and
+accessors are private, and so is an updater, `rec-with`; `get`, `assoc`, `keys` and a
+`{:keys …}` pattern raise on the value everywhere. Other modules hold it, send it, compare
+it, and use what the module offers:
+
+    (defmodule bank)
+    (defrecord account (id:int balance:int) :opaque)
+    (defn open (id:int) (account id 0))
+    (defn deposit (acc:account amount:int)
+      (account-with acc :balance (+ (account-balance acc) amount)))
+    (bank/open 7)          ; prints as #bank/account<opaque>
+
 Note the example defines the ability *with* a `:derive-record` recipe: no ability in the
 prelude declares one, so `:derives` always names an ability from your own code."
   (let (
@@ -542,6 +573,11 @@ prelude declares one, so `:derives` always names an ability from your own code."
         rec-doc (if (and (seq opts) (string? (first opts))) (first opts) nil)
         opts (if rec-doc (rest opts) opts)
         _ (%defrecord-check-opts rec opts)
+        ;; An opaque record (ADR-1026) differs in four places below: its names are private, it
+        ;; is built by `%opaque`, a field is read from the map `%opaque-open` answers, and
+        ;; its type is its NAME, which says nothing of its fields.
+        opaque (includes? opts :opaque)
+        define (if opaque '/defn- '/defn)
         fnames (map fields %defrecord-fname)
         fkws (map fnames (fn (n) (keyword (->string n))))
         ;; the nominal id — a `:module/name` KEYWORD (a keyword literal is what the
@@ -551,7 +587,14 @@ prelude declares one, so `:derives` always names an ability from your own code."
         ;; macro time) — its own value kind (ADR-542), so nothing that operates on a map
         ;; can see or write the id. The literal is what lets the checker infer each
         ;; field's type at the call.
-        body (list '%record id (%zipmap fkws fnames))
+        body (list (if opaque '%opaque '%record) id (%zipmap fkws fnames))
+        type-name (symbol (->string id))
+        fields-type (cons 'record
+                      (mapcat fields
+                        (fn (f)
+                          (list (keyword (->string (%defrecord-fname f)))
+                            (or (%defrecord-ftype f) 'any)))))
+        the-fields (if opaque (list '/%opaque-open 'r id) 'r)
         ;; Generated bindings carry a docstring: a constructor and its accessors are
         ;; public surface, and one with no `(doc …)` at all is a hole in `nest doc`,
         ;; the LSP and `(audit/undocumented)` alike. The record's own docstring, when it
@@ -560,7 +603,8 @@ prelude declares one, so `:derives` always names an ability from your own code."
         ;; `defrecord` EXPANSION, and calling into `string` there loaded that module
         ;; whenever a source boot expanded a module with a record (`io`'s ports) — where an
         ;; imaged boot, which never expands it, did not.
-        ctor `(defn ~rec (~@fnames)
+        ctor `(~define ~rec
+                (~@fnames)
                 ~(str "Construct a `"
                    (->string rec)
                    "` record"
@@ -576,7 +620,8 @@ prelude declares one, so `:derives` always names an ability from your own code."
         accs (map fields
                (fn (f)
                  (let (fnm (%defrecord-fname f))
-                   `(defn ~(%defrecord-acc-sym rec fnm) (r)
+                   `(~define ~(%defrecord-acc-sym rec fnm)
+                      (r)
                       ~(str "The `"
                          (->string fnm)
                          "` field of a `"
@@ -590,7 +635,7 @@ prelude declares one, so `:derives` always names an ability from your own code."
                          " field of a "
                          (->string rec)
                          " record")
-                      (/get r ~(keyword (->string fnm)))))))
+                      (/get ~the-fields ~(keyword (->string fnm)))))))
         ;; the record-shaped constructor sig (always — this is the dispatch-inference
         ;; seam): each field keeps its declared type, else `any`.
         ;; An undeclared field type is a TYPE VARIABLE named after the field (`?x`), not
@@ -607,10 +652,11 @@ prelude declares one, so `:derives` always names an ability from your own code."
                    (cons id
                      (mapcat fields
                        (fn (f) (list (keyword (->string (%defrecord-fname f))) (field-ty f)))))))
-        ctor-sig (list '/sig rec (append arg-tys (list '-> rec-ty)))
+        ctor-sig (list '/sig rec (append arg-tys (list '-> (if opaque type-name rec-ty))))
         ;; per-accessor sigs only when every field is typed (else an accessor call on a
-        ;; bare map would false-warn), mirroring the pre-unification behaviour.
-        acc-sigs (if (every? fields pair?)
+        ;; bare map would false-warn), however the types are spelled; an opaque record's
+        ;; always, since what they take is the record and nothing else.
+        acc-sigs (if (or opaque (every? fields %defrecord-ftype))
                    (map fields
                      (fn (f)
                        (let (fnm (%defrecord-fname f))
@@ -623,14 +669,55 @@ prelude declares one, so `:derives` always names an ability from your own code."
                            ;; shape would describe no record at all. The constructor's
                            ;; RESULT stays closed: the ctor builds exactly those keys,
                            ;; which is what lets a field read through a union resolve.
-                           (list (list 'record
-                                   '&open
-                                   :__id__ id
-                                   (keyword (->string fnm))
-                                   (%defrecord-ftype f))
+                           (list (if opaque
+                                   type-name
+                                   (list 'record
+                                     '&open
+                                     :__id__ id
+                                     (keyword (->string fnm))
+                                     (%defrecord-ftype f)))
                              '->
-                             (%defrecord-ftype f))))))
+                             (or (%defrecord-ftype f) 'any))))))
                    nil)
+        ;; `(account-with acc :balance 70 …)`: an opaque record's update. Its signature is one
+        ;; arrow a field; the checker holds every pair after the first to it as well
+        ;; (`check_opaque_update`). Two pairs have a clause of their own, a rest list being slow.
+        with (%defrecord-acc-sym rec 'with)
+        _ (when (and opaque (includes? fnames 'with))
+            (error "defrecord "
+              rec ": an `:opaque` record's updater is `" with
+              "`, which is what the accessor of a field `with` would be called too — name the "
+              "field something else"))
+        ;; whether the field named by `picked` is one of the record's
+        declares (fn (picked) (cons 'or (map fkws (fn (field) (list '/%eq picked field)))))
+        updater (when (and opaque (not (empty? fields)))
+                  (list `(/defn- ~with
+                           ~(str "The `"
+                              (->string rec)
+                              "` record `r` with `field` set to `value`, and so on for each pair after it.")
+                           ((r field value)
+                             (if ~(declares 'field)
+                               (/%opaque ~id (/assoc (/%opaque-open r ~id) field value))
+                               (/%opaque-no-field ~id [~@fkws] field)))
+                           ((r field value field-2 value-2)
+                             (if (and ~(declares 'field) ~(declares 'field-2))
+                               (/%opaque ~id
+                                 (/assoc (/%opaque-open r ~id) field value field-2 value-2))
+                               (/%opaque-no-field ~id
+                                 [~@fkws]
+                                 (if ~(declares 'field) field-2 field))))
+                           ((r field value field-2 value-2 & more)
+                             (/apply ~with (~with (~with r field value) field-2 value-2) more)))
+                    (let (arrows (map fields
+                                   (fn (f)
+                                     (list type-name
+                                       (keyword (->string (%defrecord-fname f)))
+                                       (or (%defrecord-ftype f) 'any)
+                                       '&
+                                       'any
+                                       '->
+                                       type-name))))
+                      (list '/sig with (if (rest arrows) (cons 'and arrows) (first arrows))))))
         ;; `:derives [A …]` → one `(%derive-into 'A id 'fields (reflect/current-ns))` per ability. The
         ;; recipe is run at LOAD (not expansion), because the checker expands this `defrecord`
         ;; WITHOUT first evaluating the ability's `defability`, so the recipe isn't registered
@@ -650,7 +737,15 @@ prelude declares one, so `:derives` always names an ability from your own code."
     ;; The constructor's `sig` follows its `defn`, exactly as the accessor sigs already
     ;; follow theirs. The order is not load-bearing (ADR-381: a contract is installed
     ;; whenever the binding lands, either side of the declaration).
-    `(do ~ctor ~ctor-sig ~@accs ~@acc-sigs ~@derive-calls (%record-register ~id '~rec) nil)))
+    `(do
+       ~ctor
+       ~ctor-sig
+       ~@accs
+       ~@acc-sigs
+       ~@updater
+       ~@derive-calls
+       (%record-register ~id '~rec ~@(if opaque (list (list 'quote fields-type)) nil))
+       nil)))
 
 (defn- %repeat-acc (n x acc) (if (<= n 0) acc (%repeat-acc (dec n) x (cons x acc))))
 (defn seq/repeat (n x)
@@ -1146,7 +1241,7 @@ string, keyword, vector, and record keys all work.
         (+ index 1)
         size
         (cons [key index item] found)
-        (if record-key true (record? key))))))
+        (if record-key true (if (%record-id key) true false))))))
 (defn- %sort-by-walk (coll key-fn position found record-key)
   (if (empty? coll)
     [found record-key position]
@@ -1155,7 +1250,7 @@ string, keyword, vector, and record keys all work.
         key-fn
         (+ position 1)
         (cons [key position item] found)
-        (if record-key true (record? key))))))
+        (if record-key true (if (%record-id key) true false))))))
 ;; the items of sorted `triples`, the last first
 (defn- %sort-by-items (triples found)
   (if (empty? triples)

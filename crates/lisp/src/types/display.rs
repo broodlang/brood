@@ -247,7 +247,7 @@ impl fmt::Display for Ty {
         // order, not alphabetical — same trap `lit` avoids below), so sort
         // by spelling for a stable rendering.
         if let Some(fields) = self.record_fields()
-            && (self.tags == MAP_BIT || self.tags == RECORD_BIT)
+            && (self.tags == MAP_BIT || self.tags == RECORD_BIT || self.tags == OPAQUE_BIT)
         {
             // A record's NAME is its type. `{__id__: :shapes/circle, ...}` renders the
             // REPRESENTATION: `:__id__` is how nominal identity is *carried*, not
@@ -721,7 +721,7 @@ impl Ty {
             let record = flat_alternatives(self.project_tag(shape_bit).to_source()?);
             return Some(format!("(or {rest} {record})"));
         }
-        if self.tags == MAP_BIT || self.tags == RECORD_BIT {
+        if self.tags == MAP_BIT || self.tags == RECORD_BIT || self.tags == OPAQUE_BIT {
             if let Some((k, v)) = self.map_kv() {
                 let map = format!("(map {} {})", k.to_source()?, v.to_source()?);
                 // Beside a record shape the term is the INTERSECTION of the two; the

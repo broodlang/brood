@@ -39,11 +39,9 @@ use super::walk::{fn_arms, fn_form_items, fn_params, list_items, resolves_to_mac
 pub(super) fn check_matches(heap: &Heap, forms: &[Value], ctx: &Ctx, out: &mut Vec<Finding>) {
     let mut namespace: Option<String> = None;
     for &form in forms {
-        if let Some(items) = list_items(heap, form)
-            && matches!(items.first(), Some(&Value::Sym(h)) if crate::symbol_is!(h, "defmodule"))
-            && let Some(&Value::Sym(module)) = items.get(1)
-        {
-            namespace = Some(value::symbol_name(module));
+        // (under the project's name where it has one, KI-473: that is how the sigs are kept)
+        if let Some(module) = crate::eval::macros::defmodule_form_name(heap, form) {
+            namespace = Some(value::symbol_name(heap.root_module_name(module)));
         }
         if reaches_match(heap, &[form]) {
             walk(heap, form, ctx, namespace.as_deref(), out);
@@ -313,6 +311,7 @@ fn analyze_match(
             && let Some(ids) = record_id_set(&ty)
         {
             check_coverage(heap, &items[2..], &ids, heap.form_pos_only(form), out);
+            check_foreign_records(heap, &items[2..], &ids, out);
         }
         check_redundant_shapes(heap, &items[2..], out);
         walk(heap, scrutinee, ctx, namespace, out);
@@ -466,14 +465,54 @@ fn exact_pattern_ty(
 /// The closed set of record ids a type denotes, or `None` when the type is not a record shape
 /// carrying a closed keyword-literal `:__id__` (an open `:__id__`, or a non-record type, yields
 /// `None` — the scrutinee's ids aren't enumerable, so exhaustiveness defers).
+///
+/// A union is the ids of its members: `(or circle square)` written out is as closed as the
+/// sealed ability that names the two, and one member that is no such record defers.
 fn record_id_set(ty: &Ty) -> Option<BTreeSet<String>> {
-    let fields = ty.record_fields()?;
-    let (id_ty, _) = fields.get(&value::intern("__id__"))?;
-    let lits = id_ty.as_lit()?;
-    if lits.is_empty() {
-        return None;
+    let mut ids = BTreeSet::new();
+    for term in ty.union_members() {
+        let fields = term.record_fields()?;
+        let (id_ty, _) = fields.get(&value::intern("__id__"))?;
+        let literals = id_ty.as_lit()?;
+        if literals.is_empty() {
+            return None;
+        }
+        ids.extend(literals.iter().map(|&id| value::symbol_name(id)));
     }
-    Some(lits.iter().map(|&s| value::symbol_name(s)).collect())
+    (!ids.is_empty()).then_some(ids)
+}
+
+/// Warn for a clause `(record NAME …)` on a value that is never a NAME: it cannot match, and
+/// the `match` goes on to the next clause without a word. Ids are compared by their last
+/// segment, as [`check_coverage`] does, so a name spelled another way is not reported.
+fn check_foreign_records(
+    heap: &Heap,
+    clauses: &[Value],
+    ids: &BTreeSet<String>,
+    out: &mut Vec<Finding>,
+) {
+    for &clause in clauses {
+        let Some(pattern) = list_items(heap, clause).and_then(|items| items.first().copied())
+        else {
+            continue;
+        };
+        let Some(name) = record_pattern_id(heap, pattern) else {
+            continue;
+        };
+        if ids.iter().any(|id| last_seg(id) == last_seg(&name)) {
+            continue;
+        }
+        let known: Vec<&str> = ids.iter().map(String::as_str).collect();
+        out.push(Finding::new(
+            Lint::UnreachableClause,
+            heap.form_pos_only(pattern)
+                .or_else(|| heap.form_pos_only(clause)),
+            format!(
+                "unreachable clause: this value is {}, never {name} — the clause cannot match",
+                known.join(" or "),
+            ),
+        ));
+    }
 }
 
 /// Warn for each id in `ids` no clause provably handles. Sound: an unguarded catch-all makes

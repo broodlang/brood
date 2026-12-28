@@ -32,6 +32,8 @@ mod present_tests;
 mod primitives;
 mod render;
 mod rows;
+#[cfg(any(windows, test))]
+mod screen_beat;
 #[cfg(test)]
 mod sound_tests;
 mod wheel;
@@ -669,6 +671,10 @@ struct Win {
     /// Whether each successful present is told to the subscriber as `[:presented t-ns]`
     /// (`WindowSpec::present_events`).
     present_events: bool,
+    /// The refreshes of the screen the window is on, while the swapchain does not keep to
+    /// them (`screen_beat`); re-read with `frame_period`.
+    #[cfg(windows)]
+    screen_beat: Option<screen_beat::ScreenBeat>,
     /// The size the app was last told to lay out in (`publish_size`): cells, or pixels for a
     /// pixel-input window. None until the first `[:resize]` has gone.
     published_size: Option<(u32, u32)>,
