@@ -125,6 +125,8 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-472 | **A private name inside a map or set literal was not refused**: `{:run other/secret}` handed another module's private function out, where `[other/secret]` was an error | ✅ **fixed** 2026-12-28: found writing the tests of ADR-1026 |
+| KI-471 | **A guest node's message was not looked into past a record**, so a function or an unknown pid held in a record's field crossed a link that refuses both | ✅ **fixed** 2026-12-28: found adding a message kind for ADR-1026 |
 | KI-470 | **In a named project, a save under `nest run --watch src` did not reach the program, and since ADR-1018 took its names away.** A definer written with its module, `(gen/defserver …)`, was skipped by every watched save, which said "reloaded" | ✅ **fixed** 2026-12-28: found by trying `nest deploy` (ADR-1025) by hand |
 | KI-469 | **A `type-alias` that names itself, or a type declared after it, checked nothing at run time when another module had a type of that name** (or called the name unknown) | ✅ **fixed** 2026-12-28: found by the tests of ADR-1023 |
 | KI-468 | **`(dissoc failure :key)` answered the failure instead of raising**, as `assoc`, `keys` and `merge` do | ✅ **fixed** 2026-12-27: found by the same fuzzer as KI-467 |

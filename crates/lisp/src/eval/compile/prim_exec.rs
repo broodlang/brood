@@ -39,6 +39,7 @@ pub(crate) fn prim2_int_fast(op: PrimOp, a: i64, b: i64) -> Option<Value> {
         | PrimOp::TableGet
         | PrimOp::MapGet
         | PrimOp::SetHas
+        | PrimOp::OpaqueOpen
         | PrimOp::ContractAwait => None,
     }
 }
@@ -201,6 +202,13 @@ pub(crate) fn prim2_inline_exec(
         }
         None if op == PrimOp::SetHas => {
             if let Some(v) = heap.set_has_inline(x, y) {
+                crate::perf_bump!(prim2_inline);
+                return Ok(Some(v));
+            }
+            Ok(None)
+        }
+        None if op == PrimOp::OpaqueOpen => {
+            if let Some(v) = heap.opaque_open_inline(x, y) {
                 crate::perf_bump!(prim2_inline);
                 return Ok(Some(v));
             }

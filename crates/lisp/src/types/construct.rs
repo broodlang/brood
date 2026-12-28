@@ -81,12 +81,12 @@ impl Ty {
     /// is the other. Strict checking accepts the keyed part when EITHER projection fits:
     /// the value is one kind or the other, and which is not known.
     pub fn keyed_kind_unknown(&self) -> Option<(Ty, Ty, Ty)> {
-        if self.tags & SHAPE_BITS != SHAPE_BITS || self.map_kv.is_some() || self.neg.is_some() {
+        if self.tags & KEYED_BITS != KEYED_BITS || self.map_kv.is_some() || self.neg.is_some() {
             return None;
         }
         let rest = (0..32)
             .map(|i| 1u32 << i)
-            .filter(|b| self.tags & b != 0 && b & SHAPE_BITS == 0)
+            .filter(|b| self.tags & b != 0 && b & KEYED_BITS == 0)
             .fold(Ty::NEVER, |acc, b| acc.union(self.project_tag(b)));
         Some((
             self.project_tag(MAP_BIT),
@@ -336,7 +336,7 @@ impl Ty {
                 fields,
                 rest: Ty::ANY,
             })),
-            ..Ty::flat(SHAPE_BITS)
+            ..Ty::flat(KEYED_BITS)
         }
         .canonical_shape()
     }
@@ -362,12 +362,28 @@ impl Ty {
         .canonical_shape()
     }
 
+    /// The **opaque** records (ADR-1026) whose identity is in `id`, a union of keyword
+    /// literals. The shape is open, so nothing is claimed about the fields, and it rides on
+    /// a tag no field operation admits.
+    pub fn opaque_of(id: Ty) -> Ty {
+        let fields = BTreeMap::from([(value::intern("__id__"), (id, true))]);
+        Ty {
+            fields: Some(Arc::new(RecordShape {
+                fields,
+                rest: Ty::ANY,
+            })),
+            ..Ty::flat(OPAQUE_BIT)
+        }
+        .canonical_shape()
+    }
+
     /// The one shape tag (`map` or `record`, ADR-542) this term carries a `fields` shape on,
     /// or 0 — for none, or for a term carrying both (its shape cannot say which it refines).
     pub(crate) fn shape_bit(&self) -> u32 {
         match self.tags & SHAPE_BITS {
             MAP_BIT if self.fields.is_some() => MAP_BIT,
             RECORD_BIT if self.fields.is_some() => RECORD_BIT,
+            OPAQUE_BIT if self.fields.is_some() => OPAQUE_BIT,
             _ => 0,
         }
     }
@@ -415,7 +431,7 @@ impl Ty {
     /// the field types the record had declared. Any other non-map tag (a vector, a string
     /// — a keyword read raises on those) still declines.
     pub(super) fn term_field_ty_or_nil(&self, key: Symbol) -> Option<Ty> {
-        if self.tags & !(SHAPE_BITS | NIL_BIT) != 0 {
+        if self.tags & !(KEYED_BITS | NIL_BIT) != 0 {
             return None;
         }
         let from_map = if self.tags & SHAPE_BITS != 0 {
@@ -439,7 +455,7 @@ impl Ty {
         for term in self.terms_vec() {
             // The `nil` member reads as the default — `(get nil :k 7)` is `7` — see
             // `term_field_ty_or_nil` for why a `nil | {…}` union is one term.
-            if term.tags & !(SHAPE_BITS | NIL_BIT) != 0 {
+            if term.tags & !(KEYED_BITS | NIL_BIT) != 0 {
                 return None;
             }
             let from_nil = (term.tags & NIL_BIT != 0).then(|| default.clone());

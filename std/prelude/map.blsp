@@ -316,7 +316,8 @@ Works on maps (by key) and vectors (by integer index, which must be in range).
           (if (and (= found :%get-in-miss-a) (= (get m k :%get-in-miss-b) :%get-in-miss-b))
             default
             (%get-in-walk found (rest path) default)))
-        default))))
+        ;; an opaque record (ADR-1026) raises, as `get` does: nil would read as an absent key
+        (if (%record-id m) (get m k) default)))))
 (defn map/get-in "The value in nested collections `m` at the key sequence `path`, or `default` (else `nil`) if any key along the way is absent. Each step looks up the way `get` does — a map by key, a vector, list or string by integer position. `(map/get-in m ())` is `m`.
 
     (map/get-in {:a {:b 1}} [:a :b])   ;=> 1
@@ -333,8 +334,9 @@ Works on maps (by key) and vectors (by integer index, which must be in range).
     (map/assoc-in {} [:a :b] 1)            ;=> {:a {:b 1}}
     (map/assoc-in [[1 2]] [0 1] 9)         ;=> [[1 9]]"
   (let (k (first path)
-        ;; a record (ADR-542) is stored into like a map, keeping its type
-        m (if (or (map? m) (%record? m) (and (vector? m) (int? k))) m {})
+        ;; a record (ADR-542) is stored into like a map, keeping its type; an opaque one is
+        ;; kept too, for `assoc` to refuse, where `{}` in its place would lose it
+        m (if (or (map? m) (%record-id m) (and (vector? m) (int? k))) m {})
         ks (rest path))
     (if (empty? ks)
       (assoc m k v)

@@ -7,15 +7,17 @@
     (if id id (type-of x))))
 
 (defn record? (x)
-  "True if `x` is a record (a `defrecord` value) — its own kind since ADR-542, never a map.
+  "True if `x` is a record (a `defrecord` value) whose fields can be read — its own kind since
+ADR-542, never a map. False for an **opaque** one (`:opaque`, ADR-1026), which has none to show;
+`record-id` answers for both.
 
     (record? 42) ;=> false
     (record? {:a 1}) ;=> false"
   (%record? x))
 
 (defn record-id (x)
-  "The nominal id (`module/name` keyword) of record `x`, or nil if `x` is not a record.
-  Unlike `%identity-of`, never falls back to `type-of`.
+  "The nominal id (`module/name` keyword) of record `x`, opaque or not, or nil if `x` is not a
+  record. Unlike `%identity-of`, never falls back to `type-of`.
 
     (record-id {:a 1}) ;=> nil"
   (%record-id x))
@@ -29,6 +31,8 @@
   (cond
     (%record? x) (%record-fields x)
     (failure? x) (%failure-fields x)
+    (%eq (type-of x) :opaque)
+      (error "fields: " (pr-str x) " is opaque — its fields are its module's")
     else x))
 
 ; ---- library type predicates ------------------------------------------------
@@ -1146,7 +1150,7 @@ positive when `a` sorts after. The seam `compare`/`<`/`sort` consult for a recor
 method, everything else to the kernel `compare`. This is the comparator `sort`/`sort-by`
 use, so a record type that defines one orders itself while built-ins keep the native path. A record type
 with no `compare-to` impl is a loud `%no-impl` error — never a silent order by map layout."
-  (if (record? a) (compare-to a b) (compare a b)))
+  (if (%record-id a) (compare-to a b) (compare a b)))
 
 ;; `<` and `<=` on a RECORD as the kernel's `%lt` / `%le` hand them back to the engine (ADR-505):
 ;; its `compare-to`, read by its sign. Called by the engine, a `receive` in a `compare-to`

@@ -446,7 +446,7 @@ pub(super) fn term_is_subtype_of_union(a: &Ty, others: &[Ty]) -> bool {
         // And a record shape (C9): its declared keys are the positions of a
         // product, so `{a: int|string}` is covered by `{a: int} | {a: string}` the way a
         // 1-tuple is. The undeclared remainder is not a position — see `record_covered_by`.
-        if (tag_bit == MAP_BIT || tag_bit == RECORD_BIT)
+        if (tag_bit == MAP_BIT || tag_bit == RECORD_BIT || tag_bit == OPAQUE_BIT)
             && let Some(shape) = part.fields.as_deref()
         {
             // A candidate whose map member ALSO carries `map<K, V>` is the intersection of

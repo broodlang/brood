@@ -110,6 +110,8 @@ Common macros (expanded once at the compile pass — runtime-free): `defmacro`
                                                     ;        checker-caught undefined-fn, not silent nil)
 ;; update with plain assoc/merge; `(record? r)`/`(record-id r)`/`(fields r)` are the id
 ;; API; a record is its own kind and is NOT `=` to a bare map (ADR-542). Typed fields: (defrecord point ((x int) (y int)))
+;; `(defrecord account (id:int balance:int) :opaque)`: only this module makes or reads one, by the private
+;; `(account 1 0)`, `(account-balance acc)`, `(account-with acc :balance 5)`; `get`/`assoc` raise on it (ADR-1026).
 ```
 
 A `fn`/`defn` body of several forms is an **implicit `do`**: each is evaluated

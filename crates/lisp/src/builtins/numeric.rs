@@ -554,7 +554,8 @@ pub(super) fn num_bin(
         // dispatching on both operands. Gating on the Map *tag* keeps the record check off
         // the numeric path — a float/decimal operand falls straight to the float arm. A pair
         // with no impl raises `no-impl`; a plain (non-record) map errors in `num_to_f64`.
-        (Value::Record { .. }, _) | (_, Value::Record { .. }) => {
+        (Value::Record { .. } | Value::Opaque { .. }, _)
+        | (_, Value::Record { .. } | Value::Opaque { .. }) => {
             arithmetic_ability_call(heap, who, args, a, b)
         }
         // A float operand anywhere: the float path (a BigInt/Decimal coerces via `f64` —
@@ -567,9 +568,9 @@ pub(super) fn num_bin(
     }
 }
 
-/// True when `v` is a record (ADR-542).
+/// True when `v` is a record (ADR-542), opaque or not: a value an operator may have a method for.
 fn is_record(_heap: &Heap, v: Value) -> bool {
-    matches!(v, Value::Record { .. })
+    matches!(v, Value::Record { .. } | Value::Opaque { .. })
 }
 
 /// Dispatch an arithmetic operator to the operator's ABILITY (`Add`, `Sub`, `Mul`, `Div`, ADR-1022) when a record is an
@@ -813,7 +814,8 @@ fn ordering(heap: &mut Heap, who: &str, a: Value, b: Value) -> Result<Option<Ord
     Ok(match (a, b) {
         (Value::Int(x), Value::Int(y)) => Some(x.cmp(&y)),
         _ if both_exact(a, b) => Some(heap.value_cmp(a, b)),
-        (Value::Record { .. }, _) | (_, Value::Record { .. }) => {
+        (Value::Record { .. } | Value::Opaque { .. }, _)
+        | (_, Value::Record { .. } | Value::Opaque { .. }) => {
             Some(compare_ability_call(heap, who, a, b)?)
         }
         _ => num_to_f64(heap, who, a)?.partial_cmp(&num_to_f64(heap, who, b)?),

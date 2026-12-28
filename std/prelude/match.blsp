@@ -667,7 +667,7 @@ NON-LINEAR patterns (the same name twice) work.
     (append (%match-map-keys pat)
       (fold (%match-map-entries pat) nil (fn (acc kv) (append acc (%pattern-vars (second kv))))))))
 
-(defn- %match-compile-map (pat target bound success fail)
+(defn- %match-compile-map (pat target bound success fail & no-fields)
   (do
     (%match-map-check pat)
     ;; Explicit `{key subpattern}` entries are tested FIRST (they can fail), then the
@@ -684,7 +684,7 @@ NON-LINEAR patterns (the same name twice) work.
           bound
           (%match-map-binds (%match-map-keys pat) (get pat :or) target success)
           fail)
-       ~fail)))
+       ~(if (empty? no-fields) fail (first no-fields)))))
 
 ;; Each explicit entry: require the key, bind its value to a temp, match the
 ;; sub-pattern against it. The key is emitted QUOTED — in pattern position a key is a
@@ -751,7 +751,11 @@ NON-LINEAR patterns (the same name twice) work.
                (pr-str mappat))))
     (let (id (%ability-id-kw name))
       `(if (%eq (/record-id ~target) ~id)
-         ~(if mappat (%match-compile mappat target bound success fail) success)
+         ~(if mappat
+            ;; an opaque record (ADR-1026) of this very name: not a failure to match, a
+            ;; question it does not answer
+            (%match-compile-map mappat target bound success fail `(/fields ~target))
+            success)
          ~fail))))
 
 ;; `(str prefix slot suffix)` — a string whose literal ends are those, the slot matched against

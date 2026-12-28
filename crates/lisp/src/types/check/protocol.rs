@@ -336,11 +336,13 @@ fn find_op_key(heap: &Heap, form: Value) -> Option<(String, String)> {
     })
 }
 
-/// The record id a `defrecord` constructor body carries: `(%record :ID {…})` (ADR-542). A map
+/// The record id a `defrecord` constructor body carries: `(%record :ID {…})` (ADR-542), or
+/// `(%opaque :ID {…})` for an opaque one (ADR-1026). A map
 /// literal is a plain map whatever keys it spells, so nothing else is a constructor body.
 fn record_ctor_id(heap: &Heap, form: Value) -> Option<String> {
     let items = list_items(heap, form)?;
-    if !matches!(items.first(), Some(&Value::Sym(h)) if head_name(h) == "%record") {
+    if !matches!(items.first(), Some(&Value::Sym(h)) if matches!(head_name(h).as_ref(), "%record" | "%opaque"))
+    {
         return None;
     }
     sym_name(*items.get(1)?)
@@ -992,6 +994,14 @@ fn read_abilities_registry(
     }
 }
 
+/// The record identities a check knows ([`record_id_names`]).
+#[derive(Default)]
+pub(super) struct RecordIds {
+    pub(super) all: HashSet<String>,
+    /// Those defined `:opaque` (ADR-1026), each with the type of its fields as written.
+    pub(super) opaque: HashMap<String, Value>,
+}
+
 /// The record ids `defrecord` has registered (`*record-ids*`, the same ground truth the
 /// optimizer's constructor detection uses). Needed to disambiguate a sealed member: an
 /// UNQUALIFIED member that also spells a built-in kind (`ratio`, `map`, `int`, …) could be
@@ -999,17 +1009,19 @@ fn read_abilities_registry(
 /// `:ratio` — the very same dispatch key the built-in kind uses. The language itself
 /// conflates them (a real `1/2` dispatches to that record's impl), so the type has to pick
 /// the same side the runtime does, and only the registry can say which exists.
-pub(super) fn record_id_names(
-    heap: &Heap,
-    expanded: &[Value],
-) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
+pub(super) fn record_id_names(heap: &Heap, expanded: &[Value]) -> RecordIds {
+    let mut out = RecordIds::default();
     // Imported/already-loaded records: the runtime registry.
     if let Some(Value::Map(mid)) = obs_registry(heap, reg::RECORD_IDS) {
         for (id, _) in heap.map_entries(mid) {
             if let Some(name) = sym_name(id) {
-                out.insert(name);
+                out.all.insert(name);
             }
+        }
+    }
+    if let Some(Value::Map(mid)) = obs_registry(heap, reg::OPAQUE_IDS) {
+        for (id, fields) in heap.map_entries(mid) {
+            out.opaque.extend(sym_name(id).map(|id| (id, fields)));
         }
     }
     // THIS file's records, which the registry cannot know: `nest check` expands the file but
@@ -1110,7 +1122,7 @@ fn collect_register_types(
 /// Walk for `(%record-register :ns/name (quote name))` — what `defrecord` expands to. The id
 /// is a BARE keyword here, unlike `%register-sealed`'s quoted ability name, so it is read
 /// directly rather than through `unquote`.
-fn collect_record_registers(heap: &Heap, form: Value, out: &mut std::collections::HashSet<String>) {
+fn collect_record_registers(heap: &Heap, form: Value, out: &mut RecordIds) {
     crate::stack::maybe_grow(64 * 1024, 1024 * 1024, || {
         let Some(items) = list_items(heap, form) else {
             return;
@@ -1119,7 +1131,13 @@ fn collect_record_registers(heap: &Heap, form: Value, out: &mut std::collections
             && crate::symbol_is!(h, "%record-register")
             && let Some(name) = items.get(1).copied().and_then(sym_name)
         {
-            out.insert(name);
+            // This file's word is the later one: it may have changed which kind a loaded
+            // record of the same name is.
+            match items.get(3).and_then(|&fields| unquote(heap, fields)) {
+                Some(fields) => out.opaque.insert(name.clone(), fields),
+                None => out.opaque.remove(&name),
+            };
+            out.all.insert(name);
         }
         for &item in items.get(1..).unwrap_or(&[]) {
             collect_record_registers(heap, item, out);

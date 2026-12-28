@@ -82,6 +82,10 @@ pub enum PrimOp {
     /// through the VM (~900 ns where the probe is ~10). Answers a set's membership
     /// (`Heap::set_has_inline`); any other receiver defers to the native and its error.
     SetHas,
+    /// `(%opaque-open x id)` — an opaque record's field map (ADR-1026), under every accessor
+    /// of one (`Heap::opaque_open_inline`). Any other value or identity defers to the native,
+    /// which raises.
+    OpaqueOpen,
     /// `(%contract-await ret call)` — answers `call`'s value. A contract shim wraps the
     /// call to its original in it, and its `Inst::Prim2` is the MARK a suspended frame is
     /// recognised by: a frame whose resume point is this instruction is a shim waiting on
@@ -236,6 +240,7 @@ impl PrimOp {
             _ if name == kw::EQ_PRIM => PrimOp::Eq,
             "%contract-await" => PrimOp::ContractAwait,
             "%set-has?" => PrimOp::SetHas,
+            "%opaque-open" => PrimOp::OpaqueOpen,
             _ => return None,
         })
     }

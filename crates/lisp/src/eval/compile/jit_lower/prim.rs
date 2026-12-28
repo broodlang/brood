@@ -881,6 +881,7 @@ fn probe_callback(op: PrimOp, funcs: Funcs) -> Option<cranelift_codegen::ir::Fun
     match op {
         PrimOp::MapGet => Some(funcs.mget),
         PrimOp::SetHas => Some(funcs.shas),
+        PrimOp::OpaqueOpen => Some(funcs.oopen),
         _ => None,
     }
 }

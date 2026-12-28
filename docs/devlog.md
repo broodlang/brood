@@ -5662,3 +5662,9 @@ without the package, and a definer written with its module (`gen/defserver`) was
 
 **2026-12-28 — `nest deploy NAME` (ADR-1025).** Checks the project, then has the program running under that name load the changed files
 in one step, its servers paused and their state changed. A warning, or a file saved since the check, and nothing is loaded.
+
+**2026-12-28 — opaque records (ADR-1026).** `(defrecord account (id:int balance:int) :opaque)` makes a value only its module can build, read or
+change; the last open question of the November design review. It is a new value kind and the 26th tag, so whatever reads fields refuses it
+without being told. Reading one costs what reading a record does. Two old faults were found on the way: a guest node's message was not looked
+into past a record (KI-471), and the privacy check skipped map and set literals (KI-472). And `defrecord` declares the accessors' types for
+`field:type` fields as it did for `(field type)` ones.

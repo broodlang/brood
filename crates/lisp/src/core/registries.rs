@@ -33,6 +33,8 @@ pub const RELOAD_DIAGNOSTICS: &str = "*reload-diagnostics*";
 
 /// Record constructors' identities (`std/prelude/seq.blsp`).
 pub const RECORD_IDS: &str = "*record-ids*";
+/// The `:opaque` ones (ADR-1026): identity → the type of its fields, a `(record …)` form.
+pub const OPAQUE_IDS: &str = "*opaque-ids*";
 /// Declared abilities (`std/prelude/abilities.blsp`).
 pub const ABILITIES: &str = "*abilities*";
 /// An ability's required abilities.

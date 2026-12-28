@@ -723,6 +723,25 @@ fn a_normal_send_carries_no_lane_byte() {
     assert_eq!(encode_payload(&f).unwrap(), plain);
 }
 
+/// An opaque record crosses as an opaque record, never as one whose fields can be read (ADR-1026).
+#[test]
+fn an_opaque_record_round_trips_opaque() {
+    let id = crate::core::value::intern("bank/account");
+    let balance = crate::core::value::intern("balance");
+    let sent = Message::Opaque(id, vec![(Message::Keyword(balance), Message::Int(3))]);
+    let mut wire = Vec::new();
+    encode_msg(&mut wire, &sent).expect("it encodes");
+    match decode_msg(&mut Cursor::new(wire)).expect("and decodes") {
+        Message::Opaque(back, ref entries) => {
+            assert_eq!(back, id);
+            assert!(
+                matches!(entries[..], [(Message::Keyword(key), Message::Int(3))] if key == balance)
+            );
+        }
+        _ => panic!("an opaque record came back as another kind"),
+    }
+}
+
 /// A record crosses a v12 link as itself (ADR-542): its id by name and its fields. Before
 /// the `M_RECORD` tag the encoder refused one outright.
 #[test]

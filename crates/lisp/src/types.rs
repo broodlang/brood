@@ -102,7 +102,12 @@ const RECORD_BIT: u32 = 1u32 << bit(Tag::Record);
 /// The tags a record SHAPE (`fields`) refines: a map's keyword-keyed shape, and a record's
 /// fields. A shape carrying the `__id__` identity literal describes a record and is built on
 /// `RECORD_BIT`; any other is a plain map's ([`Ty::record_shape`]).
-const SHAPE_BITS: u32 = MAP_BIT | RECORD_BIT;
+const SHAPE_BITS: u32 = KEYED_BITS | OPAQUE_BIT;
+/// The opaque-record tag (ADR-1026). Its shape holds the `__id__` identity and nothing else:
+/// which record it is, and that no field can be read.
+const OPAQUE_BIT: u32 = 1u32 << bit(Tag::Opaque);
+/// The tags whose fields can be read by key.
+const KEYED_BITS: u32 = MAP_BIT | RECORD_BIT;
 /// The nil tag — the one non-map a keyword read does not raise on (it answers `nil`).
 const NIL_BIT: u32 = 1u32 << bit(Tag::Nil);
 

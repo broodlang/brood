@@ -43,11 +43,28 @@ thread_local! {
     /// see [`sealed_members_ty`]. Populated and cleared with the tables above.
     static RECORD_IDS: RefCell<std::collections::HashSet<String>> =
         RefCell::new(std::collections::HashSet::new());
+
+    /// Those of [`RECORD_IDS`] defined `:opaque` (ADR-1026), each with its fields' type.
+    static OPAQUE_IDS: RefCell<std::collections::HashMap<String, Value>> =
+        RefCell::new(std::collections::HashMap::new());
 }
 
-/// Install this file's registered-record-id set (call with the ability-type table).
-pub(super) fn set_record_ids(ids: std::collections::HashSet<String>) {
-    RECORD_IDS.with(|m| *m.borrow_mut() = ids);
+/// Install this file's registered-record-id sets (call with the ability-type table): every
+/// record's, and the opaque ones'.
+pub(super) fn set_record_ids(ids: super::protocol::RecordIds) {
+    RECORD_IDS.with(|m| *m.borrow_mut() = ids.all);
+    OPAQUE_IDS.with(|m| *m.borrow_mut() = ids.opaque);
+}
+
+/// Whether the record of identity `id` is opaque.
+fn is_opaque_id(id: &str) -> bool {
+    OPAQUE_IDS.with(|m| m.borrow().contains_key(id))
+}
+
+/// What `(%opaque-open x id)` answers: a map of the fields the record declares.
+pub(super) fn opaque_fields_ty(heap: &Heap, id: &str) -> Option<Ty> {
+    let fields = OPAQUE_IDS.with(|m| m.borrow().get(id).copied())?;
+    parse_type(heap, fields)
 }
 
 thread_local! {
@@ -124,6 +141,7 @@ pub(super) fn without_tables<R>(f: impl FnOnce() -> R) -> R {
     let ability = ABILITY_TYPES.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let sealed = SEALED_OP_DOMAINS.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let records = RECORD_IDS.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let opaque = OPAQUE_IDS.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let fields = RECORD_FIELD_TYPES.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let aliases = TYPE_ALIASES.with(|t| std::mem::take(&mut *t.borrow_mut()));
     let ns = ALIAS_FILE_NS.with(|t| std::mem::take(&mut *t.borrow_mut()));
@@ -133,6 +151,7 @@ pub(super) fn without_tables<R>(f: impl FnOnce() -> R) -> R {
     ABILITY_TYPES.with(|t| *t.borrow_mut() = ability);
     SEALED_OP_DOMAINS.with(|t| *t.borrow_mut() = sealed);
     RECORD_IDS.with(|t| *t.borrow_mut() = records);
+    OPAQUE_IDS.with(|t| *t.borrow_mut() = opaque);
     RECORD_FIELD_TYPES.with(|t| *t.borrow_mut() = fields);
     TYPE_ALIASES.with(|t| *t.borrow_mut() = aliases);
     ALIAS_FILE_NS.with(|t| *t.borrow_mut() = ns);
@@ -529,6 +548,7 @@ pub(super) fn set_ability_types(map: HashMap<String, Option<Vec<String>>>) {
 pub(super) fn clear_ability_types() {
     ABILITY_TYPES.with(|m| m.borrow_mut().clear());
     RECORD_IDS.with(|m| m.borrow_mut().clear());
+    OPAQUE_IDS.with(|m| m.borrow_mut().clear());
     RECORD_FIELD_TYPES.with(|m| m.borrow_mut().clear());
     // Per-file too: left installed, the previous file's sealed ops answered for a
     // fragment `(check 'form)` in which no such ability was in scope.
@@ -633,6 +653,7 @@ pub(super) fn sealed_members_ty(members: &[String]) -> Option<Ty> {
 /// [`sealed_members_ty`]'s work, which reads the record ids in the file's view.
 fn sealed_members_ty_unlogged(members: &[String]) -> Option<Ty> {
     let mut record_ids: Option<Ty> = None;
+    let mut opaque_ids: Option<Ty> = None;
     let mut kind_ty: Option<Ty> = None;
     for member in members {
         // A member is a built-in kind when it is unqualified, `base_ty` knows the spelling,
@@ -656,7 +677,12 @@ fn sealed_members_ty_unlogged(members: &[String]) -> Option<Ty> {
             }
             None => {
                 let lit = Ty::keyword_lit(value::intern(member));
-                record_ids = Some(match record_ids {
+                let ids = if is_opaque_id(member) {
+                    &mut opaque_ids
+                } else {
+                    &mut record_ids
+                };
+                *ids = Some(match ids.take() {
                     Some(acc) => acc.union(lit),
                     None => lit,
                 });
@@ -670,12 +696,10 @@ fn sealed_members_ty_unlogged(members: &[String]) -> Option<Ty> {
         // shape that pinned the id and nothing else would, closed, describe no record at all.
         Ty::record_of_open(fields)
     });
-    match (records, kind_ty) {
-        (Some(r), Some(k)) => Some(r.union(k)),
-        (Some(r), None) => Some(r),
-        (None, Some(k)) => Some(k),
-        (None, None) => None,
-    }
+    [records, opaque_ids.map(Ty::opaque_of), kind_ty]
+        .into_iter()
+        .flatten()
+        .reduce(Ty::union)
 }
 
 /// A **record** name as a type: `(sig area (circle -> float))`, `:-> circle`.
@@ -698,6 +722,10 @@ fn sealed_members_ty_unlogged(members: &[String]) -> Option<Ty> {
 /// not complete — the ADR-181 discipline.
 fn record_ty(heap: &Heap, name: &str) -> Option<Ty> {
     let id = record_id_for(name)?;
+    // An opaque record's fields are its module's (ADR-1026): the name says which it is only.
+    if is_opaque_id(&id) {
+        return Some(Ty::opaque_of(Ty::keyword_lit(value::intern(&id))));
+    }
     // The record's DECLARED field types travel with the name. `defrecord` puts them on the
     // constructor's sig (`(sig pt (int int -> (record :__id__ :pt :x int …)))`); resolving
     // `(sig f (pt -> …))` to the bare `:__id__` shape would lose every one at the parameter
@@ -822,6 +850,7 @@ pub(super) fn base_ty(name: &str) -> Option<Ty> {
         "ratio" => Ty::of(Tag::Ratio),
         "failure" => Ty::of(Tag::Failure),
         "record" => Ty::of(Tag::Record),
+        "opaque" => Ty::of(Tag::Opaque),
         "fn" => Ty::of(Tag::Fn).union(Ty::of(Tag::Native)),
         "rope" => Ty::of(Tag::Rope),
         "pid" => Ty::of(Tag::Pid),
@@ -1125,7 +1154,7 @@ pub fn parse_type(heap: &Heap, form: Value) -> Option<Ty> {
 
 /// The base type names [`parse_type`]'s symbol arm accepts — kept beside it for the same
 /// reason [`TYPE_HEADS`] is; `base_type_names_all_parse` pins the two together.
-pub(super) const BASE_TYPE_NAMES: [&str; 31] = [
+pub(super) const BASE_TYPE_NAMES: [&str; 32] = [
     "any",
     "never",
     "int",
@@ -1150,6 +1179,7 @@ pub(super) const BASE_TYPE_NAMES: [&str; 31] = [
     "ratio",
     "failure",
     "record",
+    "opaque",
     "fn",
     "rope",
     "pid",

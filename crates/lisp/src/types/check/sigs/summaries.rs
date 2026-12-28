@@ -208,6 +208,7 @@ fn is_registry(sym: Symbol) -> bool {
     use crate::core::registries as reg;
     [
         reg::RECORD_IDS,
+        reg::OPAQUE_IDS,
         reg::ABILITIES,
         reg::ABILITY_REQUIRES,
         reg::IMPLS,

@@ -252,9 +252,10 @@ fn children(msg: &Message) -> Vec<&Message> {
         | Message::Dotted(items)
         | Message::Vector(items)
         | Message::Set(items) => items.iter().collect(),
-        Message::Map(pairs) | Message::Failure(pairs) => {
-            pairs.iter().flat_map(|(k, v)| [k, v]).collect()
-        }
+        Message::Map(pairs)
+        | Message::Failure(pairs)
+        | Message::Record(_, pairs)
+        | Message::Opaque(_, pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),
         _ => Vec::new(),
     }
 }
@@ -339,6 +340,23 @@ mod tests {
             Message::Map(vec![(keyword("run"), Message::Set(vec![native]))]),
         ]);
         assert!(carries_code(&buried));
+    }
+
+    /// KI-471: a record's fields were not looked into, so a function a record held, or a pid
+    /// it named, passed the link's edge.
+    #[test]
+    fn a_record_hides_neither_code_nor_a_pid() {
+        let id = value::intern("geo/point");
+        let native = || Message::Native(value::intern("os/cmd"));
+        let pid = Message::Pid {
+            node: *super::super::NONODE,
+            id: 42,
+        };
+        for wrap in [Message::Record, Message::Opaque] {
+            assert!(carries_code(&wrap(id, vec![(keyword("run"), native())])));
+            let holding = wrap(id, vec![(keyword("who"), pid.clone())]);
+            assert_eq!(children(&holding).len(), 2);
+        }
     }
 
     #[test]

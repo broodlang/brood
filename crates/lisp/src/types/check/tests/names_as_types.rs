@@ -681,3 +681,59 @@ fn same_named_records_in_two_modules_of_one_file_keep_their_own_types() {
         "{ws:?}"
     );
 }
+
+/// An opaque record's name is a type of its own (ADR-1026): two of them are apart, no field
+/// is read from one, and the updater knows each field's name and type.
+#[test]
+fn an_opaque_record_is_a_type_with_no_fields_to_read() {
+    let module = |body: &str| {
+        file_warnings(&format!(
+            "(defmodule bank)\n\
+             (defrecord account (id:int balance:int) :opaque)\n\
+             (defrecord email (text:string) :opaque)\n\
+             (defn open (id:int) (account id 0))\n\
+             {body}"
+        ))
+    };
+    let fine = module(
+        "(defn pay (acc:account amount:int -> account)\n\
+           (account-with acc :balance (- (account-balance acc) amount)))\n\
+         (sig worth ((or nil account) -> int))\n\
+         (defn worth (acc) (if acc (account-balance acc) 0))\n\
+         (defn used () (worth (pay (open 1) 5)))",
+    );
+    assert!(fine.is_empty(), "{fine:?}");
+    for (misuse, said) in [
+        ("(defn f (acc:account) (get acc :balance))", "bank/account"),
+        ("(defn f () (:id (open 1)))", "bank/account"),
+        ("(defn f (acc:account) (assoc acc :id 1))", "bank/account"),
+        ("(defn f (acc:account) (keys acc))", "bank/account"),
+        (
+            "(defn f (mail:email) (account-balance mail))",
+            "expects bank/account, got bank/email",
+        ),
+        (
+            "(defn f () (account-balance {:id 1 :balance 2}))",
+            "expects bank/account",
+        ),
+        (
+            "(defn f (acc:account) (account-with acc :balnce 1))",
+            "no clause accepts",
+        ),
+        (
+            "(defn f (acc:account) (account-with acc :balance \"x\"))",
+            "no clause accepts",
+        ),
+        (
+            "(defn f (acc:account) (string/upper (account-balance acc)))",
+            "expects string, got int",
+        ),
+        ("(defn f (acc:account) (+ acc 1))", "bank/account"),
+    ] {
+        let warnings = module(misuse);
+        assert!(
+            warnings.iter().any(|warning| warning.contains(said)),
+            "{misuse} — {warnings:?}"
+        );
+    }
+}

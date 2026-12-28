@@ -1328,6 +1328,14 @@ fn seq_aware_call_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> O
     match value::symbol_name_ref(head) {
         "list" => list_literal_ty(heap, items, ctx),
         "%record" if len == 3 => record_ctor_ty(heap, items, ctx),
+        "%opaque-open" if len == 3 => match items[2] {
+            Value::Keyword(id) => super::annot::opaque_fields_ty(heap, &value::symbol_name(id)),
+            _ => None,
+        },
+        "%opaque" if len == 3 => match items[1] {
+            Value::Keyword(id) => Some(Ty::opaque_of(Ty::keyword_lit(id))),
+            _ => None,
+        },
         "vector" => element_union(heap, &items[1..], ctx).map(Ty::vector_of),
         "%vector-ref" if len == 3 => vector_ref_ty(heap, items, ctx),
         name @ ("first" | "second" | "third" | "last" | "nth") => {

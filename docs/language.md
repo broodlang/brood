@@ -105,6 +105,7 @@ Lisps and lists, with the decision behind each, what a Lisper will look for and 
 | Bytes | `#b"abc"` | Immutable byte sequence, the binary counterpart of a string (see [Bytes patterns](#bytes-patterns-bit-syntax)). |
 | Function | `#<fn name>`, `#<native cons>` | Closures and builtins. |
 | Record | `#point{:x 3, :y 4}` | A value of its own kind holding named fields and a nominal identity, built by a `defrecord` constructor (ADR-542; see [Records](#records)). `type-of` is `:record`. |
+| Opaque record | `#bank/account<opaque>` | A record whose fields only its module reads, built by a `(defrecord … :opaque)` constructor (ADR-1026; see [Records](#records)). `type-of` is `:opaque`. |
 | Ref | `#<ref 0>` | A unique, opaque reference token from `(ref)` — no literal syntax; the only way to make one. Used to tag a request to its reply (see [Processes](#processes-concurrency)). |
 | Pid | `#<pid a/7>` | A process id from `self`/`spawn`; carries node identity (`node/id`). No literal syntax. The location-transparent handle for `send` — local or across a node link (see [Distributed nodes](#distributed-nodes)). |
 | Failure | `#failure{:message "…"}` | What a function returns when it cannot interpret its input — `(string/->number "abc")` (ADR-310). No literal syntax; build one with `failure` (or `failure/with`, to carry fields beside the message), test with `failure?`, read it with `error-message` and `fields`. **Neither true nor false**: a branch on one is an error (see [Truthiness](#truthiness)), and it is distinct from `nil`, which means *absence*. Prints self-identifyingly and is deliberately not re-readable — reconstructing one from text would manufacture a provenance it never had. See [Errors](#errors). |
@@ -417,6 +418,29 @@ and at runtime — whereas `(get p :witdh)` silently returns `nil`.
 type with equal fields; a record is never `=` to a map, nor to a record of another type with
 the same fields. `record?`/`record-id`/`fields` are the identity API. Functional update is
 plain `assoc`/`merge`, and the record keeps its type.
+
+**Opaque records** (ADR-1026). `:opaque` after the field list keeps the inside of a record to the module
+that defines it. Its constructor and accessors are private names, and so is an updater, `NAME-with`:
+
+```clojure
+(defmodule bank)
+(defrecord account (id:int balance:int) :opaque)
+
+(defn open (id:int) (account id 0))
+(defn balance (acc:account) (account-balance acc))
+(defn withdraw (acc:account amount:int)
+  (if (< (account-balance acc) amount)
+    (error "not enough")
+    (account-with acc :balance (- (account-balance acc) amount))))
+```
+
+No other module can make an account or change one, so what `bank` checks stays true. `get`, `(:balance acc)`,
+`assoc`, `keys`, `count`, `fields`, a `{:keys …}` pattern and `json/encode` raise on the value, in `bank` as
+elsewhere. Other modules may hold it, send it, compare it with `=`, use it as a key, call an ability on it, match
+`(record bank/account)`, and name it as a type, `acc:bank/account`; the checker reports an `email` passed for an
+`account`, and a field read from either. `type-of` is `:opaque`, `record?` is false, `record-id` answers its id. It
+prints as `#bank/account<opaque>`; `(reflect/reveal acc)` answers the fields when a person needs to look. An option
+`:derives` beside it is refused: write the `impl` with the accessors.
 
 A field may carry a type — `(defrecord point ((x int) (y int)))` — and when every
 field is typed, `(sig …)` declarations are emitted for the constructor and

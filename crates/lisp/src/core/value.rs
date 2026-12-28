@@ -518,6 +518,7 @@ pub enum HandleKind {
     Set,
     Failure,
     Record,
+    Opaque,
     Str,
     BigInt,
     Decimal,
@@ -540,6 +541,7 @@ impl HandleKind {
             HandleKind::Set => "set",
             HandleKind::Failure => "failure",
             HandleKind::Record => "record",
+            HandleKind::Opaque => "opaque",
             HandleKind::Str => "string",
             HandleKind::BigInt => "bigint",
             HandleKind::Decimal => "decimal",
@@ -556,7 +558,9 @@ impl HandleKind {
     pub fn slab(self) -> HandleKind {
         match self {
             HandleKind::Range | HandleKind::SeqView => HandleKind::Vector,
-            HandleKind::Set | HandleKind::Failure | HandleKind::Record => HandleKind::Map,
+            HandleKind::Set | HandleKind::Failure | HandleKind::Record | HandleKind::Opaque => {
+                HandleKind::Map
+            }
             HandleKind::Macro => HandleKind::Fn,
             kind => kind,
         }
@@ -615,6 +619,7 @@ impl Value {
             Value::Set(id) => (HandleKind::Set, id.0),
             Value::Failure(id) => (HandleKind::Failure, id.0),
             Value::Record { fields, .. } => (HandleKind::Record, fields.0),
+            Value::Opaque { fields, .. } => (HandleKind::Opaque, fields.0),
             Value::Str(id) => (HandleKind::Str, id.0),
             Value::BigInt(id) => (HandleKind::BigInt, id.0),
             Value::Decimal(id) => (HandleKind::Decimal, id.0),
@@ -851,9 +856,16 @@ pub enum Value {
         id: Symbol,
         fields: MapId,
     },
+    /// An **opaque** record (`(defrecord … :opaque)`, ADR-1026): what [`Value::Record`]
+    /// holds, as a kind of its own so that nothing which reads fields knows it. Only
+    /// `%opaque-open` answers its fields. At the END, as `Record` was.
+    Opaque {
+        id: Symbol,
+        fields: MapId,
+    },
 }
 
-/// The highest valid [`Value`] discriminant — currently [`Value::Record`], the last
+/// The highest valid [`Value`] discriminant — currently [`Value::Opaque`], the last
 /// variant (new kinds are appended at the END to preserve the JIT's pinned order).
 ///
 /// `eval::compile::dispatch::dbg_check_args` reads this to tell a real value from
@@ -871,7 +883,7 @@ pub enum Value {
 /// that — the test target keeps it live — so the warning only ever appeared in a real
 /// install build.
 #[cfg(any(debug_assertions, test))]
-pub(crate) const MAX_VALUE_DISCRIMINANT: u8 = 27;
+pub(crate) const MAX_VALUE_DISCRIMINANT: u8 = 28;
 
 /// The **unpacked** view of a [`Value`] — the form you `match` against.
 ///
@@ -906,7 +918,8 @@ impl Value {
             (V::Map(a), V::Map(b)) | (V::Set(a), V::Set(b)) | (V::Failure(a), V::Failure(b)) => {
                 a.0 == b.0
             }
-            (V::Record { id: x, fields: a }, V::Record { id: y, fields: b }) => {
+            (V::Record { id: x, fields: a }, V::Record { id: y, fields: b })
+            | (V::Opaque { id: x, fields: a }, V::Opaque { id: y, fields: b }) => {
                 x == y && a.0 == b.0
             }
             (V::Fn(a), V::Fn(b)) | (V::Macro(a), V::Macro(b)) => a.0 == b.0,
@@ -1003,6 +1016,11 @@ impl Value {
     #[inline]
     pub fn record(id: Symbol, fields: MapId) -> Value {
         Value::Record { id, fields }
+    }
+    /// An **opaque** record of identity `id`. See [`Value::Opaque`].
+    #[inline]
+    pub fn opaque(id: Symbol, fields: MapId) -> Value {
+        Value::Opaque { id, fields }
     }
     #[inline]
     pub fn func(id: ClosureId) -> Value {
@@ -1122,6 +1140,7 @@ pub enum Tag {
     Ratio,
     Failure,
     Record,
+    Opaque,
 }
 
 impl Tag {
@@ -1154,6 +1173,7 @@ impl Tag {
             Tag::Ratio => "ratio",
             Tag::Failure => "failure",
             Tag::Record => "record",
+            Tag::Opaque => "opaque",
         }
     }
 
@@ -1175,8 +1195,8 @@ impl Tag {
     /// Every tag, in discriminant order — the one list; the type lattice's atoms
     /// (`types::ALL_TAGS`) and the keyword cache above both read it. The check below
     /// pins each entry to its own discriminant, so a reorder or a gap fails to compile;
-    /// a tag appended after `Record` must extend this list and move that check's end.
-    pub const ALL: [Tag; 25] = [
+    /// a tag appended after `Opaque` must extend this list and move that check's end.
+    pub const ALL: [Tag; 26] = [
         Tag::Nil,
         Tag::Bool,
         Tag::Int,
@@ -1202,6 +1222,7 @@ impl Tag {
         Tag::Ratio,
         Tag::Failure,
         Tag::Record,
+        Tag::Opaque,
     ];
 }
 
@@ -1215,7 +1236,7 @@ const _: () = {
         i += 1;
     }
     assert!(
-        Tag::Record as usize + 1 == Tag::ALL.len(),
+        Tag::Opaque as usize + 1 == Tag::ALL.len(),
         "Tag::ALL must end at the last tag"
     );
 };
@@ -1231,6 +1252,7 @@ pub fn champ_rewrap(original: Value, id: MapId) -> Value {
         Value::Set(_) => Value::set(id),
         Value::Failure(_) => Value::failure(id),
         Value::Record { id: rid, .. } => Value::record(rid, id),
+        Value::Opaque { id: rid, .. } => Value::opaque(rid, id),
         _ => Value::map(id),
     }
 }
@@ -1276,6 +1298,7 @@ pub fn tag(v: Value) -> Tag {
         Value::Set(_) => Tag::Set,
         Value::Failure(_) => Tag::Failure,
         Value::Record { .. } => Tag::Record,
+        Value::Opaque { .. } => Tag::Opaque,
         // A ratio is its OWN exact type — distinct from int/float/decimal.
         Value::Ratio(_) => Tag::Ratio,
     }
@@ -1836,6 +1859,10 @@ pub(crate) mod jit_layout {
                 id: 0,
                 fields: MapId::local(0),
             },
+            Value::Opaque {
+                id: 0,
+                fields: MapId::local(0),
+            },
         ];
         // Exhaustiveness guard: this match must name every variant. When a new
         // variant appears, add it here AND to `all` above.
@@ -1868,6 +1895,7 @@ pub(crate) mod jit_layout {
                 | Value::Set(_)
                 | Value::Failure(_)
                 | Value::Record { .. }
+                | Value::Opaque { .. }
                 | Value::Ratio(_) => {}
             }
         }
@@ -1961,14 +1989,15 @@ mod discriminant_bound_tests {
                 Value::Set(_) => 24,
                 Value::Ratio(_) => 25,
                 Value::Failure(_) => 26,
-                // Keep this arm LAST, and keep MAX_VALUE_DISCRIMINANT equal to it.
                 Value::Record { .. } => 27,
+                // Keep this arm LAST, and keep MAX_VALUE_DISCRIMINANT equal to it.
+                Value::Opaque { .. } => 28,
             }
         }
 
         // The tag byte the tripwire reads must agree with the declared order, so a
         // value of the last variant sits exactly at the bound — not past it.
-        let last = Value::Record {
+        let last = Value::Opaque {
             id: 0,
             fields: MapId::local(0),
         };
