@@ -1942,6 +1942,15 @@ fn scan_until_answered(
                         );
                     }
                 }
+                // A root thread blocked here runs no safepoint, so it answers an open
+                // RUNTIME drain from this loop (`report_root_wait_liveness`), as a root
+                // waiting on its program does: what this receive holds is on the operand
+                // roots, where the copy-out finds it. `wait_for_message` hands a root
+                // back every `ROOT_WAIT_SLICE` so the answer is not left to the next
+                // message. A `nest` command blocks here for its whole run (KI-474).
+                if !crate::process::in_capture_run() {
+                    crate::process::report_root_wait_liveness(heap);
+                }
                 wait_for_message(ctx, i, deadline);
                 // Back from the wait → running again. This *block* path (the root thread,
                 // and a native-nested capture receive — §7.4) returns inline without a
@@ -2450,9 +2459,17 @@ fn wait_for_message(ctx: &CurrentProcess, i: usize, deadline: Option<SchedDeadli
     // (compute-frontier §7.8 item 6). Still under the state lock, still before the wait,
     // and the guard still lives until the wait returns.
     let _dirty = crate::process::dirty_block();
-    match deadline {
-        Some(d) => {
-            let remaining = d.remaining();
+    // A root thread comes back after a slice whatever happened, for the caller's drain
+    // answer; the caller rescans and waits again. A green process blocked here is woken
+    // only by what it waits for.
+    let slice = (!crate::process::in_capture_run()).then_some(ROOT_WAIT_SLICE);
+    let wait = match (deadline, slice) {
+        (Some(d), Some(slice)) => Some(d.remaining().min(slice)),
+        (Some(d), None) => Some(d.remaining()),
+        (None, slice) => slice,
+    };
+    match wait {
+        Some(remaining) => {
             if !remaining.is_zero() {
                 st.cv_waiters += 1;
                 let (mut g, _timed_out) = ctx
@@ -2472,6 +2489,10 @@ fn wait_for_message(ctx: &CurrentProcess, i: usize, deadline: Option<SchedDeadli
         }
     }
 }
+
+/// How long a root thread blocked in `receive` waits before it comes back to answer an
+/// open RUNTIME drain: the interval a root waiting on its program uses.
+const ROOT_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The park generation local process `pid`'s mailbox is currently on, or `None` if it is
 /// dead/unknown. A pending timer entry is **live** iff its stamped gen equals this — the

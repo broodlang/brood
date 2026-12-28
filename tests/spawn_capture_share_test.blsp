@@ -45,8 +45,8 @@
 
 (describe "a captured value shared across a fan-out"
   ;; Alone: the count it reads is the shared region's, which a test running beside it
-  ;; can grow.
-  :serial (test "a pmap promotes the value its function captures once, not once a worker"
+  ;; can grow, and which a collection cycle that test's garbage brings on resets (ADR-1028).
+  :isolated (test "a pmap promotes the value its function captures once, not once a worker"
     (let (state (into [] (range 3000))
           f (fn (index) (+ index (count state)))
           before (get (%gc-stats) :runtime-closures)

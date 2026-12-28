@@ -1151,12 +1151,16 @@ pub fn shutdown_runtime_parked(runtime: &Arc<crate::core::heap::RuntimeCode>) ->
 /// [`Heap::drain_report_due`] (a lingering drain would otherwise re-report on nearly
 /// every frame); the parked-process inspector calls `report_gen_liveness` directly. A
 /// process with no ctx (not in the live set) is skipped.
-pub fn report_drain_liveness(heap: &Heap) {
+pub fn report_drain_liveness(heap: &mut Heap) {
     if !heap.drain_report_due() {
         return;
     }
     if let Some(pid) = current_pid() {
         heap.report_gen_liveness(pid);
+        // Found pinning the drain: collect at the next safepoint, where the copy-out runs
+        // (`Heap::rehome_drain_pins`). A process that allocates little would otherwise
+        // hold the drain open until its own next collection, however far off.
+        heap.collect_soon_for_rehome();
     }
 }
 
@@ -1171,6 +1175,7 @@ pub fn report_drain_liveness(heap: &Heap) {
 /// reports for itself — and copies out what it pins (`rehome_drain_pins`), exactly as the
 /// parked inspector does for a parked heap. Called from the root's wait loop.
 pub fn report_root_wait_liveness(heap: &mut Heap) {
+    heap.release_replaced_gens();
     if !heap.drain_active() {
         return;
     }
@@ -1266,10 +1271,41 @@ pub fn free_drained_gen(heap: &Heap) -> bool {
     // arm a new one for the *other* generation in between, leaving this call to free a
     // generation that is neither drained nor dead. See `Heap::free_runtime_gen`.
     let (epoch, generation) = heap.drain_identity();
+    // The asking process answers for itself first. One that has not reached its report
+    // stride yet (a child spawned a moment ago, asking because its own promotion made
+    // the region due) would otherwise be the one process the count is short by, at every
+    // ask, for as long as only such processes ask.
+    if let Some(pid) = current_pid() {
+        heap.report_gen_liveness(pid);
+    }
     if !old_gen_drained(heap) {
         return false;
     }
-    heap.free_runtime_gen(generation, epoch)
+    let freed = heap.free_runtime_gen(generation, epoch);
+    if freed {
+        release_parked_gens();
+    }
+    freed
+}
+
+/// After a generation is freed, have every parked process let go of it
+/// ([`Heap::release_replaced_gens`]): a parked process reaches no safepoint, and its read
+/// cache would keep the freed generation's slab alive for as long as it stays parked.
+fn release_parked_gens() {
+    if parked_count() == 0 {
+        return;
+    }
+    let parked: Vec<(u64, Arc<Mailbox>)> = REGISTRY
+        .entries()
+        .into_iter()
+        .filter(|(_, mailbox)| mailbox.status.load(Ordering::Relaxed) == ST_WAITING)
+        .collect();
+    for (_, mailbox) in parked {
+        let mut state = crate::core::sync::lock(&mailbox.state);
+        if let Some(proc) = state.waiter.as_mut() {
+            proc.heap.release_replaced_gens();
+        }
+    }
 }
 
 /// Are we currently running inside a **green** (spawned) process — as opposed to the

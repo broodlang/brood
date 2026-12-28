@@ -641,6 +641,15 @@ pub(crate) struct HeapExtras {
     /// so a remembered key is the very cell the caller passed and `=` on the next call with
     /// it answers by identity, without a walk. GC-traced where `dynamics` is.
     pub(crate) memo_stores: Vec<MemoStore>,
+    /// The global tables this process's open `%isolate`s saved
+    /// ([`Heap::snapshot_globals`]), innermost last. Held here, as this process's own
+    /// data, so the RUNTIME collector sees what a snapshot holds and re-homes it with
+    /// the rest of the process: a cycle need not wait for the isolate to end.
+    pub(crate) globals_snapshots: Vec<SymbolMap<Value>>,
+    /// Set while [`Heap::restore_globals`] holds a saved table outside
+    /// `globals_snapshots`: this process neither answers a drain nor copies out of one
+    /// until the table is installed.
+    pub(crate) restoring_globals: bool,
     /// The top-level form scan's safepoint tables for the last few ropes this process
     /// scanned, most recent first (ADR-488). A string's table is cached on the string, but
     /// an editor's document is a new rope per keystroke; keeping the recent ones lets the
@@ -1152,6 +1161,11 @@ pub struct Heap {
     /// used only while its copy is in the current RUNTIME generation. A few entries: the
     /// fan-out it serves reuses one or two values.
     capture_shares: std::cell::RefCell<Vec<(Value, Value)>>,
+    /// The runtime's aging count ([`Heap::runtime_aged_count`]) when `capture_shares` was
+    /// last written. The generations are two slots used in turn, so "its copy is in the
+    /// current generation" by slot number is true again two cycles later, of a slab that
+    /// has been freed and filled anew: the memo is dropped whenever the count has moved.
+    capture_shares_aged: Cell<u64>,
     /// The pid `acked_drain_epoch` was acked under — what
     /// [`rearm_drain_ack`](Self::rearm_drain_ack) removes from the shared `drain_acks`
     /// table when a shared handle arrives after the ack (KI-188).
@@ -2148,6 +2162,7 @@ impl Heap {
             stale_arm_uid: Cell::new(0),
             acked_drain_epoch: Cell::new(0),
             capture_shares: std::cell::RefCell::new(Vec::new()),
+            capture_shares_aged: Cell::new(0),
             acked_drain_pid: Cell::new(0),
             drain_report_tick: Cell::new(0),
             p2_dirty_epoch: Cell::new(u64::MAX),
@@ -2901,6 +2916,22 @@ impl Heap {
             retired.truncate(0);
             retired.shrink_to_fit();
         }
+    }
+
+    /// Let go of every generation the collector has replaced: reload a cache slot whose
+    /// generation was freed or compacted since it was read, then drop what the cache
+    /// retired. A process holds a replaced generation's whole slab alive through these
+    /// until it next collects, and one that allocates little, or is parked, may never.
+    /// One atomic load and two compares when nothing was replaced.
+    pub(crate) fn release_replaced_gens(&mut self) {
+        let version = self.runtime.gen_version.load(Ordering::Acquire);
+        for generation in 0..2 {
+            let cached = self.gen_cache[generation].get_mut().is_some();
+            if cached && self.gen_cache_ver[generation].get() != version {
+                self.code_gen_ref(generation);
+            }
+        }
+        self.release_retired_gens();
     }
 
     /// Look up the parsed [`ClosureTemplate`] for a `MakeClosure` site's `fn_rest`

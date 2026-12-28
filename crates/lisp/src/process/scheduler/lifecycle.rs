@@ -388,6 +388,7 @@ fn spawn_impl_timed(
     // So `send` can tell this process shares our runtime without touching its heap.
     mailbox.set_runtime_tag(heap.runtime_tag());
     REGISTRY.insert(pid, Arc::clone(&mailbox));
+    heap.drain_ack_spawned(&child, pid);
 
     // Atomic link (`spawn_linked`): register the symmetric parent↔child link NOW — while
     // the child is registered (so `link`'s liveness check passes) but NOT yet enqueued, so

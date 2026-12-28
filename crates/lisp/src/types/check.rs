@@ -521,9 +521,14 @@ fn check_forms(
     // `*load-path*` is a global the expansion pass may change (`is_load_path_form`). Save
     // and restore it so one file's path setup cannot change how the NEXT file of a
     // project check resolves its modules (a relative entry names a different directory
-    // from each file). Safe to hold across the check — GC is blocked.
+    // from each file). Kept on the operand roots for the length of the check, not in a
+    // Rust local: a module load inside the check reaches safepoints, and the RUNTIME
+    // collector may move or free the generation the value lives in meanwhile. Held off
+    // the roots, the restore below re-published a handle into a freed generation (KI-474).
     let load_path_sym = crate::core::value::intern(reg::LOAD_PATH);
     let saved_load_path = heap.env_get(heap.global(), load_path_sym);
+    let saved_load_path_root = heap.roots_len();
+    heap.push_root(saved_load_path.unwrap_or(Value::Nil));
     let prev_ns = heap.set_compile_ns(file_ns);
     // Region model (ADR-223): a file may declare more than one `(defmodule …)`. Install the
     // per-module forward-ref pre-scan and start on the FIRST module's region; the
@@ -571,7 +576,9 @@ fn check_forms(
     // Balance the GC roots pushed while expanding (input forms + their expansions) and
     // restore the compile-namespace state — on the clean AND the panic path.
     heap.truncate_roots(roots_base);
-    if let Some(saved) = saved_load_path {
+    let saved = heap.root_at(saved_load_path_root);
+    heap.truncate_roots(saved_load_path_root);
+    if saved_load_path.is_some() {
         let global = heap.global();
         heap.env_define(global, load_path_sym, saved);
     }

@@ -5687,6 +5687,8 @@ named project (KI-473).
 
 **2026-12-28 — `math/mod` takes any two numbers (ADR-1027).** `(math/mod 7.5 2)` is `1.5`; two integers are as they were.
 
+**2026-12-28 — The shared region frees large data (ADR-1028, KI-474).** A global rebound to a large value, or a large value a `spawn`
+captures, is reclaimed: 2,000 of either held 930 MB and hold 67 to 80 MB. The collector now runs during a test file too.
 **2026-12-28 — a program on Windows ends without its libraries' teardown.** `_exit` there still tells every library that the process ends
 (`DllMain`), so it is `TerminateProcess` on itself once a GPU driver is loaded, as ADR-911 has it elsewhere. And a packed program says in its log which card it draws on.
 

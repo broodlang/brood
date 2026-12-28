@@ -987,6 +987,19 @@ pub(super) fn slab_bytes(s: &Slabs) -> usize {
         + s.envs.len() * size_of::<EnvFrame>()
 }
 
+/// What one unit of a shared generation's size stands for, in bytes of data. The trigger's
+/// floor and thresholds are counts of closures; at this weight the default floor of 4096
+/// is 32 MiB of data. A cycle is not free: it copies what is live and resets every native
+/// arm (the code epoch moves), so data must pile up to tens of megabytes before it is
+/// worth one. At a kilobyte a unit, an ordinary program's code lists alone crossed the
+/// floor and cycles ran where none had (a hot receive loop fell out of native code
+/// mid-test).
+pub(super) const RT_UNIT_BYTES: usize = 8 * 1024;
+/// A cons cell in the shared region: two values.
+const RT_PAIR_BYTES: usize = 16;
+/// A map node in the shared region, as an estimate: its header and a few entries.
+const RT_MAP_NODE_BYTES: usize = 96;
+
 /// Append-only code slabs for the shared RUNTIME region. `boxcar::Vec` gives
 /// lock-free reads that return stable references (existing elements never move
 /// or free as the vector grows), so process threads read closure bodies without
@@ -995,6 +1008,10 @@ pub(super) fn slab_bytes(s: &Slabs) -> usize {
 pub(super) struct CodeSlabs {
     pub(super) pairs: boxcar::Vec<(Value, Value)>,
     pub(super) vectors: boxcar::Vec<VecStore>,
+    /// Bytes this generation holds in data whose size its slab counts do not show: a
+    /// vector's items, a string's text, a blob (shared, and kept alive from here). Read by
+    /// [`size_units`](Self::size_units). Counted where such a value is pushed.
+    pub(super) payload_bytes: std::sync::atomic::AtomicUsize,
     pub(super) maps: boxcar::Vec<MapNode>,
     pub(super) strings: boxcar::Vec<LocalString>,
     /// Bignums `def`'d into a global / baked as a literal into shared RUNTIME
@@ -1095,6 +1112,27 @@ pub(crate) fn rt_vec_entry_stride() -> Option<usize> {
 }
 
 impl CodeSlabs {
+    /// Count `bytes` of data pushed into this generation (see `payload_bytes`).
+    #[inline]
+    pub(super) fn note_payload(&self, bytes: usize) {
+        self.payload_bytes
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The size of this generation, for the collector's trigger: its closures, plus a unit
+    /// for each [`RT_UNIT_BYTES`] of data. The trigger counted closures alone, which is
+    /// right for code and blind to data: a global rebound to a fresh large value, or a
+    /// large value a `spawn` captures (ADR-908), grew the region with no closure, and
+    /// nothing ever reclaimed it (KI-474).
+    pub(super) fn size_units(&self) -> usize {
+        let data = self.pairs.count() * RT_PAIR_BYTES
+            + self.maps.count() * RT_MAP_NODE_BYTES
+            + self
+                .payload_bytes
+                .load(std::sync::atomic::Ordering::Relaxed);
+        self.closures.count() + data / RT_UNIT_BYTES
+    }
+
     /// Record where vector `i`'s bucket keeps its `VecStore`s, if that is not known yet —
     /// called by the callback after it has read vector `i`, so the next read of any vector
     /// in the same bucket stays in native code.

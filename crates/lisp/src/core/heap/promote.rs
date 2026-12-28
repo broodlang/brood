@@ -56,6 +56,11 @@ impl Heap {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         let current = self.runtime.cur_gen();
+        // Under the promote lock, so the count cannot move before this promote lands.
+        let aged = self.runtime_aged_count();
+        if self.capture_shares_aged.replace(aged) != aged {
+            self.capture_shares.borrow_mut().clear();
+        }
         let remembered = self
             .capture_shares
             .borrow()
@@ -351,6 +356,9 @@ impl Heap {
                 fwd.pairs.insert(src, promoted);
             }
         }
+        // Cells count toward the generation's size by their slab's length; arm the
+        // safepoint's probe so it is read (`rt_dirty`).
+        self.runtime.rt_dirty.store(true, Ordering::Relaxed);
         acc
     }
 
@@ -398,6 +406,7 @@ impl Heap {
             self.runtime.cur_gen(),
         );
         fwd.maps.insert(id, nid);
+        self.runtime.rt_dirty.store(true, Ordering::Relaxed);
         nid
     }
 
