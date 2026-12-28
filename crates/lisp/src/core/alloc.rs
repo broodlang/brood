@@ -117,12 +117,22 @@ thread_local! {
 /// **Never default this to `0`/unlimited** — a non-collecting path (or the prelude
 /// *builder*, where GC is off) could still eat host RAM; an unlimited default once
 /// OOM-froze the machine.
+///
+/// A 32-bit target (the wasm playground) keeps 3 GiB and 2 GiB: more does not fit its `usize`.
+#[cfg(target_pointer_width = "64")]
 pub const TEST_DEFAULT_HARD: usize = 6 * 1024 * 1024 * 1024; // 6 GiB
+/// See the 64-bit definition.
+#[cfg(not(target_pointer_width = "64"))]
+pub const TEST_DEFAULT_HARD: usize = 3 * 1024 * 1024 * 1024; // 3 GiB
 /// Soft default for the test runners: a runaway fails with the catchable `E0043`
 /// before the hard abort. It is a process-wide total, so the cases that die on it are
 /// whichever happen to be running when the suite crosses it — the tree-walker arm,
 /// which allocates the most, crosses first.
+#[cfg(target_pointer_width = "64")]
 pub const TEST_DEFAULT_SOFT: usize = 4 * 1024 * 1024 * 1024; // 4 GiB
+/// See the 64-bit definition.
+#[cfg(not(target_pointer_width = "64"))]
+pub const TEST_DEFAULT_SOFT: usize = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 /// Allocator wrapper that tallies bytes in/out and enforces [`HARD_LIMIT`],
 /// delegating the actual alloc/free to [`BACKEND`] (mimalloc).
