@@ -124,7 +124,7 @@ true remainder (see `wrap`).
       (let (r (math/rem a b)) (if (< r 0) (+ r (if (< b 0) (- b) b)) r))
       (number-mod a b))
     (number-mod a b)))
-(sig mod (and (int int -> int) (number number -> number)))
+(sig mod (number number -> number))
 
 (defability Numeric
   "Float-domain questions every numeric type can answer.
