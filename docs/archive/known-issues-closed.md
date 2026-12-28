@@ -50,7 +50,7 @@ captured by a writer), `std_check_test.blsp` 50 to 90 MB, `audit_test.blsp` abou
 3. Under `nest test` every file runs inside `%isolate`, and a generation does not age while a globals snapshot is out (KI-259): the suite's
    run has `aged 0` at 17,000 closures. So the suite keeps everything whatever the trigger does.
 
-**Fixed** 2026-12-28 (ADR-1029). The three parts above were seven in the end: the trigger, running code's literals, a prompt copy-out, the
+**Fixed** 2026-12-28 (ADR-1030). The three parts above were seven in the end: the trigger, running code's literals, a prompt copy-out, the
 asking process and a new child unreported, each process keeping every replaced generation alive, the trigger's back-off, and the globals
 snapshot with a root thread that never answered. The reproductions hold 67 to 80 MB. The suite's 2 GB peak turned out to be two heavy tests
 side by side, so the runner's limit stays at 4 GiB.
