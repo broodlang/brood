@@ -106,6 +106,14 @@ impl GpuWindow {
         refuse_software(&adapter)?;
         let (device, queue) = request_device(&adapter)?;
         super::pipeline_cache::open(&adapter, &device);
+        if std::env::var_os("BROOD_GUI_STALL_MS").is_some() {
+            // What a program that keeps its own output ran on: the first thing asked of a slow or broken one.
+            let info = adapter.get_info();
+            eprintln!(
+                "[gui-gpu] {} ({:?}, {:?}), driver {} {}",
+                info.name, info.device_type, info.backend, info.driver, info.driver_info
+            );
+        }
         // The driver is loaded now: shut the GUI thread's gate before its exit handler runs.
         crate::host::gui::backend::close_at_exit();
 

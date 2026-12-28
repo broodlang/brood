@@ -429,9 +429,18 @@ pub fn forgo_exit_handlers() {
     EXIT_HANDLERS_FORGONE.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+}
+
 /// End the process now, running no C exit handler and no library destructor: what
 /// `std::process::exit` would have written is flushed first (Rust's stdout buffer, and C's
 /// stdio for a library that printed through it), then `_exit`.
+/// On Windows `_exit` still has every library told that the process ends (`DllMain`), a GPU
+/// driver's teardown with it; `TerminateProcess` on the process itself is the end that tells none.
 #[cfg(any(unix, windows))]
 fn end_without_exit_handlers(code: i32) -> ! {
     use std::io::Write;
@@ -441,6 +450,8 @@ fn end_without_exit_handlers(code: i32) -> ! {
     // `_exit` ends the process and does not return.
     unsafe {
         libc::fflush(std::ptr::null_mut());
+        #[cfg(windows)]
+        TerminateProcess(GetCurrentProcess(), code as u32);
         libc::_exit(code)
     }
 }

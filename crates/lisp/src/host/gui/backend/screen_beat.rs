@@ -223,6 +223,7 @@ mod tests {
         let (refresh, refreshes) = mpsc::channel::<()>();
         let mut beat =
             ScreenBeat::counted("screen".into(), move || refreshes.recv().is_ok()).unwrap();
+        assert_eq!(beat.screen(), "screen");
         let long = Duration::from_secs(20);
         let start = Instant::now();
         refresh.send(()).unwrap();
