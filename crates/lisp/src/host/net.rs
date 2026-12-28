@@ -2751,6 +2751,11 @@ fn udp_address(what: &str, host: &str, port: u16) -> std::io::Result<std::net::S
 pub fn udp_open(host: &str, port: u16, subscriber: u64) -> std::io::Result<u64> {
     reactor_up()?;
     let std_socket = std::net::UdpSocket::bind(udp_address("udp-open", host, port)?)?;
+    // A send to a broadcast address is refused without it. Multicast does not reach every
+    // machine of a home network: Windows may send it out of an adapter that is not connected
+    // ("unreachable host"), and wireless access points drop it. A system that will not grant
+    // it still has a socket for everything else.
+    let _ = std_socket.set_broadcast(true);
     std_socket.set_nonblocking(true)?;
     let local = std_socket.local_addr()?.port();
     let socket = MioUdp::from_std(std_socket);

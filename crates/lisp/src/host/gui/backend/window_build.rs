@@ -219,6 +219,8 @@ pub(super) fn build_window(
         frame_period_at: Instant::now(),
         refresh_millihertz: Arc::new(AtomicU32::new(millihertz.unwrap_or(0))),
         present_events: spec.present_events,
+        #[cfg(windows)]
+        screen_beat: None,
         published_size: None,
         scroll_last_tick: Instant::now(),
         scroll_pending: false,

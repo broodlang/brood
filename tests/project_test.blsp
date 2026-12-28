@@ -645,6 +645,19 @@
       (let (manifest (reflect/read-first (first (project-release/bundle-collect root))))
         (assert= (vec (sort (project/plist-get (rest manifest) :project-modules)))
           ["app" "util"]))))
+  (test "bundle-collect keys a module by the name it declares, whatever folder it lies in"
+    (let (root (test/temp-dir "bundle-folders"))
+      (file/mkdir (path/join root "src/cars"))
+      (file/mkdir (path/join root "src/web"))
+      (file/spit (path/join root "project.blsp")
+        "(project :name \"folders\" :source-paths [\"src\"] :main app)\n")
+      (file/spit (path/join root "src/app.blsp") "(defmodule app)\n(defn main () (wheels/count-of))\n")
+      (file/spit (path/join root "src/cars/wheels.blsp") "(defmodule wheels)\n(defn count-of () 4)\n")
+      (file/spit (path/join root "src/web/routes.blsp") "(defmodule web/routes)\n(defn all () nil)\n")
+      (let (bundle (project-release/bundle-collect root))
+        (is (includes? bundle "wheels"))
+        (is (not (includes? bundle "cars/wheels")))
+        (is (includes? bundle "web/routes")))))
   (test "bundle-collect refuses a runtime the manifest's :brood does not admit"
     ;; `nest release` never calls `setup`, so without its own check an image built on an
     ;; older brood shipped a project that requires a newer one

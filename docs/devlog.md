@@ -5662,3 +5662,11 @@ without the package, and a definer written with its module (`gen/defserver`) was
 
 **2026-12-28 — `nest deploy NAME` (ADR-1025).** Checks the project, then has the program running under that name load the changed files
 in one step, its servers paused and their state changed. A warning, or a file saved since the check, and nothing is loaded.
+
+**2026-12-28 — a changed map keeps the branches it shares with a global one (KI-475).** Found by a packaged game on Windows that died with
+"runtime map node" at the end of a race.
+
+**2026-12-28 — a packaged program on Windows.** `nest release` keys a module by the name it declares, whatever folder it lies in; a program with no terminal keeps
+what it says in `%LOCALAPPDATA%\<name>\output.log`, and waits are as fine as elsewhere (`timeBeginPeriod`). Pictures are drawn with Vulkan and shown through DXGI, and a
+window on the slower of two screens is told of its presents at that screen's own refresh (`screen_beat.rs`): Windows hands them over on the faster one's beat,
+65 a second at 60 Hz. UDP sockets may broadcast. `BROOD_GUI_STALL_MS` says which paints took long.
