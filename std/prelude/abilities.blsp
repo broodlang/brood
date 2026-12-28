@@ -201,6 +201,7 @@ resolution; `%impl-for` is what picks the winner."
   hot-reload (silent); a strictly lower-tier registration is ignored (a higher tier holds the
   slot). Read-modify-write of `*impls*` — register at load time, as top-level `impl` does."
   (%register-impl-check-key aname key)
+  (%register-impl-check-opaque aname key)
   (%register-impl-check-arity aname op f)
   (%install-impl aname op key f from))
 
@@ -228,6 +229,17 @@ ordinary ability, a vector of as many ids as `:dispatch` names positions for the
             ": it dispatches on its first argument, so an impl is for one id, got "
             (pr-str key))
         else nil))))
+
+(defn- %register-impl-check-opaque (aname key)
+  "Refuse to make an `:opaque` record (ADR-1026) a collection: `seq`, `count`, `get` and `conj`
+raise on one without asking for a method, so the impl would never run."
+  (when (and (includes? '(Seqable Counted Lookup Conjable) aname) (contains? *opaque-ids* key))
+    (error "impl "
+      aname
+      ": "
+      (->string key)
+      " is an `:opaque` record, which is no collection, so this would never be called — "
+      "give its module a function that answers the items instead")))
 
 (defn- %install-impl (aname op key f from)
   "The registration itself — precedence, the cross-module conflict warning, the two registry

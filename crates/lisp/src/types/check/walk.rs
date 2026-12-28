@@ -219,13 +219,19 @@ fn check_arg_against_param(
         && !ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH)
     {
         let msg = format!(
-            "{}: argument {} expects {}, got {} ({}){}",
+            "{}: argument {} expects {}, got {} ({}){}{}",
             callee,
             i + 1,
             crate::types::check::annot::display_ty(param),
             crate::types::check::annot::display_ty(&g.bound),
             crate::syntax::printer::print(heap, arg),
             inclusion_reason(&g, param, "the argument's"),
+            // (against another record's name the two names say it)
+            if reads_fields(param) {
+                crate::types::check::annot::opaque_note(&g.bound)
+            } else {
+                ""
+            },
         );
         // Anchor at the offending ARGUMENT when it's a positioned sub-form (a nested
         // call), else the call form.
@@ -599,6 +605,12 @@ fn check_dispatch_hooks(
     }
 }
 
+/// Does `param` take values for their fields or items: a map, a record or a collection?
+fn reads_fields(param: &Ty) -> bool {
+    use crate::types::Tag;
+    !param.is_disjoint(&Ty::of(Tag::Map)) || !param.is_disjoint(&Ty::of(Tag::Record))
+}
+
 /// The receivers a keyword lookup can address: a map (by key), a set (by membership), or
 /// nil (empty).
 fn keyed_receiver() -> Ty {
@@ -640,9 +652,10 @@ fn check_keyword_accessor(
                 Lint::TypeMismatch,
                 arg_pos(heap, items[1], form),
                 format!(
-                    "{shown}: expected a map, record, set or nil to look up in, got {} ({})",
+                    "{shown}: expected a map, record, set or nil to look up in, got {} ({}){}",
                     gradual.bound,
                     crate::syntax::printer::print(heap, items[1]),
+                    crate::types::check::annot::opaque_note(&gradual.bound),
                 ),
             ));
         }
@@ -664,6 +677,8 @@ fn check_keyword_get(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: 
     let gradual = gradual_of(heap, items[1], ctx);
     if !gradual.bound.is_never()
         && gradual.bound.is_disjoint(&keyed_receiver())
+        // (an opaque record is no indexed collection either: the signature's check says it)
+        && crate::types::check::annot::opaque_note(&gradual.bound).is_empty()
         && !ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH)
     {
         out.push(Finding::new(
@@ -1047,7 +1062,64 @@ fn check_named_call(
     if let Some(sig) = sig {
         check_args_against_sig(heap, form, s, &sig, items, ctx, out);
     }
-    check_overload_call(heap, form, s, items, ctx, out);
+    match crate::types::check::annot::opaque_updated_by(name_of(s)) {
+        Some(id) if !ctx.is_local(s) || ctx.is_file_global(s) => {
+            check_opaque_update(heap, form, s, &id, items, ctx, out)
+        }
+        _ => check_overload_call(heap, form, s, items, ctx, out),
+    }
+}
+
+/// `(account-with acc :id 1 :balance 2)`: an opaque record's updater (ADR-1026). Its signature
+/// describes one pair, so each is judged as the call it amounts to. A field that is not there
+/// and a pair with half missing are named for what they are; both raise when they run.
+fn check_opaque_update(
+    heap: &Heap,
+    form: Value,
+    updater: Symbol,
+    id: &str,
+    items: &[Value],
+    ctx: &Ctx,
+    out: &mut Vec<Finding>,
+) {
+    let (Some(&record), Some(pairs)) = (items.get(1), items.get(2..)) else {
+        return;
+    };
+    let declared = crate::types::check::annot::opaque_fields_ty(heap, id);
+    let declared = declared.as_ref().and_then(Ty::record_fields);
+    let mut report = |message: String| {
+        if !ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH) {
+            let position = heap.form_pos_only(form);
+            out.push(Finding::new(Lint::TypeMismatch, position, message));
+        }
+    };
+    let mut known = Vec::new();
+    for pair in pairs.chunks(2) {
+        let shown = crate::syntax::printer::print(heap, pair[0]);
+        if let (Value::Keyword(field), Some(declared)) = (pair[0], declared)
+            && !declared.contains_key(&field)
+        {
+            let fields: Vec<String> = declared
+                .keys()
+                .map(|&name| format!(":{}", value::symbol_name_ref(name)))
+                .collect();
+            report(format!(
+                "{}: {id} has no field {shown} — it has {}",
+                name_of(updater),
+                fields.join(", "),
+            ));
+        } else if let &[field, value] = pair {
+            known.push([items[0], record, field, value]);
+        } else {
+            report(format!(
+                "{}: the field {shown} is given no value",
+                name_of(updater)
+            ));
+        }
+    }
+    for call in known {
+        check_overload_call(heap, form, updater, &call, ctx, out);
+    }
 }
 
 /// Each argument of a call against its parameter in the callee's `sig`, and a callback
@@ -1248,10 +1320,10 @@ fn walk_operands(heap: &Heap, form: Value, items: &[Value], ctx: &Ctx, out: &mut
     let head_is_macro =
         matches!(items.first(), Some(&Value::Sym(s)) if resolves_to_macro(heap, ctx, s));
     // A `do`'s non-final forms are a body sequence, so a bare symbol among them is
-    // evaluated and discarded — see `lint_discarded_symbols`, which also recognises the
+    // evaluated and discarded — see `lint_discarded`, which also recognises the
     // `f(x)` shape that lands there.
     if matches!(items.first(), Some(&Value::Sym(s)) if crate::symbol_is!(s, kw::DO)) {
-        lint_discarded_symbols(heap, &items[1..], form, ctx, out);
+        lint_discarded(heap, &items[1..], form, ctx, out);
     }
     if !head_is_macro {
         // A `fold`/`reduce` callback written as a `fn` literal is walked with its

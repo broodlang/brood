@@ -439,8 +439,12 @@ No other module can make an account or change one, so what `bank` checks stays t
 elsewhere. Other modules may hold it, send it, compare it with `=`, use it as a key, call an ability on it, match
 `(record bank/account)`, and name it as a type, `acc:bank/account`; the checker reports an `email` passed for an
 `account`, and a field read from either. `type-of` is `:opaque`, `record?` is false, `record-id` answers its id. It
-prints as `#bank/account<opaque>`; `(reflect/reveal acc)` answers the fields when a person needs to look. An option
-`:derives` beside it is refused: write the `impl` with the accessors.
+prints as `#bank/account<opaque>`; `(reflect/reveal acc)` answers the fields when a person needs to look.
+
+`account-with` takes any number of `:field value` pairs. The checker reports a misspelt field, one with no value and
+a value of the wrong type in any of them, and the first two raise when they run. These are refused where the record is defined: a field named `with`,
+`:derives` beside `:opaque` (write the `impl` with the accessors), and an `impl` of `Seqable`, `Counted`, `Lookup`
+or `Conjable`, which nothing would call.
 
 A field may carry a type — `(defrecord point ((x int) (y int)))` — and when every
 field is typed, `(sig …)` declarations are emitted for the constructor and

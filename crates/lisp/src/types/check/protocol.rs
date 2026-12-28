@@ -137,6 +137,24 @@ pub(super) fn check_impls(
             .into_iter()
             .find(|(ability, _, _)| *ability == pname)
             .map(|(_, _, id)| id);
+        // The kernel's collection calls raise on an opaque record without asking for a method
+        // (ADR-1026), so `%register-impl` refuses one; said here before it is loaded.
+        if matches!(
+            pname.as_str(),
+            "Seqable" | "Counted" | "Lookup" | "Conjable"
+        ) && let Some(id) = impl_id.as_deref()
+            && super::annot::is_opaque_id(id)
+        {
+            out.push(Finding::new(
+                Lint::Conformance,
+                pos,
+                format!(
+                    "ability {pname}: {id} is an opaque record, which is no collection, so this \
+                     impl would never be called — give its module a function that answers the items"
+                ),
+            ));
+            continue;
+        }
         // Every declared *required* op must be implemented, at a compatible arity. A
         // provided op (ADR-185) is covered by its default when omitted, so its absence is
         // fine; when present it is an override and is still arity-checked below.
@@ -1948,10 +1966,32 @@ pub(super) fn check_operator_sugar(
     if info.record_ids.is_empty() {
         return;
     }
+    let args = items.get(1..).unwrap_or(&[]);
+    // `(sort xs)` compares the items with each other. With one item it compares nothing, so a
+    // missing `compare-to` waits for the first list of two.
+    if crate::symbol_is!(head, "sort") && args.len() == 1 {
+        let item = super::infer::expr_ty(heap, args[0], ctx)
+            .and_then(|items| items.elem_ty_union())
+            .and_then(|item| ty_record_id(&item));
+        if let Some(id) = item.filter(|id| info.record_ids.contains(id)) {
+            let key = vec![id.clone(), id];
+            if info.missing("compare-to", &key) {
+                out.push(Finding::new(
+                    Lint::TypeMismatch,
+                    pos,
+                    format!(
+                        "sort: no impl of `compare-to` for {} — implement `Comparable`, or \
+                         pass the order: `(sort xs less?)`, `(seq/sort-by xs f)`",
+                        spelled_key(&key)
+                    ),
+                ));
+            }
+        }
+        return;
+    }
     let Some(op) = operator_op(head) else {
         return;
     };
-    let args = items.get(1..).unwrap_or(&[]);
     if args.len() != 2 {
         return;
     }

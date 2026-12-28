@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-473 | **In a named project, `nest check` never reported a `match` that misses a case of a sealed ability**: it looked the function's signature up as `mod/name`, where a project keeps it as `project/mod/name`, so the value's type was unknown. A file checked alone was right | ✅ **fixed** 2026-12-28: found reviewing ADR-1026 |
 | KI-472 | **A private name inside a map or set literal was not refused**: `{:run other/secret}` handed another module's private function out, where `[other/secret]` was an error | ✅ **fixed** 2026-12-28: found writing the tests of ADR-1026 |
 | KI-471 | **A guest node's message was not looked into past a record**, so a function or an unknown pid held in a record's field crossed a link that refuses both | ✅ **fixed** 2026-12-28: found adding a message kind for ADR-1026 |
 | KI-470 | **In a named project, a save under `nest run --watch src` did not reach the program, and since ADR-1018 took its names away.** A definer written with its module, `(gen/defserver …)`, was skipped by every watched save, which said "reloaded" | ✅ **fixed** 2026-12-28: found by trying `nest deploy` (ADR-1025) by hand |

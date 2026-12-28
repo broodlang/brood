@@ -718,7 +718,32 @@ fn an_opaque_record_is_a_type_with_no_fields_to_read() {
         ),
         (
             "(defn f (acc:account) (account-with acc :balnce 1))",
+            "no field :balnce",
+        ),
+        // whichever pair it is in
+        (
+            "(defn f (acc:account) (account-with acc :id 1 :balance \"x\"))",
             "no clause accepts",
+        ),
+        (
+            "(defn f (acc:account) (account-with acc :id 1 :balnce 2))",
+            "account-with: bank/account has no field :balnce — it has :",
+        ),
+        (
+            "(defn f (acc:account) (account-with acc :id 1 :balance))",
+            "the field :balance is given no value",
+        ),
+        (
+            "(defn f (acc:account) (do (account-with acc :id 1) acc))",
+            "the result of `account-with` is discarded",
+        ),
+        (
+            "(defn f (acc:account) (get acc :balance))",
+            "only its own module reads its fields",
+        ),
+        (
+            "(impl Seqable account (->seq (acc) [(account-id acc)]))",
+            "would never be called",
         ),
         (
             "(defn f (acc:account) (account-with acc :balance \"x\"))",
@@ -735,5 +760,59 @@ fn an_opaque_record_is_a_type_with_no_fields_to_read() {
             warnings.iter().any(|warning| warning.contains(said)),
             "{misuse} — {warnings:?}"
         );
+    }
+}
+
+/// Mistakes with a record that run without a word: each is reported, and the right spelling
+/// beside it is not.
+#[test]
+fn a_mistake_with_a_record_that_runs_silently_is_reported() {
+    let module = |body: &str| {
+        file_warnings(&format!(
+            "(defmodule geo)\n(defrecord point (x:int))\n(defrecord size (w:int))\n\
+             (defrecord key (n:int))\n\
+             (impl Comparable [key key] (compare-to (one two) (compare (key-n one) (key-n two))))\n\
+             {body}"
+        ))
+    };
+    for (wrong, said, right) in [
+        (
+            "(defn f (m:map) (do (assoc m :a 1) m))",
+            "the result of `assoc` is discarded",
+            "(defn f (m:map) (let (m (assoc m :a 1)) m))",
+        ),
+        (
+            "(defn f (m:map) (conj [1] 2) m)",
+            "the result of `conj` is discarded",
+            "(defn f () (conj [1] 2))",
+        ),
+        (
+            "(defn f (p:point) (match p ((record size) 1) (_ 0)))",
+            "never size",
+            "(defn f (p:(or point size)) (match p ((record size) 1) (_ 0)))",
+        ),
+        (
+            "(defn f (p:(or point size)) (match p ((record point) 1)))",
+            "no clause handles :geo/size",
+            "(defn f (p:(or point size)) (match p ((record point) 1) ((record size) 2)))",
+        ),
+        (
+            "(defn f (p:point) (if (= (record-id p) :geo/size) 1 0))",
+            "never be equal",
+            "(defn f (p:(or point size)) (if (= (record-id p) :geo/size) 1 0))",
+        ),
+        (
+            "(defn f () (sort [(point 1) (point 2)]))",
+            "sort: no impl of `compare-to`",
+            "(defn f () (sort [(key 1) (key 2)]))",
+        ),
+    ] {
+        let warnings = module(wrong);
+        assert!(
+            warnings.iter().any(|warning| warning.contains(said)),
+            "{wrong} — {warnings:?}"
+        );
+        let warnings = module(right);
+        assert!(warnings.is_empty(), "{right} — {warnings:?}");
     }
 }

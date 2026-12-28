@@ -1503,6 +1503,8 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   asks whether it is there. The general "is `x` in `coll`?" predicate is `(includes? coll x)`,
   over lists, vectors, sets and strings (substring). Both refuse a map: `(contains? m k)` asks
   about its keys, `(includes? (vals m) x)` about its values.
+- **A result thrown away is a mistake `nest check` names**: `(do (assoc m :a 1) m)` answers the old `m`. So are a
+  `(record NAME)` clause for a record the value never is, and a `match` on `(or a b)` with no clause for `b`.
 - **`nest check` is the loop's other half.** It reports unbound names (and `nest run`
   refuses to start over one), provable type misuse, a
   `(catch e nil)` that discards an error unread, and always-true conditions; `nest check

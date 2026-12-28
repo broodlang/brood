@@ -497,9 +497,9 @@ record built at root and an impl for it at root must land on the same dispatch i
     (if ns (keyword (str (->string ns) "/" nm)) (keyword nm))))
 
 ;; What `(account-with acc :balnce 70)` says.
-(defn %opaque-no-field (id fields field)
-  "Raise that an opaque record `id`, whose field map is `fields`, has no `field`."
-  (error (->string id) " has no field " (pr-str field) " — it has " (pr-str (keys fields))))
+(defn %opaque-no-field (id names field)
+  "Raise that an opaque record `id`, whose fields are `names`, has no `field`."
+  (error (->string id) " has no field " (pr-str field) " — it has " (pr-str names)))
 
 ;; The `(sig …)` forms for an all-typed record: the constructor arrow, then one
 ;; accessor arrow per field. Built as plain data — `sig` reads the un-expanded type.
@@ -680,9 +680,14 @@ prelude declares one, so `:derives` always names an ability from your own code."
                              (or (%defrecord-ftype f) 'any))))))
                    nil)
         ;; `(account-with acc :balance 70 …)`: an opaque record's update. Its signature is one
-        ;; arrow a field, so a field it does not have and a value of the wrong type are
-        ;; reported at the call. Further pairs go through the same name, one at a time.
+        ;; arrow a field; the checker holds every pair after the first to it as well
+        ;; (`check_opaque_update`). Two pairs have a clause of their own, a rest list being slow.
         with (%defrecord-acc-sym rec 'with)
+        _ (when (and opaque (includes? fnames 'with))
+            (error "defrecord "
+              rec ": an `:opaque` record's updater is `" with
+              "`, which is what the accessor of a field `with` would be called too — name the "
+              "field something else"))
         updater (when (and opaque (not (empty? fields)))
                   (list `(/defn- ~with
                            ~(str "The `"
@@ -691,8 +696,11 @@ prelude declares one, so `:derives` always names an ability from your own code."
                            ((r field value)
                              (if (or ~@(map fkws (fn (field) `(/%eq field ~field))))
                                (/%opaque ~id (/assoc (/%opaque-open r ~id) field value))
-                               (/%opaque-no-field ~id (/%opaque-open r ~id) field)))
-                           ((r field value & more) (/apply ~with (~with r field value) more)))
+                               (/%opaque-no-field ~id [~@fkws] field)))
+                           ((r field value field-2 value-2)
+                             (~with (~with r field value) field-2 value-2))
+                           ((r field value field-2 value-2 & more)
+                             (/apply ~with (~with (~with r field value) field-2 value-2) more)))
                     (let (arrows (map fields
                                    (fn (f)
                                      (list type-name
@@ -1226,7 +1234,7 @@ string, keyword, vector, and record keys all work.
         (+ index 1)
         size
         (cons [key index item] found)
-        (if record-key true (record? key))))))
+        (if record-key true (if (%record-id key) true false))))))
 (defn- %sort-by-walk (coll key-fn position found record-key)
   (if (empty? coll)
     [found record-key position]
@@ -1235,7 +1243,7 @@ string, keyword, vector, and record keys all work.
         key-fn
         (+ position 1)
         (cons [key position item] found)
-        (if record-key true (record? key))))))
+        (if record-key true (if (%record-id key) true false))))))
 ;; the items of sorted `triples`, the last first
 (defn- %sort-by-items (triples found)
   (if (empty? triples)

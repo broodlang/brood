@@ -57,8 +57,32 @@ pub(super) fn set_record_ids(ids: super::protocol::RecordIds) {
 }
 
 /// Whether the record of identity `id` is opaque.
-fn is_opaque_id(id: &str) -> bool {
+pub(super) fn is_opaque_id(id: &str) -> bool {
     OPAQUE_IDS.with(|m| m.borrow().contains_key(id))
+}
+
+/// The opaque record whose updater is called `name` (`account-with`, qualified or not).
+pub(super) fn opaque_updated_by(name: &str) -> Option<String> {
+    let record = name.strip_suffix("-with")?;
+    OPAQUE_IDS.with(|m| {
+        let ids = m.borrow();
+        if record.contains('/') {
+            return ids.contains_key(record).then(|| record.to_string());
+        }
+        ids.keys()
+            .find(|id| id.rsplit('/').next() == Some(record))
+            .cloned()
+    })
+}
+
+/// Said after a mismatch whose value is an opaque record: the type's name alone does not tell
+/// why a value with fields has none to read.
+pub(super) fn opaque_note(ty: &Ty) -> &'static str {
+    if !ty.is_never() && ty.is_subtype(&Ty::of(Tag::Opaque)) {
+        " — an opaque record: only its own module reads its fields, through its accessors"
+    } else {
+        ""
+    }
 }
 
 /// What `(%opaque-open x id)` answers: a map of the fields the record declares.

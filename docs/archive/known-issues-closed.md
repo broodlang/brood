@@ -5,6 +5,15 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-473 — No missing-case report for a `match` in a named project ✅ fixed 2026-12-28
+
+`(defn half (x:shape) (match x ((record circle) …)))`, `shape` sealed over `circle` and `square`, was reported by `nest check FILE` and
+passed by `nest check` in a project. The pass over `match` reads the file's `(defmodule M)` to find each function's signature, and took
+`M` as written; in a project named `p` the signatures are kept under `p/M/…`. With no signature the parameter has no type, and an unknown
+type is not judged, so nothing was said. It now asks `root_module_name`, as every other pass does.
+
+The same review found that a name evaluated and thrown away was reported in a `do` and not in the body of a `defn` or a `let`.
+
 ## KI-472 — The privacy walk skipped map and set literals ✅ fixed 2026-12-28
 
 `enforce_private_refs` walked lists and vectors, and answered "fine" for everything else. A map and a set literal are values the reader builds,

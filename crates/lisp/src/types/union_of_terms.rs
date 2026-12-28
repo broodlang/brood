@@ -27,6 +27,11 @@ impl Ty {
         }
     }
 
+    /// The members of this union, or the type alone when it is not one.
+    pub fn union_members(&self) -> Vec<Ty> {
+        self.terms_vec()
+    }
+
     /// This type's terms with ITS OWN binder stripped — the body of a recursive type
     /// (open: the references inside are this type's), where [`Ty::terms_vec`] keeps a
     /// single recursive type whole so that, pushed into a union, it stays a closed

@@ -307,6 +307,7 @@ reads another's fields this way is relying on what that module may change.
 
     (reflect/reveal 5)   ;=> 5"
   (or (%opaque-fields x) x))
+(sig reveal (any -> any))
 
 (defn internal-name? (name)
   "Whether `name` (a symbol or a string) is a `%`-name: a kernel primitive or a module's

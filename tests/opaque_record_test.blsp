@@ -1,7 +1,7 @@
 ;; Opaque records — `(defrecord account (…) :opaque)` (ADR-1026): a value whose fields only its
 ;; module reads. The constructor, the accessors and the `-with` updater are private names; `get`,
 ;; `assoc` and everything else that reads fields raise on the value, whoever calls.
-(defmodule opaque-record-test (:use test) (:use suite-helpers))
+(defmodule opaque-record-test (:use test))
 
 (defrecord account (id:int balance:int) :opaque)
 (defrecord email (text:string) :opaque)
@@ -49,11 +49,30 @@
   (test "a field with no type, and no field at all"
     (assert= [1 "two"] (bag-items (bag-with (bag nil) :items [1 "two"])))
     (assert= (marker) (marker)))
-  (test "the updater refuses a field that is not there, and half a pair"
+  (test "the updater reads the record and each value once, in the order written"
+    (let (tab (table/new)
+          note (fn (name value)
+                 (do (table/put tab :order (conj (table/get tab :order []) name)) value)))
+      (assert= (account 8 9)
+        (account-with (note :record (account 1 2)) :balance (note :balance 9) :id (note :id 8)))
+      (assert= [:record :balance :id] (table/get tab :order))))
+  (test "three pairs, and the updater passed as a function"
+    (assert= (account 5 4) (account-with (account 1 2) :id 3 :balance 4 :id 5))
+    (assert= (account 8 9) (apply account-with [(account 1 2) :id 8 :balance 9]))
+    (assert= (account 8 9)
+      (fold [[:id 8] [:balance 9]]
+        (account 1 2)
+        (fn (acc [field value]) (account-with acc field value)))))
+  (test "a field that is not there, or has no value, raises, whichever pair it is in"
     (check-allow :type-mismatch
-      (is (includes? (try (account-with (account 1 2) :balnce 3) (catch e (:message e))) ":balnce"))
+      (is (includes? (try (account-with (account 1 2) :balnce 3) (catch e (:message e)))
+            "account has no field :balnce — it has [:id :balance]"))
+      (assert-error (account-with (account 1 2) :id 3 :balnce 4))
+      (assert-error (account-with (account 1 2) :id 3 :balance 4 :idd 5))
       (assert-error (account-with (account 1 2) :balance))
-      (assert-error (account-with (account 1 2) :balance 3 :id))))
+      (assert-error (account-with (account 1 2) :balance 3 :id))
+      (assert-error (account-with (account 1 2) :balance 3 :id 4 :balance))
+      (assert-error (account-with (account 1 2) (hide :idd) 5))))
   (test "an accessor refuses any other value"
     (check-allow :type-mismatch
       (assert-error (account-balance (email "x")))
@@ -142,7 +161,10 @@
     (assert= [2 3 5]
       (into [] (map (sort [(account 1 5) (account 2 2) (account 3 3)]) account-balance))))
   (test "one with no `Comparable` has no order to sort by"
-    (assert-error (sort [(hide (email "b")) (hide (email "a"))])))
+    (assert-error (sort [(hide (email "b")) (hide (email "a"))]))
+    (assert-error (seq/sort-by [(email "b") (email "a")] hide))
+    (assert= [2 5]
+      (into [] (map (seq/sort-by [(account 1 5) (account 2 2)] hide) account-balance))))
   (test "name it as a type"
     (assert= 0 (worth-of nil))
     (assert= 2 (worth-of (account 1 2)))
@@ -156,7 +178,19 @@
 (describe "defrecord's options"
   (test "an option it does not know, and `:derives` beside `:opaque`, are refused"
     (assert-error (reflect/eval '(defrecord opaque-bad (x) :opak)))
-    (assert-error (reflect/eval '(defrecord opaque-bad (x) :opaque :derives [Worth])))))
+    (assert-error (reflect/eval '(defrecord opaque-bad (x) :opaque :derives [Worth]))))
+  (test "a field that would be called as the updater is"
+    (assert-error (reflect/eval '(defrecord opaque-bad (with:int) :opaque)))
+    ;; only an opaque record has an updater
+    (assert= 1
+      (do
+        (reflect/eval '(defrecord opaque-fine (with:int)))
+        (reflect/eval '(opaque-fine-with (opaque-fine 1))))))
+  (test "an impl that would make it a collection is refused, as nothing would call it"
+    (each '[(impl Seqable :opaque-record-test/bag (->seq (it) nil))
+             (impl Counted :opaque-record-test/bag (->count (it) 0))]
+      (fn (form)
+        (is (includes? (try (reflect/eval form) (catch e (:message e))) "no collection"))))))
 
 ;; :serial — each loads modules under fixed names.
 (describe "an opaque record from another module"

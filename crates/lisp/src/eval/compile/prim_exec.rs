@@ -308,11 +308,17 @@ pub(crate) fn prim2_dispatch_step(
 }
 
 /// Whether a binary primitive's fallback may run Brood under the builtin — an operand is a
-/// record (ADR-542), whose arithmetic, ordering and `Lookup` are Brood — and so goes through
+/// record (ADR-542), opaque or not, whose arithmetic, ordering and `Lookup` are Brood — and so goes through
 /// [`prim2_dispatch_step`] (ADR-505).
 #[inline]
 pub(crate) fn prim2_may_redirect(a: Value, b: Value) -> bool {
-    matches!(a.unpack(), ValueRef::Record { .. }) || matches!(b.unpack(), ValueRef::Record { .. })
+    let is_record = |value: Value| {
+        matches!(
+            value.unpack(),
+            ValueRef::Record { .. } | ValueRef::Opaque { .. }
+        )
+    };
+    is_record(a) || is_record(b)
 }
 
 /// [`prim2_dispatch_rooted`]'s 3-ary sibling: operands already rooted at

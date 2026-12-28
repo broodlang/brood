@@ -1048,6 +1048,7 @@ fn walk_trace_enabled() -> bool {
 fn trace_walk(heap: &Heap, name: Value, position: &str, type_expression: Value, value: Value) {
     let kind = match value {
         Value::Record { id, .. } => format!("record {}", value::symbol_name_ref(id)),
+        Value::Opaque { id, .. } => format!("opaque {}", value::symbol_name_ref(id)),
         other => value::tag(other).name().to_string(),
     };
     eprintln!(

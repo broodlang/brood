@@ -396,7 +396,7 @@ fn loaded_def_names(
 ///
 /// `_`-prefixed names are exempt (the deliberate-discard convention), and so is a symbol
 /// that is not resolvable — an unbound one already has its own, better diagnostic.
-pub(super) fn lint_discarded_symbols(
+pub(super) fn lint_discarded(
     heap: &Heap,
     body: &[Value],
     parent: Value,
@@ -406,8 +406,19 @@ pub(super) fn lint_discarded_symbols(
     if body.len() < 2 || ctx.is_suppressed(crate::types::check::ctx::SUPPRESS_UNBOUND) {
         return;
     }
+    // `(try (do (assoc v 0 :a 5) "no error") (catch …))`: a body that ends in a constant runs
+    // what is before it to see whether it raises.
+    let asks_whether_it_raises = !matches!(
+        body.last(),
+        Some(Value::Sym(_) | Value::Pair(_) | Value::Vector(_) | Value::Map(_) | Value::Set(_))
+    );
     for (i, &form) in body.iter().enumerate().take(body.len() - 1) {
-        let Value::Sym(sym) = form else { continue };
+        let Value::Sym(sym) = form else {
+            if !asks_whether_it_raises {
+                lint_discarded_result(heap, form, parent, ctx, out);
+            }
+            continue;
+        };
         let name = name_of(sym);
         if name.starts_with('_') || is_gensym_sym(sym) || is_unbound(heap, ctx, sym) {
             continue;
@@ -447,4 +458,51 @@ pub(super) fn lint_discarded_symbols(
             msg,
         ));
     }
+}
+
+/// The functions whose only effect is their result, and whose name reads as a change to their
+/// argument: what `(assoc state :n 1)` in the middle of a body was written to do, and does not,
+/// data being immutable.
+const READS_AS_A_CHANGE: &[&str] = &[
+    "assoc",
+    "dissoc",
+    "conj",
+    "merge",
+    "map/assoc-in",
+    "map/dissoc-in",
+];
+
+/// A call in a NON-FINAL body position whose result was its whole point: a "change" to a value
+/// that is immutable, or an opaque record's updater. It runs, answers the changed value, and
+/// nothing holds it.
+fn lint_discarded_result(
+    heap: &Heap,
+    form: Value,
+    parent: Value,
+    ctx: &Ctx,
+    out: &mut Vec<Finding>,
+) {
+    let Some(&Value::Sym(head)) = list_items(heap, form)
+        .as_ref()
+        .and_then(|items| items.first())
+    else {
+        return;
+    };
+    if ctx.is_local(head) {
+        return;
+    }
+    let name = name_of(head);
+    if !READS_AS_A_CHANGE.contains(&name)
+        && crate::types::check::annot::opaque_updated_by(name).is_none()
+    {
+        return;
+    }
+    out.push(Finding::new(
+        Lint::Suspicious,
+        arg_pos(heap, form, parent),
+        format!(
+            "the result of `{name}` is discarded — data is immutable, so this changes \
+             nothing; use the value the call answers, or bind it to `_` to drop it"
+        ),
+    ));
 }
