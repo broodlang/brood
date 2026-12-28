@@ -129,6 +129,7 @@ pub fn open(subscriber: u64, spec: WindowSpec) -> Result<u64, String> {
                 keys: Arc::default(),
                 key_repeat: Arc::default(),
                 latency: Arc::default(),
+                presents: Arc::default(),
                 refresh_millihertz: Arc::default(),
                 cpu_painter: (headless_paint() && !headless_gpu()).then(|| {
                     "BROOD_GUI_HEADLESS=paint paints with the CPU painter \
@@ -159,6 +160,7 @@ pub fn open(subscriber: u64, spec: WindowSpec) -> Result<u64, String> {
         keys,
         key_repeat,
         latency,
+        presents,
         refresh_millihertz,
         cpu_painter,
     } = reply_rx
@@ -173,6 +175,7 @@ pub fn open(subscriber: u64, spec: WindowSpec) -> Result<u64, String> {
             keys,
             key_repeat,
             latency,
+            presents,
             refresh_millihertz,
             cpu_painter,
         },
@@ -257,7 +260,7 @@ pub fn fullscreen(id: u64, on: bool, screen: Option<usize>) -> Result<(), String
 }
 
 /// `(gui-screens id)` — the screens there are, left to right, and which window `id` is on
-/// (ADR-1028). None headless.
+/// (ADR-1029). None headless.
 pub fn screens(id: u64) -> Result<Vec<crate::host::gui::Screen>, String> {
     if !lock(windows()).contains_key(&id) {
         return Err("gui window not open".into());
@@ -361,6 +364,16 @@ pub fn latency_histograms(id: u64) -> Result<(LatencyHistogram, LatencyHistogram
     Ok((log.keys.clone(), log.pointer.clone()))
 }
 
+/// `(gui-presents id since-ns)` — where window `id`'s last paints spent their time, oldest
+/// first, those that ended after `since_ns` (ADR-1028). Empty for a window opened without
+/// `:present-events`, and headless.
+pub fn presents(id: u64, since_ns: Option<i64>) -> Result<Vec<PresentSample>, String> {
+    let w = lock(windows());
+    let h = w.get(&id).ok_or("gui window not open")?;
+    let entries = lock(&h.presents).since(since_ns);
+    Ok(entries)
+}
+
 /// `(gui-refresh-hz id)` — the refresh rate of the monitor window `id` is on, in hertz
 /// (`59.951`, `144.0`), as the platform reports it; `None` when it does not say, and
 /// headless, where there is no monitor. Re-read at most once a second while the window
@@ -393,6 +406,7 @@ pub fn key_repeat(id: u64) -> bool {
 
 /// `(gui-draw id ops)` — paint a frame to window `id`.
 pub fn draw(id: u64, ops: Vec<Op>) -> Result<(), String> {
+    let handed = Instant::now();
     {
         let w = lock(windows());
         let Some(handle) = w.get(&id) else {
@@ -415,7 +429,7 @@ pub fn draw(id: u64, ops: Vec<Op>) -> Result<(), String> {
     gui()?
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .send_event(UserEvent::Draw { id, ops })
+        .send_event(UserEvent::Draw { id, ops, handed })
         .map_err(|_| "gui thread is gone".to_string())
 }
 

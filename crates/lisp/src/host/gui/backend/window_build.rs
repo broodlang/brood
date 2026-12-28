@@ -202,6 +202,7 @@ pub(super) fn build_window(
         caret_blink: None,
         draw_input: None,
         latency: Arc::default(),
+        present_clock: PresentClock::default(),
         zones: Vec::new(),
         shape: None,
         busy_check: None,

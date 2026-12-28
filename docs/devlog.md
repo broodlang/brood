@@ -5663,6 +5663,8 @@ without the package, and a definer written with its module (`gen/defserver`) was
 **2026-12-28 — `nest deploy NAME` (ADR-1025).** Checks the project, then has the program running under that name load the changed files
 in one step, its servers paused and their state changed. A warning, or a file saved since the check, and nothing is loaded.
 
+**2026-12-28 — `gui/presents` says where each paint's time went (ADR-1028).** For a window with `:present-events`: from `gui/draw` to
+the present returning, stage by stage, and how long the GUI thread was without a core. Always on, asked for when wanted.
 **2026-12-28 — a changed map keeps the branches it shares with a global one (KI-475).** Found by a packaged game on Windows that died with
 "runtime map node" at the end of a race.
 
@@ -5688,7 +5690,7 @@ named project (KI-473).
 **2026-12-28 — a program on Windows ends without its libraries' teardown.** `_exit` there still tells every library that the process ends
 (`DllMain`), so it is `TerminateProcess` on itself once a GPU driver is loaded, as ADR-911 has it elsewhere. And a packed program says in its log which card it draws on.
 
-**2026-12-28 — `gui/screens`, and full screen on a chosen one (ADR-1028).** `(gui/fullscreen id true 1)` fills the second screen from the left.
+**2026-12-28 — `gui/screens`, and full screen on a chosen one (ADR-1029).** `(gui/fullscreen id true 1)` fills the second screen from the left.
 
 **2026-12-28 — sound goes on when the computer's speakers change.** A stream does not follow the default device: plugging in headphones ended it with
 an error nobody acted on, and the program was silent until it was started again. The audio thread opens the device that is there now, and its

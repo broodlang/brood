@@ -95,6 +95,9 @@ pub fn key_repeats(_id: u64) -> Result<super::RepeatCounts, String> {
 pub fn latency(_id: u64) -> Result<Vec<super::LatencySample>, String> {
     Err(NOT_COMPILED.into())
 }
+pub fn presents(_id: u64, _since_ns: Option<i64>) -> Result<Vec<super::PresentSample>, String> {
+    Err(NOT_COMPILED.into())
+}
 pub fn refresh_hz(_id: u64) -> Result<Option<f64>, String> {
     Err(NOT_COMPILED.into())
 }

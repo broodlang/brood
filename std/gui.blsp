@@ -117,6 +117,13 @@ With `screen`, a place in `gui/screens`, it is on that one, a window too where t
     (fn? gui/latency)   ;=> true"
   (%gui-latency id))
 
+(defn presents (id &optional since-ns)
+  "Where window id's last paints spent their time, oldest first (at most 1024): the way to see why a frame came late, cheap enough to be always on. Kept for a window opened with `{:present-events true}`, empty for any other and headless. With `since-ns`, those that ended after it: pass the `:at` of the last entry read. Each is a map: `:at`, the nanoseconds its `[:presented t-ns]` carries, then in milliseconds, one stage after the other, `:taken` — from `gui/draw` being called to the GUI thread taking the frame (long: that thread was busy or blocked) — and `:begun`, from there to its paint beginning, both absent for a repaint of a frame already shown; `:paint`, all of the paint, and of a frame the GPU render target drew its phases `:encode` `:upload` `:acquire` (waiting for a swapchain image: the display, or the card still at work) `:scene` (recording the `[:kernel …]` ops) `:submit` `:present`. Besides: `:starved`, how long the GUI thread was ready to run without a core since the entry before (Linux; absent elsewhere); `:replaced`, the frames handed over since the last present that were never shown; and `:skipped true` where the swapchain had no image, so that nothing was presented (ADR-1028).
+
+    (gui/presents id)   ;~> [{:at 1798485262050000000 :taken 0.1 :begun 0.1 :paint 5.2 :acquire 3.9 …} …]
+    (fn? gui/presents)   ;=> true"
+  (%gui-presents id since-ns))
+
 (defn key-repeats (id)
   "How window id's held keys have repeated since it opened, as a map: `:delivered`, the OS repeats delivered to the app; `:dropped`, those dropped because one was still waiting — the app fell behind the repeat rate, so a held key moved slower than the desktop asked; and, from the last key that repeated, the desktop's `:delay` before its first repeat and the `:interval` between its last two, in milliseconds (nil before any key has repeated). Set against `gui/latency`, it says whether the app answers a repeat before the next one comes. Counts under `{:key-repeat :os}`; all zero headless (ADR-441).
 

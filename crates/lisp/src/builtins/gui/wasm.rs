@@ -39,6 +39,7 @@ wasm_unsupported_builtins!(
     gui_size_px,
     gui_refresh_hz,
     gui_screens,
+    gui_presents,
     gui_kernel_refusal,
     gui_latency,
     gui_latency_histogram,

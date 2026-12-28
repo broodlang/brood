@@ -316,6 +316,46 @@ pub(in crate::builtins) fn gui_latency_histogram(
     ]))
 }
 
+/// `(%gui-presents id since-ns)` — where window `id`'s last paints spent their time, oldest
+/// first, as maps: `:at` in nanoseconds, the stages in milliseconds (ADR-1028). `since-ns` nil
+/// for every one kept. GC-safe as `gui_latency` is.
+pub(in crate::builtins) fn gui_presents(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
+    let id = gui_window_id(heap, "%gui-presents", arg(args, 0))?;
+    let since_ns = match arg(args, 1) {
+        Value::Nil => None,
+        since => Some(expect_int(heap, "%gui-presents", since)?),
+    };
+    let entries = crate::host::gui::presents(id, since_ns).map_err(LispError::runtime)?;
+    let ms = |us: u64| Value::float(us as f64 / 1000.0);
+    let mut maps = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let mut pairs = vec![
+            (value::kw("at"), Value::int(entry.at_ns)),
+            (value::kw("paint"), ms(entry.paint_us)),
+            (value::kw("replaced"), Value::int(i64::from(entry.replaced))),
+        ];
+        for (name, us) in [
+            ("taken", entry.taken_us),
+            ("begun", entry.begun_us),
+            ("starved", entry.starved_us),
+        ] {
+            if let Some(us) = us {
+                pairs.push((value::kw(name), ms(us)));
+            }
+        }
+        if let Some(split) = entry.split {
+            for (name, us) in crate::host::gui::PRESENT_PHASES.into_iter().zip(split) {
+                pairs.push((value::kw(name), ms(us)));
+            }
+        }
+        if entry.skipped {
+            pairs.push((value::kw("skipped"), Value::boolean(true)));
+        }
+        maps.push(heap.map_from_pairs(pairs));
+    }
+    Ok(heap.alloc_vector(maps))
+}
+
 /// `(%gui-key-repeat? id)` — whether the last key press window `id`'s app took from its
 /// mailbox was an OS auto-repeat (ADR-612); false for a window not open.
 pub(in crate::builtins) fn gui_key_repeat(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
@@ -594,7 +634,7 @@ pub(in crate::builtins) fn gui_fullscreen(args: &[Value], _: EnvId, heap: &mut H
 }
 
 /// `(%gui-screens id)` — the screens there are, left to right, and which window `id` is on
-/// (ADR-1028).
+/// (ADR-1029).
 pub(in crate::builtins) fn gui_screens(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let id = gui_window_id(heap, "%gui-screens", arg(args, 0))?;
     let screens = crate::host::gui::screens(id).map_err(LispError::runtime)?;
