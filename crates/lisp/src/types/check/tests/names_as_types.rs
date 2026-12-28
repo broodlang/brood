@@ -394,6 +394,60 @@ fn a_generic_alias_is_the_type_its_arguments_make_it() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+// The argument can be a recursive type, whose reference to itself is its own; and a record the
+// body names keeps its own `?A`, which is any type and not the alias's.
+#[test]
+fn a_generic_alias_leaves_other_types_references_and_variables_alone() {
+    let warnings = |body: &str| {
+        let loads = "(defmodule crates)\n(defrecord crate ((held ?A)))";
+        let src = format!(
+            "(defmodule t (:use crates))\n\
+             (type-alias json (or nil bool string (vector json)))\n\
+             (type-alias (tree ?A) (or nil (tuple ?A (list (tree ?A)))))\n\
+             (type-alias (stack ?A) (tuple ?A crate))\n\
+             (sig take-tree ((tree json) -> int))\n(defn take-tree (t) 1)\n\
+             (type-alias (deep ?A) (or ?A (vector (deep ?A)) (map keyword (deep ?A))))\n\
+             (sig take-deep ((deep json) -> int))\n(defn take-deep (d) 1)\n\
+             (sig a-stack (int -> (stack int)))\n(defn a-stack (n) [n (crate n)])\n\
+             (sig take-stack ((stack int) -> int))\n(defn take-stack (s) 1)\n\
+             {body}"
+        );
+        file_warnings_after(loads, &src)
+    };
+    let mut wrong = Vec::new();
+    for good in [
+        "(take-tree [[true [\"a\"]] nil])",
+        "(take-tree [\"a\" (list [[[\"b\"]] nil])])",
+        "(take-tree [[[[[\"b\"]]]] (list [nil (list [true nil])])])",
+        "(take-deep [{:a [true]}])",
+        "(take-deep {:a [[{:b \"s\"}]]})",
+        "(%string-length (:held (second (a-stack 1))))",
+        "(take-stack [1 (crate 2)])",
+        "(take-stack [1 (crate \"a\")])",
+    ] {
+        let found = warnings(&format!("(defn go () {good})"));
+        if !found.is_empty() {
+            wrong.push(format!("{good}: {found:?}"));
+        }
+    }
+    for bad in [
+        "(take-tree [1 nil])",
+        "(take-tree [[true [1]] nil])",
+        "(take-tree [\"a\" (list [[1] nil])])",
+        "(take-tree [[\"a\" (list nil)] nil])",
+        "(take-deep [{:a [1]}])",
+        "(take-deep {:a [[{:b 1}]]})",
+        "(take-deep [[[{:b [[1]]}]]])",
+        "(take-stack [\"a\" (crate 2)])",
+    ] {
+        let found = warnings(&format!("(defn go () {bad})"));
+        if found.len() != 1 {
+            wrong.push(format!("{bad}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn a_generic_alias_applied_wrongly_is_reported() {
     for (form, problem) in [

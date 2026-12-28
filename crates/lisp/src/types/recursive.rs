@@ -63,14 +63,6 @@ impl Ty {
 
     /// Does a self-reference occur in this type's refinement tree, outside any nested
     /// binder?
-    /// Is there a recursive type, or a reference to one, anywhere in this type?
-    pub(super) fn holds_recursion(&self) -> bool {
-        self.mu
-            || self.terms_vec().iter().any(|term| {
-                term.mu || term.rec_ref || term.each_nested(&mut |inner| inner.holds_recursion())
-            })
-    }
-
     pub fn has_rec_ref(&self) -> bool {
         // A term that is itself a binder (a recursive type kept as one alternative of a
         // union) is closed: its references are its own.

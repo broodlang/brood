@@ -333,17 +333,42 @@ fn applied_alias_ty(heap: &Heap, name: &str, args: &[Value]) -> Option<Ty> {
     if is_self {
         return Some(Ty::rec_ref());
     }
-    // Types with a recursion of their own stay out of another's binder (one `mu` flag).
-    let binds_self = nothing_expanding()
-        && !form_mentions_rec(heap, body)
-        && !args.iter().any(Ty::holds_recursion);
+    if super::sigs::logging_view() {
+        super::sigs::note_view(super::sigs::ViewRead::TypeName {
+            name: name.into(),
+            scope: reading_scope().map(String::into_boxed_str),
+            found: super::sigs::fingerprint(&generic_alias_ty(heap, name)),
+        });
+    }
     let frame = AliasFrame {
         alias: qualified.clone(),
         params,
         args,
-        binds_self,
+        binds_self: nothing_expanding() && !form_mentions_rec(heap, body),
     };
     expand_alias(heap, name, qualified, body, frame)
+}
+
+/// The generic alias `name` with a type of its own for each parameter: what tells two aliases
+/// of one name apart, where [`named_type`] has no type for either.
+fn generic_alias_ty(heap: &Heap, name: &str) -> Option<Ty> {
+    let (qualified, form) = find_alias(heap, name)?;
+    let (params, body) = generic_alias(heap, form)?;
+    let args = params.iter().map(|param| Ty::keyword_lit(*param)).collect();
+    let frame = AliasFrame {
+        alias: qualified.clone(),
+        params,
+        args,
+        binds_self: false,
+    };
+    expand_alias(heap, name, qualified, body, frame)
+}
+
+/// The declaration being read, whose module a bare name is looked up in first.
+fn reading_scope() -> Option<String> {
+    ALIASES_EXPANDING
+        .with(|v| v.borrow().last().cloned())
+        .or_else(|| DECLARING.with(|d| d.borrow().last().cloned()))
 }
 
 /// Is no alias being expanded and no `(rec X …)` being read?
@@ -844,12 +869,9 @@ fn named_type(heap: &Heap, name: &str) -> Option<Ty> {
         .or_else(|| record_ty(heap, name))
         .or_else(|| alias_ty(heap, name));
     if super::sigs::logging_view() {
-        let scope = ALIASES_EXPANDING
-            .with(|v| v.borrow().last().cloned())
-            .or_else(|| DECLARING.with(|d| d.borrow().last().cloned()));
         super::sigs::note_view(super::sigs::ViewRead::TypeName {
             name: name.into(),
-            scope: scope.map(String::into_boxed_str),
+            scope: reading_scope().map(String::into_boxed_str),
             found: super::sigs::fingerprint(&found),
         });
     }
@@ -857,13 +879,14 @@ fn named_type(heap: &Heap, name: &str) -> Option<Ty> {
 }
 
 /// [`named_type`] asked again with `scope` as the declaring module — a logged lookup
-/// replayed in another file.
+/// replayed in another file. A generic alias answers as [`generic_alias_ty`].
 pub(super) fn named_type_in(heap: &Heap, name: &str, scope: Option<&str>) -> Option<Ty> {
+    let found = || named_type(heap, name).or_else(|| generic_alias_ty(heap, name));
     let Some(scope) = scope else {
-        return named_type(heap, name);
+        return found();
     };
     DECLARING.with(|d| d.borrow_mut().push(scope.to_string()));
-    let found = named_type(heap, name);
+    let found = found();
     DECLARING.with(|d| {
         d.borrow_mut().pop();
     });
