@@ -390,8 +390,9 @@ pub(crate) fn jit_dispatch_call(
                 fill_captures(heap, &arm, stage_base, callee_env);
                 let native_depth = heap.jit_native_depth;
                 let mut ret = Value::Nil;
-                let exit = enter_native(
+                let exit = enter_native_arm(
                     heap,
+                    &arm,
                     NativeEntry {
                         code,
                         base: stage_base,
@@ -640,8 +641,9 @@ pub(crate) fn jit_computed_link(heap: &mut Heap, argc: usize, unwind: bool) -> C
     fill_captures(heap, &arm, stage_base, callee_env);
     let native_depth = heap.jit_native_depth;
     let mut ret = Value::Nil;
-    let exit = enter_native(
+    let exit = enter_native_arm(
         heap,
+        &arm,
         NativeEntry {
             code,
             base: stage_base,

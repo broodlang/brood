@@ -1316,6 +1316,12 @@ pub(crate) fn self_inline_probe(
     {
         return None;
     }
+    // Nor a body that holds shared literals: the spliced chunk has a copy of them which the
+    // collector, moving what the arm itself holds, never sees (`leaf_inline_probe` refuses
+    // such a body for the same reason; KI-477).
+    if node_has_rt_handles(body) {
+        return None;
+    }
     // Inline ONLY pure-arithmetic/control recursion. A heap-touching body (builds `[..]`/
     // `{..}`, `cons`, `nth`, `first`/`rest`) regresses when inlined — the bigger arm + frame
     // on millions of alloc/walk activations costs more than the dispatch it removes

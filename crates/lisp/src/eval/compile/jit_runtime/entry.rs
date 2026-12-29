@@ -70,6 +70,30 @@ pub(crate) struct NativeExit {
     pub(crate) code: *const u8,
 }
 
+/// [`enter_native`] for a caller that has the callee's `arm` in hand: every entry made on a
+/// native caller's or a builtin's behalf. An arm whose body holds shared literals (the text of
+/// a `(fn …)`, a quoted list) is registered as live for the length of the call, as the
+/// interpreter registers its frames: the shared region's collector finds and moves the
+/// literals of running code through that registry alone, so without it a cycle completed
+/// inside the call freed them under the code that was about to read them (KI-477). The link
+/// that knows no arm (`FastLink`) is never made for such an arm (`fast_link_from_entry`).
+#[inline(always)]
+pub(crate) fn enter_native_arm(
+    heap: &mut Heap,
+    arm: &ArmRef,
+    entry: NativeEntry,
+    out: *mut Value,
+) -> NativeExit {
+    let registered = arm
+        .has_runtime_handles
+        .then(|| heap.live_arm_push(arm.clone()));
+    let exit = enter_native(heap, entry, out);
+    if let Some(depth) = registered {
+        heap.live_arm_truncate(depth);
+    }
+    exit
+}
+
 /// Run one native activation: install its state in the heap fields the runtime's callbacks
 /// read, call it, and restore them. `out` receives the value on outcome 0 (see
 /// [`crate::jit::JitArmFn`] for why it is a pointer and what may not happen before its
