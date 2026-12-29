@@ -147,7 +147,7 @@ static CURATED_SIGS: LazyLock<SymbolMap<Sig>> = LazyLock::new(|| {
     // `--strict`, at every one of the six such sites in bedit.
     put("map", Sig::new(vec![seq, cb1.clone()], Ty::LIST));
     put("reduce", Sig::new(vec![seq, any, cb2.clone()], any));
-    put("fold", Sig::new(vec![seq, any, cb2], any));
+    put("fold", Sig::new(vec![seq, any, cb2.clone()], any));
     // The rest of the data-first sequence walkers (ADR-308) — curated for the same
     // reason, and because their ABSENCE was load-bearing: during bedit's 0.20
     // migration, seven pre-reorder call sites (`(take n coll)`, `(drop n coll)`,
@@ -169,6 +169,24 @@ static CURATED_SIGS: LazyLock<SymbolMap<Sig>> = LazyLock::new(|| {
     for n in ["mapcat", "seq/filter", "seq/reject", "seq/keep"] {
         put(n, Sig::new(vec![seq, cb1.clone()], Ty::LIST));
     }
+    // Their siblings that build a vector, or a view, or order and cut up what they are given:
+    // missing here, `(seq/mapv f xs)` and `(seq/sort-by f xs)` passed unread (KI-478). The
+    // results are the ones inference reads from their bodies.
+    let vector = Ty::of(Tag::Vector);
+    for n in ["seq/mapv", "seq/mapcatv"] {
+        put(n, Sig::new(vec![seq, cb1.clone()], vector.clone()));
+    }
+    for n in ["seq/lmap", "seq/lfilter", "seq/lkeep", "seq/lreject"] {
+        put(n, Sig::new(vec![seq, cb1.clone()], Ty::of(Tag::Pair)));
+    }
+    for n in ["seq/sort-by", "seq/chunk-by"] {
+        put(n, Sig::new(vec![seq, cb1.clone()], Ty::LIST));
+    }
+    put("seq/scan", Sig::new(vec![seq, any, cb2.clone()], Ty::LIST));
+    put(
+        "seq/reduce-while",
+        Sig::new(vec![seq, any, cb2.clone()], any),
+    );
     // The count is `number`, not `int`: the merely-wider residue (a provably-int
     // value typed `number` — observer's `start`, string.blsp's `(inc lim)`) is the
     // class the checker deliberately defers (ADR-011), and the STRICT gate showed

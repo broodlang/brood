@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-478 | **`nest check` was silent on a function passed where the collection belongs**, `(seq/mapv f xs)` with a lambda and `(map inc xs)` with a name | ✅ **fixed** 2026-12-29. Guard: `combinator_collection_slot_rejects_the_old_argument_order` |
 | KI-477 | **A function called from native code could read another function's text: "parameter list must be a list", a wrong arity, a wrong answer**, when the shared region's collector completed a cycle while it ran | ✅ **fixed** 2026-12-29: a game's test run met it. Guard: `native_literals_across_cycle` |
 | KI-476 | **A checked call from native code could lose its contract shim: "runtime closure handle"**, an abort, or "a contract result check lost its shim", when the shared region's collector completed a cycle during the call | ✅ **fixed** 2026-12-29: a game's test run died of it. Guard: `contract_shim_across_cycle::a_checked_result_survives_a_cycle_during_the_call` |
 | KI-474 | **The shared region never frees large data, and the suite reached its memory limit** — a global rebound to a fresh large value, or a large value a `spawn` captures (ADR-908), stays for good: 2,000 of either with a 20,000-item vector hold 930 MB. The suite keeps about 750 MB by its end, and on the tree-walker peaked at 1.9 to 2.1 GB against the runner's 2 GiB, failing about one local run in four | ✅ **fixed** 2026-12-28 (ADR-1030): the collector counts data and a cycle ends; the reproductions hold 67 to 80 MB |

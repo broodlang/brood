@@ -141,6 +141,23 @@ pub(super) fn check_into(heap: &Heap, form: Value, ctx: &Ctx, out: &mut Vec<Find
     })
 }
 
+/// Is `arg` the name of a global that is a function now, and of nothing nearer: a local, or a
+/// global this file gives a value that is no function? A name that is rebound as a matter of
+/// course (`defdyn`, `*earmuffs*`) says nothing, as in `infer::global_value_ty`.
+fn names_a_function(heap: &Heap, arg: Value, function: &Ty, ctx: &Ctx) -> bool {
+    let Value::Sym(name) = arg else {
+        return false;
+    };
+    !ctx.is_lexical_local(name)
+        && !heap.is_dynamic(name)
+        && !super::infer::is_earmuffed(name)
+        && ctx
+            .get(name)
+            .is_none_or(|known| !known.is_disjoint(function))
+        && super::deps::obs_global(heap, name)
+            .is_some_and(|value| matches!(value, Value::Fn(_) | Value::Native(_)))
+}
+
 /// Check argument `i` of a call to `callee` against the parameter type `param` — the ONE
 /// per-argument rule, whether the callee is a named function or a computed one (an arrow in
 /// head position, `check_computed_call`). `false` when the argument was reported as a
@@ -164,7 +181,8 @@ pub(super) fn check_into(heap: &Heap, form: Value, ctx: &Ctx, out: &mut Vec<Find
 /// stays quiet — but its TAG is never in doubt. If the parameter is disjoint from fn/native
 /// entirely, the call is wrong whatever the lambda returns. This is the check that catches
 /// a pre-data-first `(map (fn (x) x) xs)` argument order, which the 0.20 migration showed
-/// failing only at runtime.
+/// failing only at runtime. A function passed by its global NAME (`(map inc xs)`) is the same
+/// case: its type is dynamic, for it can be defined anew, but a function is what it is now.
 #[allow(clippy::too_many_arguments)]
 fn check_arg_against_param(
     heap: &Heap,
@@ -181,21 +199,29 @@ fn check_arg_against_param(
             .as_deref()
             .and_then(|it| it.first().copied())
             .is_some_and(|h| matches!(h, Value::Sym(hs) if is_fn_head(hs)));
-    if fn_literal
-        && param.is_disjoint(
-            &Ty::of(crate::core::value::Tag::Fn).union(Ty::of(crate::core::value::Tag::Native)),
-        )
+    let function =
+        Ty::of(crate::core::value::Tag::Fn).union(Ty::of(crate::core::value::Tag::Native));
+    // (a name is judged in a collection's place alone, where the usual reason is the order)
+    let takes_a_collection = Ty::LIST.is_subtype(param);
+    if param.is_disjoint(&function)
+        && (fn_literal || (takes_a_collection && names_a_function(heap, arg, &function, ctx)))
         && !ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH)
     {
         out.push(Finding::new(
             Lint::TypeMismatch,
             arg_pos(heap, arg, form),
             format!(
-                "{}: argument {} expects {}, got a function ({})",
+                "{}: argument {} expects {}, got a function ({}){}",
                 callee,
                 i + 1,
                 param,
                 crate::syntax::printer::print(heap, arg),
+                // (the order of other Lisps, and the usual reason)
+                if i == 0 && takes_a_collection {
+                    " — Brood takes the collection first and the function last"
+                } else {
+                    ""
+                },
             ),
         ));
         return false;
