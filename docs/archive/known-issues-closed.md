@@ -5,6 +5,24 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-476 — A checked call from native code lost its contract shim ✅ fixed 2026-12-29
+
+**Symptom.** `panicked at crates/lisp/src/core/heap.rs:3050:18: runtime closure handle`, then `failed to initiate panic, error 5` and an
+abort (native frames cannot be unwound). Once, in one run of several of a game's test file under `nest test`, which arms every `sig`.
+
+**Cause.** `jit_dispatch_call` enters a contract shim's original in its place (ADR-773) and keeps the shim to check the result. It kept it in
+a Rust local for the length of the call. The callee reaches safepoints, so the shared region's collector could complete a cycle meanwhile:
+the process answered clean, since the probe reads only the roots, and `finish_checked` then read a handle into a freed generation. With
+the slab still empty that is the panic; once the generation has filled again it is some other closure, and the call raises "a contract
+result check lost its shim". `dispatch` and `force` keep the shim on the roots; this path did not.
+
+**Why it survived.** A cycle seldom completed before ADR-1030, and one has to complete inside a single checked call.
+
+**Fix.** The shim is kept on the operand roots, below the callee's frame, and read back from there.
+
+**Guard.** `contract_shim_across_cycle::a_checked_result_survives_a_cycle_during_the_call`. Without the fix it says the check lost its shim;
+with 10,000 redefinitions in place of 36,000 it is the panic itself.
+
 ## KI-475 — A changed map lost the branches it shared with a global map ✅ fixed 2026-12-28
 
 **Symptom.** `panicked at crates/lisp/src/core/heap.rs:2997:5: runtime map node`, from `map_get_inline` in a program's main process,

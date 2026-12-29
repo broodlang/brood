@@ -5715,3 +5715,6 @@ size now stands for 32 KiB of data, not 8: 18 cycles, the old speed, 5.1 ms. Wit
 a 64 MiB device holds 33 MiB where a constant would have run it out of memory. The owner decided the longer answer the same day: a data
 space of its own, so a cycle over discarded data moves no function (ADR-1031).
 
+**2026-12-29 — a checked call from native code keeps its contract shim where the collector finds it (KI-476).** Found by a game's test run
+that aborted with "runtime closure handle". The native call path held the shim in a Rust local across the call, and a cycle of the shared
+region completed inside that call freed it. It rides the operand roots now, as it does on the other two paths.
