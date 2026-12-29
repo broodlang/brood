@@ -1535,3 +1535,39 @@ fn native_shared_vector_reads_survive_a_runtime_compaction() {
         .expect("hot loop errored after the compaction");
     assert_eq!(interp.print(v), expected);
 }
+
+/// A cycle is due when the shared REGION has doubled since the last one, not when a process
+/// is new. Every process starts at the floor (`rt_gc_floor`, 32 MiB of data), so in a program
+/// whose live shared data is past that, each one spawned began a cycle at its first check over
+/// data that was all in use: it copied the whole live region and reset all native code.
+/// Sabotage: call `advance_runtime_multigen` in `maybe_runtime_collect` whatever the region's
+/// size, and 30 processes begin about 15 cycles.
+#[test]
+fn new_processes_begin_no_cycle_over_data_that_is_all_in_use() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    let begun = interp
+        .eval_str(
+            r#"
+            (def held (into [] (map (range 300000)
+              (fn (each) {:at each :name (str "thing " each) :place [each 2 3]}))))
+            (defn leaf (value) (count (str value "x")))
+            (defn calls (left sum) (if (= left 0) sum (calls (- left 1) (+ sum (leaf left)))))
+            (def asker (self))
+            (defn one-after-another (left)
+              (if (= left 0) nil
+                (do (spawn (send asker [:over (calls 1000 0)]))
+                    (receive ([:over _] nil))
+                    (proc/sleep 60)
+                    (one-after-another (- left 1)))))
+            (defn cycles () (get (dev/gc-stats) :runtime-aged))
+            ;; (the data itself may be due one, begun and ended by the first of them)
+            (one-after-another 6)
+            (def before (cycles))
+            (one-after-another 30)
+            [(count held) (- (cycles) before)]
+            "#,
+        )
+        .expect("processes started beside live shared data");
+    assert_eq!(interp.print(begun), "[300000 0]");
+}
