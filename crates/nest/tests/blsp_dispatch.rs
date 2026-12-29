@@ -538,28 +538,35 @@ fn an_image_built_through_the_dispatcher_restores_every_root_global() {
     let dir = scratch("stdimage-cache");
     let cache = dir.join("cache");
     std::fs::create_dir_all(&cache).expect("cache dir");
-    let with_cache = |cwd: &std::path::Path, args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_nest"))
+    // `tier` pins the engine of the BUILD: which roots it claims is the builder's arithmetic
+    // over global names, the same on either engine, and it is 39 s under the tree-walker
+    // against 7 on the VM (2026-12-29, solo; the case ran 95 s of its 120 s in `make
+    // test-both`'s tree-walker run). The `check` that reads the image keeps the ambient tier.
+    let with_cache = |cwd: &std::path::Path, args: &[&str], tier: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nest"));
+        command
             .current_dir(cwd)
             .env_remove("BROOD_NO_STDIMAGE")
             .env("XDG_CACHE_HOME", &cache)
-            .args(args)
-            .output()
-            .expect("run nest");
+            .args(args);
+        if let Some(tier) = tier {
+            command.env("BROOD_TIER", tier);
+        }
+        let out = command.output().expect("run nest");
         (
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy_owned(out.stdout),
             String::from_utf8_lossy_owned(out.stderr),
         )
     };
-    let (code, out, err) = with_cache(&dir, &["stdimage"]);
+    let (code, out, err) = with_cache(&dir, &["stdimage"], Some("2"));
     assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("bindings ->"), "{out}");
     let (code, _, err) = nest_in(&dir, &["new", "demo"]);
     assert_eq!(code, 0, "scaffold:\n{err}");
     // `check` loads `project` FROM THE IMAGE and reaches `record-ns-packages`, which reads
     // the root dynamic `project/*ns-package*` — unbound, before the fix.
-    let (code, out, err) = with_cache(&dir.join("demo"), &["check"]);
+    let (code, out, err) = with_cache(&dir.join("demo"), &["check"], None);
     assert_eq!(
         code, 0,
         "check against the dispatcher-built image:\n{out}\n{err}"

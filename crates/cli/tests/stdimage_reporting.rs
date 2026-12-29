@@ -74,13 +74,19 @@ fn run_suite_env(
 /// would land on exactly the short-lived runs the image exists to speed up), but the builder
 /// is reachable in-language, which is what lets this test set up the positive case without
 /// needing `nest`.
+///
+/// On the VM whatever tier the job runs: the case asks what a run's summary line says of the
+/// image, not how the image was built, and the build is 39 s under the tree-walker against 7
+/// on the VM (2026-12-29, solo). Inherited, the case ran 95 s of the 120 s budget in `make
+/// test-both`'s tree-walker run and timed out under another session's load.
 fn build_image(dir: &TempDir, cache: &std::path::Path) {
     let prog = dir.path.join("build-image.blsp");
     std::fs::write(&prog, "(require-one 'stdimage) (stdimage/build)\n").expect("write builder");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_brood"));
     cmd.arg("build-image.blsp")
         .current_dir(&dir.path)
-        .env("XDG_CACHE_HOME", cache);
+        .env("XDG_CACHE_HOME", cache)
+        .env("BROOD_TIER", "2");
     support::dies_with_parent(&mut cmd);
     let out = cmd.output().expect("run the image builder");
     assert!(

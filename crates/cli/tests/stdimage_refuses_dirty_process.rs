@@ -26,15 +26,38 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 }
 
 fn brood(dir: &std::path::Path, cache: &std::path::Path, script: &str) -> (i32, String) {
+    run(dir, cache, script, None)
+}
+
+/// A script that BUILDS the image, on the VM whatever tier the job runs. Which roots a build
+/// claims, and whether it refuses, is the builder's own arithmetic over global names: the same
+/// on either engine, and 39 s under the tree-walker against 7 on the VM (2026-12-29, solo).
+/// Inherited, both cases here ran 88 s and over of the 120 s budget in `make test-both`'s
+/// tree-walker run, and one timed out under another session's load. What an engine writes into
+/// an image is `image_matches_source`'s question, and the process that reads this image back
+/// keeps the ambient tier.
+fn brood_building(dir: &std::path::Path, cache: &std::path::Path, script: &str) -> (i32, String) {
+    run(dir, cache, script, Some("2"))
+}
+
+fn run(
+    dir: &std::path::Path,
+    cache: &std::path::Path,
+    script: &str,
+    tier: Option<&str>,
+) -> (i32, String) {
     let prog = dir.join("prog.blsp");
     std::fs::write(&prog, script).expect("write script");
-    let out = Command::new(env!("CARGO_BIN_EXE_brood"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_brood"));
+    command
         .current_dir(dir)
         .env("XDG_CACHE_HOME", cache)
         .env("BROOD_NO_CHECK", "1")
-        .arg(&prog)
-        .output()
-        .expect("run brood");
+        .arg(&prog);
+    if let Some(tier) = tier {
+        command.env("BROOD_TIER", tier);
+    }
+    let out = command.output().expect("run brood");
     (
         out.status.code().unwrap_or(-1),
         format!(
@@ -61,7 +84,7 @@ fn a_build_in_a_process_that_already_loaded_a_tooling_module_is_refused_not_writ
     let dir = scratch("refuse");
     let cache = dir.join("cache");
     std::fs::create_dir_all(cache.join("brood")).expect("cache");
-    let (code, out) = brood(
+    let (code, out) = brood_building(
         &dir,
         &cache,
         "(require-one 'project)\n\
@@ -87,7 +110,7 @@ fn a_build_in_a_fresh_process_still_writes_and_restores_every_root() {
     let cache = dir.join("cache");
     std::fs::create_dir_all(cache.join("brood")).expect("cache");
     // Only `stdimage` itself is loaded — the state `nest stdimage` builds from.
-    let (code, out) = brood(
+    let (code, out) = brood_building(
         &dir,
         &cache,
         "(require-one 'stdimage)\n(io/puts (if (stdimage/build) \"WROTE\" \"no-cache\"))\n",

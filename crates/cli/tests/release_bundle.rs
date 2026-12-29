@@ -629,9 +629,13 @@ fn an_imaged_bundle_launches_lazily_and_carries_its_std_modules() {
         "(require-one 'stdimage)\n(io/puts (stdimage/build))\n",
     )
     .unwrap();
+    // (on the VM whatever tier the job runs: this image only has to be in the cache, and
+    // building it is 39 s under the tree-walker against 7; the bundle's own image, which is
+    // what the case is about, was built above at the ambient tier)
     let built = Command::new(env!("CARGO_BIN_EXE_brood"))
         .arg(&script)
         .env("XDG_CACHE_HOME", &cache)
+        .env("BROOD_TIER", "2")
         .output()
         .expect("build the stdlib image");
     assert!(
