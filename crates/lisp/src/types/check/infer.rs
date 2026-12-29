@@ -1358,6 +1358,10 @@ fn seq_aware_call_ty(heap: &Heap, head: Symbol, items: &[Value], ctx: &Ctx) -> O
             Value::Keyword(id) => Some(Ty::opaque_of(Ty::keyword_lit(id))),
             _ => None,
         },
+        "%opaque-over" if len == 4 => match items[2] {
+            Value::Keyword(id) => Some(Ty::opaque_of(Ty::keyword_lit(id))),
+            _ => None,
+        },
         "vector" => element_union(heap, &items[1..], ctx).map(Ty::vector_of),
         "%vector-ref" if len == 3 => vector_ref_ty(heap, items, ctx),
         name @ ("first" | "second" | "third" | "last" | "nth") => {

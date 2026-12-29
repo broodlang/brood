@@ -310,6 +310,15 @@ fn resolve_prim3(heap: &Heap, h: Symbol) -> Option<PrimOp3> {
             _ => None,
         };
     }
+    // `(%opaque-over r id fields)`: the prelude's, as `assoc` is.
+    if crate::symbol_is!(h, "%opaque-over") {
+        return match v.unpack() {
+            ValueRef::Fn(id) if id.region() == crate::core::value::PRELUDE => {
+                Some(PrimOp3::OpaqueOver)
+            }
+            _ => None,
+        };
+    }
     if crate::symbol_is!(h, "assoc") {
         // `BROOD_NO_MAPASSOC` opts out — its own lever, apart from `BROOD_NO_MAPGET`, because
         // this one ALLOCATES from native code where the reads do not.

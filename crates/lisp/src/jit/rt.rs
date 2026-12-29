@@ -1092,6 +1092,45 @@ pub unsafe extern "C" fn brood_rt_map_get3(
     }
 }
 
+/// `(%opaque-over r id fields)` — the native half of `PrimOp3::OpaqueOver` (ADR-1026).
+/// Status 0 = the record over `fields` is in `*out`; 1 = decline (not that opaque record,
+/// or a map of another size), which the prelude `%opaque-over` owns with its error. The
+/// rule is `Heap::opaque_over_inline`, shared with the VM's `Inst::Prim3` arm. Pure:
+/// allocates nothing.
+///
+/// # Safety
+/// `heap`/`out` live; the word triples are bytes the JIT read out of real `Value`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn brood_rt_opaque_over(
+    heap: *mut Heap,
+    out: *mut crate::core::value::Value,
+    r0: i64,
+    r1: i64,
+    r2: i64,
+    i0: i64,
+    i1: i64,
+    i2: i64,
+    f0: i64,
+    f1: i64,
+    f2: i64,
+) -> i64 {
+    // SAFETY: contracts heap, out and words; the heap is only read.
+    unsafe {
+        let h = &*heap;
+        match h.opaque_over_inline(
+            words_to_val(r0, r1, r2),
+            words_to_val(i0, i1, i2),
+            words_to_val(f0, f1, f2),
+        ) {
+            Some(v) => {
+                *out = v;
+                0
+            }
+            None => 1,
+        }
+    }
+}
+
 /// `(assoc m k v)` on a CHAMP map — the native half of `PrimOp3::MapAssoc` (ADR-368).
 /// Status 0 = the fresh map is in `*out`; 1 = decline (a non-map receiver — the wrapper's
 /// `%vector-assoc` branch and its errors stay in Brood). `Heap::map_assoc` path-copies the
