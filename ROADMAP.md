@@ -779,8 +779,8 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
       second. Decided 2026-12-29 (ADR-1031): discarded data gets a space of its own, so a
       cycle over it moves no function. Built so far: data piles up to 128 MiB, or a sixteenth
       of a memory limit, before a cycle; the two spaces, so a cycle over discarded data moves
-      no code (2026-12-29). Left: the floor to settle on a quiet machine, live data a full cycle
-      moves into the code space, and keeping valid native code over a full cycle
+      no code, and a full cycle leaves live shared data in the data space (2026-12-29). Left: the
+      floor to settle on a quiet machine, and keeping valid native code over a full cycle
       (`docs/shared-cycle-cost.md`), which hot reload and a full cycle still need.
 - [x] **Monitor a remote registered name** — DONE 2026-10-17 (ADR-411): `(monitor {:name :srv
       :node :a@host})` is resolved by the peer, so `gen/call` by name works across nodes.

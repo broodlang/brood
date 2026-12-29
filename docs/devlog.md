@@ -5743,3 +5743,7 @@ hears of nothing. A silent source under the mix counts what is asked of it, and 
 an hour. While a load is open and stages a value of the draining generation, the re-home waits for it, and the question whether it does walked all the load
 had defined at every drain report. The answer is kept with the load's frame now. A first try throttled the reports' own walks by their size: its test
 passed and the builds were as slow, since those walks were not the ones that cost.
+
+**2026-12-29 — a full cycle of the shared region leaves shared data in the data space.** A cycle that moves code copied every live shared
+value into the code space, where only another such cycle frees it. Its map now lands what comes out of the data space in the current data
+generation (ADR-1031, the section of this date). A compaction still takes the data in.
