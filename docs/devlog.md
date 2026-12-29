@@ -5734,3 +5734,7 @@ for the call now and is never fast-linked, and the self-inliner, which copied su
 **2026-12-29 — the checker sees a function where the collection belongs, by name and in every sequence function (KI-478).** Found by a
 game whose author kept writing Clojure's order. `(seq/mapv f xs)`, `(seq/sort-by f xs)` and seven more had no curated signature and
 passed unread, and a function given by its name, `(map inc xs)`, passed in all of them. The message says which order Brood has.
+
+**2026-12-29 — sound looks once a second whether it is still heard.** Found by a player who pulled their headphones out on Windows: no sound came back. A
+stream is not always told that its device is gone, and one opened between a device's leaving and the next one's becoming the default plays to nobody and
+hears of nothing. A silent source under the mix counts what is asked of it, and the default device's id is compared: neither going on nor the same, it is opened again.

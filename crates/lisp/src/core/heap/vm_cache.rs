@@ -1442,9 +1442,66 @@ impl Heap {
         argc: u32,
         epoch: u64,
     ) -> Option<(*const u8, usize, EnvId, (u32, u32))> {
-        use std::sync::atomic::Ordering::Acquire;
         let t = self.vm_call_ics.borrow();
         let e = t.get(abs)?.as_ref()?;
+        let (arm, code, active_ns, env, callee_bases) = Self::linkable(e, sym, argc, epoch)?;
+        // Not an arm whose body holds shared literals: the link knows no arm, so it cannot
+        // register one as live for the collector, which would free or move those literals
+        // under the running code (KI-477). `vm_call_ic_registered_link` answers for those.
+        if arm.has_runtime_handles {
+            return None;
+        }
+        Some((code, active_ns, env, callee_bases))
+    }
+
+    /// The direct link of a call site whose callee holds shared literals (KI-477): what
+    /// [`Self::vm_call_ic_fast_link`] answers for any other, by the same rules, with the arm,
+    /// which the caller registers as live for the length of the call. Never published into the
+    /// flat table, so native code always asks here, through `jit_dispatch_call`.
+    #[cfg(feature = "jit")]
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn vm_call_ic_registered_link(
+        &self,
+        site: u32,
+        sym: Symbol,
+        argc: u32,
+        epoch: u64,
+    ) -> Option<(
+        crate::eval::compile::ArmRef,
+        *const u8,
+        usize,
+        EnvId,
+        (u32, u32),
+    )> {
+        let abs = (self.cur_ic_base.get() + site) as usize;
+        let t = self.vm_call_ics.borrow();
+        let e = t.get(abs)?.as_ref()?;
+        if !e.arm.as_ref()?.has_runtime_handles {
+            return None;
+        }
+        let (arm, code, active_ns, env, callee_bases) = Self::linkable(e, sym, argc, epoch)?;
+        Some((arm.clone(), code, active_ns, env, callee_bases))
+    }
+
+    /// Whether entry `e` can be entered straight from native code for `sym`/`argc` at `epoch`,
+    /// and with what: the rules both links above share.
+    #[cfg(feature = "jit")]
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    fn linkable(
+        e: &CallIcEntry,
+        sym: Symbol,
+        argc: u32,
+        epoch: u64,
+    ) -> Option<(
+        &crate::eval::compile::ArmRef,
+        *const u8,
+        usize,
+        EnvId,
+        (u32, u32),
+    )> {
+        use std::sync::atomic::Ordering::Acquire;
         if !e.matches(sym, argc, epoch) {
             return None;
         }
@@ -1473,13 +1530,6 @@ impl Heap {
         // fill captures. (Top-level `defn`s have no captures, so the hot recursive case is
         // unaffected.)
         if !arm.capture_names.is_empty() {
-            return None;
-        }
-        // Nor an arm whose body holds shared literals: the link knows no arm, so it cannot
-        // register one as live for the collector, which would free or move those literals
-        // under the running code (KI-477). `jit_dispatch_call`'s link, which has the arm in
-        // hand, takes the call (`enter_native_arm`).
-        if arm.has_runtime_handles {
             return None;
         }
         if arm.compile_epoch.load(Acquire) != epoch {
@@ -1514,7 +1564,7 @@ impl Heap {
         // at `base+nslots` and read back at `base+inline_nslots`. Same KI-48 family as the
         // `jit_tier` torn read, in the one place that was still spelled the old way.
         let active_ns = crate::eval::compile::frame_size_for_code(arm, code);
-        Some((code as *const u8, active_ns, env, callee_bases))
+        Some((arm, code as *const u8, active_ns, env, callee_bases))
     }
 
     /// Which of [`Self::fast_link_from_entry`]'s rules refuses site `site` at `epoch`, in
