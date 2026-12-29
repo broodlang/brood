@@ -5708,3 +5708,10 @@ fields added in a week, and a window that still caught one-time growth (KI-422, 
 before the measured one, and readings agree to 3 B. `Mailbox::label` is 32 bits, in the padding beside the flags; the capture memo
 (`Heap::capture_shares`) is allocated by the first spawn that shares a large value. The `repeat` job of diagnose.yml, which looked for test
 binaries where Cargo no longer puts them and reported every round as failed without running one, asks Cargo now.
+**2026-12-29 — discarded shared data piles up to 128 MiB before a cycle, and less under a memory limit.** A server whose handler hands
+its own data to spawned workers ran at half its speed since ADR-1030, with a 99th percentile of 59 ms against 3.5: 82 cycles in 20 000
+requests, each sending every process back to compile its hot functions (789 waits on the JIT's module, 28.5 s). A unit of the region's
+size now stands for 32 KiB of data, not 8: 18 cycles, the old speed, 5.1 ms. With a hard memory limit the floor is a sixteenth of it, so
+a 64 MiB device holds 33 MiB where a constant would have run it out of memory. The owner decided the longer answer the same day: a data
+space of its own, so a cycle over discarded data moves no function (ADR-1031).
+

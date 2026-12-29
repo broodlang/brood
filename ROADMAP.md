@@ -776,9 +776,10 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
 - [ ] **A collection cycle of the shared region resets all native code** (2026-12-28, follow-up to
       ADR-1030, which records it in full). The cycle moves the code epoch, so every native arm
       warms up again; a program that discards shared data every frame cycles about once a
-      second. Proper fix: keep the native code that refers to nothing that moved. Design
-      question to write up: whether large shared data should live outside the code region, in
-      a reference-counted store, so discarding it needs no cycle.
+      second. Decided 2026-12-29 (ADR-1031): discarded data gets a space of its own, so a
+      cycle over it moves no function. Built so far: data piles up to 128 MiB, or a sixteenth
+      of a memory limit, before a cycle. Left: the two spaces (ADR-1031's five steps), and
+      keeping valid native code over a full cycle (`docs/shared-cycle-cost.md`).
 - [x] **Monitor a remote registered name** — DONE 2026-10-17 (ADR-411): `(monitor {:name :srv
       :node :a@host})` is resolved by the peer, so `gen/call` by name works across nodes.
 - [ ] **Large-project scaling at 3k-line files** — `docs/large-project-scaling.md` (2026-09-21):
