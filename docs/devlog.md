@@ -5725,3 +5725,12 @@ its check of the region at its spawner's threshold, which took 14 344 scheduling
 **2026-12-29 — a checked call from native code keeps its contract shim where the collector finds it (KI-476).** Found by a game's test run
 that aborted with "runtime closure handle". The native call path held the shim in a Rust local across the call, and a cycle of the shared
 region completed inside that call freed it. It rides the operand roots now, as it does on the other two paths.
+
+**2026-12-29 — the collector knows of the functions native code calls (KI-477).** Found by a game's test run that failed on well-formed
+code with "parameter list must be a list". A function called from native code was in no registry the shared region's collector reads, so
+a cycle completed during the call freed the text of the closures it was about to build. An arm that holds shared literals is registered
+for the call now and is never fast-linked, and the self-inliner, which copied such literals out of the collector's sight, leaves it alone.
+
+**2026-12-29 — the checker sees a function where the collection belongs, by name and in every sequence function (KI-478).** Found by a
+game whose author kept writing Clojure's order. `(seq/mapv f xs)`, `(seq/sort-by f xs)` and seven more had no curated signature and
+passed unread, and a function given by its name, `(map inc xs)`, passed in all of them. The message says which order Brood has.

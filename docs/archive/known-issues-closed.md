@@ -5,6 +5,41 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-478 — A function in the collection's place passed the checker ✅ fixed 2026-12-29
+
+**Symptom.** `(seq/mapv (fn (x) …) xs)` and `(map inc xs)`, the order of other Lisps, passed `nest check` and failed when run.
+
+**Cause.** Two. The curated signatures of the sequence functions named the older ones only: `seq/mapv`, `seq/mapcatv`, the four `l*`
+views, `seq/sort-by`, `seq/chunk-by`, `seq/scan` and `seq/reduce-while` had none. And a function passed by its global name is typed
+dynamic, since it can be defined anew, so the gradual check stayed quiet, as it did for a lambda before the literal rule.
+
+**Fix.** Signatures for the ten, and `names_a_function`: a global that holds a function now, with no local or file definition nearer,
+is judged by its tag as a lambda is. The message for a first argument names Brood's order.
+
+**Guard.** `combinator_collection_slot_rejects_the_old_argument_order`, with the shadowed names that must stay silent.
+
+## KI-477 — Code called from native code lost its literals to a cycle ✅ fixed 2026-12-29
+
+**Symptom.** `parameter list must be a list: (fn (x y) …)` on well-formed code, once in several runs of a game's test file. The same
+fault also reads as a wrong arity naming another function's parameters, a quoted list that is something else, or a wrong answer and no
+error at all.
+
+**Cause.** A body's literals (the text of a `(fn …)` it builds, a quoted list, a string) live in the shared region. The collector finds
+and moves those of running code through `Heap::live_vm_arms` alone. The interpreter registers every frame there; a call made from native
+code did not: not the fast link, which knows no arm, nor the two links that have the arm in hand, nor a builtin's callback. A cycle
+completed inside such a call found the process clean and freed the text under it, and the function then read whatever filled the slot.
+Second, the self-inliner spliced such bodies too, and its chunk is a copy no registry names; the leaf inliner refused them already.
+
+**Why it survived.** `(fn …)` literals entered native code with ADR-803, and a cycle seldom completed before ADR-1030; one has to
+complete inside a single call.
+
+**Fix.** `enter_native_arm` registers an arm that holds shared literals for the length of the call; `fast_link_from_entry` makes no link
+to one, so its calls take the link that has the arm. The self-inliner refuses a body that holds them. An arm without any is called as
+before.
+
+**Guard.** `native_literals_across_cycle`, a test for each: a built function, a quoted list, a self-spliced body. Without the fix the
+first says "expected 3 arguments (= i n), got 1" and the third answers 74991 for 75025.
+
 ## KI-476 — A checked call from native code lost its contract shim ✅ fixed 2026-12-29
 
 **Symptom.** `panicked at crates/lisp/src/core/heap.rs:3050:18: runtime closure handle`, then `failed to initiate panic, error 5` and an

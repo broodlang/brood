@@ -1028,7 +1028,7 @@ pub(crate) fn hof_apply_step(
     // `vm_apply` when the arm isn't natively callable (not tiered yet / over the native cap /
     // shape) or deopts.
     #[cfg(feature = "jit")]
-    if let Some(r) = hof_apply_native(heap, hof.arm.arc(), args, cenv, hof.bases) {
+    if let Some(r) = hof_apply_native(heap, &hof.arm, args, cenv, hof.bases) {
         return Some(r);
     }
     Some(vm_apply(heap, hof.arm.clone(), args, cenv))
@@ -1048,7 +1048,7 @@ pub(crate) fn hof_apply_step(
 #[cfg(feature = "jit")]
 pub(crate) fn hof_apply_native(
     heap: &mut Heap,
-    arm: &Arc<CompiledArm>,
+    arm: &ArmRef,
     args: &[Value],
     cenv: EnvId,
     bases: (u32, u32),
@@ -1070,7 +1070,7 @@ pub(crate) fn hof_apply_native(
         && (arm.jit_calls.fetch_add(1, Relaxed) + 1)
             .is_multiple_of(crate::eval::compile::jit_runtime::JIT_QUEUED_SYNC_EDGES)
     {
-        crate::eval::compile::jit_runtime::jit_compile_now_with_args(heap, arm, args);
+        crate::eval::compile::jit_runtime::jit_compile_now_with_args(heap, arm.arc(), args);
         code = arm.jit_code.load(Acquire);
     }
     if code.is_null() || code == crate::jit::BAILED || code == crate::jit::QUEUED {
@@ -1094,7 +1094,7 @@ pub(crate) fn hof_apply_native(
                         std::sync::Mutex<std::collections::HashSet<usize>>,
                     > = std::sync::OnceLock::new();
                     let seen = SEEN.get_or_init(|| std::sync::Mutex::new(Default::default()));
-                    let key = Arc::as_ptr(arm) as usize;
+                    let key = Arc::as_ptr(arm.arc()) as usize;
                     if seen.lock().map(|mut g| g.insert(key)).unwrap_or(false) {
                         eprintln!(
                             "[jit-bail] arm={} reason=hof-arm-already-bailed nslots={} ops=[{}]",
@@ -1155,8 +1155,9 @@ pub(crate) fn hof_apply_native(
     let mut ret = Value::Nil;
     // A builtin calling back: never an unwindable entry (ADR-401) — the builtin's own Rust
     // frame is between this and any driver.
-    let exit = enter_native(
+    let exit = enter_native_arm(
         heap,
+        arm,
         NativeEntry {
             code,
             base,
@@ -1168,7 +1169,7 @@ pub(crate) fn hof_apply_native(
         },
         &mut ret,
     );
-    native_feedback(heap, arm, base, nslots, &exit);
+    native_feedback(heap, arm.arc(), base, nslots, &exit);
     // A value — nearly every element — is finished here: `finish_nested`'s DONE is
     // exactly this truncate, and calling it per element cost more than the step itself.
     if exit.outcome == crate::jit::outcome::DONE {
@@ -1191,7 +1192,7 @@ pub(crate) fn hof_apply_native(
     let env = exit.env;
     Some(
         match finish_nested(heap, exit.outcome, ret, &frame, None, |_| {
-            Some((ArmHandle::new(arm.clone()), env, true))
+            Some((arm.clone(), env, true))
         }) {
             Nested::Done(v) => Ok(v),
             Nested::Raised | Nested::Unresolved => Err(jit_take_error(heap)

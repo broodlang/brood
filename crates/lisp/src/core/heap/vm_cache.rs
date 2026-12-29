@@ -1475,6 +1475,13 @@ impl Heap {
         if !arm.capture_names.is_empty() {
             return None;
         }
+        // Nor an arm whose body holds shared literals: the link knows no arm, so it cannot
+        // register one as live for the collector, which would free or move those literals
+        // under the running code (KI-477). `jit_dispatch_call`'s link, which has the arm in
+        // hand, takes the call (`enter_native_arm`).
+        if arm.has_runtime_handles {
+            return None;
+        }
         if arm.compile_epoch.load(Acquire) != epoch {
             return None;
         }
@@ -1557,6 +1564,9 @@ impl Heap {
         }
         if !arm.capture_names.is_empty() {
             return format!("the arm captures {} name(s)", arm.capture_names.len());
+        }
+        if arm.has_runtime_handles {
+            return "the arm holds shared literals".to_string();
         }
         let compiled = arm.compile_epoch.load(Acquire);
         if compiled != epoch {
