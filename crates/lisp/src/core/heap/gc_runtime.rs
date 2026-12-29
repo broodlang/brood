@@ -61,6 +61,7 @@ impl Heap {
             return;
         }
         let count = self.runtime.cur_code().size_units();
+        self.runtime.migrated_units.store(count, Ordering::Relaxed);
         self.rt_gc_threshold = self.floor().max(count.saturating_mul(2));
     }
 
@@ -1881,6 +1882,7 @@ impl Heap {
         match self.runtime_collect_with(extra_roots, extra_envs) {
             Some(_closures) => {
                 let after = self.runtime.cur_code().size_units();
+                self.runtime.migrated_units.store(after, Ordering::Relaxed);
                 self.rt_gc_threshold = self.floor().max(after.saturating_mul(2));
             }
             None => {
@@ -1888,10 +1890,25 @@ impl Heap {
                 // advance the multi-generation collector's state machine instead — age +
                 // migrate + drain + free the aged-out generation. This is the shared-
                 // runtime reclaimer (compaction handles the single-process case above).
-                self.advance_runtime_multigen();
+                //
+                // Only when the REGION is due, whatever this process's own threshold says: a
+                // new process starts at the floor, so in a program whose live shared data is
+                // past the floor each one spawned began a cycle at its first check, over data
+                // that was all in use. Each copied the whole live region and reset all native
+                // code (40 idle processes: 20 cycles).
+                if self.runtime.cur_code().size_units() >= self.next_cycle_units() {
+                    self.advance_runtime_multigen();
+                }
                 self.rt_gc_threshold = self.shared_cycle_threshold();
             }
         }
+    }
+
+    /// The size at which the shared region is due for a cycle: twice what the last cycle,
+    /// compaction or image load found live, the same for every process of the runtime.
+    fn next_cycle_units(&self) -> usize {
+        let live = self.runtime.migrated_units.load(Ordering::Relaxed);
+        self.floor().max(live.saturating_mul(2))
     }
 
     /// When this process next enters the shared-runtime collector. The next cycle is due
@@ -1904,8 +1921,7 @@ impl Heap {
     /// held being mostly garbage.
     fn shared_cycle_threshold(&self) -> usize {
         let count = self.runtime.cur_code().size_units();
-        let live = self.runtime.migrated_units.load(Ordering::Relaxed);
-        let next_cycle = self.floor().max(live.saturating_mul(2));
+        let next_cycle = self.next_cycle_units();
         if self.drain_active() || count >= next_cycle {
             count.saturating_add(self.floor())
         } else {
