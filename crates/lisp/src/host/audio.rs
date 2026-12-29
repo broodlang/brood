@@ -319,6 +319,87 @@ mod backend {
     /// How long until a computer that had a device and has none is asked for one again.
     const RETRY: Duration = Duration::from_secs(2);
 
+    /// How often it is looked whether the device still plays and is still the computer's own.
+    const LOOK: Duration = Duration::from_secs(1);
+
+    /// Silence without an end, mixed under everything else, that counts how often it was asked
+    /// for: a device that plays goes on asking.
+    struct Pulse(Arc<std::sync::atomic::AtomicU64>);
+
+    impl Iterator for Pulse {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Some(0.0)
+        }
+    }
+
+    impl Source for Pulse {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+
+        fn channels(&self) -> std::num::NonZeroU16 {
+            std::num::NonZeroU16::MIN
+        }
+
+        fn sample_rate(&self) -> std::num::NonZeroU32 {
+            // (rarely asked for: it is only to be seen to go on, and costs next to nothing)
+            std::num::NonZeroU32::new(1000).expect("not zero")
+        }
+
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    /// What is played on, and what tells whether it still is: an unplugged device is not always
+    /// said to be gone. One pulled out as the next one is opened can be opened once more, and is
+    /// silent from then on with no word of it.
+    struct Playing {
+        sink: rodio::MixerDeviceSink,
+        device: Option<String>,
+        asked: Arc<std::sync::atomic::AtomicU64>,
+        asked_before: u64,
+    }
+
+    impl Playing {
+        fn on(lost: &Sender<Cmd>) -> Option<Playing> {
+            // (asked first: a device that changes between the two is another one at the next look)
+            let device = own_device();
+            let sink = open_sink(lost).ok()?;
+            let asked = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            sink.mixer().add(Pulse(asked.clone()));
+            Some(Playing {
+                sink,
+                device,
+                asked,
+                asked_before: 0,
+            })
+        }
+
+        /// Whether nothing was asked for since the last look, or the computer's own device is
+        /// another now.
+        fn is_lost(&mut self) -> bool {
+            let asked = self.asked.load(Ordering::Relaxed);
+            let lost = lost_since(self.asked_before, asked, &self.device, &own_device());
+            self.asked_before = asked;
+            lost
+        }
+    }
+
+    fn lost_since(before: u64, now: u64, device: &Option<String>, own: &Option<String>) -> bool {
+        now == before || (own.is_some() && own != device)
+    }
+
+    /// The name by which the system tells the computer's own output device from the others.
+    fn own_device() -> Option<String> {
+        use rodio::cpal::traits::{DeviceTrait, HostTrait};
+        let device = rodio::cpal::default_host().default_output_device()?;
+        device.id().ok().map(|id| id.to_string())
+    }
+
     /// A sound played round and round, its gain ramped towards the control's target a
     /// sample at a time. It ends once stopped and faded to silence.
     pub struct LoopSource {
@@ -497,40 +578,49 @@ mod backend {
             .name("brood-audio".into())
             .spawn(move || {
                 // Own the device for the thread's life (the sink must stay alive).
-                let Ok(first) = open_sink(&lost) else {
+                let Some(first) = Playing::on(&lost) else {
                     return;
                 };
-                let mut stream = Some(first);
+                let mut playing = Some(first);
+                let mut looked = std::time::Instant::now();
                 // The tracks that go round, to go on with on another device.
                 let mut loops: Vec<LoopSource> = Vec::new();
                 loop {
-                    let cmd = if stream.is_some() {
-                        rx.recv().ok()
-                    } else {
-                        match rx.recv_timeout(RETRY) {
-                            Ok(cmd) => Some(cmd),
-                            Err(mpsc::RecvTimeoutError::Timeout) => Some(Cmd::Lost),
-                            Err(mpsc::RecvTimeoutError::Disconnected) => None,
-                        }
+                    let wait = if playing.is_some() { LOOK } else { RETRY };
+                    let mut cmd = match rx.recv_timeout(wait) {
+                        Ok(cmd) => Some(cmd),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     };
-                    let Some(cmd) = cmd else { return };
-                    if let Cmd::Loop(source) = &cmd {
+                    if let Some(Cmd::Loop(source)) = &cmd {
                         loops.retain(|track| !track.stopped());
                         loops.push(source.again());
                     }
-                    if matches!(cmd, Cmd::Lost) {
+                    // (a game sends something every few milliseconds, so the look goes by the clock)
+                    let mut lost_now = matches!(cmd, Some(Cmd::Lost));
+                    if !lost_now && looked.elapsed() >= wait {
+                        looked = std::time::Instant::now();
+                        lost_now = playing.as_mut().is_none_or(Playing::is_lost);
+                    }
+                    if lost_now {
                         // The old one is closed first: a device may be one program's alone.
-                        drop(stream.take());
-                        stream = open_sink(&lost).ok();
+                        drop(playing.take());
+                        playing = Playing::on(&lost);
+                        looked = std::time::Instant::now();
                         loops.retain(|track| !track.stopped());
-                        if let Some(stream) = &stream {
+                        if let Some(playing) = &playing {
                             for track in &loops {
-                                stream.mixer().add(track.again());
+                                playing.sink.mixer().add(track.again());
                             }
                         }
-                        continue;
+                        // (it is among those)
+                        if matches!(cmd, Some(Cmd::Loop(_))) {
+                            cmd = None;
+                        }
                     }
-                    let Some(mixer) = stream.as_ref().map(|stream| stream.mixer()) else {
+                    let (Some(cmd), Some(mixer)) =
+                        (cmd, playing.as_ref().map(|playing| playing.sink.mixer()))
+                    else {
                         continue;
                     };
                     // `add` mixes concurrently, so overlapping sounds stack.
@@ -608,6 +698,24 @@ mod backend {
             assert_eq!(again.next().map(|sample| sample > 0.0), Some(true));
             control.stop();
             assert!(track.stopped() && again.stopped());
+        }
+
+        #[test]
+        fn a_device_that_asks_for_nothing_or_is_another_now_is_lost() {
+            let (headphones, speakers) = (Some("a".to_string()), Some("b".to_string()));
+            assert!(!super::lost_since(5, 9, &headphones, &headphones));
+            assert!(super::lost_since(9, 9, &headphones, &headphones));
+            assert!(super::lost_since(5, 9, &headphones, &speakers));
+            // (for a moment, or on a system that does not say, there is none to compare)
+            assert!(!super::lost_since(5, 9, &headphones, &None));
+        }
+
+        #[test]
+        fn the_silence_under_everything_counts_what_is_asked_of_it() {
+            let asked = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let heard: Vec<f32> = super::Pulse(asked.clone()).take(4).collect();
+            assert_eq!(heard, [0.0; 4]);
+            assert_eq!(asked.load(Ordering::Relaxed), 4);
         }
 
         #[test]
