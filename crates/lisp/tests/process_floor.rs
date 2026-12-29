@@ -102,8 +102,17 @@ fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
 // the measured fleet's size now, and each reading waits for every process to park rather than
 // sleeping: 2 502–2 507 over eight runs, 2 471–2 487 over eight beside twelve busy loops.
 // Sabotage: `BROOD_JIT_VERIFY=1` (+129 B, above) reads 2 631 and reds it.
+//
+// 2 530 → 2 590 (2026-12-29), and NOT a rise: the window changed, so the figures before this
+// line are not comparable. By the old window a parked process had grown from 2 468–2 512 B to
+// 2 506–2 552 in a week, half the runs over the floor: three 8 B fields (`jit_quiet_result`,
+// the mailbox's `label`, `capture_shares_aged`) under a one-time allocation that came and went
+// with scheduling. The window now follows a fleet that has lived and left (the note in the
+// test), and reads the same to 2 B: 2 607–2 609 with those fields. The label went into the
+// padding beside the mailbox's flags and the capture memo is allocated at first use, 32 B
+// together: 2 575–2 578 over 36 runs on a loaded box. The tree before that reds this bound.
 
-const FLOOR_BYTES: i64 = 2530;
+const FLOOR_BYTES: i64 = 2590;
 
 #[test]
 fn a_parked_process_costs_no_more_than_the_floor() {
@@ -161,37 +170,48 @@ fn a_parked_process_costs_no_more_than_the_floor() {
     // (2026-11-27) no collection fell inside the window and 20 000 of them read as 48 B a
     // process, with every table of a parked process unchanged (`%ic-stats`) and two other
     // spellings of the spawner under the floor.
+    //
+    // A first fleet of the measured size is spawned, parked and let go before the measured
+    // one. Whatever grows once with the number of processes (the registry's shards, the
+    // workers' queues, the shared region's slabs) has then been as large as the measured
+    // fleet makes it, and the window holds what a process costs and nothing else. When the
+    // window was the FIRST time 40 000 were alive, such growth fell inside it or before it
+    // as the spawns happened to be scheduled: readings came in two groups 16 to 45 B apart,
+    // and one of 2 668 was seen against a usual 2 526 (2026-12-29).
+    let settled = |interp: &mut Interp| -> i64 {
+        // A process let go is out of the parked count before its heap is dropped.
+        let mut last: Option<i64> = None;
+        for _ in 0..600 {
+            let v = interp
+                .eval_str("(do (%gc-collect) (%mem-bytes))")
+                .expect("the bytes were read");
+            let now: i64 = interp.print(v).parse().expect("an integer byte count");
+            if last.is_some_and(|last| (now - last).abs() < 1024) {
+                return now;
+            }
+            last = Some(now);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the runtime's memory never settled");
+    };
     interp
-        .eval_str("(%gc-collect) (def b0 (%mem-bytes)) (def n 20000) (def kids (spawn-all n))")
+        .eval_str("(def kids (spawn-all 20000))")
+        .expect("the first fleet spawned");
+    parked_at_least(parked_before + WARM + FLEET, "the first fleet");
+    interp
+        .eval_str("(fold kids nil (fn (_ p) (send p [:go]))) (def kids nil)")
+        .expect("the first fleet let go");
+    assert!(
+        wait_until(|| brood::process::parked_process_count() <= parked_before + WARM),
+        "the first fleet never left"
+    );
+    let before = settled(&mut interp);
+    interp
+        .eval_str("(def kids (spawn-all 20000))")
         .expect("the measured fleet spawned");
     parked_at_least(parked_before + WARM + FLEET, "the measured fleet");
-    let v = interp
-        .eval_str("(%gc-collect) (math/quot (- (%mem-bytes) b0) n)")
-        .expect("the probe ran");
-    let per: i64 = interp.print(v).parse().expect("an integer byte count");
+    let per = (settled(&mut interp) - before) / FLEET as i64;
     eprintln!("parked process: {per} B/proc counted (floor {FLOOR_BYTES})");
-    // Over the floor, measure a second fleet in the same runtime before failing, and compare
-    // it with what a second fleet steadily reads when the first is under the floor: 2 711 B
-    // (2026-12-22, never the floor itself — it has no warm-up of its own and the runtime has
-    // seen 25 000 processes). A second reading at its usual value says the first window caught
-    // a one-time allocation; one above it says every parked process really costs more.
-    let second: Option<i64> = (per > FLOOR_BYTES).then(|| {
-        interp
-            .eval_str("(%gc-collect) (def b1 (%mem-bytes)) (def more (spawn-all n))")
-            .expect("the second fleet spawned");
-        parked_at_least(parked_before + WARM + 2 * FLEET, "the second fleet");
-        let v = interp
-            .eval_str("(%gc-collect) (math/quot (- (%mem-bytes) b1) n)")
-            .expect("the second probe ran");
-        let second = interp.print(v).parse().expect("an integer byte count");
-        interp
-            .eval_str("(fold more nil (fn (_ p) (send p [:go])))")
-            .ok();
-        second
-    });
-    if let Some(second) = second {
-        eprintln!("parked process, second fleet: {second} B/proc counted");
-    }
     // Release them all so the runtime tears down cleanly.
     interp
         .eval_str("(fold (into warm kids) nil (fn (_ p) (send p [:go])))")
@@ -199,8 +219,7 @@ fn a_parked_process_costs_no_more_than_the_floor() {
     assert!(
         per <= FLOOR_BYTES,
         "a parked process costs {per} B of counted allocation, over the {FLOOR_BYTES} B floor \
-         (a second fleet in the same runtime: {second:?} B, usually 2 711) — something new is allocated \
-         per spawn; run the allocation histogram (docs/runtime-frontier.md §B) before raising \
-         this number"
+         — something new is allocated per spawn; run the allocation histogram \
+         (docs/runtime-frontier.md §B) before raising this number"
     );
 }

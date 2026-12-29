@@ -414,7 +414,9 @@ impl Heap {
         self.local_epoch = self.local_epoch.wrapping_add(1);
         // A collection re-mints handles: a LOCAL key of the capture memo no longer names
         // what it did (ADR-908).
-        self.capture_shares.get_mut().clear();
+        if let Some(shares) = self.capture_shares.get_mut() {
+            shares.shared.clear();
+        }
         // Every nursery handle is about to name something else (ADR-480).
         self.type_verdicts_forget_nursery();
         let mut young = std::mem::take(&mut self.local);
@@ -609,7 +611,9 @@ impl Heap {
     fn major_collect(&mut self, value_roots: &mut [Value], env_roots: &mut [EnvId]) {
         let before_old = self.old_live_count();
         self.old_epoch = self.old_epoch.wrapping_add(1);
-        self.capture_shares.get_mut().clear();
+        if let Some(shares) = self.capture_shares.get_mut() {
+            shares.shared.clear();
+        }
         // The noted old slots (`slabs::HeldBlob`) are about to name nothing; `collect` notes
         // the new old generation's afresh.
         if let Some(extras) = self.extras.as_mut() {

@@ -1119,6 +1119,13 @@ would, and each reading waits until every process of its fleet has parked
 **Guard.** The test itself, with the floor at 2 530. Sabotage: `BROOD_JIT_VERIFY=1`, which fills a debug
 table per process (+129 B), reads 2 631 B and reds it.
 
+**Again, 2026-12-29.** The window still held one-time growth (two groups of readings, 16 to 45 B apart),
+and three new 8 B fields had moved both groups up: the test failed half its runs, on main as on any branch.
+The probe now spawns a fleet of the measured size, lets it go, and measures the one that takes its place,
+so everything that grows with the number alive has grown: 72 runs read within 3 B of each other per build.
+The fields' bytes were won back (`Mailbox::label` in 32 bits, `Heap::capture_shares` allocated at first
+use). The floor is 2 590 by the new window, which is not comparable with the old one.
+
 ## KI-421 — `nest check` replayed a script's verdict after a project function it calls had changed ✅ fixed 2026-12-12
 
 **Symptom.** womanblend's `tools/clip-read.blsp`, checked with `nest check tools/clip-read.blsp`,

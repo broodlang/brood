@@ -58,15 +58,20 @@ impl Heap {
         let current = self.runtime.cur_gen();
         // Under the promote lock, so the count cannot move before this promote lands.
         let aged = self.runtime_aged_count();
-        if self.capture_shares_aged.replace(aged) != aged {
-            self.capture_shares.borrow_mut().clear();
-        }
         let remembered = self
             .capture_shares
-            .borrow()
-            .iter()
-            .find(|(local, _)| same_object(*local, v))
-            .map(|(_, shared)| *shared);
+            .borrow_mut()
+            .as_mut()
+            .and_then(|shares| {
+                if std::mem::replace(&mut shares.aged, aged) != aged {
+                    shares.shared.clear();
+                }
+                shares
+                    .shared
+                    .iter()
+                    .find(|(local, _)| same_object(*local, v))
+                    .map(|(_, shared)| *shared)
+            });
         if let Some(shared) = remembered
             && shared
                 .heap_handle()
@@ -76,7 +81,10 @@ impl Heap {
         }
         let mut fwd = PromoteForward::default();
         let shared = self.promote_in(v, &mut fwd);
-        let mut memo = self.capture_shares.borrow_mut();
+        let mut shares = self.capture_shares.borrow_mut();
+        let shares = shares.get_or_insert_default();
+        shares.aged = aged;
+        let memo = &mut shares.shared;
         memo.retain(|(local, _)| !same_object(*local, v));
         if memo.len() >= CAPTURE_SHARES_KEPT {
             memo.remove(0);
