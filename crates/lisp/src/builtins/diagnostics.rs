@@ -550,6 +550,13 @@ pub(super) fn gc_stats_map(heap: &mut Heap) -> Value {
             value::kw("runtime-draining"),
             Value::boolean(heap.drain_active()),
         ),
+        // How many times shared CODE has moved (a code cycle, a compaction): each one
+        // throws away everything compiled. A cycle of the data space alone (ADR-1031)
+        // raises `:runtime-aged` and leaves this as it is.
+        (
+            value::kw("runtime-relocations"),
+            Value::int(heap.code_relocations() as i64),
+        ),
         // How many times a process copied its data out of a draining generation (ADR-720):
         // a drain that ends with this unchanged ended because nothing pinned it.
         (

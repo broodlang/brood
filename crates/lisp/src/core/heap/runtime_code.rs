@@ -321,6 +321,10 @@ pub struct RuntimeCode {
     /// Index (0 or 1) of the current code generation — read at `promote`/collect,
     /// never on the hot read path (the handle carries its own generation).
     pub(super) current_gen: AtomicUsize,
+    /// The data space's current generation (2 or 3, ADR-1031): where a value promoted as
+    /// plain data lands. A data cycle flips it, and so does a code cycle that finds data
+    /// there, because that data may name the code the cycle frees.
+    pub(super) current_data_gen: AtomicUsize,
     /// A process-wide-unique tag for this runtime instance — a plain `u64` the
     /// background JIT compiler keys its per-runtime publish cache by. Carried
     /// inside compile work items INSTEAD of the runtime `Arc` (or a `Weak`):
@@ -739,6 +743,9 @@ pub struct RuntimeCode {
     /// globals into it ([`CodeSlabs::size_units`]): what was live then, and what the next
     /// cycle's trigger is measured against. Zero until a first cycle.
     pub(super) migrated_units: AtomicUsize,
+    /// The same for the data space's current generation: what a data cycle, or the code
+    /// cycle that took the data space along, left live in it.
+    pub(super) migrated_data_units: AtomicUsize,
     /// How many times a process copied its data out of a draining generation
     /// ([`Heap::rehome_drain_pins`], ADR-720); surfaced via [`Heap::runtime_rehomed_count`]
     /// so a test can tell a drain that completed because a pinning process copied out from
@@ -918,6 +925,7 @@ impl Default for RuntimeCode {
         RuntimeCode {
             gens: std::array::from_fn(|_| ArcSwap::from_pointee(CodeSlabs::default())),
             current_gen: AtomicUsize::new(0),
+            current_data_gen: AtomicUsize::new(crate::core::value::RT_DATA_GEN),
             runtime_tag: next_runtime_tag(),
             parking_closed: std::sync::atomic::AtomicBool::new(false),
             gen_inflight: std::array::from_fn(|_| AtomicUsize::new(0)),
@@ -973,6 +981,7 @@ impl Default for RuntimeCode {
             aging: AtomicBool::new(false),
             aged_count: AtomicU64::new(0),
             migrated_units: AtomicUsize::new(0),
+            migrated_data_units: AtomicUsize::new(0),
             rehomed_count: AtomicU64::new(0),
             drain_forward: Mutex::new(None),
             promote_lock: RwLock::new(()),
@@ -999,6 +1008,25 @@ impl RuntimeCode {
     pub(super) fn cur_gen(&self) -> usize {
         self.current_gen.load(Ordering::Relaxed)
     }
+    /// The data space's current generation: where plain data lands (ADR-1031).
+    #[inline]
+    pub(super) fn cur_data_gen(&self) -> usize {
+        self.current_data_gen.load(Ordering::Relaxed)
+    }
+    /// The current generation of the space `generation` belongs to.
+    #[inline]
+    pub(super) fn current_of(&self, generation: usize) -> usize {
+        if crate::core::value::rt_is_data_gen(generation) {
+            self.cur_data_gen()
+        } else {
+            self.cur_gen()
+        }
+    }
+    /// A guard on the data space's current slabs.
+    #[inline]
+    pub(super) fn cur_data(&self) -> Guard<Arc<CodeSlabs>> {
+        self.gens[self.cur_data_gen()].load()
+    }
     /// A guard on the current code generation's slabs — the target of `promote`/`def`
     /// and the region the single-process compactor operates on. Derefs to
     /// `&CodeSlabs`; hold it (don't re-call) across a multi-step read so the slab
@@ -1007,7 +1035,8 @@ impl RuntimeCode {
     pub(super) fn cur_code(&self) -> Guard<Arc<CodeSlabs>> {
         self.gens[self.cur_gen()].load()
     }
-    // Append a value into the *current* code generation and mint a handle tagged
+    // Append a value into generation `generation` — the current one of the space the
+    // promotion targets (`Heap::promote_gen`) — and mint a handle tagged
     // with that generation, so a read later resolves the right slab (2-generation
     // collector, ADR-091). Centralised so every RUNTIME mint is gen-tagged the same
     // way — the push slab and the handle's `code_gen` can never disagree.
@@ -1016,48 +1045,41 @@ impl RuntimeCode {
     // the safepoint's probe, as a closure does (`rt_dirty`): data is reclaimed by the same
     // collector, which has to be told the region grew (KI-474).
     #[inline]
-    pub(super) fn push_str(&self, v: String) -> StrId {
-        let g = self.cur_gen();
-        let code = self.gens[g].load();
+    pub(super) fn push_str(&self, generation: usize, v: String) -> StrId {
+        let code = self.gens[generation].load();
         code.note_payload(v.len());
         self.rt_dirty.store(true, Ordering::Relaxed);
-        StrId::runtime_gen(code.strings.push(LocalString::inline(v)), g)
+        StrId::runtime_gen(code.strings.push(LocalString::inline(v)), generation)
     }
     #[inline]
-    pub(super) fn push_bigint(&self, v: num_bigint::BigInt) -> BigIntId {
-        let g = self.cur_gen();
-        BigIntId::runtime_gen(self.gens[g].load().bigints.push(v), g)
+    pub(super) fn push_bigint(&self, generation: usize, v: num_bigint::BigInt) -> BigIntId {
+        BigIntId::runtime_gen(self.gens[generation].load().bigints.push(v), generation)
     }
     #[inline]
-    pub(super) fn push_decimal(&self, v: bigdecimal::BigDecimal) -> DecimalId {
-        let g = self.cur_gen();
-        DecimalId::runtime_gen(self.gens[g].load().decimals.push(v), g)
+    pub(super) fn push_decimal(&self, generation: usize, v: bigdecimal::BigDecimal) -> DecimalId {
+        DecimalId::runtime_gen(self.gens[generation].load().decimals.push(v), generation)
     }
     #[inline]
-    pub(super) fn push_ratio(&self, v: num_rational::BigRational) -> RatioId {
-        let g = self.cur_gen();
-        RatioId::runtime_gen(self.gens[g].load().ratios.push(v), g)
+    pub(super) fn push_ratio(&self, generation: usize, v: num_rational::BigRational) -> RatioId {
+        RatioId::runtime_gen(self.gens[generation].load().ratios.push(v), generation)
     }
     #[inline]
-    pub(super) fn push_bytes(&self, v: Arc<SharedBlob>) -> BytesId {
-        let g = self.cur_gen();
-        let code = self.gens[g].load();
+    pub(super) fn push_bytes(&self, generation: usize, v: Arc<SharedBlob>) -> BytesId {
+        let code = self.gens[generation].load();
         code.note_payload(v.len());
         self.rt_dirty.store(true, Ordering::Relaxed);
-        BytesId::runtime_gen(code.bytes.push(v), g)
+        BytesId::runtime_gen(code.bytes.push(v), generation)
     }
     #[inline]
-    pub(super) fn push_rope(&self, v: ropey::Rope) -> RopeId {
-        let g = self.cur_gen();
-        RopeId::runtime_gen(self.gens[g].load().ropes.push(v), g)
+    pub(super) fn push_rope(&self, generation: usize, v: ropey::Rope) -> RopeId {
+        RopeId::runtime_gen(self.gens[generation].load().ropes.push(v), generation)
     }
     #[inline]
-    pub(super) fn push_vec(&self, v: VecStore) -> VecId {
-        let g = self.cur_gen();
-        let code = self.gens[g].load();
+    pub(super) fn push_vec(&self, generation: usize, v: VecStore) -> VecId {
+        let code = self.gens[generation].load();
         code.note_payload(v.len() * std::mem::size_of::<Value>());
         self.rt_dirty.store(true, Ordering::Relaxed);
-        VecId::runtime_gen(code.vectors.push(v), g)
+        VecId::runtime_gen(code.vectors.push(v), generation)
     }
     /// A fresh runtime whose global table is seeded with the prelude bindings
     /// (`symbol -> prelude value`). The code slabs start empty — user `def`s
@@ -1075,6 +1097,7 @@ impl RuntimeCode {
         RuntimeCode {
             gens: std::array::from_fn(|_| ArcSwap::from_pointee(CodeSlabs::default())),
             current_gen: AtomicUsize::new(0),
+            current_data_gen: AtomicUsize::new(crate::core::value::RT_DATA_GEN),
             runtime_tag: next_runtime_tag(),
             parking_closed: std::sync::atomic::AtomicBool::new(false),
             gen_inflight: std::array::from_fn(|_| AtomicUsize::new(0)),
@@ -1161,6 +1184,7 @@ impl RuntimeCode {
             aging: AtomicBool::new(false),
             aged_count: AtomicU64::new(0),
             migrated_units: AtomicUsize::new(0),
+            migrated_data_units: AtomicUsize::new(0),
             rehomed_count: AtomicU64::new(0),
             drain_forward: Mutex::new(None),
             promote_lock: RwLock::new(()),

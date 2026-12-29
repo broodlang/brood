@@ -5715,6 +5715,13 @@ size now stands for 32 KiB of data, not 8: 18 cycles, the old speed, 5.1 ms. Wit
 a 64 MiB device holds 33 MiB where a constant would have run it out of memory. The owner decided the longer answer the same day: a data
 space of its own, so a cycle over discarded data moves no function (ADR-1031).
 
+**2026-12-29 — a cycle over discarded shared data moves no code (ADR-1031, steps 2 to 4).** Shared data that holds no function
+of its own lands in a data space, generations 2 and 3, and a cycle of that space copies its live globals, frees the rest, and
+leaves the code epoch and every compiled function as they were. The fan-out server ran 17 cycles in 20 000 requests with shared
+code moved 0 times, and waited on the JIT's module 0 to 6 times where the build before waited 113 to 167. A spawned process starts
+its check of the region at its spawner's threshold, which took 14 344 scheduling stalls at a small floor down to 124.
+`dev/gc-stats` has `:runtime-relocations`. Still open: live data a full cycle moves into the code space, and the floor.
+
 **2026-12-29 — a checked call from native code keeps its contract shim where the collector finds it (KI-476).** Found by a game's test run
 that aborted with "runtime closure handle". The native call path held the shim in a Rust local across the call, and a cycle of the shared
 region completed inside that call freed it. It rides the operand roots now, as it does on the other two paths.

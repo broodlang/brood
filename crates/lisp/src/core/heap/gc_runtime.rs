@@ -166,11 +166,58 @@ impl Heap {
         if !self.runtime.gens[other].load().is_empty() {
             return false;
         }
+        // The data space ages with the code space when it holds anything (ADR-1031). What
+        // it holds may name the code generation this vacates, so that data generation is
+        // copied out with it (`RuntimeCode::forward_out_of`) and freed with it
+        // (`Heap::cycle_set`); what lands in the data space from here on names current code.
+        let data = self.runtime.cur_data_gen();
+        let data_held = !self.runtime.gens[data].load().is_empty();
+        if data_held && !self.runtime.gens[rt_partner_gen(data)].load().is_empty() {
+            return false;
+        }
         self.runtime
             .current_gen
             .store(other, std::sync::atomic::Ordering::Relaxed);
+        if data_held {
+            self.runtime
+                .current_data_gen
+                .store(rt_partner_gen(data), Ordering::Relaxed);
+        }
         self.runtime.aged_count.fetch_add(1, Ordering::Relaxed);
         true
+    }
+
+    /// [`age_runtime`](Self::age_runtime) for the data space alone (ADR-1031): plain data
+    /// promoted from here on lands in its other generation, and the one it leaves is
+    /// migrated, drained and freed as a code generation is, with no code moved. `false`
+    /// when the other generation is not free yet.
+    pub fn age_runtime_data(&self) -> bool {
+        // The promote lock, as in `age_runtime`: no promotion straddles the flip.
+        let _age_guard = self
+            .runtime
+            .promote_lock
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let other = rt_partner_gen(self.runtime.cur_data_gen());
+        if !self.runtime.gens[other].load().is_empty() {
+            return false;
+        }
+        self.runtime
+            .current_data_gen
+            .store(other, Ordering::Relaxed);
+        self.runtime.aged_count.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// The generations freed together by the cycle that vacated `generation`: itself, and
+    /// with an aged-out code generation the data generation that aged with it. A data
+    /// cycle vacates its one generation.
+    fn cycle_set(&self, generation: usize) -> GenSet {
+        let set = GenSet::one(generation);
+        if rt_is_data_gen(generation) || generation == self.runtime.cur_gen() {
+            return set;
+        }
+        set.with(rt_partner_gen(self.runtime.cur_data_gen()))
     }
 
     /// Is this process inside [`restore_globals`](Self::restore_globals), holding a saved
@@ -277,9 +324,17 @@ impl Heap {
     /// single-generation path (every RUNTIME value is already current, so the fast-path
     /// check returns immediately).
     pub(crate) fn rehome_to_current_locked(&self, v: Value) -> Value {
+        self.rehome_locked(v, false)
+    }
+
+    /// [`rehome_to_current_locked`](Self::rehome_to_current_locked) for a value a
+    /// promotion meets inside the structure it builds. `into_code`: that structure lives
+    /// in the code space, which never refers to the data space (ADR-1031), so a value of
+    /// the data space comes back as a copy in the code space even when it is current.
+    pub(crate) fn rehome_locked(&self, v: Value, into_code: bool) -> Value {
         match runtime_gen_of(v) {
             Some(generation) => self
-                .copy_out_of_gen_locked(generation, |old, new, forward| {
+                .copy_out_of_gen_locked(generation, into_code, |old, new, forward| {
                     flush_rt_value(old, new, forward, v)
                 })
                 .unwrap_or(v),
@@ -296,7 +351,7 @@ impl Heap {
         if env == EnvId::GLOBAL || env.region() != RUNTIME {
             return env;
         }
-        self.copy_out_of_gen_locked(env.code_gen(), |old, new, forward| {
+        self.copy_out_of_gen_locked(env.code_gen(), true, |old, new, forward| {
             flush_rt_env(old, new, forward, env)
         })
         .unwrap_or(env)
@@ -305,11 +360,11 @@ impl Heap {
     /// [`rehome_to_current_locked`](Self::rehome_to_current_locked) for a CHAMP trie
     /// node: a sub-trie a LOCAL map shares with an older RUNTIME map (path copying shares
     /// every untouched branch).
-    pub(crate) fn rehome_map_node_to_current_locked(&self, node: MapId) -> MapId {
+    pub(crate) fn rehome_map_node_locked(&self, node: MapId, into_code: bool) -> MapId {
         if node.region() != RUNTIME {
             return node;
         }
-        self.copy_out_of_gen_locked(node.code_gen(), |old, new, forward| {
+        self.copy_out_of_gen_locked(node.code_gen(), into_code, |old, new, forward| {
             flush_rt_map(old, new, forward, node)
         })
         .unwrap_or(node)
@@ -322,26 +377,47 @@ impl Heap {
         generation: usize,
         table: &mut SymbolMap<Value>,
     ) {
-        self.copy_out_of_gen_locked(generation, |old, new, forward| {
+        self.copy_out_of_gen_locked(generation, false, |old, new, forward| {
             for value in table.values_mut() {
                 *value = flush_rt_value(old, new, forward, *value);
             }
         });
     }
 
-    /// Run `copy` from RUNTIME generation `generation` into the current one, or `None`
-    /// when `generation` IS the current one (nothing to move). The caller holds
-    /// `promote_lock` (read), so the generations cannot flip under the copy or between
-    /// it and the caller's store.
+    /// Where a value of RUNTIME generation `generation` must be copied before a new holder
+    /// may keep it — the generation whose forwarding map takes it, and the one it lands
+    /// in — or `None` when it may stay where it is.
+    fn rehome_route(&self, generation: usize, into_code: bool) -> Option<(usize, usize)> {
+        let code = self.runtime.cur_gen();
+        if !rt_is_data_gen(generation) {
+            return (generation != code).then_some((generation, code));
+        }
+        let data = self.runtime.cur_data_gen();
+        if generation == data {
+            return into_code.then_some((generation, code));
+        }
+        // An aged-out data generation. When a code cycle took it along, the cycle's map
+        // out of the aged-out code generation takes its values, into the code space: they
+        // may name that code. Otherwise a data cycle vacated it.
+        let code_old = rt_partner_gen(code);
+        if !self.runtime.gens[code_old].load().is_empty() {
+            return Some((code_old, code));
+        }
+        Some((generation, if into_code { code } else { data }))
+    }
+
+    /// Run `copy` to take a value of RUNTIME generation `generation` to where a new holder
+    /// may keep it ([`rehome_route`](Self::rehome_route)), or `None` when it may stay
+    /// (nothing to move). `copy` is handed the slabs of the map's own generation, as every
+    /// copy is. The caller holds `promote_lock` (read), so the generations cannot flip
+    /// under the copy or between it and the caller's store.
     fn copy_out_of_gen_locked<T>(
         &self,
         generation: usize,
+        into_code: bool,
         copy: impl FnOnce(&CodeSlabs, &CodeSlabs, &mut RuntimeForward) -> T,
     ) -> Option<T> {
-        let current = self.runtime.cur_gen();
-        if generation == current {
-            return None;
-        }
+        let (generation, current) = self.rehome_route(generation, into_code)?;
         let old_guard = self.runtime.gens[generation].load();
         let destination_guard = self.runtime.gens[current].load();
         let mut copy = Some(copy);
@@ -408,7 +484,7 @@ impl Heap {
         // The promote lock, as `rehome_to_current_locked`'s caller holds it: no aging flip
         // while this appends to the current generation.
         let _promote = crate::core::sync::read(&runtime.promote_lock);
-        let dest_gen = runtime.cur_gen();
+        let dest_gen = runtime.current_of(generation);
         let old = runtime.gens[generation].load();
         let new = runtime.gens[dest_gen].load();
         let copied = runtime.copy_through_drain_map(generation, dest_gen, |forward| {
@@ -422,8 +498,13 @@ impl Heap {
             return false;
         }
         // A local closure keeps its handle while its body moved, and the compiled-code cache
-        // is keyed by that handle: what it holds was compiled from the old body.
-        self.clear_private_code_caches();
+        // is keyed by that handle: what it holds was compiled from the old body. Not after
+        // a data cycle (ADR-1031): compiled code holds no handle into the data space — a
+        // literal is frozen into the code space when it is lowered (`const_node`) — so what
+        // this process compiled stays as it is.
+        if !rt_is_data_gen(generation) {
+            self.clear_private_code_caches();
+        }
         runtime.rehomed_count.fetch_add(1, Ordering::Relaxed);
         // The next report walks again (and finds the process clean), and soon.
         self.p1_dirty_epoch.set(u64::MAX);
@@ -448,7 +529,7 @@ impl Heap {
         let (epoch, generation) = self.drain_identity();
         let asked = self.p1_dirty_epoch.get() == epoch || self.p2_dirty_epoch.get() == epoch;
         let rehomed = self.extras().and_then(|extras| extras.rehomed_epoch) == Some(epoch);
-        let due = asked && !rehomed && !self.stages_draining_values(generation);
+        let due = asked && !rehomed && !self.stages_draining_values(self.cycle_set(generation));
         due.then_some((epoch, generation))
     }
 
@@ -526,8 +607,10 @@ impl Heap {
     }
 
     pub fn migrate_live_globals(&self, old_gen: usize) -> usize {
-        let dest_gen = self.runtime.cur_gen();
-        if dest_gen == old_gen || self.runtime.gens[old_gen].load().is_empty() {
+        let dest_gen = self.runtime.current_of(old_gen);
+        // Nothing to move when everything this cycle vacates is empty — the data
+        // generation that aged with a code generation counts: its globals move here too.
+        if dest_gen == old_gen || self.cycle_set(old_gen).all_empty(&self.runtime) {
             return 0;
         }
         let old_guard = self.runtime.gens[old_gen].load();
@@ -632,6 +715,12 @@ impl Heap {
         // The code epoch moves too (ADR-217): migration REWRITES the handles compiled
         // code baked in, so unlike a first-time `def` this must invalidate the JIT.
         self.runtime.version.fetch_add(1, Ordering::Relaxed);
+        if rt_is_data_gen(old_gen) {
+            // A data cycle moved no code (ADR-1031), and compiled code holds no handle
+            // into the data space: the version alone re-reads the globals that moved, and
+            // everything compiled stays valid.
+            return migrated;
+        }
         self.runtime.code_epoch.fetch_add(1, Ordering::Relaxed);
         self.runtime.relocations.fetch_add(1, Ordering::Release);
         self.clear_private_code_caches();
@@ -734,10 +823,16 @@ impl Heap {
         // And an outstanding globals snapshot is another off-graph holder (KI-259): it may
         // predate the aging that vacated `old_gen`, so its restore would reinstall handles
         // into the slab this would free.
+        let vacated = self.cycle_set(old_gen);
         let ok = (owns_drain || !drain_armed)
-            && old_gen != self.runtime.cur_gen()
-            && !self.runtime.gens[old_gen].load().is_empty()
-            && self.runtime.gen_inflight[old_gen].load(Ordering::Acquire) == 0;
+            && old_gen != self.runtime.current_of(old_gen)
+            // With no drain there is nothing to end, so an empty generation is left alone.
+            // An owned drain is always ended: left armed over generations that hold
+            // nothing, it would hold every later cycle off for good.
+            && (owns_drain || !vacated.all_empty(&self.runtime))
+            && vacated.generations().all(|generation| {
+                self.runtime.gen_inflight[generation].load(Ordering::Acquire) == 0
+            });
         if !ok {
             self.end_aging();
             return false;
@@ -752,56 +847,64 @@ impl Heap {
     fn free_runtime_gen_locked(&self, old_gen: usize, owns_drain: bool) -> bool {
         // Drop the whole generation: store a fresh empty slab; the old `Arc` releases
         // when the last (already none, by the drain) reader guard does.
-        self.runtime.gens[old_gen].store(Arc::new(CodeSlabs::default()));
+        // With an aged-out code generation goes the data generation that aged with it.
+        let vacated = self.cycle_set(old_gen);
+        for generation in vacated.generations() {
+            self.runtime.gens[generation].store(Arc::new(CodeSlabs::default()));
+        }
         // Replaced `gens[old_gen]`'s `Arc` — bump the pinned-read cache version so every
         // process re-`load_full`s instead of cloning its now-stale cached `Arc` (Release,
         // after the store, so a consumer that sees the new version also sees the new slab).
         self.runtime.gen_version.fetch_add(1, Ordering::Release);
-        // Invalidate the version-stamped caches (global_ic, call/global ICs, JIT)…
-        // — including the code epoch (ADR-217): the generation's slabs are gone, so any
-        // native code holding a handle into them must be re-tiered, not just re-resolved.
-        self.runtime.version.fetch_add(1, Ordering::Relaxed);
-        self.runtime.code_epoch.fetch_add(1, Ordering::Relaxed);
-        self.runtime.relocations.fetch_add(1, Ordering::Release);
-        // …and the handle-keyed vm_cache (via free_epoch) across every process.
-        // `Release`, paired with the `Acquire` in `free_epoch_now`: a process that
-        // observes the bump must also observe the empty-slab store above it, since what
-        // this stamp gates is whether a cached arm's RUNTIME handles still address
-        // anything.
-        self.runtime.free_epoch.fetch_add(1, Ordering::Release);
-        // Eagerly clear this process's caches (peers clear lazily on their next use).
-        self.clear_private_code_caches();
-        self.seen_free_epoch
-            .set(self.runtime.free_epoch.load(Ordering::Relaxed));
-        // Drop the shared JIT-code caches (the version bump already epoch-invalidated
-        // them; clearing reclaims the memory and prevents a recycled id lingering).
-        if let Ok(mut c) = self.runtime.jit_code_cache.write() {
-            c.clear();
+        // A data generation held no code and nothing compiled names it (ADR-1031): the
+        // caches of compiled code, the code epoch and the relocation count stay as they are.
+        if !rt_is_data_gen(old_gen) {
+            // Invalidate the version-stamped caches (global_ic, call/global ICs, JIT)…
+            // — including the code epoch (ADR-217): the generation's slabs are gone, so any
+            // native code holding a handle into them must be re-tiered, not just re-resolved.
+            self.runtime.version.fetch_add(1, Ordering::Relaxed);
+            self.runtime.code_epoch.fetch_add(1, Ordering::Relaxed);
+            self.runtime.relocations.fetch_add(1, Ordering::Release);
+            // …and the handle-keyed vm_cache (via free_epoch) across every process.
+            // `Release`, paired with the `Acquire` in `free_epoch_now`: a process that
+            // observes the bump must also observe the empty-slab store above it, since what
+            // this stamp gates is whether a cached arm's RUNTIME handles still address
+            // anything.
+            self.runtime.free_epoch.fetch_add(1, Ordering::Release);
+            // Eagerly clear this process's caches (peers clear lazily on their next use).
+            self.clear_private_code_caches();
+            self.seen_free_epoch
+                .set(self.runtime.free_epoch.load(Ordering::Relaxed));
+            // Drop the shared JIT-code caches (the version bump already epoch-invalidated
+            // them; clearing reclaims the memory and prevents a recycled id lingering).
+            if let Ok(mut c) = self.runtime.jit_code_cache.write() {
+                c.clear();
+            }
+            if let Ok(mut c) = self.runtime.jit_inline_cache.write() {
+                c.clear();
+            }
+            // ...and the runtime-shared compiled closures (ADR-175), for exactly the reason
+            // the line above gives: an entry's arms can hold RUNTIME handles into the slab
+            // just dropped, and its key is a closure handle whose `(gen, index)` bits a later
+            // aging cycle can reproduce bit-identically in the recycled slot. The `free_epoch`
+            // stamp is the primary guard (bumped above), but a stamp alone leaves the entries
+            // and their `Arc`s in the map forever; taking this write lock reclaims them and
+            // gives the lookup a happens-before it can rely on. Every sibling cache on this
+            // path was already cleared here — `shared_closures` was simply missed.
+            self.shared_closures_clear();
+            // Purge the freed generation's `(form-pos …)` entries. They are keyed by
+            // `(code_gen, index)`, so a *later* generation minted in this reclaimed slot
+            // reuses exactly these keys: without the purge the leftovers alias fresh pairs
+            // (a stranger's line in an error message) and, since nothing else ever removes
+            // them, accumulate for the life of the runtime.
         }
-        if let Ok(mut c) = self.runtime.jit_inline_cache.write() {
-            c.clear();
-        }
-        // ...and the runtime-shared compiled closures (ADR-175), for exactly the reason
-        // the line above gives: an entry's arms can hold RUNTIME handles into the slab
-        // just dropped, and its key is a closure handle whose `(gen, index)` bits a later
-        // aging cycle can reproduce bit-identically in the recycled slot. The `free_epoch`
-        // stamp is the primary guard (bumped above), but a stamp alone leaves the entries
-        // and their `Arc`s in the map forever; taking this write lock reclaims them and
-        // gives the lookup a happens-before it can rely on. Every sibling cache on this
-        // path was already cleared here — `shared_closures` was simply missed.
-        self.shared_closures_clear();
-        // Purge the freed generation's `(form-pos …)` entries. They are keyed by
-        // `(code_gen, index)`, so a *later* generation minted in this reclaimed slot
-        // reuses exactly these keys: without the purge the leftovers alias fresh pairs
-        // (a stranger's line in an error message) and, since nothing else ever removes
-        // them, accumulate for the life of the runtime.
         {
             let mut p = self
                 .runtime
                 .positions
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            p.retain(|&key, _| key >> 32 != old_gen as u64);
+            p.retain(|&key, _| !vacated.has((key >> 32) as usize));
         }
         // End the drain only if this call actually owned one. Ending unconditionally was
         // the milder half of the same race: a late free could clear a drain armed by a
@@ -836,7 +939,7 @@ impl Heap {
     /// than treating a cached handle as a live pin. Only the live VM arms — which
     /// are mid-execution and can't be cleared — are scanned.
     pub fn runtime_gen_referenced(&self, generation: usize) -> bool {
-        self.runtime_gen_referenced_impl(generation, true)
+        self.runtime_gen_referenced_impl(self.cycle_set(generation), true)
     }
 
     /// The **private-only** reachability probe: like [`runtime_gen_referenced`] but
@@ -848,9 +951,9 @@ impl Heap {
     /// them is O(globals) cost with no effect. The only way a process can genuinely pin
     /// the generation is a handle it captured *privately* before the migration, which
     /// this probe still catches.
-    fn runtime_gen_referenced_private(&self, generation: usize) -> bool {
+    fn runtime_gen_referenced_private(&self, vacated: GenSet) -> bool {
         // An empty generation slot is trivially dead — the common case.
-        if self.runtime.gens[generation].load().is_empty() {
+        if vacated.all_empty(&self.runtime) {
             return false;
         }
         let mut visited: Visited = FastSet::default();
@@ -898,7 +1001,7 @@ impl Heap {
             }
         }
         if self.seed_phase1_and_walk(
-            generation,
+            vacated,
             false,
             &mut work,
             &mut env_work,
@@ -934,7 +1037,7 @@ impl Heap {
         // promptness). The stale-dirty short-circuit itself is hoisted to the TOP of this
         // function; see the comment there for why.
         let dirty = self.seed_phase2_and_walk(
-            generation,
+            vacated,
             &mut work,
             &mut env_work,
             &mut visited,
@@ -959,10 +1062,10 @@ impl Heap {
     /// The authoritative reachability probe used by the drain-completion / free path
     /// ([`runtime_gen_referenced`]): both phases, seeding the shared globals + `(sig …)`
     /// roots too, and **never throttled** — it decides an actual free, so it always walks.
-    fn runtime_gen_referenced_impl(&self, generation: usize, include_shared: bool) -> bool {
+    fn runtime_gen_referenced_impl(&self, vacated: GenSet, include_shared: bool) -> bool {
         // An empty generation slot is trivially dead — the common case (normal runs
         // never age, so `gens[1]` stays empty and this short-circuits).
-        if self.runtime.gens[generation].load().is_empty() {
+        if vacated.all_empty(&self.runtime) {
             return false;
         }
         // `visited` keys on (gen, index): the two generations share one index space,
@@ -972,14 +1075,14 @@ impl Heap {
         let mut work: Vec<Value> = Vec::new();
         let mut env_work: Vec<EnvId> = Vec::new();
         self.seed_phase1_and_walk(
-            generation,
+            vacated,
             include_shared,
             &mut work,
             &mut env_work,
             &mut visited,
             &mut visited_env,
         ) || self.seed_phase2_and_walk(
-            generation,
+            vacated,
             &mut work,
             &mut env_work,
             &mut visited,
@@ -997,7 +1100,7 @@ impl Heap {
     /// carry across so Phase 2 never re-walks Phase 1's graph.
     fn seed_phase1_and_walk(
         &self,
-        generation: usize,
+        vacated: GenSet,
         include_shared: bool,
         work: &mut Vec<Value>,
         env_work: &mut Vec<EnvId>,
@@ -1063,7 +1166,7 @@ impl Heap {
         // what a single run costs. (It iterates in place: no `Vec<Arc<_>>` clone, so no
         // atomic increment per active frame.)
         self.push_live_arm_handles(work);
-        self.walk_reaches_gen(generation, work, env_work, visited, visited_env)
+        self.walk_reaches_gen(vacated, work, env_work, visited, visited_env)
     }
 
     /// Rewrite the RUNTIME literals of every compiled arm live on this process's stack
@@ -1092,13 +1195,13 @@ impl Heap {
     /// Does an open module load of this process stage a binding that reaches the
     /// draining generation? A staged binding is published when its load commits, so a
     /// drain re-home waits the load out.
-    fn stages_draining_values(&self, generation: usize) -> bool {
+    fn stages_draining_values(&self, vacated: GenSet) -> bool {
         let mut work: Vec<Value> = self.staged_values().collect();
         if work.is_empty() {
             return false;
         }
         self.walk_reaches_gen(
-            generation,
+            vacated,
             &mut work,
             &mut Vec::new(),
             &mut Visited::default(),
@@ -1131,7 +1234,7 @@ impl Heap {
     /// most of what a pinned editor's loop spent its time on.
     fn seed_phase2_and_walk(
         &self,
-        generation: usize,
+        vacated: GenSet,
         work: &mut Vec<Value>,
         env_work: &mut Vec<EnvId>,
         visited: &mut Visited,
@@ -1139,7 +1242,7 @@ impl Heap {
     ) -> bool {
         // `true` when `v` is in the draining generation; a RUNTIME handle elsewhere queued
         let mut note = |v: Value| match runtime_gen_of(v) {
-            Some(g) if g == generation => true,
+            Some(resident) if vacated.has(resident) => true,
             Some(_) => {
                 work.push(v);
                 false
@@ -1150,7 +1253,7 @@ impl Heap {
             if e == EnvId::GLOBAL || e.region() != RUNTIME {
                 return false;
             }
-            if e.code_gen() == generation {
+            if vacated.has(e.code_gen()) {
                 return true;
             }
             env_work.push(e);
@@ -1194,7 +1297,7 @@ impl Heap {
                 }
             }
         }
-        self.walk_reaches_gen(generation, work, env_work, visited, visited_env)
+        self.walk_reaches_gen(vacated, work, env_work, visited, visited_env)
     }
 
     /// Drive the transitive reachability walk over the seeded `work`/`env_work` lists to
@@ -1210,7 +1313,7 @@ impl Heap {
     /// cells, and keying by index alone let one stand in for the other and go unread.
     fn walk_reaches_gen(
         &self,
-        generation: usize,
+        vacated: GenSet,
         work: &mut Vec<Value>,
         env_work: &mut Vec<EnvId>,
         visited: &mut Visited,
@@ -1223,7 +1326,7 @@ impl Heap {
                 if env == EnvId::GLOBAL || env.region() != RUNTIME {
                     continue;
                 }
-                if env.code_gen() == generation {
+                if vacated.has(env.code_gen()) {
                     return true;
                 }
                 if visited_env.insert((env.code_gen(), env.index())) {
@@ -1238,7 +1341,7 @@ impl Heap {
             let Some(handle) = v.heap_handle().filter(|h| h.region() == RUNTIME) else {
                 continue;
             };
-            if handle.code_gen() == generation {
+            if vacated.has(handle.code_gen()) {
                 return true;
             }
             // A cell of the other generation: read what it holds, once.
@@ -1512,7 +1615,7 @@ impl Heap {
         // state), so a pinning process's per-safepoint report is cheap and no throttle is
         // needed — and it still catches the only way a process can actually pin the
         // generation: a handle it captured privately before the migration.
-        let clean = !self.runtime_gen_referenced_private(generation);
+        let clean = !self.runtime_gen_referenced_private(self.cycle_set(generation));
         if clean {
             {
                 let mut acks = rt.drain_acks.write().unwrap_or_else(|e| e.into_inner());
@@ -1654,6 +1757,13 @@ impl Heap {
         if self.runtime.cur_gen() != 0 {
             return None;
         }
+        // Nor while a cycle is still freeing a data generation (ADR-1031): the compaction
+        // takes the data space whole and leaves it empty, and that cycle's free would wait
+        // for good on a generation emptied under it.
+        let aged_data = rt_partner_gen(self.runtime.cur_data_gen());
+        if !self.runtime.gens[aged_data].load().is_empty() {
+            return None;
+        }
         // Bail unless we uniquely own the runtime region (no concurrent readers).
         Arc::get_mut(&mut self.runtime)?;
         // Stall trace (BROOD_STALL_MS): RUNTIME-region compaction is a prime gameplay-lag
@@ -1739,7 +1849,7 @@ impl Heap {
             // `cur` (it bails otherwise), so entries of the *other* generation are not
             // ours to move — they are carried across verbatim.
             for (key, val) in old {
-                if key >> 32 != cur as u64 {
+                if !forward.copies_from((key >> 32) as usize) {
                     p.insert(key, val);
                 } else if let Some(&new_idx) = forward.pairs.get(&key) {
                     p.insert(rt_pos_key(new_idx as usize, cur), val);
@@ -1770,6 +1880,11 @@ impl Heap {
         {
             let rt = Arc::get_mut(&mut self.runtime).unwrap();
             rt.gens[cur].store(Arc::new(new));
+            // The data space was copied in with the rest (`RuntimeCode::forward_out_of`)
+            // and every holder rewritten: it starts empty.
+            for generation in crate::core::value::RT_DATA_GEN..RT_GENS {
+                rt.gens[generation].store(Arc::new(CodeSlabs::default()));
+            }
             // Replaced `gens[cur]`'s `Arc` (compaction) — bump the pinned-read cache version
             // so the next read reloads instead of cloning the stale pre-compaction `Arc`.
             rt.gen_version.fetch_add(1, Ordering::Release);
@@ -1803,15 +1918,38 @@ impl Heap {
     /// [`gc_enabled`]: Self::gc_enabled
     #[inline]
     pub fn rt_gc_due(&self) -> bool {
-        self.gc_enabled
-            && self.rt_collect_block.get() == 0
-            && self.runtime.cur_code().size_units() >= self.rt_gc_threshold
+        self.gc_enabled && self.rt_collect_block.get() == 0 && {
+            let (code, data) = self.shared_units();
+            code + data >= self.rt_gc_threshold
+        }
+    }
+
+    /// The size of each space's current generation ([`CodeSlabs::size_units`]): code,
+    /// then data.
+    fn shared_units(&self) -> (usize, usize) {
+        (
+            self.runtime.cur_code().size_units(),
+            self.runtime.cur_data().size_units(),
+        )
     }
 
     /// Enter a window in which RUNTIME compaction is suppressed (see
     /// [`rt_collect_block`](Self::rt_collect_block)). Called by [`Self::snapshot_globals`]
     /// so an outstanding globals snapshot can't be relocated out from under it; re-entrant,
     /// paired with [`Self::end_rt_collect_block`] (from [`Self::restore_globals`]).
+    /// Start this fresh process's check of the shared region where its spawner's stands,
+    /// not at the floor. The threshold is on the size of a region every process shares, so
+    /// the spawner's is the child's too. At the floor, a child of a program whose shared
+    /// region is past it took the collector's slow path at its first promotion: nothing to
+    /// do there when no cycle is due, and with a drain open a try at the free, which
+    /// inspects every parked process. A spawner that has the collector switched off leaves
+    /// the child as it was.
+    pub(crate) fn inherit_rt_gc_threshold(&mut self, spawner: &Heap) {
+        if spawner.rt_gc_threshold != usize::MAX && self.rt_gc_threshold != usize::MAX {
+            self.rt_gc_threshold = self.rt_gc_threshold.max(spawner.rt_gc_threshold);
+        }
+    }
+
     pub(crate) fn begin_rt_collect_block(&self) {
         self.rt_collect_block
             .set(self.rt_collect_block.get().saturating_add(1));
@@ -1873,32 +2011,43 @@ impl Heap {
             // self-report still runs every frame (so acks stay current) and the free is
             // attempted at each doubling (no lost wakeup — completion never needs the
             // free, and a completable drain frees at the next doubling).
-            self.rt_gc_threshold = self.shared_cycle_threshold();
-            return;
+            if self.drain_active() {
+                self.rt_gc_threshold = self.shared_cycle_threshold();
+                return;
+            }
+            // The drain just ended. A space that filled while it was open is due now: go on
+            // to begin its cycle, and do not wait for the region to grow by another floor
+            // first — that made every cycle two floors long (a rebind loop peaked at four
+            // floors of discarded data).
         }
-        match self.runtime_collect_with(extra_roots, extra_envs) {
-            Some(_closures) => {
+        // Which space is due decides what runs, whatever this process's own threshold
+        // says: a new process starts at the floor, so in a program whose live shared data
+        // is past the floor each one spawned began a cycle at its first check, over data
+        // that was all in use. Each copied the whole live region and reset all native code
+        // (40 idle processes: 20 cycles).
+        //
+        // The data space has a cycle of its own (ADR-1031), which moves no code and so
+        // leaves everything compiled valid — in a process that owns the runtime too, where a
+        // compaction would take the data along and move the code with it. A code cycle
+        // takes the data space with it, so it goes first when both are due.
+        let (code, data) = self.shared_units();
+        if code >= self.next_cycle_units() {
+            if self.runtime_collect_with(extra_roots, extra_envs).is_some() {
+                // A compaction leaves the data space empty: what was live in it is in the
+                // code generation now.
                 let after = self.runtime.cur_code().size_units();
                 self.runtime.migrated_units.store(after, Ordering::Relaxed);
-                self.rt_gc_threshold = self.floor().max(after.saturating_mul(2));
-            }
-            None => {
+                self.runtime.migrated_data_units.store(0, Ordering::Relaxed);
+            } else {
                 // Single-process compaction couldn't run (the runtime is shared), so
                 // advance the multi-generation collector's state machine instead — age +
-                // migrate + drain + free the aged-out generation. This is the shared-
-                // runtime reclaimer (compaction handles the single-process case above).
-                //
-                // Only when the REGION is due, whatever this process's own threshold says: a
-                // new process starts at the floor, so in a program whose live shared data is
-                // past the floor each one spawned began a cycle at its first check, over data
-                // that was all in use. Each copied the whole live region and reset all native
-                // code (40 idle processes: 20 cycles).
-                if self.runtime.cur_code().size_units() >= self.next_cycle_units() {
-                    self.advance_runtime_multigen();
-                }
-                self.rt_gc_threshold = self.shared_cycle_threshold();
+                // migrate + drain + free the aged-out generation.
+                self.advance_runtime_multigen();
             }
+        } else if data >= self.next_data_cycle_units() {
+            self.advance_runtime_data();
         }
+        self.rt_gc_threshold = self.shared_cycle_threshold();
     }
 
     /// The size at which the shared region is due for a cycle: twice what the last cycle,
@@ -1917,13 +2066,23 @@ impl Heap {
     /// region's size at each entry let the region double between attempts, with what it
     /// held being mostly garbage.
     fn shared_cycle_threshold(&self) -> usize {
-        let count = self.runtime.cur_code().size_units();
-        let next_cycle = self.next_cycle_units();
-        if self.drain_active() || count >= next_cycle {
+        let (code, data) = self.shared_units();
+        let count = code + data;
+        // How far each space is from its own cycle; the threshold is on their sum.
+        let code_left = self.next_cycle_units().saturating_sub(code);
+        let data_left = self.next_data_cycle_units().saturating_sub(data);
+        if self.drain_active() || code_left == 0 || data_left == 0 {
             count.saturating_add(self.floor())
         } else {
-            next_cycle
+            count.saturating_add(code_left.min(data_left))
         }
+    }
+
+    /// [`next_cycle_units`](Self::next_cycle_units) for the data space: twice what its last
+    /// cycle found live, the floor at least.
+    fn next_data_cycle_units(&self) -> usize {
+        let live = self.runtime.migrated_data_units.load(Ordering::Relaxed);
+        self.floor().max(live.saturating_mul(2))
     }
 
     /// **RUNTIME collector — Stage 4 (multi-process reclamation state machine, ADR-091).**
@@ -1965,9 +2124,44 @@ impl Heap {
         let old = self.runtime.cur_gen();
         if self.age_runtime() {
             self.migrate_live_globals(old);
+            let (code, data) = self.shared_units();
+            self.runtime.migrated_units.store(code, Ordering::Relaxed);
             self.runtime
-                .migrated_units
-                .store(self.runtime.cur_code().size_units(), Ordering::Relaxed);
+                .migrated_data_units
+                .store(data, Ordering::Relaxed);
+            self.begin_gen_drain(old);
+        }
+        self.end_aging();
+    }
+
+    /// A cycle of the data space alone (ADR-1031): age it, move the globals bound to plain
+    /// data into its other generation, and arm the drain that frees the one it left. No
+    /// code moves, so the code epoch and the relocation count stay as they are and nothing
+    /// compiled is thrown away — what a program that discards shared data all the time (a
+    /// state handed to workers every frame, every request) pays for a code cycle.
+    pub fn advance_runtime_data(&self) {
+        if self.drain_active() {
+            crate::process::free_drained_gen(self);
+            return;
+        }
+        let old = self.runtime.cur_data_gen();
+        // Two versions at most, in each space: and no data cycle while a code generation
+        // waits to be freed, because that cycle owns the data generation that aged with it.
+        let waiting = [rt_partner_gen(old), rt_partner_gen(self.runtime.cur_gen())];
+        if waiting
+            .iter()
+            .any(|&generation| !self.runtime.gens[generation].load().is_empty())
+        {
+            return;
+        }
+        if !self.begin_aging() {
+            return; // another process is running a cycle
+        }
+        if self.age_runtime_data() {
+            self.migrate_live_globals(old);
+            self.runtime
+                .migrated_data_units
+                .store(self.runtime.cur_data().size_units(), Ordering::Relaxed);
             self.begin_gen_drain(old);
         }
         self.end_aging();
@@ -1989,6 +2183,35 @@ impl Heap {
 
 /// Old→new RUNTIME index maps, one per slab kind (the RUNTIME counterpart of
 /// [`FlushForward`] — but no generation epoch: RUNTIME handles are region+index).
+/// A set of RUNTIME generations: what one cycle vacates and frees together
+/// ([`Heap::cycle_set`]).
+#[derive(Clone, Copy)]
+pub(super) struct GenSet(u8);
+
+impl GenSet {
+    fn one(generation: usize) -> Self {
+        GenSet(1 << generation)
+    }
+
+    fn with(self, generation: usize) -> Self {
+        GenSet(self.0 | 1 << generation)
+    }
+
+    fn has(self, generation: usize) -> bool {
+        self.0 & (1 << generation) != 0
+    }
+
+    fn generations(self) -> impl Iterator<Item = usize> {
+        (0..RT_GENS).filter(move |&generation| self.has(generation))
+    }
+
+    /// Does none of these generations hold anything? Then nothing can name one.
+    fn all_empty(self, runtime: &RuntimeCode) -> bool {
+        self.generations()
+            .all(|generation| runtime.gens[generation].load().is_empty())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct RuntimeForward {
     /// Each map is keyed by the source cell's generation and index ([`rt_pos_key`]): a map
@@ -2083,16 +2306,18 @@ impl std::ops::Deref for SourceSlabs<'_> {
 
 impl RuntimeCode {
     /// A forwarding map out of `old_gen` into `dest_gen`. Out of a code generation it
-    /// copies out of the data space's generations too ([`RuntimeForward::extra`]): the ones
-    /// that hold anything now. A data generation that is empty now can only be filled by
-    /// promotions made after this, which re-home every older code handle they meet, so
-    /// nothing in it will name `old_gen`.
+    /// copies out of the data space too ([`RuntimeForward::extra`]).
     fn forward_out_of(&self, old_gen: usize, dest_gen: usize) -> RuntimeForward {
         let forward = RuntimeForward::for_gens(old_gen, dest_gen);
-        if old_gen >= crate::core::value::RT_DATA_GEN {
+        if rt_is_data_gen(old_gen) {
             return forward;
         }
+        // Out of an aged-out code generation: the data generation that aged with it, not
+        // the current one, whose values name current code. A compaction (a generation
+        // into itself) owns the whole region and takes the data space whole.
+        let current_data = self.cur_data_gen();
         let data = (crate::core::value::RT_DATA_GEN..RT_GENS)
+            .filter(|&generation| old_gen == dest_gen || generation != current_data)
             .map(|generation| (generation, self.gens[generation].load_full()))
             .filter(|(_, slabs)| !slabs.is_empty())
             .collect();
@@ -2672,18 +2897,228 @@ mod data_space_tests {
     use crate::Interp;
     use crate::core::value::RT_DATA_GEN;
 
+    /// Bind the global `name` to `value`, as it is: no promotion, so the test chooses
+    /// the generation the value lives in.
+    fn bind(interp: &Interp, name: &str, value: Value) {
+        interp
+            .heap
+            .runtime
+            .globals_write()
+            .insert(crate::core::value::intern(name), value);
+    }
+
     /// A vector put straight into data generation `generation`, bound to the global `name`.
     fn bind_data_vector(interp: &Interp, generation: usize, name: &str, items: Vec<Value>) {
         let index = interp.heap.runtime.gens[generation]
             .load()
             .vectors
             .push(VecStore::from_vec(items));
-        let held = Value::vector(VecId::runtime_gen(index, generation));
+        bind(
+            interp,
+            name,
+            Value::vector(VecId::runtime_gen(index, generation)),
+        );
+    }
+
+    /// Does any cell of `slabs` hold a handle into the data space?
+    fn names_data(slabs: &CodeSlabs) -> bool {
+        let data = |value: Value| runtime_gen_of(value).is_some_and(rt_is_data_gen);
+        let data_env = |env: EnvId| {
+            env != EnvId::GLOBAL && env.region() == RUNTIME && rt_is_data_gen(env.code_gen())
+        };
+        let pairs = (0..slabs.pairs.count()).any(|index| {
+            let (head, tail) = *slabs.pairs.get(index).unwrap();
+            data(head) || data(tail)
+        });
+        let vectors = (0..slabs.vectors.count()).any(|index| {
+            slabs
+                .vectors
+                .get(index)
+                .unwrap()
+                .iter()
+                .any(|&item| data(item))
+        });
+        let maps = (0..slabs.maps.count()).any(|index| {
+            let node = slabs.maps.get(index).unwrap();
+            node.data
+                .iter()
+                .any(|&(key, value)| data(key) || data(value))
+                || node.children.iter().any(|&child| data(Value::Map(child)))
+        });
+        let closures = (0..slabs.closures.count()).any(|index| {
+            slabs
+                .closures
+                .get(index)
+                .unwrap()
+                .get()
+                .is_some_and(|closure| {
+                    closure.env.is_some_and(data_env)
+                        || closure.arms.iter().any(|arm| {
+                            arm.body.iter().any(|&form| data(form))
+                                || arm.optionals.iter().any(|&(_, default)| data(default))
+                        })
+                })
+        });
+        let envs = (0..slabs.envs.count()).any(|index| {
+            slabs.envs.get(index).unwrap().get().is_some_and(|frame| {
+                frame.vars.iter().any(|&(_, value)| data(value))
+                    || frame.parent.is_some_and(data_env)
+            })
+        });
+        pairs || vectors || maps || closures || envs
+    }
+
+    fn generation_of(interp: &mut Interp, source: &str) -> Option<usize> {
+        runtime_gen_of(interp.eval_str(source).expect("the expression evaluates"))
+    }
+
+    /// What a program binds as it runs is plain data or it is code, and each goes to its
+    /// own space: a value that holds a closure anywhere is code.
+    #[test]
+    fn plain_data_lands_in_the_data_space_and_anything_holding_a_closure_in_the_code_space() {
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        let code = interp.heap.runtime_cur_gen();
         interp
-            .heap
-            .runtime
-            .globals_write()
-            .insert(crate::core::value::intern(name), held);
+            .eval_str(
+                "(do (def plain [1.5 \"text\" {:deep [2 3]} (list 4 5)])
+                     (def callable (fn (item) (+ item 1)))
+                     (def holder {:name \"held\" :each [(fn (item) (* item 2))]}))",
+            )
+            .expect("the definitions");
+        assert_eq!(generation_of(&mut interp, "plain"), Some(RT_DATA_GEN));
+        assert_eq!(
+            generation_of(&mut interp, "(nth plain 2)"),
+            Some(RT_DATA_GEN)
+        );
+        assert_eq!(generation_of(&mut interp, "callable"), Some(code));
+        assert_eq!(generation_of(&mut interp, "holder"), Some(code));
+        assert_eq!(generation_of(&mut interp, "(get holder :each)"), Some(code));
+        let reads = interp
+            .eval_str("(= [(callable 1) ((first (get holder :each)) 4) (count plain)] [2 8 4])")
+            .expect("they read");
+        assert!(matches!(reads, Value::Bool(true)));
+    }
+
+    /// Code never refers to data: a closure promoted into the code space takes a copy of the
+    /// data-space value it captures, and of the one a literal in its body names. That is
+    /// what lets a data cycle move data under running code. Without the copy
+    /// (`rehome_route`'s `into_code`) the scan below finds the handle.
+    #[test]
+    fn code_promoted_over_shared_data_takes_a_copy_of_it() {
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        interp
+            .eval_str(
+                "(do (def table [10 20 30 {:more [40]}])
+                     (def reader (let (captured table) (fn (index) (nth captured index))))
+                     (def keeper {:table table :reader reader}))",
+            )
+            .expect("the definitions");
+        assert_eq!(generation_of(&mut interp, "table"), Some(RT_DATA_GEN));
+        for generation in 0..RT_DATA_GEN {
+            assert!(
+                !names_data(&interp.heap.runtime.gens[generation].load()),
+                "code generation {generation} names the data space"
+            );
+        }
+        let reads = interp
+            .eval_str("(= [(reader 1) (nth (get keeper :table) 2)] [20 30])")
+            .expect("they read");
+        assert!(matches!(reads, Value::Bool(true)));
+    }
+
+    /// A cycle of the data space moves the data and nothing else: the global bound to plain
+    /// data reads from the other data generation, the one it left is freed, and the code
+    /// generation, the relocation count and the code epoch are what they were — so nothing
+    /// compiled is thrown away. With the data cycle bumping what a code cycle bumps
+    /// (`migrate_live_globals`, `free_runtime_gen_locked`) the counts below move.
+    #[test]
+    fn a_data_cycle_moves_the_data_and_no_code() {
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        interp
+            .eval_str(
+                "(do (def kept [1.5 \"text\" {:deep [2 3]}])
+                     (defn deep () (count (get (nth kept 2) :deep))))",
+            )
+            .expect("the definitions");
+        // A second process of the same runtime: the one whose safepoint runs the cycle.
+        let other = Heap::with_regions(interp.heap.prelude_arc(), interp.heap.runtime_arc());
+        let code = interp.heap.runtime_cur_gen();
+        let moved = interp.heap.code_relocations();
+        let epoch_of_code = interp.heap.runtime.code_epoch.load(Ordering::Relaxed);
+        assert_eq!(generation_of(&mut interp, "kept"), Some(RT_DATA_GEN));
+
+        other.advance_runtime_data();
+        assert!(other.drain_active(), "the cycle armed its drain");
+        let (epoch, generation) = other.drain_identity();
+        assert_eq!(
+            generation, RT_DATA_GEN,
+            "the drain is of the data generation"
+        );
+        assert_eq!(generation_of(&mut interp, "kept"), Some(RT_DATA_GEN + 1));
+        assert_eq!(
+            generation_of(&mut interp, "(nth kept 2)"),
+            Some(RT_DATA_GEN + 1)
+        );
+        assert!(
+            other.free_runtime_gen(generation, epoch),
+            "the old data frees"
+        );
+        assert!(interp.heap.runtime.gens[RT_DATA_GEN].load().is_empty());
+
+        assert_eq!(
+            interp.heap.runtime_cur_gen(),
+            code,
+            "the code space did not age"
+        );
+        assert_eq!(interp.heap.code_relocations(), moved, "no code moved");
+        assert_eq!(
+            interp.heap.runtime.code_epoch.load(Ordering::Relaxed),
+            epoch_of_code,
+            "nothing compiled was invalidated"
+        );
+        let reads = interp
+            .eval_str("(= [(deep) kept] [2 [1.5 \"text\" {:deep [2 3]}]])")
+            .expect("the data reads");
+        assert!(matches!(reads, Value::Bool(true)));
+    }
+
+    /// A cycle is not held off by a global that was bound to data before it and is rebound
+    /// during it: the rebind lands in the data space's new generation and the drain ends.
+    #[test]
+    fn data_published_during_a_data_cycle_lands_in_the_new_generation() {
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        // Built as the program runs: a literal of atoms is a constant of the code that
+        // holds it, and lives in the code space.
+        interp
+            .eval_str("(def kept (vec (range 1 4)))")
+            .expect("the definition");
+        let other = Heap::with_regions(interp.heap.prelude_arc(), interp.heap.runtime_arc());
+        other.advance_runtime_data();
+        let (epoch, generation) = other.drain_identity();
+        // A value built over the migrated one, and one built fresh.
+        interp
+            .eval_str("(do (def grown (conj kept 4)) (def fresh (vec (range 7 10))))")
+            .expect("the definitions");
+        for name in ["kept", "grown", "fresh"] {
+            assert_eq!(
+                generation_of(&mut interp, name),
+                Some(RT_DATA_GEN + 1),
+                "{name}"
+            );
+        }
+        assert!(
+            !other.runtime_gen_referenced(generation),
+            "no shared root names the vacated data generation"
+        );
+        assert!(other.free_runtime_gen(generation, epoch));
+        let reads = interp
+            .eval_str("(= [kept grown fresh] [[1 2 3] [1 2 3 4] [7 8 9]])")
+            .expect("the data reads");
+        assert!(matches!(reads, Value::Bool(true)));
     }
 
     /// Data refers to code, so a cycle that frees a code generation must take the shared
@@ -2695,20 +3130,25 @@ mod data_space_tests {
     fn a_code_cycle_takes_the_shared_data_that_names_its_code() {
         let mut interp = Interp::new();
         interp.heap.set_rt_auto_collect(false);
-        let label = interp
-            .eval_str("(do (def label (str \"he\" \"ld\")) label)")
-            .expect("a shared string");
+        let local = interp.eval_str("(str \"he\" \"ld\")").expect("a string");
+        let label = interp.heap.promote(local);
+        bind(&interp, "label", label);
         let old = interp.heap.runtime_cur_gen();
         assert_eq!(runtime_gen_of(label), Some(old), "the string is code-space");
-        for generation in [RT_DATA_GEN, RT_DATA_GEN + 1] {
+        for item in [2, 3] {
             bind_data_vector(
                 &interp,
-                generation,
-                &format!("held-{generation}"),
-                vec![label, Value::int(generation as i64)],
+                RT_DATA_GEN,
+                &format!("held-{item}"),
+                vec![label, Value::int(item)],
             );
         }
         assert!(interp.heap.age_runtime(), "age the code space");
+        assert_eq!(
+            interp.heap.runtime.cur_data_gen(),
+            RT_DATA_GEN + 1,
+            "the data space aged with it"
+        );
         interp.heap.migrate_live_globals(old);
         assert!(
             !interp.heap.runtime_gen_referenced(old),

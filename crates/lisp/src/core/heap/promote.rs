@@ -45,7 +45,7 @@ impl Heap {
     /// shared, so the child reads it in place rather than receiving a copy, and promoted
     /// once however many children capture it — the second and later spawns that capture
     /// the same value reuse its RUNTIME copy. A reused copy must be in the CURRENT
-    /// generation, checked under the promote lock that keeps the generation from flipping:
+    /// generation of its space, checked under the promote lock that keeps the generation from flipping:
     /// then it is exactly what a fresh promote would return, so the shared collector's
     /// rule that no old-generation handle arrives in a process (`report_gen_liveness`)
     /// holds as it does for every promote.
@@ -55,7 +55,6 @@ impl Heap {
             .promote_lock
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        let current = self.runtime.cur_gen();
         // Under the promote lock, so the count cannot move before this promote lands.
         let aged = self.runtime_aged_count();
         let remembered = self
@@ -73,14 +72,14 @@ impl Heap {
                     .map(|(_, shared)| *shared)
             });
         if let Some(shared) = remembered
-            && shared
-                .heap_handle()
-                .is_some_and(|handle| handle.region() == RUNTIME && handle.code_gen() == current)
+            && shared.heap_handle().is_some_and(|handle| {
+                handle.region() == RUNTIME
+                    && handle.code_gen() == self.runtime.current_of(handle.code_gen())
+            })
         {
             return shared;
         }
-        let mut fwd = PromoteForward::default();
-        let shared = self.promote_in(v, &mut fwd);
+        let shared = self.promote_data_first(v, false);
         let mut shares = self.capture_shares.borrow_mut();
         let shares = shares.get_or_insert_default();
         shares.aged = aged;
@@ -108,11 +107,56 @@ impl Heap {
             .promote_lock
             .read()
             .unwrap_or_else(|e| e.into_inner());
+        self.promote_for_global(v)
+    }
+
+    /// Promote a value about to be published to a shared root, under the caller's promote
+    /// lock. A module load's definitions go to the code space: they are made once and
+    /// kept, and a data cycle copies everything live in the data space. Anything published
+    /// outside a load — a global rebound as a program runs — is tried as plain data first.
+    fn promote_for_global(&self, v: Value) -> Value {
+        if self.in_journalled_load() {
+            let mut fwd = PromoteForward {
+                pin_tables: true,
+                ..PromoteForward::default()
+            };
+            return self.promote_in(v, &mut fwd);
+        }
+        self.promote_data_first(v, true)
+    }
+
+    /// Promote `v` into the data space when it is plain data and into the code space when
+    /// it holds a LOCAL closure (ADR-1031), under the caller's promote lock. The closure is
+    /// found by walking, so a value that holds one is walked twice; what the first walk
+    /// minted is unreachable and goes with the data space's next cycle.
+    fn promote_data_first(&self, v: Value, pin_tables: bool) -> Value {
+        if !matches!(v, Value::Fn(_) | Value::Macro(_)) {
+            let mut fwd = PromoteForward {
+                pin_tables,
+                data: true,
+                ..PromoteForward::default()
+            };
+            let shared = self.promote_in(v, &mut fwd);
+            if !fwd.aborted {
+                return shared;
+            }
+        }
         let mut fwd = PromoteForward {
-            pin_tables: true,
+            pin_tables,
             ..PromoteForward::default()
         };
         self.promote_in(v, &mut fwd)
+    }
+
+    /// The generation a promotion mints in: the current one of the space it targets.
+    /// The same for the whole promotion — its caller holds the promote lock, which keeps
+    /// both spaces from flipping.
+    fn promote_gen(&self, fwd: &PromoteForward) -> usize {
+        if fwd.data {
+            self.runtime.cur_data_gen()
+        } else {
+            self.runtime.cur_gen()
+        }
     }
 
     /// [`promote`](Self::promote) + [`rehome_to_current_locked`] + a caller-supplied
@@ -158,11 +202,7 @@ impl Heap {
             .unwrap_or_else(|e| e.into_inner());
         // Every caller publishes to a global root, so tables are pinned — see
         // `promote_global`.
-        let mut fwd = PromoteForward {
-            pin_tables: true,
-            ..PromoteForward::default()
-        };
-        let promoted = self.promote_in(v, &mut fwd);
+        let promoted = self.promote_for_global(v);
         let shared = self.rehome_to_current_locked(promoted);
         publish(self, shared)
     }
@@ -183,42 +223,45 @@ impl Heap {
     }
 
     fn promote_in_grown(&self, v: Value, fwd: &mut PromoteForward) -> Value {
+        if fwd.aborted {
+            return Value::nil();
+        }
         match v.unpack() {
             ValueRef::Str(id) if id.region() == LOCAL => {
                 if let Some(&nid) = fwd.strings.get(&id) {
                     return Value::str_(nid);
                 }
                 let s = self.string(id).to_string();
-                let nid = self.runtime.push_str(s);
+                let nid = self.runtime.push_str(self.promote_gen(fwd), s);
                 fwd.strings.insert(id, nid);
                 Value::str_(nid)
             }
             ValueRef::BigInt(id) if id.region() == LOCAL => {
                 // A leaf: clone the value into the shared region (no children).
                 let n = self.bigint(id).clone();
-                Value::bigint(self.runtime.push_bigint(n))
+                Value::bigint(self.runtime.push_bigint(self.promote_gen(fwd), n))
             }
             ValueRef::Decimal(id) if id.region() == LOCAL => {
                 // A leaf: clone the value into the shared region (no children).
                 let n = self.decimal(id).clone();
-                Value::decimal(self.runtime.push_decimal(n))
+                Value::decimal(self.runtime.push_decimal(self.promote_gen(fwd), n))
             }
             ValueRef::Ratio(id) if id.region() == LOCAL => {
                 // A leaf: clone the value into the shared region (no children).
                 let n = self.ratio(id).clone();
-                Value::ratio(self.runtime.push_ratio(n))
+                Value::ratio(self.runtime.push_ratio(self.promote_gen(fwd), n))
             }
             ValueRef::Bytes(id) if id.region() == LOCAL => {
                 // A leaf: share the Arc<SharedBlob> into the shared region byte-clean —
                 // never through the UTF-8 string path. Just an Arc bump.
                 let b = Arc::clone(self.bytes(id));
-                Value::bytes(self.runtime.push_bytes(b))
+                Value::bytes(self.runtime.push_bytes(self.promote_gen(fwd), b))
             }
             ValueRef::Rope(id) if id.region() == LOCAL => {
                 // Cheap `Arc`-node clone into the shared region; the rope is
                 // immutable, so sibling processes read it concurrently.
                 let r = self.rope(id).clone();
-                Value::rope(self.runtime.push_rope(r))
+                Value::rope(self.runtime.push_rope(self.promote_gen(fwd), r))
             }
             ValueRef::Pair(id) if id.region() == LOCAL => self.promote_list(id, fwd),
             ValueRef::Vector(id) if id.region() == LOCAL => {
@@ -250,6 +293,11 @@ impl Heap {
             {
                 crate::core::value::champ_rewrap(v, self.promote_map_node(id, fwd))
             }
+            // A closure cannot live in the data space: the promotion is void.
+            ValueRef::Fn(id) | ValueRef::Macro(id) if id.region() == LOCAL && fwd.data => {
+                fwd.aborted = true;
+                Value::nil()
+            }
             ValueRef::Fn(id) if id.region() == LOCAL => Value::func(self.promote_closure(id, fwd)),
             ValueRef::Macro(id) if id.region() == LOCAL => {
                 Value::macro_(self.promote_closure(id, fwd))
@@ -268,7 +316,10 @@ impl Heap {
             // globals, which the drain stopped probing once their own values moved, so the
             // generation was freed under it — `make gcstress`: `(def units (cons unit units))`
             // with `units` read before an aging flip and consed after it.
-            _ => self.rehome_to_current_locked(v),
+            //
+            // Into the code space, a value of the data space is copied in as well: code
+            // never refers to data (ADR-1031).
+            _ => self.rehome_locked(v, !fwd.data),
         }
     }
 
@@ -287,7 +338,9 @@ impl Heap {
                 *x = self.promote_in(*x, fwd);
             }
         }
-        let nid = self.runtime.push_vec(VecStore::from_vec(items));
+        let nid = self
+            .runtime
+            .push_vec(self.promote_gen(fwd), VecStore::from_vec(items));
         fwd.vectors.insert(id, nid);
         nid
     }
@@ -348,8 +401,8 @@ impl Heap {
         // position key must name the same generation as the handle we mint.
         // The generation's slabs are loaded once too, under the same guarantee — not one
         // `arc-swap` guard acquisition per cons cell.
-        let cur_gen = self.runtime.cur_gen();
-        let code = self.runtime.cur_code();
+        let cur_gen = self.promote_gen(fwd);
+        let code = self.runtime.gens[cur_gen].load();
         for (i, (src, head)) in nodes.into_iter().enumerate().rev() {
             let idx = code.pairs.push((head, acc));
             if let Some(entry) = self
@@ -393,7 +446,7 @@ impl Heap {
                 LOCAL => self.promote_map_node(c, fwd),
                 // Already shared: kept, unless it is in an older generation (see the
                 // `promote_in_grown` fallback).
-                _ => self.rehome_map_node_to_current_locked(c),
+                _ => self.rehome_map_node_locked(c, !fwd.data),
             })
             .collect();
         let new_data: SmallVec<[(Value, Value); 4]> = node
@@ -409,9 +462,10 @@ impl Heap {
             data: new_data,
             children: new_children,
         };
+        let generation = self.promote_gen(fwd);
         let nid = MapId::runtime_gen(
-            self.runtime.cur_code().maps.push(promoted),
-            self.runtime.cur_gen(),
+            self.runtime.gens[generation].load().maps.push(promoted),
+            generation,
         );
         fwd.maps.insert(id, nid);
         self.runtime.rt_dirty.store(true, Ordering::Relaxed);
@@ -608,8 +662,13 @@ impl Heap {
             Message::Float(number) => Value::float(*number),
             Message::Sym(symbol) => Value::symbol(*symbol),
             Message::Keyword(symbol) => Value::keyword(*symbol),
-            Message::Str(text) => Value::str_(self.runtime.push_str(text.clone())),
-            Message::Bytes(blob) => Value::bytes(self.runtime.push_bytes(Arc::clone(blob))),
+            Message::Str(text) => {
+                Value::str_(self.runtime.push_str(self.runtime.cur_gen(), text.clone()))
+            }
+            Message::Bytes(blob) => Value::bytes(
+                self.runtime
+                    .push_bytes(self.runtime.cur_gen(), Arc::clone(blob)),
+            ),
             // An empty list rebuilds as nil, as `from_message`'s `heap.list` does.
             Message::List(items, _) if items.is_empty() => Value::nil(),
             Message::List(items, position) => {
@@ -634,11 +693,17 @@ impl Heap {
             }
             Message::Vector(items) => {
                 let values = self.build_shared_items(items, build);
-                Value::vector(self.runtime.push_vec(VecStore::from_vec(values)))
+                Value::vector(
+                    self.runtime
+                        .push_vec(self.runtime.cur_gen(), VecStore::from_vec(values)),
+                )
             }
             Message::FloatVector(numbers) => {
                 let values = numbers.iter().map(|number| Value::float(*number)).collect();
-                Value::vector(self.runtime.push_vec(VecStore::from_vec(values)))
+                Value::vector(
+                    self.runtime
+                        .push_vec(self.runtime.cur_gen(), VecStore::from_vec(values)),
+                )
             }
             Message::Map(entries) => {
                 let pairs = self.build_shared_entries(entries, build);
@@ -836,6 +901,14 @@ struct PromoteForward {
     strings: HandleMap<StrId, StrId>,
     /// The promoted value is bound to a global: pin the tables it reaches.
     pin_tables: bool,
+    /// Mint in the data space (ADR-1031), not the code space: what a `spawn` captures, a
+    /// value published to a global outside a module load. Only plain data may live there.
+    /// Code never refers to data, so a data cycle moves no code; a closure in the data
+    /// space would be code such a cycle moved.
+    data: bool,
+    /// A data-space promotion met a LOCAL closure. What it returned is void, and the
+    /// caller promotes again into the code space ([`Heap::promote_data_first`]).
+    aborted: bool,
 }
 
 /// Multiplicative hasher for [`PromoteForward`]'s handle keys. Promote registers
