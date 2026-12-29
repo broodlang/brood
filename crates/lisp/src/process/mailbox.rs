@@ -18,7 +18,9 @@
 //!   native-nested receive (the §7.4 dirty carve-out).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 use crate::core::heap::Heap;
@@ -95,6 +97,10 @@ pub(super) fn clear_parked(mb: &Mailbox) {
     }
 }
 
+/// [`Mailbox::label`] of a process that has not said what it runs: no symbol has this id,
+/// the interner would need four billion names.
+const NO_LABEL: crate::core::value::Symbol = u32::MAX;
+
 /// A process's mailbox. Guarded by one mutex so the "check empty → park" and
 /// "deliver → wake" handshakes stay race-free (see `receive_match`/`send`/`run_one`).
 pub(super) struct Mailbox {
@@ -157,8 +163,9 @@ pub(super) struct Mailbox {
     /// worker at the wake, so it lives on the registry-reachable mailbox.
     pub(super) apart: AtomicBool,
     /// `(proc/set-label! name)`: what this process runs, for whoever looks at it from outside
-    /// (`gen/upgrade`, the observer) — the symbol's id plus one, `0` for none.
-    pub(super) label: AtomicU64,
+    /// (`gen/upgrade`, the observer): the symbol's id, [`NO_LABEL`] for none. 32 bits, which
+    /// lie in the padding beside the flags above; every parked process pays for a word here.
+    pub(super) label: AtomicU32,
     /// `(proc/flag :max-mailbox n)` (ADR-307): this process's queue-length bound,
     /// `0` = unlimited (the default). Lives on the registry-reachable mailbox — like
     /// `trap_exit` — because it is the *senders* who observe it: every enqueue site
@@ -718,7 +725,7 @@ impl Mailbox {
             kill_pending: AtomicBool::new(false),
             trap_exit: AtomicBool::new(false),
             apart: AtomicBool::new(false),
-            label: AtomicU64::new(0),
+            label: AtomicU32::new(NO_LABEL),
             max_mailbox: AtomicUsize::new(0),
             overflow_hit: AtomicUsize::new(0),
             took_priority: AtomicBool::new(false),
@@ -2665,24 +2672,23 @@ pub fn apart(pid: u64) -> bool {
 
 /// Say what `pid` runs (`(proc/set-label! name)`); nothing for a dead/unknown pid.
 pub fn set_label(pid: u64, name: Option<crate::core::value::Symbol>) {
-    let held = name.map_or(0, |symbol| u64::from(symbol) + 1);
-    with_mailbox(pid, |mb| mb.label.store(held, Ordering::Relaxed));
+    with_mailbox(pid, |mb| {
+        mb.label.store(name.unwrap_or(NO_LABEL), Ordering::Relaxed)
+    });
 }
 
 /// Say what `pid` was started to run, unless it has said so itself.
 pub fn set_label_if_none(pid: u64, name: crate::core::value::Symbol) {
-    let held = u64::from(name) + 1;
     with_mailbox(pid, |mb| {
         let _ = mb
             .label
-            .compare_exchange(0, held, Ordering::Relaxed, Ordering::Relaxed);
+            .compare_exchange(NO_LABEL, name, Ordering::Relaxed, Ordering::Relaxed);
     });
 }
 
 /// What `pid` says it runs, if it said.
 pub fn label(pid: u64) -> Option<crate::core::value::Symbol> {
-    let held = with_mailbox(pid, |mb| mb.label.load(Ordering::Relaxed)).unwrap_or(0);
-    held.checked_sub(1).map(|symbol| symbol as u32)
+    with_mailbox(pid, |mb| mb.label.load(Ordering::Relaxed)).filter(|&held| held != NO_LABEL)
 }
 
 /// `pid`'s mailbox bound, if set — backs the `(proc/flag :max-mailbox)` read.

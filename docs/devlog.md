@@ -5702,3 +5702,9 @@ loops go on. A packed Windows program that ends with an error says so in a messa
 instructions more than the `assoc` it wraps. Its clauses for one pair and for two call nothing now: they end with `%opaque-over`, a compiled
 primitive that puts the record's tag on its field map with fields set and declines when a key was added, so the prelude's function names the
 field as before. Native code holds them in place of the call: 869 instructions an update against 714 for `assoc` (ADR-1026).
+
+**2026-12-29 — the parked process's floor holds still, and is 32 B lower.** `process_floor` failed half its runs. Two causes: three 8 B
+fields added in a week, and a window that still caught one-time growth (KI-422, again). A fleet of the measured size now lives and leaves
+before the measured one, and readings agree to 3 B. `Mailbox::label` is 32 bits, in the padding beside the flags; the capture memo
+(`Heap::capture_shares`) is allocated by the first spawn that shares a large value. The `repeat` job of diagnose.yml, which looked for test
+binaries where Cargo no longer puts them and reported every round as failed without running one, asks Cargo now.
