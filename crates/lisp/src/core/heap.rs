@@ -46,8 +46,8 @@ use crate::core::keywords as kw;
 use crate::core::map_champ::{self, MAX_DEPTH, MapNode};
 use crate::core::value::{
     BigIntId, BytesId, Closure, ClosureArm, ClosureId, ClosureTemplate, DecimalId, EnvId, LOCAL,
-    MapId, NativeFn, NativeId, PRELUDE, PairId, Passthrough, RUNTIME, RatioId, RopeId, StrId,
-    Symbol, Value, ValueRef, VecId,
+    MapId, NativeFn, NativeId, PRELUDE, PairId, Passthrough, RT_GENS, RUNTIME, RatioId, RopeId,
+    StrId, Symbol, Value, ValueRef, VecId, rt_partner_gen,
 };
 use crate::error::LispError;
 
@@ -814,21 +814,21 @@ pub struct Heap {
     /// caches the last-loaded `Arc` plus the [`RuntimeCode::gen_version`] it was loaded at;
     /// [`code_gen_ref`](Self::code_gen_ref) borrows the cached `Arc`'s target when the version
     /// is unchanged and only `load_full`s on a real generation replacement (Stage-4 free /
-    /// compaction store — rare), retiring the replaced `Arc` until `&mut self`. `RefCell`/`Cell`: the `Heap` is single-threaded (one worker owns a process at a
-    /// time). `gen_cache_ver` starts at `u64::MAX` so the first read always populates.
-    gen_cache: [RefCell<Option<Arc<CodeSlabs>>>; 2],
+    /// compaction store — rare), retiring the replaced `Arc` until `&mut self`. `Cell`: the
+    /// `Heap` is single-threaded (one worker owns a process at a time). `gen_cache_ver`
+    /// starts at `u64::MAX` so the first read always populates.
+    ///
+    /// Each slot is the ADDRESS of its generation's `CodeSlabs` ([`CachedGen`]), which is
+    /// also what native code's inline RUNTIME vector read loads: it trusts the address only
+    /// while `gen_cache_ver[g]` equals the live [`Self::rt_gen_version`], and otherwise takes
+    /// the callback, whose `code_gen_ref` refreshes both. One word a generation, so four
+    /// generations (ADR-1031) cost a process what two did as an `Arc` beside its address.
+    gen_cache: [CachedGen; RT_GENS],
     /// Generation `Arc`s the cache replaced, kept alive until `&mut self` — what makes
     /// [`code_gen_ref`](Self::code_gen_ref)'s borrow sound. Pushed only on a generation
     /// replacement (a Stage-4 free or a compaction store), so it stays tiny.
     gen_cache_retired: RefCell<slabs::LazyVec<Arc<CodeSlabs>>>,
-    gen_cache_ver: [Cell<u64>; 2],
-    /// The address of each cached generation's `CodeSlabs` (the target of `gen_cache[g]`),
-    /// set with `gen_cache_ver[g]`, for native code's inline RUNTIME vector read. That read
-    /// trusts it only while `gen_cache_ver[g]` equals the live [`Self::rt_gen_version`];
-    /// otherwise it takes the callback, whose `code_gen_ref` refreshes both. `usize`, not a
-    /// pointer, so `Heap` stays `Send`.
-    #[cfg(feature = "jit")]
-    gen_slabs_addr: [Cell<usize>; 2],
+    gen_cache_ver: [Cell<u64>; RT_GENS],
     /// The address of this heap's [`RuntimeCode::gen_version`] — stable, since `runtime` is
     /// never reassigned — so native code can read the live version without a call.
     #[cfg(feature = "jit")]
@@ -1519,8 +1519,11 @@ pub(crate) struct FormPos {
 /// indices are bounded by `GEN_SHIFT` bits, so the low 32 bits always suffice.
 #[inline]
 pub(crate) fn rt_pos_key(idx: usize, code_gen: usize) -> u64 {
-    debug_assert!(code_gen < 2, "RUNTIME code generation must be 0 or 1");
-    (idx as u64) | (((code_gen & 1) as u64) << 32)
+    debug_assert!(
+        code_gen < crate::core::value::RT_GENS,
+        "a RUNTIME generation is 0 to 3"
+    );
+    (idx as u64) | (((code_gen as u64) & crate::core::value::RT_GEN_MASK) << 32)
 }
 
 /// True iff `v` is a LOCAL heap object the copying collector relocates — the set
@@ -1743,6 +1746,42 @@ pub use self::runtime_code::{
     GenPin, GlobalsSnapshot, NameMeta, RegistryOp, RegistryWriter, RuntimeCode, SourceLoc,
     SymbolHasher, SymbolMap, VmCacheMap,
 };
+/// One slot of a process's cache of the RUNTIME generations ([`Heap::gen_cache`]): the
+/// address of the generation's `CodeSlabs`, or 0 for none yet. A nonzero address came from
+/// `Arc::into_raw`, so the slot owns one strong count of that `Arc`, given back when the
+/// slot is refilled or dropped. An address and not an `Arc` so that native code can load it
+/// as a word, and a `usize` and not a pointer so that `Heap` stays `Send`.
+#[repr(transparent)]
+#[derive(Default)]
+struct CachedGen(Cell<usize>);
+
+impl CachedGen {
+    /// The cached generation's `CodeSlabs`, or null.
+    #[inline]
+    fn target(&self) -> *const CodeSlabs {
+        self.0.get() as *const CodeSlabs
+    }
+
+    /// Cache `fresh`, and hand back the `Arc` it replaces.
+    fn replace(&self, fresh: Arc<CodeSlabs>) -> Option<Arc<CodeSlabs>> {
+        let old = self.0.replace(Arc::into_raw(fresh) as usize) as *const CodeSlabs;
+        // SAFETY: a nonzero slot is an `Arc::into_raw` whose count the slot owned until
+        // the `replace` above took the address out of it.
+        (!old.is_null()).then(|| unsafe { Arc::from_raw(old) })
+    }
+}
+
+impl Drop for CachedGen {
+    fn drop(&mut self) {
+        let held = self.target();
+        if !held.is_null() {
+            // SAFETY: a nonzero slot is an `Arc::into_raw` whose count the slot owns, and
+            // the slot is being dropped, so nothing reads the address again.
+            drop(unsafe { Arc::from_raw(held) });
+        }
+    }
+}
+
 mod slabs;
 mod small_map;
 #[cfg(feature = "jit")]
@@ -2118,11 +2157,9 @@ impl Heap {
         Heap {
             local: Slabs::default(),
             old: None,
-            gen_cache: [RefCell::new(None), RefCell::new(None)],
+            gen_cache: std::array::from_fn(|_| CachedGen::default()),
             gen_cache_retired: RefCell::new(slabs::LazyVec::default()),
-            gen_cache_ver: [Cell::new(u64::MAX), Cell::new(u64::MAX)],
-            #[cfg(feature = "jit")]
-            gen_slabs_addr: [Cell::new(0), Cell::new(0)],
+            gen_cache_ver: std::array::from_fn(|_| Cell::new(u64::MAX)),
             #[cfg(feature = "jit")]
             rt_gen_version: &runtime.gen_version as *const std::sync::atomic::AtomicU64 as usize,
             closure_tpl_cache: RefCell::new(ClosureTemplateMap::default()),
@@ -2878,21 +2915,18 @@ impl Heap {
         if self.gen_cache_ver[g].get() != ver {
             // First read, or generation `g`'s `Arc` was replaced — reload and re-stamp.
             let fresh = self.runtime.gens[g].load_full();
-            #[cfg(feature = "jit")]
-            self.gen_slabs_addr[g].set(Arc::as_ptr(&fresh) as usize);
-            if let Some(old) = self.gen_cache[g].borrow_mut().replace(fresh) {
+            if let Some(old) = self.gen_cache[g].replace(fresh) {
                 self.gen_cache_retired.borrow_mut().push(old);
             }
             self.gen_cache_ver[g].set(ver);
         }
-        let ptr: *const CodeSlabs = Arc::as_ptr(
-            self.gen_cache[g]
-                .borrow()
-                .as_ref()
-                .expect("gen cache populated on the version miss above"),
+        let ptr = self.gen_cache[g].target();
+        debug_assert!(
+            !ptr.is_null(),
+            "gen cache populated on the version miss above"
         );
-        // SAFETY: `ptr` is the target of the `Arc` in `gen_cache[g]`, which is only ever
-        // replaced above, and a replaced `Arc` is kept in `gen_cache_retired` until
+        // SAFETY: `ptr` is the target of the `Arc` `gen_cache[g]` holds a count of, which is
+        // only ever replaced above, and a replaced `Arc` is kept in `gen_cache_retired` until
         // `release_retired_gens(&mut self)` — impossible while the returned `&self`-borrow
         // lives. So the target outlives the borrow.
         unsafe { &*ptr }
@@ -2925,8 +2959,8 @@ impl Heap {
     /// One atomic load and two compares when nothing was replaced.
     pub(crate) fn release_replaced_gens(&mut self) {
         let version = self.runtime.gen_version.load(Ordering::Acquire);
-        for generation in 0..2 {
-            let cached = self.gen_cache[generation].get_mut().is_some();
+        for generation in 0..RT_GENS {
+            let cached = !self.gen_cache[generation].target().is_null();
             if cached && self.gen_cache_ver[generation].get() != version {
                 self.code_gen_ref(generation);
             }
@@ -3355,10 +3389,11 @@ mod handle_debug_tests {
 #[cfg(feature = "jit")]
 pub(crate) mod rt_vec_offsets {
     use super::{Heap, slabs::CodeSlabs};
-    /// `Heap::gen_cache_ver` — `[Cell<u64>; 2]`, laid out as `[u64; 2]`.
+    /// `Heap::gen_cache_ver` — `[Cell<u64>; RT_GENS]`, laid out as `[u64; RT_GENS]`.
     pub(crate) const GEN_CACHE_VER: i32 = std::mem::offset_of!(Heap, gen_cache_ver) as i32;
-    /// `Heap::gen_slabs_addr` — `[Cell<usize>; 2]`, laid out as `[usize; 2]`.
-    pub(crate) const GEN_SLABS_ADDR: i32 = std::mem::offset_of!(Heap, gen_slabs_addr) as i32;
+    /// `Heap::gen_cache` — `[CachedGen; RT_GENS]`, laid out as `[usize; RT_GENS]`: the
+    /// address of each cached generation's `CodeSlabs`.
+    pub(crate) const GEN_SLABS_ADDR: i32 = std::mem::offset_of!(Heap, gen_cache) as i32;
     /// `Heap::rt_gen_version` — the address of the runtime's live `gen_version`.
     pub(crate) const RT_GEN_VERSION: i32 = std::mem::offset_of!(Heap, rt_gen_version) as i32;
     /// `CodeSlabs::vec_buckets` — `[AtomicUsize; RT_VEC_BUCKETS]`.

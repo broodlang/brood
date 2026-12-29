@@ -1767,9 +1767,11 @@ pub(super) fn shared_vec_slot(
     let gen_ok = b.create_block();
     b.ins().brif(is_runtime, gen_ok, &[], fallback, &[]);
     b.switch_to_block(gen_ok);
-    // The generation bit (32), as a byte offset into the two-entry heap arrays.
+    // The generation (bits 32 and 33), as a byte offset into the heap's per-generation arrays.
     let g = b.ins().ushr_imm_s(w1, 32);
-    let g = b.ins().band_imm_s(g, 1);
+    let g = b
+        .ins()
+        .band_imm_s(g, crate::core::value::RT_GEN_MASK as i64);
     let g8 = b.ins().ishl_imm_s(g, 3);
     let heap_g = b.ins().iadd(fu.heap, g8);
     let cached = b.ins().load(types::I64, flags, heap_g, off::GEN_CACHE_VER);

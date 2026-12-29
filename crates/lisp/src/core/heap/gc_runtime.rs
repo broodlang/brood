@@ -162,7 +162,7 @@ impl Heap {
             .promote_lock
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        let other = 1 - self.runtime.cur_gen();
+        let other = rt_partner_gen(self.runtime.cur_gen());
         if !self.runtime.gens[other].load().is_empty() {
             return false;
         }
@@ -1958,7 +1958,7 @@ impl Heap {
             crate::process::free_drained_gen(self);
             return;
         }
-        let other = 1 - self.runtime.cur_gen();
+        let other = rt_partner_gen(self.runtime.cur_gen());
         if !self.runtime.gens[other].load().is_empty() {
             return; // previous generation not yet freed — 2-versions-max back-pressure
         }

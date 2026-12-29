@@ -317,7 +317,7 @@ pub struct RuntimeCode {
     /// its [`Guard`]. Reads stay lock-free (`gens[g].load()`); appends push into the
     /// loaded slab's `boxcar` in place (visible to every holder of that `Arc`), so a
     /// store only ever happens on a free — never on the `def`/`promote` hot path.
-    pub(super) gens: [ArcSwap<CodeSlabs>; 2],
+    pub(super) gens: [ArcSwap<CodeSlabs>; RT_GENS],
     /// Index (0 or 1) of the current code generation — read at `promote`/collect,
     /// never on the hot read path (the handle carries its own generation).
     pub(super) current_gen: AtomicUsize,
@@ -352,7 +352,7 @@ pub struct RuntimeCode {
     /// generation has messages in flight against it, `free_runtime_gen` refuses. The pin is
     /// released by `GenPin`'s `Drop`, so every path that discards a message — a dead target,
     /// a dropped mailbox, a routing failure — releases it without a manual decrement.
-    pub(super) gen_inflight: [AtomicUsize; 2],
+    pub(super) gen_inflight: [AtomicUsize; RT_GENS],
     /// Monotonic version of the `gens` **`Arc` identities**, bumped only when a slot's
     /// `Arc<CodeSlabs>` is *replaced* — a Stage-4 free or a compaction store, both rare
     /// (never on the `def`/`promote`/append hot path, which mutates a loaded slab's
@@ -916,14 +916,11 @@ fn next_runtime_tag() -> u64 {
 impl Default for RuntimeCode {
     fn default() -> Self {
         RuntimeCode {
-            gens: [
-                ArcSwap::from_pointee(CodeSlabs::default()),
-                ArcSwap::from_pointee(CodeSlabs::default()),
-            ],
+            gens: std::array::from_fn(|_| ArcSwap::from_pointee(CodeSlabs::default())),
             current_gen: AtomicUsize::new(0),
             runtime_tag: next_runtime_tag(),
             parking_closed: std::sync::atomic::AtomicBool::new(false),
-            gen_inflight: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            gen_inflight: std::array::from_fn(|_| AtomicUsize::new(0)),
             gen_version: AtomicU64::new(0),
             globals: RwLock::new(SymbolMap::default()),
             global_generations: RwLock::new(SymbolMap::default()),
@@ -1076,14 +1073,11 @@ impl RuntimeCode {
             globals.insert(s, v);
         }
         RuntimeCode {
-            gens: [
-                ArcSwap::from_pointee(CodeSlabs::default()),
-                ArcSwap::from_pointee(CodeSlabs::default()),
-            ],
+            gens: std::array::from_fn(|_| ArcSwap::from_pointee(CodeSlabs::default())),
             current_gen: AtomicUsize::new(0),
             runtime_tag: next_runtime_tag(),
             parking_closed: std::sync::atomic::AtomicBool::new(false),
-            gen_inflight: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            gen_inflight: std::array::from_fn(|_| AtomicUsize::new(0)),
             gen_version: AtomicU64::new(0),
             // The prelude's stability metadata, threaded in for exactly the reason its
             // privacy set is: `seeded` INSERTS the prelude's bindings rather than

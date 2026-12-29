@@ -310,6 +310,20 @@ pub const REGION_SHIFT: u32 = 62;
 /// fool. Meaningless (always 0) for PRELUDE/RUNTIME, which don't move.
 pub const AGE_SHIFT: u32 = 61;
 pub const GEN_SHIFT: u32 = 32;
+/// How many generations the RUNTIME region has, and the bits of a RUNTIME handle that say
+/// which (bits 32 and 33). Two spaces of two generations each (ADR-1031): generations 0 and
+/// 1 are the **code space**, 2 and 3 the **data space**. A generation's partner, the other
+/// one of its space, is [`rt_partner_gen`].
+pub const RT_GENS: usize = 4;
+/// The mask of a RUNTIME handle's generation, before shifting.
+pub const RT_GEN_MASK: u64 = (RT_GENS as u64) - 1;
+/// The first generation of the data space.
+pub const RT_DATA_GEN: usize = 2;
+/// The other generation of `generation`'s space: 0 and 1 are partners, and 2 and 3.
+#[inline]
+pub const fn rt_partner_gen(generation: usize) -> usize {
+    generation ^ 1
+}
 /// Low 32 bits: the slab index.
 pub const INDEX_MASK: u64 = (1u64 << GEN_SHIFT) - 1;
 /// 29 bits between the index and the age bit: the generation stamp (epoch). One
@@ -416,14 +430,17 @@ macro_rules! handle {
                     "runtime index {} overflows",
                     index
                 );
-                debug_assert!(code_gen < 2, "code generation must be 0 or 1");
+                debug_assert!(
+                    code_gen < RT_GENS,
+                    "a RUNTIME generation is 0 to 3, got {code_gen}"
+                );
                 debug_assert!(
                     RUNTIME < REGION_RESERVED,
                     "region 0b11 is reserved for EnvId::GLOBAL"
                 );
                 $name(
                     (index as u64)
-                        | (((code_gen as u64) & 1) << GEN_SHIFT)
+                        | (((code_gen as u64) & RT_GEN_MASK) << GEN_SHIFT)
                         | ((RUNTIME as u64) << REGION_SHIFT),
                 )
             }
@@ -431,7 +448,7 @@ macro_rules! handle {
             /// (bit 32). Only meaningful when `region() == RUNTIME`; `0` otherwise.
             #[inline]
             pub fn code_gen(self) -> usize {
-                ((self.0 >> GEN_SHIFT) & 1) as usize
+                ((self.0 >> GEN_SHIFT) & RT_GEN_MASK) as usize
             }
             /// Which region this handle addresses ([`LOCAL`]/[`PRELUDE`]/[`RUNTIME`]).
             #[inline]
@@ -470,9 +487,9 @@ macro_rules! handle {
             #[inline]
             fn canonical(self) -> u64 {
                 if self.region() == RUNTIME {
-                    // Keep region + index + code-gen bit; mask only the unused
-                    // high GEN bits (33..) and the AGE bit (always 0 for RUNTIME).
-                    self.0 & !(((GEN_MASK >> 1) << (GEN_SHIFT + 1)) | AGE_OLD)
+                    // Keep region + index + the two generation bits; mask only the
+                    // unused high GEN bits (34..) and the AGE bit (always 0 for RUNTIME).
+                    self.0 & !(((GEN_MASK >> 2) << (GEN_SHIFT + 2)) | AGE_OLD)
                 } else {
                     self.0 & !(GEN_MASK << GEN_SHIFT)
                 }
@@ -601,7 +618,7 @@ impl HeapHandle {
     /// Which RUNTIME code generation the handle addresses; meaningful only for RUNTIME.
     #[inline]
     pub fn code_gen(self) -> usize {
-        ((self.raw >> GEN_SHIFT) & 1) as usize
+        ((self.raw >> GEN_SHIFT) & RT_GEN_MASK) as usize
     }
 }
 
@@ -1907,14 +1924,18 @@ pub(crate) mod jit_layout {
 mod runtime_gen_handle_tests {
     use super::*;
 
-    // The 2-generation RUNTIME code handle encoding (ADR-091).
+    // The RUNTIME handle's generation (ADR-091), four of them in two spaces (ADR-1031).
     #[test]
     fn runtime_gen_round_trips_and_stays_runtime() {
-        for &g in &[0usize, 1] {
-            let h = PairId::runtime_gen(1234, g);
+        for generation in 0..RT_GENS {
+            let h = PairId::runtime_gen(1234, generation);
             assert_eq!(h.region(), RUNTIME);
             assert_eq!(h.index(), 1234);
-            assert_eq!(h.code_gen(), g);
+            assert_eq!(h.code_gen(), generation);
+            assert_eq!(
+                Value::pair(h).heap_handle().map(|handle| handle.code_gen()),
+                Some(generation)
+            );
             // The AGE bit is untouched, so RUNTIME handles never read as "old"
             // (the LOCAL accessors that key off `is_old()` are never reached).
             assert!(!h.is_old(), "RUNTIME code-gen must not set the AGE bit");
@@ -1936,6 +1957,20 @@ mod runtime_gen_handle_tests {
         assert_eq!(set.len(), 2, "distinct generations must hash distinctly");
         // …but a handle equals itself.
         assert_eq!(g1, ClosureId::runtime_gen(42, 1));
+        // All four are apart: a data-space handle is never taken for the code-space one
+        // at its index.
+        let all: HashSet<ClosureId> = (0..RT_GENS)
+            .map(|generation| ClosureId::runtime_gen(42, generation))
+            .collect();
+        assert_eq!(all.len(), RT_GENS);
+    }
+
+    #[test]
+    fn a_generations_partner_is_the_other_one_of_its_space() {
+        assert_eq!(rt_partner_gen(0), 1);
+        assert_eq!(rt_partner_gen(1), 0);
+        assert_eq!(rt_partner_gen(RT_DATA_GEN), RT_DATA_GEN + 1);
+        assert_eq!(rt_partner_gen(RT_DATA_GEN + 1), RT_DATA_GEN);
     }
 
     #[test]
