@@ -5738,3 +5738,8 @@ passed unread, and a function given by its name, `(map inc xs)`, passed in all o
 **2026-12-29 — sound looks once a second whether it is still heard.** Found by a player who pulled their headphones out on Windows: no sound came back. A
 stream is not always told that its device is gone, and one opened between a device's leaving and the next one's becoming the default plays to nobody and
 hears of nothing. A silent source under the mix counts what is asked of it, and the default device's id is compared: neither going on nor the same, it is opened again.
+
+**2026-12-29 — a module that builds large data no longer loads at a crawl (KI-479).** Found by a game whose builds took a minute and a half or a quarter of
+an hour. While a load is open and stages a value of the draining generation, the re-home waits for it, and the question whether it does walked all the load
+had defined at every drain report. The answer is kept with the load's frame now. A first try throttled the reports' own walks by their size: its test
+passed and the builds were as slow, since those walks were not the ones that cost.

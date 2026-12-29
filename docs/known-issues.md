@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-479 | **A module that builds large data could take minutes to load where it needs seconds**, when a cycle of the shared region began during the load | ✅ **fixed** 2026-12-29: one build of a game in two took over six minutes and not two. Guard: `an_open_load_that_pins_the_drain_is_walked_once` |
 | KI-478 | **`nest check` was silent on a function passed where the collection belongs**, `(seq/mapv f xs)` with a lambda and `(map inc xs)` with a name | ✅ **fixed** 2026-12-29. Guard: `combinator_collection_slot_rejects_the_old_argument_order` |
 | KI-477 | **A function called from native code could read another function's text: "parameter list must be a list", a wrong arity, a wrong answer**, when the shared region's collector completed a cycle while it ran | ✅ **fixed** 2026-12-29: a game's test run met it. Guard: `native_literals_across_cycle` |
 | KI-476 | **A checked call from native code could lose its contract shim: "runtime closure handle"**, an abort, or "a contract result check lost its shim", when the shared region's collector completed a cycle during the call | ✅ **fixed** 2026-12-29: a game's test run died of it. Guard: `contract_shim_across_cycle::a_checked_result_survives_a_cycle_during_the_call` |

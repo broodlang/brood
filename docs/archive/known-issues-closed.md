@@ -5,6 +5,22 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-479 — An open load was walked whole at every drain report ✅ fixed 2026-12-29
+
+**Symptom.** A build of a game took a minute and a half, or, with nothing changed, a quarter of an hour: one worker busy, no output, and
+in the end a good result.
+
+**Cause.** A process that pins an open drain copies its data out (`Heap::rehome_drain_pins`), unless a module load it has open stages a
+value of the draining generation; then the load is waited for. `stages_draining_values` answers that by walking all the load has
+staged. It was asked at every drain report, one in 64 safepoints, and its yes was not kept. The reports' own walks are throttled; this
+one was not. While a module built large data, nine tenths of the time went into it. Whether a build met it depended on whether a cycle
+began with the load open.
+
+**Fix.** A yes is kept with the innermost open frame (`LoadStage::draining_epoch`) for that drain, and goes with the frame. A stale yes
+delays the re-home until the load ends and frees nothing.
+
+**Guard.** `an_open_load_that_pins_the_drain_is_walked_once`: a hundred reports, one walk; without the fix, a hundred.
+
 ## KI-478 — A function in the collection's place passed the checker ✅ fixed 2026-12-29
 
 **Symptom.** `(seq/mapv (fn (x) …) xs)` and `(map inc xs)`, the order of other Lisps, passed `nest check` and failed when run.
