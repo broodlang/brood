@@ -1537,11 +1537,12 @@ fn native_shared_vector_reads_survive_a_runtime_compaction() {
 }
 
 /// A cycle is due when the shared REGION has doubled since the last one, not when a process
-/// is new. Every process starts at the floor (`rt_gc_floor`, 32 MiB of data), so in a program
+/// is new. Every process starts at the floor (`rt_gc_floor`, 128 MiB of data), so in a program
 /// whose live shared data is past that, each one spawned began a cycle at its first check over
 /// data that was all in use: it copied the whole live region and reset all native code.
 /// Sabotage: call `advance_runtime_multigen` in `maybe_runtime_collect` whatever the region's
-/// size, and 30 processes begin about 15 cycles.
+/// size, and 30 processes begin about 15 cycles. (What is held must stay past the floor, or
+/// this passes with nothing tested: 600 texts of 300 KB, 180 MB.)
 #[test]
 fn new_processes_begin_no_cycle_over_data_that_is_all_in_use() {
     LazyLock::force(&MEM_GUARD);
@@ -1549,8 +1550,8 @@ fn new_processes_begin_no_cycle_over_data_that_is_all_in_use() {
     let begun = interp
         .eval_str(
             r#"
-            (def held (into [] (map (range 300000)
-              (fn (each) {:at each :name (str "thing " each) :place [each 2 3]}))))
+            (def long (string/repeat "a long text " 25000))
+            (def held (into [] (map (range 600) (fn (each) (str each long)))))
             (defn leaf (value) (count (str value "x")))
             (defn calls (left sum) (if (= left 0) sum (calls (- left 1) (+ sum (leaf left)))))
             (def asker (self))
@@ -1569,5 +1570,5 @@ fn new_processes_begin_no_cycle_over_data_that_is_all_in_use() {
             "#,
         )
         .expect("processes started beside live shared data");
-    assert_eq!(interp.print(begun), "[300000 0]");
+    assert_eq!(interp.print(begun), "[600 0]");
 }
