@@ -360,10 +360,9 @@ impl Heap {
             .runtime
             .copy_through_drain_map(generation, current, &mut run);
         Some(through_drain.unwrap_or_else(|| {
-            let mut fresh = RuntimeForward::for_gens(generation, current);
+            let mut fresh = self.runtime.forward_out_of(generation, current);
             let moved = run(&mut fresh);
-            self.runtime
-                .carry_positions(&fresh.pair_log, generation, current);
+            self.runtime.carry_positions(&fresh.pair_log, current);
             moved
         }))
     }
@@ -535,7 +534,7 @@ impl Heap {
         let dst_guard = self.runtime.gens[dest_gen].load();
         let old_slab: &CodeSlabs = &old_guard;
         let dst_slab: &CodeSlabs = &dst_guard;
-        let mut forward = RuntimeForward::for_gens(old_gen, dest_gen);
+        let mut forward = self.runtime.forward_out_of(old_gen, dest_gen);
 
         // (a) Snapshot the shared roots still resident in `old_gen`: globals + the
         // declared `(sig …)` type-exprs. (Read lock — released before the flush.)
@@ -543,7 +542,7 @@ impl Heap {
             .runtime
             .globals_read()
             .iter()
-            .filter(|(_, v)| value_in_gen(**v, old_gen))
+            .filter(|(_, v)| value_moves(**v, &forward))
             .map(|(k, v)| (*k, *v))
             .collect();
         let sig_snap: Vec<(Symbol, Value)> = self
@@ -552,7 +551,7 @@ impl Heap {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|(_, v)| value_in_gen(**v, old_gen))
+            .filter(|(_, v)| value_moves(**v, &forward))
             .map(|(k, v)| (*k, *v))
             .collect();
 
@@ -569,8 +568,7 @@ impl Heap {
 
         // (b2) Carry `(form-pos …)` entries for every forwarded pair to its new index,
         // so source positions resolve on the migrated code too. Mirrors compaction.
-        self.runtime
-            .carry_positions(&forward.pair_log, old_gen, dest_gen);
+        self.runtime.carry_positions(&forward.pair_log, dest_gen);
 
         // (c) Reconcile under the write locks: install a migrated handle only where the
         // binding still points into `old_gen` (a concurrent redefinition wins).
@@ -578,7 +576,7 @@ impl Heap {
         {
             let mut g = self.runtime.globals_write();
             for (k, new_v) in &glob_new {
-                if g.get(k).is_some_and(|cur| value_in_gen(*cur, old_gen)) {
+                if g.get(k).is_some_and(|cur| value_moves(*cur, &forward)) {
                     g.insert(*k, *new_v);
                     migrated += 1;
                 }
@@ -591,7 +589,7 @@ impl Heap {
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
             for (k, new_v) in &sig_new {
-                if s.get(k).is_some_and(|cur| value_in_gen(*cur, old_gen)) {
+                if s.get(k).is_some_and(|cur| value_moves(*cur, &forward)) {
                     s.insert(*k, *new_v);
                 }
             }
@@ -621,8 +619,7 @@ impl Heap {
                 }
             }
         }
-        self.runtime
-            .carry_positions(&forward.pair_log, old_gen, dest_gen);
+        self.runtime.carry_positions(&forward.pair_log, dest_gen);
 
         // (d) Keep the map for the drain that follows: whatever still holds an `old_gen`
         // value copies it through THIS map, so it lands on the handle the globals now
@@ -1578,7 +1575,7 @@ impl Heap {
         let new = CodeSlabs::default();
         // Same-generation compaction: copy from the current gen back into itself.
         let cg = self.runtime.cur_gen();
-        let mut forward = RuntimeForward::for_gens(cg, cg);
+        let mut forward = self.runtime.forward_out_of(cg, cg);
         let mut roots: Vec<Value> = self.runtime.globals_read().values().copied().collect();
         roots.extend(self.roots.iter().copied());
         roots.extend(self.staged_values());
@@ -1672,7 +1669,7 @@ impl Heap {
         let old_code = self.runtime.gens[cur].swap(Arc::new(CodeSlabs::default()));
         let new = CodeSlabs::default();
         // In-place compaction copies the current generation back into itself.
-        let mut forward = RuntimeForward::for_gens(cur, cur);
+        let mut forward = self.runtime.forward_out_of(cur, cur);
 
         // 1. Globals (the primary roots).
         {
@@ -1744,7 +1741,7 @@ impl Heap {
             for (key, val) in old {
                 if key >> 32 != cur as u64 {
                     p.insert(key, val);
-                } else if let Some(&new_idx) = forward.pairs.get(&(key as u32)) {
+                } else if let Some(&new_idx) = forward.pairs.get(&key) {
                     p.insert(rt_pos_key(new_idx as usize, cur), val);
                 }
             }
@@ -1994,21 +1991,30 @@ impl Heap {
 /// [`FlushForward`] — but no generation epoch: RUNTIME handles are region+index).
 #[derive(Default)]
 pub(super) struct RuntimeForward {
-    pairs: HashMap<u32, u32>,
+    /// Each map is keyed by the source cell's generation and index ([`rt_pos_key`]): a map
+    /// that copies out of more than one generation ([`Self::extra`]) meets the same index
+    /// in each.
+    pairs: HashMap<u64, u32>,
     /// Every `pairs` entry in the order it was made, so a caller copying more into a
     /// map that is kept (the drain's, `RuntimeCode::drain_forward`) can carry the source
     /// positions of just the pairs its own copy added (`RuntimeCode::carry_positions`).
-    pair_log: Vec<(u32, u32)>,
-    vectors: HashMap<u32, u32>,
-    maps: HashMap<u32, u32>,
-    strings: HashMap<u32, u32>,
-    bigints: HashMap<u32, u32>,
-    decimals: HashMap<u32, u32>,
-    ratios: HashMap<u32, u32>,
-    bytes: HashMap<u32, u32>,
-    ropes: HashMap<u32, u32>,
-    closures: HashMap<u32, u32>,
-    envs: HashMap<u32, u32>,
+    pair_log: Vec<(u64, u32)>,
+    vectors: HashMap<u64, u32>,
+    maps: HashMap<u64, u32>,
+    strings: HashMap<u64, u32>,
+    bigints: HashMap<u64, u32>,
+    decimals: HashMap<u64, u32>,
+    ratios: HashMap<u64, u32>,
+    bytes: HashMap<u64, u32>,
+    ropes: HashMap<u64, u32>,
+    closures: HashMap<u64, u32>,
+    envs: HashMap<u64, u32>,
+    /// More generations this map copies out of, each with its slabs: the data space's two,
+    /// when `old_gen` is a code generation (ADR-1031). Data refers to code and code never to
+    /// data, so a collection that moves code must move the shared data that is still held
+    /// with it, or that data would be left naming code the collection frees. It lands in
+    /// `dest_gen`, the code space, as all shared data did before the data space.
+    extra: Vec<(usize, Arc<CodeSlabs>)>,
     /// The generation the flush copies **from**: only RUNTIME handles tagged with
     /// this generation are forwarded; handles in the *other* generation (and PRELUDE)
     /// pass through untouched. For same-generation compaction `old_gen == dest_gen`;
@@ -2037,9 +2043,62 @@ impl RuntimeForward {
     fn is_for(&self, old_gen: usize, dest_gen: usize) -> bool {
         self.old_gen == old_gen && self.dest_gen == dest_gen
     }
+
+    /// The same map, copying out of the generations in `extra` as well.
+    fn also_from(mut self, extra: Vec<(usize, Arc<CodeSlabs>)>) -> Self {
+        self.extra = extra;
+        self
+    }
+
+    /// Does this map copy cells out of `generation`?
+    fn copies_from(&self, generation: usize) -> bool {
+        generation == self.old_gen || self.extra.iter().any(|(extra, _)| *extra == generation)
+    }
+
+    /// The slabs a cell of `generation` is read from: `primary`, the slabs of `old_gen`
+    /// that every copy is handed, or those of an extra generation.
+    fn source<'a>(&self, primary: &'a CodeSlabs, generation: usize) -> SourceSlabs<'a> {
+        match self.extra.iter().find(|(extra, _)| *extra == generation) {
+            Some((_, slabs)) => SourceSlabs::Extra(Arc::clone(slabs)),
+            None => SourceSlabs::Primary(primary),
+        }
+    }
+}
+
+/// Where a copy reads one cell from ([`RuntimeForward::source`]).
+enum SourceSlabs<'a> {
+    Primary(&'a CodeSlabs),
+    Extra(Arc<CodeSlabs>),
+}
+
+impl std::ops::Deref for SourceSlabs<'_> {
+    type Target = CodeSlabs;
+    fn deref(&self) -> &CodeSlabs {
+        match self {
+            SourceSlabs::Primary(slabs) => slabs,
+            SourceSlabs::Extra(slabs) => slabs,
+        }
+    }
 }
 
 impl RuntimeCode {
+    /// A forwarding map out of `old_gen` into `dest_gen`. Out of a code generation it
+    /// copies out of the data space's generations too ([`RuntimeForward::extra`]): the ones
+    /// that hold anything now. A data generation that is empty now can only be filled by
+    /// promotions made after this, which re-home every older code handle they meet, so
+    /// nothing in it will name `old_gen`.
+    fn forward_out_of(&self, old_gen: usize, dest_gen: usize) -> RuntimeForward {
+        let forward = RuntimeForward::for_gens(old_gen, dest_gen);
+        if old_gen >= crate::core::value::RT_DATA_GEN {
+            return forward;
+        }
+        let data = (crate::core::value::RT_DATA_GEN..RT_GENS)
+            .map(|generation| (generation, self.gens[generation].load_full()))
+            .filter(|(_, slabs)| !slabs.is_empty())
+            .collect();
+        forward.also_from(data)
+    }
+
     /// Run `copy` through the open drain's forwarding map ([`drain_forward`]) when it is
     /// the map for `old_gen → dest_gen`, then carry the source positions of the pairs that
     /// copy added; `None`, with nothing run, when there is no such map. Every copy of an
@@ -2061,40 +2120,36 @@ impl RuntimeCode {
             .filter(|forward| forward.is_for(old_gen, dest_gen))?;
         let first_new_pair = forward.pair_log.len();
         let copied = copy(forward);
-        self.carry_positions(&forward.pair_log[first_new_pair..], old_gen, dest_gen);
+        self.carry_positions(&forward.pair_log[first_new_pair..], dest_gen);
         Some(copied)
     }
 
     /// Copy the `(form-pos …)` entry of every pair in `moved` (`[old index, new index]`: a
     /// forwarding map's `pair_log`, or the part of it one copy added) from `old_gen` to its
     /// new index in `dest_gen`. The old entries stay for as long as `old_gen` is retained.
-    fn carry_positions(&self, moved: &[(u32, u32)], old_gen: usize, dest_gen: usize) {
+    fn carry_positions(&self, moved: &[(u64, u32)], dest_gen: usize) {
         if moved.is_empty() {
             return;
         }
         let mut positions = crate::core::sync::write(&self.positions);
-        for &(old_index, new_index) in moved {
-            if let Some(entry) = positions
-                .get(&rt_pos_key(old_index as usize, old_gen))
-                .cloned()
-            {
+        for &(old_key, new_index) in moved {
+            if let Some(entry) = positions.get(&old_key).cloned() {
                 positions.insert(rt_pos_key(new_index as usize, dest_gen), entry);
             }
         }
     }
 }
 
-/// Is `v` a RUNTIME handle resident in generation `gen`? (A leaf test on the top-level
-/// handle — not transitive.) Used by [`Heap::migrate_live_globals`] to snapshot the
-/// globals still living in the aged-out generation and to detect a concurrent
-/// redefinition (which moves the binding to the current generation) at reconcile.
-fn value_in_gen(v: Value, generation: usize) -> bool {
-    runtime_gen_of(v) == Some(generation)
+/// Is `v` a RUNTIME handle in a generation `forward` copies out of? What a migration
+/// snapshots, and what its reconcile still takes for the binding it copied: out of a code
+/// generation that is the aged-out one and the data space's too.
+fn value_moves(v: Value, forward: &RuntimeForward) -> bool {
+    runtime_gen_of(v).is_some_and(|generation| forward.copies_from(generation))
 }
 
 /// Which RUNTIME generation a value's handle lives in, or `None` if it isn't a
 /// RUNTIME handle (a LOCAL/PRELUDE handle, or an immediate). The companion to
-/// [`value_in_gen`] that returns *which* generation rather than testing one — used
+/// [`value_moves`] that returns *which* generation rather than testing one — used
 /// by [`Heap::rehome_to_current`] to decide whether a value needs re-homing.
 fn runtime_gen_of(v: Value) -> Option<usize> {
     v.heap_handle()
@@ -2133,22 +2188,21 @@ fn flush_rt_value_grown(
     // the destination generation (or PRELUDE, whose `region() != RUNTIME`) is left
     // untouched — load-bearing for cross-generation migration, where a live global's
     // graph can already straddle both generations.
-    let g = forward.old_gen;
     match v.unpack() {
-        ValueRef::Pair(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Pair(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::pair(flush_rt_pair(old, new, forward, id))
         }
-        ValueRef::Vector(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Vector(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::vector(flush_rt_vector(old, new, forward, id))
         }
         // A range's backing `[lo hi step]` vector moves like any other vector;
         // keep the `Range` wrapper on the forwarded handle.
-        ValueRef::Range(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Range(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::range(flush_rt_vector(old, new, forward, id))
         }
         // Like a range, a seq-view's backing vector moves under a runtime
         // compaction; `flush_rt_vector` forwards its elements. Keep the wrapper.
-        ValueRef::SeqView(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::SeqView(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::seqview(flush_rt_vector(old, new, forward, id))
         }
         // Map, set and failure share one CHAMP store — forward the trie once and
@@ -2158,32 +2212,32 @@ fn flush_rt_value_grown(
         | ValueRef::Failure(id)
         | ValueRef::Record { fields: id, .. }
         | ValueRef::Opaque { fields: id, .. }
-            if id.region() == RUNTIME && id.code_gen() == g =>
+            if id.region() == RUNTIME && forward.copies_from(id.code_gen()) =>
         {
             crate::core::value::champ_rewrap(v, flush_rt_map(old, new, forward, id))
         }
-        ValueRef::Str(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Str(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::str_(flush_rt_string(old, new, forward, id))
         }
-        ValueRef::BigInt(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::BigInt(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::bigint(flush_rt_bigint(old, new, forward, id))
         }
-        ValueRef::Decimal(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Decimal(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::decimal(flush_rt_decimal(old, new, forward, id))
         }
-        ValueRef::Ratio(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Ratio(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::ratio(flush_rt_ratio(old, new, forward, id))
         }
-        ValueRef::Bytes(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Bytes(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::bytes(flush_rt_bytes(old, new, forward, id))
         }
-        ValueRef::Rope(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Rope(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::rope(flush_rt_rope(old, new, forward, id))
         }
-        ValueRef::Fn(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Fn(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::func(flush_rt_closure(old, new, forward, id))
         }
-        ValueRef::Macro(id) if id.region() == RUNTIME && id.code_gen() == g => {
+        ValueRef::Macro(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::macro_(flush_rt_closure(old, new, forward, id))
         }
         _ => v,
@@ -2196,10 +2250,12 @@ fn flush_rt_pair(
     forward: &mut RuntimeForward,
     id: PairId,
 ) -> PairId {
-    let (key, src_gen, dest) = (id.index() as u32, forward.old_gen, forward.dest_gen);
-    if let Some(&n) = forward.pairs.get(&key) {
+    let (src_gen, dest) = (id.code_gen(), forward.dest_gen);
+    if let Some(&n) = forward.pairs.get(&rt_pos_key(id.index(), src_gen)) {
         return PairId::runtime_gen(n as usize, dest);
     }
+    // The spine below stays within the head's generation, so one source serves it.
+    let own = forward.source(old, src_gen);
     // `boxcar` is append-only (no write-back), so we can't reserve-then-fill. RUNTIME
     // code lists are **immutable and acyclic** — no cons cycle is constructible — so
     // flush the car/cdr *first*, then push the finished cell once. Sharing (a DAG)
@@ -2214,11 +2270,11 @@ fn flush_rt_pair(
     // car. Append-only means we can't pre-reserve a slot, so we record (key, car)
     // along the spine and push the finished cells in reverse, wiring each cdr to
     // the already-built next handle.
-    let mut spine: Vec<(u32, Value)> = Vec::new(); // (forward-map key, original car)
+    let mut spine: Vec<(u64, Value)> = Vec::new(); // (forward-map key, original car)
     let mut cur_id = id;
     let tail = loop {
-        let (h, t) = *old.pairs.get(cur_id.index()).expect("rt pair");
-        spine.push((cur_id.index() as u32, h));
+        let (h, t) = *own.pairs.get(cur_id.index()).expect("rt pair");
+        spine.push((rt_pos_key(cur_id.index(), src_gen), h));
         match t.unpack() {
             // Another not-yet-copied RUNTIME pair: continue the spine. A
             // shared/already-copied cell resolves via the `forward` check below
@@ -2227,7 +2283,7 @@ fn flush_rt_pair(
             ValueRef::Pair(p)
                 if p.region() == RUNTIME
                     && p.code_gen() == src_gen
-                    && !forward.pairs.contains_key(&(p.index() as u32)) =>
+                    && !forward.pairs.contains_key(&rt_pos_key(p.index(), src_gen)) =>
             {
                 cur_id = p;
             }
@@ -2259,11 +2315,12 @@ fn flush_rt_vector(
     forward: &mut RuntimeForward,
     id: VecId,
 ) -> VecId {
-    let (key, dest) = (id.index() as u32, forward.dest_gen);
+    let (key, dest) = (rt_pos_key(id.index(), id.code_gen()), forward.dest_gen);
     if let Some(&n) = forward.vectors.get(&key) {
         return VecId::runtime_gen(n as usize, dest);
     }
-    let src = old.vectors.get(id.index()).expect("rt vector");
+    let own = forward.source(old, id.code_gen());
+    let src = own.vectors.get(id.index()).expect("rt vector");
     let n = src.len();
     // Build in place — no temp `Vec` for the inline case. RUNTIME vectors are
     // acyclic, so recording the forwarding after the build (as the pair path
@@ -2286,11 +2343,12 @@ macro_rules! flush_rt_leaf {
     // `$bytes` is what the leaf adds to the generation's `payload_bytes`.
     ($name:ident, $field:ident, $id:ty, $what:literal, |$leaf:ident| $bytes:expr) => {
         fn $name(old: &CodeSlabs, new: &CodeSlabs, forward: &mut RuntimeForward, id: $id) -> $id {
-            let (key, dest) = (id.index() as u32, forward.dest_gen);
+            let (key, dest) = (rt_pos_key(id.index(), id.code_gen()), forward.dest_gen);
             if let Some(&index) = forward.$field.get(&key) {
                 return <$id>::runtime_gen(index as usize, dest);
             }
-            let leaf = old.$field.get(id.index()).expect($what).clone();
+            let own = forward.source(old, id.code_gen());
+            let leaf = own.$field.get(id.index()).expect($what).clone();
             new.note_payload({
                 let $leaf = &leaf;
                 $bytes
@@ -2318,11 +2376,12 @@ fn flush_rt_map(
     forward: &mut RuntimeForward,
     id: MapId,
 ) -> MapId {
-    let (key, src_gen, dest) = (id.index() as u32, forward.old_gen, forward.dest_gen);
+    let (key, dest) = (rt_pos_key(id.index(), id.code_gen()), forward.dest_gen);
     if let Some(&n) = forward.maps.get(&key) {
         return MapId::runtime_gen(n as usize, dest);
     }
-    let node = old.maps.get(id.index()).expect("rt map");
+    let own = forward.source(old, id.code_gen());
+    let node = own.maps.get(id.index()).expect("rt map");
     let (size, data_map, node_map, is_collision) =
         (node.size, node.data_map, node.node_map, node.is_collision);
     let data_snapshot: SmallVec<[(Value, Value); 4]> = node.data.iter().copied().collect();
@@ -2331,7 +2390,7 @@ fn flush_rt_map(
     let new_children: SmallVec<[MapId; 4]> = children_snapshot
         .iter()
         .map(|&c| {
-            if c.region() == RUNTIME && c.code_gen() == src_gen {
+            if c.region() == RUNTIME && forward.copies_from(c.code_gen()) {
                 flush_rt_map(old, new, forward, c)
             } else {
                 c
@@ -2365,11 +2424,12 @@ fn flush_rt_closure(
     forward: &mut RuntimeForward,
     id: ClosureId,
 ) -> ClosureId {
-    let (key, dest) = (id.index() as u32, forward.dest_gen);
+    let (key, dest) = (rt_pos_key(id.index(), id.code_gen()), forward.dest_gen);
     if let Some(&n) = forward.closures.get(&key) {
         return ClosureId::runtime_gen(n as usize, dest);
     }
-    let cl = old
+    let cl = forward
+        .source(old, id.code_gen())
         .closures
         .get(id.index())
         .expect("rt closure slot")
@@ -2419,15 +2479,16 @@ fn flush_rt_env(
 ) -> EnvId {
     // Leave the global env, PRELUDE frames, and frames already in the destination
     // generation untouched — only source-generation frames are copied.
-    if env == EnvId::GLOBAL || env.region() != RUNTIME || env.code_gen() != forward.old_gen {
+    if env == EnvId::GLOBAL || env.region() != RUNTIME || !forward.copies_from(env.code_gen()) {
         return env;
     }
-    let (key, dest) = (env.index() as u32, forward.dest_gen);
+    let (key, dest) = (rt_pos_key(env.index(), env.code_gen()), forward.dest_gen);
     if let Some(&n) = forward.envs.get(&key) {
         return EnvId::runtime_gen(n as usize, dest);
     }
     let (parent, vars_snapshot): (Option<EnvId>, EnvVars) = {
-        let frame = old
+        let own = forward.source(old, env.code_gen());
+        let frame = own
             .envs
             .get(env.index())
             .expect("rt env slot")
@@ -2571,7 +2632,7 @@ fn rewrite_local_rt_handles(
         }
         // The branches a changed map still shares with the RUNTIME map it was made from.
         for child in node.children.iter_mut() {
-            if child.region() == RUNTIME && child.code_gen() == forward.old_gen {
+            if child.region() == RUNTIME && forward.copies_from(child.code_gen()) {
                 *child = flush_rt_map(old, new, forward, *child);
             }
         }
@@ -2602,5 +2663,63 @@ fn rewrite_local_rt_handles(
         if let Some(p) = fr.parent {
             fr.parent = Some(flush_rt_env(old, new, forward, p));
         }
+    }
+}
+
+#[cfg(test)]
+mod data_space_tests {
+    use super::*;
+    use crate::Interp;
+    use crate::core::value::RT_DATA_GEN;
+
+    /// A vector put straight into data generation `generation`, bound to the global `name`.
+    fn bind_data_vector(interp: &Interp, generation: usize, name: &str, items: Vec<Value>) {
+        let index = interp.heap.runtime.gens[generation]
+            .load()
+            .vectors
+            .push(VecStore::from_vec(items));
+        let held = Value::vector(VecId::runtime_gen(index, generation));
+        interp
+            .heap
+            .runtime
+            .globals_write()
+            .insert(crate::core::value::intern(name), held);
+    }
+
+    /// Data refers to code, so a cycle that frees a code generation must take the shared
+    /// data that names it along (ADR-1031): here a data-space vector, bound to a global,
+    /// that holds a string of the code generation about to age out. Without the data
+    /// space among the map's sources (`RuntimeCode::forward_out_of`) the vector keeps its
+    /// handle into the aged-out generation and the probe below finds it.
+    #[test]
+    fn a_code_cycle_takes_the_shared_data_that_names_its_code() {
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        let label = interp
+            .eval_str("(do (def label (str \"he\" \"ld\")) label)")
+            .expect("a shared string");
+        let old = interp.heap.runtime_cur_gen();
+        assert_eq!(runtime_gen_of(label), Some(old), "the string is code-space");
+        for generation in [RT_DATA_GEN, RT_DATA_GEN + 1] {
+            bind_data_vector(
+                &interp,
+                generation,
+                &format!("held-{generation}"),
+                vec![label, Value::int(generation as i64)],
+            );
+        }
+        assert!(interp.heap.age_runtime(), "age the code space");
+        interp.heap.migrate_live_globals(old);
+        assert!(
+            !interp.heap.runtime_gen_referenced(old),
+            "no shared root names the aged-out code generation"
+        );
+        let same = interp
+            .eval_str("(= [held-2 held-3 (first held-2)] [[\"held\" 2] [\"held\" 3] label])")
+            .expect("the globals read");
+        assert!(
+            matches!(same, Value::Bool(true)),
+            "the data reads as it did"
+        );
     }
 }
