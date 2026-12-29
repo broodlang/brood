@@ -494,6 +494,18 @@ fn combinator_collection_slot_rejects_the_old_argument_order() {
         ("(any? (fn (x) x) [1])", "got a function"),
         ("(take 5 [1 2])", "argument 1 expects seqable"),
         ("(drop 3 [1 2])", "argument 1 expects seqable"),
+        ("(map (fn (x) x) [1])", "the collection first"),
+        // (the ones that build a vector or a view, or order what they are given)
+        ("(seq/mapv (fn (x) x) [1])", "got a function"),
+        ("(seq/mapcatv (fn (x) [x]) [1])", "got a function"),
+        ("(seq/lmap (fn (x) x) [1])", "got a function"),
+        ("(seq/lfilter (fn (x) x) [1])", "got a function"),
+        ("(seq/sort-by (fn (x) x) [1])", "got a function"),
+        // (a function by its name, a closure's and a builtin's)
+        ("(map inc [1])", "got a function (inc)"),
+        ("(seq/mapv inc [1])", "got a function (inc)"),
+        ("(seq/mapv count [[1]])", "got a function (count)"),
+        ("(fold + 0 [1])", "got a function (+)"),
     ] {
         let ws = warnings(src);
         assert!(ws.iter().any(|w| w.contains(frag)), "{src}: {ws:?}");
@@ -505,9 +517,32 @@ fn combinator_collection_slot_rejects_the_old_argument_order() {
         "(drop [1 2] 3)",
         "(mapcat [1] (fn (x) (list x)))",
         "(fold [1] 0 (fn (a x) a))",
+        "(map [1] inc)",
+        "(seq/mapv [1] inc)",
+        "(seq/mapv [{:a 1}] :a)",
+        "(seq/mapcatv [1] list)",
+        "(seq/sort-by [3 1] (fn (x) x))",
+        "(first (seq/lmap [1] inc))",
+        // (a local, or a name this file gives a list, is no function though a global is one)
+        "(let (inc [1 2]) (map inc (fn (x) x)))",
+        "(fn (count) (seq/mapv count (fn (x) x)))",
+        // (a name in earmuffs is rebound as a matter of course)
+        "(do (defdyn *items* inc) (binding (*items* [1]) (map *items* inc)))",
     ] {
         assert!(warnings(src).is_empty(), "{src}: {:?}", warnings(src));
     }
+}
+
+#[test]
+fn a_dynamic_function_in_the_collection_slot_is_silent() {
+    // Its value is only the default; `binding` may give it a list.
+    let w = check_with_defs(&["(defdyn *items* inc)"], "(map *items* inc)");
+    assert!(w.is_empty(), "{w:?}");
+    let w = check_with_defs(&["(defn mine (x) x)"], "(map mine [1])");
+    assert!(
+        w.iter().any(|m| m.contains("got a function (mine)")),
+        "{w:?}"
+    );
 }
 
 // ---- one file, one name, two definitions ----

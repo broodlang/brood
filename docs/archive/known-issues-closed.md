@@ -5,6 +5,19 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-478 — A function in the collection's place passed the checker ✅ fixed 2026-12-29
+
+**Symptom.** `(seq/mapv (fn (x) …) xs)` and `(map inc xs)`, the order of other Lisps, passed `nest check` and failed when run.
+
+**Cause.** Two. The curated signatures of the sequence functions named the older ones only: `seq/mapv`, `seq/mapcatv`, the four `l*`
+views, `seq/sort-by`, `seq/chunk-by`, `seq/scan` and `seq/reduce-while` had none. And a function passed by its global name is typed
+dynamic, since it can be defined anew, so the gradual check stayed quiet, as it did for a lambda before the literal rule.
+
+**Fix.** Signatures for the ten, and `names_a_function`: a global that holds a function now, with no local or file definition nearer,
+is judged by its tag as a lambda is. The message for a first argument names Brood's order.
+
+**Guard.** `combinator_collection_slot_rejects_the_old_argument_order`, with the shadowed names that must stay silent.
+
 ## KI-477 — Code called from native code lost its literals to a cycle ✅ fixed 2026-12-29
 
 **Symptom.** `parameter list must be a list: (fn (x y) …)` on well-formed code, once in several runs of a game's test file. The same
