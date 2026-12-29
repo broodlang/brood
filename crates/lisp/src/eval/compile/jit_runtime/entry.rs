@@ -76,7 +76,8 @@ pub(crate) struct NativeExit {
 /// interpreter registers its frames: the shared region's collector finds and moves the
 /// literals of running code through that registry alone, so without it a cycle completed
 /// inside the call freed them under the code that was about to read them (KI-477). The link
-/// that knows no arm (`FastLink`) is never made for such an arm (`fast_link_from_entry`).
+/// that knows no arm (`FastLink`) is never made for such an arm (`fast_link_from_entry`); its
+/// own link registers it too (`vm_call_ic_registered_link`).
 #[inline(always)]
 pub(crate) fn enter_native_arm(
     heap: &mut Heap,

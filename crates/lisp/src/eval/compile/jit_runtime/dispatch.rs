@@ -116,6 +116,39 @@ pub(crate) fn jit_dispatch_call(
         }
     }
 
+    // ---- The same link to a callee that holds shared literals ----
+    // It is registered as live for the length of the call (KI-477, see `enter_native_arm`),
+    // which needs the arm, so the flat table never has it. Without this it took the general
+    // resolve below: some 600 instructions a call more than the link.
+    if elided
+        && !link_over_cap
+        && let Some((arm, code, nslots, callee_env, callee_bases)) =
+            heap.vm_call_ic_registered_link(site, head, argc as u32, epoch)
+    {
+        let mut ret = Value::Nil;
+        let depth = heap.live_arm_push(arm);
+        let outcome = jit_run_fast_link(
+            heap,
+            argc,
+            site,
+            head,
+            epoch,
+            stage_base,
+            code as usize,
+            nslots,
+            callee_env,
+            callee_bases,
+            &mut ret as *mut Value,
+            unwind,
+        );
+        heap.live_arm_truncate(depth);
+        match outcome {
+            FastLinkOutcome::Done => return Some(ret),
+            FastLinkOutcome::Error => return None,
+            FastLinkOutcome::Fallthrough => {}
+        }
+    }
+
     // The callee's arm when the resolve below found one it could not link (not native yet,
     // an omitted optional with a real default, over the cap): the slow path runs it as it is.
     let mut vm_arm: Option<(ArmRef, EnvId)> = None;
