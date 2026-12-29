@@ -275,7 +275,7 @@ pub(crate) fn jit_latch_suspend_host(heap: &Heap, arm: &CompiledArm) {
     // the function, not just this copy: a copy that already adopted or compiled native
     // code — a recompile after a module load, a peer's own compile — would block the next
     // process's worker in turn (KI-313).
-    if let Some(key) = arm.share_key {
+    if let Some(key) = arm.share_key() {
         heap.jit_shared_retract(key);
         heap.jit_suspend_latch_function(key);
     }
@@ -562,7 +562,7 @@ fn reset_arm_untried(heap: &Heap, arm: &CompiledArm) {
     // The published copy IS the code being replaced: retract it, or the reset arm simply
     // adopts it back at its next call. Both caches — the inlined copy
     // too, or a peer re-adopts the very upgrade whose deopts asked for this re-tier.
-    if let Some(key) = arm.share_key {
+    if let Some(key) = arm.share_key() {
         heap.jit_shared_retract(key);
     }
     // (read before the reset nulls them: the links to drop are the links to THIS code)

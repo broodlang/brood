@@ -1584,7 +1584,7 @@ pub(crate) fn leaf_inline_splice(
         *blocks += 1;
         callees.push(ir::LeafCallee {
             sym,
-            closure: closure.0,
+            closure: std::sync::atomic::AtomicU64::new(closure.0),
         });
         let args = match node {
             Node::Call { args, .. } => std::mem::take(args),

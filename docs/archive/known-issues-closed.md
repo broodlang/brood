@@ -5,6 +5,20 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-480 — A literal of some kinds was invisible to the shared region's collector ✅ fixed 2026-12-29
+
+**Symptom.** None reported. In a test, a function with the literal `1.5M`, `3/4` or `#b"Hi"` that ran while a full cycle completed read a
+freed cell afterwards.
+
+**Cause.** A compiled literal is a `ConstVal`: an atom, or a handle the collector moves in place. It listed nine kinds of handle and
+took every other value for an atom, so a decimal, a ratio, bytes, and a range, view, failure or record put in code by a macro were never
+moved, nor seen by the probe that asks whether a process still holds the draining generation. Cycles have completed only since
+ADR-1030, which is what made it reachable.
+
+**Fix.** The cell asks `Value::heap_handle`, whose match lists every variant, so a new kind of value cannot be left out again.
+
+**Guard.** `a_literal_of_any_kind_read_after_a_cycle_is_itself`, red with the three kinds taken for atoms.
+
 ## KI-479 — An open load was walked whole at every drain report ✅ fixed 2026-12-29
 
 **Symptom.** A build of a game took a minute and a half, or, with nothing changed, a quarter of an hour: one worker busy, no output, and

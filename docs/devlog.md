@@ -5747,3 +5747,7 @@ passed and the builds were as slow, since those walks were not the ones that cos
 **2026-12-29 — a full cycle of the shared region leaves shared data in the data space.** A cycle that moves code copied every live shared
 value into the code space, where only another such cycle frees it. Its map now lands what comes out of the data space in the current data
 generation (ADR-1031, the section of this date). A compaction still takes the data in.
+
+**2026-12-29 — what is hot stays compiled over a full cycle of the shared region.** Such a cycle dropped every compiled function, and each was
+compiled again once hot. It takes them along now (ADR-1031, "A full cycle keeps the compiled functions"). Found on the way: a decimal, ratio
+or bytes literal was invisible to that collector (KI-480).

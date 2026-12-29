@@ -346,8 +346,8 @@ impl VmCacheEntry {
 }
 
 impl VmCacheKey {
-    /// The key's identity as one `u64`, for the **runtime-shared** compiled-closure map
-    /// (whose key space must distinguish the two variants; the same fold as [`Hash`]).
+    /// The key's identity as one `u64`, for the computed-call memo (whose key space must
+    /// distinguish the two variants; the same fold as [`Hash`]).
     #[inline]
     pub fn shared_bits(self) -> u64 {
         let (tag, v) = match self {
@@ -611,14 +611,14 @@ impl Heap {
         self.runtime.free_epoch.load(Ordering::Acquire)
     }
 
-    /// Look up the runtime-shared compiled closure for closure-handle `bits` (ADR-175).
+    /// Look up the runtime-shared compiled closure for `key` (ADR-175).
     /// One read-lock on first touch per process per closure; after that the process's
     /// own `vm_cache` serves every call. An entry stamped with a superseded
     /// `free_epoch` is ignored — its RUNTIME handles may address a freed, since-recycled
     /// slot (the hazard `sync_free_epoch` guards for the per-process cache).
     pub fn shared_closure_lookup(
         &self,
-        bits: u64,
+        key: VmCacheKey,
     ) -> Option<Arc<crate::eval::compile::CompiledClosure>> {
         // Take the lock FIRST, then read the epoch. The stamp is the only thing standing
         // between this and a freed generation's arm, and a `Relaxed` load taken *before*
@@ -629,7 +629,7 @@ impl Heap {
         // reads the already-bumped epoch here and misses on the stamp.
         let m = self.runtime.shared_closures.read().ok()?;
         let cur = self.free_epoch_now();
-        match m.get(&bits) {
+        match m.get(&key) {
             Some((fe, cc)) if *fe == cur => Some(cc.clone()),
             _ => None,
         }
@@ -642,12 +642,12 @@ impl Heap {
     /// will install it.
     pub fn shared_closure_publish(
         &self,
-        bits: u64,
+        key: VmCacheKey,
         fe: u64,
         cc: Arc<crate::eval::compile::CompiledClosure>,
     ) {
         if let Ok(mut m) = self.runtime.shared_closures.write() {
-            m.insert(bits, (fe, cc));
+            m.insert(key, (fe, cc));
         }
     }
 
@@ -670,6 +670,90 @@ impl Heap {
         }
         #[cfg(feature = "jit")]
         self.jit_suspend_latches_clear();
+    }
+
+    /// The runtime-shared compiled closures a lookup would serve now, each with its key.
+    pub(super) fn shared_closures_live(
+        &self,
+    ) -> Vec<(VmCacheKey, Arc<crate::eval::compile::CompiledClosure>)> {
+        let shared = crate::core::sync::read(&self.runtime.shared_closures);
+        let current = self.free_epoch_now();
+        shared
+            .iter()
+            .filter(|(_, (epoch, compiled))| *epoch == current && !compiled.stale_bindings())
+            .map(|(key, (_, compiled))| (*key, Arc::clone(compiled)))
+            .collect()
+    }
+
+    /// Serve each of `moved` under its new key too. The old keys stay until the vacated
+    /// generation is freed: a process still holding the old closure finds its code by them.
+    pub(super) fn shared_closures_rekey(
+        &self,
+        moved: &[(VmCacheKey, Arc<crate::eval::compile::CompiledClosure>)],
+    ) {
+        let mut shared = crate::core::sync::write(&self.runtime.shared_closures);
+        let current = self.free_epoch_now();
+        for (key, compiled) in moved {
+            shared.insert(*key, (current, Arc::clone(compiled)));
+        }
+    }
+
+    /// Keep only the shared closures `keep` answers for, stamped for the free epoch the
+    /// caller has just begun, and return them. An entry published under any epoch but this
+    /// one and the one before it was unservable already and goes.
+    pub(super) fn shared_closures_retain(
+        &self,
+        keep: impl Fn(VmCacheKey, &crate::eval::compile::CompiledClosure) -> bool,
+    ) -> Vec<Arc<crate::eval::compile::CompiledClosure>> {
+        let mut shared = crate::core::sync::write(&self.runtime.shared_closures);
+        let current = self.free_epoch_now();
+        let before = shared.len();
+        let mut kept = Vec::new();
+        shared.retain(|key, (epoch, compiled)| {
+            let served = *epoch == current || *epoch + 1 == current;
+            if !served || compiled.stale_bindings() || !keep(*key, compiled) {
+                return false;
+            }
+            *epoch = current;
+            kept.push(Arc::clone(compiled));
+            true
+        });
+        #[cfg(feature = "jit")]
+        if crate::diagnostics::debug_flags::jit_bail_trace() {
+            eprintln!(
+                "[jit-bail] shared-arms-dropped count={} kept={}",
+                before - shared.len(),
+                shared.len()
+            );
+        }
+        #[cfg(not(feature = "jit"))]
+        let _ = before;
+        kept
+    }
+
+    /// Record again, under the keys the arms have now, which functions are latched off
+    /// native code and which copies a later latch must reach
+    /// ([`Self::jit_suspend_latches_clear`] forgot both with the keys they had).
+    #[cfg(feature = "jit")]
+    pub(super) fn jit_suspend_latches_follow<'arm>(
+        &self,
+        arms: impl Iterator<Item = &'arm Arc<crate::eval::compile::CompiledArm>>,
+    ) {
+        let mut latches = crate::core::sync::lock(&self.runtime.suspend_latches);
+        for arm in arms {
+            let Some(key) = arm.share_key() else {
+                continue;
+            };
+            if arm
+                .bail_reason
+                .get()
+                .is_some_and(|reason| &**reason == "suspend-latched")
+            {
+                latches.latched.insert(key);
+            } else if !arm.jit_code.load(Ordering::Acquire).is_null() {
+                latches.admit(key, arm);
+            }
+        }
     }
 
     /// Record the compile result for closure key `k` (eligible body or `None`). Any
@@ -745,7 +829,7 @@ impl Heap {
             let Some(cc) = entry.cc.as_ref() else {
                 continue;
             };
-            for arm in cc.dbg_arms() {
+            for arm in cc.compiled_arms() {
                 out.push(arm.clone());
             }
         }
@@ -2010,7 +2094,7 @@ impl Heap {
     /// `share_key` has no other copies, and is admitted as before.
     #[cfg(feature = "jit")]
     pub(crate) fn jit_suspend_admit(&self, arm: &Arc<crate::eval::compile::CompiledArm>) -> bool {
-        let Some(key) = arm.share_key else {
+        let Some(key) = arm.share_key() else {
             return true;
         };
         let mut latches = crate::core::sync::lock(&self.runtime.suspend_latches);

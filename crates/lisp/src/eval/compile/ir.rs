@@ -254,22 +254,6 @@ impl PrimOp {
     }
 }
 
-/// Which movable heap-handle kind a [`ConstVal::Handle`] carries — fixed at compile
-/// time (a `Str` literal stays a `Str`), so only the handle's index bits move under
-/// a RUNTIME compaction and the variant tells [`ConstVal`] how to re-wrap them.
-#[derive(Clone, Copy)]
-pub enum HandleKind {
-    Str,
-    BigInt,
-    Pair,
-    Vector,
-    Map,
-    Set,
-    Rope,
-    Fn,
-    Macro,
-}
-
 /// A constant baked into a compiled [`Node`] (a `Const` literal or a
 /// `MakeClosure` `fn_rest`). Either a truly-immovable **atom** kept inline, or a
 /// movable **heap handle** stored as `(kind, AtomicU64)` so the RUNTIME compactor
@@ -285,52 +269,32 @@ pub enum ConstVal {
     Atom(Value),
     /// A movable RUNTIME/PRELUDE heap handle, rewritable in place. PRELUDE handles
     /// never actually move (the flush is a no-op for them), but storing them here is
-    /// harmless and keeps the compile-time split purely atom-vs-handle.
-    Handle { kind: HandleKind, bits: AtomicU64 },
+    /// harmless and keeps the compile-time split purely atom-vs-handle. Every kind
+    /// [`Value::heap_handle`] knows is one of these: a kind left out reads as an atom, and
+    /// then no collector moves the literal or sees that running code holds it (KI-480).
+    /// `record` is a record literal's identity ([`Value::from_handle`]).
+    Handle {
+        kind: value::HandleKind,
+        record: Symbol,
+        bits: AtomicU64,
+    },
 }
 
 impl ConstVal {
     /// Build from a (already-`promote`d, immovable-or-RUNTIME) value: an atom stays
     /// inline; a heap handle is split into `(kind, bits)`.
     pub(super) fn new(v: Value) -> ConstVal {
-        match v.unpack() {
-            ValueRef::Str(id) => ConstVal::Handle {
-                kind: HandleKind::Str,
-                bits: AtomicU64::new(id.0),
-            },
-            ValueRef::BigInt(id) => ConstVal::Handle {
-                kind: HandleKind::BigInt,
-                bits: AtomicU64::new(id.0),
-            },
-            ValueRef::Pair(id) => ConstVal::Handle {
-                kind: HandleKind::Pair,
-                bits: AtomicU64::new(id.0),
-            },
-            ValueRef::Vector(id) => ConstVal::Handle {
-                kind: HandleKind::Vector,
-                bits: AtomicU64::new(id.0),
-            },
-            ValueRef::Map(id) => ConstVal::Handle {
-                kind: HandleKind::Map,
-                bits: AtomicU64::new(id.0),
-            },
-            ValueRef::Set(id) => ConstVal::Handle {
-                kind: HandleKind::Set,
-                bits: AtomicU64::new(id.0),
-            },
-            ValueRef::Rope(id) => ConstVal::Handle {
-                kind: HandleKind::Rope,
-                bits: AtomicU64::new(id.0),
-            },
-            ValueRef::Fn(id) => ConstVal::Handle {
-                kind: HandleKind::Fn,
-                bits: AtomicU64::new(id.0),
-            },
-            ValueRef::Macro(id) => ConstVal::Handle {
-                kind: HandleKind::Macro,
-                bits: AtomicU64::new(id.0),
-            },
-            _ => ConstVal::Atom(v),
+        let Some(handle) = v.heap_handle() else {
+            return ConstVal::Atom(v);
+        };
+        let record = match v.unpack() {
+            ValueRef::Record { id, .. } | ValueRef::Opaque { id, .. } => id,
+            _ => 0,
+        };
+        ConstVal::Handle {
+            kind: handle.kind,
+            record,
+            bits: AtomicU64::new(handle.raw()),
         }
     }
 
@@ -339,43 +303,22 @@ impl ConstVal {
     pub fn load(&self) -> Value {
         match self {
             ConstVal::Atom(v) => *v,
-            ConstVal::Handle { kind, bits } => {
-                let b = bits.load(Ordering::Relaxed);
-                match kind {
-                    HandleKind::Str => Value::str_(StrId(b)),
-                    HandleKind::BigInt => Value::bigint(BigIntId(b)),
-                    HandleKind::Pair => Value::pair(PairId(b)),
-                    HandleKind::Vector => Value::vector(VecId(b)),
-                    HandleKind::Map => Value::map(MapId(b)),
-                    HandleKind::Set => Value::set(MapId(b)),
-                    HandleKind::Rope => Value::rope(RopeId(b)),
-                    HandleKind::Fn => Value::func(ClosureId(b)),
-                    HandleKind::Macro => Value::macro_(ClosureId(b)),
-                }
+            ConstVal::Handle { kind, record, bits } => {
+                Value::from_handle(*kind, *record, bits.load(Ordering::Relaxed))
             }
         }
     }
 
-    /// Rewrite a `Handle` in place through `f` (a `runtime_collect` flush). The kind
-    /// is invariant under evacuation (a `Str` stays a `Str`), so only the bits change;
-    /// an `Atom` is left untouched. Single-threaded (the owning process), so `Relaxed`
-    /// suffices.
+    /// Rewrite a `Handle` in place through `f` (a collector's flush). The kind is invariant
+    /// under evacuation (a `Str` stays a `Str`), so only the bits change; an `Atom` is left
+    /// untouched. `Relaxed` suffices: a compaction runs alone, and a cycle's old handle and
+    /// its copy are both valid until the drain frees
+    /// (`Heap::rewrite_live_arm_handles`).
     pub(super) fn rewrite(&self, f: &mut dyn FnMut(Value) -> Value) {
-        if let ConstVal::Handle { bits, .. } = self {
-            let new = f(self.load());
-            let nb = match new.unpack() {
-                ValueRef::Str(id) => id.0,
-                ValueRef::BigInt(id) => id.0,
-                ValueRef::Pair(id) => id.0,
-                ValueRef::Vector(id) => id.0,
-                ValueRef::Map(id) | ValueRef::Set(id) => id.0,
-                ValueRef::Rope(id) => id.0,
-                ValueRef::Fn(id) | ValueRef::Macro(id) => id.0,
-                // `f` (flush_rt_value) never changes the handle *kind*, so this is
-                // unreachable; keep the old bits rather than panic if it ever does.
-                _ => return,
-            };
-            bits.store(nb, Ordering::Relaxed);
+        if let ConstVal::Handle { bits, .. } = self
+            && let Some(handle) = f(self.load()).heap_handle()
+        {
+            bits.store(handle.raw(), Ordering::Relaxed);
         }
     }
 }
@@ -843,7 +786,10 @@ pub struct CompiledArm {
     /// entry from [`RuntimeCode`]'s shared cache instead of re-tiering + recompiling
     /// the arm in every process — without it, N spawned workers each recompile + swamp
     /// the background compiler, so most run interpreted.
-    pub share_key: Option<(u64, u16)>,
+    ///
+    /// Read through [`Self::share_key`]: the closure's handle moves with the code region,
+    /// and a cycle moves it here too ([`ShareKey`]).
+    pub(super) shared_as: Option<ShareKey>,
     /// True once this process has published its native code to the shared cache (or
     /// installed the code *from* it) — so the publish costs one lock acquire per
     /// arm-instance, not one per call. Reset when the arm is epoch-invalidated so the
@@ -1021,7 +967,7 @@ impl Default for CompiledArm {
             ckpt_slot: u32::MAX,
             compile_epoch: AtomicU64::new(0),
             stale_bindings: AtomicBool::new(false),
-            share_key: None,
+            shared_as: None,
             shared_published: AtomicBool::new(false),
             settled_code: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             capture_names: Box::new([]),
@@ -1054,6 +1000,29 @@ impl Default for CompiledArm {
     }
 }
 
+/// The closure and arity a [`CompiledArm`]'s native code is shared under. A cycle of the
+/// shared region that keeps the arm moves the handle ([`CompiledArm::move_share_key`]);
+/// left alone it would, once the vacated generation is filled again, be the handle of some
+/// other function, whose native code the arm would then adopt.
+pub struct ShareKey {
+    /// `ClosureId.0`, or [`Self::GONE`].
+    closure: AtomicU64,
+    argc: u16,
+}
+
+impl ShareKey {
+    /// The closure went with its generation: the arm shares nothing any more. No handle has
+    /// these bits (`u64::MAX` names no region).
+    const GONE: u64 = u64::MAX;
+
+    pub(crate) fn new(closure: u64, argc: u16) -> Self {
+        ShareKey {
+            closure: AtomicU64::new(closure),
+            argc,
+        }
+    }
+}
+
 /// The stored leaf-inline derivation: see [`CompiledArm::leaf`].
 #[cfg(feature = "jit")]
 pub struct LeafInline {
@@ -1081,9 +1050,10 @@ pub struct LeafInline {
     pub epoch: std::sync::atomic::AtomicU64,
     /// The callees spliced in, as resolved at derivation.
     pub callees: Vec<LeafCallee>,
-    /// `heap.code_relocations()` at derivation: the recorded closure handles mean what they
-    /// meant then only while this is unchanged.
-    pub relocations: u64,
+    /// The `heap.code_relocations()` the recorded closure handles are right at: the count at
+    /// derivation, moved forward by a cycle that moved the handles too
+    /// ([`CompiledArm::vouch`]).
+    pub relocations: std::sync::atomic::AtomicU64,
 }
 
 /// One callee a leaf derivation spliced in: the call head and the closure it named.
@@ -1091,7 +1061,7 @@ pub struct LeafInline {
 pub struct LeafCallee {
     pub sym: Symbol,
     /// The closure's handle bits (`ClosureId.0`), compared, never dereferenced.
-    pub closure: u64,
+    pub closure: AtomicU64,
 }
 
 #[cfg(feature = "jit")]
@@ -1103,13 +1073,13 @@ impl LeafInline {
     /// leaves all three true — and the epoch moving for that reason no longer costs the
     /// arm its inlined body for good.
     pub(crate) fn still_valid(&self, heap: &crate::core::heap::Heap) -> bool {
-        heap.code_relocations() == self.relocations
+        heap.code_relocations() == self.relocations.load(Ordering::Acquire)
             && self.callees.iter().all(|c| {
                 // A LOCAL handle is recycled by the minor collector, which counts no
                 // relocation, so only a shared one can be trusted by identity.
                 heap.env_get(heap.global(), c.sym).is_some_and(|v| {
                     matches!(v.unpack(), ValueRef::Fn(id)
-                        if id.0 == c.closure && id.region() != crate::core::value::LOCAL)
+                        if id.0 == c.closure.load(Ordering::Relaxed) && id.region() != crate::core::value::LOCAL)
                 })
             })
             && self
@@ -1131,6 +1101,64 @@ pub(crate) fn gsite_reservation(gsites: u32, sites: u32) -> u32 {
 }
 
 impl CompiledArm {
+    /// The key this arm's native code is shared under across the runtime's processes: see
+    /// the field [`Self::shared_as`].
+    #[inline]
+    pub(crate) fn share_key(&self) -> Option<(u64, u16)> {
+        let key = self.shared_as.as_ref()?;
+        let closure = key.closure.load(Ordering::Acquire);
+        (closure != ShareKey::GONE).then_some((closure, key.argc))
+    }
+
+    /// Follow the closure this arm is shared under to where a cycle moved it: `moved`
+    /// answers its new handle, or `None` when the cycle did not keep it.
+    pub(crate) fn move_share_key(&self, moved: &dyn Fn(u64) -> Option<u64>) {
+        if let Some((closure, _)) = self.share_key()
+            && let Some(key) = &self.shared_as
+        {
+            key.closure
+                .store(moved(closure).unwrap_or(ShareKey::GONE), Ordering::Release);
+        }
+    }
+
+    /// Follow the closures its leaf derivation compares against, likewise. `false` when one
+    /// was not kept: the derivation cannot be told from a stale one any more, so the arm
+    /// must not be vouched for.
+    #[cfg(feature = "jit")]
+    pub(crate) fn move_leaf_callees(&self, moved: &dyn Fn(u64) -> Option<u64>) -> bool {
+        self.leaf
+            .iter()
+            .flat_map(|leaf| &leaf.callees)
+            .all(|callee| {
+                moved(callee.closure.load(Ordering::Relaxed))
+                    .map(|closure| callee.closure.store(closure, Ordering::Relaxed))
+                    .is_some()
+            })
+    }
+
+    /// Say that this arm's native code is still right after the relocation that took the
+    /// count from `before` to `after`: every handle the arm holds has been moved, or is in
+    /// no generation that went. Only for an arm whose stamp is `before` exactly, so one that
+    /// missed an earlier relocation stays out of date and resets at its next entry
+    /// (`jit_runtime::native_still_valid`), as every arm not vouched for does.
+    #[cfg(feature = "jit")]
+    pub(crate) fn vouch(&self, before: u64, after: u64) {
+        let _ = self.compile_relocations.compare_exchange(
+            before,
+            after,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+        if let Some(leaf) = &self.leaf {
+            let _ = leaf.relocations.compare_exchange(
+                before,
+                after,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
     /// Whether a frame for a call with `argc` arguments is just those arguments followed by
     /// nil — what every fast frame builds (the native link, the VM's in-place call, the
     /// VM→native direct entry) instead of running `push_frame`. True for a fixed arity
@@ -1448,11 +1476,9 @@ pub struct CompiledClosure {
 }
 
 impl CompiledClosure {
-    /// **Test-only.** Every compiled arm of this closure, for invariant tests that need
-    /// a corpus of real chunks rather than the one arm a given argc selects.
-    #[cfg(test)]
-    pub(crate) fn dbg_arms(&self) -> impl Iterator<Item = &Arc<CompiledArm>> {
-        self.arms.iter().filter_map(|a| a.compiled.as_ref())
+    /// Every compiled arm of this closure.
+    pub(crate) fn compiled_arms(&self) -> impl Iterator<Item = &Arc<CompiledArm>> {
+        self.arms.iter().filter_map(|arm| arm.compiled.as_ref())
     }
 
     /// Was any arm of this closure compiled against bindings a later module load changed

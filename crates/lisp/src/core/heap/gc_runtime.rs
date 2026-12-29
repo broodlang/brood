@@ -727,6 +727,12 @@ impl Heap {
                 }
             }
         }
+        // (c3) A cycle of the code space takes the runtime's compiled functions along.
+        let carried = if rt_is_data_gen(old_gen) {
+            Vec::new()
+        } else {
+            self.carry_shared_closures(old_slab, dst_slab, &mut forward)
+        };
         self.runtime.carry_positions(&forward.pair_log);
 
         // (d) Keep the map for the drain that follows: whatever still holds an `old_gen`
@@ -747,9 +753,121 @@ impl Heap {
             return migrated;
         }
         self.runtime.code_epoch.fetch_add(1, Ordering::Relaxed);
-        self.runtime.relocations.fetch_add(1, Ordering::Release);
+        self.relocated(&carried);
         self.clear_private_code_caches();
         migrated
+    }
+
+    /// Count a relocation of shared code, and say of each arm in `right` that its native
+    /// code is right after it ([`CompiledArm::vouch`](crate::eval::compile::CompiledArm)).
+    /// Every other arm is behind the count from here on and resets when it is next entered.
+    fn relocated(&self, right: &[Arc<crate::eval::compile::CompiledArm>]) {
+        let before = self.runtime.relocations.fetch_add(1, Ordering::Release);
+        #[cfg(feature = "jit")]
+        {
+            for arm in right {
+                arm.vouch(before, before + 1);
+            }
+            self.jit_suspend_latches_follow(right.iter());
+        }
+        #[cfg(not(feature = "jit"))]
+        let _ = (before, right);
+    }
+
+    /// Take the runtime's shared compiled closures through a cycle of the code space, so
+    /// what is hot stays compiled (ADR-1031): each closure the cycle's map reached is served
+    /// under its new key, and every handle its arms hold is moved in place. Returns the arms
+    /// whose native code is right once the relocation is counted.
+    ///
+    /// A handle lives in three places in an arm, and native code reads the first where it
+    /// uses it and compares the other two: the literals (`ConstVal` cells), the closure its
+    /// native code is shared under, and the callees a leaf derivation spliced. An arm with a
+    /// handle this cannot move is not returned, and an entry no key reaches is left: it goes
+    /// when the generation is freed ([`Self::keep_shared_closures`]).
+    ///
+    /// Safe under running code for the reason [`Self::rewrite_live_arm_handles`] is: a
+    /// literal's old handle and its copy both stay valid until the drain frees. Not for a
+    /// compaction, whose copies carry the generation they came from: moving a handle twice
+    /// would take it for another cell's.
+    fn carry_shared_closures(
+        &self,
+        old: &CodeSlabs,
+        new: &CodeSlabs,
+        forward: &mut RuntimeForward,
+    ) -> Vec<Arc<crate::eval::compile::CompiledArm>> {
+        let mut waiting = self.shared_closures_live();
+        let mut carried = Vec::new();
+        // A nested `(fn …)` is keyed by a cell of its own, which only the literal of the arm
+        // that builds it may lead to: go round until a pass reaches nothing new.
+        loop {
+            let left = waiting.len();
+            waiting.retain(|(key, compiled)| {
+                let Some(key) = forward.moved_key(*key) else {
+                    return true;
+                };
+                for arm in compiled.compiled_arms() {
+                    crate::eval::compile::rewrite_arm_handles(arm, &mut |value| {
+                        flush_rt_value(old, new, forward, value)
+                    });
+                }
+                carried.push((key, Arc::clone(compiled)));
+                false
+            });
+            if waiting.len() == left {
+                break;
+            }
+        }
+        let moved = |closure| forward.moved_closure(closure);
+        let mut right = Vec::new();
+        for arm in carried
+            .iter()
+            .flat_map(|(_, compiled)| compiled.compiled_arms())
+        {
+            arm.move_share_key(&moved);
+            #[cfg(feature = "jit")]
+            if arm.move_leaf_callees(&moved) {
+                right.push(Arc::clone(arm));
+            }
+            #[cfg(not(feature = "jit"))]
+            right.push(Arc::clone(arm));
+        }
+        self.shared_closures_rekey(&carried);
+        right
+    }
+
+    /// Keep the shared compiled closures through the free of `vacated`: those that hold no
+    /// handle into it, under a key that is none. Returns their arms. What a process compiled
+    /// from the old code after the cycle's map was made is found here and dropped.
+    fn keep_shared_closures(&self, vacated: GenSet) -> Vec<Arc<crate::eval::compile::CompiledArm>> {
+        let stays = |handle: u64| {
+            let closure = ClosureId(handle);
+            closure.region() != RUNTIME || !vacated.has(closure.code_gen())
+        };
+        let kept = self.shared_closures_retain(|key, compiled| {
+            let (VmCacheKey::Runtime(handle) | VmCacheKey::Body(handle)) = key;
+            stays(handle)
+                && compiled.compiled_arms().all(|arm| {
+                    let mut clear = true;
+                    crate::eval::compile::rewrite_arm_handles(arm, &mut |value| {
+                        clear &=
+                            !runtime_gen_of(value).is_some_and(|resident| vacated.has(resident));
+                        value
+                    });
+                    clear
+                })
+        });
+        let same = |closure: u64| stays(closure).then_some(closure);
+        kept.iter()
+            .flat_map(|compiled| compiled.compiled_arms())
+            .filter(|arm| {
+                arm.move_share_key(&same);
+                #[cfg(feature = "jit")]
+                return arm.move_leaf_callees(&same);
+                #[cfg(not(feature = "jit"))]
+                true
+            })
+            .cloned()
+            .collect()
     }
 
     /// Drop this process's own caches of compiled code and resolved call targets — the
@@ -889,7 +1007,6 @@ impl Heap {
             // native code holding a handle into them must be re-tiered, not just re-resolved.
             self.runtime.version.fetch_add(1, Ordering::Relaxed);
             self.runtime.code_epoch.fetch_add(1, Ordering::Relaxed);
-            self.runtime.relocations.fetch_add(1, Ordering::Release);
             // …and the handle-keyed vm_cache (via free_epoch) across every process.
             // `Release`, paired with the `Acquire` in `free_epoch_now`: a process that
             // observes the bump must also observe the empty-slab store above it, since what
@@ -914,9 +1031,12 @@ impl Heap {
             // aging cycle can reproduce bit-identically in the recycled slot. The `free_epoch`
             // stamp is the primary guard (bumped above), but a stamp alone leaves the entries
             // and their `Arc`s in the map forever; taking this write lock reclaims them and
-            // gives the lookup a happens-before it can rely on. Every sibling cache on this
-            // path was already cleared here — `shared_closures` was simply missed.
-            self.shared_closures_clear();
+            // gives the lookup a happens-before it can rely on. The closures the cycle
+            // carried hold nothing of the generation: they stay, native code and all.
+            #[cfg(feature = "jit")]
+            self.jit_suspend_latches_clear();
+            let kept = self.keep_shared_closures(vacated);
+            self.relocated(&kept);
             // Purge the freed generation's `(form-pos …)` entries. They are keyed by
             // `(code_gen, index)`, so a *later* generation minted in this reclaimed slot
             // reuses exactly these keys: without the purge the leftovers alias fresh pairs
@@ -1214,6 +1334,7 @@ impl Heap {
             crate::eval::compile::rewrite_arm_handles(arm, &mut |value| {
                 flush_rt_value(old, new, forward, value)
             });
+            arm.move_share_key(&|closure| forward.moved_closure(closure));
         }
     }
 
@@ -2344,6 +2465,37 @@ impl RuntimeForward {
         }
     }
 
+    /// Where the closure with handle bits `closure` is after this copy: itself when nothing
+    /// moves it, its copy's bits when it was copied, `None` when the copy did not reach it.
+    fn moved_closure(&self, closure: u64) -> Option<u64> {
+        let id = ClosureId(closure);
+        if id.region() != RUNTIME || !self.copies_from(id.code_gen()) {
+            return Some(closure);
+        }
+        self.closures
+            .get(&rt_pos_key(id.index(), id.code_gen()))
+            .map(|&index| ClosureId::runtime_gen(index as usize, self.dest_gen).0)
+    }
+
+    /// The same for the key of a compiled closure: the handle of its first body form, or
+    /// its own.
+    fn moved_key(&self, key: VmCacheKey) -> Option<VmCacheKey> {
+        match key {
+            VmCacheKey::Runtime(closure) => self.moved_closure(closure).map(VmCacheKey::Runtime),
+            VmCacheKey::Body(body) => {
+                let id = PairId(body);
+                if id.region() != RUNTIME || !self.copies_from(id.code_gen()) {
+                    return Some(key);
+                }
+                self.pairs
+                    .get(&rt_pos_key(id.index(), id.code_gen()))
+                    .map(|&index| {
+                        VmCacheKey::Body(PairId::runtime_gen(index as usize, self.dest_gen).0)
+                    })
+            }
+        }
+    }
+
     /// The slabs a cell of `generation` is read from: `primary`, the slabs of `old_gen`
     /// that every copy is handed, or those of an extra generation.
     fn source<'a>(&self, primary: &'a CodeSlabs, generation: usize) -> SourceSlabs<'a> {
@@ -3340,5 +3492,66 @@ mod data_space_tests {
             Some(interp.heap.runtime_cur_gen()),
             "a code-space holder gets a copy in the code space"
         );
+    }
+
+    /// A cycle of the code space takes the runtime's compiled functions along: the same arm
+    /// is served for the moved closure, and the key its native code is shared under is that
+    /// closure's. Left behind, the key would name whatever function fills the slot next, and
+    /// the arm would adopt that one's native code. An entry published from the old code after
+    /// the move goes with the generation.
+    #[test]
+    fn a_code_cycle_carries_the_shared_compiled_functions() {
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        interp
+            .eval_str("(do (defn carried (x) (list x \"text\" 1.5M)) (carried 1))")
+            .expect("the function runs");
+        let closure = |interp: &mut Interp| match interp.eval_str("carried").unwrap().unpack() {
+            ValueRef::Fn(id) => id,
+            other => panic!("a function, not {other:?}"),
+        };
+        let first = closure(&mut interp);
+        let old = interp.heap.runtime_cur_gen();
+        assert_eq!((first.region(), first.code_gen()), (RUNTIME, old));
+        let key = crate::eval::compile::cache_key(&interp.heap, first).expect("a key");
+        let compiled = interp.heap.shared_closure_lookup(key).expect("compiled");
+        let arm = Arc::clone(compiled.arm_for(1).expect("its arm"));
+        assert_eq!(arm.share_key(), Some((first.0, 1)));
+
+        assert!(interp.heap.age_runtime(), "age the code space");
+        interp.heap.migrate_live_globals(old);
+        let second = closure(&mut interp);
+        assert_ne!(second.0, first.0, "the function moved");
+        assert_eq!(arm.share_key(), Some((second.0, 1)));
+        let moved_key = crate::eval::compile::cache_key(&interp.heap, second).expect("a key");
+        assert!(moved_key != key);
+        let served = interp
+            .heap
+            .shared_closure_lookup(moved_key)
+            .expect("carried");
+        assert!(Arc::ptr_eq(served.arm_for(1).unwrap(), &arm));
+        crate::eval::compile::rewrite_arm_handles(&arm, &mut |value| {
+            assert_ne!(
+                runtime_gen_of(value),
+                Some(old),
+                "a literal was left behind"
+            );
+            value
+        });
+
+        // Published late, from the old code.
+        interp
+            .heap
+            .shared_closure_publish(key, interp.heap.free_epoch_now(), compiled);
+        let epoch = interp.heap.runtime.drain_epoch.load(Ordering::Relaxed);
+        assert!(interp.heap.free_runtime_gen(old, epoch), "free it");
+        assert!(interp.heap.shared_closure_lookup(key).is_none());
+        let kept = interp.heap.shared_closure_lookup(moved_key).expect("kept");
+        assert!(Arc::ptr_eq(kept.arm_for(1).unwrap(), &arm));
+        assert_eq!(arm.share_key(), Some((second.0, 1)));
+        let reads = interp
+            .eval_str("(= (carried 2) (list 2 \"text\" 1.5M))")
+            .expect("it runs");
+        assert!(matches!(reads, Value::Bool(true)));
     }
 }
