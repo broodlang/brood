@@ -10,6 +10,9 @@
 //! The bound is half of what the leak held. The fix holds 130 to 210 MiB at the end and up to
 //! 400 on the way (a floor of 128 MiB of data, and the generation before it until it drains).
 //!
+//! Since ADR-1031 that data lives in a space of its own, and each program also fails when
+//! freeing it moved shared code or threw away a function's native code.
+//!
 //! What each one needs of the fix, found by taking the part out:
 //!
 //! - all three: data counted by the trigger (`CodeSlabs::size_units`), and each process
@@ -24,12 +27,29 @@ use brood::Interp;
 /// The rounds, and the bound on what the process may have grown by when they are done.
 const PRELUDE: &str = r#"
 (def started (dev/mem-bytes))
+(def code-moved (get (dev/gc-stats) :runtime-relocations))
 (defn fresh-state () (vec (map (range 20000) (fn (index) (* index 1.5)))))
+(defn spin (left total) (if (> left 0) (spin (- left 1) (+ total left)) total))
+(defn spin-native? () (= :native (get (dev/jit-state spin 2) :state)))
+(defn warm (tries)
+  (spin 20000 0)
+  (when (and (> tries 0) (not (spin-native?))) (proc/sleep 2) (warm (- tries 1))))
+(warm 200)
+(def native-at-start (spin-native?))
 (defn check-growth (what)
   (let (grown (math/quot (- (dev/mem-bytes) started) 1048576)
         cycles (get (dev/gc-stats) :runtime-aged))
     (when (> grown 450)
-      (error what ": the process grew by " grown " MiB over 2000 rounds (" cycles " cycles)"))))
+      (error what ": the process grew by " grown " MiB over 2000 rounds (" cycles " cycles)"))
+    ;; The rounds discard plain data, so the cycles that free it are the data space's
+    ;; (ADR-1031): shared code never moves, and a function compiled before them is still
+    ;; native after them without having been called again.
+    (when (< cycles 1) (error what ": no cycle ran"))
+    (when (not= code-moved (get (dev/gc-stats) :runtime-relocations))
+      (error what ": shared code moved "
+        (- (get (dev/gc-stats) :runtime-relocations) code-moved) " times in " cycles " cycles"))
+    (when (and native-at-start (not (spin-native?)))
+      (error what ": a native function was thrown away by " cycles " cycles of plain data"))))
 "#;
 
 /// Each round a fresh vector is captured by a child, which reads it and exits.
@@ -97,6 +117,21 @@ const REBOUND_GLOBAL: &str = r#"
 (check-growth "a rebound global")
 "#;
 
+/// After rounds that leave the spawner's threshold above the floor, a child reports its own.
+/// One that starts at the floor finds the region past it at its first promotion and takes the
+/// collector's slow path there, in every process a server spawns (ADR-1031).
+const CHILD_THRESHOLD: &str = r#"
+(def state nil)
+(defn rounds (left) (when (> left 0) (def state (fresh-state)) (rounds (- left 1))))
+(rounds 2000)
+(let (spawner-units (get (dev/gc-stats) :runtime-threshold) me (self))
+  (spawn (send me [:threshold (get (dev/gc-stats) :runtime-threshold)]))
+  (let (child-units (receive ([:threshold units] units) (after 20000 0)))
+    (when (< child-units spawner-units)
+      (error "a child checks the shared region at " child-units
+        " units where its spawner checks at " spawner-units))))
+"#;
+
 fn run(program: &'static str, as_root: bool) -> Result<(), String> {
     std::thread::Builder::new()
         .stack_size(brood::process::WORKER_STACK_BYTES)
@@ -144,6 +179,11 @@ fn data_is_freed_under_a_form_that_runs_for_the_whole_program() {
 #[test]
 fn data_is_freed_beside_a_process_parked_for_good() {
     assert_eq!(run(PARKED_PEER, false), Ok(()));
+}
+
+#[test]
+fn a_spawned_process_checks_the_shared_region_where_its_spawner_does() {
+    assert_eq!(run(CHILD_THRESHOLD, false), Ok(()));
 }
 
 #[test]

@@ -47,7 +47,7 @@ use crate::core::map_champ::{self, MAX_DEPTH, MapNode};
 use crate::core::value::{
     BigIntId, BytesId, Closure, ClosureArm, ClosureId, ClosureTemplate, DecimalId, EnvId, LOCAL,
     MapId, NativeFn, NativeId, PRELUDE, PairId, Passthrough, RT_GENS, RUNTIME, RatioId, RopeId,
-    StrId, Symbol, Value, ValueRef, VecId, rt_partner_gen,
+    StrId, Symbol, Value, ValueRef, VecId, rt_is_data_gen, rt_partner_gen,
 };
 use crate::error::LispError;
 

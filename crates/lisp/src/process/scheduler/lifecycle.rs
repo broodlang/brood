@@ -367,6 +367,7 @@ fn spawn_impl_timed(
     let prelude = heap.prelude_arc();
     let runtime = heap.runtime_arc();
     let mut child = Heap::with_regions(prelude, runtime);
+    child.inherit_rt_gc_threshold(heap);
     // The body, valid in the child: a closure that captures locals is copied into the
     // child's own heap, code shared and captured values copied (ADR-405); anything else is
     // promoted into the shared RUNTIME region — a no-op for a top-level function.
@@ -506,6 +507,7 @@ pub fn spawn_root_program(
     let prelude = heap.prelude_arc();
     let runtime = heap.runtime_arc();
     let mut child = Heap::with_regions(prelude, runtime);
+    child.inherit_rt_gc_threshold(heap);
     child.set_global(EnvId::GLOBAL);
     // Package-rooted namespaces (ADR-070): the program inherits the caller's package
     // context, exactly as a spawned child does above. `nest run FILE` runs `project/setup`

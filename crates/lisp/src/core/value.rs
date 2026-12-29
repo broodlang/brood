@@ -324,6 +324,11 @@ pub const RT_DATA_GEN: usize = 2;
 pub const fn rt_partner_gen(generation: usize) -> usize {
     generation ^ 1
 }
+/// Is `generation` one of the data space's two?
+#[inline]
+pub const fn rt_is_data_gen(generation: usize) -> bool {
+    generation >= RT_DATA_GEN
+}
 /// Low 32 bits: the slab index.
 pub const INDEX_MASK: u64 = (1u64 << GEN_SHIFT) - 1;
 /// 29 bits between the index and the age bit: the generation stamp (epoch). One
