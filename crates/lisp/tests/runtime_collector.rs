@@ -1754,3 +1754,39 @@ fn a_child_of_a_clean_process_starts_acknowledged() {
     );
     interp.eval_str("(send child :stop)").expect("let it go");
 }
+
+/// The checker puts `*load-path*` back when a file is done, and a macro of that file can run
+/// for as long as it likes, here waiting on a child that redefines a function: cycles that complete meanwhile free the generation the saved value
+/// was in. Held in a Rust local it was put back as a freed handle (KI-474).
+#[test]
+fn a_check_puts_back_a_load_path_that_reads_after_the_cycles_it_ran() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.eval_str("(self)").expect("a root context");
+    // Evaluated by the root itself, as `nest` runs a check: it answers a drain while it waits.
+    let out = interp
+        .eval_str(
+            r#"
+(defn redefined (n last)
+  (when (< n last)
+    (reflect/eval-string (str "(defn churned (x) (+ x " n "))"))
+    ;; New globals as well: a cycle copies them in one order, and with the same ones each time
+    ;; the saved value's old place would hold the same list again.
+    (when (= 0 (math/rem n 100))
+      (reflect/eval-string (str "(def filler-" n " (list (str \"filler \" " n ") (str \"more \" " n ")))")))
+    (redefined (+ n 1) last)))
+(defmacro churning ()
+  (let (me (self))
+    (spawn (do (redefined 0 72000) (send me :churned)))
+    (receive (:churned nil))))
+(def *load-path* (list (str "/a/" "first") (str "/a/" "second")))
+(def aged (get (dev/gc-stats) :runtime-aged))
+(reflect/check-string-structured "(churning)")
+(when (< (get (dev/gc-stats) :runtime-aged) (+ aged 2)) (error "the check ran no two cycles"))
+(when (not= *load-path* (list "/a/first" "/a/second")) (error "wrong: " *load-path*))
+"#,
+        )
+        .map(|_| ())
+        .map_err(|error| error.message().to_string());
+    assert_eq!(out, Ok(()));
+}
