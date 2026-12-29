@@ -186,3 +186,41 @@ fn a_function_carried_through_a_cycle_sees_a_redefinition() {
 "#;
     assert_eq!(run(program.to_string()), Ok(()));
 }
+
+/// Processes that call a new function at once each compile a copy of it, and one copy could
+/// adopt the native code lowered from another. That code reads its literals from the copy it
+/// came from, which no collector moved: after a cycle it read whatever had taken their place
+/// (KI-481). Sixty functions, each raced by twelve processes; without the fix two to twelve of
+/// them answered wrong, every run.
+#[test]
+fn a_function_raced_by_many_processes_keeps_its_literals() {
+    let program = r##"
+(def parked (spawn (receive (:stop :ok))))
+(defn each-of (items action) (fold items nil (fn (_ item) (do (action item) nil))))
+(defn redefined (n last)
+  (when (< n last)
+    (reflect/eval-string (str "(defn churned (x) (+ x " n "))"))
+    (redefined (+ n 1) last)))
+(def names (vec (map (range 60) (fn (index) (symbol (str "racer-" index))))))
+(each-of names
+  (fn (name)
+    (reflect/eval-string
+      (str "(defn " name " (x) (if (= (first (quote (\"" name "\" 2))) \"" name "\") (+ x 1) -1))"))))
+(defn warm (function left)
+  (if (= left 0) nil (do (function 5) (warm function (- left 1)))))
+(defn race (name)
+  (let (function (reflect/eval name)
+        me (self)
+        workers (vec (map (range 12)
+                       (fn (_) (spawn (receive (:go (do (warm function 3000) (send me :done)))))))))
+    (each-of workers (fn (worker) (send worker :go)))
+    (each-of workers (fn (_) (receive (:done nil))))))
+(each-of names race)
+(redefined 0 36000)
+(redefined 0 36000)
+(def wrong (seq/filter names (fn (name) (not= 6 ((reflect/eval name) 5)))))
+(send parked :stop)
+(when (> (count wrong) 0) (error "read another's literal: " wrong))
+"##;
+    assert_eq!(run(program.to_string()), Ok(()));
+}

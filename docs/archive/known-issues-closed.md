@@ -5,6 +5,25 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-481 — Native code adopted from another copy read literals nobody moved ✅ fixed 2026-12-30
+
+**Symptom.** CI's suite with contracts armed: two documented examples of `map` raised `parameter: expected a symbol, got string ("output")`.
+In a program made for it, 2 to 12 functions of 60 answered wrong after a cycle in every run, and one run in the first five aborted.
+
+**Cause.** Processes that call a new function at once each compile an arm for it, and the runtime's map keeps one. An arm may adopt
+native code published by another arm of the same function, and that code reads its literals through the cells of the arm it was lowered
+from. When that is the arm the map did not keep, no collector finds it. A function running across a cycle was exposed since KI-477;
+since ADR-1031 kept native code over a cycle (`b0b313201`), every adopter was, for good.
+
+**Fix.** An arm that holds a literal of the shared region neither publishes its native code nor adopts another's
+(`CompiledArm::code_share_key`). Such a function raced by several processes is lowered once for each copy. And a walk over an arm's
+literals writes only what it changed, over what it read: a probe that changes nothing could undo a move made meanwhile.
+
+**Why it survived.** The cross-cycle tests called each function from one process first. The full suite passed on a machine with twelve
+cores; the race needs a busy one.
+
+**Guard.** `a_function_raced_by_many_processes_keeps_its_literals`.
+
 ## KI-480 — A literal of some kinds was invisible to the shared region's collector ✅ fixed 2026-12-29
 
 **Symptom.** None reported. In a test, a function with the literal `1.5M`, `3/4` or `#b"Hi"` that ran while a full cycle completed read a

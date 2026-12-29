@@ -316,9 +316,18 @@ impl ConstVal {
     /// (`Heap::rewrite_live_arm_handles`).
     pub(super) fn rewrite(&self, f: &mut dyn FnMut(Value) -> Value) {
         if let ConstVal::Handle { bits, .. } = self
-            && let Some(handle) = f(self.load()).heap_handle()
+            && let old = self.load()
+            && let (Some(before), Some(after)) = (old.heap_handle(), f(old).heap_handle())
+            && before.raw() != after.raw()
         {
-            bits.store(handle.raw(), Ordering::Relaxed);
+            // Over what was read, or not at all. A probe walks a shared arm through here and
+            // changes nothing: storing what it read would undo a move made in between.
+            let _ = bits.compare_exchange(
+                before.raw(),
+                after.raw(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
         }
     }
 }
@@ -1108,6 +1117,23 @@ impl CompiledArm {
         let key = self.shared_as.as_ref()?;
         let closure = key.closure.load(Ordering::Acquire);
         (closure != ShareKey::GONE).then_some((closure, key.argc))
+    }
+
+    /// The key under which native code passes between copies of one function: what this arm's
+    /// own code is published by, and what it may adopt another's by. `None` for an arm that
+    /// holds a literal of the shared region.
+    ///
+    /// Two processes that call a new function at once each compile an arm for it, and one of
+    /// the two stays out of the runtime's map. Native code reads a literal through the cell of
+    /// the arm it was lowered from, so an adopter would read the other arm's cells, which the
+    /// collector does not know to be in use: it moves the literals of the arm it finds
+    /// (KI-481). An arm with nothing to move has no such cell.
+    #[inline]
+    pub(crate) fn code_share_key(&self) -> Option<(u64, u16)> {
+        if self.has_runtime_handles {
+            return None;
+        }
+        self.share_key()
     }
 
     /// Follow the closure this arm is shared under to where a cycle moved it: `moved`

@@ -5751,3 +5751,7 @@ generation (ADR-1031, the section of this date). A compaction still takes the da
 **2026-12-29 — what is hot stays compiled over a full cycle of the shared region.** Such a cycle dropped every compiled function, and each was
 compiled again once hot. It takes them along now (ADR-1031, "A full cycle keeps the compiled functions"). Found on the way: a decimal, ratio
 or bytes literal was invisible to that collector (KI-480).
+
+**2026-12-30 — native code adopted from another copy of a function read literals nobody moved (KI-481).** The change above made it easy to
+meet: a function first called by two processes at once could read another's constant after a cycle. An arm that holds shared literals keeps
+to its own native code now. Five of the shared-region leak fix's parts that had no test of their own have one.
