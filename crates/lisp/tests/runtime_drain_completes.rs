@@ -16,9 +16,9 @@
 //! the check-cache replay's `require` mints it), a peer process parks for the whole run, and a
 //! reloader redefines one function 36 000 times.
 //!
-//! Still open, and not this test's subject: a process whose RUNNING code reaches the draining
-//! generation pins it until that code returns (`rehome_drain_pins` cannot rewrite a live
-//! arm), so a driver that never parks between bursts holds a drain open while it runs.
+//! A process whose RUNNING code reaches the draining generation used to pin it until that
+//! code returned. The cycle now moves such code's literals under it (ADR-1030);
+//! `runtime_data_reclaimed.rs` holds the test.
 
 use brood::Interp;
 
