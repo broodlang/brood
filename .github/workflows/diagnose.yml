@@ -101,7 +101,7 @@ jobs:
           failures=0
           for round in $(seq 1 "${{ inputs.times }}"); do
             if ( ulimit -v 16000000; timeout 120 "$binary" "${{ inputs.test }}" --nocapture --test-threads=1 ) > target/round.log 2>&1; then
-              if [ "$round" = 1 ]; then echo "== round 1 passed; its trace:"; grep -E "suspend-latched|dirty-receive-block|shared-arms-dropped" target/round.log | head -20; fi
+              if [ "$round" = 1 ]; then echo "== round 1 passed; its trace, and what it said last:"; grep -E "suspend-latched|dirty-receive-block|shared-arms-dropped" target/round.log | head -20; tail -n 6 target/round.log; fi
             else
               failures=$((failures + 1))
               echo "== round $round FAILED; its trace:"
