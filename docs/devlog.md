@@ -5697,3 +5697,8 @@ captures, is reclaimed: 2,000 of either held 930 MB and hold 67 to 80 MB. The co
 **2026-12-28 — sound goes on when the computer's speakers change.** A stream does not follow the default device: plugging in headphones ended it with
 an error nobody acted on, and the program was silent until it was started again. The audio thread opens the device that is there now, and its
 loops go on. A packed Windows program that ends with an error says so in a message box, as its output is only in a file.
+
+**2026-12-29 — an opaque record's updater costs its caller no call.** `(account-with acc :balance 70)` was a call into the updater, some 535
+instructions more than the `assoc` it wraps. Its clauses for one pair and for two call nothing now: they end with `%opaque-over`, a compiled
+primitive that puts the record's tag on its field map with fields set and declines when a key was added, so the prelude's function names the
+field as before. Native code holds them in place of the call: 869 instructions an update against 714 for `assoc` (ADR-1026).

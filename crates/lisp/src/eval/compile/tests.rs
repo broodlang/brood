@@ -1842,6 +1842,31 @@ fn map_prim3_call_sites_inline_the_prelude_get_and_assoc() {
         Some(PrimOp3::MapAssoc),
         "`assoc` no longer inlines to PrimOp3::MapAssoc"
     );
+    assert_eq!(
+        resolve_prim3(&interp.heap, value::intern("%opaque-over")),
+        Some(PrimOp3::OpaqueOver),
+        "`%opaque-over` no longer inlines to PrimOp3::OpaqueOver: an opaque record's updater is a call again"
+    );
+}
+
+/// An opaque record's updater costs its caller no call at one pair or at two: each of
+/// those clauses is a leaf, which native code holds in place of the call (a call into the
+/// updater was some 500 instructions an update, against 150 spliced). A call or a global
+/// read in either clause, an `if` over `%opaque-no-field` say, makes it a call again and
+/// nothing else fails.
+#[cfg(feature = "jit")]
+#[test]
+fn an_opaque_records_updater_is_a_leaf_at_one_pair_and_at_two() {
+    let mut interp = crate::Interp::new();
+    interp
+        .eval_str("(defrecord acct (id:int balance:int) :opaque)")
+        .expect("define the record");
+    for argc in [3, 5] {
+        assert!(
+            leaf_resolve_callee(&interp.heap, value::intern("acct-with"), argc).is_some(),
+            "`acct-with` at {argc} arguments is no longer a leaf its caller can hold"
+        );
+    }
 }
 
 #[test]

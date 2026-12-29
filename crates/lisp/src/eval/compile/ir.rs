@@ -122,6 +122,14 @@ pub enum PrimOp3 {
     /// The 2-arity `(nth v i)` is [`PrimOp::VectorRef`]; this is its default-taking twin,
     /// which was a full Brood call (~1 200 instructions from native code, 2026-10-25).
     VectorRefOr,
+    /// `(%opaque-over r id fields)` — the opaque record `r` of identity `id` over `fields`,
+    /// its own field map with some set anew (ADR-1026): what an updater ends with.
+    /// `Heap::opaque_over_inline` is the rule: `r` is that opaque record and `fields` a map
+    /// of as many keys, so no key was added. Anything else declines to the prelude
+    /// `%opaque-over`, which names the field the record has not. Pure: the result is the
+    /// handle of `fields` under the record's tag, so nothing is allocated. It is what makes
+    /// an updater's body free of calls, and so a leaf its caller splices in.
+    OpaqueOver,
 }
 
 impl PrimOp3 {

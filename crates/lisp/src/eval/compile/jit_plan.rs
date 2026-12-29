@@ -487,7 +487,8 @@ pub(super) fn jit_ckpt_depth(
             // The pure 3-ary map ops (ADR-368): pop three, push one, no effect to journal —
             // a deopt re-run recomputes a read or a fresh map, never a second store.
             Inst::Prim3 {
-                op: PrimOp3::MapGet3 | PrimOp3::MapAssoc | PrimOp3::VectorRefOr,
+                op:
+                    PrimOp3::MapGet3 | PrimOp3::MapAssoc | PrimOp3::VectorRefOr | PrimOp3::OpaqueOver,
                 ..
             } => d >= 3 && merge(&mut depth, &mut work, ip + 1, d - 2),
             Inst::MakeVector(n) => d >= *n && merge(&mut depth, &mut work, ip + 1, d - n + 1),
@@ -1013,8 +1014,12 @@ pub(super) mod codegen {
             }
             // table-put deep-copies key and value; `assoc` path-copies a fresh trie. The
             // 3-arity map READ is the one 3-ary op that provably allocates nothing — the
-            // same `Heap::map_get` reasoning as `MapGet` above.
-            Inst::Prim3 { op, .. } => !matches!(op, PrimOp3::MapGet3 | PrimOp3::VectorRefOr),
+            // same `Heap::map_get` reasoning as `MapGet` above. An opaque record over a map
+            // is that map's handle under another tag.
+            Inst::Prim3 { op, .. } => !matches!(
+                op,
+                PrimOp3::MapGet3 | PrimOp3::VectorRefOr | PrimOp3::OpaqueOver
+            ),
             Inst::MakeVector(_) | Inst::MakeMap(_) | Inst::MakeClosure { .. } => true,
             _ => false,
         }

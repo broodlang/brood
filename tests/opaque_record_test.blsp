@@ -13,6 +13,18 @@
 ;; A value the checker knows nothing of, so that a refusal at RUN time can be tested.
 (defn hide (x:any -> any) x)
 
+(defn deposited (acc rounds field)
+  "`acc` after `rounds` updates of one pair, each putting one more under `field`."
+  (if (= rounds 0)
+    acc
+    (deposited (account-with acc field (+ 1 (account-balance acc))) (- rounds 1) field)))
+
+(defn moved (acc rounds field)
+  "`acc` after `rounds` updates of two pairs: one more under `field`, and the round as its id."
+  (if (= rounds 0)
+    (account-with acc :id 300000)
+    (moved (account-with acc :id rounds field (+ 1 (account-balance acc))) (- rounds 1) field)))
+
 (defn kind-raised (f)
   "The `:kind` of the error `(f)` raises, or `[:answered v]`."
   (try [:answered (f)] (catch e (:kind e))))
@@ -72,7 +84,19 @@
       (assert-error (account-with (account 1 2) :balance))
       (assert-error (account-with (account 1 2) :balance 3 :id))
       (assert-error (account-with (account 1 2) :balance 3 :id 4 :balance))
-      (assert-error (account-with (account 1 2) (hide :idd) 5))))
+      (assert-error (account-with (account 1 2) (hide :idd) 5))
+      (is (includes? (try (account-with (account 1 2) :id 3 :balnce 4) (catch e (:message e)))
+            "account has no field :balnce — it has [:id :balance]"))))
+  ;; (run often enough that the loop is native code, which holds the updater's body in
+  ;; place of a call to it)
+  (test "an updater in a loop run many times sets what it is given, and still refuses a field that is not there"
+    (assert= (account 1 300002) (deposited (account 1 2) 300000 :balance))
+    (assert= (account 300000 300002) (moved (account 1 2) 300000 :balance))
+    (check-allow :type-mismatch
+      (is (includes? (try (deposited (account 1 2) 300000 (hide :balnce)) (catch e (:message e)))
+            "account has no field :balnce — it has [:id :balance]"))
+      (is (includes? (try (moved (account 1 2) 300000 (hide :balnce)) (catch e (:message e)))
+            "account has no field :balnce — it has [:id :balance]"))))
   (test "an accessor refuses any other value"
     (check-allow :type-mismatch
       (assert-error (account-balance (email "x")))

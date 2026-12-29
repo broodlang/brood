@@ -160,6 +160,8 @@ pub(crate) enum DeoptReason {
     AbsIntOverflow = 112,
     /// A branch on a failure, which the VM refuses with the error (ADR-1012).
     FailureBranch = 113,
+    /// `(%opaque-over r id fields)` callback declined (another value, or a field added).
+    OpaqueOverDeclined = 114,
 }
 
 impl DeoptReason {
@@ -169,6 +171,7 @@ impl DeoptReason {
         DeoptReason::DeadJoinBlock,
         DeoptReason::UntaggedIntBranch,
         DeoptReason::FailureBranch,
+        DeoptReason::OpaqueOverDeclined,
         DeoptReason::PairAccessorDeclined,
         DeoptReason::IsEmptyDeclined,
         DeoptReason::SqrtFloatNotPositive,
@@ -262,6 +265,7 @@ impl DeoptReason {
             DeoptReason::DeadJoinBlock => "dead-join-block",
             DeoptReason::UntaggedIntBranch => "untagged-int-branch",
             DeoptReason::FailureBranch => "failure-branch",
+            DeoptReason::OpaqueOverDeclined => "opaque-over-declined",
             DeoptReason::PairAccessorDeclined => "pair-accessor-declined",
             DeoptReason::IsEmptyDeclined => "is-empty-declined",
             DeoptReason::SqrtFloatNotPositive => "sqrt-float-not-positive",
@@ -435,6 +439,7 @@ mod tests {
                 | DeoptReason::UnreachableLeader
                 | DeoptReason::CountDeclined
                 | DeoptReason::VectorRef3Declined
+                | DeoptReason::OpaqueOverDeclined
                 | DeoptReason::ArithDispatchFirstOperand
                 | DeoptReason::ArithDispatchSecondOperand
                 | DeoptReason::SelfCallCarryTag

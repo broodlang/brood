@@ -1073,6 +1073,27 @@ impl Heap {
         }
     }
 
+    /// The inline `(%opaque-over r id fields)` (`PrimOp3::OpaqueOver`, ADR-1026): the opaque
+    /// record `r` of identity `id` over `fields`, when `fields` is a map of as many keys as
+    /// `r` holds. An updater hands it `r`'s own map with fields set, where as many keys
+    /// means none was added. Anything else declines to the prelude's `%opaque-over`, whose
+    /// test is this one. Shared by the VM's `Prim3` arm and `brood_rt_opaque_over`.
+    pub fn opaque_over_inline(&self, record: Value, id: Value, fields: Value) -> Option<Value> {
+        match (record, id, fields) {
+            (
+                Value::Opaque {
+                    id: own,
+                    fields: old,
+                },
+                Value::Keyword(wanted),
+                Value::Map(new),
+            ) if own == wanted && self.map_size(old) == self.map_size(new) => {
+                Some(Value::opaque(own, new))
+            }
+            _ => None,
+        }
+    }
+
     /// The inline `(assoc coll k v)` for a map, a record (which stays the same record,
     /// ADR-542) or a vector at an integer index it has: a fresh vector with that element
     /// replaced, as `%vector-assoc` makes it. `None` declines (an index out of range or not

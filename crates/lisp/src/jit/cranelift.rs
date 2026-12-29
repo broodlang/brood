@@ -162,6 +162,7 @@ fn callback_table() -> Vec<(&'static str, *const u8)> {
         brood_rt_map_get,
         brood_rt_map_get3,
         brood_rt_vector_ref3,
+        brood_rt_opaque_over,
         brood_rt_make_map_n,
         brood_rt_map_assoc,
         brood_rt_equal,

@@ -821,6 +821,14 @@ pub(crate) fn exec_chunk(
                                 done = Some(v);
                             }
                         }
+                        // `(%opaque-over r id fields)`: the record over its fields set
+                        // anew; a key it has not defers to the prelude's, which names it.
+                        PrimOp3::OpaqueOver => {
+                            if let Some(v) = heap.opaque_over_inline(sa, sb, sc) {
+                                crate::perf_bump!(prim2_inline);
+                                done = Some(v);
+                            }
+                        }
                     }
                 }
                 match done {

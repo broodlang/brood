@@ -253,6 +253,8 @@ pub(super) struct Funcs {
     pub massoc: FuncRef,
     /// `brood_rt_vector_ref3` — `(nth v i default)` on a vector, the same shape.
     pub vref3: FuncRef,
+    /// `brood_rt_opaque_over` — `(%opaque-over r id fields)`, the same shape.
+    pub oover: FuncRef,
     /// `brood_rt_map_get` — the CHAMP probe behind [`PrimOp::MapGet`]. Same
     /// `(heap, out, 3 words, 3 words) -> status` shape as the table reads, and the same
     /// `table_prim` helper drives it: status 0 hands back the value, status 1 deopts to the

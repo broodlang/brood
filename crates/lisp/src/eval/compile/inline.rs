@@ -35,7 +35,10 @@ pub(crate) fn lower_map_prim3(heap: &Heap, node: &mut Node) {
             .filter(|(_, op)| {
                 matches!(
                     op,
-                    PrimOp3::MapGet3 | PrimOp3::MapAssoc | PrimOp3::VectorRefOr
+                    PrimOp3::MapGet3
+                        | PrimOp3::MapAssoc
+                        | PrimOp3::VectorRefOr
+                        | PrimOp3::OpaqueOver
                 )
             }),
         _ => None,

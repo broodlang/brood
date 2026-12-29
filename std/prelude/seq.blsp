@@ -511,6 +511,26 @@ record built at root and an impl for it at root must land on the same dispatch i
 ;; The `:opaque` ones (ADR-1026): id → the type of the map `%opaque-open` answers, as a
 ;; `(record …)` type. The checker reads a type name, and an accessor's result, by it.
 (def- *opaque-ids* {})
+
+(defn %opaque-over (r id fields)
+  "The opaque record `r`, of identity `id`, over `fields`: its own field map with some of
+them set anew, which is what an updater ends with. As many keys as the record holds is
+none added; with more, it raises for the first the record has not. Compiled code answers
+the first case itself (`PrimOp3::OpaqueOver`) and comes here for the second."
+  (let (old (%opaque-open r id))
+    (if (%eq (count old) (count fields))
+      (%opaque id fields)
+      (let (declared (get *opaque-ids* id)
+            ;; the fields as they were declared: the names of `(record :id int :balance int)`
+            names (if declared
+                    (first (fold (rest declared)
+                             [[] true]
+                             (fn ([names name?] item)
+                               [(if name? (conj names item) names) (not name?)])))
+                    (into [] (keys old))))
+        (%opaque-no-field id
+          names
+          (fold (keys fields) nil (fn (found key) (if (or found (contains? old key)) found key))))))))
 (defn %record-register (id nm & opaque)
   "Record that `id` (a `:module/name` keyword) is a `defrecord`'s nominal identity;
 `opaque` is the type of its fields, for an opaque one."
@@ -682,30 +702,27 @@ prelude declares one, so `:derives` always names an ability from your own code."
         ;; `(account-with acc :balance 70 …)`: an opaque record's update. Its signature is one
         ;; arrow a field; the checker holds every pair after the first to it as well
         ;; (`check_opaque_update`). Two pairs have a clause of their own, a rest list being slow.
+        ;; The clauses for one pair and for two call nothing (`assoc` at three arguments and
+        ;; `%opaque-over` are compiled primitives), so a caller's native code holds them
+        ;; in place of a call; `%opaque-over` is what refuses a field the record has not.
         with (%defrecord-acc-sym rec 'with)
         _ (when (and opaque (includes? fnames 'with))
             (error "defrecord "
               rec ": an `:opaque` record's updater is `" with
               "`, which is what the accessor of a field `with` would be called too — name the "
               "field something else"))
-        ;; whether the field named by `picked` is one of the record's
-        declares (fn (picked) (cons 'or (map fkws (fn (field) (list '/%eq picked field)))))
         updater (when (and opaque (not (empty? fields)))
                   (list `(/defn- ~with
                            ~(str "The `"
                               (->string rec)
                               "` record `r` with `field` set to `value`, and so on for each pair after it.")
                            ((r field value)
-                             (if ~(declares 'field)
-                               (/%opaque ~id (/assoc (/%opaque-open r ~id) field value))
-                               (/%opaque-no-field ~id [~@fkws] field)))
+                             (/%opaque-over r ~id (/assoc (/%opaque-open r ~id) field value)))
                            ((r field value field-2 value-2)
-                             (if (and ~(declares 'field) ~(declares 'field-2))
-                               (/%opaque ~id
-                                 (/assoc (/%opaque-open r ~id) field value field-2 value-2))
-                               (/%opaque-no-field ~id
-                                 [~@fkws]
-                                 (if ~(declares 'field) field-2 field))))
+                             (/%opaque-over r
+                               ~id
+                               (/assoc (/assoc (/%opaque-open r ~id) field value)
+                                 field-2 value-2)))
                            ((r field value field-2 value-2 & more)
                              (/apply ~with (~with (~with r field value) field-2 value-2) more)))
                     (let (arrows (map fields

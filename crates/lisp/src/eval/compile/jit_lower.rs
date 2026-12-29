@@ -884,6 +884,7 @@ fn jit_lower_arm_inner(
         tput: callbacks.table_put,
         mget3: callbacks.map_get3,
         vref3: callbacks.vector_ref3,
+        oover: callbacks.opaque_over,
         massoc: callbacks.map_assoc,
         globic: callbacks.global_ic,
         pushroom: callbacks.push_room,
@@ -1206,6 +1207,20 @@ fn jit_lower_arm_inner(
                         frame,
                         funcs,
                         funcs.vref3,
+                        reason,
+                    )?;
+                }
+                Inst::Prim3 {
+                    op: PrimOp3::OpaqueOver,
+                    ..
+                } => {
+                    let reason = DeoptReason::OpaqueOverDeclined;
+                    prim::emit_prim3_callback(
+                        &mut b,
+                        &mut stack,
+                        frame,
+                        funcs,
+                        funcs.oover,
                         reason,
                     )?;
                 }
