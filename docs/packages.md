@@ -250,6 +250,11 @@ resolution is at the root.
 > **Slice 1 simplifications, still in place.** A dep's source dir is assumed to be
 > `<dep>/src` (the dep's own `:source-paths` is not read), and a `:path` dep's
 > `resolved-path` is left un-normalised (`app/../greeter` — the OS resolves it; cosmetic).
+>
+> **A dep may keep its modules in folders under its `src/`**, as a project does: a module named by its
+> short name that no `<name>.blsp` on the load path is, is found through the files the dep's modules were
+> registered with as it was resolved (`package-roots/register-modules` walks the folders). A short name two
+> deps both provide is not found so, and wants its package (`pkg/name`).
 
 ## Resolution algorithm
 
