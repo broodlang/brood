@@ -142,12 +142,20 @@ true remainder (see `wrap`).
 (impl Numeric :decimal (nan? (x) false) (infinite? (x) false))
 (impl Numeric :ratio (nan? (x) false) (infinite? (x) false))
 
+;; What `mod` and `wrap` raise, in functions of their own: a function whose body holds text is
+;; called the slow way from native code (KI-477), and these two are called all the time.
+(defn- not-two-numbers (a b)
+  (error "math/mod: expected two numbers, got " a " and " b))
+(defn- divided-by-zero () (error "math/mod: division by zero"))
+(defn- no-span (span) (error "math/wrap: expected a span above 0, got " span))
+
 ;; `mod` for two numbers that are not both integers.
 (defn- number-mod (a b)
   (cond
-    (not (and (number? a) (number? b))) (error "math/mod: expected two numbers, got " a " and " b)
-    (and (float? b) (nan? b)) nan
-    (= b 0) (error "math/mod: division by zero")
+    (not (and (number? a) (number? b))) (not-two-numbers a b)
+    ;; (NaN is the one number that is not itself)
+    (and (float? b) (not (= b b))) nan
+    (= b 0) (divided-by-zero)
     else (wrap a (if (< b 0) (- b) b))))
 
 (defability Zero
@@ -368,7 +376,7 @@ span less 1 for `-1.0` grows with the span); a value at or above 0 is itself.
     (math/wrap -1.0 5.0)   ;=> 4.0
     (math/wrap 1e300 7.0)  ;=> 1.0"
   (cond
-    (not (> span 0)) (error "math/wrap: expected a span above 0, got " span)
+    (not (> span 0)) (no-span span)
     (or (float? value) (float? span)) (float-wrap (->float value) (->float span))
     else (- value (* span (floor (/ value span))))))
 
@@ -378,9 +386,11 @@ span less 1 for `-1.0` grows with the span); a value at or above 0 is itself.
   ;; against 7.0 answered 0.0); and `floor` of NaN or an infinity raised. The remainder of the
   ;; magnitude is exact (`float-remainder`), so the answer is the true one, rounded once.
   (cond
-    (or (nan? value) (infinite? value)) nan
+    ;; (NaN is the one float that is not itself: asked here, not of `nan?`, whose answer is
+    ;; looked up by the type of a value that is known to be a float)
+    (or (not (= value value)) (= value inf) (= value -inf)) nan
     ;; Against an infinite span, a negative value's limit (`span - |value|` as the span grows).
-    (infinite? span) (if (< value 0) inf (+ value 0.0))
+    (= span inf) (if (< value 0) inf (+ value 0.0))
     else
       (let (remainder (float-remainder (if (< value 0) (- value) value) span))
         (cond
