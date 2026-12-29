@@ -17,7 +17,12 @@ a program with more live shared data than that, a new process could begin one ov
 40 processes: 0 cycles. Data that is thrown away still brings cycles on.
 **The test:** `new_processes_begin_no_cycle_over_data_that_is_all_in_use`; without the fix it counts 15 cycles for 30 processes.
 
-## 2. Compiled functions are never freed: open
+## 2. Compiled functions are never freed: the native code is kept over a cycle now
+
+Done 2026-12-29 as proposed below, except that a process's `vm_cache` is still dropped and refilled from the shared map (ADR-1031, "A
+full cycle keeps the compiled functions"). What was "not checked" held two more handles: an arm's share key and a leaf's callees. The
+memory a game keeps has not been measured again.
+
 
 A cycle moves the code epoch and clears the shared closures, so what is hot is compiled again, as new `CompiledArm`s. Native code is
 never freed, and `JIT_ARM_KEEPALIVE` holds the arm of every piece of it for good. So each cycle leaves a set of compiled functions
@@ -50,7 +55,7 @@ a definer waits for the copy, which must be measured.
 ## Order
 
 1. The fix of section 1, on this branch: small, tested.
-2. Keep valid native code over a cycle.
+2. Keep valid native code over a cycle. Done.
 3. The copying out of the way of whoever begins it.
 
 ## Not run

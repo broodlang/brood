@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::value::{PairId, StrId};
 
 // Bump a movable handle's index by `by`; leave atoms alone. Stands in for the
 // `runtime_collect` flush that relocates a handle into the compacted region.
@@ -3058,7 +3059,7 @@ fn published_native_arm(heap: &Heap, key: (u64, u16)) -> Arc<CompiledArm> {
         }),
         jit_code: std::sync::atomic::AtomicPtr::new(code),
         compile_epoch: std::sync::atomic::AtomicU64::new(heap.global_epoch()),
-        share_key: Some(key),
+        shared_as: Some(ir::ShareKey::new(key.0, key.1)),
         shared_published: std::sync::atomic::AtomicBool::new(true),
         dbg_name: Some(value::intern("hosts-a-receive")),
         ..CompiledArm::default()
@@ -3283,7 +3284,7 @@ fn a_suspend_latch_of_a_refused_forwarder_is_final_and_named() {
     // Another copy of the function blocked its worker: the latch sweeps this one.
     interp
         .heap
-        .jit_suspend_latch_function(arm.share_key.expect("a named function's arm is shared"));
+        .jit_suspend_latch_function(arm.share_key().expect("a named function's arm is shared"));
     assert!(
         reason_is(&mut interp, "suspend-latched"),
         "a suspend-latched forwarder still reads as the gate's refusal"

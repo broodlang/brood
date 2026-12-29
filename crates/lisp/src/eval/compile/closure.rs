@@ -366,7 +366,7 @@ pub(crate) fn compile_arm(
                                         resume: Arc::new(resume),
                                         epoch: AtomicU64::new(heap.global_epoch()),
                                         callees: d.callees,
-                                        relocations: heap.code_relocations(),
+                                        relocations: AtomicU64::new(heap.code_relocations()),
                                     })),
                                 )
                             }
@@ -544,7 +544,7 @@ pub(crate) fn compile_closure_timed(heap: &Heap, id: ClosureId) -> Option<Compil
             // per process. See `CompiledArm::share_key`.
             if noptional == 0 && !has_rest && matches!(id.region(), value::RUNTIME | value::PRELUDE)
             {
-                arm.share_key = Some((id.0, nrequired as u16));
+                arm.shared_as = Some(ir::ShareKey::new(id.0, nrequired as u16));
             }
             Arc::new(arm)
         });
@@ -664,7 +664,7 @@ pub(crate) fn existing_arm_for(
     }
     // Read-only peek at the cross-process cache — an entry there was compiled by a real
     // call, so it carries its own metadata and is safe to use (and not ours to install).
-    heap.shared_closure_lookup(key.shared_bits())
+    heap.shared_closure_lookup(key)
         .filter(|cc| !cc.stale_bindings())
         .map(|cc| cc.arm_for(argc).cloned())
 }
@@ -897,7 +897,7 @@ pub(crate) fn compiled_arm_ungated(heap: &Heap, id: ClosureId, argc: usize) -> O
     // A peer's stale entry (ADR-366) is dropped, not installed — whoever recompiles first
     // republishes.
     if let Some(cc) = heap
-        .shared_closure_lookup(key.shared_bits())
+        .shared_closure_lookup(key)
         .filter(|cc| !cc.stale_bindings())
     {
         heap.vm_cache_put(key, Some(cc.clone()));
@@ -923,7 +923,7 @@ pub(crate) fn compiled_arm_ungated(heap: &Heap, id: ClosureId, argc: usize) -> O
     let compiled = compile_closure(heap, id).map(Arc::new);
     heap.vm_cache_put(key, compiled.clone());
     if let Some(cc) = &compiled {
-        heap.shared_closure_publish(key.shared_bits(), fe, cc.clone());
+        heap.shared_closure_publish(key, fe, cc.clone());
     }
     // As above: take the handle back out of the cache so it is memoized, not re-derived —
     // with the same fallback, for the same peer-`free_epoch` race.

@@ -605,6 +605,11 @@ impl HeapHandle {
     pub fn region(self) -> u8 {
         (self.raw >> REGION_SHIFT) as u8
     }
+    /// The handle's bits, as its typed id holds them ([`Value::from_handle`]).
+    #[inline]
+    pub fn raw(self) -> u64 {
+        self.raw
+    }
     /// The slab index.
     #[inline]
     pub fn index(self) -> usize {
@@ -666,6 +671,38 @@ impl Value {
             | Value::Table(_) => return None,
         };
         Some(HeapHandle { kind, raw })
+    }
+
+    /// The inverse of [`heap_handle`](Self::heap_handle): the value of `kind` whose handle
+    /// bits are `raw`. `record` is the identity of a record, plain or opaque, and unused by
+    /// every other kind.
+    #[inline]
+    pub fn from_handle(kind: HandleKind, record: Symbol, raw: u64) -> Value {
+        match kind {
+            HandleKind::Pair => Value::Pair(PairId(raw)),
+            HandleKind::Vector => Value::Vector(VecId(raw)),
+            HandleKind::Range => Value::Range(VecId(raw)),
+            HandleKind::SeqView => Value::SeqView(VecId(raw)),
+            HandleKind::Map => Value::Map(MapId(raw)),
+            HandleKind::Set => Value::Set(MapId(raw)),
+            HandleKind::Failure => Value::Failure(MapId(raw)),
+            HandleKind::Record => Value::Record {
+                id: record,
+                fields: MapId(raw),
+            },
+            HandleKind::Opaque => Value::Opaque {
+                id: record,
+                fields: MapId(raw),
+            },
+            HandleKind::Str => Value::Str(StrId(raw)),
+            HandleKind::BigInt => Value::BigInt(BigIntId(raw)),
+            HandleKind::Decimal => Value::Decimal(DecimalId(raw)),
+            HandleKind::Ratio => Value::Ratio(RatioId(raw)),
+            HandleKind::Bytes => Value::Bytes(BytesId(raw)),
+            HandleKind::Rope => Value::Rope(RopeId(raw)),
+            HandleKind::Fn => Value::Fn(ClosureId(raw)),
+            HandleKind::Macro => Value::Macro(ClosureId(raw)),
+        }
     }
 }
 

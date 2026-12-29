@@ -96,3 +96,93 @@ fn a_quoted_list_read_after_a_cycle_is_itself() {
 fn a_function_spliced_into_itself_keeps_its_literals() {
     assert_eq!(run(RECURSIVE.to_string()), Ok(()));
 }
+
+/// Every kind of literal lives in the shared region, not only the nine a literal's cell once
+/// knew: the rest read as atoms, so no collector moved them or saw that running code held
+/// them, and after a cycle the function read a freed cell (KI-480).
+#[test]
+fn a_literal_of_any_kind_read_after_a_cycle_is_itself() {
+    for (literal, text) in [
+        ("1.5M", "1.5M"),
+        ("3/4", "3/4"),
+        (
+            "123456789012345678901234567890",
+            "123456789012345678901234567890",
+        ),
+    ] {
+        let read = format!("(if (= (str {literal}) \"{text}\") (+ x 1) -1)");
+        assert_eq!(run(PROGRAM.replace("LITERAL", &read)), Ok(()), "{literal}");
+    }
+    let read = "(+ x (- (count #b\"Hi\") 1))";
+    assert_eq!(run(PROGRAM.replace("LITERAL", read)), Ok(()), "bytes");
+}
+
+/// What is hot stays native through a cycle that moves its code: the collector carries the
+/// runtime's compiled functions along (ADR-1031). One function for each place an arm holds a
+/// moved handle or is asked for by one: a literal, a `(fn …)` it builds, a call to itself (is
+/// the name still this arm?), and a leaf spliced into its caller. Each is called ONCE after
+/// the cycle: an arm that was reset would need its 128 calls again and reads as untried.
+#[test]
+fn a_hot_function_stays_native_through_a_cycle() {
+    let program = r#"
+(def parked (spawn (receive (:stop :ok))))
+(defn redefined (n last)
+  (when (< n last)
+    (reflect/eval-string (str "(defn churned (x) (+ x " n "))"))
+    (redefined (+ n 1) last)))
+(defn quoting (x) (+ x (first (quote (1 2 3)))))
+(defn building (x) (let (add (fn (y) (+ x y))) (+ (add 1) (* x 2))))
+(defn itself (n) (if (< n 2) n (+ (itself (- n 1)) (itself (- n 2)))))
+(defn leaf (x) (* x 3))
+(defn calling (x) (+ (leaf x) (leaf (+ x 1))))
+(defn state (function argc) (get (%jit-arm-state function argc) :state))
+(defn warm (function left)
+  (if (= left 0) nil (do (function 5) (warm function (- left 1)))))
+(defn native-by (function deadline)
+  (do
+    (warm function 400)
+    (cond
+      (= (state function 1) :native) true
+      (> (%now) deadline) false
+      else (do (proc/sleep 5) (native-by function deadline)))))
+(def hot [quoting building itself calling])
+(def ready (seq/mapv hot (fn (function) (native-by function (+ (%now) 20000)))))
+(when (not= ready [true true true true]) (error "never native: " ready))
+(def answers (seq/mapv hot (fn (function) (function 5))))
+(def moved (get (dev/gc-stats) :runtime-relocations))
+(redefined 0 36000)
+(when (< (get (dev/gc-stats) :runtime-relocations) (+ moved 2)) (error "no cycle completed"))
+(def after (seq/mapv hot (fn (function) (function 5))))
+(when (not= after answers) (error "wrong answers: " after " for " answers))
+(def states (seq/mapv hot (fn (function) (state function 1))))
+(send parked :stop)
+(when (not= states [:native :native :native :native]) (error "reset: " states))
+"#;
+    assert_eq!(run(program.to_string()), Ok(()));
+}
+
+/// A redefinition still takes hold of a function carried through a cycle: the arm that
+/// spliced the old leaf, or calls it, answers with the new one.
+#[test]
+fn a_function_carried_through_a_cycle_sees_a_redefinition() {
+    let program = r#"
+(def parked (spawn (receive (:stop :ok))))
+(defn redefined (n last)
+  (when (< n last)
+    (reflect/eval-string (str "(defn churned (x) (+ x " n "))"))
+    (redefined (+ n 1) last)))
+(defn leaf (x) (* x 3))
+(defn calling (x) (+ (leaf x) (leaf (+ x 1))))
+(defn warm (left total) (if (= left 0) total (warm (- left 1) (+ total (calling 5)))))
+(warm 20000 0)
+(redefined 0 36000)
+(when (not= (warm 200 0) 6600) (error "wrong before"))
+(defn leaf (x) (* x 100))
+(when (not= (warm 200 0) 220000) (error "the old leaf still answers"))
+(redefined 0 36000)
+(def answer (warm 20000 0))
+(send parked :stop)
+(when (not= answer 22000000) (error "wrong after: " answer))
+"#;
+    assert_eq!(run(program.to_string()), Ok(()));
+}

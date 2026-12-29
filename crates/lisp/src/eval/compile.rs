@@ -31,10 +31,7 @@ use crate::core::heap::{EnvRoot, Heap, VmCacheKey};
 
 use crate::core::keywords as kw;
 
-use crate::core::value::{
-    self, BigIntId, ClosureId, EnvId, MapId, NativeId, PairId, RopeId, StrId, Symbol, Value,
-    ValueRef, VecId,
-};
+use crate::core::value::{self, ClosureId, EnvId, MapId, NativeId, Symbol, Value, ValueRef};
 
 use crate::error::{LispError, LispResult, Pos};
 
@@ -184,8 +181,8 @@ mod ir;
 // `ArmHandle`, the process-local arm handle (KI-40), is named by `Heap`'s IC entry and
 // live-arm stack, so it is re-exported at the crate-visible `compile::` path too.
 pub use ir::{
-    ArmHandle, ArmRef, Chunk, CompiledArm, CompiledClosure, ConstVal, HandleKind, Inst, Node,
-    PrimOp, PrimOp1, PrimOp3, rewrite_arm_handles,
+    ArmHandle, ArmRef, Chunk, CompiledArm, CompiledClosure, ConstVal, Inst, Node, PrimOp, PrimOp1,
+    PrimOp3, rewrite_arm_handles,
 };
 
 // The pub(super) items of `ir` this module needs internally.

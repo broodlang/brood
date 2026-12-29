@@ -590,7 +590,7 @@ pub struct RuntimeCode {
     /// `(gen, index)` handles, which is exactly what the per-process `vm_cache` guards
     /// with `sync_free_epoch`).
     pub(super) shared_closures:
-        RwLock<HashMap<u64, (u64, Arc<crate::eval::compile::CompiledClosure>)>>,
+        RwLock<HashMap<super::VmCacheKey, (u64, Arc<crate::eval::compile::CompiledClosure>)>>,
     /// Companion to `jit_code_cache` for the two-stage-tiering **inlined** upgrade
     /// (the deferred, self-inlined body). Same `(closure_id, argc)` key and
     /// `(code_ptr, compile_epoch)` value, but a separate map because a slot holds
