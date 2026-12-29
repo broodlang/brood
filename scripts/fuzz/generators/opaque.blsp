@@ -1,0 +1,139 @@
+;; Opaque-record updater fuzzer (ADR-1026: `(defrecord … :opaque)`, `%opaque-over`).
+;;
+;; Each program declares an opaque record of a random number of fields and runs a random
+;; update on it a few thousand times, through the record's `-with` updater: often enough
+;; that the loop is native code, which holds the updater's clauses for one pair and for two
+;; in place of a call (`PrimOp3::OpaqueOver`), while three pairs go through its rest
+;; clause. The same update runs on a plain map with `assoc`, and the oracle is in the
+;; program: a difference prints `BAD`. The engines must also agree on what is printed, and
+;; none may crash.
+;;
+;; What varies: how many fields and how many pairs an update sets, whether a field is
+;; named by a keyword or picked by the round, the value (the round, a product of it, a
+;; number too big for an int, a read of a field through its accessor), and whether one
+;; round names a field the record has not: the updater must refuse it, with the fields as
+;; they were declared, from native code as from the tree-walker.
+;;
+;;   brood scripts/fuzz/generators/opaque.blsp -- <count> <base-seed> <outdir>
+
+;; ---- seeded draws
+(def rng-state (table/new))
+
+(defn rng-reset (seed)
+  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
+
+(defn draw-float ()
+  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
+    (table/put rng-state :seed next-seed)
+    value))
+
+(defn draw-int (low high)
+  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
+    (table/put rng-state :seed next-seed)
+    (+ low value)))
+
+;; ---- the grammar
+(defn field-name (index) (str "f" index))
+
+(defn field-form (fields rounds)
+  "A form naming one of the record's `fields` in round `i`: a keyword, one picked by the
+round, or, in one round of `rounds`, a field the record has not."
+  (let (roll (draw-float) index (draw-int 0 (- fields 1)))
+    (cond
+      (< roll 0.6) (str ":" (field-name index))
+      (< roll 0.9)
+        (str "(nth ["
+          (string/join (map (range 0 fields) (fn (each) (str ":" (field-name each)))) " ")
+          "] (math/rem i "
+          fields
+          "))")
+      else (str "(if (= i " (draw-int 1 rounds) ") :nope :" (field-name index) ")"))))
+
+(defn value-forms (fields)
+  "One value, as the form the record's side reads it by and the form the map's does."
+  (let (roll (draw-float) index (draw-int 0 (- fields 1)))
+    (cond
+      (< roll 0.3) ["i" "i"]
+      (< roll 0.5) ["(* i 3)" "(* i 3)"]
+      (< roll 0.6) ["(* 4611686018427387904 (+ 1 (math/rem i 5)))"
+                     "(* 4611686018427387904 (+ 1 (math/rem i 5)))"]
+      else [(str "(+ 1 (rec-" (field-name index) " r))")
+             (str "(+ 1 (get m :" (field-name index) "))")])))
+
+(defn program (seed)
+  (rng-reset seed)
+  (let (fields (draw-int 1 6)
+        rounds (draw-int 2500 4000)
+        pairs (draw-int 1 3)
+        names (map (range 0 fields) field-name)
+        keywords (string/join (map names (fn (name) (str ":" name))) " ")
+        chosen (map (range 0 pairs) (fn (_) [(field-form fields rounds) (value-forms fields)]))
+        ;; the values are worked out before anything is set, on both sides
+        record-step (str "(rec-with r "
+                      (string/join
+                        (map chosen (fn ([field [value _]]) (str field " " value)))
+                        " ")
+                      ")")
+        model-step (str "(let ("
+                     (string/join
+                       (map (range 0 pairs)
+                         (fn (pair)
+                           (str "v" pair " " (second (second (nth chosen pair))))))
+                       " ")
+                     ") "
+                     (fold (range 0 pairs)
+                       "m"
+                       (fn (inner pair)
+                         (str "(put " inner " " (first (nth chosen pair)) " v" pair ")")))
+                     ")"))
+    (str "(defrecord rec ("
+      (string/join names " ")
+      ") :opaque)
+(defn put (m key value)
+  (if (contains? m key)
+    (assoc m key value)
+    (error \"rec has no field \" (pr-str key) \" — it has \" (pr-str ["
+      keywords
+      "]))))
+(defn go (r i) (if (= i 0) r (go "
+      record-step
+      " (- i 1))))
+(defn model-go (m i) (if (= i 0) m (model-go "
+      model-step
+      " (- i 1))))
+(defn shown (r) (str "
+      (string/join (map names (fn (name) (str "(rec-" name " r)"))) " \",\" ")
+      "))
+(defn model-shown (m) (str "
+      (string/join (map names (fn (name) (str "(get m :" name ")"))) " \",\" ")
+      "))
+(def a (try (shown (go (rec "
+      (string/join (map (range 0 fields) (fn (index) (str (+ 1 index)))) " ")
+      ") "
+      rounds
+      ")) (catch e (str \"E:\" (error-message e)))))
+(def b (try (model-shown (model-go {"
+      (string/join
+        (map (range 0 fields) (fn (index) (str ":" (field-name index) " " (+ 1 index))))
+        " ")
+      "} "
+      rounds
+      ")) (catch e (str \"E:\" (error-message e)))))
+(io/puts (if (= a b) a (str \"BAD opaque=\" a \" model=\" b)))
+")))
+
+;; ---- driver
+(defn argument-int (text)
+  (let (value (string/->number text))
+    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
+
+(defn write-programs (seed last-seed outdir)
+  (when (< seed last-seed)
+    (file/spit (str outdir "/op_" seed ".blsp") (program seed))
+    (write-programs (+ seed 1) last-seed outdir)))
+
+(let ([count-text base-text outdir] (system/script-args)
+      program-count (argument-int count-text)
+      base (argument-int base-text))
+  (write-programs base (+ base program-count) outdir)
+  (io/puts "wrote" program-count "opaque-record programs"))

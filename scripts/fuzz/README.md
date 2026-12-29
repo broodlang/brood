@@ -42,6 +42,7 @@ Reach for an oracle whenever the thing under test is memoised below the engine. 
 | `quasiquote` | `` ` ``/`~`/`~@` vs an explicit constructor oracle |
 | `trycatch` | errors raised inside JIT'd code stay catchable (no abort) |
 | `rope` | rope edits vs a string oracle (unicode, newlines) |
+| `opaque` | an opaque record's updater in a hot loop vs `assoc` on a map (one, two and three pairs; a field the record has not) |
 | `syntax` | malformed source — the reader must never crash (only clean errors) |
 | `checker` | random/malformed `(sig …)` — the checker must never panic/hang |
 | `strings` | char-indexed string ops + the form-start scanner vs a code-point oracle |
