@@ -1291,7 +1291,8 @@ not a header, or does not read: the load itself reports a malformed one."
       ;; declared beside others in a file whose name it does not share, in a nameless
       ;; project or a bare run. Only the miss pays for the scan.
         (let (path (or (%require-find (str key ".blsp") *load-path*)
-                     (%require-find-colocated key))
+                     (%require-find-colocated key)
+                     (%package-file-of-short key))
               ;; The file may be a named project's module, registered ROOTED (`app/util`,
               ;; ADR-070) and perhaps loaded already under that name: a bare `(require 'util)`
               ;; then evaluated the file a second time, rebinding every definition over
@@ -1305,6 +1306,19 @@ not a header, or does not read: the load itself reports a malformed one."
             path (do (%with-header-deps-of path (fn () (reflect/load path))) (provide key))
             else (error "require: cannot find module '" key "'"))))
     key))
+
+(defn- %package-file-of-short (key)
+  ;; The file of the dependency module named by its short name `key` where no `<key>.blsp` on the
+  ;; load path is it: a dependency keeps its modules in folders under its `src/` as a project
+  ;; does (`src/physics/b3d-physics.blsp`), and the load path holds its `src/` alone. Its modules
+  ;; were registered rooted with their files as it was resolved (`package-roots/register-modules`,
+  ;; which walks the folders), so the one package that provides `key` says where it lies. Nil
+  ;; where none does, or where two do: then the name wants its package (`pkg/key`).
+  (let (short (symbol (->string key))
+        owners (%filter (map (%map-pairs *package-modules-of*) first)
+                 (fn (pkg) (includes? (get *package-modules-of* pkg) short))))
+    (when (and (not (empty? owners)) (empty? (rest owners)))
+      (get *module-files* (str (first owners) "/" (->string key))))))
 
 (defn- %module-of-file (path)
   "The rooted name of the project module `*module-files*` registers at `path`, or nil."
@@ -1322,7 +1336,9 @@ not a header, or does not read: the load itself reports a malformed one."
       path (file/slurp path)
       embedded (%builtin-module embedded)
       else
-        (let (found (or (%require-find (str key ".blsp") *load-path*) (%require-find-colocated key)))
+        (let (found (or (%require-find (str key ".blsp") *load-path*)
+                      (%require-find-colocated key)
+                      (%package-file-of-short key)))
           (when found (file/slurp found))))))
 
 (defn %enter-module (mod)
