@@ -7,7 +7,8 @@
 //!
 //! Each program below is one way a caller reaches that, and fails on the memory the process
 //! holds at the end (`dev/mem-bytes`, process-wide; nextest gives each test its own process).
-//! The bound is a third of what the leak held, and several times what the fix holds.
+//! The bound is half of what the leak held. The fix holds 130 to 210 MiB at the end and up to
+//! 400 on the way (a floor of 128 MiB of data, and the generation before it until it drains).
 //!
 //! What each one needs of the fix, found by taking the part out:
 //!
@@ -27,7 +28,7 @@ const PRELUDE: &str = r#"
 (defn check-growth (what)
   (let (grown (math/quot (- (dev/mem-bytes) started) 1048576)
         cycles (get (dev/gc-stats) :runtime-aged))
-    (when (> grown 300)
+    (when (> grown 450)
       (error what ": the process grew by " grown " MiB over 2000 rounds (" cycles " cycles)"))))
 "#;
 

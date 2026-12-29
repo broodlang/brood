@@ -159,16 +159,45 @@ pub(in crate::core::heap) const MAJOR_BYTE_FLOOR: usize = 64 * 1024 * 1024;
 /// `BROOD_GC_STRESS`**: recompacting the whole RUNTIME region at *every*
 /// safepoint would be O(region) per step, so stress keeps it periodic (still
 /// exercised) at a small floor rather than literally every safepoint.
-/// Overridable via `BROOD_RT_GC_FLOOR` (object count, K/M ok).
+/// Overridable via `BROOD_RT_GC_FLOOR` (object count, K/M ok). Data counts too, a unit for
+/// each `RT_UNIT_BYTES`, and with a hard memory limit the default is a share of that limit
+/// ([`rt_gc_floor_under`]).
 pub(in crate::core::heap) fn rt_gc_floor() -> usize {
     static FLOOR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *FLOOR.get_or_init(|| {
         if std::env::var_os("BROOD_GC_STRESS").is_some() {
             gc_count_env("BROOD_RT_GC_FLOOR").unwrap_or(256)
         } else {
-            gc_count_env("BROOD_RT_GC_FLOOR").unwrap_or(4096)
+            gc_count_env("BROOD_RT_GC_FLOOR")
+                .unwrap_or_else(|| rt_gc_floor_under(crate::core::alloc::hard_limit()))
         }
     })
+}
+
+/// The most the floor is: 4096 closures, or 128 MiB of data at [`RT_UNIT_BYTES`] a unit.
+const RT_GC_FLOOR_MOST: usize = 4096;
+/// The least it is, however small the memory limit: 4 MiB of data. Below this an ordinary
+/// program's own definitions bring cycles on.
+const RT_GC_FLOOR_LEAST: usize = 128;
+
+/// The floor for a process whose hard memory limit is `hard_limit` bytes (0 = none). The
+/// floor is how much discarded shared data may pile up before a cycle, so on a machine with
+/// little memory it must be a share of that memory, not a constant: a sixteenth of the
+/// limit, and never more than [`RT_GC_FLOOR_MOST`]. A 256 MiB limit gives 16 MiB of data,
+/// 64 MiB gives 4 MiB (the least), two gigabytes or no limit gives the whole 128 MiB.
+///
+/// A sixteenth, because a program holds several times the floor at its most: the generation
+/// being filled, and those before it until every process has let them go, which a loop that
+/// rebinds a global without a pause outruns. Measured 2026-12-29 on 2 000 rebinds of a
+/// global to a 160 KB vector: 396 MiB at the most with no limit (three floors). Under a
+/// 64 MiB limit (a soft limit of 48) a floor of 8 MiB ran into the soft limit and 4 MiB
+/// held 34 MiB at the most.
+fn rt_gc_floor_under(hard_limit: usize) -> usize {
+    if hard_limit == 0 {
+        return RT_GC_FLOOR_MOST;
+    }
+    (hard_limit / 16 / crate::core::heap::slabs::RT_UNIT_BYTES)
+        .clamp(RT_GC_FLOOR_LEAST, RT_GC_FLOOR_MOST)
 }
 
 /// How often a process runs its **per-safepoint drain self-report** while a generation drain
@@ -376,5 +405,28 @@ mod p1_revalidation_tests {
                 report.is_multiple_of(P1_REVALIDATE_STRIDE)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod rt_floor_tests {
+    use super::{RT_GC_FLOOR_LEAST, RT_GC_FLOOR_MOST, rt_gc_floor_under};
+    use crate::core::heap::slabs::RT_UNIT_BYTES;
+
+    const MIB: usize = 1024 * 1024;
+
+    #[test]
+    fn the_shared_floor_is_a_share_of_the_memory_limit() {
+        // No limit, or a roomy one: the whole 128 MiB of data.
+        assert_eq!(rt_gc_floor_under(0), RT_GC_FLOOR_MOST);
+        assert_eq!(rt_gc_floor_under(16 * 1024 * MIB), RT_GC_FLOOR_MOST);
+        assert_eq!(RT_GC_FLOOR_MOST * RT_UNIT_BYTES, 128 * MIB);
+        // A small device: a sixteenth of what it has.
+        assert_eq!(rt_gc_floor_under(256 * MIB) * RT_UNIT_BYTES, 16 * MIB);
+        assert_eq!(rt_gc_floor_under(1024 * MIB) * RT_UNIT_BYTES, 64 * MIB);
+        // And never so low that a program's own definitions bring cycles on.
+        assert_eq!(rt_gc_floor_under(64 * MIB) * RT_UNIT_BYTES, 4 * MIB);
+        assert_eq!(rt_gc_floor_under(32 * MIB), RT_GC_FLOOR_LEAST);
+        assert_eq!(rt_gc_floor_under(1), RT_GC_FLOOR_LEAST);
     }
 }

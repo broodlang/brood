@@ -989,12 +989,22 @@ pub(super) fn slab_bytes(s: &Slabs) -> usize {
 
 /// What one unit of a shared generation's size stands for, in bytes of data. The trigger's
 /// floor and thresholds are counts of closures; at this weight the default floor of 4096
-/// is 32 MiB of data. A cycle is not free: it copies what is live and resets every native
-/// arm (the code epoch moves), so data must pile up to tens of megabytes before it is
-/// worth one. At a kilobyte a unit, an ordinary program's code lists alone crossed the
-/// floor and cycles ran where none had (a hot receive loop fell out of native code
-/// mid-test).
-pub(super) const RT_UNIT_BYTES: usize = 8 * 1024;
+/// is 128 MiB of data. A cycle is not free: it copies what is live and resets every native
+/// arm (the code epoch moves), so every process then compiles its hot functions again and
+/// waits its turn at the one JIT module. A server whose handler hands 40 KB of its own data
+/// to four spawned workers measured, over 20 000 requests (2026-12-29):
+///
+/// | a unit | cycles | total  | 99th percentile | held    |
+/// |--------|--------|--------|-----------------|---------|
+/// | 8 KiB  | 82     | 10.3 s | 59 ms           | 94 MiB  |
+/// | 32 KiB | 18     | 5.7 s  | 5.1 ms          | 210 MiB |
+///
+/// and 5.5 s at 3.5 ms with no cycle at all (and 2.3 GB held: KI-474). So data piles up to
+/// over a hundred megabytes before it is worth a cycle, until a cycle of data alone stops
+/// moving code (ADR-1031). At a kilobyte a unit, an ordinary program's code lists alone
+/// crossed the floor and cycles ran where none had (a hot receive loop fell out of native
+/// code mid-test).
+pub(super) const RT_UNIT_BYTES: usize = 32 * 1024;
 /// A cons cell in the shared region: two values.
 const RT_PAIR_BYTES: usize = 16;
 /// A map node in the shared region, as an estimate: its header and a few entries.

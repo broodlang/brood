@@ -5702,3 +5702,11 @@ loops go on. A packed Windows program that ends with an error says so in a messa
 instructions more than the `assoc` it wraps. Its clauses for one pair and for two call nothing now: they end with `%opaque-over`, a compiled
 primitive that puts the record's tag on its field map with fields set and declines when a key was added, so the prelude's function names the
 field as before. Native code holds them in place of the call: 869 instructions an update against 714 for `assoc` (ADR-1026).
+
+**2026-12-29 — discarded shared data piles up to 128 MiB before a cycle, and less under a memory limit.** A server whose handler hands
+its own data to spawned workers ran at half its speed since ADR-1030, with a 99th percentile of 59 ms against 3.5: 82 cycles in 20 000
+requests, each sending every process back to compile its hot functions (789 waits on the JIT's module, 28.5 s). A unit of the region's
+size now stands for 32 KiB of data, not 8: 18 cycles, the old speed, 5.1 ms. With a hard memory limit the floor is a sixteenth of it, so
+a 64 MiB device holds 33 MiB where a constant would have run it out of memory. The owner decided the longer answer the same day: a data
+space of its own, so a cycle over discarded data moves no function (ADR-1031).
+
