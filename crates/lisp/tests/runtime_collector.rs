@@ -792,6 +792,65 @@ fn a_process_pinning_the_drain_through_its_data_copies_it_out() {
     );
 }
 
+/// While a module load that stages a value of the draining generation is open, the re-home
+/// waits, and **what the load stages is walked once, not at every report**. The walk reads all
+/// the load has defined so far, so a module building large data spent nine tenths of its time
+/// on the one question: a build of ninety seconds took a quarter of an hour (KI-479).
+#[test]
+fn an_open_load_that_pins_the_drain_is_walked_once() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.heap.set_rt_auto_collect(false);
+    const MAIN: u64 = 1;
+
+    interp.heap.enter_journalled_load(false);
+    interp
+        .eval_str("(def staged (fn (x) (* x 2)))")
+        .expect("stage a function in gen 0");
+    assert!(interp.heap.age_runtime(), "age to gen 1");
+    interp.heap.migrate_live_globals(0);
+    interp.heap.begin_gen_drain(0);
+
+    let walks = interp.heap.runtime_stage_walks();
+    let rehomed = interp.heap.runtime_rehomed_count();
+    for _ in 0..100 {
+        interp.heap.report_gen_liveness(MAIN);
+        interp.heap.collect(&mut [], &mut []);
+    }
+    assert!(
+        !interp.heap.gen_drained(&[MAIN]),
+        "the open load still stages a gen-0 function",
+    );
+    assert_eq!(
+        interp.heap.runtime_rehomed_count(),
+        rehomed,
+        "the re-home waits for the load",
+    );
+    assert_eq!(
+        interp.heap.runtime_stage_walks() - walks,
+        1,
+        "asked at a hundred reports, walked at the first",
+    );
+
+    // The load publishes, and with its frame goes the answer: the drain completes.
+    interp.heap.publish_module_load();
+    for _ in 0..5_000 {
+        interp.heap.report_gen_liveness(MAIN);
+        interp.heap.collect(&mut [], &mut []);
+        if interp.heap.gen_drained(&[MAIN]) {
+            break;
+        }
+    }
+    assert!(
+        interp.heap.gen_drained(&[MAIN]),
+        "nothing holds gen 0 once the load has published",
+    );
+    let four = interp
+        .eval_str("(staged 2)")
+        .expect("call it after the drain");
+    assert_eq!(interp.print(four), "4");
+}
+
 /// The drain probe counts a value of the draining generation **whatever its kind**. It
 /// once followed closures, pairs, vectors and maps and passed over everything else, so a
 /// process holding only an old-generation STRING (a constant read from a global) reported

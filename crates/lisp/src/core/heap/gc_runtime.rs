@@ -240,6 +240,12 @@ impl Heap {
         self.runtime.rehomed_count.load(Ordering::Relaxed)
     }
 
+    /// How many times what an open module load stages was walked to tell whether a drain
+    /// re-home must wait for it: once a load and drain, however often it is asked (KI-479).
+    pub fn runtime_stage_walks(&self) -> u64 {
+        self.runtime.stage_walks.load(Ordering::Relaxed)
+    }
+
     /// The RUNTIME code region's current generation slot (0 or 1). Diagnostic /
     /// test observation of the [`age_runtime`](Self::age_runtime) flip.
     pub fn runtime_cur_gen(&self) -> usize {
@@ -529,7 +535,8 @@ impl Heap {
         let (epoch, generation) = self.drain_identity();
         let asked = self.p1_dirty_epoch.get() == epoch || self.p2_dirty_epoch.get() == epoch;
         let rehomed = self.extras().and_then(|extras| extras.rehomed_epoch) == Some(epoch);
-        let due = asked && !rehomed && !self.stages_draining_values(self.cycle_set(generation));
+        let due =
+            asked && !rehomed && !self.stages_draining_values(epoch, self.cycle_set(generation));
         due.then_some((epoch, generation))
     }
 
@@ -1195,18 +1202,40 @@ impl Heap {
     /// Does an open module load of this process stage a binding that reaches the
     /// draining generation? A staged binding is published when its load commits, so a
     /// drain re-home waits the load out.
-    fn stages_draining_values(&self, vacated: GenSet) -> bool {
+    ///
+    /// A yes is kept with the innermost open frame until that load ends
+    /// ([`LoadStage::draining_epoch`]): the walk reads all the load has defined so far, and
+    /// it is asked for at every drain report. A module that built large data took minutes
+    /// where it needed seconds, nine tenths of them here (KI-479). A yes that has gone stale
+    /// only delays the re-home, never frees anything.
+    fn stages_draining_values(&self, epoch: u64, vacated: GenSet) -> bool {
+        let Some(innermost) = self.cold().and_then(|cold| cold.load_stages.last()) else {
+            return false;
+        };
+        let known = self.cold().is_some_and(|cold| {
+            cold.load_stages
+                .iter()
+                .any(|s| s.draining_epoch.get() == epoch)
+        });
+        if known {
+            return true;
+        }
         let mut work: Vec<Value> = self.staged_values().collect();
         if work.is_empty() {
             return false;
         }
-        self.walk_reaches_gen(
+        self.runtime.stage_walks.fetch_add(1, Ordering::Relaxed);
+        let draining = self.walk_reaches_gen(
             vacated,
             &mut work,
             &mut Vec::new(),
             &mut Visited::default(),
             &mut FastSet::default(),
-        )
+        );
+        if draining {
+            innermost.draining_epoch.set(epoch);
+        }
+        draining
     }
 
     /// Queue every RUNTIME literal the compiled arms live on this process's stack embed,

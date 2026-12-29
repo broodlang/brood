@@ -189,6 +189,10 @@ pub(crate) struct LoadStage {
     /// the loading isolate's OWN restore discards it — the file was loaded for that
     /// isolate's run (the scoped test runner's per-file load), not as a runtime-wide fact.
     pub(crate) direct: bool,
+    /// The drain epoch in which the values staged up to this frame were found to reach the
+    /// draining generation, `0` for none ([`Heap::stages_draining_values`]). It goes with
+    /// the frame, so the question is asked again once the load has published.
+    pub(crate) draining_epoch: std::cell::Cell<u64>,
 }
 
 /// The module-load journal (see [`LoadWrite`]). `outstanding` counts the runtime's live
@@ -751,6 +755,9 @@ pub struct RuntimeCode {
     /// so a test can tell a drain that completed because a pinning process copied out from
     /// one that completed because nothing was found pinning it (KI-388).
     pub(super) rehomed_count: AtomicU64,
+    /// How many times what an open load stages was walked for a re-home
+    /// ([`Heap::runtime_stage_walks`]).
+    pub(super) stage_walks: AtomicU64,
     /// **The current drain's forwarding map** (old-generation handle → its copy in the
     /// current generation). [`Heap::migrate_live_globals`] fills it while it copies the
     /// live globals out of the aged generation, and it is kept for the whole drain so
@@ -983,6 +990,7 @@ impl Default for RuntimeCode {
             migrated_units: AtomicUsize::new(0),
             migrated_data_units: AtomicUsize::new(0),
             rehomed_count: AtomicU64::new(0),
+            stage_walks: AtomicU64::new(0),
             drain_forward: Mutex::new(None),
             promote_lock: RwLock::new(()),
         }
@@ -1186,6 +1194,7 @@ impl RuntimeCode {
             migrated_units: AtomicUsize::new(0),
             migrated_data_units: AtomicUsize::new(0),
             rehomed_count: AtomicU64::new(0),
+            stage_walks: AtomicU64::new(0),
             drain_forward: Mutex::new(None),
             promote_lock: RwLock::new(()),
         }
