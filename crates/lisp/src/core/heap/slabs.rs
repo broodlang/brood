@@ -642,22 +642,50 @@ impl Slabs {
     /// the next cycle's pushes copy-free while releasing the memory of any
     /// one-off spike (capacity follows the last cycle's actual use, not max).
     pub(super) fn with_capacity_like(like: &Slabs) -> Slabs {
+        Self::sized_like(like, |len| len)
+    }
+
+    /// [`with_capacity_like`](Self::with_capacity_like) with room to spare
+    /// ([`with_headroom`]) — a minor's fresh nursery. A cycle never allocates exactly what
+    /// the last one did, so a nursery sized to the last one's lengths ran out in about every
+    /// second cycle, just before its end: the slab doubled, and one safepoint interval paid
+    /// for copying all of it into fresh pages. Past a megabyte those pages come from the OS
+    /// each time: 4 ms on top of a 0.8 ms collection, in half of a game's collections, and
+    /// in no pause counter (sodium, 2026-12-29).
+    pub(super) fn with_room_like(like: &Slabs) -> Slabs {
+        Self::sized_like(like, with_headroom)
+    }
+
+    fn sized_like(like: &Slabs, room: fn(usize) -> usize) -> Slabs {
         Slabs {
-            pairs: Vec::with_capacity(like.pairs.len()),
-            vectors: Vec::with_capacity(like.vectors.len()),
-            shared_vectors: Vec::with_capacity(like.shared_vectors.len()),
+            pairs: Vec::with_capacity(room(like.pairs.len())),
+            vectors: Vec::with_capacity(room(like.vectors.len())),
+            shared_vectors: Vec::with_capacity(room(like.shared_vectors.len())),
             vec_arena: VecArena::default(),
-            maps: Vec::with_capacity(like.maps.len()),
-            strings: Vec::with_capacity(like.strings.len()),
-            bigints: LazyVec::with_capacity(like.bigints.len()),
-            decimals: LazyVec::with_capacity(like.decimals.len()),
-            ratios: LazyVec::with_capacity(like.ratios.len()),
-            bytes: Vec::with_capacity(like.bytes.len()),
-            ropes: LazyVec::with_capacity(like.ropes.len()),
-            closures: Vec::with_capacity(like.closures.len()),
+            maps: Vec::with_capacity(room(like.maps.len())),
+            strings: Vec::with_capacity(room(like.strings.len())),
+            bigints: LazyVec::with_capacity(room(like.bigints.len())),
+            decimals: LazyVec::with_capacity(room(like.decimals.len())),
+            ratios: LazyVec::with_capacity(room(like.ratios.len())),
+            bytes: Vec::with_capacity(room(like.bytes.len())),
+            ropes: LazyVec::with_capacity(room(like.ropes.len())),
+            closures: Vec::with_capacity(room(like.closures.len())),
             natives: LazyVec::default(), // never GC'd, never grows here
-            envs: Vec::with_capacity(like.envs.len()),
+            envs: Vec::with_capacity(room(like.envs.len())),
         }
+    }
+}
+
+/// Slab lengths from which a fresh nursery is given room to spare. Below it doubling is cheap,
+/// and a machine full of small processes should not hold a quarter more.
+const HEADROOM_FROM: usize = 1024;
+
+/// `len` and, for a slab long enough for its doubling to be felt, a quarter more.
+fn with_headroom(len: usize) -> usize {
+    if len < HEADROOM_FROM {
+        len
+    } else {
+        len + len / 4
     }
 }
 
@@ -1369,5 +1397,24 @@ mod park_trim_tests {
             }
         }
         assert!(trims < 20, "{trims} trims growing 10K → 10M");
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::{HEADROOM_FROM, Slabs, with_headroom};
+    use crate::core::value::Value;
+
+    /// A nursery that fills a little further than the last one did must not have to double:
+    /// that copied the slab in the middle of a program's step. A small one gets no room.
+    #[test]
+    fn a_fresh_nursery_takes_a_fuller_cycle_without_doubling() {
+        let mut last = Slabs::default();
+        last.pairs.resize(40_000, (Value::int(1), Value::int(2)));
+        let fresh = Slabs::with_room_like(&last);
+        assert!(fresh.pairs.capacity() >= 48_000 && fresh.pairs.is_empty());
+        assert!(fresh.pairs.capacity() < 2 * last.pairs.len());
+        assert_eq!(with_headroom(HEADROOM_FROM - 1), HEADROOM_FROM - 1);
+        assert_eq!(with_headroom(0), 0);
     }
 }

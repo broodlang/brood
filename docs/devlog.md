@@ -5755,3 +5755,8 @@ or bytes literal was invisible to that collector (KI-480).
 **2026-12-30 — native code adopted from another copy of a function read literals nobody moved (KI-481).** The change above made it easy to
 meet: a function first called by two processes at once could read another's constant after a cycle. An arm that holds shared literals keeps
 to its own native code now. Five of the shared-region leak fix's parts that had no test of their own have one.
+**2026-12-29 — a fresh nursery has a quarter to spare.** Found by a game whose longest steps grew through a race while its collections stayed at 0.8 ms. A
+minor sized the next nursery to the last one's lengths, so about every second cycle ran a little over them just before its end: the slab doubled, and one step
+copied it into pages fresh from the OS. No pause counter saw it. `Slabs::with_room_like` gives slabs of 1024 and more a quarter extra; a major's old space keeps
+the lengths. Two runs each on one machine, sodium's race from 80 s on: steps given 400 pages or more went from 40-54 in 1200 to 0-2, and the 99th of 100 steps
+from 17.4-18.4 ms to 13.3-15.1, but for one run's 18.0 at 100 s; the last 40 s of one run with the fix are left out, others' work had the machine by then.

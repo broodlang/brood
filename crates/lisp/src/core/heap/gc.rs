@@ -424,7 +424,7 @@ impl Heap {
         // it, old objects stay where they are); the survivors that stay young go to a
         // fresh nursery seeded with the outgoing one's capacity, so neither the copy nor
         // the next cycle's allocations re-pay the Vec-doubling ladder
-        // (`Slabs::with_capacity_like`).
+        // (`Slabs::with_room_like`).
         let mut old_dest = self.old.take().map_or_default(|boxed| *boxed);
         let old_envs_before = old_dest.envs.len();
         // where what this minor tenures will begin, for the tenure census (ADR-965)
@@ -434,7 +434,7 @@ impl Heap {
             // nursery's length would hold a peak-sized allocation the next cycle may never
             // touch.
             Minor::TenureAll => Slabs::default(),
-            Minor::Age | Minor::Flip => Slabs::with_capacity_like(&young),
+            Minor::Age | Minor::Flip => Slabs::with_room_like(&young),
         };
         let mut forward = FlushForward::for_source(&young);
         forward.young_epoch = self.local_epoch;
