@@ -5703,6 +5703,11 @@ instructions more than the `assoc` it wraps. Its clauses for one pair and for tw
 primitive that puts the record's tag on its field map with fields set and declines when a key was added, so the prelude's function names the
 field as before. Native code holds them in place of the call: 869 instructions an update against 714 for `assoc` (ADR-1026).
 
+**2026-12-29 — the parked process's floor holds still, and is 32 B lower.** `process_floor` failed half its runs. Two causes: three 8 B
+fields added in a week, and a window that still caught one-time growth (KI-422, again). A fleet of the measured size now lives and leaves
+before the measured one, and readings agree to 3 B. `Mailbox::label` is 32 bits, in the padding beside the flags; the capture memo
+(`Heap::capture_shares`) is allocated by the first spawn that shares a large value. The `repeat` job of diagnose.yml, which looked for test
+binaries where Cargo no longer puts them and reported every round as failed without running one, asks Cargo now.
 **2026-12-29 — discarded shared data piles up to 128 MiB before a cycle, and less under a memory limit.** A server whose handler hands
 its own data to spawned workers ran at half its speed since ADR-1030, with a 99th percentile of 59 ms against 3.5: 82 cycles in 20 000
 requests, each sending every process back to compile its hot functions (789 waits on the JIT's module, 28.5 s). A unit of the region's
@@ -5710,3 +5715,6 @@ size now stands for 32 KiB of data, not 8: 18 cycles, the old speed, 5.1 ms. Wit
 a 64 MiB device holds 33 MiB where a constant would have run it out of memory. The owner decided the longer answer the same day: a data
 space of its own, so a cycle over discarded data moves no function (ADR-1031).
 
+**2026-12-29 — a checked call from native code keeps its contract shim where the collector finds it (KI-476).** Found by a game's test run
+that aborted with "runtime closure handle". The native call path held the shim in a Rust local across the call, and a cycle of the shared
+region completed inside that call freed it. It rides the operand roots now, as it does on the other two paths.

@@ -774,6 +774,18 @@ pub(crate) struct VmHandler {
     pub(crate) caller: usize,
 }
 
+/// What `Heap::capture_shares` holds once a process has shared a captured value.
+#[derive(Default)]
+struct CaptureShares {
+    /// The runtime's aging count ([`Heap::runtime_aged_count`]) when `shared` was last
+    /// written. The generations are two slots used in turn, so "its copy is in the current
+    /// generation" by slot number is true again two cycles later, of a slab that has been
+    /// freed and filled anew: the memo is dropped whenever the count has moved.
+    aged: u64,
+    /// The LOCAL value and its RUNTIME copy, oldest first.
+    shared: Vec<(Value, Value)>,
+}
+
 pub struct Heap {
     /// The **nursery** (young generation): every `alloc_*` bumps into here, so it
     /// holds the freshly-allocated, mostly-short-lived objects. A *minor*
@@ -1159,13 +1171,9 @@ pub struct Heap {
     /// copy it was promoted to. A pmap's workers all capture the same `f`; it is promoted
     /// once, not copied into every worker. Cleared at every LOCAL collection; an entry is
     /// used only while its copy is in the current RUNTIME generation. A few entries: the
-    /// fan-out it serves reuses one or two values.
-    capture_shares: std::cell::RefCell<Vec<(Value, Value)>>,
-    /// The runtime's aging count ([`Heap::runtime_aged_count`]) when `capture_shares` was
-    /// last written. The generations are two slots used in turn, so "its copy is in the
-    /// current generation" by slot number is true again two cycles later, of a slab that
-    /// has been freed and filled anew: the memo is dropped whenever the count has moved.
-    capture_shares_aged: Cell<u64>,
+    /// fan-out it serves reuses one or two values. Allocated by the first such spawn: most
+    /// processes make none, and every one of them pays for what is inline here.
+    capture_shares: std::cell::RefCell<Option<Box<CaptureShares>>>,
     /// The pid `acked_drain_epoch` was acked under — what
     /// [`rearm_drain_ack`](Self::rearm_drain_ack) removes from the shared `drain_acks`
     /// table when a shared handle arrives after the ack (KI-188).
@@ -2198,8 +2206,7 @@ impl Heap {
             seen_stale_gen: Cell::new(0),
             stale_arm_uid: Cell::new(0),
             acked_drain_epoch: Cell::new(0),
-            capture_shares: std::cell::RefCell::new(Vec::new()),
-            capture_shares_aged: Cell::new(0),
+            capture_shares: std::cell::RefCell::new(None),
             acked_drain_pid: Cell::new(0),
             drain_report_tick: Cell::new(0),
             p2_dirty_epoch: Cell::new(u64::MAX),

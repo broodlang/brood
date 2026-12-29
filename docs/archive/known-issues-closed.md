@@ -5,6 +5,24 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-476 — A checked call from native code lost its contract shim ✅ fixed 2026-12-29
+
+**Symptom.** `panicked at crates/lisp/src/core/heap.rs:3050:18: runtime closure handle`, then `failed to initiate panic, error 5` and an
+abort (native frames cannot be unwound). Once, in one run of several of a game's test file under `nest test`, which arms every `sig`.
+
+**Cause.** `jit_dispatch_call` enters a contract shim's original in its place (ADR-773) and keeps the shim to check the result. It kept it in
+a Rust local for the length of the call. The callee reaches safepoints, so the shared region's collector could complete a cycle meanwhile:
+the process answered clean, since the probe reads only the roots, and `finish_checked` then read a handle into a freed generation. With
+the slab still empty that is the panic; once the generation has filled again it is some other closure, and the call raises "a contract
+result check lost its shim". `dispatch` and `force` keep the shim on the roots; this path did not.
+
+**Why it survived.** A cycle seldom completed before ADR-1030, and one has to complete inside a single checked call.
+
+**Fix.** The shim is kept on the operand roots, below the callee's frame, and read back from there.
+
+**Guard.** `contract_shim_across_cycle::a_checked_result_survives_a_cycle_during_the_call`. Without the fix it says the check lost its shim;
+with 10,000 redefinitions in place of 36,000 it is the panic itself.
+
 ## KI-475 — A changed map lost the branches it shared with a global map ✅ fixed 2026-12-28
 
 **Symptom.** `panicked at crates/lisp/src/core/heap.rs:2997:5: runtime map node`, from `map_get_inline` in a program's main process,
@@ -1118,6 +1136,13 @@ would, and each reading waits until every process of its fleet has parked
 
 **Guard.** The test itself, with the floor at 2 530. Sabotage: `BROOD_JIT_VERIFY=1`, which fills a debug
 table per process (+129 B), reads 2 631 B and reds it.
+
+**Again, 2026-12-29.** The window still held one-time growth (two groups of readings, 16 to 45 B apart),
+and three new 8 B fields had moved both groups up: the test failed half its runs, on main as on any branch.
+The probe now spawns a fleet of the measured size, lets it go, and measures the one that takes its place,
+so everything that grows with the number alive has grown: 72 runs read within 3 B of each other per build.
+The fields' bytes were won back (`Mailbox::label` in 32 bits, `Heap::capture_shares` allocated at first
+use). The floor is 2 590 by the new window, which is not comparable with the old one.
 
 ## KI-421 — `nest check` replayed a script's verdict after a project function it calls had changed ✅ fixed 2026-12-12
 

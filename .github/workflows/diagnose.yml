@@ -84,21 +84,29 @@ jobs:
         with:
           cache-on-failure: true
       - name: Build the test binary
-        run: cargo test -p brood --test "${{ inputs.binary }}" --no-run
+        # Cargo says where it put the binary: the folder is its own business, and it moved once
+        # (Rust 1.100), after which this job ran nothing and called every round a failure.
+        run: |
+          cargo test -p brood --test "${{ inputs.binary }}" --no-run
+          binary=$(cargo test -p brood --test "${{ inputs.binary }}" --no-run --message-format=json 2>/dev/null \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "${{ inputs.binary }}") | .executable // empty' | tail -1)
+          if [ ! -x "$binary" ]; then echo "::error::no test binary for ${{ inputs.binary }}"; exit 1; fi
+          if ! "$binary" "${{ inputs.test }}" --list | grep ': test$'; then echo "::error::no test in ${{ inputs.binary }} matches ${{ inputs.test }}"; exit 1; fi
+          echo "binary=$binary" >> "$GITHUB_ENV"
       - name: Run it ${{ inputs.times }} times
         env:
           BROOD_JIT_BAIL_TRACE: "1"
         run: |
-          binary=$(ls -t target/debug/deps/${{ inputs.binary }}-* | grep -v '\.d$' | head -1)
           echo "binary $binary, commit $(git rev-parse --short HEAD), $(nproc) cores"
           failures=0
           for round in $(seq 1 "${{ inputs.times }}"); do
             if ( ulimit -v 16000000; timeout 120 "$binary" "${{ inputs.test }}" --nocapture --test-threads=1 ) > target/round.log 2>&1; then
-              if [ "$round" = 1 ]; then echo "== round 1 passed; its trace:"; grep -E "suspend-latched|dirty-receive-block|shared-arms-dropped" target/round.log | head -20; fi
+              if [ "$round" = 1 ]; then echo "== round 1 passed; its trace, and what it said last:"; grep -E "suspend-latched|dirty-receive-block|shared-arms-dropped" target/round.log | head -20; tail -n 6 target/round.log; fi
             else
               failures=$((failures + 1))
               echo "== round $round FAILED; its trace:"
-              grep -E "suspend-latched|dirty-receive-block|shared-arms-dropped|panicked|blocked more" target/round.log | head -30
+              # (the line after "panicked" is what the assertion says)
+              grep -E -A1 "suspend-latched|dirty-receive-block|shared-arms-dropped|panicked|blocked more" target/round.log | head -30
             fi
           done
           echo "$failures of ${{ inputs.times }} rounds failed"

@@ -53,7 +53,7 @@ pub(crate) fn jit_dispatch_call(
     // and `dbg_fn`, where a profiler sample reads it as a function's name.
     let local_head = (!elided && head != u32::MAX).then_some(head);
     let head = if elided { head } else { u32::MAX };
-    let stage_base = if elided { n - argc } else { n - argc - 1 };
+    let mut stage_base = if elided { n - argc } else { n - argc - 1 };
 
     #[cfg(debug_assertions)]
     {
@@ -122,6 +122,10 @@ pub(crate) fn jit_dispatch_call(
     // The contract shim whose result the call still owes a check, once the resolve below
     // entered one (ADR-773).
     let mut contract: Option<Value> = None;
+    // Where that shim is kept across the call, below the callee's frame: the shared region's
+    // collector can move or free what it names while the callee runs, and rewrites only what
+    // is on the roots.
+    let mut contract_slot: Option<usize> = None;
     // ---- Native-to-native call linking ----
     // Link straight to the callee's installed, epoch-current native code — set up its frame
     // at `stage_base` and call its entry — skipping `dispatch → vm_apply → vm_run_bc →
@@ -315,6 +319,16 @@ pub(crate) fn jit_dispatch_call(
         } else {
             None
         };
+        if let Some(shim) = contract {
+            heap.push_root(Value::Nil);
+            for k in (stage_base..stage_base + argc).rev() {
+                let argument = heap.root_at(k);
+                heap.set_root_at(k + 1, argument);
+            }
+            heap.set_root_at(stage_base, shim);
+            contract_slot = Some(stage_base);
+            stage_base += 1;
+        }
         if let Some((arm, callee_env, callee_bases)) = resolved {
             let code = arm.jit_code.load(Acquire);
             let installed =
@@ -338,7 +352,7 @@ pub(crate) fn jit_dispatch_call(
                 // A preempt that unwinds rebuilds the callee as a bytecode frame, which would
                 // return past the result check a contract still owes (ADR-773): such a call
                 // preempts as a nested one does.
-                let unwind = unwind && contract.is_none();
+                let unwind = unwind && contract_slot.is_none();
                 // Build the callee frame at `stage_base`. For an elided head the args are
                 // already in place (`[stage_base, stage_base+argc)`); for a computed head the
                 // dead callee slot sits below them, so shift the args down one (forward-safe:
@@ -400,7 +414,7 @@ pub(crate) fn jit_dispatch_call(
                 if exit.outcome == outcome::DONE {
                     crate::perf_bump!(jit_link_done);
                     heap.truncate_roots(stage_base);
-                    return checked_result(heap, contract, ret);
+                    return checked_result(heap, contract_slot, ret);
                 }
                 let frame = NestedFrame {
                     stage_base,
@@ -415,8 +429,13 @@ pub(crate) fn jit_dispatch_call(
                 return match finish_nested(heap, exit.outcome, ret, &frame, None, |_| {
                     Some((arm, env, true))
                 }) {
-                    Nested::Done(v) => checked_result(heap, contract, v),
-                    Nested::Raised | Nested::Unresolved => None,
+                    Nested::Done(v) => checked_result(heap, contract_slot, v),
+                    Nested::Raised | Nested::Unresolved => {
+                        if let Some(slot) = contract_slot {
+                            heap.truncate_roots(slot);
+                        }
+                        None
+                    }
                 };
             }
             // Not on the way down past the cap, where the VM is where the call should run.
@@ -473,7 +492,7 @@ pub(crate) fn jit_dispatch_call(
     };
     let mut argv: SmallVec<[Value; 4]> = SmallVec::with_capacity(argc);
     for k in 0..argc {
-        argv.push(heap.root_at(n - argc + k));
+        argv.push(heap.root_at(heap.roots_len() - argc + k));
     }
     let env = heap.read_root_env(heap.jit_call_env);
     // Over the native cap: force this dispatch (and all it recurses into) onto the VM, so the
@@ -500,10 +519,15 @@ pub(crate) fn jit_dispatch_call(
         _ => None,
     });
     let result = match direct_arm {
-        Some((arm, cenv)) => vm_apply(heap, arm, &argv, cenv).and_then(|value| match contract {
-            Some(shim) => crate::builtins::contracts::finish_checked(heap, shim, value),
-            None => Ok(value),
-        }),
+        Some((arm, cenv)) => {
+            vm_apply(heap, arm, &argv, cenv).and_then(|value| match contract_slot {
+                Some(slot) => {
+                    let shim = heap.root_at(slot);
+                    crate::builtins::contracts::finish_checked(heap, shim, value)
+                }
+                None => Ok(value),
+            })
+        }
         None => {
             let callee = callee.expect("resolved whenever no arm was ready");
             match dispatch(heap, callee, argv, false, env) {
@@ -520,6 +544,7 @@ pub(crate) fn jit_dispatch_call(
     if let Some(prev) = saved_force {
         heap.jit_force_vm = prev;
     }
+    let stage_base = contract_slot.unwrap_or(stage_base);
     match result {
         Ok(v) => {
             heap.truncate_roots(stage_base);
@@ -803,10 +828,12 @@ pub(crate) fn jit_dispatch_tail(
 /// blamed error parked for the native caller — what `dispatch` does for a call it runs to
 /// completion (`contracts::finish_checked`).
 #[cfg(feature = "jit")]
-fn checked_result(heap: &mut Heap, contract: Option<Value>, value: Value) -> Option<Value> {
-    let Some(shim) = contract else {
+fn checked_result(heap: &mut Heap, contract_slot: Option<usize>, value: Value) -> Option<Value> {
+    let Some(slot) = contract_slot else {
         return Some(value);
     };
+    let shim = heap.root_at(slot);
+    heap.truncate_roots(slot);
     match crate::builtins::contracts::finish_checked(heap, shim, value) {
         Ok(checked) => Some(checked),
         Err(error) => {
