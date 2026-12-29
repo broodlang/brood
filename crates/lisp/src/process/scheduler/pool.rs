@@ -840,6 +840,7 @@ fn next_backoff(pool_empty: bool, idle_backoff: std::time::Duration) -> std::tim
 }
 
 fn worker_loop(wid: usize) {
+    crate::process::short_turns::ask();
     CURRENT_WORKER.with(|c| c.set(Some(wid)));
     IS_EXECUTOR.with(|e| e.set(true));
     // This worker's park backstop while the pool is empty. Grows toward `IDLE_BACKOFF_MAX`

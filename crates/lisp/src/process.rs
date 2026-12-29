@@ -75,6 +75,7 @@ mod io_source;
 pub(crate) mod keywords;
 mod links;
 mod mailbox;
+pub(crate) mod short_turns;
 /// Diagnostic counters for the L1 local-send fast path (`BROOD_L1_STATS=1`).
 pub use mailbox::l1_stats;
 pub(crate) mod message;

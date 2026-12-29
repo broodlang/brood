@@ -5760,3 +5760,7 @@ minor sized the next nursery to the last one's lengths, so about every second cy
 copied it into pages fresh from the OS. No pause counter saw it. `Slabs::with_room_like` gives slabs of 1024 and more a quarter extra; a major's old space keeps
 the lengths. Two runs each on one machine, sodium's race from 80 s on: steps given 400 pages or more went from 40-54 in 1200 to 0-2, and the 99th of 100 steps
 from 17.4-18.4 ms to 13.3-15.1, but for one run's 18.0 at 100 s; the last 40 s of one run with the fix are left out, others' work had the machine by then.
+
+**2026-12-30 — Brood is less late on a busy machine (ADR-1032).** With every core taken by both other programs and Brood, timers and spawns were
+6 ms late one time in a hundred; they are 2 ms late now. The threads something waits on ask Linux for shorter turns. All-core computing on a
+quiet machine pays 4 %. `scripts/busy-probe.sh` measures it.

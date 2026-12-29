@@ -168,6 +168,11 @@ run or a worst p99 over 250 µs. After ADR-400..405 it reads 2–26 long quanta 
 quantum over 1 ms for nearly every fat request). It is a benchmark-box gate, not a CI one: p99.9 and max are reported, not
 gated, because on an open-loop row they move 3× between runs here.
 
+### A busy machine — `scripts/busy-probe.sh`
+
+How late a timer, a message and a spawn get while other programs, Brood's own processes, or both take every core
+(ADR-1032). It takes every core for about a minute. Give it two binaries to compare them in one session.
+
 ## 2. Attribution — where the VM spends work
 
 Build with the `perf-stats` cargo feature to arm process-global work counters

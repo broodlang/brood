@@ -339,6 +339,7 @@ fn fault_drop_timer(deadline: SchedDeadline) -> bool {
 /// which way).
 #[cfg(not(target_arch = "wasm32"))]
 fn timer_loop() {
+    crate::process::short_turns::ask();
     TIMER_THREADS_STARTED.fetch_add(1, Ordering::Relaxed);
     let (lock, cv) = &*TIMERS;
     let mut q = crate::core::sync::lock(lock);

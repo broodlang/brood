@@ -501,7 +501,10 @@ where
     let handle = std::thread::Builder::new()
         .name(name.to_string())
         .stack_size(crate::process::WORKER_STACK_BYTES)
-        .spawn(f)
+        .spawn(|| {
+            crate::process::short_turns::ask();
+            f()
+        })
         .unwrap_or_else(|error| {
             // Nothing has run yet, so there is nothing to report but the cause.
             eprintln!(

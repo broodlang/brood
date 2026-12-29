@@ -1286,6 +1286,7 @@ fn sharpen_timer() {
 /// windows from a registry as `UserEvent`s arrive. It never exits (winit can't
 /// restart an event loop), so it idles harmlessly when no windows are open.
 pub(super) fn run_gui(ready: Sender<Result<EventLoopProxy<UserEvent>, String>>) {
+    crate::process::short_turns::ask();
     #[cfg(windows)]
     sharpen_timer();
     // Two hosting modes, decided by `main_thread_hosting_required()`:

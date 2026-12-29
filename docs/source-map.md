@@ -149,6 +149,7 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
   - `process/receive_spec.rs` — `receive`'s native matcher (ADR-409): a pattern SPEC the `receive` macro emits in place of a matcher closure when every clause is a simple shape, matched here against each scanned message without calling back into Brood.
   - `process/responsive.rs` — A RESPONSIVE process (ADR-517): one whose job is to keep answering — an editor's loop, a REPL's reader, an observer's window — marks itself `(proc/flag :responsive mode)`, and a native call that waits on the outside world (a subprocess) is then reported or refused instead of silently freezing it.
   - `process/scheduler.rs` — Green-process scheduler: the state-capture driver, the shared run queue, the worker pool, and the public `spawn` / `self` / `pid-value` / `spawn-count` / `peak-threads` / `set-max-parallel` surface.
+  - `process/short_turns.rs` — Asking the kernel for short turns, so a busy machine does not make Brood late (ADR-1032).
   - `process/sysmon.rs` — System monitor — kernel runtime events delivered as ordinary mailbox messages to subscriber processes (the observability event stream's kernel sources: the .NET EventPipe analogue at Brood's grain).
   - `process/timer.rs` — Receive-timeout (`(after ms expr)`) machinery: a min-heap of pending deadlines + one OS thread that wakes parked green processes at their due times.
 - `renames.rs` — The rename ledger — where a deliberately renamed public name went (ADR-304).
